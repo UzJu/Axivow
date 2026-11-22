@@ -46,11 +46,19 @@ type CreateInput struct {
 	WindowEnd        *time.Time
 	RollbackVersion  string
 	DryRun           bool
+	// RollbackOf 非空时生成源计划的反向计划；HTTP /rollback 传入源计划 ID。
+	// 以下回滚内部字段只由 createRollback 填充，创建 API 的请求解码不暴露它们。
+	RollbackOf      string
+	Rollback        bool
+	ParentRolloutID string
 }
 
 type CreateResult struct {
 	Rollout inventory.AgentRollout
 	Preview PreflightResult
+	// ExcludedTargets 是回滚源计划中被排除的 verified target 数（已撤销/卸载
+	// 或已在回滚版本），供 handler 审计。
+	ExcludedTargets int
 }
 
 // Service 编排升级计划的创建与状态流转。它不执行授权判定，也不写审计；
@@ -62,6 +70,9 @@ type Service struct {
 	// auto 是自动推进 Worker 使用的可选持久化能力；store 实现
 	// AutoAdvanceStore 时自动注入，测试可用 WithAutoAdvanceStore 覆盖。
 	auto AutoAdvanceStore
+	// rollback 是计划级回滚所需的可选持久化能力；store 实现 RollbackStore
+	// 时自动注入，测试可用 WithRollbackStore 覆盖。
+	rollback RollbackStore
 	// advanceInterval 是上一波结束后到激活下一波的最小停留；非正值不等待。
 	advanceInterval time.Duration
 }
@@ -70,6 +81,9 @@ func NewService(store Store, releases ReleaseLoader, opts ...Option) *Service {
 	s := &Service{store: store, releases: releases, now: time.Now}
 	if auto, ok := store.(AutoAdvanceStore); ok {
 		s.auto = auto
+	}
+	if rb, ok := store.(RollbackStore); ok {
+		s.rollback = rb
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -83,12 +97,28 @@ func (in CreateInput) validate() error {
 	if strings.TrimSpace(in.TargetVersion) == "" {
 		return fmt.Errorf("%w: target_version 必填", ErrInvalidInput)
 	}
-	if in.Scope.Type != "group" || len(in.Scope.GroupIDs) == 0 {
-		return fmt.Errorf("%w: P1 只支持 scope.type=group 且 group_ids 非空", ErrInvalidInput)
-	}
-	for _, groupID := range in.Scope.GroupIDs {
-		if strings.TrimSpace(groupID) == "" {
-			return fmt.Errorf("%w: group_ids 不允许空值", ErrInvalidInput)
+	switch in.Scope.Type {
+	case inventory.ScopeTypeEndpoints:
+		// 内部类型：只有回滚分支（Rollback=true）可以携带显式的端点 ID。
+		if !in.Rollback {
+			return fmt.Errorf("%w: scope.type=endpoints 仅用于内部回滚计划", ErrInvalidInput)
+		}
+		if len(in.Scope.EndpointIDs) == 0 {
+			return fmt.Errorf("%w: endpoint_ids 不能为空", ErrInvalidInput)
+		}
+		for _, endpointID := range in.Scope.EndpointIDs {
+			if strings.TrimSpace(endpointID) == "" {
+				return fmt.Errorf("%w: endpoint_ids 不允许空值", ErrInvalidInput)
+			}
+		}
+	default:
+		if in.Scope.Type != "group" || len(in.Scope.GroupIDs) == 0 {
+			return fmt.Errorf("%w: P1 只支持 scope.type=group 且 group_ids 非空", ErrInvalidInput)
+		}
+		for _, groupID := range in.Scope.GroupIDs {
+			if strings.TrimSpace(groupID) == "" {
+				return fmt.Errorf("%w: group_ids 不允许空值", ErrInvalidInput)
+			}
 		}
 	}
 	if in.FailureThreshold < 0 || in.FailureThreshold > 1 {
@@ -118,7 +148,7 @@ func (s *Service) preflight(ctx context.Context, orgID string, in CreateInput) (
 	if err := in.validate(); err != nil {
 		return nil, PreflightResult{}, err
 	}
-	endpoints, err := s.store.ListGroupEndpoints(ctx, orgID, in.Scope.GroupIDs)
+	endpoints, err := s.scopeEndpoints(ctx, orgID, in)
 	if err != nil {
 		return nil, PreflightResult{}, err
 	}
@@ -133,6 +163,7 @@ func (s *Service) preflight(ctx context.Context, orgID string, in CreateInput) (
 	result := EvaluatePreflight(PreflightInput{
 		TargetVersion:   in.TargetVersion,
 		RollbackVersion: in.RollbackVersion,
+		Rollback:        in.Rollback,
 		Releases:        releases,
 		Endpoints:       endpoints,
 		ActiveTargets:   active,
@@ -145,6 +176,28 @@ func (s *Service) preflight(ctx context.Context, orgID string, in CreateInput) (
 	return endpoints, result, nil
 }
 
+// scopeEndpoints 解析 scope 的创建时端点快照。endpoints scope 是回滚内部
+// 类型：端点已删除/不属于本组织时返回 ErrInvalidInput，不能静默当成可通过。
+func (s *Service) scopeEndpoints(ctx context.Context, orgID string, in CreateInput) ([]inventory.Endpoint, error) {
+	if in.Scope.Type != inventory.ScopeTypeEndpoints {
+		return s.store.ListGroupEndpoints(ctx, orgID, in.Scope.GroupIDs)
+	}
+	if s.rollback == nil {
+		return nil, ErrRollbackUnavailable
+	}
+	endpoints, err := s.rollback.ListEndpointsByIDs(ctx, orgID, in.Scope.EndpointIDs)
+	if errors.Is(err, inventory.ErrNotFound) {
+		return nil, fmt.Errorf("%w: endpoints scope 含不存在或已删除端点", ErrInvalidInput)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(endpoints) != len(in.Scope.EndpointIDs) {
+		return nil, fmt.Errorf("%w: endpoints scope 端点快照数量与请求不一致", ErrInvalidInput)
+	}
+	return endpoints, nil
+}
+
 func (s *Service) orderedReleases() ([]inventory.AgentRelease, error) {
 	if s.releases == nil {
 		return nil, nil
@@ -152,10 +205,14 @@ func (s *Service) orderedReleases() ([]inventory.AgentRelease, error) {
 	return s.releases()
 }
 
-// Create 预检通过后快照端点并创建计划。dry_run 只返回预检与预览。
+// Create 预检通过后快照端点并创建计划。dry_run 只返回预检与预览；
+// RollbackOf 非空时改写为反向计划创建，复用同一预检/快照/创建流程。
 func (s *Service) Create(ctx context.Context, orgID, createdBy string, in CreateInput) (CreateResult, error) {
 	if orgID == "" {
 		return CreateResult{}, fmt.Errorf("%w: orgID 必填", ErrInvalidInput)
+	}
+	if in.RollbackOf != "" {
+		return s.createRollback(ctx, orgID, createdBy, in)
 	}
 	_, preview, err := s.preflight(ctx, orgID, in)
 	if err != nil {
@@ -191,6 +248,8 @@ func (s *Service) Create(ctx context.Context, orgID, createdBy string, in Create
 		WindowStart:      in.WindowStart,
 		WindowEnd:        in.WindowEnd,
 		CreatedBy:        createdBy,
+		Rollback:         in.Rollback,
+		ParentRolloutID:  in.ParentRolloutID,
 	}, waveRows, drafts)
 	if err != nil {
 		return CreateResult{}, err

@@ -224,6 +224,8 @@ func (s *server) writeRolloutError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, http.StatusNotFound, "not_found", "升级计划不存在")
 	case errors.Is(err, rollout.ErrDuplicate):
 		writeError(w, r, http.StatusConflict, "duplicate_rollout", err.Error())
+	case errors.Is(err, rollout.ErrNoVerifiedTargets):
+		writeError(w, r, http.StatusConflict, "no_verified_targets", "没有可回滚的已验证端点")
 	case errors.Is(err, inventory.ErrRolloutConflict),
 		errors.Is(err, inventory.ErrRolloutStateConflict),
 		errors.Is(err, rollout.ErrInvalidTransition),

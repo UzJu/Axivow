@@ -72,6 +72,36 @@ func TestMaterializeWaveCreatesUpgradeActions(t *testing.T) {
 	}
 }
 
+// 计划级回滚物化出的 upgrade action 必须带 rollback="true"，否则投递层会按
+// 普通升级处理，Agent 的降级策略会拒绝低版本 offer。
+func TestMaterializeRollbackPlanSetsRollbackParameter(t *testing.T) {
+	svc, store := newTestService(rollbackCandidates()...)
+	seedRollbackSource(store, "0.4.6")
+	store.rollbackTargets = verifiedRollbackTargets("ep-1")
+	created, err := svc.Create(context.Background(), "org-1", "admin", CreateInput{RollbackOf: "src-1"})
+	if err != nil {
+		t.Fatalf("Create(RollbackOf): %v", err)
+	}
+	if _, err := svc.Start(context.Background(), "org-1", created.Rollout.ID); err != nil {
+		t.Fatalf("Start(rollback): %v", err)
+	}
+	var action runtime.Action
+	for _, a := range store.actions {
+		if a.TargetID == "ep-1" {
+			action = a
+		}
+	}
+	if action.ID == "" {
+		t.Fatalf("回滚计划未物化 upgrade action: %+v", store.actions)
+	}
+	if action.Parameters["rollback"] != "true" {
+		t.Fatalf("回滚 action 缺少 rollback=true: %+v", action.Parameters)
+	}
+	if action.Reason != "0.4.6" {
+		t.Fatalf("action.Reason = %q，期望回滚版本 0.4.6", action.Reason)
+	}
+}
+
 func TestMaterializeWaveIsIdempotent(t *testing.T) {
 	svc, store := newTestService(twoEndpoints()...)
 	created := createRollout(t, svc)

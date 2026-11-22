@@ -36,7 +36,6 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/rollout"
-	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/storage/postgres"
 	"github.com/UzJu/Axivow/backend/internal/transport/agentgrpc"
 )
@@ -228,74 +227,10 @@ func createAndStartRollout(t *testing.T, svc *rollout.Service, groupID, targetVe
 	return started
 }
 
-// createRolloutWithoutStart 只创建计划，不启动也不物化。回滚占位用例需要
-// 自己构造 rollback=true 的 action，保持 target 处于 pending 等待投递。
-// Task 17 让 materializeTarget 写入 rollback 参数后应改回 Create+Start。
-func createRolloutWithoutStart(t *testing.T, svc *rollout.Service, groupID, targetVersion, rollbackVersion string) inventory.AgentRollout {
-	t.Helper()
-	ctx := context.Background()
-	created, err := svc.Create(ctx, rolloutE2EOrgID, rolloutE2EActorID, rollout.CreateInput{
-		TargetVersion:    targetVersion,
-		Scope:            inventory.RolloutScope{Type: "group", GroupIDs: []string{groupID}},
-		Waves:            []rollout.WaveSpec{{Percent: 100}},
-		FailureThreshold: 0.5,
-		RollbackVersion:  rollbackVersion,
-	})
-	if err != nil {
-		t.Fatalf("Create(%s): %v", targetVersion, err)
-	}
-	if len(created.Preview.Issues) != 0 {
-		t.Fatalf("Create(%s) 预检 issues = %+v", targetVersion, created.Preview.Issues)
-	}
-	return created.Rollout
-}
-
 func targetActionID(t *testing.T, svc *rollout.Service, rolloutID, endpointID string) string {
 	t.Helper()
 	return waitRolloutTarget(t, svc, rolloutID, endpointID, "已物化的 upgrade action",
 		func(target inventory.RolloutTarget) bool { return target.ActionID != "" }).ActionID
-}
-
-// createRollbackAction 构造回滚计划的反向 upgrade action。Task 17 会在
-// rollout 物化时写入同样的 rollback="true" 参数；本测试在领域字段落地前
-// 通过真实 runtime 存储入口创建该 action，使投递层按 v2 回滚 offer 处理。
-func createRollbackAction(t *testing.T, store *postgres.Store, svc *rollout.Service, rolloutID, endpointID string) string {
-	t.Helper()
-	targets, _, err := svc.ListTargets(context.Background(), rolloutE2EOrgID, rolloutID, "", "", "", 100)
-	if err != nil {
-		t.Fatalf("ListTargets: %v", err)
-	}
-	var target inventory.RolloutTarget
-	for _, candidate := range targets {
-		if candidate.EndpointID == endpointID {
-			target = candidate
-		}
-	}
-	if target.ID == "" || target.Status != inventory.RolloutTargetPending {
-		t.Fatalf("回滚计划的 endpoint %s target 无效: %+v", endpointID, target)
-	}
-	action, err := store.CreateAction(context.Background(), rolloutE2EOrgID, runtime.Action{
-		Type:           "upgrade",
-		TargetType:     "endpoint",
-		TargetID:       endpointID,
-		Status:         runtime.ActionRequested,
-		Reason:         rolloutE2EVersionR,
-		IdempotencyKey: fmt.Sprintf("upgrade-rollout-%s-%s", rolloutID, target.ID),
-		Parameters: map[string]string{
-			"rollout_id":        rolloutID,
-			"rollout_target_id": target.ID,
-			"rollback":          "true",
-		},
-		CreatedByActorType: "system",
-		CreatedByActorID:   "rollout",
-	})
-	if err != nil {
-		t.Fatalf("创建回滚 action: %v", err)
-	}
-	if _, err := svc.MarkTargetOffered(context.Background(), rolloutE2EOrgID, action.ID); err != nil {
-		t.Fatalf("标记回滚 target 已投递: %v", err)
-	}
-	return action.ID
 }
 
 func v1OfferPayload(offer *agentv1.UpgradeOffer) []byte {
@@ -352,7 +287,8 @@ func TestAgentRolloutE2E(t *testing.T) {
 	reportUpgradeOfferV2Capability(t, conn, store, "e2e-token-a", "inst-host-a", endpointA, rolloutE2EVersion1)
 
 	// --- 成功闭环：offer(v2) → ACK → SUCCEEDED → Hello 版本匹配 → verified
-	planA := createAndStartRollout(t, svc, groupA, rolloutE2EVersion2, "")
+	// 计划 A 配置 rollback_version，供后面的计划级回滚使用。
+	planA := createAndStartRollout(t, svc, groupA, rolloutE2EVersion2, rolloutE2EVersionR)
 	if _, err := svc.MaterializeWave(context.Background(), rolloutE2EOrgID, planA.ID); err != nil {
 		t.Fatalf("MaterializeWave(A): %v", err)
 	}
@@ -419,12 +355,30 @@ func TestAgentRolloutE2E(t *testing.T) {
 	}
 	waitEndpointStatus(t, store, endpointB, inventory.EndpointUpgradeFailed)
 
-	// --- 回滚路径：反向计划 + rollback=true 的 v2 offer + ROLLED_BACK 结果
-	reportUpgradeOfferV2Capability(t, conn, store, "e2e-token-b", "inst-host-b", endpointB, rolloutE2EVersion1)
-	reverse := createRolloutWithoutStart(t, svc, groupB, rolloutE2EVersionR, rolloutE2EVersion2)
-	jobR := createRollbackAction(t, store, svc, reverse.ID, endpointB)
-	streamR := connectRolloutAgent(t, conn, "e2e-token-b", "inst-host-b", rolloutE2EVersion1)
-	offerR := recvUpgradeOffer(t, streamR, jobR)
+	// --- 计划级回滚：真实反向计划（CreateInput.RollbackOf）→ rollback=true 的
+	// v2 offer → ROLLED_BACK 结果；源计划状态不被改写。
+	sourceBefore, err := svc.Get(context.Background(), rolloutE2EOrgID, planA.ID)
+	if err != nil {
+		t.Fatalf("Get(planA): %v", err)
+	}
+	reverseResult, err := svc.Create(context.Background(), rolloutE2EOrgID, rolloutE2EActorID,
+		rollout.CreateInput{RollbackOf: planA.ID})
+	if err != nil {
+		t.Fatalf("Create(RollbackOf=%s): %v", planA.ID, err)
+	}
+	reverse := reverseResult.Rollout
+	if !reverse.Rollback || reverse.ParentRolloutID != planA.ID ||
+		reverse.TargetVersion != rolloutE2EVersionR || reverse.RollbackVersion != rolloutE2EVersion2 {
+		t.Fatalf("反向计划字段不正确: %+v", reverse)
+	}
+	if reverseResult.ExcludedTargets != 0 {
+		t.Fatalf("ExcludedTargets = %d，期望 0", reverseResult.ExcludedTargets)
+	}
+	if _, err := svc.Start(context.Background(), rolloutE2EOrgID, reverse.ID); err != nil {
+		t.Fatalf("Start(reverse): %v", err)
+	}
+	jobR := targetActionID(t, svc, reverse.ID, endpointA)
+	offerR := recvUpgradeOffer(t, streamA2, jobR)
 	if offerR.Version != rolloutE2EVersionR || !offerR.Rollback ||
 		offerR.RolloutId != reverse.ID || offerR.MinSourceVersion != rolloutE2EMinSrc {
 		t.Fatalf("回滚 offer 必须 target %s 且 rollback=true: %+v", rolloutE2EVersionR, offerR)
@@ -432,10 +386,17 @@ func TestAgentRolloutE2E(t *testing.T) {
 	if !ed25519.Verify(pub, v2OfferPayload(offerR), offerR.Signature) {
 		t.Fatal("fake Agent 必须能验证回滚 offer 签名")
 	}
-	sendUpgradeResult(t, streamR, &agentv1.UpgradeResult{
+	sendUpgradeResult(t, streamA2, &agentv1.UpgradeResult{
 		JobId: jobR, Stage: agentv1.UpgradeStage_UPGRADE_STAGE_APPLYING,
 		Outcome: agentv1.UpgradeOutcome_UPGRADE_OUTCOME_ROLLED_BACK, Reason: "agent local rollback",
 	})
-	waitTargetStatus(t, svc, reverse.ID, endpointB, "rolled_back")
-	waitEndpointStatus(t, store, endpointB, inventory.EndpointRollback)
+	waitTargetStatus(t, svc, reverse.ID, endpointA, "rolled_back")
+	waitEndpointStatus(t, store, endpointA, inventory.EndpointRollback)
+	sourceAfter, err := svc.Get(context.Background(), rolloutE2EOrgID, planA.ID)
+	if err != nil {
+		t.Fatalf("Get(planA) after rollback: %v", err)
+	}
+	if sourceAfter.Rollout.Status != sourceBefore.Rollout.Status {
+		t.Fatalf("源计划状态被隐式改写: %s -> %s", sourceBefore.Rollout.Status, sourceAfter.Rollout.Status)
+	}
 }

@@ -27,6 +27,7 @@ type fakeRolloutAPI struct {
 	targets    []inventory.RolloutTarget
 	listFilter inventory.RolloutFilter
 	targetSeen inventory.RolloutTargetFilter
+	getIDs     []string
 }
 
 func (f *fakeRolloutAPI) Create(_ context.Context, _ string, createdBy string, in rollout.CreateInput) (rollout.CreateResult, error) {
@@ -47,8 +48,14 @@ func (f *fakeRolloutAPI) List(_ context.Context, _ string, status, cursor string
 	return f.rollouts, "", f.err
 }
 
-func (f *fakeRolloutAPI) Get(context.Context, string, string) (rollout.Detail, error) {
-	return f.detail, f.err
+func (f *fakeRolloutAPI) Get(_ context.Context, _ string, rolloutID string) (rollout.Detail, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.getIDs = append(f.getIDs, rolloutID)
+	if f.err != nil {
+		return rollout.Detail{}, f.err
+	}
+	return f.detail, nil
 }
 
 func (f *fakeRolloutAPI) ListTargets(_ context.Context, _ string, _ string, status, osName, cursor string, limit int) ([]inventory.RolloutTarget, string, error) {
@@ -116,6 +123,12 @@ func (f *fakeAuditStore) auditActions() []string {
 		out = append(out, rec.Action)
 	}
 	return out
+}
+
+func (f *fakeAuditStore) recordsSnapshot() []audit.Record {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]audit.Record(nil), f.records...)
 }
 
 func rolloutHTTPRequest(method, target, body, role string) *http.Request {
@@ -399,21 +412,123 @@ func TestGetAgentRolloutReturnsDetailEnvelope(t *testing.T) {
 	}
 }
 
-func TestRollbackAgentRolloutReturnsNotImplemented(t *testing.T) {
+func TestRollbackAgentRolloutRequiresReason(t *testing.T) {
 	fake := &fakeRolloutAPI{}
 	s := &server{rollouts: fake, identity: &fakeAuditStore{}}
+	for _, body := range []string{`{}`, `{"reason":"   "}`} {
+		rec := httptest.NewRecorder()
+		s.handleRollbackAgentRollout(rec, rolloutHTTPRequest(http.MethodPost, "/api/v1/agent-rollouts/ro-1/rollback", body, identity.RoleSecurityAdmin))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("body %s status = %d, want 400: %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	if len(fake.createIn) != 0 {
+		t.Fatal("缺少 reason 不得调用服务")
+	}
+}
+
+func TestRollbackAgentRolloutRequiresEndpointsUpdate(t *testing.T) {
+	s := &server{rollouts: &fakeRolloutAPI{}, identity: &fakeAuditStore{}}
+	handler := s.requirePermission(identity.PermEndpointsUpdate, http.HandlerFunc(s.handleRollbackAgentRollout))
 	rec := httptest.NewRecorder()
-	s.handleRollbackAgentRollout(rec, rolloutHTTPRequest(http.MethodPost, "/api/v1/agent-rollouts/ro-1/rollback", `{"reason":"回滚"}`, identity.RoleSecurityAdmin))
-	if rec.Code != http.StatusNotImplemented {
-		t.Fatalf("status = %d, want 501: %s", rec.Code, rec.Body.String())
+	handler.ServeHTTP(rec, rolloutHTTPRequest(http.MethodPost, "/api/v1/agent-rollouts/ro-1/rollback", `{"reason":"回滚"}`, identity.RoleViewer))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", rec.Code)
+	}
+}
+
+func TestRollbackAgentRolloutCreatesReversePlanAndAudits(t *testing.T) {
+	fake := &fakeRolloutAPI{
+		create: rollout.CreateResult{
+			Rollout: inventory.AgentRollout{
+				ID: "ro-2", TargetVersion: "0.4.6", Rollback: true, ParentRolloutID: "ro-1",
+			},
+			ExcludedTargets: 2,
+		},
+		detail: rollout.Detail{
+			Rollout:      inventory.AgentRollout{ID: "ro-2", TargetVersion: "0.4.6", Rollback: true},
+			Waves:        []inventory.RolloutWave{{ID: "w-1", Seq: 1, Percent: 100}},
+			TargetCounts: map[string]int{"pending": 2},
+		},
+	}
+	audits := &fakeAuditStore{}
+	s := &server{rollouts: fake, identity: audits}
+	rec := httptest.NewRecorder()
+	s.handleRollbackAgentRollout(rec, rolloutHTTPRequest(http.MethodPost, "/api/v1/agent-rollouts/ro-1/rollback", `{"reason":"0.5.0 健康检查失败"}`, identity.RoleSecurityAdmin))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if len(fake.createIn) != 1 || fake.createIn[0].RollbackOf != "ro-1" {
+		t.Fatalf("CreateInput = %+v，期望 RollbackOf=ro-1", fake.createIn)
+	}
+	if len(fake.getIDs) != 1 || fake.getIDs[0] != "ro-2" {
+		t.Fatalf("Get 应读取新计划 ro-2: %v", fake.getIDs)
 	}
 	var resp struct {
-		Code string `json:"code"`
+		Rollout      inventory.AgentRollout `json:"rollout"`
+		TargetCounts map[string]int         `json:"target_counts"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Code != "not_implemented" {
-		t.Fatalf("resp = %+v, err = %v", resp, err)
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("响应不是 JSON: %v", err)
 	}
-	if len(fake.createIn) != 0 || len(fake.actionList()) != 0 {
-		t.Fatal("rollback 占位不得创建计划或调用状态动作")
+	if resp.Rollout.ID != "ro-2" || !resp.Rollout.Rollback || resp.TargetCounts["pending"] != 2 {
+		t.Fatalf("响应 = %s", rec.Body.String())
+	}
+	records := audits.recordsSnapshot()
+	if len(records) != 1 || records[0].Action != "agent.rollout.rollback" ||
+		records[0].TargetID != "ro-1" || records[0].Result != "success" {
+		t.Fatalf("audit = %+v", records)
+	}
+	diff := records[0].Diff
+	if diff["reason"] != "0.5.0 健康检查失败" || diff["rollback_rollout_id"] != "ro-2" ||
+		diff["target_version"] != "0.4.6" || diff["excluded_targets"] != 2 {
+		t.Fatalf("audit diff = %+v", diff)
+	}
+}
+
+func TestRollbackAgentRolloutErrorMapping(t *testing.T) {
+	cases := []struct {
+		name   string
+		err    error
+		status int
+		code   string
+		issues string
+	}{
+		{
+			name: "rollback_version_missing",
+			err: &rollout.PreflightError{Issues: []rollout.Issue{{
+				Code: rollout.IssueRollbackVersionMissing, Message: "源计划未配置 rollback_version",
+			}}},
+			status: http.StatusBadRequest,
+			code:   "rollout_preflight_failed",
+			issues: "rollback_version_missing",
+		},
+		{name: "no_verified_targets", err: rollout.ErrNoVerifiedTargets, status: http.StatusConflict, code: "no_verified_targets"},
+		{name: "not_found", err: inventory.ErrNotFound, status: http.StatusNotFound, code: "not_found"},
+		{name: "rollback_unavailable", err: rollout.ErrRollbackUnavailable, status: http.StatusInternalServerError, code: "internal_error"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &server{rollouts: &fakeRolloutAPI{err: tc.err}, identity: &fakeAuditStore{}}
+			rec := httptest.NewRecorder()
+			s.handleRollbackAgentRollout(rec, rolloutHTTPRequest(http.MethodPost, "/api/v1/agent-rollouts/ro-1/rollback", `{"reason":"回滚"}`, identity.RoleSecurityAdmin))
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.status, rec.Body.String())
+			}
+			var resp struct {
+				Code    string `json:"code"`
+				Details struct {
+					Issues []struct {
+						Code string `json:"code"`
+					} `json:"issues"`
+				} `json:"details"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Code != tc.code {
+				t.Fatalf("code = %q, want %q (err=%v)", resp.Code, tc.code, err)
+			}
+			if tc.issues != "" && (len(resp.Details.Issues) != 1 || resp.Details.Issues[0].Code != tc.issues) {
+				t.Fatalf("details.issues = %+v，期望 %s", resp.Details.Issues, tc.issues)
+			}
+		})
 	}
 }

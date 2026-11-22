@@ -1164,27 +1164,46 @@ paths:
       - $ref: '#/components/parameters/RolloutID'
     post:
       operationId: rollbackAgentRollout
-      summary: Roll back a rollout (reserved; returns 501 until rollback plans land)
+      summary: Create a reverse rollout for the source plan's verified targets (reason required)
       description: >-
-        占位路由：回滚计划的服务行为在后续任务实现。当前固定返回
-        501 not_implemented，不会创建计划或修改原计划。
+        为源计划中已 verified 的 target 生成反向计划：target_version 取源计划的
+        rollback_version，单波 100%，rollback=true，parent_rollout_id 指向源计划；
+        响应是新计划的详情。源计划状态不被改写。已撤销/卸载或已在回滚版本的端点
+        被排除；同一源计划在第一个反向计划结束前重复回滚会被 conflicting_rollout
+        预检拒绝。reason 必填并写审计 `agent.rollout.rollback`。
       tags: [agent-rollouts]
       x-permission: endpoints:update
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/AgentRolloutActionRequest' }
       responses:
-        '501':
-          description: not_implemented (rollback plans are not available yet)
+        '200':
+          description: Reverse rollout detail ({rollout, waves, target_counts})
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutDetail' }
+        '400':
+          description: >-
+            invalid_request（缺少/超长 reason）或 rollout_preflight_failed
+            （details.issues，含 rollback_version_missing、artifact_missing、
+            conflicting_rollout 等）
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: >-
+            no_verified_targets（源计划没有可回滚的 verified target）或
+            rollout_conflict
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   # ------------------------------------------------------------------- assets
   /assets:
@@ -6709,16 +6728,22 @@ components:
 
     AgentRolloutScope:
       type: object
-      required: [type, group_ids]
+      required: [type]
       properties:
         type:
           type: string
-          enum: [group]
-          description: 首阶段只支持按设备组选择端点。
+          enum: [group, endpoints]
+          description: >-
+            创建请求只接受 group。endpoints 是计划级回滚内部生成的响应类型，
+            创建 API 显式拒绝。
         group_ids:
           type: array
           minItems: 1
           items: { type: string }
+        endpoint_ids:
+          type: array
+          items: { type: string }
+          description: 仅回滚计划响应携带的创建时端点快照。
 
     AgentRolloutWaveSpec:
       type: object
@@ -6732,7 +6757,7 @@ components:
 
     AgentRollout:
       type: object
-      required: [id, target_version, status, scope, failure_threshold, auto_advance, created_at]
+      required: [id, target_version, status, scope, failure_threshold, auto_advance, rollback, created_at]
       properties:
         id: { type: string }
         target_version: { type: string }
@@ -6748,6 +6773,14 @@ components:
         created_at: { type: string, format: date-time }
         started_at: { type: [string, 'null'], format: date-time }
         completed_at: { type: [string, 'null'], format: date-time }
+        rollback:
+          type: boolean
+          description: >-
+            反向计划标记。rollback=true 的 offer 以 rollback=true 下发，
+            Agent 的降级策略才允许目标版本低于当前版本。
+        parent_rollout_id:
+          type: string
+          description: 生成该反向计划的源计划 ID；普通计划省略。
 
     AgentRolloutWave:
       type: object
@@ -6894,7 +6927,7 @@ components:
         reason:
           type: string
           maxLength: 2000
-          description: pause/abort 必填，只进入审计与返回消息。
+          description: pause/abort/rollback 必填，只进入审计与返回消息。
 
     # ------------------------------------------------------------------ assets
     AssetType:

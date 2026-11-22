@@ -88,8 +88,11 @@ func (s *Service) materializeTarget(ctx context.Context, orgID string, r invento
 		"rollout_id":        r.ID,
 		"rollout_target_id": target.ID,
 	}
-	// 回滚计划目前还没有领域字段（见 Task 17 的 Rollback/ParentRolloutID）；
-	// 该分支落地时必须在 Parameters 追加 rollback="true"，供投递层组装 v2 offer。
+	// 反向计划必须把 rollback="true" 传给投递层：只有携带该参数的 v2 offer
+	// 才被 Agent 的降级策略接受，普通 upgrade 仍拒绝降级。
+	if r.Rollback {
+		parameters["rollback"] = "true"
+	}
 	action, err := s.store.CreateAction(ctx, orgID, runtime.Action{
 		Type:           "upgrade",
 		TargetType:     "endpoint",
