@@ -5,8 +5,8 @@
 // 覆盖：offer(v2/v1) 投递与签名、acknowledged → restarted → Hello 版本匹配
 // verified、FAILED → failed、回滚 offer(rollback=true) → rolled_back。
 //
-// 测试库与 backend/internal/storage/postgres 单测共享（axivow_test），会
-// DROP SCHEMA 后重跑迁移，必须在本地串行执行。
+// 测试使用专用库 axivow_test_agentgrpc（见 rollout_e2e_setup_test.go），
+// 会 DROP SCHEMA 后重跑迁移，与 storage/postgres 的 axivow_test 互不影响。
 //
 // 放在 agentgrpc 包内（外部测试包）而不是 test/integration，是因为 Go 的
 // internal 包可见性规则禁止 test/integration 导入 backend/internal/*；
@@ -17,13 +17,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/x509"
-	"database/sql"
 	"encoding/pem"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
-	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -52,94 +50,6 @@ const (
 	rolloutE2EVersionR = "0.4.6"
 	rolloutE2EMinSrc   = "0.4.0"
 )
-
-func rolloutE2EConfig() postgres.Config {
-	return postgres.Config{
-		Host: "127.0.0.1", Port: 5432, Database: "axivow_test",
-		User: "axivow", Password: "axivow_local_dev", SSLMode: "disable",
-	}
-}
-
-func newRolloutE2EStore(t *testing.T) (*postgres.Store, *sql.DB) {
-	t.Helper()
-	cfg := rolloutE2EConfig()
-	db, err := sql.Open("pgx", cfg.DSN())
-	if err != nil {
-		t.Fatalf("打开测试库连接: %v", err)
-	}
-	if err := db.PingContext(context.Background()); err != nil {
-		db.Close()
-		t.Skipf("跳过：PostgreSQL 测试库不可用: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if _, err := db.ExecContext(context.Background(), `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
-		t.Fatalf("重置测试库: %v", err)
-	}
-	if err := postgres.Migrate(cfg, "../../../migrations"); err != nil {
-		t.Fatalf("迁移测试库: %v", err)
-	}
-	store, err := postgres.New(context.Background(), cfg)
-	if err != nil {
-		t.Fatalf("连接测试库: %v", err)
-	}
-	t.Cleanup(store.Close)
-	return store, db
-}
-
-func writeRolloutReleaseIndex(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	index := `releases:
-  - version: "0.5.0"
-    os: darwin
-    arch: arm64
-    artifact: axivow-agent-0.5.0-darwin-arm64.tar.gz
-    file_sha256: "sha-0.5.0"
-    signing_identity: "e2e"
-    min_agent_version: "0.4.0"
-    min_source_version: "0.4.0"
-    mods_bundle_sha256: ""
-    release_notes: ""
-  - version: "0.4.6"
-    os: darwin
-    arch: arm64
-    artifact: axivow-agent-0.4.6-darwin-arm64.tar.gz
-    file_sha256: "sha-0.4.6"
-    signing_identity: "e2e"
-    min_agent_version: "0.4.0"
-    min_source_version: "0.4.0"
-    mods_bundle_sha256: ""
-    release_notes: ""
-`
-	if err := os.WriteFile(filepath.Join(dir, "release-index.yaml"), []byte(index), 0o600); err != nil {
-		t.Fatalf("写入 release-index: %v", err)
-	}
-	return dir
-}
-
-func seedRolloutEndpoint(t *testing.T, store *postgres.Store, db *sql.DB, hostname, agentVersion, bearerToken string) (endpointID, groupID string) {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := db.ExecContext(ctx, `INSERT INTO organizations (id, name) VALUES ($1, 'e2e') ON CONFLICT DO NOTHING`, rolloutE2EOrgID); err != nil {
-		t.Fatalf("插入组织: %v", err)
-	}
-	group, err := store.CreateEndpointGroup(ctx, rolloutE2EOrgID, inventory.EndpointGroupCreate{Name: "wave-" + hostname})
-	if err != nil {
-		t.Fatalf("CreateEndpointGroup: %v", err)
-	}
-	codeHash := "enroll-" + group.ID + "-" + hostname
-	if _, err := store.CreateEnrollmentToken(ctx, rolloutE2EOrgID, codeHash, "darwin", &group.ID, time.Now().Add(time.Hour), rolloutE2EActorID); err != nil {
-		t.Fatalf("CreateEnrollmentToken: %v", err)
-	}
-	endpoint, err := store.EnrollAgent(ctx, rolloutE2EOrgID, codeHash, inventory.AgentEnrollment{
-		Hostname: hostname, OS: "darwin", Architecture: "arm64", AgentVersion: agentVersion,
-		InstallationID: "inst-" + hostname, TokenHash: identity.HashToken(bearerToken),
-	})
-	if err != nil {
-		t.Fatalf("EnrollAgent: %v", err)
-	}
-	return endpoint.ID, group.ID
-}
 
 // startRolloutControlPlane 启动带真实存储与 rollout 服务的 gRPC 服务端。
 func startRolloutControlPlane(t *testing.T, store *postgres.Store, svc *rollout.Service, signer agentgrpc.PolicySigner, releaseDir string) (*grpc.ClientConn, func()) {
