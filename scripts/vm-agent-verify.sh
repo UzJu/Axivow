@@ -3,7 +3,7 @@
 #
 # 依次检查：
 #   1. SSH 连通性与远端 OS；
-#   2. axivow-agent version；
+#   2. axivow-agent version（可选 --expect-version 断言升级/回滚后的版本）；
 #   3. 守护进程/服务运行；
 #   4. Hook 健康路径（真实执行 hook 子命令并校验 JSON）；
 #   5. helper 进程；
@@ -32,6 +32,7 @@ SERVICE_UNIT="${AXIVOW_VM_SERVICE_UNIT:-}"
 HELPER_PATTERN="${AXIVOW_VM_HELPER_PATTERN:-}"
 RESTART_TIMEOUT="${AXIVOW_VM_RESTART_TIMEOUT:-}"
 NETWORK_PROBE_URL="${AXIVOW_VM_NETWORK_PROBE_URL:-}"
+EXPECT_VERSION="${AXIVOW_VM_EXPECT_VERSION:-}"
 RUN_PURGE=0
 EXTRA_SSH_OPTS=()
 
@@ -48,7 +49,8 @@ AXIVOW_VM_HOST / AXIVOW_VM_USER 提供；密码只允许放在 AXIVOW_VM_PASSWOR
   --port PORT                 SSH 端口，默认 22
   --config FILE               可选 YAML（host/user/port/agent_config/binary/
                               health_file/service_label/service_unit/
-                              helper_pattern/restart_timeout_seconds）
+                              helper_pattern/restart_timeout_seconds/
+                              expect_version）
   --agent-config PATH         远端 /etc/axivow/agent.yaml 路径
   --binary PATH               远端 axivow-agent 路径（默认自动探测）
   --health-file PATH          覆盖健康快照路径
@@ -57,6 +59,7 @@ AXIVOW_VM_HOST / AXIVOW_VM_USER 提供；密码只允许放在 AXIVOW_VM_PASSWOR
   --helper-pattern PATTERN    helper 进程匹配串
   --restart-timeout SECONDS   kill -9 后等待重启的秒数，默认 60
   --network-probe-url URL     purge 后额外 curl 探测的 URL（可选）
+  --expect-version VERSION    断言 axivow-agent version 等于该版本（升级/回滚后核对）
   --purge                     执行真实 purge 并检查服务/单元/网络恢复
   --ssh-opt OPT               追加 ssh 选项（可重复）
   --output-dir DIR            JSON 报告目录，默认 /tmp/axivow-vm-verify-<time>
@@ -162,6 +165,15 @@ while [ "$#" -gt 0 ]; do
 		NETWORK_PROBE_URL="$2"
 		shift 2
 		;;
+	--expect-version)
+		[ "$#" -ge 2 ] || fail_usage "--expect-version 需要参数"
+		EXPECT_VERSION="$2"
+		shift 2
+		;;
+	--expect-version=*)
+		EXPECT_VERSION="${1#*=}"
+		shift
+		;;
 	--purge)
 		RUN_PURGE=1
 		shift
@@ -221,6 +233,7 @@ fi
 [ -n "$HELPER_PATTERN" ] || HELPER_PATTERN="$(config_get helper_pattern)"
 	[ -n "$RESTART_TIMEOUT" ] || RESTART_TIMEOUT="$(config_get restart_timeout_seconds)"
 	[ -n "$NETWORK_PROBE_URL" ] || NETWORK_PROBE_URL="$(config_get network_probe_url)"
+	[ -n "$EXPECT_VERSION" ] || EXPECT_VERSION="$(config_get expect_version)"
 
 PORT="${PORT:-22}"
 AGENT_CONFIG="${AGENT_CONFIG:-/etc/axivow/agent.yaml}"
@@ -317,15 +330,27 @@ check_version() {
 		record fail version "未找到 axivow-agent 可执行文件"
 		return
 	fi
-	local out rc
+	local out line ver
 	out="$("${SSH_CMD[@]}" "$TARGET" "'$BINARY' version" 2>&1)"
 	rc=$?
 	if [ $rc -ne 0 ]; then
 		record fail version "$BINARY version 退出 $rc: $(printf '%s' "$out" | head -c 240)"
 		return
 	fi
-	case "$out" in
-	*"Axivow Agent"*) record pass version "$(printf '%s' "$out" | tr -d '\r' | head -n 1)" ;;
+	line="$(printf '%s' "$out" | tr -d '\r' | head -n 1)"
+	case "$line" in
+	"Axivow Agent "*)
+		if [ -z "$EXPECT_VERSION" ]; then
+			record pass version "$line"
+			return
+		fi
+		ver="$(printf '%s' "${line#Axivow Agent }" | tr -d '[:space:]')"
+		if [ "$ver" = "$EXPECT_VERSION" ]; then
+			record pass version "$line（匹配期望 $EXPECT_VERSION）"
+		else
+			record fail version "$line ≠ 期望版本 $EXPECT_VERSION"
+		fi
+		;;
 	*) record fail version "版本输出不含 Axivow Agent: $(printf '%s' "$out" | head -c 240)" ;;
 	esac
 }

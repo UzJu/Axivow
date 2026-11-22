@@ -1,0 +1,314 @@
+# Agent 升级计划运维手册
+
+本手册面向运维与平台管理员，说明如何用控制面「Agent 升级计划」（rollout）对已签名
+的 Agent 发布做灰度、暂停、中止和计划级回滚。命令与状态码以当前实现的
+`backend/internal/transport/http/agent_rollouts.go`、`agent_rollout_actions.go`、
+`backend/internal/rollout/` 和 `backend/migrations/00089_agent_rollouts.sql` 为准。
+
+> 升级计划只治理**控制面下发的 upgrade offer**。Agent 仍只按控制面物化的 upgrade
+> action 升级，不会自行拉取版本；`offered`、`sent` 都不等于升级成功，只有 target 达到
+> `verified` 才算该端点升级确认完成。
+
+## 1. 前置条件
+
+- Backend API 与 Worker 均已部署并运行。**Worker 必须运行**（compose 中的 `worker`
+  服务，与 API 同一镜像、不同入口），否则 `auto_advance=true` 的计划不会被自动推进。
+- `agent_releases.dir`（默认 `agent-releases`）中的 `release-index.yaml` 同时包含
+  **目标版本**与**回滚版本**的制品，且覆盖计划涉及的所有 OS/架构；制品需带
+  `file_sha256` 与签名。索引由 `scripts/package-agent.sh` 生成。
+- 至少一台端点在控制台显示 `online`（心跳通常 30 秒一次，90 秒未更新视为 `offline`）。
+- 操作者具备 `endpoints:update` 权限：`POST /api/v1/agent-rollouts`、
+  `.../{id}/start|promote|pause|resume|abort|rollback`。
+  只读查看（`GET /api/v1/agent-rollouts`、`.../{id}`、`.../{id}/targets`）需要
+  `endpoints:read`。
+- 本地具备 `curl`、`jq`。下面的命令默认 Backend 地址为
+  `http://127.0.0.1:8000`（测试部署）；仓库示例配置的 `http_addr` 是
+  `0.0.0.0:8080`，请按实际部署修改 `CP`。
+
+## 2. 配置与生效
+
+自动推进由 Backend 配置文件的 `agent_rollout` 段控制（严格 YAML 校验，未知字段启动
+失败；**禁止环境变量覆盖**）：
+
+```yaml
+agent_rollout:
+  scan_interval_seconds: 15
+  advance_interval_seconds: 300
+```
+
+- `scan_interval_seconds`（默认 15，范围 5–300）：Worker 轮询升级计划的周期。
+- `advance_interval_seconds`（默认 300，范围 30–86400）：上一波全部 target 结束后，
+  到激活下一波的最小停留时间。
+- 自动推进只在 `window_start`/`window_end` 之间生效：
+  - `window_start` 之前不推进；
+  - 到 `window_end` 仍未完成 → 自动 `paused`，`pause_reason=window_elapsed`；
+  - 已结束 target 的失败率**严格大于**计划 `failure_threshold` → 自动 `paused`，
+    `pause_reason=failure_threshold_exceeded`。失败率分母为
+    `failed + verified + rolled_back + skipped`，`restarted` 是中间态、不计入。
+- 两值都是部署级容量参数，**修改后重启 Worker**（Axivow 配置不走环境变量）。
+
+## 3. 创建计划（dry-run）
+
+先用同一个请求体做 `dry_run=true` 预览，确认预检通过后再提交真实计划。预览返回
+`{ok, issues, preview}`，`preview` 含 `total`、`by_os`、`by_arch`、`by_version`、
+`excluded_already_on_version`，以及每波的 `{seq, endpoints}`（端点数量，不是端点清单）。
+
+```bash
+CP=http://127.0.0.1:8000
+read -r -s AXIVOW_ADMIN_PASSWORD
+LOGIN=$(jq -n --arg u admin --arg p "$AXIVOW_ADMIN_PASSWORD" \
+  '{username:$u,password:$p}' |
+  curl -fsS -c /tmp/axivow.cookies -H 'Content-Type: application/json' \
+    --data-binary @- "$CP/api/v1/auth/login")
+unset AXIVOW_ADMIN_PASSWORD
+CSRF=$(jq -r '.csrf_token' <<<"$LOGIN")
+
+GROUP_ID=$(curl -fsS -b /tmp/axivow.cookies "$CP/api/v1/endpoint-groups" | jq -r '.items[0].id')
+jq -n --arg g "$GROUP_ID" '{
+  target_version: "0.5.0",
+  scope: {type: "group", group_ids: [$g]},
+  waves: [{percent: 10}, {percent: 40}, {percent: 50}],
+  failure_threshold: 0.1,
+  auto_advance: false,
+  window_start: "2026-11-23T01:00:00Z",
+  window_end: "2026-11-23T05:00:00Z",
+  rollback_version: "0.4.6",
+  dry_run: true
+}' >/tmp/agent-rollout.json
+
+curl -fsS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
+  -H 'Content-Type: application/json' --data-binary @/tmp/agent-rollout.json \
+  "$CP/api/v1/agent-rollouts"
+```
+
+`scope` 支持三种类型（`scope.type`）：
+
+| type | 字段 | 说明 |
+| --- | --- | --- |
+| `group` | `group_ids: [uuid, ...]` | 按设备组选择，`group_ids` 不能为空 |
+| `labels` | `match: {k:v, ...}` | 按端点标签匹配，1–10 个键值，键值各 ≤64 字符 |
+| `percent` | `percent: 1..100` | 按目标版本做稳定哈希抽样（同一版本+端点固定分桶） |
+
+`waves` 为 `[{percent}]` 数组，1–20 波，每波 `(0,100]`，总和不得超过 100（最后一波
+取剩余端点）。检查预检结果后生成真实请求再提交：
+
+```bash
+jq '.dry_run = false' /tmp/agent-rollout.json >/tmp/agent-rollout.real.json
+CREATED=$(curl -fsS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
+  -H 'Content-Type: application/json' --data-binary @/tmp/agent-rollout.real.json \
+  "$CP/api/v1/agent-rollouts")
+# 创建响应为 {ok, issues, preview, rollout}；计划 ID 在 rollout.id
+ROLLOUT_ID=$(jq -r '.rollout.id' <<<"$CREATED")
+```
+
+创建成功的计划状态是 `active` 但 `started_at` 为空，第一波为 `pending`；`start` 之后才
+真正开始第一波。创建会写审计 `agent.rollout.create`。
+
+## 4. 推进 / 暂停 / 恢复 / 中止
+
+所有动作返回刷新后的计划详情 `{rollout, waves, target_counts}`，HTTP 200：
+
+| 动作 | 端点 | 请求体 |
+| --- | --- | --- |
+| 开始第一波 | `POST /api/v1/agent-rollouts/{id}/start` | 可空 |
+| 推进下一波 | `POST /api/v1/agent-rollouts/{id}/promote` | 可空 |
+| 暂停 | `POST /api/v1/agent-rollouts/{id}/pause` | `{"reason":"..."}` 必填 |
+| 恢复 | `POST /api/v1/agent-rollouts/{id}/resume` | 可空 |
+| 中止 | `POST /api/v1/agent-rollouts/{id}/abort` | `{"reason":"..."}` 必填 |
+| 计划级回滚 | `POST /api/v1/agent-rollouts/{id}/rollback` | `{"reason":"..."}` 必填 |
+
+```bash
+curl -fsS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
+  -X POST "$CP/api/v1/agent-rollouts/$ROLLOUT_ID/start"
+```
+
+- `promote` 要求当前波 target 全部终态，否则返回 409 `rollout_conflict`（当前波仍有非
+  终态 target）；最后一波全部终态后 `promote` 使计划 `completed`。
+- `pause`/`abort` 的 `reason` 上限 2000 字符；暂停审计为 `agent.rollout.pause`，
+  中止为 `agent.rollout.abort`。
+- 自动计划由 Worker 推进；手动 `promote` 仍可用，可跳过 `advance_interval_seconds`
+  的停留等待，但**不会绕过**失败率阈值与窗口检查。
+
+## 5. 计划级回滚
+
+计划级回滚为源计划中**已 `verified`** 的 target 生成一个新计划：目标版本取源计划的
+`rollback_version`，单波 100%，`rollback=true`，`parent_rollout_id` 指向源计划。源计划
+状态不被隐式改写。返回的是新计划的详情 `{rollout, waves, target_counts}`（HTTP 200），
+随后必须对新计划 `start` 才会投递回滚 offer。
+
+```bash
+NEW=$(curl -fsS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
+  -H 'Content-Type: application/json' \
+  -d '{"reason":"0.5.0 在 macOS 上启动失败率过高"}' \
+  "$CP/api/v1/agent-rollouts/$ROLLOUT_ID/rollback")
+RB_ID=$(jq -r '.rollout.id' <<<"$NEW")
+jq -e '.rollout.rollback == true and .rollout.parent_rollout_id != null' <<<"$NEW"
+
+curl -fsS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
+  -X POST "$CP/api/v1/agent-rollouts/$RB_ID/start"
+```
+
+预检失败统一返回 HTTP 400 顶层 `code=rollout_preflight_failed`，具体原因在
+`details.issues[].code`；只有「无可回滚端点」和状态冲突单独成码：
+
+| 情况 | HTTP | 顶层 code | 处理 |
+| --- | --- | --- | --- |
+| 源计划未配置 `rollback_version` | 400 | `rollout_preflight_failed` | `details.issues[].code=rollback_version_missing`；创建计划时补 `rollback_version` |
+| 回滚目标版本缺制品等预检失败 | 400 | `rollout_preflight_failed` | `details.issues` 列出 `artifact_missing`/`rollback_version_missing` 等；补齐制品或修复索引后重试 |
+| 端点仍属于另一个非终态计划 | 400 | `rollout_preflight_failed` | `details.issues[].code=conflicting_rollout`；等冲突计划结束后重试 |
+| 源计划没有可回滚的 verified target | 409 | `no_verified_targets` | 端点已撤销/卸载或已在回滚版本，确认存在 verified target |
+| 并发/状态冲突 | 409 | `rollout_conflict` | 刷新计划状态后重试 |
+
+回滚 `reason` 必填并写审计 `agent.rollout.rollback`（diff 含 `reason`、新计划 ID、
+`target_version`、`excluded_targets`）。
+
+## 6. 只读核查 SQL
+
+在部署机执行（compose 的 `postgres` 服务、库 `axivow`、用户 `axivow`）：
+
+```bash
+docker compose -f deployments/docker/compose.yaml exec -T postgres \
+  psql -U axivow -d axivow -c \
+  "SELECT id, target_version, rollback_version, status, auto_advance, pause_reason,
+          started_at, completed_at
+   FROM agent_rollouts ORDER BY created_at DESC LIMIT 10;"
+
+docker compose -f deployments/docker/compose.yaml exec -T postgres \
+  psql -U axivow -d axivow -c \
+  "SELECT w.rollout_id, w.seq, w.status, w.percent,
+          count(*) FILTER (WHERE t.status='verified') AS verified,
+          count(*) FILTER (WHERE t.status='failed')   AS failed,
+          count(*) FILTER (WHERE t.status='skipped')  AS skipped
+   FROM agent_rollout_waves w
+   JOIN agent_rollout_targets t ON t.wave_id = w.id
+   WHERE w.rollout_id = '$ROLLOUT_ID'
+   GROUP BY w.rollout_id, w.seq, w.status, w.percent ORDER BY w.seq;"
+
+docker compose -f deployments/docker/compose.yaml exec -T postgres \
+  psql -U axivow -d axivow -c \
+  "SELECT created_at, actor_type, action, target_id, result, diff
+   FROM audit_records WHERE action LIKE 'agent.rollout.%'
+   ORDER BY created_at DESC LIMIT 20;"
+```
+
+这三条都是只读查询。`audit_records` 是 append-only；Worker 自动推进写
+`agent.rollout.promote`/`agent.rollout.complete`/`agent.rollout.pause`，`actor_type` 为
+`system`。
+
+## 7. 指标
+
+`GET /metrics` 为根路径、**无会话认证**的部署级聚合（每次抓取直接查库）。生产必须由
+NGINX 等反向代理限制到运维网段，不在应用层做匿名权限模型。
+
+```bash
+curl -fsS "$CP/metrics" | grep -E '^agent_rollout_'
+```
+
+关注：
+
+- `agent_rollout_targets{status="failed"}`：失败端点数。
+- `agent_rollout_paused{reason="failure_threshold_exceeded"}`：失败率触发暂停的计划数。
+- `agent_rollout_upgrade_seconds{quantile="0.95"}`：升级耗时 P95（秒）。
+
+完整指标名：`agent_rollout_rollouts{status}`、`agent_rollout_targets{status}`、
+`agent_rollout_waves{status}`、`agent_rollout_paused{reason}`、
+`agent_rollout_upgrade_seconds{quantile="0.5"|"0.95"}`、`agent_rollout_upgrade_seconds_max`、
+`agent_rollout_upgrade_verified_total`。
+
+`agent_rollout_paused{reason}` 标签有界：只有系统写入的 `failure_threshold_exceeded`、
+`window_elapsed` 保留原值，管理员自定义备注一律合并为 `manual`。查询数据库失败时
+端点返回 **503 `metrics_unavailable`**，不会输出全 0 伪装成功——**看到 503 不能当成 0
+健康**。
+
+## 8. 排障
+
+### 8.1 预检错误码（`details.issues[].code`）
+
+| code | 含义 | 处理 |
+| --- | --- | --- |
+| `no_selected_endpoints` | 范围过滤后没有可升级端点 | 调整 `scope` 或先让端点上线/升级 |
+| `artifact_missing` | 目标版本缺少某些 OS/架构制品（`endpoint_ids` 列出受影响端点） | 用 `package-agent.sh` 补齐制品 |
+| `below_min_source_version` | 端点版本低于目标版本要求的 `min_source_version` | 先升级到允许的中间版本 |
+| `already_on_version` | 端点已不低于目标版本（普通升级不允许降级） | 从范围排除或改用计划级回滚 |
+| `conflicting_rollout` | 端点已属于另一个非终态计划 | 等冲突计划结束后重试 |
+| `release_index_invalid` | 索引缺失目标版本或 `target_version` 为空 | 检查 `release-index.yaml` |
+| `rollback_version_missing` | 回滚版本缺制品或源计划未配 `rollback_version` | 补齐制品/配置 |
+
+### 8.2 常见现象
+
+| 现象 | 检查 | 处理 |
+| --- | --- | --- |
+| 自动计划不推进 | Worker 进程是否运行；`auto_advance=true`；`started_at` 非空；当前时间在窗口内；当前波次是否仍有非终态 target；`advance_interval_seconds` 停留是否未到 | 启动 Worker；修正窗口/计划；等待 target 终态 |
+| 计划停在 `paused` | `pause_reason` 与审计 `agent.rollout.pause` | `window_elapsed`：调整窗口后 `resume`；`failure_threshold_exceeded`：先处理失败端点，再决定 `resume` 或计划级回滚 |
+| 端点一直 `offered` | Agent 是否在线；offer TTL（`agent.upgrade_offer_ttl`，默认 24h）；gRPC 连接；能力 `agent:upgrade_offer_v2` | 恢复连接；长期离线时 target 会停在 `offered`，需恢复连接或 `abort`；重连后过期 offer 由 Agent 报 `EXPIRED`，target 置 `failed`（`error_code=offer_expired`） |
+| target `failed` | `error_code`/`error_detail`；Agent 日志 `/var/log/axivow-agent.log`；release index 的 SHA/签名 | 修复制品或端点后重新创建计划 |
+| 回滚 400/409 | `rollback_version_missing`、`rollout_preflight_failed`、`no_verified_targets`、`conflicting_rollout` | 见 §5 表 |
+| `/metrics` 503 | 数据库连通性；API/Worker 日志 | 修复数据库后重试，不接受全 0 |
+
+### 8.3 offer 未投递（withheld）原因
+
+控制面在签名/发送 upgrade offer 前会复核，命中以下情况时 target 保持非终态、日志记录
+未投递原因：
+
+- **回滚 offer 缺少 v2 能力**：`回滚 offer 需要端点能力 agent:upgrade_offer_v2，未投递`。
+  v1 载荷无语义表达降级，旧 Agent 会因版本不升反降而拒绝，因此不回退到 v1。
+- **计划已不再活跃**：`升级计划 <id> 状态为 <status>，已不再投递 upgrade offer`
+  （计划已 `completed`/`aborted`/等）。
+- **target 已终态或已跳过**：`升级计划 <id> 的端点目标状态为 <status>，未投递 upgrade offer`。
+
+### 8.4 target / 计划状态
+
+- target：`pending → offered → acknowledged → downloading → applying → restarted →
+  verified`；失败 `failed`；Agent 回退旧版本报 `rolled_back`；计划 `abort` 时未开始的
+  `pending` target 置 `skipped`；offer 过期报 `failed`（`error_code=offer_expired`）。
+- 计划：`active`（创建后未 `start` 时 `started_at` 为空）、`paused`、`completed`、
+  `aborted`。计划级回滚不改变源计划状态，而是新建 `rollback=true` 的反向计划。
+- `rolled_back` 结局：Agent 重启后发现实际运行版本不等于升级目标（`ConsumePending`
+  不匹配），回报 `ROLLED_BACK`，target 置 `rolled_back` 且 `error_code` 至少为
+  `rolled_back`。
+
+## 9. 演练清单（可复制，测试环境专用）
+
+> 演练期间**不得在生产组织执行**。所有失败状态按实际记录，未验证项写「未确认」，
+> 不能视为通过。
+
+1. 备份 `agent-releases/release-index.yaml`，确认目标版本与回滚版本制品都存在。
+2. 两台测试 VM 在线（控制台 `online`，心跳 90 秒内）。
+3. 登录并保存 `CSRF`（§3 的登录命令）。
+4. 创建 `dry_run=true` 的两波计划，记录预检通过和端点计数。
+5. 生成真实 body 并提交：
+   ```bash
+   jq '.dry_run = false' /tmp/agent-rollout.json >/tmp/agent-rollout.real.json
+   CREATED=$(curl -fsS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
+     -H 'Content-Type: application/json' --data-binary @/tmp/agent-rollout.real.json \
+     "$CP/api/v1/agent-rollouts")
+   ROLLOUT_ID=$(jq -r '.rollout.id' <<<"$CREATED")
+   ```
+6. `start`；用 §6 的 SQL 确认第一波 `active`、target 从 `offered` 到 `verified`。
+7. 手动 `promote`；确认第二波 `active` 且第一波 `completed`。
+8. 开启 `auto_advance=true` 的新计划（窗口 10 分钟、`advance_interval_seconds=60`
+   的测试配置），确认 Worker 在窗口内自动推进、窗口结束后 `paused(window_elapsed)`。
+9. 失败演练：在**测试** release 目录篡改一台端点对应制品的 `file_sha256`，创建
+   `failure_threshold=0` 的计划；确认该端点 `failed`、计划自动暂停、`audit_records`
+   有 `agent.rollout.pause`、日志有「Agent 灰度计划自动暂停」、`/metrics` 的 paused
+   计数增加。
+10. 回滚演练：对已 `verified` 端点调用 `.../{id}/rollback`（带 reason），`start`
+    反向计划，确认端点版本回落并再次 `verified`；SQL 确认 `rollback=true`、
+    `parent_rollout_id` 正确。
+11. 清理：`abort` 剩余计划（带 reason），恢复 release index，撤销测试端点或重装
+    Agent，删除 `/tmp/axivow.cookies`、`/tmp/agent-rollout*.json`。
+
+VM 侧版本核对（升级前后各跑一次，记录报告路径与版本；密码只从
+`AXIVOW_VM_PASSWORD` 或 SSH 密钥读取，不写入文档或仓库）：
+
+```bash
+export AXIVOW_VM_HOST=10.211.55.9
+export AXIVOW_VM_USER=kye
+scripts/vm-agent-verify.sh --host "$AXIVOW_VM_HOST" --user "$AXIVOW_VM_USER" \
+  --agent-config /etc/axivow/agent.yaml \
+  --service-label com.axivow.agent \
+  --expect-version 0.5.0
+```
+
+`--expect-version` 会断言 `axivow-agent version` 输出与给定版本一致；不带该参数时只记录
+版本。Linux/Windows 换成各自的 `--service-unit`（如 `axivow-agent.service`）执行同一脚本。
