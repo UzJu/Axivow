@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -21,6 +22,8 @@ var (
 	// ErrDuplicate 表示计划级重复冲突（例如同一目标版本已存在进行中计划）。
 	// Part 1 当前不产生该错误；保留稳定哨兵供计划去重与 HTTP 契约映射。
 	ErrDuplicate = errors.New("rollout: duplicate rollout")
+	// ErrScopeUnavailable 表示部署未装配 labels/percent scope 的候选查询存储。
+	ErrScopeUnavailable = errors.New("rollout: scope store is not configured")
 )
 
 // MaxPauseReasonLength bounds pause/abort reasons; REST 层也必须拒绝超长值。
@@ -73,6 +76,9 @@ type Service struct {
 	// rollback 是计划级回滚所需的可选持久化能力；store 实现 RollbackStore
 	// 时自动注入，测试可用 WithRollbackStore 覆盖。
 	rollback RollbackStore
+	// scope 是 labels/percent scope 的候选端点查询能力；store 实现 ScopeStore
+	// 时自动注入，测试可用 WithScopeStore 覆盖。
+	scope ScopeStore
 	// metrics 是部署级指标聚合能力；store 实现 MetricsStore 时自动注入，
 	// 测试可用 WithMetricsStore 覆盖。
 	metrics MetricsStore
@@ -87,6 +93,9 @@ func NewService(store Store, releases ReleaseLoader, opts ...Option) *Service {
 	}
 	if rb, ok := store.(RollbackStore); ok {
 		s.rollback = rb
+	}
+	if sc, ok := store.(ScopeStore); ok {
+		s.scope = sc
 	}
 	if ms, ok := store.(MetricsStore); ok {
 		s.metrics = ms
@@ -103,27 +112,21 @@ func (in CreateInput) validate() error {
 	if strings.TrimSpace(in.TargetVersion) == "" {
 		return fmt.Errorf("%w: target_version 必填", ErrInvalidInput)
 	}
+	// endpoints 只允许回滚分支内部使用；创建 API 的 Rollback 恒为 false。
+	if err := ValidateScope(in.Scope, in.Rollback); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
 	switch in.Scope.Type {
-	case inventory.ScopeTypeEndpoints:
-		// 内部类型：只有回滚分支（Rollback=true）可以携带显式的端点 ID。
-		if !in.Rollback {
-			return fmt.Errorf("%w: scope.type=endpoints 仅用于内部回滚计划", ErrInvalidInput)
-		}
-		if len(in.Scope.EndpointIDs) == 0 {
-			return fmt.Errorf("%w: endpoint_ids 不能为空", ErrInvalidInput)
-		}
-		for _, endpointID := range in.Scope.EndpointIDs {
-			if strings.TrimSpace(endpointID) == "" {
-				return fmt.Errorf("%w: endpoint_ids 不允许空值", ErrInvalidInput)
-			}
-		}
-	default:
-		if in.Scope.Type != "group" || len(in.Scope.GroupIDs) == 0 {
-			return fmt.Errorf("%w: P1 只支持 scope.type=group 且 group_ids 非空", ErrInvalidInput)
-		}
+	case inventory.ScopeTypeGroup:
 		for _, groupID := range in.Scope.GroupIDs {
 			if strings.TrimSpace(groupID) == "" {
 				return fmt.Errorf("%w: group_ids 不允许空值", ErrInvalidInput)
+			}
+		}
+	case inventory.ScopeTypeEndpoints:
+		for _, endpointID := range in.Scope.EndpointIDs {
+			if strings.TrimSpace(endpointID) == "" {
+				return fmt.Errorf("%w: endpoint_ids 不允许空值", ErrInvalidInput)
 			}
 		}
 	}
@@ -154,7 +157,7 @@ func (s *Service) preflight(ctx context.Context, orgID string, in CreateInput) (
 	if err := in.validate(); err != nil {
 		return nil, PreflightResult{}, err
 	}
-	endpoints, err := s.scopeEndpoints(ctx, orgID, in)
+	endpoints, eligible, err := s.scopeEndpoints(ctx, orgID, in)
 	if err != nil {
 		return nil, PreflightResult{}, err
 	}
@@ -174,6 +177,17 @@ func (s *Service) preflight(ctx context.Context, orgID string, in CreateInput) (
 		Endpoints:       endpoints,
 		ActiveTargets:   active,
 	})
+	// labels/percent 在快照查询中已排除已在目标版本的端点；排除后没有任何
+	// 候选时用 already_on_version 明确表达“范围内无可升级端点”，避免创建
+	// 一个空计划。目标版本本身无效时只报 release_index_invalid。
+	if (in.Scope.Type == inventory.ScopeTypeLabels || in.Scope.Type == inventory.ScopeTypePercent) &&
+		eligible == 0 && !hasIssueCode(result.Issues, IssueReleaseIndexInvalid) {
+		result.Issues = append(result.Issues, Issue{
+			Code: IssueAlreadyOnVersion,
+			Message: fmt.Sprintf("范围内没有可升级端点（已在目标版本 %s 或不符合范围）",
+				in.TargetVersion),
+		})
+	}
 	waves, err := ComputeWaves(endpoints, in.Waves)
 	if err != nil {
 		return nil, PreflightResult{}, err
@@ -182,26 +196,69 @@ func (s *Service) preflight(ctx context.Context, orgID string, in CreateInput) (
 	return endpoints, result, nil
 }
 
-// scopeEndpoints 解析 scope 的创建时端点快照。endpoints scope 是回滚内部
-// 类型：端点已删除/不属于本组织时返回 ErrInvalidInput，不能静默当成可通过。
-func (s *Service) scopeEndpoints(ctx context.Context, orgID string, in CreateInput) ([]inventory.Endpoint, error) {
-	if in.Scope.Type != inventory.ScopeTypeEndpoints {
-		return s.store.ListGroupEndpoints(ctx, orgID, in.Scope.GroupIDs)
+func hasIssueCode(issues []Issue, code IssueCode) bool {
+	for _, issue := range issues {
+		if issue.Code == code {
+			return true
+		}
 	}
+	return false
+}
+
+// scopeEndpoints 解析 scope 的创建时端点快照，并返回 percent 哈希过滤前的
+// 候选数（group/endpoints 类型等于快照长度）。endpoints scope 是回滚内部
+// 类型：端点已删除/不属于本组织时返回 ErrInvalidInput，不能静默当成可通过。
+func (s *Service) scopeEndpoints(ctx context.Context, orgID string, in CreateInput) ([]inventory.Endpoint, int, error) {
+	switch in.Scope.Type {
+	case inventory.ScopeTypeLabels, inventory.ScopeTypePercent:
+		return s.scopeSnapshot(ctx, orgID, in)
+	case inventory.ScopeTypeEndpoints:
+		return s.endpointSnapshot(ctx, orgID, in)
+	default:
+		endpoints, err := s.store.ListGroupEndpoints(ctx, orgID, in.Scope.GroupIDs)
+		return endpoints, len(endpoints), err
+	}
+}
+
+// scopeSnapshot 读取 labels/percent 的候选端点（存储已排除已撤销/卸载和已在
+// 目标版本的端点），按 endpoint_id 升序稳定排序；percent 再按稳定哈希过滤。
+func (s *Service) scopeSnapshot(ctx context.Context, orgID string, in CreateInput) ([]inventory.Endpoint, int, error) {
+	if s.scope == nil {
+		return nil, 0, ErrScopeUnavailable
+	}
+	endpoints, err := s.scope.ListEndpointsForScope(ctx, orgID, in.TargetVersion, in.Scope)
+	if err != nil {
+		return nil, 0, err
+	}
+	sort.Slice(endpoints, func(i, j int) bool { return endpoints[i].ID < endpoints[j].ID })
+	eligible := len(endpoints)
+	if in.Scope.Type != inventory.ScopeTypePercent {
+		return endpoints, eligible, nil
+	}
+	selected := make([]inventory.Endpoint, 0, eligible)
+	for _, ep := range endpoints {
+		if PercentSelected(in.TargetVersion, ep.ID, in.Scope.Percent) {
+			selected = append(selected, ep)
+		}
+	}
+	return selected, eligible, nil
+}
+
+func (s *Service) endpointSnapshot(ctx context.Context, orgID string, in CreateInput) ([]inventory.Endpoint, int, error) {
 	if s.rollback == nil {
-		return nil, ErrRollbackUnavailable
+		return nil, 0, ErrRollbackUnavailable
 	}
 	endpoints, err := s.rollback.ListEndpointsByIDs(ctx, orgID, in.Scope.EndpointIDs)
 	if errors.Is(err, inventory.ErrNotFound) {
-		return nil, fmt.Errorf("%w: endpoints scope 含不存在或已删除端点", ErrInvalidInput)
+		return nil, 0, fmt.Errorf("%w: endpoints scope 含不存在或已删除端点", ErrInvalidInput)
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if len(endpoints) != len(in.Scope.EndpointIDs) {
-		return nil, fmt.Errorf("%w: endpoints scope 端点快照数量与请求不一致", ErrInvalidInput)
+		return nil, 0, fmt.Errorf("%w: endpoints scope 端点快照数量与请求不一致", ErrInvalidInput)
 	}
-	return endpoints, nil
+	return endpoints, len(endpoints), nil
 }
 
 func (s *Service) orderedReleases() ([]inventory.AgentRelease, error) {

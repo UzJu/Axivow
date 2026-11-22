@@ -6732,18 +6732,79 @@ components:
       properties:
         type:
           type: string
-          enum: [group, endpoints]
+          enum: [group, labels, percent, endpoints]
           description: >-
-            创建请求只接受 group。endpoints 是计划级回滚内部生成的响应类型，
-            创建 API 显式拒绝。
+            创建时快照的范围类型。创建请求只接受 group/labels/percent；
+            endpoints 是计划级回滚内部生成的响应类型，创建 API 显式拒绝。
         group_ids:
           type: array
           minItems: 1
           items: { type: string }
+        match:
+          type: object
+          additionalProperties: { type: string }
+          description: >-
+            labels 范围要求的设备组标签键值；端点所属组的 labels 必须包含
+            全部键值（1-10 对，键值均不超过 64 字符）。
+        percent:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: >-
+            percent 范围的选择比例；按 target_version + endpoint_id 的稳定
+            SHA-256 哈希选桶，同一版本与端点始终落在同一桶。
         endpoint_ids:
           type: array
           items: { type: string }
           description: 仅回滚计划响应携带的创建时端点快照。
+
+    AgentRolloutCreateScope:
+      description: >-
+        创建请求的范围。三种类型互斥，创建后不可修改；已在目标版本的端点
+        从快照中排除。
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [type, group_ids]
+          properties:
+            type: { type: string, const: group }
+            group_ids:
+              type: array
+              minItems: 1
+              items: { type: string }
+          example:
+            type: group
+            group_ids: ['00000000-0000-4000-8000-0000000000aa']
+        - type: object
+          additionalProperties: false
+          required: [type, match]
+          properties:
+            type: { type: string, const: labels }
+            match:
+              type: object
+              minProperties: 1
+              maxProperties: 10
+              propertyNames: { minLength: 1, maxLength: 64 }
+              additionalProperties:
+                type: string
+                minLength: 1
+                maxLength: 64
+              description: 设备组 labels 必须包含全部键值才入选。
+          example:
+            type: labels
+            match: { env: prod, region: us-east }
+        - type: object
+          additionalProperties: false
+          required: [type, percent]
+          properties:
+            type: { type: string, const: percent }
+            percent:
+              type: integer
+              minimum: 1
+              maximum: 100
+          example:
+            type: percent
+            percent: 10
 
     AgentRolloutWaveSpec:
       type: object
@@ -6843,7 +6904,7 @@ components:
       required: [target_version, scope, waves, failure_threshold]
       properties:
         target_version: { type: string }
-        scope: { $ref: '#/components/schemas/AgentRolloutScope' }
+        scope: { $ref: '#/components/schemas/AgentRolloutCreateScope' }
         waves:
           type: array
           minItems: 1

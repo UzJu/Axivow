@@ -56,8 +56,27 @@ func (s *server) registerAgentRolloutRoutes(mux *http.ServeMux) {
 }
 
 type rolloutScopeDTO struct {
-	Type     string   `json:"type"`
-	GroupIDs []string `json:"group_ids"`
+	Type     string            `json:"type"`
+	GroupIDs []string          `json:"group_ids"`
+	Match    map[string]string `json:"match"`
+	Percent  int               `json:"percent"`
+}
+
+// toDomain narrows the DTO to the domain scope. Unknown JSON fields are already
+// rejected by decodeJSON; scope type rules live in rollout.ValidateScope.
+func (s rolloutScopeDTO) toDomain() inventory.RolloutScope {
+	scope := inventory.RolloutScope{
+		Type:     s.Type,
+		GroupIDs: append([]string(nil), s.GroupIDs...),
+		Percent:  s.Percent,
+	}
+	if len(s.Match) > 0 {
+		scope.Match = make(map[string]string, len(s.Match))
+		for k, v := range s.Match {
+			scope.Match[k] = v
+		}
+	}
+	return scope
 }
 
 type rolloutWaveSpecDTO struct {
@@ -110,8 +129,10 @@ func (req rolloutCreateRequest) validate() string {
 	if strings.TrimSpace(req.TargetVersion) == "" {
 		return "缺少 target_version"
 	}
-	if req.Scope.Type != "group" || len(req.Scope.GroupIDs) == 0 {
-		return "scope 必须是 group 且至少包含一个 group_id"
+	// 创建 API 不暴露内部 endpoints scope；group/labels/percent 的字段规则
+	// 与内部回滚校验共用 rollout.ValidateScope，避免两处语义漂移。
+	if err := rollout.ValidateScope(req.Scope.toDomain(), false); err != nil {
+		return err.Error()
 	}
 	if len(req.Waves) == 0 {
 		return "waves 不能为空"
@@ -152,7 +173,7 @@ func parseRolloutTime(raw string) (time.Time, bool) {
 func (req rolloutCreateRequest) toInput() rollout.CreateInput {
 	in := rollout.CreateInput{
 		TargetVersion:    strings.TrimSpace(req.TargetVersion),
-		Scope:            inventory.RolloutScope{Type: req.Scope.Type, GroupIDs: append([]string(nil), req.Scope.GroupIDs...)},
+		Scope:            req.Scope.toDomain(),
 		FailureThreshold: req.FailureThreshold,
 		AutoAdvance:      req.AutoAdvance,
 		RollbackVersion:  strings.TrimSpace(req.RollbackVersion),
