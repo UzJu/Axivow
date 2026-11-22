@@ -1,0 +1,203 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/UzJu/Axivow/backend/internal/inventory"
+)
+
+func agentRolloutTestSetup(t *testing.T) (*Store, context.Context, string) {
+	t.Helper()
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-000000000009"
+	bootstrapOrg(ctx, t, store, orgID, "org-rollout", "admin")
+	return store, ctx, orgID
+}
+
+func seedRolloutEndpoint(t *testing.T, store *Store, ctx context.Context, orgID, hostname, osName, arch, version string) string {
+	t.Helper()
+	ep, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: hostname, OS: osName, Architecture: arch, Status: inventory.EndpointOnline,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+	if _, err := store.pool.Exec(ctx, `
+INSERT INTO agent_installations (organization_id, endpoint_id, installation_id, agent_version, token_hash)
+VALUES ($1, $2, $3, $4, $5)`,
+		orgID, ep.ID, "installation-"+hostname, version, "hash-"+hostname); err != nil {
+		t.Fatalf("插入安装记录: %v", err)
+	}
+	return ep.ID
+}
+
+func seedRollout(t *testing.T, store *Store, ctx context.Context, orgID string, endpoints []string) inventory.AgentRollout {
+	t.Helper()
+	rollout := inventory.AgentRollout{
+		TargetVersion:    "0.5.0",
+		RollbackVersion:  "0.4.6",
+		Status:           inventory.RolloutActive,
+		Scope:            inventory.RolloutScope{Type: "group", GroupIDs: []string{"00000000-0000-4000-8000-0000000000aa"}},
+		FailureThreshold: 0.1,
+		CreatedBy:        "",
+	}
+	waves := []inventory.RolloutWave{
+		{Seq: 1, Percent: 50, Status: inventory.WavePending},
+		{Seq: 2, Percent: 50, Status: inventory.WavePending},
+	}
+	var drafts []inventory.RolloutTargetDraft
+	for i, endpointID := range endpoints {
+		drafts = append(drafts, inventory.RolloutTargetDraft{
+			WaveSeq: i%2 + 1, EndpointID: endpointID, OS: "darwin", Arch: "arm64", FromVersion: "0.4.6",
+		})
+	}
+	created, err := store.CreateRollout(ctx, orgID, rollout, waves, drafts)
+	if err != nil {
+		t.Fatalf("CreateRollout: %v", err)
+	}
+	return created
+}
+
+func TestCreateRolloutPersistsWavesAndTargets(t *testing.T) {
+	store, ctx, orgID := agentRolloutTestSetup(t)
+	ep1 := seedRolloutEndpoint(t, store, ctx, orgID, "host-1", "darwin", "arm64", "0.4.6")
+	ep2 := seedRolloutEndpoint(t, store, ctx, orgID, "host-2", "linux", "amd64", "0.4.6")
+	created := seedRollout(t, store, ctx, orgID, []string{ep1, ep2})
+
+	if created.ID == "" || created.Status != inventory.RolloutActive {
+		t.Fatalf("创建结果不完整: %+v", created)
+	}
+	if created.Scope.Type != "group" || len(created.Scope.GroupIDs) != 1 {
+		t.Fatalf("scope 未正确往返: %+v", created.Scope)
+	}
+	if created.FailureThreshold != 0.1 {
+		t.Fatalf("failure_threshold = %v，期望 0.1", created.FailureThreshold)
+	}
+	waves, err := store.ListRolloutWaves(ctx, orgID, created.ID)
+	if err != nil {
+		t.Fatalf("ListRolloutWaves: %v", err)
+	}
+	if len(waves) != 2 || waves[0].Seq != 1 || waves[1].Seq != 2 {
+		t.Fatalf("波次不完整: %+v", waves)
+	}
+	targets, _, err := store.ListRolloutTargets(ctx, orgID, created.ID, inventory.RolloutTargetFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("ListRolloutTargets: %v", err)
+	}
+	if len(targets) != 2 {
+		t.Fatalf("target 数量 = %d，期望 2", len(targets))
+	}
+	for _, target := range targets {
+		if target.Status != inventory.RolloutTargetPending || target.WaveID == "" {
+			t.Fatalf("target 初始状态错误: %+v", target)
+		}
+	}
+}
+
+func TestCreateRolloutRejectsSecondActiveTargetForEndpoint(t *testing.T) {
+	store, ctx, orgID := agentRolloutTestSetup(t)
+	ep := seedRolloutEndpoint(t, store, ctx, orgID, "host-1", "darwin", "arm64", "0.4.6")
+	seedRollout(t, store, ctx, orgID, []string{ep})
+
+	_, err := store.CreateRollout(ctx, orgID, inventory.AgentRollout{
+		TargetVersion: "0.6.0", Status: inventory.RolloutActive,
+		Scope:            inventory.RolloutScope{Type: "group", GroupIDs: []string{"g"}},
+		FailureThreshold: 0.2,
+	}, []inventory.RolloutWave{{Seq: 1, Percent: 100, Status: inventory.WavePending}},
+		[]inventory.RolloutTargetDraft{{WaveSeq: 1, EndpointID: ep, OS: "darwin", Arch: "arm64", FromVersion: "0.4.6"}})
+	if !errors.Is(err, inventory.ErrRolloutConflict) {
+		t.Fatalf("err = %v，期望 ErrRolloutConflict", err)
+	}
+}
+
+func TestApplyRolloutTransitionIsCompareAndSet(t *testing.T) {
+	store, ctx, orgID := agentRolloutTestSetup(t)
+	ep := seedRolloutEndpoint(t, store, ctx, orgID, "host-1", "darwin", "arm64", "0.4.6")
+	created := seedRollout(t, store, ctx, orgID, []string{ep})
+	waves, _ := store.ListRolloutWaves(ctx, orgID, created.ID)
+	targets, _, _ := store.ListRolloutTargets(ctx, orgID, created.ID, inventory.RolloutTargetFilter{Limit: 10})
+
+	now := time.Now().UTC()
+	err := store.ApplyRolloutTransition(ctx, orgID, inventory.RolloutTransition{
+		RolloutID: created.ID, From: inventory.RolloutActive, To: inventory.RolloutActive, StartedAt: &now,
+		Waves:   []inventory.WaveTransition{{WaveID: waves[0].ID, From: inventory.WavePending, To: inventory.WaveActive, StartedAt: &now}},
+		Targets: []inventory.TargetTransition{{TargetID: targets[0].ID, From: inventory.RolloutTargetPending, To: inventory.RolloutTargetOffered}},
+	})
+	if err != nil {
+		t.Fatalf("ApplyRolloutTransition: %v", err)
+	}
+	got, err := store.GetRollout(ctx, orgID, created.ID)
+	if err != nil || got.StartedAt == nil {
+		t.Fatalf("started_at 未写入: %+v, err=%v", got, err)
+	}
+
+	// 同一 from 状态重复迁移必须冲突，而不是无条件覆盖。
+	err = store.ApplyRolloutTransition(ctx, orgID, inventory.RolloutTransition{
+		RolloutID: created.ID, From: inventory.RolloutPaused, To: inventory.RolloutAborted,
+	})
+	if !errors.Is(err, inventory.ErrRolloutStateConflict) {
+		t.Fatalf("err = %v，期望 ErrRolloutStateConflict", err)
+	}
+}
+
+func TestActiveRolloutEndpointIDsOnlyReturnsNonTerminalTargets(t *testing.T) {
+	store, ctx, orgID := agentRolloutTestSetup(t)
+	ep := seedRolloutEndpoint(t, store, ctx, orgID, "host-1", "darwin", "arm64", "0.4.6")
+	created := seedRollout(t, store, ctx, orgID, []string{ep})
+
+	got, err := store.ActiveRolloutEndpointIDs(ctx, orgID)
+	if err != nil {
+		t.Fatalf("ActiveRolloutEndpointIDs: %v", err)
+	}
+	if got[ep] != created.ID {
+		t.Fatalf("映射 = %+v，期望 %s -> %s", got, ep, created.ID)
+	}
+
+	targets, _, _ := store.ListRolloutTargets(ctx, orgID, created.ID, inventory.RolloutTargetFilter{Limit: 10})
+	if err := store.ApplyRolloutTransition(ctx, orgID, inventory.RolloutTransition{
+		RolloutID: created.ID, From: inventory.RolloutActive, To: inventory.RolloutActive,
+		Targets: []inventory.TargetTransition{{TargetID: targets[0].ID, From: inventory.RolloutTargetPending, To: inventory.RolloutTargetSkipped}},
+	}); err != nil {
+		t.Fatalf("标记 skipped: %v", err)
+	}
+	got, err = store.ActiveRolloutEndpointIDs(ctx, orgID)
+	if err != nil {
+		t.Fatalf("ActiveRolloutEndpointIDs: %v", err)
+	}
+	if _, ok := got[ep]; ok {
+		t.Fatalf("终态 target 不应再占用端点: %+v", got)
+	}
+}
+
+func TestListGroupEndpointsExcludesRevoked(t *testing.T) {
+	store, ctx, orgID := agentRolloutTestSetup(t)
+	group, err := store.CreateEndpointGroup(ctx, orgID, inventory.EndpointGroupCreate{Name: "fleet"})
+	if err != nil {
+		t.Fatalf("CreateEndpointGroup: %v", err)
+	}
+	groupID := group.ID
+	var endpoints []inventory.Endpoint
+	for _, host := range []string{"host-1", "host-2"} {
+		ep, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+			Hostname: host, OS: "darwin", Architecture: "arm64", Status: inventory.EndpointOnline, GroupID: &groupID,
+		})
+		if err != nil {
+			t.Fatalf("CreateEndpoint: %v", err)
+		}
+		endpoints = append(endpoints, ep)
+	}
+	if err := store.SetEndpointStatus(ctx, orgID, endpoints[1].ID, inventory.EndpointRevoked); err != nil {
+		t.Fatalf("SetEndpointStatus: %v", err)
+	}
+	got, err := store.ListGroupEndpoints(ctx, orgID, []string{groupID})
+	if err != nil {
+		t.Fatalf("ListGroupEndpoints: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != endpoints[0].ID {
+		t.Fatalf("结果 = %+v，期望只返回未撤销端点", got)
+	}
+}

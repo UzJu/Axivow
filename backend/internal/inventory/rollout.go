@@ -1,0 +1,173 @@
+package inventory
+
+import (
+	"errors"
+	"time"
+)
+
+// 升级计划（rollout）领域对象。状态集合与
+// docs/superpowers/specs/2026-11-22-agent-update-rollout-design.md 第 5、8 节
+// 一致；传输层不得另起别名或做语义不同的映射。
+var (
+	// ErrRolloutConflict 表示目标端点已属于另一个非终态 target。
+	ErrRolloutConflict = errors.New("inventory: endpoint already has an active rollout target")
+	// ErrRolloutStateConflict 表示条件状态迁移的期望状态与数据库不一致。
+	ErrRolloutStateConflict = errors.New("inventory: rollout state conflict")
+)
+
+type RolloutStatus string
+
+const (
+	RolloutActive     RolloutStatus = "active"
+	RolloutPaused     RolloutStatus = "paused"
+	RolloutCompleted  RolloutStatus = "completed"
+	RolloutAborted    RolloutStatus = "aborted"
+	RolloutRolledBack RolloutStatus = "rolled_back"
+)
+
+type WaveStatus string
+
+const (
+	WavePending   WaveStatus = "pending"
+	WaveActive    WaveStatus = "active"
+	WavePaused    WaveStatus = "paused"
+	WaveCompleted WaveStatus = "completed"
+	WaveFailed    WaveStatus = "failed"
+)
+
+type RolloutTargetStatus string
+
+const (
+	RolloutTargetPending      RolloutTargetStatus = "pending"
+	RolloutTargetOffered      RolloutTargetStatus = "offered"
+	RolloutTargetAcknowledged RolloutTargetStatus = "acknowledged"
+	RolloutTargetDownloading  RolloutTargetStatus = "downloading"
+	RolloutTargetApplying     RolloutTargetStatus = "applying"
+	RolloutTargetRestarted    RolloutTargetStatus = "restarted"
+	RolloutTargetVerified     RolloutTargetStatus = "verified"
+	RolloutTargetFailed       RolloutTargetStatus = "failed"
+	RolloutTargetRolledBack   RolloutTargetStatus = "rolled_back"
+	RolloutTargetSkipped      RolloutTargetStatus = "skipped"
+)
+
+// RolloutTargetTerminal reports whether the target reached a final state and
+// no longer occupies its endpoint.
+func RolloutTargetTerminal(status RolloutTargetStatus) bool {
+	switch status {
+	case RolloutTargetVerified, RolloutTargetFailed, RolloutTargetRolledBack, RolloutTargetSkipped:
+		return true
+	default:
+		return false
+	}
+}
+
+// RolloutScope is the endpoint selection snapshot taken at creation time.
+// P1 only supports type "group".
+type RolloutScope struct {
+	Type     string   `json:"type"`
+	GroupIDs []string `json:"group_ids"`
+}
+
+type AgentRollout struct {
+	ID               string        `json:"id"`
+	OrganizationID   string        `json:"-"`
+	TargetVersion    string        `json:"target_version"`
+	RollbackVersion  string        `json:"rollback_version,omitempty"`
+	Status           RolloutStatus `json:"status"`
+	Scope            RolloutScope  `json:"scope"`
+	FailureThreshold float64       `json:"failure_threshold"`
+	AutoAdvance      bool          `json:"auto_advance"`
+	WindowStart      *time.Time    `json:"window_start,omitempty"`
+	WindowEnd        *time.Time    `json:"window_end,omitempty"`
+	PauseReason      string        `json:"pause_reason,omitempty"`
+	CreatedBy        string        `json:"created_by,omitempty"`
+	CreatedAt        time.Time     `json:"created_at"`
+	StartedAt        *time.Time    `json:"started_at,omitempty"`
+	CompletedAt      *time.Time    `json:"completed_at,omitempty"`
+}
+
+type RolloutWave struct {
+	ID          string     `json:"id"`
+	RolloutID   string     `json:"rollout_id"`
+	Seq         int        `json:"seq"`
+	Percent     float64    `json:"percent"`
+	Status      WaveStatus `json:"status"`
+	StartedAt   *time.Time `json:"started_at,omitempty"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+}
+
+type RolloutTarget struct {
+	ID          string              `json:"id"`
+	RolloutID   string              `json:"rollout_id"`
+	WaveID      string              `json:"wave_id"`
+	EndpointID  string              `json:"endpoint_id"`
+	OS          string              `json:"os"`
+	Arch        string              `json:"arch"`
+	FromVersion string              `json:"from_version"`
+	Status      RolloutTargetStatus `json:"status"`
+	Stage       string              `json:"stage,omitempty"`
+	ErrorCode   string              `json:"error_code,omitempty"`
+	ErrorDetail string              `json:"error_detail,omitempty"`
+	ActionID    string              `json:"action_id,omitempty"`
+	OfferedAt   *time.Time          `json:"offered_at,omitempty"`
+	RestartedAt *time.Time          `json:"restarted_at,omitempty"`
+	VerifiedAt  *time.Time          `json:"verified_at,omitempty"`
+	UpdatedAt   time.Time           `json:"updated_at"`
+}
+
+// RolloutTargetDraft is the creation-time target; WaveSeq is resolved to a
+// wave ID inside the creating transaction.
+type RolloutTargetDraft struct {
+	WaveSeq     int
+	EndpointID  string
+	OS          string
+	Arch        string
+	FromVersion string
+}
+
+type RolloutFilter struct {
+	Status string
+	Cursor string
+	Limit  int
+}
+
+type RolloutTargetFilter struct {
+	Status string
+	OS     string
+	WaveID string
+	Cursor string
+	Limit  int
+}
+
+// RolloutTransition is an atomic state change across the rollout, one or more
+// waves and one or more targets. Every row is updated compare-and-set on its
+// From status; a stale expectation returns ErrRolloutStateConflict.
+type RolloutTransition struct {
+	RolloutID   string
+	From        RolloutStatus
+	To          RolloutStatus
+	PauseReason string
+	StartedAt   *time.Time
+	CompletedAt *time.Time
+	Waves       []WaveTransition
+	Targets     []TargetTransition
+}
+
+type WaveTransition struct {
+	WaveID      string
+	From        WaveStatus
+	To          WaveStatus
+	StartedAt   *time.Time
+	CompletedAt *time.Time
+}
+
+type TargetTransition struct {
+	TargetID    string
+	From        RolloutTargetStatus
+	To          RolloutTargetStatus
+	Stage       string
+	ErrorCode   string
+	ErrorDetail string
+	RestartedAt *time.Time
+	VerifiedAt  *time.Time
+}
