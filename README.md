@@ -11,12 +11,13 @@ Axivow is a unified AI security platform designed to protect agents, skills, MCP
 当前已有 Agent、Backend API/Worker 和 Frontend Console 的最小入口，可用于验证本地构建和目录边界。Claude Code adapter、资产发现、运行时 Hooks/Mods、Agent gRPC、业务 API、数据库、队列和前端业务页面仍未实现；健康检查的 `scaffold` 状态不代表服务已具备业务就绪能力。
 
 - 构建 Go 入口：`make build-agent build-backend build-worker`
+- Control Plane 一键容器部署：`bash scripts/deploy-local.sh`（加 `--with-agent` 同时打包 Agent 制品）
 - Agent YAML 配置启动：`go run ./agent/cmd/axivow-agent --config configs/agent.yaml`
 - Backend YAML 配置启动：`go run ./backend/cmd/axivow-backend --config configs/backend.yaml`
 - 前端开发：Node.js 26 LTS、pnpm 12.16.0，在 `frontend/` 执行 `pnpm install` 后运行 `pnpm dev`；锁文件提交后使用 `pnpm install --frozen-lockfile`
 - 前端构建：在 `frontend/` 执行 `pnpm build`
 - 各模块的实现边界和验证要求见根目录及 `agent/`、`backend/`、`frontend/` 下的 `CLAUDE.md`。
 
-Control Plane 的目标容器拓扑、镜像基线、网络边界、Secret、升级与备份流程见[自托管容器部署架构](docs/architecture/deployment.md)。当前部署目录只有设计文档，尚未提供可启动的 Compose 文件或发行镜像。
+Control Plane 的目标容器拓扑、镜像基线、网络边界、Secret、升级与备份流程见[自托管容器部署架构](docs/architecture/deployment.md)。`deployments/docker/` 提供可运行的 Compose 编排，本地一键启动（自动生成缺失 secret）执行 `bash scripts/deploy-local.sh`，细节见 [deployments/docker/README.md](deployments/docker/README.md)。
 
 首阶段目标、实施顺序和具体功能实现见[范围设计](docs/product/phase-1-development-design.md)、[首阶段开发计划](docs/superpowers/plans/2026-10-31-axivow-phase-1-implementation-plan.md)和[首阶段功能实现细节](docs/architecture/phase-1-implementation-details.md)。首阶段包含 Endpoint Agent 闭环；AI Security Gateway 与其他 Agent 产品 adapter 按后续阶段推进。

@@ -4,10 +4,31 @@
 
 ## 启动
 
+一键启动（自动生成缺失的 secret，然后构建并等待健康检查）：
+
+```bash
+bash scripts/deploy-local.sh
+```
+
+如需同时打包当前平台的 Agent 制品、让控制台的一键安装命令立即可用：
+
+```bash
+bash scripts/deploy-local.sh --with-agent
+```
+
+停止：
+
+```bash
+bash scripts/deploy-local.sh --down
+```
+
+手动步骤仍然有效（脚本做的就是这些）：
+
 ```bash
 cd deployments/docker
 cp secrets/postgres-password.example secrets/postgres-password
 # 填入自托管数据库密码（与 postgres 容器一致）
+openssl genpkey -algorithm ed25519 -out secrets/policy-signing-key.pem
 docker compose up -d --build
 ```
 

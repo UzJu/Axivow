@@ -4,7 +4,7 @@ import {
   PlusOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
-import { request, useNavigate } from '@umijs/max';
+import { request, useModel, useNavigate } from '@umijs/max';
 import {
   Alert,
   App,
@@ -108,6 +108,10 @@ export function filterKeys(
 
 export default function GatewayAppsPage() {
   const { message } = App.useApp();
+  const { initialState } = useModel('@@initialState');
+  const permissions = initialState?.currentUser?.permissions ?? [];
+  // 只控制按钮可见性；写操作授权由 Backend 重新校验。
+  const canWrite = permissions.includes('gateway:write');
   const { token } = theme.useToken();
   const { styles } = useGatewayStyles();
   const [items, setItems] = useState<GatewayKey[]>([]);
@@ -301,7 +305,7 @@ client = Anthropic(
         title="应用与接入"
         description="管理应用以虚拟 Key 接入 Axivow 网关；已有 AI 网关可用透传模式接入。模型与上游在「模型与路由」配置，这里不配置模型供应商。"
         actions={
-          activeMode === 'virtual' ? (
+          !canWrite ? undefined : activeMode === 'virtual' ? (
             <Button
               type="primary"
               icon={<PlusOutlined />}
@@ -535,7 +539,9 @@ client = Anthropic(
                   key: 'action',
                   width: 80,
                   render: (_, record) =>
-                    record.disabled ? (
+                    !canWrite ? (
+                      <Typography.Text type="secondary">—</Typography.Text>
+                    ) : record.disabled ? (
                       <Typography.Text type="secondary">—</Typography.Text>
                     ) : (
                       <Popconfirm

@@ -10,7 +10,7 @@ import StructureView, {
 } from './structure-view';
 
 // Umi 把 .less 当 CSS Modules 编译；vitest 未启用该规则，这里只为测试返回类名。
-vi.mock('./style.less', () => ({
+vi.mock('./style.module.less', () => ({
   default: new Proxy({}, { get: (_target, key) => String(key) }),
 }));
 

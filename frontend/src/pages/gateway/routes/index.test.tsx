@@ -28,6 +28,12 @@ vi.mock('@umijs/max', () => ({
   request: api.request,
   useNavigate: () => api.navigate,
   useSearchParams: () => [new URLSearchParams(), () => {}],
+  // 页面按 gateway:write 控制写按钮；测试默认授予写权限。
+  useModel: () => ({
+    initialState: {
+      currentUser: { permissions: ['gateway:read', 'gateway:write'] },
+    },
+  }),
   Link: ({ to, children }: { to: string; children: unknown }) => (
     <a href={to}>{children as never}</a>
   ),

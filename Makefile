@@ -2,6 +2,7 @@ BIN_DIR ?= bin
 
 .PHONY: build build-agent build-backend build-worker frontend-install frontend-build test test-integration test-e2e test-vm vet fmt check check-windows
 .PHONY: test-agent test-agent-race bench-agent bench-agent-baseline soak-agent-short
+.PHONY: deploy-local deploy-local-agent deploy-local-down
 
 AGENT_TEST_TIMEOUT ?= 15m
 SOAK_ARGS ?=
@@ -70,3 +71,14 @@ check-windows:
 	GOOS=windows GOARCH=amd64 go vet ./agent/...
 
 check: fmt test vet build check-windows
+
+# 本地一键部署 Control Plane（Docker Compose）。
+deploy-local:
+	bash scripts/deploy-local.sh $(DEPLOY_ARGS)
+
+# 一键部署并打包当前平台 Agent 制品。
+deploy-local-agent:
+	bash scripts/deploy-local.sh --with-agent $(DEPLOY_ARGS)
+
+deploy-local-down:
+	bash scripts/deploy-local.sh --down $(DEPLOY_ARGS)

@@ -7,7 +7,7 @@ import type { SkillTask } from '@/services/axivow/assessments';
 import type { AssetObservation } from '@/services/axivow/assets';
 import { listAssetObservations } from '@/services/axivow/assets';
 import { shortPath } from './presentation';
-import styles from './style.less';
+import styles from './style.module.less';
 
 /**
  * 一个 Skill 版本可能安装在多台终端上；任务列表只带最近一次观测，本组件

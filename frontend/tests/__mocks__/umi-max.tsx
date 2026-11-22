@@ -5,8 +5,46 @@ export function Link({ to, children }: { to: string; children: ReactNode }) {
 export function useAccess() {
   return {};
 }
+// 组件测试默认给全量权限，避免每个按钮因缺 initialState 而消失；
+// 需要验证权限门控的用例自行 vi.mock('@umijs/max') 覆盖。
 export function useModel() {
-  return {};
+  return {
+    initialState: {
+      currentUser: {
+        permissions: [
+          'references:read',
+          'users:read',
+          'users:write',
+          'models:read',
+          'agents:read',
+          'agents:delegate',
+          'endpoints:read',
+          'endpoints:enroll',
+          'endpoints:update',
+          'endpoints:revoke',
+          'assets:read',
+          'assets:approve',
+          'findings:read',
+          'findings:triage',
+          'runtime:read',
+          'runtime:triage',
+          'runtime:judgment_read',
+          'runtime:judgment_run',
+          'policies:read',
+          'policies:draft',
+          'policies:publish_observe',
+          'policies:publish_block',
+          'policies:rollback',
+          'actions:read',
+          'approvals:read',
+          'tools:read',
+          'audit:read',
+          'gateway:read',
+          'gateway:write',
+        ],
+      },
+    },
+  };
 }
 export function useSearchParams() {
   return [new URLSearchParams(), () => {}] as const;

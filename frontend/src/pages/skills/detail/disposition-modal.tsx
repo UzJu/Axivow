@@ -3,7 +3,7 @@ import { useState } from 'react';
 import type { SkillTask } from '@/services/axivow/assessments';
 import { disposeSkill } from '@/services/axivow/assessments';
 import { shortPath } from './presentation';
-import styles from './style.less';
+import styles from './style.module.less';
 
 const { TextArea } = Input;
 

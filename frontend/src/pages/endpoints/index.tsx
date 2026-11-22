@@ -824,6 +824,54 @@ export default function EndpointsPage() {
           {list.total === undefined ? '' : ` · 共 ${list.total} 台终端`}
         </Typography.Text>
       </Space>
+      <Modal
+        open={Boolean(confirmAction)}
+        title={
+          confirmAction?.kind === 'uninstall'
+            ? '确认下发远程卸载'
+            : '确认撤销设备令牌'
+        }
+        okText={confirmAction?.kind === 'uninstall' ? '下发卸载' : '撤销'}
+        okButtonProps={{ danger: true }}
+        onCancel={() => setConfirmAction(null)}
+        onOk={async () => {
+          if (!confirmAction) return;
+          const reason = confirmReason.trim();
+          if (!reason) {
+            message.error('请填写原因');
+            return;
+          }
+          try {
+            if (confirmAction.kind === 'uninstall') {
+              await createUninstallJob(confirmAction.id, reason);
+              message.success('卸载任务已下发（pending）');
+            } else {
+              await revokeEndpoint(confirmAction.id, reason);
+              message.success('已撤销设备令牌');
+            }
+            setConfirmAction(null);
+            refresh();
+          } catch {
+            message.error(
+              confirmAction.kind === 'uninstall'
+                ? '卸载任务下发失败'
+                : '撤销失败',
+            );
+          }
+        }}
+      >
+        <Typography.Paragraph type="secondary">
+          {confirmAction?.kind === 'uninstall'
+            ? `将向 ${confirmAction?.hostname ?? ''} 下发远程卸载。端点清理完成后 Agent 会删除自身，最终结果以端点状态为准。`
+            : `将撤销 ${confirmAction?.hostname ?? ''} 的设备令牌，该端点需要重新注册才能继续上报。`}
+        </Typography.Paragraph>
+        <Input
+          value={confirmReason}
+          onChange={(e) => setConfirmReason(e.target.value)}
+          placeholder="操作原因（写入审计）"
+          maxLength={200}
+        />
+      </Modal>
       <InstallAgentDrawer
         open={installOpen}
         onClose={() => setInstallOpen(false)}
