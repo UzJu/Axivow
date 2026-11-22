@@ -20,10 +20,16 @@ func (s *Server) handleHeartbeat(ctx context.Context, inst inventory.AgentInstal
 			spoolDepth = math.MaxInt64
 		}
 	}
-	return s.inventory.RecordHeartbeat(ctx, inst.OrganizationID, inst.EndpointID, inventory.EndpointHeartbeat{
+	if err := s.inventory.RecordHeartbeat(ctx, inst.OrganizationID, inst.EndpointID, inventory.EndpointHeartbeat{
 		Status:        inventory.EndpointOnline,
 		AgentVersion:  hello.AgentVersion,
 		PolicyVersion: policyVersion,
 		SpoolDepth:    spoolDepth,
-	})
+	}); err != nil {
+		return err
+	}
+	// The Agent process restarts into the new version, so a restarted target is
+	// confirmed by the version this connection reports in AgentHello.
+	s.verifyEndpointVersion(ctx, inst, hello.AgentVersion)
+	return nil
 }

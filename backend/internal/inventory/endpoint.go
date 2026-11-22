@@ -24,10 +24,13 @@ const (
 	EndpointDegraded       EndpointStatus = "degraded"
 	EndpointUpgradePending EndpointStatus = "upgrade_pending"
 	EndpointUpgrading      EndpointStatus = "upgrading"
-	EndpointRollback       EndpointStatus = "rollback"
-	EndpointRevoked        EndpointStatus = "revoked"
-	EndpointUninstalling   EndpointStatus = "uninstalling"
-	EndpointUninstalled    EndpointStatus = "uninstalled"
+	// EndpointUpgradeFailed marks an Agent-reported upgrade failure. The
+	// endpoint stays enrolled and is retryable; it is not a security verdict.
+	EndpointUpgradeFailed EndpointStatus = "upgrade_failed"
+	EndpointRollback      EndpointStatus = "rollback"
+	EndpointRevoked       EndpointStatus = "revoked"
+	EndpointUninstalling  EndpointStatus = "uninstalling"
+	EndpointUninstalled   EndpointStatus = "uninstalled"
 	// EndpointUninstallFailed marks an uninstall the Agent reported as failed.
 	// The endpoint remains enrolled (token intact) so cleanup can be retried.
 	EndpointUninstallFailed EndpointStatus = "uninstall_failed"

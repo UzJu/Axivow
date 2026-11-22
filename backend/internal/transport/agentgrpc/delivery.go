@@ -633,6 +633,9 @@ func (s *Server) deliverPending(ctx context.Context, out *sendQueue, inst invent
 			if err := s.runtime.MarkActionDelivered(ctx, inst.OrganizationID, a.ID); err != nil {
 				return err
 			}
+			if err := s.markTargetOffered(ctx, inst, a.ID); err != nil {
+				return err
+			}
 			if err := s.consumeApprovalGrant(ctx, inst.OrganizationID, a, approvalGrantID, approvalParamsHash); err != nil {
 				return err
 			}

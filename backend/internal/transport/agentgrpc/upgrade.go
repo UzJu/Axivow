@@ -28,13 +28,10 @@ func mapUpgradeOutcome(outcome agentv1.UpgradeOutcome) (runtime.ActionStatus, bo
 
 // handleUpgradeResult records the Agent-reported upgrade outcome. Only an
 // explicit SUCCEEDED result marks the upgrade action succeeded; rolled back
-// and expired outcomes are terminal but distinct from success.
+// and expired outcomes are terminal but distinct from success. Rollout-sourced
+// actions additionally advance their target and the endpoint status.
 func (s *Server) handleUpgradeResult(ctx context.Context, inst inventory.AgentInstallation, result *agentv1.UpgradeResult) error {
 	if result == nil || result.JobId == "" || s.runtime == nil {
-		return nil
-	}
-	status, ok := mapUpgradeOutcome(result.Outcome)
-	if !ok {
 		return nil
 	}
 	action, err := s.runtime.GetAction(ctx, inst.OrganizationID, result.JobId)
@@ -47,19 +44,23 @@ func (s *Server) handleUpgradeResult(ctx context.Context, inst inventory.AgentIn
 	if action.Type != "upgrade" || action.TargetType != "endpoint" || action.TargetID != inst.EndpointID {
 		return nil
 	}
-	// A final SUCCEEDED/ROLLED_BACK report proves the offer reached the Agent;
-	// record delivery first so the upgrade-specific final transition is
-	// grounded in a dispatched state rather than skipping lifecycle evidence.
-	if (status == runtime.ActionSucceeded || status == runtime.ActionRolledBack) &&
-		runtime.CanTransition(action.Status, runtime.ActionDispatched) &&
-		!runtime.ActionStatusEquivalent(action.Status, runtime.ActionDispatched) {
-		action, err = s.runtime.TransitionAction(ctx, inst.OrganizationID, action.ID,
-			action.Status, runtime.ActionDispatched, "agent_grpc", inst.InstallationID,
-			"upgrade_result_observed", nil)
-		if err != nil {
+	if status, ok := mapUpgradeOutcome(result.Outcome); ok {
+		// A final SUCCEEDED/ROLLED_BACK report proves the offer reached the
+		// Agent; record delivery first so the final transition is grounded in a
+		// dispatched state rather than skipping lifecycle evidence.
+		if (status == runtime.ActionSucceeded || status == runtime.ActionRolledBack) &&
+			runtime.CanTransition(action.Status, runtime.ActionDispatched) &&
+			!runtime.ActionStatusEquivalent(action.Status, runtime.ActionDispatched) {
+			action, err = s.runtime.TransitionAction(ctx, inst.OrganizationID, action.ID,
+				action.Status, runtime.ActionDispatched, "agent_grpc", inst.InstallationID,
+				"upgrade_result_observed", nil)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err := s.runtime.UpdateActionStatus(ctx, inst.OrganizationID, action.ID, status, result.Reason); err != nil {
 			return err
 		}
 	}
-	_, err = s.runtime.UpdateActionStatus(ctx, inst.OrganizationID, action.ID, status, result.Reason)
-	return err
+	return s.recordRolloutProgress(ctx, inst, result)
 }
