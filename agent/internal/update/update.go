@@ -23,8 +23,11 @@ const (
 	// selfCheckTimeout 是新版本二进制自检和版本查询的超时时间。
 	selfCheckTimeout = 5 * time.Second
 
-	// offerPayloadHeader 是升级 offer 签名载荷的固定首行。
+	// offerPayloadHeader 是升级 offer v1 签名载荷的固定首行。
 	offerPayloadHeader = "axivow-upgrade"
+	// offerPayloadHeaderV2 是升级 offer v2 签名载荷的固定首行；v2 在 v1 行序后
+	// 追加 min_source_version/rollout_id/rollback，v1 载荷逐字节不变。
+	offerPayloadHeaderV2 = "axivow-upgrade-v2"
 )
 
 var (

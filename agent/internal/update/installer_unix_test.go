@@ -311,3 +311,48 @@ func TestSupportedPlatformWindowsLogic(t *testing.T) {
 		t.Fatalf("当前平台应受支持，得到 %v", err)
 	}
 }
+
+// TestApplyRollbackOfferAllowsDowngrade rollback=true 的显式回滚 offer 允许严格降级。
+func TestApplyRollbackOfferAllowsDowngrade(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "axivow-agent")
+	writeScript(t, exe, "0.2.0", 0)
+	downgradeBinary := []byte("#!/bin/sh\necho 'Axivow Agent 0.1.0'\n")
+	archive := buildTarGz(t, "axivow-agent-0.1.0-"+runtime.GOOS+"-"+runtime.GOARCH, downgradeBinary)
+	_, priv := newKeyPair(t)
+	o := signedOfferFor(t, priv, "0.1.0", archive)
+	o.Rollback = true
+
+	inst := NewInstaller(exe)
+	res, err := inst.Apply(o, archive)
+	if err != nil {
+		t.Fatalf("rollback=true 的降级 offer 应被放行，得到 %v", err)
+	}
+	if !res.Pending || res.Stage != StageApplied {
+		t.Fatalf("回滚降级应写入待验证标记，得到 %+v", res)
+	}
+	if got := readFile(t, inst.pendingPath()); !strings.Contains(string(got), `"version": "0.1.0"`) {
+		t.Fatalf("pending 标记目标版本错误: %s", got)
+	}
+}
+
+// TestApplyRollbackOfferRejectsSameVersion rollback 只放行严格降级，相等版本仍是重复安装。
+func TestApplyRollbackOfferRejectsSameVersion(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "axivow-agent")
+	writeScript(t, exe, "0.2.0", 0)
+	archive := buildTarGz(t, "axivow-agent-0.2.0-"+runtime.GOOS+"-"+runtime.GOARCH, []byte("#!/bin/sh\necho 'Axivow Agent 0.2.0'\n"))
+	_, priv := newKeyPair(t)
+	o := signedOfferFor(t, priv, "0.2.0", archive)
+	o.Rollback = true
+
+	_, err := NewInstaller(exe).Apply(o, archive)
+	var se *StageError
+	if !errors.As(err, &se) || se.Stage != StageVerifyVersion {
+		t.Fatalf("相等版本应被拒绝于 verify_version，得到 %v", err)
+	}
+	var oe *OfferError
+	if !errors.As(err, &oe) || oe.Code != ReasonDowngradeRejected {
+		t.Fatalf("错误码应为 %s，得到 %v", ReasonDowngradeRejected, err)
+	}
+}
