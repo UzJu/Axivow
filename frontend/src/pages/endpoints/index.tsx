@@ -52,7 +52,7 @@ import { PageHeading } from '@/components/SecurityPage';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useDrawerParam } from '@/hooks/useDrawerParam';
 import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
-import type { AgentRelease, Endpoint } from '@/services/ant-design-pro/api';
+import type { AgentRelease } from '@/services/ant-design-pro/api';
 import {
   createScanJob,
   createUninstallJob,
@@ -62,6 +62,7 @@ import {
 } from '@/services/ant-design-pro/api';
 import type {
   EndpointInventorySummary,
+  EndpointRow,
   InventoryStats as InventoryStatsData,
 } from '@/services/axivow/inventory';
 import {
@@ -73,6 +74,7 @@ import InstallAgentDrawer from './install-drawer';
 import RiskPanel from './risk-panel';
 import type { EndpointInventory } from './service';
 import { getEndpointInventory } from './service';
+import { AgentVersion, TargetVersion } from './version-cell';
 import './style.less';
 
 const PAGE_SIZE = 10;
@@ -130,16 +132,6 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
-/** Version is evidence, not prose: monospace, with a v-prefix only when numeric. */
-function AgentVersion({ version }: { version?: string }) {
-  if (!version) return <Typography.Text type="secondary">—</Typography.Text>;
-  return (
-    <span className="endpoint-version">
-      {/^\d/.test(version) ? `v${version}` : version}
-    </span>
-  );
-}
-
 function groupsForSummary(summary?: EndpointInventorySummary) {
   return groupAgents(summary?.assets ?? [], summary?.coverage ?? []);
 }
@@ -191,7 +183,7 @@ export default function EndpointsPage() {
   const [endpointParam, setEndpointParam] = useDrawerParam('endpoint');
   const openedParam = useRef<string | undefined>(undefined);
 
-  const list = usePagedList<Endpoint>({
+  const list = usePagedList<EndpointRow>({
     key: [search, os ?? '', status ?? '', product ?? ''].join('|'),
     fetcher: (cursor) =>
       listEndpointsPage({
@@ -220,7 +212,7 @@ export default function EndpointsPage() {
     };
   }, []);
 
-  const releasesFor = (endpoint: Endpoint) =>
+  const releasesFor = (endpoint: EndpointRow) =>
     releases.filter(
       (release) =>
         release.os === endpoint.os && release.arch === endpoint.architecture,
@@ -279,7 +271,7 @@ export default function EndpointsPage() {
     setSummaryRevision((value) => value + 1);
   };
 
-  const askScan = (endpoint: Endpoint) => {
+  const askScan = (endpoint: EndpointRow) => {
     modal.confirm({
       title: '下发扫描任务',
       content: `向「${endpoint.hostname}」下发资产扫描。这只创建扫描任务，资产要等端点上报后才会更新。`,
@@ -368,7 +360,7 @@ export default function EndpointsPage() {
     void openInventory(endpointParam, false);
   }, [endpointParam]);
 
-  const columns: ProColumns<Endpoint>[] = [
+  const columns: ProColumns<EndpointRow>[] = [
     {
       title: '终端电脑',
       dataIndex: 'hostname',
@@ -522,6 +514,15 @@ export default function EndpointsPage() {
       width: 108,
       search: false,
       render: (_, r) => <AgentVersion version={r.agent_version} />,
+    },
+    {
+      title: '目标版本',
+      dataIndex: 'target_agent_version',
+      width: 130,
+      search: false,
+      render: (_, r) => (
+        <TargetVersion actual={r.agent_version} target={r.target_agent_version} />
+      ),
     },
     {
       title: '最后心跳',
@@ -782,14 +783,14 @@ export default function EndpointsPage() {
           }
         />
       )}
-      <ProTable<Endpoint>
+      <ProTable<EndpointRow>
         headerTitle="端点"
         rowKey="id"
         search={false}
         pagination={false}
         loading={list.loading}
         dataSource={list.items}
-        scroll={{ x: 2090 }}
+        scroll={{ x: 2220 }}
         columns={columns}
         onRow={(record) => ({
           onClick: () => {

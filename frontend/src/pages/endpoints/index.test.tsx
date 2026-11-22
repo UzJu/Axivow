@@ -1,0 +1,131 @@
+import { App as AntApp } from 'antd';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import { render } from 'vitest-browser-react';
+import type { EndpointRow } from '@/services/axivow/inventory';
+
+const api = vi.hoisted(() => ({
+  listEndpointsPage: vi.fn(),
+  getInventoryStats: vi.fn(),
+  listEndpointInventorySummaries: vi.fn(),
+  listAgentReleases: vi.fn(),
+}));
+
+vi.mock('@/services/axivow/inventory', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/services/axivow/inventory')>();
+  return {
+    ...actual,
+    listEndpointsPage: api.listEndpointsPage,
+    getInventoryStats: api.getInventoryStats,
+    listEndpointInventorySummaries: api.listEndpointInventorySummaries,
+  };
+});
+
+vi.mock('@/services/ant-design-pro/api', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/services/ant-design-pro/api')>();
+  return { ...actual, listAgentReleases: api.listAgentReleases };
+});
+
+import EndpointsPage from './index';
+
+function endpoint(overrides: Partial<EndpointRow>) {
+  return {
+    id: 'ep-1',
+    hostname: 'mac-studio-1',
+    os: 'darwin',
+    architecture: 'arm64',
+    group_id: null,
+    status: 'online',
+    installation_id: 'inst-1',
+    agent_version: '0.4.6',
+    policy_version: 'p1',
+    last_heartbeat_at: '2026-11-22T02:00:00Z',
+    last_seen_at: '2026-11-22T02:00:00Z',
+    spool_depth: 0,
+    capabilities: [],
+    created_at: '2026-11-01T00:00:00Z',
+    target_agent_version: null,
+    ...overrides,
+  };
+}
+
+beforeEach(async () => {
+  await page.viewport(1440, 1000);
+  vi.clearAllMocks();
+  api.getInventoryStats.mockResolvedValue({
+    endpoints: 3,
+    status_counts: {},
+    agent_products: [],
+    unattributed: 0,
+    components: {},
+    component_total: 0,
+    model_total: 0,
+    model_relay: 0,
+    model_classes: {},
+  });
+  api.listEndpointInventorySummaries.mockResolvedValue([]);
+  api.listAgentReleases.mockResolvedValue({ items: [] });
+  api.listEndpointsPage.mockResolvedValue({
+    items: [
+      endpoint({
+        id: 'ep-1',
+        hostname: 'mac-studio-1',
+        agent_version: '0.4.6',
+        target_agent_version: '0.5.0',
+      }),
+      endpoint({
+        id: 'ep-2',
+        hostname: 'win-box',
+        os: 'windows',
+        architecture: 'amd64',
+        agent_version: '0.6.0',
+        target_agent_version: '0.6.0',
+      }),
+      endpoint({
+        id: 'ep-3',
+        hostname: 'linux-box',
+        os: 'linux',
+        architecture: 'amd64',
+        agent_version: '0.4.6',
+        target_agent_version: null,
+      }),
+    ],
+    next_cursor: null,
+    total: 3,
+  });
+});
+
+describe('EndpointsPage target version column', () => {
+  it('shows the rollout target version per endpoint and a dash when absent', async () => {
+    await render(
+      <AntApp>
+        <EndpointsPage />
+      </AntApp>,
+    );
+
+    await expect
+      .element(page.getByRole('columnheader', { name: '目标版本' }))
+      .toBeVisible();
+
+    await expect
+      .element(
+        page.getByRole('row', { name: /mac-studio-1/ }).getByText('下发中'),
+      )
+      .toBeVisible();
+    await expect
+      .element(page.getByRole('row', { name: /win-box/ }).getByText('已确认'))
+      .toBeVisible();
+    // 没有进行中计划时显示占位，不推断“已是最新”。
+    // 目标版本列是第 10 列；行内其他列可能也显示 —，按列定位。
+    await expect
+      .element(
+        page
+          .getByRole('row', { name: /linux-box/ })
+          .getByRole('cell')
+          .nth(9),
+      )
+      .toHaveTextContent('—');
+  });
+});

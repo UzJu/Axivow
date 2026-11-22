@@ -69,10 +69,15 @@ export type EndpointListParams = {
   agent_product?: string;
 };
 
+/** 列表行：端点基础字段 + 进行中升级计划的目标版本（无计划时为空）。 */
+export type EndpointRow = Endpoint & {
+  target_agent_version?: string | null;
+};
+
 export async function listEndpointsPage(
   params: EndpointListParams,
 ): Promise<{
-  items: Endpoint[];
+  items: EndpointRow[];
   next_cursor: string | null;
   total: number;
 }> {

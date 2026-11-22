@@ -45,6 +45,13 @@ export default [
         component: './rollouts',
       },
       {
+        path: '/inventory/rollouts/:id',
+        name: '升级计划详情',
+        access: 'canEndpoints',
+        component: './rollouts/detail',
+        hideInMenu: true,
+      },
+      {
         path: '/inventory/assets',
         name: 'AI Agent',
         access: 'canAssets',
