@@ -203,7 +203,8 @@ func waitEndpointStatus(t *testing.T, store *postgres.Store, endpointID string, 
 	t.Fatalf("endpoint %s 未达到状态 %s", endpointID, want)
 }
 
-// createAndStartRollout 通过真实服务创建并启动计划；调用方决定是否物化波次。
+// createAndStartRollout 通过真实服务创建并启动计划；Start 会自动物化当前
+// 波的 upgrade action。
 func createAndStartRollout(t *testing.T, svc *rollout.Service, groupID, targetVersion, rollbackVersion string) inventory.AgentRollout {
 	t.Helper()
 	ctx := context.Background()
@@ -225,6 +226,28 @@ func createAndStartRollout(t *testing.T, svc *rollout.Service, groupID, targetVe
 		t.Fatalf("Start(%s): %v", created.Rollout.ID, err)
 	}
 	return started
+}
+
+// createRolloutWithoutStart 只创建计划，不启动也不物化。回滚占位用例需要
+// 自己构造 rollback=true 的 action，保持 target 处于 pending 等待投递。
+// Task 17 让 materializeTarget 写入 rollback 参数后应改回 Create+Start。
+func createRolloutWithoutStart(t *testing.T, svc *rollout.Service, groupID, targetVersion, rollbackVersion string) inventory.AgentRollout {
+	t.Helper()
+	ctx := context.Background()
+	created, err := svc.Create(ctx, rolloutE2EOrgID, rolloutE2EActorID, rollout.CreateInput{
+		TargetVersion:    targetVersion,
+		Scope:            inventory.RolloutScope{Type: "group", GroupIDs: []string{groupID}},
+		Waves:            []rollout.WaveSpec{{Percent: 100}},
+		FailureThreshold: 0.5,
+		RollbackVersion:  rollbackVersion,
+	})
+	if err != nil {
+		t.Fatalf("Create(%s): %v", targetVersion, err)
+	}
+	if len(created.Preview.Issues) != 0 {
+		t.Fatalf("Create(%s) 预检 issues = %+v", targetVersion, created.Preview.Issues)
+	}
+	return created.Rollout
 }
 
 func targetActionID(t *testing.T, svc *rollout.Service, rolloutID, endpointID string) string {
@@ -398,7 +421,7 @@ func TestAgentRolloutE2E(t *testing.T) {
 
 	// --- 回滚路径：反向计划 + rollback=true 的 v2 offer + ROLLED_BACK 结果
 	reportUpgradeOfferV2Capability(t, conn, store, "e2e-token-b", "inst-host-b", endpointB, rolloutE2EVersion1)
-	reverse := createAndStartRollout(t, svc, groupB, rolloutE2EVersionR, rolloutE2EVersion2)
+	reverse := createRolloutWithoutStart(t, svc, groupB, rolloutE2EVersionR, rolloutE2EVersion2)
 	jobR := createRollbackAction(t, store, svc, reverse.ID, endpointB)
 	streamR := connectRolloutAgent(t, conn, "e2e-token-b", "inst-host-b", rolloutE2EVersion1)
 	offerR := recvUpgradeOffer(t, streamR, jobR)

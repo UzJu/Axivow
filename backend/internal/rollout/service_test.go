@@ -144,12 +144,11 @@ func TestPromoteRequiresFinishedWaveThenCompletesLastWave(t *testing.T) {
 	targets, _, _ := store.ListRolloutTargets(context.Background(), "org-1", created.ID, inventory.RolloutTargetFilter{WaveID: waves[0].ID})
 	mark := inventory.RolloutTransition{
 		RolloutID: created.ID, From: inventory.RolloutActive, To: inventory.RolloutActive,
-		Targets: []inventory.TargetTransition{{TargetID: targets[0].ID, From: inventory.RolloutTargetPending, To: inventory.RolloutTargetSkipped}},
+		Targets: []inventory.TargetTransition{{TargetID: targets[0].ID, From: inventory.RolloutTargetOffered, To: inventory.RolloutTargetSkipped}},
 	}
 	if err := store.ApplyRolloutTransition(context.Background(), "org-1", mark); err != nil {
 		t.Fatalf("标记首波完成: %v", err)
 	}
-
 	promoted, err := svc.Promote(context.Background(), "org-1", created.ID)
 	if err != nil {
 		t.Fatalf("Promote: %v", err)
@@ -162,7 +161,7 @@ func TestPromoteRequiresFinishedWaveThenCompletesLastWave(t *testing.T) {
 	targets, _, _ = store.ListRolloutTargets(context.Background(), "org-1", created.ID, inventory.RolloutTargetFilter{WaveID: waves[1].ID})
 	if err := store.ApplyRolloutTransition(context.Background(), "org-1", inventory.RolloutTransition{
 		RolloutID: created.ID, From: inventory.RolloutActive, To: inventory.RolloutActive,
-		Targets: []inventory.TargetTransition{{TargetID: targets[0].ID, From: inventory.RolloutTargetPending, To: inventory.RolloutTargetSkipped}},
+		Targets: []inventory.TargetTransition{{TargetID: targets[0].ID, From: inventory.RolloutTargetOffered, To: inventory.RolloutTargetSkipped}},
 	}); err != nil {
 		t.Fatalf("标记末波完成: %v", err)
 	}
@@ -228,8 +227,17 @@ func TestAbortSkipsPendingTargets(t *testing.T) {
 	}
 	targets, _, _ := store.ListRolloutTargets(context.Background(), "org-1", created.ID, inventory.RolloutTargetFilter{})
 	for _, target := range targets {
-		if target.Status != inventory.RolloutTargetSkipped {
-			t.Fatalf("中止后 pending target 应为 skipped，得到 %+v", target)
+		switch target.EndpointID {
+		case "ep-1":
+			// 第一波已由 Start 物化并收到 offer，中止后保持现状。
+			if target.Status != inventory.RolloutTargetOffered {
+				t.Fatalf("已 offered target 应保持现状: %+v", target)
+			}
+		default:
+			// 未物化的 pending target 在中止时置 skipped。
+			if target.Status != inventory.RolloutTargetSkipped {
+				t.Fatalf("中止后 pending target 应为 skipped，得到 %+v", target)
+			}
 		}
 	}
 }
@@ -243,14 +251,9 @@ func TestConfirmTargetVerifiedRequiresRestartedAndMatchingVersion(t *testing.T) 
 	waves, _ := store.ListRolloutWaves(context.Background(), "org-1", created.ID)
 	targets, _, _ := store.ListRolloutTargets(context.Background(), "org-1", created.ID, inventory.RolloutTargetFilter{WaveID: waves[0].ID})
 	targetID := targets[0].ID
-	if err := store.ApplyRolloutTransition(context.Background(), "org-1", inventory.RolloutTransition{
-		RolloutID: created.ID, From: inventory.RolloutActive, To: inventory.RolloutActive,
-		Targets: []inventory.TargetTransition{{TargetID: targetID, From: inventory.RolloutTargetPending, To: inventory.RolloutTargetOffered}},
-	}); err != nil {
-		t.Fatalf("offered: %v", err)
-	}
+	// Start 已物化第一波，target 处于 offered。
 
-	// pending/offered 状态不得直接 verified。
+	// offered 状态不得直接 verified。
 	if err := svc.ConfirmTargetVerified(context.Background(), "org-1", created.ID, targets[0].EndpointID, "0.5.0"); !errors.Is(err, ErrTargetNotRestarted) {
 		t.Fatalf("非 restarted 应拒绝，得到 %v", err)
 	}
@@ -284,7 +287,7 @@ func TestRecordTargetResultMapsOutcomes(t *testing.T) {
 	targets, _, _ := store.ListRolloutTargets(context.Background(), "org-1", created.ID, inventory.RolloutTargetFilter{WaveID: waves[0].ID})
 	if err := store.ApplyRolloutTransition(context.Background(), "org-1", inventory.RolloutTransition{
 		RolloutID: created.ID, From: inventory.RolloutActive, To: inventory.RolloutActive,
-		Targets: []inventory.TargetTransition{{TargetID: targets[0].ID, From: inventory.RolloutTargetPending, To: inventory.RolloutTargetApplying}},
+		Targets: []inventory.TargetTransition{{TargetID: targets[0].ID, From: inventory.RolloutTargetOffered, To: inventory.RolloutTargetApplying}},
 	}); err != nil {
 		t.Fatalf("applying: %v", err)
 	}
@@ -348,10 +351,15 @@ func TestRecordTargetResultRolledBackKeepsErrorCode(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	// 两个端点分别验证「调用方未提供 → 默认 rolled_back」与「调用方提供 → 保留」。
+	// 第一波 target 已由 Start 物化为 offered，第二波仍 pending。
 	for _, endpointID := range []string{"ep-1", "ep-2"} {
+		target, err := store.GetRolloutTarget(context.Background(), "org-1", created.ID, endpointID)
+		if err != nil {
+			t.Fatalf("GetRolloutTarget(%s): %v", endpointID, err)
+		}
 		if err := store.ApplyRolloutTransition(context.Background(), "org-1", inventory.RolloutTransition{
 			RolloutID: created.ID, From: inventory.RolloutActive, To: inventory.RolloutActive,
-			Targets: []inventory.TargetTransition{{TargetID: targetIDFor(t, store, created.ID, endpointID), From: inventory.RolloutTargetPending, To: inventory.RolloutTargetApplying}},
+			Targets: []inventory.TargetTransition{{TargetID: target.ID, From: target.Status, To: inventory.RolloutTargetApplying}},
 		}); err != nil {
 			t.Fatalf("构造 applying: %v", err)
 		}
@@ -487,10 +495,11 @@ func TestPauseReasonSurvivesTargetTransition(t *testing.T) {
 		t.Fatalf("Pause: %v", err)
 	}
 	actionID := seedUpgradeAction(t, store, created.ID, "ep-1")
-	// 直接构造 paused 状态下处于 applying 的 target（模拟暂停前已投递的升级）。
+	// 直接构造 paused 状态下处于 applying 的 target（模拟暂停前已投递并开始的升级）。
+	// Start 已把 ep-1 物化为 offered。
 	if err := store.ApplyRolloutTransition(context.Background(), "org-1", inventory.RolloutTransition{
 		RolloutID: created.ID, From: inventory.RolloutPaused, To: inventory.RolloutPaused, PauseReason: "变更窗口",
-		Targets: []inventory.TargetTransition{{TargetID: targetIDFor(t, store, created.ID, "ep-1"), From: inventory.RolloutTargetPending, To: inventory.RolloutTargetApplying}},
+		Targets: []inventory.TargetTransition{{TargetID: targetIDFor(t, store, created.ID, "ep-1"), From: inventory.RolloutTargetOffered, To: inventory.RolloutTargetApplying}},
 	}); err != nil {
 		t.Fatalf("构造 applying: %v", err)
 	}

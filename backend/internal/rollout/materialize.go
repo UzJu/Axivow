@@ -2,6 +2,7 @@ package rollout
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
@@ -15,6 +16,19 @@ type MaterializeResult struct {
 	Created  int
 	Existing int
 	Skipped  int
+}
+
+// materializeActiveWave 在波次状态提交后物化当前 active 波的 pending target。
+// 物化失败必须返回错误而不是静默跳过；调用方不得回滚已经提交的波次状态。
+// 计划已完成（没有 active 波次）不是错误。
+func (s *Service) materializeActiveWave(ctx context.Context, orgID, rolloutID string) error {
+	if _, err := s.MaterializeWave(ctx, orgID, rolloutID); err != nil {
+		if errors.Is(err, ErrNoActiveWave) {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 // MaterializeWave 把当前 active 波中的 pending target 转成 runtime upgrade
