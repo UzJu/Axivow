@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/UzJu/Axivow/backend/internal/rollout"
 )
 
 type rolloutActionRequest struct {
@@ -42,15 +44,43 @@ func (s *server) handleAbortAgentRollout(w http.ResponseWriter, r *http.Request)
 	s.runRolloutAction(w, r, "abort", true)
 }
 
-// handleRollbackAgentRollout is a placeholder until the rollback plan
-// (reverse rollout derived from RollbackVersion) lands. It must not silently
-// succeed or fabricate a rollout, so it answers 501.
+// handleRollbackAgentRollout 为源计划中已 verified 的 target 生成反向计划：
+// reason 必填并写审计，源计划状态不变，响应是新计划的详情。
 func (s *server) handleRollbackAgentRollout(w http.ResponseWriter, r *http.Request) {
-	if _, ok := principalFrom(r.Context()); !ok {
-		writeError(w, r, http.StatusUnauthorized, "unauthenticated", "未登录")
+	p, _ := principalFrom(r.Context())
+	req, ok := decodeRolloutAction(w, r)
+	if !ok {
 		return
 	}
-	writeError(w, r, http.StatusNotImplemented, "not_implemented", "回滚计划将在后续版本提供")
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "缺少 reason")
+		return
+	}
+	if len(reason) > rollout.MaxPauseReasonLength {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "reason 超过长度限制")
+		return
+	}
+	sourceID := r.PathValue("id")
+	created, err := s.rollouts.Create(r.Context(), p.User.OrganizationID, p.User.ID,
+		rollout.CreateInput{RollbackOf: sourceID})
+	if err != nil {
+		s.writeRolloutError(w, r, err)
+		return
+	}
+	detail, err := s.rollouts.Get(r.Context(), p.User.OrganizationID, created.Rollout.ID)
+	if err != nil {
+		s.writeRolloutError(w, r, err)
+		return
+	}
+	s.recordAudit(r, "agent.rollout.rollback", "agent_rollout", sourceID, "success", map[string]any{
+		"action":              "rollback",
+		"reason":              reason,
+		"rollback_rollout_id": created.Rollout.ID,
+		"target_version":      created.Rollout.TargetVersion,
+		"excluded_targets":    created.ExcludedTargets,
+	})
+	writeJSON(w, http.StatusOK, detailDTO(detail))
 }
 
 // runRolloutAction dispatches one explicit state action, returns the refreshed

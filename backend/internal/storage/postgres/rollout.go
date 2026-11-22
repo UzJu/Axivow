@@ -14,7 +14,8 @@ import (
 
 const rolloutColumns = `id, organization_id, target_version, rollback_version, status,
   scope, failure_threshold, auto_advance, window_start, window_end, pause_reason,
-  COALESCE(created_by::text, ''), created_at, started_at, completed_at`
+  COALESCE(created_by::text, ''), created_at, started_at, completed_at,
+  rollback, COALESCE(parent_rollout_id::text, '')`
 
 // 与 agent_rollouts 联查时必须带表别名限定列，否则 id/status/时间列会歧义。
 const rolloutWaveColumns = `w.id, w.rollout_id, w.seq, w.percent, w.status, w.started_at, w.completed_at`
@@ -28,7 +29,7 @@ func scanRollout(row rowScanner) (inventory.AgentRollout, error) {
 	var scope []byte
 	if err := row.Scan(&r.ID, &r.OrganizationID, &r.TargetVersion, &r.RollbackVersion, &status,
 		&scope, &r.FailureThreshold, &r.AutoAdvance, &r.WindowStart, &r.WindowEnd, &r.PauseReason,
-		&r.CreatedBy, &r.CreatedAt, &r.StartedAt, &r.CompletedAt); err != nil {
+		&r.CreatedBy, &r.CreatedAt, &r.StartedAt, &r.CompletedAt, &r.Rollback, &r.ParentRolloutID); err != nil {
 		return inventory.AgentRollout{}, err
 	}
 	r.Status = inventory.RolloutStatus(status)
@@ -89,11 +90,12 @@ func (s *Store) CreateRollout(ctx context.Context, orgID string, r inventory.Age
 	if err := tx.QueryRow(ctx, `
 INSERT INTO agent_rollouts
   (organization_id, target_version, rollback_version, status, scope, failure_threshold,
-   auto_advance, window_start, window_end, pause_reason, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, '')::uuid)
+   auto_advance, window_start, window_end, pause_reason, created_by, rollback, parent_rollout_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, '')::uuid, $12, NULLIF($13, '')::uuid)
 RETURNING id`,
 		orgID, r.TargetVersion, r.RollbackVersion, string(r.Status), scope,
 		r.FailureThreshold, r.AutoAdvance, r.WindowStart, r.WindowEnd, r.PauseReason, r.CreatedBy,
+		r.Rollback, r.ParentRolloutID,
 	).Scan(&rolloutID); err != nil {
 		return inventory.AgentRollout{}, err
 	}

@@ -61,11 +61,16 @@ func RolloutTargetTerminal(status RolloutTargetStatus) bool {
 	}
 }
 
+// ScopeTypeEndpoints 是仅内部回滚计划使用的 scope 类型，携带创建时已解析的
+// 端点 ID 快照；创建 API 必须显式拒绝它，避免控制器绕过组范围直接指定端点。
+const ScopeTypeEndpoints = "endpoints"
+
 // RolloutScope is the endpoint selection snapshot taken at creation time.
-// P1 only supports type "group".
+// P1 only supports type "group"; rollback plans use the internal "endpoints".
 type RolloutScope struct {
-	Type     string   `json:"type"`
-	GroupIDs []string `json:"group_ids"`
+	Type        string   `json:"type"`
+	GroupIDs    []string `json:"group_ids,omitempty"`
+	EndpointIDs []string `json:"endpoint_ids,omitempty"` // 仅回滚内部使用
 }
 
 type AgentRollout struct {
@@ -84,6 +89,11 @@ type AgentRollout struct {
 	CreatedAt        time.Time     `json:"created_at"`
 	StartedAt        *time.Time    `json:"started_at,omitempty"`
 	CompletedAt      *time.Time    `json:"completed_at,omitempty"`
+	// Rollback 标记这是一个反向计划：目标版本低于端点当前版本，offer 必须以
+	// rollback=true 下发，Agent 的降级策略才允许应用。
+	Rollback bool `json:"rollback"`
+	// ParentRolloutID 是生成反向计划的源计划；源计划状态不被隐式改写。
+	ParentRolloutID string `json:"parent_rollout_id,omitempty"`
 }
 
 type RolloutWave struct {

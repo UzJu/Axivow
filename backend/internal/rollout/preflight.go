@@ -30,8 +30,12 @@ type Issue struct {
 type PreflightInput struct {
 	TargetVersion   string
 	RollbackVersion string
-	Releases        []inventory.AgentRelease
-	Endpoints       []inventory.Endpoint
+	// Rollback 标记反向计划：目标版本按设计低于端点当前版本，端点已在目标
+	// 或更高版本不是问题（已在回滚版本的端点已由回滚查询排除）。
+	Rollback bool
+	Releases []inventory.AgentRelease
+	// Endpoints 是创建时快照。
+	Endpoints []inventory.Endpoint
 	// ActiveTargets maps endpoint ID to the rollout that currently owns a
 	// non-terminal target for it.
 	ActiveTargets map[string]string
@@ -137,11 +141,15 @@ func EvaluatePreflight(in PreflightInput) PreflightResult {
 		if _, ok := inventory.FindRelease(in.Releases, in.TargetVersion, ep.OS, ep.Architecture); !ok {
 			continue // 已计入 artifact_missing，不重复报
 		}
-		if CompareVersions(ep.AgentVersion, in.TargetVersion) >= 0 {
+		// 回滚计划的目标版本按设计低于当前版本：此时不报 already_on_version，
+		// 但仍要检查端点是否已属于另一个非终态计划（例如重复回滚）。
+		atOrAboveTarget := CompareVersions(ep.AgentVersion, in.TargetVersion) >= 0
+		if atOrAboveTarget && !in.Rollback {
 			alreadyOn = append(alreadyOn, ep.ID)
 			continue
 		}
-		if minSource != "" && (ep.AgentVersion == "" || CompareVersions(ep.AgentVersion, minSource) < 0) {
+		if !atOrAboveTarget && minSource != "" &&
+			(ep.AgentVersion == "" || CompareVersions(ep.AgentVersion, minSource) < 0) {
 			belowMin = append(belowMin, ep.ID)
 		}
 		if _, ok := in.ActiveTargets[ep.ID]; ok {

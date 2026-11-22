@@ -20,6 +20,11 @@ type fakeStore struct {
 	transitions []inventory.RolloutTransition
 	nextID      int
 	creates     int
+	// rollbackTargets/rollbackExcluded 是 ListVerifiedRollbackTargets 的返回，
+	// 由回滚用例显式设置；rollbackListErr 模拟存储错误。
+	rollbackTargets  []inventory.RolloutTarget
+	rollbackExcluded int
+	rollbackListErr  error
 	// lastListFilter/lastTargetFilter pin the filters the service forwards.
 	lastListFilter   inventory.RolloutFilter
 	lastTargetFilter inventory.RolloutTargetFilter
@@ -237,4 +242,28 @@ func (f *fakeStore) MarkTargetOffered(_ context.Context, _, targetID, actionID s
 	t.ActionID = actionID
 	t.Status = inventory.RolloutTargetOffered
 	return true, nil
+}
+
+// ListVerifiedRollbackTargets 返回用例预置的可回滚 target 与排除数。
+func (f *fakeStore) ListVerifiedRollbackTargets(_ context.Context, _, _, _ string) ([]inventory.RolloutTarget, int, error) {
+	if f.rollbackListErr != nil {
+		return nil, 0, f.rollbackListErr
+	}
+	return append([]inventory.RolloutTarget(nil), f.rollbackTargets...), f.rollbackExcluded, nil
+}
+
+// ListEndpointsByIDs 只返回 f.endpoints 中存在的请求 ID，数量不一致由服务层
+// 与请求 ID 数比较后报错。
+func (f *fakeStore) ListEndpointsByIDs(_ context.Context, _ string, endpointIDs []string) ([]inventory.Endpoint, error) {
+	wanted := make(map[string]bool, len(endpointIDs))
+	for _, id := range endpointIDs {
+		wanted[id] = true
+	}
+	out := []inventory.Endpoint{}
+	for _, ep := range f.endpoints {
+		if wanted[ep.ID] {
+			out = append(out, ep)
+		}
+	}
+	return out, nil
 }
