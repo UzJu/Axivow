@@ -50,28 +50,28 @@ const ACTION_META: Record<
   },
   promote: {
     label: '推进下一波',
-    hint: '未等当前波次全部结束就推进；后续波次仍按计划投递。',
+    hint: '要求当前波次所有端点进入终态；仍有未结束端点时返回 409，不会提前推进。',
     reasonRequired: false,
   },
   pause: {
     label: '暂停',
-    hint: '暂停后不再投递新 offer；已收到的 offer 允许完成。',
+    hint: '暂停后不再激活新波次或物化新 offer；已物化的 offer 仍可投递，并由 Agent 完成当前升级。',
     reasonRequired: true,
   },
   resume: {
     label: '恢复',
-    hint: '恢复后继续投递当前波次。',
+    hint: '恢复后重新激活当前波次；窗口已过期导致的暂停不会因此自动推进，需手动推进或新建计划。',
     reasonRequired: false,
   },
   abort: {
     label: '中止',
-    hint: '中止后不再物化新 offer；未连接端点按 offer TTL 置为 skipped。',
+    hint: '中止后不再物化新 offer；从未投递的 offered 端点会被置为 skipped，已投递/执行中的升级继续由 Agent 回报和 offer TTL 收敛。',
     reasonRequired: true,
     danger: true,
   },
   rollback: {
     label: '计划级回滚',
-    hint: '按回滚版本创建反向计划，只对已 verified 的端点生成降级 offer。',
+    hint: '按回滚版本创建反向计划，只对已 verified 且上报 agent:upgrade_offer_v2 的端点生成降级 offer。',
     reasonRequired: true,
     danger: true,
   },

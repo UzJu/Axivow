@@ -128,4 +128,35 @@ describe('EndpointsPage target version column', () => {
       )
       .toHaveTextContent('—');
   });
+
+  it('localizes upgrade_failed and rollback endpoint states', async () => {
+    api.listEndpointsPage.mockResolvedValue({
+      items: [
+        endpoint({ id: 'ep-f', hostname: 'failed-box', status: 'upgrade_failed' }),
+        endpoint({ id: 'ep-r', hostname: 'rollback-box', status: 'rollback' }),
+      ],
+      next_cursor: null,
+      total: 2,
+    });
+    await render(
+      <AntApp>
+        <EndpointsPage />
+      </AntApp>,
+    );
+
+    await expect
+      .element(
+        page
+          .getByRole('row', { name: /failed-box/ })
+          .getByText('升级失败'),
+      )
+      .toBeVisible();
+    await expect
+      .element(
+        page
+          .getByRole('row', { name: /rollback-box/ })
+          .getByText('回滚中'),
+      )
+      .toBeVisible();
+  });
 });

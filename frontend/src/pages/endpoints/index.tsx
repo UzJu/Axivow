@@ -91,6 +91,8 @@ const statusColor: Record<string, string> = {
   revoked: 'red',
   uninstalling: 'orange',
   upgrading: 'blue',
+  upgrade_failed: 'red',
+  rollback: 'purple',
 };
 
 const statusLabels: Record<string, string> = {
@@ -99,6 +101,8 @@ const statusLabels: Record<string, string> = {
   revoked: '已撤销',
   uninstalling: '卸载中',
   upgrading: '升级中',
+  upgrade_failed: '升级失败',
+  rollback: '回滚中',
 };
 
 const osIcons: Record<string, ReactNode> = {

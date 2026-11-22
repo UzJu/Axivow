@@ -10,6 +10,7 @@ import {
   groupVersionError,
   installationSurfaceLabel,
   isInstallationSurface,
+  isProblemEndpointStatus,
 } from './model';
 
 function asset(overrides: Partial<EndpointAsset>): EndpointAsset {
@@ -150,6 +151,17 @@ describe('install evidence state', () => {
       ],
     ).find((group) => group.id === 'claude-code');
     expect(product ? groupInstallState(product) : '').toBe('config-only');
+  });
+});
+
+describe('problem endpoint states', () => {
+  it('counts upgrade_failed as a problem but not the transient rollback state', () => {
+    expect(isProblemEndpointStatus('upgrade_failed')).toBe(true);
+    expect(isProblemEndpointStatus('offline')).toBe(true);
+    // rollback 是 Agent 正在回退的瞬时过程状态，与 upgrading 一样不计入异常。
+    expect(isProblemEndpointStatus('rollback')).toBe(false);
+    expect(isProblemEndpointStatus('upgrading')).toBe(false);
+    expect(isProblemEndpointStatus(undefined)).toBe(false);
   });
 });
 
