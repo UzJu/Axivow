@@ -53,21 +53,25 @@ type Capability struct {
 
 // Endpoint is the device inventory domain object.
 type Endpoint struct {
-	ID              string         `json:"id"`
-	OrganizationID  string         `json:"-"`
-	Hostname        string         `json:"hostname"`
-	OS              string         `json:"os"`
-	Architecture    string         `json:"architecture"`
-	GroupID         *string        `json:"group_id"`
-	Status          EndpointStatus `json:"status"`
-	InstallationID  string         `json:"installation_id"`
-	AgentVersion    string         `json:"agent_version"`
-	PolicyVersion   string         `json:"policy_version"`
-	LastHeartbeatAt *time.Time     `json:"last_heartbeat_at"`
-	LastSeenAt      *time.Time     `json:"last_seen_at"`
-	SpoolDepth      int64          `json:"spool_depth"`
-	Capabilities    []Capability   `json:"capabilities"`
-	CreatedAt       time.Time      `json:"created_at"`
+	ID             string         `json:"id"`
+	OrganizationID string         `json:"-"`
+	Hostname       string         `json:"hostname"`
+	OS             string         `json:"os"`
+	Architecture   string         `json:"architecture"`
+	GroupID        *string        `json:"group_id"`
+	Status         EndpointStatus `json:"status"`
+	InstallationID string         `json:"installation_id"`
+	AgentVersion   string         `json:"agent_version"`
+	// TargetAgentVersion is the target version of this endpoint's current
+	// non-terminal upgrade plan target. Empty when no plan is in progress; it
+	// is never inferred from the running version.
+	TargetAgentVersion string       `json:"target_agent_version"`
+	PolicyVersion      string       `json:"policy_version"`
+	LastHeartbeatAt    *time.Time   `json:"last_heartbeat_at"`
+	LastSeenAt         *time.Time   `json:"last_seen_at"`
+	SpoolDepth         int64        `json:"spool_depth"`
+	Capabilities       []Capability `json:"capabilities"`
+	CreatedAt          time.Time    `json:"created_at"`
 }
 
 // EndpointHeartbeat 是 Agent 心跳上报的观测字段。策略版本和 spool 深度

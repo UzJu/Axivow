@@ -14,7 +14,7 @@ import (
 const endpointSelect = `
 SELECT e.id, e.organization_id, e.hostname, e.os, e.architecture, e.group_id, e.status,
        e.policy_version, e.spool_depth, e.last_heartbeat_at, e.last_seen_at, e.created_at, e.capabilities,
-       COALESCE(i.installation_id, ''), COALESCE(i.agent_version, '')
+       COALESCE(i.installation_id, ''), COALESCE(i.agent_version, ''), COALESCE(tv.target_version, '')
 FROM endpoints e
 LEFT JOIN LATERAL (
     SELECT installation_id, agent_version
@@ -22,7 +22,17 @@ LEFT JOIN LATERAL (
     WHERE endpoint_id = e.id
     ORDER BY created_at DESC
     LIMIT 1
-) i ON true`
+) i ON true
+LEFT JOIN LATERAL (
+    SELECT r.target_version
+    FROM agent_rollout_targets t
+    JOIN agent_rollouts r ON r.id = t.rollout_id
+    WHERE t.endpoint_id = e.id
+      AND t.status IN ('pending','offered','acknowledged','downloading','applying','restarted')
+      AND r.status IN ('active','paused')
+    ORDER BY t.updated_at DESC, t.id DESC
+    LIMIT 1
+) tv ON true`
 
 func scanEndpoint(row rowScanner) (inventory.Endpoint, error) {
 	var e inventory.Endpoint
@@ -30,7 +40,7 @@ func scanEndpoint(row rowScanner) (inventory.Endpoint, error) {
 	err := row.Scan(
 		&e.ID, &e.OrganizationID, &e.Hostname, &e.OS, &e.Architecture, &e.GroupID,
 		&e.Status, &e.PolicyVersion, &e.SpoolDepth, &e.LastHeartbeatAt, &e.LastSeenAt, &e.CreatedAt, &caps,
-		&e.InstallationID, &e.AgentVersion,
+		&e.InstallationID, &e.AgentVersion, &e.TargetAgentVersion,
 	)
 	if err == nil && len(caps) > 0 {
 		_ = json.Unmarshal(caps, &e.Capabilities)
