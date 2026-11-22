@@ -7,7 +7,13 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
+	"github.com/UzJu/Axivow/backend/internal/rollout"
+	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
+
+// 编译期断言：*Store 满足 rollout.Store 端口，避免投递层外观方法所需的存储
+// 方法缺失只在生产装配时才暴露（rollout 包本身不 import postgres）。
+var _ rollout.Store = (*Store)(nil)
 
 func agentRolloutTestSetup(t *testing.T) (*Store, context.Context, string) {
 	t.Helper()
@@ -170,6 +176,50 @@ func TestActiveRolloutEndpointIDsOnlyReturnsNonTerminalTargets(t *testing.T) {
 	}
 	if _, ok := got[ep]; ok {
 		t.Fatalf("终态 target 不应再占用端点: %+v", got)
+	}
+}
+
+func TestMarkTargetOfferedIsIdempotent(t *testing.T) {
+	store, ctx, orgID := agentRolloutTestSetup(t)
+	ep := seedRolloutEndpoint(t, store, ctx, orgID, "host-1", "darwin", "arm64", "0.4.6")
+	created := seedRollout(t, store, ctx, orgID, []string{ep})
+	targets, _, _ := store.ListRolloutTargets(ctx, orgID, created.ID, inventory.RolloutTargetFilter{Limit: 10})
+
+	ok, err := store.MarkTargetOffered(ctx, orgID, targets[0].ID, "action-1")
+	if err != nil || !ok {
+		t.Fatalf("MarkTargetOffered = %v, %v；期望 true", ok, err)
+	}
+	ok, err = store.MarkTargetOffered(ctx, orgID, targets[0].ID, "action-2")
+	if err != nil || ok {
+		t.Fatalf("第二次 MarkTargetOffered 应为 false，得到 %v, %v", ok, err)
+	}
+	got, err := store.GetRolloutTarget(ctx, orgID, created.ID, ep)
+	if err != nil {
+		t.Fatalf("GetRolloutTarget: %v", err)
+	}
+	if got.Status != inventory.RolloutTargetOffered || got.ActionID != "action-1" {
+		t.Fatalf("target = %+v", got)
+	}
+	if got.OfferedAt == nil {
+		t.Fatal("offered_at 未写入")
+	}
+}
+
+func TestActionIDByIdempotencyKey(t *testing.T) {
+	store, ctx, orgID := agentRolloutTestSetup(t)
+	action, err := store.CreateAction(ctx, orgID, runtime.Action{
+		Type: "upgrade", TargetType: "endpoint", TargetID: "00000000-0000-4000-8000-0000000000bb",
+		Status: runtime.ActionRequested, Reason: "0.5.0", IdempotencyKey: "upgrade-rollout-r-t",
+	})
+	if err != nil {
+		t.Fatalf("CreateAction: %v", err)
+	}
+	got, err := store.ActionIDByIdempotencyKey(ctx, orgID, "upgrade-rollout-r-t")
+	if err != nil || got != action.ID {
+		t.Fatalf("ActionIDByIdempotencyKey = %q, %v；期望 %q", got, err, action.ID)
+	}
+	if _, err := store.ActionIDByIdempotencyKey(ctx, orgID, "missing"); !errors.Is(err, inventory.ErrNotFound) {
+		t.Fatalf("未知 key 应返回 ErrNotFound，得到 %v", err)
 	}
 }
 
