@@ -21,6 +21,16 @@ UPDATE agent_installations SET agent_version = $1 WHERE organization_id = $2 AND
 	}
 }
 
+// setEndpointOfferV2Capability 写入投递层使用的能力矩阵形状。
+func setEndpointOfferV2Capability(t *testing.T, store *Store, ctx context.Context, orgID, endpointID, state string) {
+	t.Helper()
+	if err := store.SetEndpointCapabilities(ctx, orgID, endpointID, []inventory.Capability{{
+		Capability: "agent:upgrade_offer_v2", State: state,
+	}}); err != nil {
+		t.Fatalf("SetEndpointCapabilities: %v", err)
+	}
+}
+
 // verifySourceTargets 把源计划的 target 批量推进到指定终态（测试不经过状态机）。
 func setSourceTargetStatus(t *testing.T, store *Store, ctx context.Context, orgID, rolloutID string, status map[string]inventory.RolloutTargetStatus) {
 	t.Helper()
@@ -139,9 +149,11 @@ func TestCreateRollbackPlanPersistsReverseRollout(t *testing.T) {
 	ep2 := seedRolloutEndpoint(t, store, ctx, orgID, "host-2", "darwin", "arm64", "0.4.6")
 	src := seedRollout(t, store, ctx, orgID, []string{ep1, ep2})
 
-	// 源计划升级成功：两端点都升到 0.5.0 且 target 已 verified。
+	// 源计划升级成功：两端点都升到 0.5.0 且 target 已 verified；计划级回滚
+	// 只对上报 v2 offer 能力的端点生成降级命令。
 	for _, id := range []string{ep1, ep2} {
 		setEndpointAgentVersion(t, store, ctx, orgID, id, "0.5.0")
+		setEndpointOfferV2Capability(t, store, ctx, orgID, id, "supported")
 	}
 	setSourceTargetStatus(t, store, ctx, orgID, src.ID, map[string]inventory.RolloutTargetStatus{
 		ep1: inventory.RolloutTargetVerified,
@@ -202,5 +214,67 @@ func TestCreateRollbackPlanPersistsReverseRollout(t *testing.T) {
 	}
 	if !conflict {
 		t.Fatalf("第二次回滚 issues = %+v，期望 conflicting_rollout", preflight.Issues)
+	}
+}
+
+// 计划级回滚必须按 endpoints.capabilities 过滤：缺少 agent:upgrade_offer_v2
+// 的 verified target 无法接收降级 offer，不能进入反向计划。
+func TestCreateRollbackPlanExcludesEndpointsWithoutOfferV2(t *testing.T) {
+	store, ctx, orgID := agentRolloutTestSetup(t)
+	epV2 := seedRolloutEndpoint(t, store, ctx, orgID, "host-v2", "darwin", "arm64", "0.4.6")
+	epOld := seedRolloutEndpoint(t, store, ctx, orgID, "host-old", "darwin", "arm64", "0.4.6")
+	src := seedRollout(t, store, ctx, orgID, []string{epV2, epOld})
+	for _, id := range []string{epV2, epOld} {
+		setEndpointAgentVersion(t, store, ctx, orgID, id, "0.5.0")
+	}
+	setEndpointOfferV2Capability(t, store, ctx, orgID, epV2, "supported")
+	setEndpointOfferV2Capability(t, store, ctx, orgID, epOld, "unsupported")
+	setSourceTargetStatus(t, store, ctx, orgID, src.ID, map[string]inventory.RolloutTargetStatus{
+		epV2:  inventory.RolloutTargetVerified,
+		epOld: inventory.RolloutTargetVerified,
+	})
+
+	svc := rollout.NewService(store, rollbackReleaseLoader())
+	res, err := svc.Create(ctx, orgID, "", rollout.CreateInput{RollbackOf: src.ID})
+	if err != nil {
+		t.Fatalf("Create(RollbackOf): %v", err)
+	}
+	if res.CapabilityExcludedTargets != 1 || res.ExcludedTargets != 1 {
+		t.Fatalf("排除统计 = capability %d / total %d，期望 1/1",
+			res.CapabilityExcludedTargets, res.ExcludedTargets)
+	}
+	targets, _, err := store.ListRolloutTargets(ctx, orgID, res.Rollout.ID, inventory.RolloutTargetFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("ListRolloutTargets: %v", err)
+	}
+	if len(targets) != 1 || targets[0].EndpointID != epV2 {
+		t.Fatalf("反向计划只应包含 v2 端点，得到 %+v", targets)
+	}
+	// 能力过滤走真实 endpoints.capabilities JSON 形状。
+	endpoints, err := store.ListEndpointsByIDs(ctx, orgID, []string{epV2, epOld})
+	if err != nil {
+		t.Fatalf("ListEndpointsByIDs: %v", err)
+	}
+	byID := map[string]inventory.Endpoint{}
+	for _, ep := range endpoints {
+		byID[ep.ID] = ep
+	}
+	if len(byID[epV2].Capabilities) != 1 || byID[epV2].Capabilities[0].State != "supported" {
+		t.Fatalf("v2 端点能力未读回: %+v", byID[epV2].Capabilities)
+	}
+}
+
+func TestCreateRollbackPlanRequiresOfferV2Capability(t *testing.T) {
+	store, ctx, orgID := agentRolloutTestSetup(t)
+	ep := seedRolloutEndpoint(t, store, ctx, orgID, "host-old", "darwin", "arm64", "0.4.6")
+	src := seedRollout(t, store, ctx, orgID, []string{ep})
+	setEndpointAgentVersion(t, store, ctx, orgID, ep, "0.5.0")
+	setSourceTargetStatus(t, store, ctx, orgID, src.ID, map[string]inventory.RolloutTargetStatus{
+		ep: inventory.RolloutTargetVerified,
+	})
+
+	svc := rollout.NewService(store, rollbackReleaseLoader())
+	if _, err := svc.Create(ctx, orgID, "", rollout.CreateInput{RollbackOf: src.ID}); !errors.Is(err, rollout.ErrNoVerifiedTargets) {
+		t.Fatalf("err = %v，期望 ErrNoVerifiedTargets", err)
 	}
 }

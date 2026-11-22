@@ -93,6 +93,9 @@ func (s *Service) materializeTarget(ctx context.Context, orgID string, r invento
 	if r.Rollback {
 		parameters["rollback"] = "true"
 	}
+	// 截止时间与 agent.upgrade_offer_ttl 一致：既阻止过期命令被继续投递，
+	// 也让动作过期 Worker 能收敛长期未下发的 materialize 残留。
+	expiresAt := s.now().UTC().Add(s.upgradeOfferTTL)
 	action, err := s.store.CreateAction(ctx, orgID, runtime.Action{
 		Type:           "upgrade",
 		TargetType:     "endpoint",
@@ -101,6 +104,7 @@ func (s *Service) materializeTarget(ctx context.Context, orgID string, r invento
 		Reason:         r.TargetVersion,
 		IdempotencyKey: key,
 		Parameters:     parameters,
+		ExpiresAt:      &expiresAt,
 		// system/rollout 记录计划驱动的动作来源，便于审计区分人工升级。
 		CreatedByActorType: "system",
 		CreatedByActorID:   "rollout",

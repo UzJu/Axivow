@@ -23,11 +23,13 @@ func seedRollbackSource(store *fakeStore, rollbackVersion string) inventory.Agen
 	return src
 }
 
-// rollbackCandidates 是已升级到源计划目标版本、可回滚的端点。
+// rollbackCandidates 是已升级到源计划目标版本、可回滚的端点；计划级回滚只
+// 对上报 agent:upgrade_offer_v2=supported 的端点生成降级 offer。
 func rollbackCandidates() []inventory.Endpoint {
+	v2 := []inventory.Capability{{Capability: capabilityUpgradeOfferV2, State: "supported"}}
 	return []inventory.Endpoint{
-		{ID: "ep-1", Hostname: "host-1", OS: "darwin", Architecture: "arm64", AgentVersion: "0.5.0"},
-		{ID: "ep-2", Hostname: "host-2", OS: "darwin", Architecture: "arm64", AgentVersion: "0.5.0"},
+		{ID: "ep-1", Hostname: "host-1", OS: "darwin", Architecture: "arm64", AgentVersion: "0.5.0", Capabilities: v2},
+		{ID: "ep-2", Hostname: "host-2", OS: "darwin", Architecture: "arm64", AgentVersion: "0.5.0", Capabilities: v2},
 	}
 }
 
@@ -140,10 +142,55 @@ func TestCreateRollbackReportsExcludedTargets(t *testing.T) {
 	}
 }
 
+// 未上报 agent:upgrade_offer_v2 的端点无法接收降级 offer，必须被排除出反向
+// 计划，否则计划永远无法完成；排除数计入审计。
+func TestCreateRollbackExcludesEndpointsWithoutOfferV2Capability(t *testing.T) {
+	v2 := []inventory.Capability{{Capability: capabilityUpgradeOfferV2, State: "supported"}}
+	endpoints := []inventory.Endpoint{
+		{ID: "ep-1", Hostname: "host-1", OS: "darwin", Architecture: "arm64", AgentVersion: "0.5.0", Capabilities: v2},
+		{ID: "ep-2", Hostname: "host-2", OS: "darwin", Architecture: "arm64", AgentVersion: "0.5.0",
+			Capabilities: []inventory.Capability{{Capability: capabilityUpgradeOfferV2, State: "unsupported"}}},
+	}
+	svc, store := newTestService(endpoints...)
+	src := seedRollbackSource(store, "0.4.6")
+	store.rollbackTargets = verifiedRollbackTargets("ep-1", "ep-2")
+
+	result, err := svc.Create(context.Background(), "org-1", "admin", CreateInput{RollbackOf: src.ID})
+	if err != nil {
+		t.Fatalf("Create(RollbackOf): %v", err)
+	}
+	if result.CapabilityExcludedTargets != 1 || result.ExcludedTargets != 1 {
+		t.Fatalf("排除统计 = capability %d / total %d，期望 1/1",
+			result.CapabilityExcludedTargets, result.ExcludedTargets)
+	}
+	targets, _, _ := store.ListRolloutTargets(context.Background(), "org-1", result.Rollout.ID, inventory.RolloutTargetFilter{})
+	if len(targets) != 1 || targets[0].EndpointID != "ep-1" {
+		t.Fatalf("缺少 v2 能力的端点不得进入反向计划: %+v", targets)
+	}
+}
+
+func TestCreateRollbackFailsWhenNoEndpointSupportsOfferV2(t *testing.T) {
+	endpoints := []inventory.Endpoint{
+		{ID: "ep-1", Hostname: "host-1", OS: "darwin", Architecture: "arm64", AgentVersion: "0.5.0"},
+	}
+	svc, store := newTestService(endpoints...)
+	seedRollbackSource(store, "0.4.6")
+	store.rollbackTargets = verifiedRollbackTargets("ep-1")
+
+	_, err := svc.Create(context.Background(), "org-1", "admin", CreateInput{RollbackOf: "src-1"})
+	if !errors.Is(err, ErrNoVerifiedTargets) {
+		t.Fatalf("err = %v，期望 ErrNoVerifiedTargets", err)
+	}
+	if store.creates != 0 {
+		t.Fatalf("无可投递回滚端点时不得创建计划，creates = %d", store.creates)
+	}
+}
+
 func TestCreateRollbackReturnsPreflightIssuesUnchanged(t *testing.T) {
 	// linux/amd64 端点没有 0.4.6 制品：反向计划必须原样返回预检问题。
 	svc, store := newTestService(inventory.Endpoint{
 		ID: "ep-linux", Hostname: "host-linux", OS: "linux", Architecture: "amd64", AgentVersion: "0.5.0",
+		Capabilities: []inventory.Capability{{Capability: capabilityUpgradeOfferV2, State: "supported"}},
 	})
 	seedRollbackSource(store, "0.4.6")
 	store.rollbackTargets = []inventory.RolloutTarget{{

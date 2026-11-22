@@ -242,8 +242,9 @@ func (s *Service) Resume(ctx context.Context, orgID, rolloutID string) (inventor
 	return s.store.GetRollout(ctx, orgID, rolloutID)
 }
 
-// Abort 中止计划：不再物化新 offer，所有 pending target 置 skipped；已收到
-// offer 的 target 保持现状，允许其按期限自然结束。
+// Abort 中止计划：不再物化新 offer；所有 pending target 置 skipped，从未投递的
+// offered target 同样置 skipped，释放端点占用。已真正投递/执行中的 target
+// 保持现状，由 ReconcileOfferedTargets 按 offer TTL 收敛或由 Agent 回报结束。
 func (s *Service) Abort(ctx context.Context, orgID, rolloutID, reason string) (inventory.AgentRollout, error) {
 	reason, err := validateReason(reason)
 	if err != nil {
@@ -280,6 +281,14 @@ func (s *Service) Abort(ctx context.Context, orgID, rolloutID, reason string) (i
 	}
 	if err := s.store.ApplyRolloutTransition(ctx, orgID, transition); err != nil {
 		return inventory.AgentRollout{}, err
+	}
+	// 计划已终态后再收敛 offered target：投递层在发送前会复核计划状态，
+	// 因此此后的新投递会被 withheld；已真正投递的 action（delivered_at 非空）
+	// 不由这里改写，留给 TTL 收敛或 Agent 回报。
+	if s.abortStore != nil {
+		if _, err := s.abortStore.SkipUndeliveredOfferedTargets(ctx, orgID, rolloutID); err != nil {
+			return inventory.AgentRollout{}, err
+		}
 	}
 	return s.store.GetRollout(ctx, orgID, rolloutID)
 }

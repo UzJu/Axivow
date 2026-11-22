@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
@@ -27,13 +28,16 @@ const eligibleRollbackPredicate = `
 // 稳定排序；已撤销/卸载和已在回滚版本的端点被排除，并通过同一条件的反向统计
 // 返回排除数量。
 func (s *Store) ListVerifiedRollbackTargets(ctx context.Context, orgID, rolloutID, rollbackVersion string) ([]inventory.RolloutTarget, int, error) {
+	if !isUUIDText(rolloutID) {
+		return nil, 0, inventory.ErrNotFound
+	}
 	rows, err := s.pool.Query(ctx, `
 SELECT t.endpoint_id::text, t.os, t.arch, COALESCE(i.agent_version, '')
 FROM agent_rollout_targets t
 JOIN agent_rollouts r ON r.id = t.rollout_id
 JOIN endpoints e ON e.id = t.endpoint_id`+currentAgentVersionJoin+`
 WHERE r.organization_id = $2
-  AND r.id::text = $1
+  AND r.id = $1::uuid
   AND t.status = 'verified'`+eligibleRollbackPredicate+`
 ORDER BY t.endpoint_id ASC`, rolloutID, orgID, rollbackVersion)
 	if err != nil {
@@ -65,7 +69,7 @@ FROM agent_rollout_targets t
 JOIN agent_rollouts r ON r.id = t.rollout_id
 JOIN endpoints e ON e.id = t.endpoint_id`+currentAgentVersionJoin+`
 WHERE r.organization_id = $2
-  AND r.id::text = $1
+  AND r.id = $1::uuid
   AND t.status = 'verified'`,
 		rolloutID, orgID, rollbackVersion).Scan(&eligible, &verifiedTotal); err != nil {
 		return nil, 0, err
@@ -73,9 +77,10 @@ WHERE r.organization_id = $2
 	return targets, verifiedTotal - eligible, nil
 }
 
-// ListEndpointsByIDs 返回内部 endpoints scope 的端点快照。所有请求 ID 必须存在
-// 且属于本组织：缺失任一 ID 返回 inventory.ErrNotFound，由调用方转成
-// ErrInvalidInput，避免把已删除端点静默当作可通过预检。
+// ListEndpointsByIDs 返回内部 endpoints scope 的端点快照（含 capabilities，
+// 供计划级回滚过滤 v2 offer 能力）。所有请求 ID 必须存在且属于本组织：缺失任一
+// ID 返回 inventory.ErrNotFound，由调用方转成 ErrInvalidInput，避免把已删除端点
+// 静默当作可通过预检。
 func (s *Store) ListEndpointsByIDs(ctx context.Context, orgID string, endpointIDs []string) ([]inventory.Endpoint, error) {
 	if len(endpointIDs) == 0 {
 		return []inventory.Endpoint{}, nil
@@ -91,7 +96,7 @@ func (s *Store) ListEndpointsByIDs(ctx context.Context, orgID string, endpointID
 	}
 	rows, err := s.pool.Query(ctx, `
 SELECT e.id, e.organization_id, e.os, e.architecture,
-       COALESCE(i.agent_version, ''), e.status
+       COALESCE(i.agent_version, ''), e.status, e.capabilities
 FROM endpoints e`+currentAgentVersionJoin+`
 WHERE e.organization_id = $1
   AND e.id = ANY($2::uuid[])
@@ -104,10 +109,20 @@ ORDER BY e.id ASC`, orgID, wanted)
 	for rows.Next() {
 		var ep inventory.Endpoint
 		var status string
-		if err := rows.Scan(&ep.ID, &ep.OrganizationID, &ep.OS, &ep.Architecture, &ep.AgentVersion, &status); err != nil {
+		var caps []byte
+		if err := rows.Scan(&ep.ID, &ep.OrganizationID, &ep.OS, &ep.Architecture,
+			&ep.AgentVersion, &status, &caps); err != nil {
 			return nil, err
 		}
 		ep.Status = inventory.EndpointStatus(status)
+		if len(caps) > 0 {
+			if err := json.Unmarshal(caps, &ep.Capabilities); err != nil {
+				return nil, err
+			}
+		}
+		if ep.Capabilities == nil {
+			ep.Capabilities = []inventory.Capability{}
+		}
 		out = append(out, ep)
 	}
 	if err := rows.Err(); err != nil {

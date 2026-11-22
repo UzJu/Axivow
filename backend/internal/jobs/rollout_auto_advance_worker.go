@@ -17,6 +17,11 @@ const defaultRolloutAutoAdvanceInterval = 15 * time.Second
 type RolloutAutoAdvanceService interface {
 	ListAutoAdvance(ctx context.Context, now time.Time) ([]rollout.AutoAdvanceCandidate, error)
 	AutoAdvance(ctx context.Context, orgID, rolloutID string) (rollout.AutoAdvanceResult, error)
+	// BackfillMaterialization 对所有 active 计划补齐当前波缺失的 upgrade
+	// action，但绝不自动推进波次（手动计划仍需管理员 promote）。
+	BackfillMaterialization(ctx context.Context) (int, error)
+	// ReconcileOfferedTargets 收敛已终态或超过 offer TTL 的 offered target。
+	ReconcileOfferedTargets(ctx context.Context, now time.Time) (int, error)
 }
 
 // AuditWriter 与后台评估 Worker 使用的审计写入端口同形；nil 时跳过审计（测试）。
@@ -78,8 +83,26 @@ func (w *RolloutAutoAdvanceWorker) Run(ctx context.Context) error {
 }
 
 // sweep 执行一次候选扫描。候选查询失败只记录日志；单个计划失败不阻塞
-// 其他计划，下一轮重试。
+// 其他计划，下一轮重试。每轮先补齐所有 active 计划缺失的物化，再收敛已无法
+// 投递的 offered target，最后处理自动推进候选。
 func (w *RolloutAutoAdvanceWorker) sweep(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	if filled, err := w.service.BackfillMaterialization(ctx); err != nil {
+		if ctx.Err() == nil {
+			w.logger.Warn("Agent 灰度补物化失败", "error", err)
+		}
+	} else if filled > 0 {
+		w.logger.Info("Agent 灰度补物化完成", "filled", filled)
+	}
+	if skipped, err := w.service.ReconcileOfferedTargets(ctx, w.now()); err != nil {
+		if ctx.Err() == nil {
+			w.logger.Warn("Agent 灰度 offered target 收敛失败", "error", err)
+		}
+	} else if skipped > 0 {
+		w.logger.Info("Agent 灰度 offered target 已收敛", "skipped", skipped)
+	}
 	if ctx.Err() != nil {
 		return
 	}

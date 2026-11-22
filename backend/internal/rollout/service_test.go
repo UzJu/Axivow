@@ -212,7 +212,7 @@ func TestPauseRequiresReason(t *testing.T) {
 	}
 }
 
-func TestAbortSkipsPendingTargets(t *testing.T) {
+func TestAbortSkipsPendingAndUndeliveredOfferedTargets(t *testing.T) {
 	svc, store := newTestService(twoEndpoints()...)
 	created := createRollout(t, svc)
 	if _, err := svc.Start(context.Background(), "org-1", created.ID); err != nil {
@@ -227,18 +227,43 @@ func TestAbortSkipsPendingTargets(t *testing.T) {
 	}
 	targets, _, _ := store.ListRolloutTargets(context.Background(), "org-1", created.ID, inventory.RolloutTargetFilter{})
 	for _, target := range targets {
-		switch target.EndpointID {
-		case "ep-1":
-			// 第一波已由 Start 物化并收到 offer，中止后保持现状。
-			if target.Status != inventory.RolloutTargetOffered {
-				t.Fatalf("已 offered target 应保持现状: %+v", target)
-			}
-		default:
-			// 未物化的 pending target 在中止时置 skipped。
-			if target.Status != inventory.RolloutTargetSkipped {
-				t.Fatalf("中止后 pending target 应为 skipped，得到 %+v", target)
-			}
+		// pending target 和从未投递的 offered target 都在中止时置 skipped，
+		// 释放端点占用；只有真正投递过的 offer 才保持运行。
+		if target.Status != inventory.RolloutTargetSkipped {
+			t.Fatalf("中止后 target 应为 skipped，得到 %+v", target)
 		}
+	}
+}
+
+// 已真正投递（delivered_at 非空）的 offered target 在中止时保持现状，由
+// Agent 回报或 offer TTL 收敛，不能被误标为 skipped。
+func TestAbortKeepsDeliveredOfferedTargets(t *testing.T) {
+	svc, store := newTestService(twoEndpoints()...)
+	created := createRollout(t, svc)
+	if _, err := svc.Start(context.Background(), "org-1", created.ID); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	target, err := store.GetRolloutTarget(context.Background(), "org-1", created.ID, "ep-1")
+	if err != nil {
+		t.Fatalf("GetRolloutTarget: %v", err)
+	}
+	delivered := time.Date(2026, 11, 22, 12, 0, 30, 0, time.UTC)
+	for key, action := range store.actions {
+		if action.ID == target.ActionID {
+			action.DeliveredAt = &delivered
+			store.actions[key] = action
+		}
+	}
+
+	if _, err := svc.Abort(context.Background(), "org-1", created.ID, "取消发布"); err != nil {
+		t.Fatalf("Abort: %v", err)
+	}
+	got, err := store.GetRolloutTarget(context.Background(), "org-1", created.ID, "ep-1")
+	if err != nil {
+		t.Fatalf("GetRolloutTarget: %v", err)
+	}
+	if got.Status != inventory.RolloutTargetOffered {
+		t.Fatalf("已投递的 offered target 应保持现状，得到 %s", got.Status)
 	}
 }
 

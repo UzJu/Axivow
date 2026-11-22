@@ -18,8 +18,14 @@ import (
 type fakeAutoAdvanceService struct {
 	mu           sync.Mutex
 	listCalls    int
+	backfills    int
+	reconciles   int
 	candidates   []rollout.AutoAdvanceCandidate
 	listErr      error
+	backfillErr  error
+	reconcileErr error
+	backfillN    int
+	reconcileN   int
 	results      map[string]rollout.AutoAdvanceResult
 	errors       map[string]error
 	advanceCalls []string
@@ -60,6 +66,26 @@ func (f *fakeAutoAdvanceService) AutoAdvance(_ context.Context, orgID, rolloutID
 	default:
 	}
 	return res, err
+}
+
+func (f *fakeAutoAdvanceService) BackfillMaterialization(context.Context) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.backfills++
+	return f.backfillN, f.backfillErr
+}
+
+func (f *fakeAutoAdvanceService) ReconcileOfferedTargets(context.Context, time.Time) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reconciles++
+	return f.reconcileN, f.reconcileErr
+}
+
+func (f *fakeAutoAdvanceService) counts() (backfills, reconciles int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.backfills, f.reconciles
 }
 
 func (f *fakeAutoAdvanceService) listCount() int {
@@ -117,6 +143,31 @@ func TestRolloutAutoAdvanceWorkerScansImmediatelyAndOnInterval(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("ctx 取消后 Worker 未退出")
+	}
+}
+
+func TestRolloutAutoAdvanceWorkerRunsBackfillAndReconcile(t *testing.T) {
+	svc := newFakeAutoAdvanceService()
+	worker := NewRolloutAutoAdvanceWorker(nil, svc, nil, 10*time.Millisecond)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- worker.Run(ctx) }()
+
+	waitForAutoAdvanceScans(t, svc, 2)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run 返回错误: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ctx 取消后 Worker 未退出")
+	}
+	backfills, reconciles := svc.counts()
+	if backfills < 2 || reconciles < 2 {
+		t.Fatalf("每轮扫描必须执行补物化与收敛，得到 backfill=%d reconcile=%d", backfills, reconciles)
 	}
 }
 
