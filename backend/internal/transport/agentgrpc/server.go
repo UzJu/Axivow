@@ -81,6 +81,9 @@ type Server struct {
 	signer        PolicySigner
 	releaseLoader func() ([]inventory.AgentRelease, error)
 	pushInterval  time.Duration
+	// rollouts records Agent-reported upgrade progress on rollout targets. Nil
+	// keeps the legacy single-endpoint upgrade path.
+	rollouts rolloutTracker
 	// commandTTL 是下发 ControlCommand 的有效期；upgradeOfferTTL 是
 	// UpgradeOffer 的有效期。两者都可由配置覆盖。
 	commandTTL      time.Duration

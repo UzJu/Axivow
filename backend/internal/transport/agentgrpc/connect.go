@@ -68,6 +68,10 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 	}); err != nil {
 		return err
 	}
+	// A restart into the new version reconnects with a fresh AgentHello, so the
+	// first connection after an upgrade already confirms a restarted target
+	// instead of waiting for the next heartbeat.
+	s.verifyEndpointVersion(stream.Context(), inst, hello.AgentVersion)
 	policyVersion, err := s.deliverPolicy(stream.Context(), out, inst)
 	if err != nil {
 		return err
