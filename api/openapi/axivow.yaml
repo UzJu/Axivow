@@ -6926,7 +6926,10 @@ components:
       properties:
         code:
           type: string
-          description: 稳定预检错误码（artifact_missing/below_min_source_version/...），前端不得改写。
+          description: >-
+            稳定预检错误码（artifact_missing/below_min_source_version/
+            already_on_version/no_selected_endpoints/conflicting_rollout/
+            release_index_invalid/rollback_version_missing），前端不得改写。
         message: { type: string }
         endpoint_ids:
           type: array
@@ -6935,7 +6938,7 @@ components:
 
     AgentRolloutPreview:
       type: object
-      required: [total, by_os, by_arch, by_version, waves]
+      required: [total, by_os, by_arch, by_version, waves, excluded_already_on_version]
       properties:
         total: { type: integer }
         by_os:
@@ -6955,6 +6958,12 @@ components:
             properties:
               seq: { type: integer }
               endpoints: { type: integer }
+        excluded_already_on_version:
+          type: integer
+          minimum: 0
+          description: >-
+            范围内因当前版本已不低于目标版本而被排除的端点数（所有 scope
+            都统计，回滚计划为 0）；dry-run 与正式创建使用同一快照口径。
 
     AgentRolloutPreviewResponse:
       type: object

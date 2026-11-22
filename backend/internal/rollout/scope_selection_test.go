@@ -217,6 +217,10 @@ func TestCreatePercentScopeDryRunMatchesCreate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
+	if dry.Preview.Summary.ExcludedAlreadyOnVersion != real.Preview.Summary.ExcludedAlreadyOnVersion {
+		t.Fatalf("dry_run 与真实创建的 excluded_already_on_version 不一致: %d vs %d",
+			dry.Preview.Summary.ExcludedAlreadyOnVersion, real.Preview.Summary.ExcludedAlreadyOnVersion)
+	}
 	var createdIDs []string
 	for _, target := range store.targets {
 		if target.RolloutID == real.Rollout.ID {
@@ -318,6 +322,144 @@ func TestLabelsScopePreflightAttributesIssues(t *testing.T) {
 	}
 	if result.Summary.TotalEndpoints != 2 {
 		t.Fatalf("TotalEndpoints = %d，期望 2", result.Summary.TotalEndpoints)
+	}
+}
+
+func TestExcludedAlreadyOnVersionCountsAcrossScopes(t *testing.T) {
+	mixed := []inventory.Endpoint{
+		{ID: "ep-old", OS: "darwin", Architecture: "arm64", AgentVersion: "0.4.6"},
+		{ID: "ep-same", OS: "darwin", Architecture: "arm64", AgentVersion: "0.5.0"},
+		{ID: "ep-newer", OS: "darwin", Architecture: "arm64", AgentVersion: "0.6.0"},
+	}
+	cases := []struct {
+		name  string
+		scope inventory.RolloutScope
+		setup func(store *fakeStore)
+	}{
+		{
+			name:  "labels",
+			scope: inventory.RolloutScope{Type: inventory.ScopeTypeLabels, Match: map[string]string{"env": "prod"}},
+			setup: func(store *fakeStore) { store.scopeEndpoints = mixed },
+		},
+		{
+			name:  "percent",
+			scope: inventory.RolloutScope{Type: inventory.ScopeTypePercent, Percent: 100},
+			setup: func(store *fakeStore) { store.scopeEndpoints = mixed },
+		},
+		{
+			name:  "group",
+			scope: inventory.RolloutScope{Type: inventory.ScopeTypeGroup, GroupIDs: []string{"g-1"}},
+			setup: func(store *fakeStore) { store.endpoints = mixed },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newFakeStore()
+			tc.setup(store)
+			svc := rolloutTestService(t, store)
+			result, err := svc.Preflight(context.Background(), "org-1", CreateInput{
+				TargetVersion: "0.5.0",
+				Scope:         tc.scope,
+				Waves:         []WaveSpec{{Percent: 100}},
+			})
+			if err != nil {
+				t.Fatalf("Preflight: %v", err)
+			}
+			if result.Summary.ExcludedAlreadyOnVersion != 2 {
+				t.Fatalf("excluded_already_on_version = %d，期望 2", result.Summary.ExcludedAlreadyOnVersion)
+			}
+			if tc.name == "group" {
+				// P1 组范围保留已目标版本端点并报预检问题，快照总数不变。
+				if result.Summary.TotalEndpoints != 3 {
+					t.Fatalf("group TotalEndpoints = %d，期望 3", result.Summary.TotalEndpoints)
+				}
+			} else if result.Summary.TotalEndpoints != 1 {
+				t.Fatalf("%s TotalEndpoints = %d，期望 1（排除已目标版本）", tc.name, result.Summary.TotalEndpoints)
+			}
+		})
+	}
+
+	t.Run("none-excluded", func(t *testing.T) {
+		store := newFakeStore()
+		store.scopeEndpoints = []inventory.Endpoint{
+			{ID: "ep-1", OS: "darwin", Architecture: "arm64", AgentVersion: "0.4.6"},
+		}
+		svc := rolloutTestService(t, store)
+		result, err := svc.Preflight(context.Background(), "org-1", CreateInput{
+			TargetVersion: "0.5.0",
+			Scope:         inventory.RolloutScope{Type: inventory.ScopeTypePercent, Percent: 100},
+			Waves:         []WaveSpec{{Percent: 100}},
+		})
+		if err != nil {
+			t.Fatalf("Preflight: %v", err)
+		}
+		if result.Summary.ExcludedAlreadyOnVersion != 0 {
+			t.Fatalf("无排除时 excluded_already_on_version = %d，期望 0", result.Summary.ExcludedAlreadyOnVersion)
+		}
+	})
+}
+
+func TestPercentScopeReportsNoSelectedEndpoints(t *testing.T) {
+	var unselected string
+	for i := 0; i < 100; i++ {
+		id := fmt.Sprintf("ep-unselected-%d", i)
+		if !PercentSelected("0.5.0", id, 1) {
+			unselected = id
+			break
+		}
+	}
+	if unselected == "" {
+		t.Fatal("找不到 1% 未选中的合成端点 ID")
+	}
+	store := newFakeStore()
+	store.scopeEndpoints = []inventory.Endpoint{
+		{ID: unselected, OS: "darwin", Architecture: "arm64", AgentVersion: "0.4.6"},
+	}
+	svc := rolloutTestService(t, store)
+
+	// 1% 哈希全空：预检返回 no_selected_endpoints，正式创建被预检门禁拒绝。
+	lowIn := CreateInput{
+		TargetVersion: "0.5.0",
+		Scope:         inventory.RolloutScope{Type: inventory.ScopeTypePercent, Percent: 1},
+		Waves:         []WaveSpec{{Percent: 100}},
+	}
+	dryIn := lowIn
+	dryIn.DryRun = true
+	dry, err := svc.Create(context.Background(), "org-1", "user-1", dryIn)
+	if err != nil {
+		t.Fatalf("dry_run 不应返回错误: %v", err)
+	}
+	if !issueCodes(dry.Preview)[IssueNoSelectedEndpoints] {
+		t.Fatalf("dry_run 缺少 no_selected_endpoints: %+v", dry.Preview.Issues)
+	}
+	if len(store.rollouts) != 0 {
+		t.Fatal("dry_run 不得创建计划")
+	}
+	if _, err := svc.Create(context.Background(), "org-1", "user-1", lowIn); err == nil {
+		t.Fatal("正式创建应因 no_selected_endpoints 返回预检错误")
+	} else {
+		var preflight *PreflightError
+		if !errors.As(err, &preflight) || !issueCodes(PreflightResult{Issues: preflight.Issues})[IssueNoSelectedEndpoints] {
+			t.Fatalf("创建错误 = %v，期望 PreflightError(no_selected_endpoints)", err)
+		}
+	}
+
+	// 提高比例后同一端点可被选中，预检通过并可创建。
+	highIn := lowIn
+	highIn.Scope.Percent = 100
+	result, err := svc.Preflight(context.Background(), "org-1", highIn)
+	if err != nil {
+		t.Fatalf("Preflight: %v", err)
+	}
+	if len(result.Issues) != 0 || result.Summary.TotalEndpoints != 1 {
+		t.Fatalf("提高比例后结果 = %+v，期望无 issue 且 total=1", result)
+	}
+	created, err := svc.Create(context.Background(), "org-1", "user-1", highIn)
+	if err != nil {
+		t.Fatalf("提高比例后 Create: %v", err)
+	}
+	if created.Rollout.ID == "" {
+		t.Fatal("提高比例后应创建计划")
 	}
 }
 

@@ -15,6 +15,7 @@ const (
 	IssueArtifactMissing        IssueCode = "artifact_missing"
 	IssueBelowMinSourceVersion  IssueCode = "below_min_source_version"
 	IssueAlreadyOnVersion       IssueCode = "already_on_version"
+	IssueNoSelectedEndpoints    IssueCode = "no_selected_endpoints"
 	IssueConflictingRollout     IssueCode = "conflicting_rollout"
 	IssueReleaseIndexInvalid    IssueCode = "release_index_invalid"
 	IssueRollbackVersionMissing IssueCode = "rollback_version_missing"
@@ -45,6 +46,9 @@ type PreflightPreview struct {
 	TotalEndpoints int            `json:"total_endpoints"`
 	ByOSArch       map[string]int `json:"by_os_arch"`
 	ByFromVersion  map[string]int `json:"by_from_version"`
+	// ExcludedAlreadyOnVersion 是范围内因当前版本已不低于目标版本而被排除的
+	// 端点数（所有 scope 都统计；回滚计划为 0）。dry-run 与正式创建使用同一值。
+	ExcludedAlreadyOnVersion int `json:"excluded_already_on_version"`
 }
 
 // PreflightResult 是预检输出。Waves 由 Service.Preflight 填充；纯函数
