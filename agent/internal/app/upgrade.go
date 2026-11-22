@@ -34,11 +34,13 @@ func (a *App) handleUpgradeOffer(ctx context.Context, offer *agentv1.UpgradeOffe
 		JobId:       offer.JobId,
 		FromVersion: a.version,
 		ToVersion:   offer.Version,
-		Stage:       agentv1.UpgradeStage_UPGRADE_STAGE_DOWNLOADING,
-		Outcome:     agentv1.UpgradeOutcome_UPGRADE_OUTCOME_FAILED,
+		// 所有验签/策略失败都发生在 verifying 阶段；只有通过后才进入 downloading。
+		Stage:   agentv1.UpgradeStage_UPGRADE_STAGE_VERIFYING,
+		Outcome: agentv1.UpgradeOutcome_UPGRADE_OUTCOME_FAILED,
 	}
 	pub, err := a.platformPublicKey()
 	if err != nil {
+		// 公钥文件不可读是端点配置错误，不属于 offer 校验结论，保留描述性原因。
 		res.Reason = "读取平台公钥失败：" + err.Error()
 		return res
 	}
@@ -50,12 +52,23 @@ func (a *App) handleUpgradeOffer(ctx context.Context, offer *agentv1.UpgradeOffe
 		ArtifactSHA256:   offer.ArtifactSha256,
 		DeadlineUnixNano: offer.DeadlineUnixNano,
 		Signature:        offer.Signature,
+		MinSourceVersion: offer.GetMinSourceVersion(),
+		RolloutID:        offer.GetRolloutId(),
+		Rollback:         offer.GetRollback(),
 	}
-	res.Stage = agentv1.UpgradeStage_UPGRADE_STAGE_VERIFYING
 	if err := update.VerifyOffer(pub, o); err != nil {
-		res.Reason = "升级 offer 校验失败：" + err.Error()
+		res.Reason = reasonForUpgradeError(err)
+		a.logger.Warn("升级 offer 校验失败", "job_id", offer.JobId, "error", err)
 		return res
 	}
+	// 服务端预检的第二道防线：最低来源版本不满足或非回滚降级时直接失败，
+	// 不发起下载。
+	if err := checkOfferPolicy(offer, a.version); err != nil {
+		res.Reason = reasonForUpgradeError(err)
+		a.logger.Warn("升级 offer 策略校验失败，未下载", "job_id", offer.JobId, "error", err)
+		return res
+	}
+	res.Stage = agentv1.UpgradeStage_UPGRADE_STAGE_DOWNLOADING
 	url := strings.TrimRight(a.config.Backend.Endpoint, "/") + "/api/v1/agent-releases/" +
 		url.PathEscape(offer.Version) + "/" + offer.Os + "/" + offer.Architecture
 	client := enrollment.NewHTTPClient()
@@ -89,7 +102,8 @@ func (a *App) handleUpgradeOffer(ctx context.Context, offer *agentv1.UpgradeOffe
 	applied, err := update.NewInstaller(exe).ApplyStream(o, resp.Body, size)
 	if err != nil {
 		res.Stage = stageForUpdate(applied.Stage)
-		res.Reason = err.Error()
+		res.Reason = reasonForUpgradeError(err)
+		a.logger.Warn("升级应用失败", "job_id", offer.JobId, "stage", applied.Stage, "error", err)
 		return res
 	}
 	res.Stage = agentv1.UpgradeStage_UPGRADE_STAGE_APPLYING

@@ -4,15 +4,35 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"runtime"
 	"strings"
 	"time"
 )
 
+// UpgradeResult.reason 使用的稳定错误码，与 Backend 共享契约一致；
+// Agent 只把 Code 写入 reason，明细只进日志。
+const (
+	ReasonBelowMinSourceVersion  = "below_min_source_version"
+	ReasonDowngradeRejected      = "downgrade_rejected"
+	ReasonSignatureInvalid       = "signature_invalid"
+	ReasonOfferExpired           = "offer_expired"
+	ReasonArtifactDigestMismatch = "artifact_digest_mismatch"
+)
+
+// OfferError 携带稳定错误码。VerifyOffer 与 offer 策略校验用它表达
+// 「可映射到 UpgradeResult.reason 的失败」；其余错误保留描述性原因。
+type OfferError struct {
+	Code   string
+	Detail string
+}
+
+// Error 实现 error；Detail 只用于日志，不写入 UpgradeResult.reason。
+func (e *OfferError) Error() string { return e.Code + ": " + e.Detail }
+
 // Offer 是 Backend 下发的签名升级 offer。
-// 字段与 api/proto 中的 UpgradeOffer 对应；签名覆盖 offerPayload 的行格式内容。
+// 字段与 api/proto 中的 UpgradeOffer 对应；签名覆盖 offerPayload（v1）或
+// offerPayloadV2（v2）的行格式内容。
 type Offer struct {
 	JobID            string `json:"job_id"`
 	Version          string `json:"version"`
@@ -21,6 +41,12 @@ type Offer struct {
 	ArtifactSHA256   string `json:"artifact_sha256"`
 	DeadlineUnixNano int64  `json:"deadline_unix_nano"`
 	Signature        []byte `json:"signature"`
+	// MinSourceVersion 是允许直接升级到 Version 的最低来源版本；空表示不限制。
+	MinSourceVersion string `json:"min_source_version,omitempty"`
+	// RolloutID 是产生本次 offer 的发布计划；仅参与 v2 载荷签名。
+	RolloutID string `json:"rollout_id,omitempty"`
+	// Rollback=true 表示显式回滚计划下发的 offer，允许严格降级。
+	Rollback bool `json:"rollback,omitempty"`
 }
 
 // offerPayload 返回升级 offer 的规范化签名载荷，必须与 Backend 签发端逐字节一致：
@@ -39,33 +65,68 @@ func offerPayload(o Offer) []byte {
 		offerPayloadHeader, o.Version, o.OS, o.Arch, o.ArtifactSHA256, o.DeadlineUnixNano, o.JobID))
 }
 
+// offerPayloadV2 返回 v2 签名载荷，必须与 Backend 签发端逐字节一致：
+//
+//	axivow-upgrade-v2
+//	<version>
+//	<os>
+//	<arch>
+//	<sha256>
+//	<deadlineUnixNano>
+//	<jobID>
+//	<minSourceVersion>
+//	<rolloutID>
+//	<rollback>            // strconv.FormatBool: "true" | "false"
+//
+// 空字段保留空行；最后一行之后没有换行符。字段按原样拼接，调用方不得
+// 先做 Trim/归一化，否则签名无法复现。
+func offerPayloadV2(o Offer) []byte {
+	return []byte(fmt.Sprintf("%s\n%s\n%s\n%s\n%s\n%d\n%s\n%s\n%s\n%t",
+		offerPayloadHeaderV2, o.Version, o.OS, o.Arch, o.ArtifactSHA256,
+		o.DeadlineUnixNano, o.JobID, o.MinSourceVersion, o.RolloutID, o.Rollback))
+}
+
+// hasV2Fields 报告 offer 是否携带任一非默认 v2 字段。为真时只接受 v2 载荷
+// 签名，v2 字段不能借 v1 签名被单独替换。
+func hasV2Fields(o Offer) bool {
+	return o.MinSourceVersion != "" || o.RolloutID != "" || o.Rollback
+}
+
 // VerifyOffer 校验升级 offer 的签名、OS/arch 与 deadline。
-// 调用方必须先通过本函数，才能下载 artifact 并交给 Installer.Apply。
+// 调用方必须先通过本函数，才能做 min_source_version/降级策略校验并下载 artifact。
 func VerifyOffer(pub ed25519.PublicKey, o Offer) error {
 	if len(pub) != ed25519.PublicKeySize {
-		return fmt.Errorf("升级 offer 公钥长度非法: %d", len(pub))
+		return &OfferError{Code: ReasonSignatureInvalid, Detail: fmt.Sprintf("升级 offer 公钥长度非法: %d", len(pub))}
 	}
 	if err := validateOfferFields(o); err != nil {
 		return err
 	}
-	if !ed25519.Verify(pub, offerPayload(o), o.Signature) {
-		return errors.New("升级 offer 签名校验失败")
+	// 载荷版本选择：携带 v2 字段时必须由 v2 载荷签名；v2 字段全为默认值时
+	// 同时接受 v2（新控制面按能力下发的路径）与 v1（老控制面/老 offer）。
+	if hasV2Fields(o) {
+		if !ed25519.Verify(pub, offerPayloadV2(o), o.Signature) {
+			return &OfferError{Code: ReasonSignatureInvalid, Detail: "升级 offer v2 载荷签名校验失败"}
+		}
+	} else if !ed25519.Verify(pub, offerPayloadV2(o), o.Signature) &&
+		!ed25519.Verify(pub, offerPayload(o), o.Signature) {
+		return &OfferError{Code: ReasonSignatureInvalid, Detail: "升级 offer 签名校验失败（v1/v2 载荷均不匹配）"}
 	}
 	if o.OS != runtime.GOOS {
-		return fmt.Errorf("升级包 OS %q 与当前 %q 不匹配", o.OS, runtime.GOOS)
+		return &OfferError{Code: ReasonSignatureInvalid, Detail: fmt.Sprintf("升级包 OS %q 与当前 %q 不匹配", o.OS, runtime.GOOS)}
 	}
 	if o.Arch != runtime.GOARCH {
-		return fmt.Errorf("升级包 arch %q 与当前 %q 不匹配", o.Arch, runtime.GOARCH)
+		return &OfferError{Code: ReasonSignatureInvalid, Detail: fmt.Sprintf("升级包 arch %q 与当前 %q 不匹配", o.Arch, runtime.GOARCH)}
 	}
 	deadline := time.Unix(0, o.DeadlineUnixNano)
 	if time.Now().After(deadline) {
-		return fmt.Errorf("升级 offer 已于 %s 过期", deadline.UTC().Format(time.RFC3339Nano))
+		return &OfferError{Code: ReasonOfferExpired, Detail: fmt.Sprintf("升级 offer 已于 %s 过期", deadline.UTC().Format(time.RFC3339Nano))}
 	}
 	return nil
 }
 
 // validateOfferFields 校验 offer 字段格式。
-// 字符串字段禁止包含换行符，避免行格式载荷出现歧义。
+// 字符串字段禁止包含换行符，避免行格式载荷出现歧义；必填字段缺失、摘要/签名
+// 格式错误与换行注入都使 offer 对端点无效，统一映射 signature_invalid。
 func validateOfferFields(o Offer) error {
 	for _, f := range []struct{ name, value string }{
 		{"job_id", o.JobID},
@@ -75,23 +136,32 @@ func validateOfferFields(o Offer) error {
 		{"artifact_sha256", o.ArtifactSHA256},
 	} {
 		if f.value == "" {
-			return fmt.Errorf("升级 offer 缺少 %s", f.name)
+			return &OfferError{Code: ReasonSignatureInvalid, Detail: fmt.Sprintf("升级 offer 缺少 %s", f.name)}
 		}
 		if strings.ContainsAny(f.value, "\r\n") {
-			return fmt.Errorf("升级 offer 的 %s 含换行符，拒绝解析", f.name)
+			return &OfferError{Code: ReasonSignatureInvalid, Detail: fmt.Sprintf("升级 offer 的 %s 含换行符，拒绝解析", f.name)}
 		}
 	}
 	if len(o.ArtifactSHA256) != sha256.Size*2 {
-		return errors.New("升级 offer 的 artifact_sha256 长度非法")
+		return &OfferError{Code: ReasonSignatureInvalid, Detail: "升级 offer 的 artifact_sha256 长度非法"}
 	}
 	if _, err := hex.DecodeString(o.ArtifactSHA256); err != nil {
-		return errors.New("升级 offer 的 artifact_sha256 不是合法十六进制")
+		return &OfferError{Code: ReasonSignatureInvalid, Detail: "升级 offer 的 artifact_sha256 不是合法十六进制"}
 	}
 	if o.DeadlineUnixNano <= 0 {
-		return errors.New("升级 offer 缺少有效 deadline")
+		return &OfferError{Code: ReasonSignatureInvalid, Detail: "升级 offer 缺少有效 deadline"}
 	}
 	if len(o.Signature) != ed25519.SignatureSize {
-		return errors.New("升级 offer 签名长度非法")
+		return &OfferError{Code: ReasonSignatureInvalid, Detail: "升级 offer 签名长度非法"}
+	}
+	// v2 字段允许为空（v1 兼容路径），但非空值同样不得含换行符。
+	for _, f := range []struct{ name, value string }{
+		{"min_source_version", o.MinSourceVersion},
+		{"rollout_id", o.RolloutID},
+	} {
+		if f.value != "" && strings.ContainsAny(f.value, "\r\n") {
+			return &OfferError{Code: ReasonSignatureInvalid, Detail: fmt.Sprintf("升级 offer 的 %s 含换行符，拒绝解析", f.name)}
+		}
 	}
 	return nil
 }
