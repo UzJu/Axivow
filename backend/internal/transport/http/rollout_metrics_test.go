@@ -116,6 +116,59 @@ func TestRolloutMetricsEmptySnapshotRendersZeros(t *testing.T) {
 	assertPrometheusTextFormat(t, body)
 }
 
+func TestRolloutMetricsRedactsCustomPauseReasons(t *testing.T) {
+	// pause_reason 可由管理员通过 POST /pause 自由填写；/metrics 无认证，
+	// 因此 handler 必须只输出有界标签，不能泄露备注原文或控制字符。
+	customOne := "maintenance: 张三's window"
+	customTwo := "line1\nline2\r\t"
+	s := &server{rollouts: &fakeRolloutAPI{metrics: rollout.MetricsSnapshot{Pauses: map[string]int64{
+		customOne:                        1,
+		customTwo:                        1,
+		"":                               1,
+		rollout.PauseReasonFailureRate:   1,
+		rollout.PauseReasonWindowElapsed: 2,
+	}}}}
+	rec := httptest.NewRecorder()
+	s.handleRolloutMetrics(rec, sampleRolloutMetricsRequest())
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("状态码 = %d，期望 200", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `agent_rollout_paused{reason="manual"} 3`) {
+		t.Fatalf("自定义/空原因应合并为 manual=3:\n%s", body)
+	}
+	for _, want := range []string{
+		`agent_rollout_paused{reason="failure_threshold_exceeded"} 1`,
+		`agent_rollout_paused{reason="window_elapsed"} 2`,
+	} {
+		if !strings.Contains(body, want+"\n") {
+			t.Fatalf("系统暂停原因应保留原值 %q:\n%s", want, body)
+		}
+	}
+	for _, leaked := range []string{"maintenance", "张三", "line1", "line2", "\r", "\t"} {
+		if strings.Contains(body, leaked) {
+			t.Fatalf("用户暂停备注泄露到指标输出 (%q):\n%s", leaked, body)
+		}
+	}
+	assertPrometheusTextFormat(t, body)
+}
+
+func TestEscapeLabelValue(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{`plain`, `plain`},
+		{`a"b`, `a\"b`},
+		{`a\b`, `a\\b`},
+		{"a\nb", `a\nb`},
+		{`failure_threshold_exceeded`, `failure_threshold_exceeded`},
+	}
+	for _, tc := range cases {
+		if got := escapeLabelValue(tc.in); got != tc.want {
+			t.Fatalf("escapeLabelValue(%q) = %q，期望 %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestRolloutMetricsStoreErrorReturns503(t *testing.T) {
 	s := &server{rollouts: &fakeRolloutAPI{metricsErr: errors.New("db down")}}
 	rec := httptest.NewRecorder()

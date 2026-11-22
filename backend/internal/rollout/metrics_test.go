@@ -99,6 +99,34 @@ func TestServiceMetricsSnapshotFillsMissingStatusesWithZero(t *testing.T) {
 	}
 }
 
+func TestServiceMetricsSnapshotBoundsPauseReasons(t *testing.T) {
+	fake := &fakeRolloutMetricsStore{snapshot: MetricsSnapshot{Pauses: map[string]int64{
+		PauseReasonFailureRate:   2,
+		PauseReasonWindowElapsed: 1,
+		// 管理员自定义备注是用户可控文本，必须收敛为 manual 并合并计数。
+		"maintenance: 张三's window": 3,
+		"":                         1,
+		"future_reason":            2,
+	}}}
+	svc := NewService(newFakeStore(), nil, WithMetricsStore(fake))
+	snap, err := svc.MetricsSnapshot(context.Background())
+	if err != nil {
+		t.Fatalf("MetricsSnapshot: %v", err)
+	}
+	if snap.Pauses[PauseReasonFailureRate] != 2 || snap.Pauses[PauseReasonWindowElapsed] != 1 {
+		t.Fatalf("系统暂停原因应保留原值: %+v", snap.Pauses)
+	}
+	if snap.Pauses[PauseReasonManual] != 6 {
+		t.Fatalf("自定义/空/未知原因应合并为 manual=6，实际 %+v", snap.Pauses)
+	}
+	if len(snap.Pauses) != 3 {
+		t.Fatalf("暂停标签集合必须有界，实际 %+v", snap.Pauses)
+	}
+	if _, ok := snap.Pauses["maintenance: 张三's window"]; ok {
+		t.Fatalf("用户文本不得作为标签进入快照: %+v", snap.Pauses)
+	}
+}
+
 func TestServiceMetricsSnapshotEmptyDatabase(t *testing.T) {
 	fake := &fakeRolloutMetricsStore{}
 	svc := NewService(newFakeStore(), nil, WithMetricsStore(fake))

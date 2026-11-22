@@ -60,6 +60,7 @@
 
 - `GET /metrics`（根路径、无会话认证，与 Gateway `/metrics` 一致）以标准库纯文本格式输出：`agent_rollout_rollouts{status}`、`agent_rollout_targets{status}`、`agent_rollout_waves{status}`、`agent_rollout_paused{reason}`、`agent_rollout_upgrade_seconds{quantile="0.5"|"0.95"}`、`agent_rollout_upgrade_seconds_max`、`agent_rollout_upgrade_verified_total`。不新增 Prometheus/OpenTelemetry 依赖。
 - 指标是部署级聚合（单组织部署，不带组织标签），每次抓取直接查询数据库；查询失败返回 503 `metrics_unavailable`，不会输出全 0 伪装成功。固定状态列表会把缺失状态补 0，`pause_reason` 为空不计入暂停指标。
+- `agent_rollout_paused{reason}` 的标签有界：只有系统写入的 `failure_threshold_exceeded`、`window_elapsed` 保留原值，管理员自定义备注、空串和其他值一律合并为 `manual`；`pause_reason` 是用户可控文本，绝不能原样写入无认证的指标出口。所有标签值经 Prometheus 文本格式转义（反斜杠、双引号、换行）。
 - 该端点仅供指标抓取，生产必须由 NGINX 等反向代理限制为运维网段可访问；不在应用层新增匿名权限模型。失败率暂停的唯一告警出口仍是 Worker 的 WARN 日志 + `agent.rollout.pause` 审计 + `agent_rollout_paused{reason="failure_threshold_exceeded"}` 指标；仓库不内置 Webhook/邮件发送。
 
 ## 当前脚手架状态
