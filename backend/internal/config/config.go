@@ -57,17 +57,19 @@ type Config struct {
 	// GRPCTLS optionally serves the Agent control stream over server TLS. It
 	// is separate from the HTTP listener so a deployment can terminate browser
 	// TLS at NGINX while still encrypting Agent gRPC traffic.
-	GRPCTLS       TLS            `yaml:"grpc_tls"`
-	Database      Database       `yaml:"database"`
-	Session       Session        `yaml:"session"`
-	Auth          Auth           `yaml:"auth"`
-	Enrollment    Enrollment     `yaml:"enrollment"`
-	Assets        Assets         `yaml:"assets"`
-	Agent         Agent          `yaml:"agent"`
-	AgentReleases AgentReleases  `yaml:"agent_releases"`
-	PolicySigning PolicySigning  `yaml:"policy_signing"`
-	Gateway       GatewayControl `yaml:"gateway"`
-	DLP           DLPConfig      `yaml:"dlp"`
+	GRPCTLS       TLS           `yaml:"grpc_tls"`
+	Database      Database      `yaml:"database"`
+	Session       Session       `yaml:"session"`
+	Auth          Auth          `yaml:"auth"`
+	Enrollment    Enrollment    `yaml:"enrollment"`
+	Assets        Assets        `yaml:"assets"`
+	Agent         Agent         `yaml:"agent"`
+	AgentReleases AgentReleases `yaml:"agent_releases"`
+	// AgentRollout controls the automatic wave-advancement worker.
+	AgentRollout  AgentRolloutConfig `yaml:"agent_rollout"`
+	PolicySigning PolicySigning      `yaml:"policy_signing"`
+	Gateway       GatewayControl     `yaml:"gateway"`
+	DLP           DLPConfig          `yaml:"dlp"`
 	// RuntimeJudgment controls asynchronous contextual adjudication. It reuses
 	// the platform model configuration; ProfileID empty means the configured
 	// default profile (for example an existing DeepSeek-v4-flash profile).
@@ -380,6 +382,7 @@ func (c *Config) applyDefaults() {
 		c.Gateway.TraceRetentionDays = defaultGatewayTraceRetentionDays
 	}
 	c.applyAssessmentAutoDefaults()
+	c.applyAgentRolloutDefaults()
 }
 
 // Load reads and strictly validates the YAML config at path, then loads the
@@ -680,6 +683,9 @@ func (c Config) validate(path string) error {
 		}
 	}
 	if err := c.validateAssessmentAuto(); err != nil {
+		return fmt.Errorf("配置文件 %q: %w", path, err)
+	}
+	if err := c.validateAgentRollout(); err != nil {
 		return fmt.Errorf("配置文件 %q: %w", path, err)
 	}
 	return nil

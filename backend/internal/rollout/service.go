@@ -59,10 +59,18 @@ type Service struct {
 	store    Store
 	releases ReleaseLoader
 	now      func() time.Time
+	// auto 是自动推进 Worker 使用的可选持久化能力；store 实现
+	// AutoAdvanceStore 时自动注入，测试可用 WithAutoAdvanceStore 覆盖。
+	auto AutoAdvanceStore
+	// advanceInterval 是上一波结束后到激活下一波的最小停留；非正值不等待。
+	advanceInterval time.Duration
 }
 
 func NewService(store Store, releases ReleaseLoader, opts ...Option) *Service {
 	s := &Service{store: store, releases: releases, now: time.Now}
+	if auto, ok := store.(AutoAdvanceStore); ok {
+		s.auto = auto
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)

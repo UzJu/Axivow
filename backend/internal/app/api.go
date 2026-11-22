@@ -531,6 +531,11 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 
 	// Agent gRPC control stream: no TLS credentials; every RPC carries
 	// `authorization: Bearer <agent_token>` and is validated by interceptors.
+	// 投递层用 runtime store 的 GetRollout/GetRolloutTarget 守卫已中止计划的
+	// upgrade offer；装配期断言防止 wrapper 静默关闭该守卫。
+	if err := requireRolloutOfferGuard(store); err != nil {
+		return err
+	}
 	control := agentgrpc.NewServer(logger, store, store, store, store, signer,
 		agentgrpc.WithAgentReleasesDir(cfg.AgentReleases.DirPath),
 		agentgrpc.WithCommandTTL(cfg.Agent.CommandTTL.D()),
@@ -967,6 +972,19 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 	go func() {
 		if err := jobs.NewActionExpiryWorker(logger, store, 30*time.Second).Run(ctx); err != nil && ctx.Err() == nil {
 			logger.Error("动作过期 Worker 退出", "error", err)
+		}
+	}()
+	// Agent 升级计划自动推进：窗口内按 advance_interval 推进下一波；窗口结束
+	// 或失败率严格超过计划阈值时自动暂停。状态迁移继续走 P1 的
+	// ApplyRolloutTransition（From 状态 CAS），多个 Worker 并发扫描时只有一个
+	// 生效，no-op 结果不写审计。端点仍只按控制面物化的 upgrade action 升级。
+	rolloutService := rollout.NewService(store, func() ([]inventory.AgentRelease, error) {
+		return inventory.LoadReleaseIndex(cfg.AgentReleases.DirPath)
+	}, rollout.WithAutoAdvanceInterval(time.Duration(cfg.AgentRollout.AdvanceIntervalSeconds)*time.Second))
+	go func() {
+		if err := jobs.NewRolloutAutoAdvanceWorker(logger, rolloutService, store,
+			time.Duration(cfg.AgentRollout.ScanIntervalSeconds)*time.Second).Run(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("Agent 灰度自动推进 Worker 退出", "error", err)
 		}
 	}()
 	// Asynchronous signed audit exports. The worker is a no-op when
