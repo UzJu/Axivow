@@ -28,6 +28,8 @@ type fakeRolloutAPI struct {
 	listFilter inventory.RolloutFilter
 	targetSeen inventory.RolloutTargetFilter
 	getIDs     []string
+	metrics    rollout.MetricsSnapshot
+	metricsErr error
 }
 
 func (f *fakeRolloutAPI) Create(_ context.Context, _ string, createdBy string, in rollout.CreateInput) (rollout.CreateResult, error) {
@@ -63,6 +65,15 @@ func (f *fakeRolloutAPI) ListTargets(_ context.Context, _ string, _ string, stat
 	defer f.mu.Unlock()
 	f.targetSeen = inventory.RolloutTargetFilter{Status: status, OS: osName, Cursor: cursor, Limit: limit}
 	return f.targets, "", f.err
+}
+
+func (f *fakeRolloutAPI) MetricsSnapshot(context.Context) (rollout.MetricsSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.metricsErr != nil {
+		return rollout.MetricsSnapshot{}, f.metricsErr
+	}
+	return f.metrics, nil
 }
 
 func (f *fakeRolloutAPI) Start(context.Context, string, string) (inventory.AgentRollout, error) {

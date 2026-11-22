@@ -25,6 +25,10 @@ type rolloutAPI interface {
 	Pause(ctx context.Context, orgID, rolloutID, reason string) (inventory.AgentRollout, error)
 	Resume(ctx context.Context, orgID, rolloutID string) (inventory.AgentRollout, error)
 	Abort(ctx context.Context, orgID, rolloutID, reason string) (inventory.AgentRollout, error)
+	// MetricsSnapshot feeds the unauthenticated deployment-level /metrics
+	// exporter; the snapshot is aggregated across the deployment, not scoped
+	// to the caller's organization.
+	MetricsSnapshot(ctx context.Context) (rollout.MetricsSnapshot, error)
 }
 
 // registerAgentRolloutRoutes mounts the rollout management API. Without a
@@ -34,6 +38,10 @@ func (s *server) registerAgentRolloutRoutes(mux *http.ServeMux) {
 	if s.rollouts == nil {
 		return
 	}
+	// Deployment-level rollout metrics. Mounted at the root path and without
+	// session authentication like the Gateway /metrics endpoint; production
+	// restricts scraping to the operations network at the reverse proxy.
+	mux.Handle("GET /metrics", s.requestID(http.HandlerFunc(s.handleRolloutMetrics)))
 	// Agent upgrade rollouts: manual wave-based rollout of a signed release.
 	mux.Handle("GET /api/v1/agent-rollouts", s.wrap(s.handleListAgentRollouts, identity.PermEndpointsRead))
 	mux.Handle("POST /api/v1/agent-rollouts", s.wrap(s.handleCreateAgentRollout, identity.PermEndpointsUpdate))
