@@ -131,7 +131,16 @@ func (s *Service) Start(ctx context.Context, orgID, rolloutID string) (inventory
 	}); err != nil {
 		return inventory.AgentRollout{}, err
 	}
-	return s.store.GetRollout(ctx, orgID, rolloutID)
+	updated, err := s.store.GetRollout(ctx, orgID, rolloutID)
+	if err != nil {
+		return inventory.AgentRollout{}, err
+	}
+	// 激活第一波后立即物化为 upgrade action；物化失败返回错误但波次状态已提交，
+	// 不回滚。重复 Start/重试由幂等键与状态 CAS 保证不会重复创建 action。
+	if err := s.materializeActiveWave(ctx, orgID, rolloutID); err != nil {
+		return updated, err
+	}
+	return updated, nil
 }
 
 // Promote 在当前波所有 target 终态后推进下一波；没有下一波时结束计划。
@@ -173,7 +182,18 @@ func (s *Service) Promote(ctx context.Context, orgID, rolloutID string) (invento
 	if err := s.store.ApplyRolloutTransition(ctx, orgID, transition); err != nil {
 		return inventory.AgentRollout{}, err
 	}
-	return s.store.GetRollout(ctx, orgID, rolloutID)
+	updated, err := s.store.GetRollout(ctx, orgID, rolloutID)
+	if err != nil {
+		return inventory.AgentRollout{}, err
+	}
+	// 激活下一波后立即物化该波的 upgrade action，自动推进复用本方法因此同样
+	// 覆盖。最后一波完成时没有下一波，不调用物化，也不报 ErrNoActiveWave。
+	if transition.To == inventory.RolloutActive {
+		if err := s.materializeActiveWave(ctx, orgID, rolloutID); err != nil {
+			return updated, err
+		}
+	}
+	return updated, nil
 }
 
 // Pause 暂停计划与当前 active 波；reason 必填。
