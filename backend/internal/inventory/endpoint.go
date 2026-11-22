@@ -197,4 +197,14 @@ type Store interface {
 	// Enrollment tokens: only the SHA-256 hash is stored.
 	CreateEnrollmentToken(ctx context.Context, orgID, tokenHash, os string, groupID *string, expiresAt time.Time, createdBy string) (string, error)
 	ConsumeEnrollmentToken(ctx context.Context, orgID, tokenHash string) (EnrollmentToken, error)
+
+	CreateRollout(ctx context.Context, orgID string, r AgentRollout, waves []RolloutWave, targets []RolloutTargetDraft) (AgentRollout, error)
+	GetRollout(ctx context.Context, orgID, rolloutID string) (AgentRollout, error)
+	ListRollouts(ctx context.Context, orgID string, filter RolloutFilter) ([]AgentRollout, string, error)
+	ListRolloutWaves(ctx context.Context, orgID, rolloutID string) ([]RolloutWave, error)
+	ListRolloutTargets(ctx context.Context, orgID, rolloutID string, filter RolloutTargetFilter) ([]RolloutTarget, string, error)
+	GetRolloutTarget(ctx context.Context, orgID, rolloutID, endpointID string) (RolloutTarget, error)
+	ApplyRolloutTransition(ctx context.Context, orgID string, t RolloutTransition) error
+	ListGroupEndpoints(ctx context.Context, orgID string, groupIDs []string) ([]Endpoint, error)
+	ActiveRolloutEndpointIDs(ctx context.Context, orgID string) (map[string]string, error)
 }
