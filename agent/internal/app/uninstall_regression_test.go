@@ -23,7 +23,7 @@ func TestRemoteUninstallServiceFailureCannotReportSuccess(t *testing.T) {
 	results := make(chan agentv1.ActionStatus, 1)
 	sendUninstallResult = func(_ *App, result *agentv1.ActionResult) { results <- result.Status }
 	a := &App{logger: slog.New(slog.DiscardHandler)}
-	a.scheduleRemoteCleanup("cmd-isolated-service-error")
+	a.scheduleRemoteCleanup("cmd-isolated-service-error", nil)
 	select {
 	case got := <-results:
 		if got != agentv1.ActionStatus_ACTION_STATUS_FAILED {

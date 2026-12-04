@@ -22,6 +22,7 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/integration"
 	"github.com/UzJu/Axivow/agent/internal/platform"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -227,7 +228,7 @@ func (a *App) executeCommand(cmd *agentv1.ControlCommand, result *agentv1.Action
 		}
 		result.Status = agentv1.ActionStatus_ACTION_STATUS_ACKNOWLEDGED
 		result.Reason = "已受理卸载：即将恢复主机网络并按 purge 顺序清理；清理结束后回报最终结果"
-		a.scheduleRemoteCleanup(cmd.GetCommandId())
+		a.scheduleRemoteCleanup(cmd.GetCommandId(), proto.CloneOf(cmd))
 	case agentv1.ControlAction_CONTROL_ACTION_KILL_SWITCH:
 		if cmd.TargetType == agentv1.ControlTargetType_CONTROL_TARGET_TYPE_SESSION {
 			// 旧版命令可能仍把会话目标放在 KILL_SWITCH 中；按会话语义执行。
@@ -793,28 +794,32 @@ var remoteResultSettle = 200 * time.Millisecond
 // the same app.Purge path as the local `purge` command, so the host network is
 // restored before any Axivow file is deleted. The final result is sent before
 // the service stops.
-func (a *App) scheduleRemoteCleanup(commandID string) {
+func (a *App) scheduleRemoteCleanup(commandID string, cmd *agentv1.ControlCommand) {
 	time.AfterFunc(remotePurgeDelay, func() {
-		// 卸载会删除状态目录；停止周期健康写入，避免在 purge 之后又把它建回来。
 		a.healthStopped.Store(true)
-		pending, err := remoteRemoveService()
-		if err != nil && !errors.Is(err, platform.ErrNotInstalled) {
-			a.healthStopped.Store(false)
-			a.uninstallStarted.Store(false)
-			a.logger.Warn("远程卸载：注销系统服务失败", "error", err)
-			a.publishUninstallResult(commandID, PurgeReport{Steps: []PurgeStepResult{{Name: "注销系统服务", Status: PurgeFailed, Err: err}}})
-			return
+		var report PurgeReport
+		var pending, stopAgent bool
+		if inSystemdUnit(systemdAgentUnit) {
+			report, stopAgent = runSystemdCleanup(cmd)
+			pending = stopAgent
+		} else {
+			pendingService, err := remoteRemoveService()
+			if err != nil && !errors.Is(err, platform.ErrNotInstalled) {
+				report.Steps = append(report.Steps, PurgeStepResult{Name: "注销系统服务", Status: PurgeFailed, Err: err})
+			} else {
+				pending, stopAgent = pendingService, true
+				report = remotePurge(context.Background(), a.remotePurgeOptions())
+				service := PurgeStepResult{Name: "注销系统服务", Status: PurgeOK}
+				if pending {
+					service.Status = PurgeDeferred
+				}
+				report.Steps = append(report.Steps, service)
+			}
 		}
-		report := remotePurge(context.Background(), a.remotePurgeOptions())
-		service := PurgeStepResult{Name: "注销系统服务", Status: PurgeOK}
-		if pending {
-			service.Status = PurgeDeferred
+		if stopAgent {
+			// This process is still transmitting. Observe its actual exit separately.
+			report.Steps = append(report.Steps, PurgeStepResult{Name: "Agent 服务和进程退出后核验", Status: PurgeDeferred})
 		}
-		// This process is still transmitting. Neither removing the unit nor
-		// finding it absent establishes that all managed processes are stopped.
-		report.Steps = append(report.Steps, service, PurgeStepResult{
-			Name: "Agent 服务和进程退出后核验", Status: PurgeDeferred,
-		})
 		for _, step := range report.Steps {
 			switch step.Status {
 			case PurgeFailed:
@@ -824,6 +829,11 @@ func (a *App) scheduleRemoteCleanup(commandID string) {
 			}
 		}
 		a.publishUninstallResult(commandID, report)
+		if !stopAgent {
+			a.healthStopped.Store(false)
+			a.uninstallStarted.Store(false)
+			return
+		}
 		if a.client != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			err := a.client.WaitOutboxDrained(ctx)

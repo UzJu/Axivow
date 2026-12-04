@@ -75,6 +75,16 @@ func main() {
 		case "version", "--version", "-v":
 			fmt.Printf("Axivow Agent %s\n", version)
 			return
+		case "__systemd-uninstall":
+			if len(os.Args) == 2 {
+				if err := app.RunSystemdUninstall(os.Stdin, os.Stdout); err == nil {
+					return
+				} else {
+					fmt.Fprintln(os.Stderr, err)
+				}
+			}
+			fmt.Fprintln(os.Stderr, reportLocalUninstallDenial(platform.HasMachineUninstallPrivilege(), "purge", "invalid_authorization"))
+			os.Exit(1)
 		case "__apply-update":
 			runApplyUpdate(os.Args[2:])
 			return
