@@ -99,9 +99,10 @@ func (f *fakeActionStore) TransitionAction(_ context.Context, _, actionID string
 	if runtime.ActionStatusEquivalent(from, to) {
 		return a, nil
 	}
-	if err := runtime.ValidateTransition(a.Status, to); err != nil {
-		return runtime.Action{}, err
+	if !runtime.CanTransitionAction(a.Type, a.Status, to) {
+		return runtime.Action{}, runtime.ErrInvalidActionTransition
 	}
+	a.ResultEvidence = evidence
 	canonical := runtime.CanonicalActionStatus(to)
 	a.Status = canonical
 	a.Reason = reason

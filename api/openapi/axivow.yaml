@@ -621,9 +621,9 @@ paths:
       - $ref: '#/components/parameters/EndpointID'
     post:
       operationId: createUninstallJob
-      summary: Queue a remote uninstall (step-up confirmation)
+      summary: Request a remote uninstall for approval
       tags: [endpoints]
-      x-permission: endpoints:update
+      x-permission: endpoints:revoke
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
       requestBody:
@@ -634,7 +634,7 @@ paths:
               $ref: '#/components/schemas/UninstallJobRequest'
       responses:
         '202':
-          description: Uninstall job queued (not yet succeeded)
+          description: Uninstall request accepted for approval. Delivery and execution are tracked separately.
           content:
             application/json:
               schema:
@@ -6092,6 +6092,10 @@ components:
         - rollback
         - revoked
         - uninstalling
+        - uninstall_lost
+        - uninstall_unconfirmed
+        - uninstall_partial
+        - uninstall_failed
         - uninstalled
 
     Capability:
@@ -6308,13 +6312,14 @@ components:
 
     UninstallJob:
       type: object
-      required: [id, endpoint_id, state]
+      required: [id, type, target_type, target_id, status]
       properties:
         id: { type: string }
-        endpoint_id: { type: string }
-        state:
-          type: string
-          enum: [queued, sent, acknowledged, uninstalling, succeeded, partial, failed, expired]
+        type: { const: uninstall }
+        target_type: { const: endpoint }
+        target_id: { type: string }
+        status: { $ref: '#/components/schemas/ControlActionState' }
+        approval_request_id: { type: string }
         reason: { type: string }
         created_at: { type: string, format: date-time }
 

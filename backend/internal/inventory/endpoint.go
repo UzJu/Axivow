@@ -8,26 +8,28 @@ import (
 
 // ErrNotFound is returned when an endpoint or group does not exist in scope.
 var (
-	ErrNotFound                   = errors.New("inventory: not found")
-	ErrEnrollmentTokenConsumed    = errors.New("inventory: enrollment token already consumed")
-	ErrEnrollmentTokenExpired     = errors.New("inventory: enrollment token expired")
-	ErrEnrollmentTokenOSMismatch  = errors.New("inventory: enrollment token bound to another OS")
+	ErrNotFound                  = errors.New("inventory: not found")
+	ErrEnrollmentTokenConsumed   = errors.New("inventory: enrollment token already consumed")
+	ErrEnrollmentTokenExpired    = errors.New("inventory: enrollment token expired")
+	ErrEnrollmentTokenOSMismatch = errors.New("inventory: enrollment token bound to another OS")
 )
 
 // EndpointStatus is the lifecycle state of an enrolled endpoint.
 type EndpointStatus string
 
 const (
-	EndpointRegistered     EndpointStatus = "registered"
-	EndpointOnline         EndpointStatus = "online"
-	EndpointOffline        EndpointStatus = "offline"
-	EndpointDegraded       EndpointStatus = "degraded"
-	EndpointUpgradePending EndpointStatus = "upgrade_pending"
-	EndpointUpgrading      EndpointStatus = "upgrading"
-	EndpointRollback       EndpointStatus = "rollback"
-	EndpointRevoked        EndpointStatus = "revoked"
-	EndpointUninstalling   EndpointStatus = "uninstalling"
-	EndpointUninstalled    EndpointStatus = "uninstalled"
+	EndpointRegistered           EndpointStatus = "registered"
+	EndpointOnline               EndpointStatus = "online"
+	EndpointOffline              EndpointStatus = "offline"
+	EndpointDegraded             EndpointStatus = "degraded"
+	EndpointUpgradePending       EndpointStatus = "upgrade_pending"
+	EndpointUpgrading            EndpointStatus = "upgrading"
+	EndpointRollback             EndpointStatus = "rollback"
+	EndpointRevoked              EndpointStatus = "revoked"
+	EndpointUninstalling         EndpointStatus = "uninstalling"
+	EndpointUninstallUnconfirmed EndpointStatus = "uninstall_unconfirmed"
+	EndpointUninstallLost        EndpointStatus = "uninstall_lost"
+	EndpointUninstalled          EndpointStatus = "uninstalled"
 	// EndpointUninstallFailed marks an uninstall the Agent reported as failed.
 	// The endpoint remains enrolled (token intact) so cleanup can be retried.
 	EndpointUninstallFailed EndpointStatus = "uninstall_failed"

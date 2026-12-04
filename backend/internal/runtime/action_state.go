@@ -202,6 +202,12 @@ func ValidateTransition(from, to ActionStatus) error {
 // acknowledged/executing events would fabricate state. Every other action uses
 // the strict status-only table.
 func CanTransitionAction(actionType string, from, to ActionStatus) bool {
+	if actionType == "uninstall" && CanonicalActionStatus(to) == ActionVerified {
+		switch CanonicalActionStatus(from) {
+		case ActionDispatched, ActionAcknowledged, ActionExecuting:
+			return true
+		}
+	}
 	if actionType == "upgrade" {
 		from = CanonicalActionStatus(from)
 		to = CanonicalActionStatus(to)

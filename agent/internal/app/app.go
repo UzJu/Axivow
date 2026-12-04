@@ -110,7 +110,8 @@ type App struct {
 	healthInterval time.Duration
 	// healthStopped prevents the periodic writer from recreating the state
 	// directory after a remote purge removed it.
-	healthStopped atomic.Bool
+	healthStopped    atomic.Bool
+	uninstallStarted atomic.Bool
 }
 
 func New(logger *slog.Logger, version string, cfg config.Config, configPath string) *App {

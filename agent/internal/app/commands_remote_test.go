@@ -19,16 +19,17 @@ func TestRemoteUninstallUsesUnifiedPurge(t *testing.T) {
 	called := make(chan PurgeOptions, 1)
 	remotePurge = func(_ context.Context, opts PurgeOptions) PurgeReport {
 		called <- opts
-		return PurgeReport{Steps: []PurgeStepResult{{Name: "删除二进制", Status: PurgeOK}}}
+		return PurgeReport{Steps: []PurgeStepResult{{Name: purgeVerificationStep, Status: PurgeOK}}}
 	}
-	remoteRemoveService = func() error { return platform.ErrNotInstalled }
+	remoteRemoveService = func() (bool, error) { return false, platform.ErrNotInstalled }
 	defer func() {
 		remotePurgeDelay, remotePurge, remoteRemoveService = oldDelay, oldPurge, oldRemove
 	}()
 
 	stopped := make(chan struct{})
 	a := &App{
-		logger: slog.New(slog.DiscardHandler),
+		logger:     slog.New(slog.DiscardHandler),
+		endpointID: "ep-1",
 		config: config.Config{State: config.StateConfig{
 			IdentityDir:     t.TempDir() + "/identity",
 			PolicyCacheFile: t.TempDir() + "/policy-cache.json",
@@ -60,13 +61,7 @@ func TestRemoteUninstallUsesUnifiedPurge(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("purge 完成后未停止 daemon")
 	}
-	if len(reported) != 2 {
-		t.Fatalf("清理完成后应先回报执行中再回报成功，得到 %#v", reported)
-	}
-	if reported[0].CommandId != "cmd-9" || reported[0].Status != agentv1.ActionStatus_ACTION_STATUS_EXECUTING {
-		t.Fatalf("第一帧 = %+v", reported[0])
-	}
-	if reported[1].Status != agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED {
-		t.Fatalf("第二帧 = %+v，清理成功后必须回报 succeeded", reported[1])
+	if len(reported) != 1 || reported[0].CommandId != "cmd-9" || reported[0].Status != agentv1.ActionStatus_ACTION_STATUS_VERIFIED || !reported[0].GetEvidence().GetVerified() || reported[0].GetEvidence().GetSubjectId() != "ep-1" {
+		t.Fatalf("expected one verified result, got %v", reported)
 	}
 }
