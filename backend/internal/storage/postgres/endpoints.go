@@ -14,7 +14,8 @@ import (
 const endpointSelect = `
 SELECT e.id, e.organization_id, e.hostname, e.os, e.architecture, e.group_id, e.status,
        e.policy_version, e.spool_depth, e.last_heartbeat_at, e.last_seen_at, e.created_at, e.capabilities,
-       COALESCE(i.installation_id, ''), COALESCE(i.agent_version, ''), COALESCE(tv.target_version, '')
+       COALESCE(i.installation_id, ''), COALESCE(i.agent_version, ''), COALESCE(tv.target_version, ''),
+       e.owner_name, e.owner_account
 FROM endpoints e
 LEFT JOIN LATERAL (
     SELECT installation_id, agent_version
@@ -37,16 +38,21 @@ LEFT JOIN LATERAL (
 func scanEndpoint(row rowScanner) (inventory.Endpoint, error) {
 	var e inventory.Endpoint
 	var caps []byte
+	var ownerName, ownerAccount string
 	err := row.Scan(
 		&e.ID, &e.OrganizationID, &e.Hostname, &e.OS, &e.Architecture, &e.GroupID,
 		&e.Status, &e.PolicyVersion, &e.SpoolDepth, &e.LastHeartbeatAt, &e.LastSeenAt, &e.CreatedAt, &caps,
 		&e.InstallationID, &e.AgentVersion, &e.TargetAgentVersion,
+		&ownerName, &ownerAccount,
 	)
 	if err == nil && len(caps) > 0 {
 		_ = json.Unmarshal(caps, &e.Capabilities)
 	}
 	if e.Capabilities == nil {
 		e.Capabilities = []inventory.Capability{}
+	}
+	if ownerName != "" {
+		e.Owner = &inventory.EndpointOwner{Name: ownerName, Account: ownerAccount}
 	}
 	return e, err
 }
@@ -72,15 +78,37 @@ func endpointFilterConditions(q string, args *[]any, filter inventory.EndpointFi
 		q += fmt.Sprintf(` AND EXISTS (SELECT 1 FROM endpoint_asset_observations o
 			WHERE o.organization_id = e.organization_id AND o.endpoint_id = e.id AND o.agent_product = $%d)`, len(*args))
 	}
+	if filter.DepartmentID != "" {
+		*args = append(*args, filter.DepartmentID)
+		deptParam := len(*args)
+		if filter.IncludeDescendants {
+			// $1 is the organization ID in both ListEndpoints and
+			// CountEndpoints, so the recursive CTE stays organization-scoped.
+			q += fmt.Sprintf(` AND e.group_id IN (
+				WITH RECURSIVE sub AS (
+					SELECT id FROM endpoint_groups WHERE organization_id = $1 AND id = $%d
+					UNION ALL
+					SELECT g.id FROM endpoint_groups g
+					JOIN sub ON g.parent_id = sub.id
+					WHERE g.organization_id = $1
+				)
+				SELECT id FROM sub)`, deptParam)
+		} else {
+			q += fmt.Sprintf(` AND e.group_id = $%d`, deptParam)
+		}
+	}
+	if filter.Unassigned {
+		q += ` AND e.group_id IS NULL`
+	}
 	if filter.Query != "" {
 		*args = append(*args, "%"+filter.Query+"%")
 		pattern := len(*args)
-		q += fmt.Sprintf(` AND (e.hostname ILIKE $%d OR EXISTS (
+		q += fmt.Sprintf(` AND (e.hostname ILIKE $%d OR e.owner_name ILIKE $%d OR e.owner_account ILIKE $%d OR EXISTS (
 			SELECT 1 FROM endpoint_asset_observations o
 			JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
 			WHERE o.organization_id = e.organization_id AND o.endpoint_id = e.id
 			  AND (a.name ILIKE $%d OR o.source_path ILIKE $%d OR o.agent_product ILIKE $%d)))`,
-			pattern, pattern, pattern, pattern)
+			pattern, pattern, pattern, pattern, pattern, pattern)
 	}
 	return q
 }

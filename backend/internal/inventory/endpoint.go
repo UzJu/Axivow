@@ -51,6 +51,20 @@ type Capability struct {
 	Reason         string   `json:"reason"`
 }
 
+// EndpointOwner is the employee name and optional account recorded on a
+// terminal. It is organization metadata only; it is not an Axivow login.
+type EndpointOwner struct {
+	Name    string `json:"name"`
+	Account string `json:"account"`
+}
+
+// DepartmentRef is the department decoration attached to an endpoint row.
+type DepartmentRef struct {
+	ID   string               `json:"id"`
+	Name string               `json:"name"`
+	Path []DepartmentPathNode `json:"path"`
+}
+
 // Endpoint is the device inventory domain object.
 type Endpoint struct {
 	ID             string         `json:"id"`
@@ -71,7 +85,12 @@ type Endpoint struct {
 	LastSeenAt         *time.Time   `json:"last_seen_at"`
 	SpoolDepth         int64        `json:"spool_depth"`
 	Capabilities       []Capability `json:"capabilities"`
-	CreatedAt          time.Time    `json:"created_at"`
+	// Department is filled by the HTTP layer from group_id; nil means the
+	// endpoint is unassigned (group_id is null) or the referenced department is
+	// not visible in the current organization.
+	Department *DepartmentRef `json:"department"`
+	Owner      *EndpointOwner `json:"owner"`
+	CreatedAt  time.Time      `json:"created_at"`
 }
 
 // EndpointHeartbeat 是 Agent 心跳上报的观测字段。策略版本和 spool 深度
@@ -95,6 +114,13 @@ type EndpointFilter struct {
 	// AgentProduct matches endpoints with at least one observation from the
 	// product.
 	AgentProduct string
+	// DepartmentID narrows to endpoints assigned to one department. When
+	// IncludeDescendants is true the department's whole subtree matches.
+	DepartmentID       string
+	IncludeDescendants bool
+	// Unassigned matches endpoints with no department (group_id IS NULL). It is
+	// mutually exclusive with DepartmentID.
+	Unassigned bool
 }
 
 // EndpointGroup is a device group. Groups are organization-scoped and

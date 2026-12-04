@@ -265,6 +265,9 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/endpoints", s.wrap(s.handleListEndpoints, identity.PermEndpointsRead))
 	mux.Handle("GET /api/v1/endpoints/inventory-summary", s.wrap(s.handleEndpointInventorySummary, identity.PermEndpointsRead))
 	mux.Handle("GET /api/v1/endpoints/{id}", s.wrap(s.handleGetEndpoint, identity.PermEndpointsRead))
+	mux.Handle("PATCH /api/v1/endpoints/{id}", s.wrap(s.handleUpdateEndpoint, identity.PermEndpointsUpdate))
+	mux.Handle("POST /api/v1/endpoints/department-assignments", s.wrap(s.handleBulkAssignDepartments, identity.PermEndpointsUpdate))
+	mux.Handle("POST /api/v1/endpoints/owner-assignments", s.wrap(s.handleBulkAssignOwners, identity.PermEndpointsUpdate))
 	mux.Handle("GET /api/v1/endpoints/{id}/inventory", s.wrap(s.handleGetEndpointInventory, identity.PermEndpointsRead))
 	mux.Handle("POST /api/v1/endpoints/{id}/upgrade-jobs", s.wrap(s.handleCreateUpgradeJob, identity.PermEndpointsUpdate))
 	mux.Handle("POST /api/v1/endpoints/{id}/scan-jobs", s.wrap(s.handleCreateScanJob, identity.PermEndpointsUpdate))
@@ -273,6 +276,13 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/endpoint-groups", s.wrap(s.handleListEndpointGroups, identity.PermEndpointsRead))
 	mux.Handle("POST /api/v1/endpoint-groups", s.wrap(s.handleCreateEndpointGroup, identity.PermEndpointsUpdate))
 	mux.Handle("PATCH /api/v1/endpoint-groups/{id}", s.wrap(s.handleUpdateEndpointGroup, identity.PermEndpointsUpdate))
+
+	// Organization directory (department tree) and endpoint ownership.
+	mux.Handle("GET /api/v1/departments", s.wrap(s.handleListDepartments, identity.PermEndpointsRead))
+	mux.Handle("GET /api/v1/departments/{id}", s.wrap(s.handleGetDepartment, identity.PermEndpointsRead))
+	mux.Handle("POST /api/v1/departments", s.wrap(s.handleCreateDepartment, identity.PermEndpointsUpdate))
+	mux.Handle("PATCH /api/v1/departments/{id}", s.wrap(s.handleUpdateDepartment, identity.PermEndpointsUpdate))
+	mux.Handle("DELETE /api/v1/departments/{id}", s.wrap(s.handleDeleteDepartment, identity.PermEndpointsUpdate))
 
 	// Enrollment and agent releases.
 	mux.Handle("POST /api/v1/enrollment-tokens", s.wrap(s.handleCreateEnrollmentToken, identity.PermEndpointsEnroll))
