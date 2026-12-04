@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/UzJu/Axivow/agent/internal/spool"
@@ -418,6 +420,50 @@ func TestCorruptRetireReportedOncePerWindow(t *testing.T) {
 	}
 }
 
+// TestFlushRetiresPoisonBatchAfterRepeatedSendFailures 断言服务端重复以非传输
+// 错误拒绝同一批次首事件时，达到上限后回收该序号并写覆盖缺口，避免整流卡死。
+func TestFlushRetiresPoisonBatchAfterRepeatedSendFailures(t *testing.T) {
+	raw, err := proto.Marshal(&agentv1.RuntimeEvent{EventId: "poison", Sequence: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := &readBatchQueue{events: []spool.Event{{Sequence: 1, Data: raw}}, nextSeq: 1}
+	q.appended = make(chan *agentv1.RuntimeEvent, 8)
+	c := &Client{spool: q}
+	stream := &failingSendStream{err: status.Error(codes.ResourceExhausted, "message too large")}
+	for i := 0; i < sendPoisonRetryLimit; i++ {
+		if _, _, err := c.flush(stream, 0); err == nil {
+			t.Fatalf("第 %d 次发送应返回错误", i+1)
+		}
+	}
+	q.mu.Lock()
+	retired := append([]string(nil), q.retired...)
+	q.mu.Unlock()
+	if len(retired) != 1 || retired[0] != "1:send_failed_after_retries" {
+		t.Fatalf("retired=%v，期望毒批首序号被回收", retired)
+	}
+	select {
+	case ev := <-q.appended:
+		if ev.GetNativeEventName() != "spool.skipped" {
+			t.Fatalf("覆盖事件名 = %q", ev.GetNativeEventName())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("毒批回收未上报覆盖缺口")
+	}
+}
+
+// failingSendStream 总是返回指定的 Send 错误。
+type failingSendStream struct {
+	grpc.ClientStream
+	err error
+}
+
+func (s *failingSendStream) Send(*agentv1.AgentMessage) error { return s.err }
+func (s *failingSendStream) Recv() (*agentv1.BackendMessage, error) {
+	return nil, io.EOF
+}
+
+// TestDroppedReadsSpoolStats 验证统计透传。
 func TestDroppedReadsSpoolStats(t *testing.T) {
 	q := &readBatchQueue{stats: spool.Stats{Dropped: 7}}
 	c := &Client{spool: q}

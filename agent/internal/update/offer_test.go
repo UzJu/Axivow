@@ -149,6 +149,74 @@ func TestCompareVersion(t *testing.T) {
 	}
 }
 
+func TestOfferPayloadV3Canonical(t *testing.T) {
+	o := Offer{
+		JobID:            "job-42",
+		Version:          "1.2.3",
+		OS:               "linux",
+		Arch:             "amd64",
+		ArtifactSHA256:   testDigest,
+		DeadlineUnixNano: 1700000000000000000,
+		MinSourceVersion: "1.0.0",
+		RolloutID:        "ro-1",
+		InstallationID:   "inst-1",
+		EndpointID:       "ep-1",
+	}
+	want := "axivow-upgrade-v3\n1.2.3\nlinux\namd64\n" + testDigest +
+		"\n1700000000000000000\njob-42\n1.0.0\nro-1\nfalse\ninst-1\nep-1"
+	if got := string(offerPayloadV3(o)); got != want {
+		t.Fatalf("v3 载荷与约定不一致:\ngot  %q\nwant %q", got, want)
+	}
+}
+
+func TestVerifyOfferV3BindsLocalIdentity(t *testing.T) {
+	pub, priv := newKeyPair(t)
+	o := validOffer()
+	o.RolloutID = "ro-1"
+	o.InstallationID = "inst-1"
+	o.EndpointID = "ep-1"
+	o.Signature = ed25519.Sign(priv, offerPayloadV3(o))
+	if err := VerifyOffer(pub, o); err != nil {
+		t.Fatalf("匹配本机身份的 v3 offer 应通过: %v", err)
+	}
+
+	// 同一 offer 换到另一个端点：v3 与 v2/v1 都无法验证，必须拒绝。
+	other := o
+	other.EndpointID = "ep-2"
+	if err := VerifyOffer(pub, other); err == nil {
+		t.Fatal("endpoint_id 不匹配的 v3 offer 必须拒绝")
+	}
+	other = o
+	other.InstallationID = "inst-2"
+	if err := VerifyOffer(pub, other); err == nil {
+		t.Fatal("installation_id 不匹配的 v3 offer 必须拒绝")
+	}
+}
+
+func TestVerifyOfferV3FallsBackToV2ForOldControlPlane(t *testing.T) {
+	pub, priv := newKeyPair(t)
+	o := validOffer()
+	o.RolloutID = "ro-1"
+	o.InstallationID = "inst-1"
+	o.EndpointID = "ep-1"
+	// 旧控制面只签 v2；本机已有身份时仍必须接受。
+	o.Signature = ed25519.Sign(priv, offerPayloadV2(o))
+	if err := VerifyOffer(pub, o); err != nil {
+		t.Fatalf("v2 签名应作为旧控制面回退路径被接受: %v", err)
+	}
+}
+
+func TestVerifyOfferV3RejectsNewlineInLocalIdentity(t *testing.T) {
+	pub, priv := newKeyPair(t)
+	o := validOffer()
+	o.InstallationID = "inst\n1"
+	o.EndpointID = "ep-1"
+	o.Signature = ed25519.Sign(priv, offerPayloadV3(o))
+	if err := VerifyOffer(pub, o); err == nil {
+		t.Fatal("含换行符的本地身份必须拒绝")
+	}
+}
+
 func TestParseVersionOutput(t *testing.T) {
 	if got := parseVersionOutput("Axivow Agent 1.2.3\n"); got != "1.2.3" {
 		t.Fatalf("解析版本输出得到 %q", got)

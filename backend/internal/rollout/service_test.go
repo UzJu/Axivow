@@ -235,9 +235,9 @@ func TestAbortSkipsPendingAndUndeliveredOfferedTargets(t *testing.T) {
 	}
 }
 
-// 已真正投递（delivered_at 非空）的 offered target 在中止时保持现状，由
-// Agent 回报或 offer TTL 收敛，不能被误标为 skipped。
-func TestAbortKeepsDeliveredOfferedTargets(t *testing.T) {
+// 已投递但尚未开始的 offered target 在中止时同样置 skipped，并记录中止原因；
+// 只有已进入执行阶段（acknowledged 及以上）的 target 才保持运行。
+func TestAbortSkipsDeliveredOfferedTargets(t *testing.T) {
 	svc, store := newTestService(twoEndpoints()...)
 	created := createRollout(t, svc)
 	if _, err := svc.Start(context.Background(), "org-1", created.ID); err != nil {
@@ -262,8 +262,14 @@ func TestAbortKeepsDeliveredOfferedTargets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRolloutTarget: %v", err)
 	}
-	if got.Status != inventory.RolloutTargetOffered {
-		t.Fatalf("已投递的 offered target 应保持现状，得到 %s", got.Status)
+	if got.Status != inventory.RolloutTargetSkipped {
+		t.Fatalf("已投递未执行的 offered target 应置 skipped，得到 %s", got.Status)
+	}
+	if got.ErrorCode != "rollout_aborted" || got.ErrorDetail != "取消发布" {
+		t.Fatalf("中止原因未记录: %+v", got)
+	}
+	if _, active := store.active["ep-1"]; active {
+		t.Fatal("中止后端点活动占用未释放")
 	}
 }
 
@@ -293,7 +299,8 @@ func TestConfirmTargetVerifiedRequiresRestartedAndMatchingVersion(t *testing.T) 
 	if err := svc.ConfirmTargetVerified(context.Background(), "org-1", created.ID, targets[0].EndpointID, "0.4.6"); !errors.Is(err, ErrVersionMismatch) {
 		t.Fatalf("版本不符应拒绝，得到 %v", err)
 	}
-	if err := svc.ConfirmTargetVerified(context.Background(), "org-1", created.ID, targets[0].EndpointID, "0.5.0"); err != nil {
+	// 心跳上报 "v0.5.0" 与目标 "0.5.0" 归一化后相等，应确认成功。
+	if err := svc.ConfirmTargetVerified(context.Background(), "org-1", created.ID, targets[0].EndpointID, "v0.5.0"); err != nil {
 		t.Fatalf("ConfirmTargetVerified: %v", err)
 	}
 	got, _ := store.GetRolloutTarget(context.Background(), "org-1", created.ID, targets[0].EndpointID)

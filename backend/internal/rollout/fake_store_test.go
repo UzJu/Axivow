@@ -298,16 +298,18 @@ func undeliverableActionStatuses(a runtime.Action) bool {
 	}
 }
 
-// ListOfferedTargetCandidates 复刻 postgres 的收敛候选条件。
+// ListOfferedTargetCandidates 复刻 postgres 的收敛候选条件：未投递的
+// undeliverable action 在终态计划或 TTL 过期时收敛；已投递的 action 只有在
+// TTL 过期且没有任何回报时才收敛。
 func (f *fakeStore) ListOfferedTargetCandidates(_ context.Context, now time.Time, offerTTL time.Duration, limit int) ([]ReconcileCandidate, error) {
 	out := []ReconcileCandidate{}
 	for _, t := range f.order {
 		target := f.targets[t]
-		if target.Status != inventory.RolloutTargetOffered || target.ActionID == "" {
+		if target.Status != inventory.RolloutTargetOffered || target.ActionID == "" || target.OfferedAt == nil {
 			continue
 		}
 		action, ok := f.actionByID(target.ActionID)
-		if !ok || !undeliverableActionStatuses(action) {
+		if !ok {
 			continue
 		}
 		r, ok := f.rollouts[target.RolloutID]
@@ -315,13 +317,21 @@ func (f *fakeStore) ListOfferedTargetCandidates(_ context.Context, now time.Time
 			continue
 		}
 		terminal := r.Status != inventory.RolloutActive && r.Status != inventory.RolloutPaused
-		stale := target.OfferedAt != nil && target.OfferedAt.Add(offerTTL).Before(now)
-		if !terminal && !stale {
+		delivered := action.DeliveredAt != nil
+		offerStale := target.OfferedAt.Add(offerTTL).Before(now)
+		// 已投递 target 的过期口径以实际投递时间为准，而不是物化时间。
+		deliveryStale := delivered && action.DeliveredAt.Add(offerTTL).Before(now)
+		switch {
+		case delivered && deliveryStale:
+			// 已投递但超时无回报，需要收敛为 failed。
+		case !delivered && undeliverableActionStatuses(action) && (terminal || offerStale):
+			// 从未投递，计划终态或 TTL 过期，收敛为 skipped。
+		default:
 			continue
 		}
 		out = append(out, ReconcileCandidate{
 			OrgID: "org-1", RolloutID: target.RolloutID, TargetID: target.ID,
-			RolloutStatus: string(r.Status), PauseReason: r.PauseReason,
+			RolloutStatus: string(r.Status), PauseReason: r.PauseReason, Delivered: delivered,
 		})
 		if limit > 0 && len(out) >= limit {
 			break
@@ -331,19 +341,18 @@ func (f *fakeStore) ListOfferedTargetCandidates(_ context.Context, now time.Time
 	return out, nil
 }
 
-// SkipUndeliveredOfferedTargets 复刻 abort 时跳过未投递 offered target 的条件。
-func (f *fakeStore) SkipUndeliveredOfferedTargets(_ context.Context, _ string, rolloutID string) (int, error) {
+// SkipOfferedTargets 复刻 abort 时跳过所有 offered target（含已投递但未
+// 执行）的条件，并写入中止原因。
+func (f *fakeStore) SkipOfferedTargets(_ context.Context, _ string, rolloutID, reason string) (int, error) {
 	skipped := 0
 	for _, t := range f.order {
 		target := f.targets[t]
-		if target.RolloutID != rolloutID || target.Status != inventory.RolloutTargetOffered || target.ActionID == "" {
-			continue
-		}
-		action, ok := f.actionByID(target.ActionID)
-		if !ok || !undeliverableActionStatuses(action) {
+		if target.RolloutID != rolloutID || target.Status != inventory.RolloutTargetOffered {
 			continue
 		}
 		target.Status = inventory.RolloutTargetSkipped
+		target.ErrorCode = "rollout_aborted"
+		target.ErrorDetail = reason
 		delete(f.active, target.EndpointID)
 		skipped++
 	}

@@ -173,6 +173,15 @@ func (w *segmentWriter) append(rec []byte) error {
 
 func (w *segmentWriter) sync() error { return w.f.Sync() }
 
+// truncate 回退活动段到指定长度（抵消一条未持久化的追加）。
+func (w *segmentWriter) truncate(size int64) error {
+	if err := w.f.Truncate(size); err != nil {
+		return err
+	}
+	w.size = size
+	return nil
+}
+
 func (w *segmentWriter) close() error { return w.f.Close() }
 
 // scanSegment 顺序扫描一个段文件，构建记录索引。

@@ -72,6 +72,11 @@ const (
 	// coreCapabilityUpgradeOfferV2 is the negotiated payload-version capability:
 	// the Control Plane signs v2 offer payloads only when the endpoint reports it.
 	coreCapabilityUpgradeOfferV2 = "agent:upgrade_offer_v2"
+	// coreCapabilityUpgradeOfferV3 additionally binds the payload to the local
+	// enrollment installation/endpoint IDs. It is only reported when both IDs
+	// are available locally, because the Agent must be able to recompute the
+	// payload before the Control Plane may sign v3.
+	coreCapabilityUpgradeOfferV3 = "agent:upgrade_offer_v3"
 )
 
 // coreCapabilityFacts is the runtime evidence behind the core capability
@@ -90,6 +95,10 @@ type coreCapabilityFacts struct {
 	// EndpointConfigured reports whether backend.endpoint is set, which the
 	// upgrade installer needs to download a signed artifact.
 	EndpointConfigured bool
+	// UpgradeBindingAvailable reports whether the local enrollment identity
+	// exposes both installation and endpoint IDs, which v3 offer verification
+	// needs to recompute the signed payload.
+	UpgradeBindingAvailable bool
 }
 
 // coreCapabilities returns the Agent core's own capability entries for the
@@ -98,10 +107,11 @@ type coreCapabilityFacts struct {
 // uses, so the reported matrix and local execution cannot diverge.
 func (a *App) coreCapabilities() []adapter.Capability {
 	facts := coreCapabilityFacts{
-		AgentVersion:       a.version,
-		ScanReady:          a.scanNow != nil,
-		SkillRoots:         len(a.discoveryHomes()) > 0,
-		EndpointConfigured: strings.TrimSpace(a.config.Backend.Endpoint) != "",
+		AgentVersion:            a.version,
+		ScanReady:               a.scanNow != nil,
+		SkillRoots:              len(a.discoveryHomes()) > 0,
+		EndpointConfigured:      strings.TrimSpace(a.config.Backend.Endpoint) != "",
+		UpgradeBindingAvailable: a.upgradeEndpointID() != "",
 	}
 	caps := make([]adapter.Capability, 0, 7)
 	for _, probe := range platform.CapabilitiesForOS(goruntime.GOOS) {
@@ -203,6 +213,22 @@ func coreActionCapabilities(goos string, facts coreCapabilityFacts) []adapter.Ca
 		offerV2.Reason = "升级通道不可用：" + upgrade.Reason
 	}
 	caps = append(caps, offerV2)
+
+	offerV3 := base(coreCapabilityUpgradeOfferV3)
+	switch {
+	case upgrade.State != adapter.CapabilitySupported:
+		offerV3.State = upgrade.State
+		offerV3.Reason = "升级通道不可用：" + upgrade.Reason
+	case !facts.UpgradeBindingAvailable:
+		// 没有本地 endpoint_id 就无法重算 v3 载荷；此时声明 supported 会让
+		// 控制面签发本机无法验证的 offer。保持 unknown，继续使用 v2。
+		offerV3.State = adapter.CapabilityUnknown
+		offerV3.Reason = "本地身份缺少 endpoint_id，无法重算 v3 载荷；升级继续使用 v2"
+	default:
+		offerV3.State = adapter.CapabilitySupported
+		offerV3.Reason = fmt.Sprintf("平台 %s：可校验 axivow-upgrade-v3 载荷（绑定 installation_id/endpoint_id），同时兼容 v1/v2", goos)
+	}
+	caps = append(caps, offerV3)
 
 	return caps
 }

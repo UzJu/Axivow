@@ -47,6 +47,10 @@ type Offer struct {
 	RolloutID string `json:"rollout_id,omitempty"`
 	// Rollback=true 表示显式回滚计划下发的 offer，允许严格降级。
 	Rollback bool `json:"rollback,omitempty"`
+	// InstallationID / EndpointID 不是线上字段，而是本机 enrollment 身份；
+	// 仅用于重算 v3 载荷。为空时只能校验 v1/v2。
+	InstallationID string `json:"-"`
+	EndpointID     string `json:"-"`
 }
 
 // offerPayload 返回升级 offer 的规范化签名载荷，必须与 Backend 签发端逐字节一致：
@@ -86,6 +90,23 @@ func offerPayloadV2(o Offer) []byte {
 		o.DeadlineUnixNano, o.JobID, o.MinSourceVersion, o.RolloutID, o.Rollback))
 }
 
+// offerPayloadV3 返回 v3 签名载荷，在 v2 字段之后追加本机 enrollment 绑定：
+//
+//	axivow-upgrade-v3
+//	<v2 的全部行>
+//	<installationID>
+//	<endpointID>
+//
+// 控制面只在端点声明 agent:upgrade_offer_v3 时签发 v3；旧控制面仍签发
+// v1/v2，因此校验顺序是 v3（本机同时有 installation/endpoint ID 时）→
+// v2 → v1。把已签发的 v3 offer 重放到其他端点会因 ID 不匹配而验签失败。
+func offerPayloadV3(o Offer) []byte {
+	return []byte(fmt.Sprintf("%s\n%s\n%s\n%s\n%s\n%d\n%s\n%s\n%s\n%t\n%s\n%s",
+		offerPayloadHeaderV3, o.Version, o.OS, o.Arch, o.ArtifactSHA256,
+		o.DeadlineUnixNano, o.JobID, o.MinSourceVersion, o.RolloutID, o.Rollback,
+		o.InstallationID, o.EndpointID))
+}
+
 // hasV2Fields 报告 offer 是否携带任一非默认 v2 字段。为真时只接受 v2 载荷
 // 签名，v2 字段不能借 v1 签名被单独替换。
 func hasV2Fields(o Offer) bool {
@@ -101,15 +122,23 @@ func VerifyOffer(pub ed25519.PublicKey, o Offer) error {
 	if err := validateOfferFields(o); err != nil {
 		return err
 	}
-	// 载荷版本选择：携带 v2 字段时必须由 v2 载荷签名；v2 字段全为默认值时
-	// 同时接受 v2（新控制面按能力下发的路径）与 v1（老控制面/老 offer）。
-	if hasV2Fields(o) {
-		if !ed25519.Verify(pub, offerPayloadV2(o), o.Signature) {
-			return &OfferError{Code: ReasonSignatureInvalid, Detail: "升级 offer v2 载荷签名校验失败"}
-		}
-	} else if !ed25519.Verify(pub, offerPayloadV2(o), o.Signature) &&
-		!ed25519.Verify(pub, offerPayload(o), o.Signature) {
-		return &OfferError{Code: ReasonSignatureInvalid, Detail: "升级 offer 签名校验失败（v1/v2 载荷均不匹配）"}
+	// 载荷版本选择：
+	//   - 本机有 installation/endpoint ID 时先验 v3（控制面按能力签发）；
+	//   - v3 不匹配时回退 v2/v1，兼容尚未升级、仍签发 v2 的旧控制面；
+	//   - 携带任一 v2 字段的 offer 不能用 v1 载荷验签。
+	verified := false
+	if o.InstallationID != "" && o.EndpointID != "" {
+		verified = ed25519.Verify(pub, offerPayloadV3(o), o.Signature)
+	}
+	if !verified && hasV2Fields(o) {
+		verified = ed25519.Verify(pub, offerPayloadV2(o), o.Signature)
+	}
+	if !verified && !hasV2Fields(o) {
+		verified = ed25519.Verify(pub, offerPayloadV2(o), o.Signature) ||
+			ed25519.Verify(pub, offerPayload(o), o.Signature)
+	}
+	if !verified {
+		return &OfferError{Code: ReasonSignatureInvalid, Detail: "升级 offer 签名校验失败（v1/v2/v3 载荷均不匹配）"}
 	}
 	if o.OS != runtime.GOOS {
 		return &OfferError{Code: ReasonSignatureInvalid, Detail: fmt.Sprintf("升级包 OS %q 与当前 %q 不匹配", o.OS, runtime.GOOS)}
@@ -154,10 +183,12 @@ func validateOfferFields(o Offer) error {
 	if len(o.Signature) != ed25519.SignatureSize {
 		return &OfferError{Code: ReasonSignatureInvalid, Detail: "升级 offer 签名长度非法"}
 	}
-	// v2 字段允许为空（v1 兼容路径），但非空值同样不得含换行符。
+	// v2/v3 字段允许为空（v1 兼容路径），但非空值同样不得含换行符。
 	for _, f := range []struct{ name, value string }{
 		{"min_source_version", o.MinSourceVersion},
 		{"rollout_id", o.RolloutID},
+		{"installation_id", o.InstallationID},
+		{"endpoint_id", o.EndpointID},
 	} {
 		if f.value != "" && strings.ContainsAny(f.value, "\r\n") {
 			return &OfferError{Code: ReasonSignatureInvalid, Detail: fmt.Sprintf("升级 offer 的 %s 含换行符，拒绝解析", f.name)}

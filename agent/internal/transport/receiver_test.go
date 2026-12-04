@@ -204,8 +204,29 @@ func TestUpgradeOfferSingleFlight(t *testing.T) {
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("升级回调执行 %d 次，期望 1（job-1 单飞）", got)
 	}
-	if client.Stats().UpgradeRejected == 0 {
-		t.Fatal("未记录 job-2 的拒绝")
+	if client.Stats().UpgradeDeduped == 0 {
+		t.Fatal("未记录重复 offer 的去重计数")
+	}
+	if client.Stats().UpgradeRejected != 0 {
+		t.Fatal("重复 offer 不应再产生 FAILED/拒绝结果")
+	}
+}
+
+// TestBusyUpgradeOfferDoesNotEmitFailedResult 断言忙时第二个 offer 只被忽略并
+// 计数，不向 outbox 写入 OUTCOME_FAILED；在途升级的结果保持权威。
+func TestBusyUpgradeOfferDoesNotEmitFailedResult(t *testing.T) {
+	client := NewClient(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, spool.NewSpool(4), "inst", "v", "darwin", "arm64")
+	offer := &agentv1.UpgradeOffer{JobId: "job-1", Version: "0.2.0"}
+	client.dispatchUpgrade(offer)
+	client.dispatchUpgrade(offer) // 队列/worker 忙：必须是 no-op + 计数
+	if len(client.outbox) != 0 {
+		t.Fatalf("忙时 offer 不应发送结果帧，outbox=%d", len(client.outbox))
+	}
+	if got := client.Stats().UpgradeDeduped; got != 1 {
+		t.Fatalf("UpgradeDeduped=%d，期望 1", got)
+	}
+	if got := client.Stats().UpgradeRejected; got != 0 {
+		t.Fatalf("UpgradeRejected=%d，期望 0", got)
 	}
 }
 

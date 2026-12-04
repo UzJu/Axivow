@@ -339,6 +339,16 @@ func (s *FileSpool) AppendFunc(build func(seq uint64) []byte) (Event, error) {
 		s.persistMetaLocked()
 		return Event{Sequence: seq}, err
 	}
+	if s.syncMode == SyncEach {
+		if err := s.active.sync(); err != nil {
+			// 记录已写入但未持久化：回滚本记录并计为写失败，避免把无法
+			// 保证落盘的事件当作已入队（否则崩溃后会静默丢失）。
+			s.writeFailed++
+			s.rollbackSyncFailureLocked(offset)
+			s.persistMetaLocked()
+			return Event{Sequence: seq}, err
+		}
+	}
 	seg := &s.segs[len(s.segs)-1]
 	if seg.firstSeq == 0 {
 		seg.firstSeq = seq
@@ -351,11 +361,6 @@ func (s *FileSpool) AppendFunc(build func(seq uint64) []byte) (Event, error) {
 	seg.lastSeq = seq
 	seg.bytes = s.active.size
 	s.totalBytes += int64(len(rec))
-	if s.syncMode == SyncEach {
-		if err := s.active.sync(); err != nil {
-			return Event{Sequence: seq}, err
-		}
-	}
 	s.enforceLimitLocked()
 	return Event{Sequence: seq}, nil
 }

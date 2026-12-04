@@ -17,6 +17,20 @@ import (
 
 const harnessProduct = "deepseek-harness"
 
+// 观察时间防御边界：Agent 时钟错误、缺失时间戳或恶意值不得把会话
+// started_at/last_event_at 拖到 2000 年前或遥远的未来。
+const observedAtFutureSlack = 5 * time.Minute
+
+var observedAtFloor = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// clampObservedAt 把缺失/越界的观察时间替换为接收时间。
+func clampObservedAt(t, now time.Time) time.Time {
+	if t.IsZero() || t.Before(observedAtFloor) || t.After(now.Add(observedAtFutureSlack)) {
+		return now
+	}
+	return t
+}
+
 // IngestEvents 按固定顺序处理一个批次：
 //  1. 按块多行插入唯一事件，冲突事件不推进任何 Session/run/策略状态；
 //  2. 按复合 Session 键分组排序，每个会话只创建/锁定一次，再批量回填
@@ -315,6 +329,12 @@ func eventOrderKey(e runtime.Event) string {
 // 由 Harness 投影或旧产品规则决定。一个批次内同一 Session 只调用一次，
 // startedAt/lastEventAt 取该组事件的最小/最大观察时间。
 func ensureSession(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, startedAt, lastEventAt time.Time) (string, error) {
+	now := time.Now()
+	startedAt = clampObservedAt(startedAt, now)
+	lastEventAt = clampObservedAt(lastEventAt, now)
+	if lastEventAt.Before(startedAt) {
+		startedAt = lastEventAt
+	}
 	var sessionID string
 	err := tx.QueryRow(ctx, `
 INSERT INTO agent_sessions

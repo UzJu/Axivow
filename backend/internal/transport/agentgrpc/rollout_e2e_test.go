@@ -164,19 +164,28 @@ func sendUpgradeResult(t *testing.T, stream agentv1.AgentControlService_ConnectC
 func waitRolloutTarget(t *testing.T, svc *rollout.Service, rolloutID, endpointID, what string, ok func(inventory.RolloutTarget) bool) inventory.RolloutTarget {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
+	var last inventory.RolloutTarget
+	var seen bool
 	for time.Now().Before(deadline) {
 		targets, _, err := svc.ListTargets(context.Background(), rolloutE2EOrgID, rolloutID, "", "", "", 100)
 		if err != nil {
 			t.Fatalf("ListTargets: %v", err)
 		}
 		for _, target := range targets {
+			if target.EndpointID == endpointID {
+				last, seen = target, true
+			}
 			if target.EndpointID == endpointID && ok(target) {
 				return target
 			}
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	t.Fatalf("endpoint %s 未满足 %s", endpointID, what)
+	if seen {
+		t.Fatalf("endpoint %s 未满足 %s；当前 target status=%s stage=%s error_code=%s error_detail=%s",
+			endpointID, what, last.Status, last.Stage, last.ErrorCode, last.ErrorDetail)
+	}
+	t.Fatalf("endpoint %s 未满足 %s；没有找到该端点的 target", endpointID, what)
 	return inventory.RolloutTarget{}
 }
 

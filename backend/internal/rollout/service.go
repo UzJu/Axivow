@@ -93,8 +93,8 @@ type Service struct {
 	// reconcile 是 offered target 收敛所需的候选查询能力；store 实现
 	// ReconcileStore 时自动注入。
 	reconcile ReconcileStore
-	// abortStore 让 Abort 同步跳过从未投递的 offered target；store 实现
-	// AbortStore 时自动注入。
+	// abortStore 让 Abort 同步跳过所有仍在 offered 的 target（含已投递未
+	// 执行）；store 实现 AbortStore 时自动注入。
 	abortStore AbortStore
 	// advanceInterval 是上一波结束后到激活下一波的最小停留；非正值不等待。
 	advanceInterval time.Duration
@@ -351,7 +351,9 @@ func (s *Service) ConfirmTargetVerifiedByEndpoint(ctx context.Context, orgID, en
 		}
 		return 0, err
 	}
-	if r.TargetVersion != observed {
+	// 心跳版本与计划目标版本按归一化后比较：端点可能上报 "v0.5.0" 或带空白的
+	// 版本，控制面不得因此漏确认。
+	if !versionsEqual(r.TargetVersion, observed) {
 		return 0, nil
 	}
 	if err := s.ConfirmTargetVerified(ctx, orgID, target.RolloutID, endpointID, observed); err != nil {

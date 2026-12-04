@@ -7,12 +7,13 @@ const installScript = `#!/bin/sh
 #   - 机器级服务持有设备令牌，写入共享策略缓存，并按 glob 汇总各用户事件 spool；
 #   - 发起 sudo 的真实用户安装 Claude Code Hook，Hook 只读取共享策略缓存，
 #     并把事件写入该用户自己的 spool；不为 root 安装 Hook。
-# 说明：一次性注册码可由控制台一键命令作为 shell 参数传入（15 分钟、单次、
-#       单设备），无参数时回退为隐藏回显的交互输入；注册码不写入 URL、YAML
-#       或 Agent 自身日志，安装成功后立即失效。
-#       第二个参数是可选的受控用户安装配置（完整 agent.yaml）；非交互安装在
+# 说明：一次性注册码不经命令行参数、URL 或环境变量传入；脚本在终端以隐藏回显
+#       方式读取（15 分钟、单次、单设备）。重装时先校验既有身份令牌，只有控制面
+#       拒绝该令牌时才提示重新输入注册码并备份旧身份目录。注册码不写入 YAML 或
+#       Agent 自身日志，安装成功后立即失效。
+#       第一个位置参数是可选的受控用户安装配置（完整 agent.yaml）；非交互安装在
 #       没有该文件时不会开启任何可选产品集成。
-#       当前制品只做 SHA-256 校验，生产环境还需要发布签名验证。
+#       部署配置了发布公钥时校验签名，否则仅做 SHA-256 校验并在输出中明确说明。
 set -eu
 
 BASE_URL='%[1]s'
@@ -21,8 +22,8 @@ GRPC_ADDR='%[3]s'
 RELEASE_PUBLIC_KEY='%[4]s'
 GRPC_TLS_MODE='%[5]s'
 INSTALL_DIR="${AXIVOW_INSTALL_DIR:-/opt/axivow}"
-# 第 2 个位置参数：受控用户安装配置路径（可选）。
-PRODUCT_CONFIG="${2:-}"
+# 第 1 个位置参数：受控用户安装配置路径（可选）。
+PRODUCT_CONFIG="${1:-}"
 
 say() { printf '%%s\n' "$*"; }
 die() { printf '错误：%%s\n' "$*" >&2; exit 1; }
@@ -124,7 +125,7 @@ case "$artifact" in
   *.zip) unzip -q -o "$tmp/artifact" -d "$tmp"; bin="$tmp/axivow-agent-$version-$os-$arch.exe" ;;
   *) die "未知制品格式：$artifact" ;;
 esac
-[ -f "$bin" ] || die "制品中未找到二进制"
+[ -f "$bin" ] || die "制品 $artifact 中未找到二进制 $(basename "$bin")"
 # 原子替换：直接覆盖运行中的二进制在 Linux 上会 ETXTBSY；同目录 rename 只替换 inode，
 # 运行中的服务继续使用旧文件直到重启，升级时不会中断或失败。
 install -m 0755 "$bin" "$INSTALL_DIR/.axivow-agent.new"
@@ -186,26 +187,62 @@ fi
 chmod 0755 /etc/axivow
 chmod 0600 /etc/axivow/agent.yaml
 
-# 已注册的端点重跑安装脚本只做升级：保留既有令牌，绝不重新注册产生重复端点。
-if [ -s "$identity_dir/agent_token" ] && [ -s "$identity_dir/installation.id" ]; then
-  say "==> 检测到已注册的设备身份，跳过注册（仅升级）"
-else
-  CODE="${1:-}"
-  if [ -z "$CODE" ]; then
-    printf '\n请粘贴一次性注册码（控制台「端点 → 注册并安装 Agent」生成），输入不回显：\n'
-    if [ -r /dev/tty ]; then
-      old=$(stty -g 2>/dev/null || true); stty -echo 2>/dev/null || true
-      read -r CODE < /dev/tty
-      [ -n "${old:-}" ] && stty "$old" 2>/dev/null || true
-      printf '\n'
+# 以隐藏回显方式读取一次性注册码。注册码只经 stdin 管道交给 enroll，
+# 绝不进入命令行参数、环境变量或 URL（避免出现在进程列表与 shell 历史）。
+prompt_enrollment_code() {
+  CODE=''
+  printf '\n请粘贴一次性注册码（控制台「端点 → 注册并安装 Agent」生成），输入不回显：\n'
+  if [ -r /dev/tty ]; then
+    stty_saved=$(stty -g 2>/dev/null || true)
+    if [ -n "$stty_saved" ]; then
+      # 读取失败、EOF 或中断时也恢复终端回显；同时保留临时目录清理。
+      trap 'stty "$stty_saved" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+      trap 'stty "$stty_saved" 2>/dev/null || true; exit 130' INT TERM HUP
+      stty -echo 2>/dev/null || true
+    fi
+    read -r CODE < /dev/tty || CODE=''
+    if [ -n "$stty_saved" ]; then
+      stty "$stty_saved" 2>/dev/null || true
+      trap 'rm -rf "$tmp"' EXIT
+      trap - INT TERM HUP
+    fi
+    printf '\n'
+  else
+    read -r CODE || CODE=''
+  fi
+  [ -n "$CODE" ] || die "未提供注册码（请在终端交互执行安装脚本）"
+}
+
+identity_registered() {
+  [ -s "$identity_dir/agent_token" ] && [ -s "$identity_dir/installation.id" ]
+}
+
+# 已注册的端点重跑安装脚本只做升级：先校验既有令牌，失效才备份旧身份并重新注册。
+if identity_registered; then
+  say "==> 检测到已注册的设备身份，校验既有令牌"
+  if "$INSTALL_DIR/axivow-agent" verify --config /etc/axivow/agent.yaml; then
+    say "==> 令牌有效，跳过注册（仅升级）"
+  else
+    say "警告：既有设备身份令牌已被控制面拒绝（过期、撤销或端点已删除）。"
+    prompt_enrollment_code
+    backup="$identity_dir.bak.$(date +%%Y%%m%%d%%H%%M%%S)"
+    mv "$identity_dir" "$backup" || die "无法备份旧身份目录 $identity_dir"
+    mkdir -p "$identity_dir"
+    say "==> 重新注册设备"
+    if printf '%%s' "$CODE" | "$INSTALL_DIR/axivow-agent" enroll --config /etc/axivow/agent.yaml; then
+      say "旧身份已备份到 $backup；令牌仅保存在端点本机（身份目录，权限 0600），控制台不回显。"
     else
-      read -r CODE
+      rm -rf "$identity_dir"
+      mv "$backup" "$identity_dir" 2>/dev/null || true
+      die "重新注册失败，已恢复旧身份目录"
     fi
   fi
-  [ -n "${CODE:-}" ] || die "未提供注册码"
-
+else
+  prompt_enrollment_code
   say "==> 注册设备"
-  printf '%%s' "$CODE" | "$INSTALL_DIR/axivow-agent" enroll --config /etc/axivow/agent.yaml
+  if ! printf '%%s' "$CODE" | "$INSTALL_DIR/axivow-agent" enroll --config /etc/axivow/agent.yaml; then
+    die "注册失败"
+  fi
   say "令牌仅保存在端点本机（身份目录，权限 0600），控制台不回显。"
 fi
 
@@ -237,6 +274,8 @@ chmod 0755 "$INSTALL_DIR/.axivow-launch.new"
 mv -f "$INSTALL_DIR/.axivow-launch.new" "$INSTALL_DIR/axivow-launch"
 
 say "==> 安装系统服务"
+# 服务未注册/未 active 是安装失败，不能只告警后打印“安装完成”。
+service_ok=1
 if [ "$os" = "darwin" ]; then
   plist=/Library/LaunchDaemons/com.axivow.agent.plist
   cat > "$plist" <<PLIST
@@ -270,10 +309,12 @@ PLIST
     fi
     sleep 1
   done
-  launchctl print system/com.axivow.agent >/dev/null 2>&1 || say "警告：com.axivow.agent 未处于已注册状态，Agent 可能不会自动启动。"
-  # 重装/升级兜底：已注册时强制重启，确保运行的是刚替换的二进制。
   if launchctl print system/com.axivow.agent >/dev/null 2>&1; then
+    # 重装/升级兜底：已注册时强制重启，确保运行的是刚替换的二进制。
     launchctl kickstart -k system/com.axivow.agent 2>/dev/null || say "警告：launchctl kickstart 失败，请手动重启 com.axivow.agent。"
+  else
+    service_ok=0
+    say "错误：com.axivow.agent 未处于已注册状态，Agent 不会自动启动。请检查 $plist 后重新运行安装脚本。"
   fi
 else
   unit=/etc/systemd/system/axivow-agent.service
@@ -314,7 +355,8 @@ UNIT
   # restart 对未运行单元等价启动，对已运行单元真正重启（升级后不再跑旧二进制）。
   systemctl restart axivow-agent.service
   if ! systemctl is-active --quiet axivow-agent.service; then
-    say "警告：axivow-agent.service 未处于 active 状态，请执行 systemctl status axivow-agent 查看原因。"
+    service_ok=0
+    say "错误：axivow-agent.service 未处于 active 状态，请执行 systemctl status axivow-agent 查看原因。"
   fi
 fi
 
@@ -501,7 +543,7 @@ else
           y|Y|yes|YES) dsh_enabled=true ;;
         esac
       else
-        say "非交互安装：DeepSeek Harness 保持未启用。需要时提供受控安装配置作为第二个参数。"
+        say "非交互安装：DeepSeek Harness 保持未启用。需要时提供受控安装配置作为第一个参数。"
       fi
     fi
     cat > "$user_cfg" <<YAML
@@ -559,6 +601,12 @@ if [ "$os" = darwin ]; then
       open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles" 2>/dev/null || true
     fi
   fi
+fi
+
+if [ "$service_ok" -ne 1 ]; then
+  say ""
+  say "安装未完成：Axivow Agent 服务未注册或未处于 active 状态（退出码 1）。"
+  exit 1
 fi
 
 say ""

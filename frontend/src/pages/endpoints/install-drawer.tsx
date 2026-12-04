@@ -82,23 +82,21 @@ export default function InstallAgentDrawer({ open, onClose }: Props) {
     : '';
   const origin = typeof window === 'undefined' ? '' : window.location.origin;
   const activeCode = codeOs === osName ? code : '';
-  const unixOneLiner = activeCode
-    ? `curl -fsSL ${origin}/api/v1/install/agent.sh | sudo sh -s -- '${activeCode}'`
-    : `curl -fsSL ${origin}/api/v1/install/agent.sh | sudo sh`;
-  const windowsOneLiner = activeCode
-    ? `$env:AXIVOW_ENROLLMENT_CODE='${activeCode}'; irm ${origin}/api/v1/install/agent.ps1 | iex`
-    : `irm ${origin}/api/v1/install/agent.ps1 | iex`;
+  // 注册码不进入命令：脚本在终端隐藏回显读取，避免出现在 shell 历史、
+  // 进程列表或 PowerShell 环境变量中。
+  const unixOneLiner = `curl -fsSL ${origin}/api/v1/install/agent.sh | sudo sh`;
+  const windowsOneLiner = `irm ${origin}/api/v1/install/agent.ps1 | iex`;
   const command = osName === 'windows' ? windowsOneLiner : unixOneLiner;
 
-  const unixCommands = `# 先下载脚本审阅，再执行（脚本使用本次一次性注册码）
+  const unixCommands = `# 先下载脚本审阅，再执行（脚本会在终端隐藏回显读取一次性注册码）
 curl -fsSL '${origin}/api/v1/install/agent.sh' -o agent.sh
 less agent.sh
-sudo sh agent.sh '${activeCode || '<一次性注册码>'}'`;
+sudo sh agent.sh`;
 
-  const windowsCommands = `# 先下载脚本审阅，再执行（注册码通过进程环境变量传入）
+  const windowsCommands = `# 先下载脚本审阅，再执行（脚本用 Read-Host 隐藏回显读取一次性注册码）
 Invoke-WebRequest -Uri '${origin}/api/v1/install/agent.ps1' -OutFile agent.ps1
 notepad agent.ps1
-$env:AXIVOW_ENROLLMENT_CODE='${activeCode || '<一次性注册码>'}'; powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
+powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
 
   const manualCommands = osName === 'windows' ? windowsCommands : unixCommands;
 
@@ -222,7 +220,7 @@ $env:AXIVOW_ENROLLMENT_CODE='${activeCode || '<一次性注册码>'}'; powershel
                     size="small"
                     type="primary"
                     icon={<CopyOutlined />}
-                    disabled={!activeCode || generating}
+                    disabled={generating}
                     onClick={() => void copyCommand(command)}
                   >
                     复制命令
@@ -230,6 +228,17 @@ $env:AXIVOW_ENROLLMENT_CODE='${activeCode || '<一次性注册码>'}'; powershel
                 </div>
                 <pre>{command}</pre>
               </div>
+
+              {activeCode ? (
+                <Space style={{ marginTop: 12 }} wrap>
+                  <Text type="secondary">
+                    一次性注册码（安装脚本会提示粘贴）：
+                  </Text>
+                  <Text code copyable={{ text: activeCode }}>
+                    {activeCode}
+                  </Text>
+                </Space>
+              ) : null}
 
               {code && codeOs !== osName ? (
                 <Alert
@@ -250,16 +259,16 @@ $env:AXIVOW_ENROLLMENT_CODE='${activeCode || '<一次性注册码>'}'; powershel
                   <Text type="secondary">正在生成一次性注册码…</Text>
                 ) : activeCode ? (
                   <Text type="secondary">
-                    注册码已写入命令，15
+                    注册码已单独显示，不会写入安装命令或环境变量；安装脚本会在终端隐藏输入。15
                     分钟内有效，仅可注册一台设备。重新生成不会作废尚未使用的注册码。
                   </Text>
                 ) : code ? (
                   <Text type="secondary">
-                    当前平台还没有写入命令的注册码。先前的注册码在过期前仍然有效。
+                    当前平台还没有生成注册码。先前的注册码在过期前仍然有效。
                   </Text>
                 ) : (
                   <Text type="secondary">
-                    生成注册码后才会写入安装命令。注册码 15
+                    生成注册码后，复制命令并在目标机器执行，按提示粘贴注册码。注册码 15
                     分钟内有效，仅可注册一台设备。
                   </Text>
                 )}

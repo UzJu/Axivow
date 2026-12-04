@@ -12,7 +12,8 @@
   - 管理 API 与 Agent HTTP 地址（同源，例如 `https://axivow.example.com`）
   - Agent gRPC 地址（例如 `api-host:9443`）
   - 若 gRPC 非回环部署：服务端 `grpc_tls` 证书与 CA；Agent 侧 `backend.grpc_tls`
-- 管理员在控制台「端点」页生成一次性注册码（15 分钟有效、单次使用）。
+- 管理员在控制台「端点」页生成一次性注册码（15 分钟有效、单次使用）。注册码只在
+  控制台显示一次；安装命令本身不携带注册码，脚本会在终端隐藏回显读取。
 
 ## 1. 安装（推荐：一条命令）
 
@@ -37,6 +38,11 @@ Windows 脚本注册 SCM 服务 `AxivowAgent`。若已安装的服务需要更�
 脚本自动完成：下载制品 → 校验 SHA-256 → 安装二进制与配置 → 安装系统服务 →
 提示粘贴注册码并注册 → 为真实登录用户安装 Claude Code Hook（若存在
 `mods-bridge.json` 同时安装 Mods 插件）。
+
+重跑安装脚本时，若本机已有身份，脚本先执行 `axivow-agent verify --config <path>`
+校验令牌：有效则只做升级；被控制面拒绝（401）时提示重新输入一次性注册码，把旧
+身份目录改名为 `identity.bak.<时间戳>` 备份后重新注册。服务未注册或未处于 active
+状态时脚本以非零退出码结束，不再打印“安装完成”。
 
 **安装拓扑（人工核对重点）**：
 
@@ -68,8 +74,9 @@ macOS/Linux 需自行放置二进制、写配置并注册 launchd/systemd；Wind
 2. **服务状态**：`Get-Service AxivowAgent` 与 `sc.exe query AxivowAgent`。
    新二进制应为 `Running`；旧二进制启动失败时安装不中断，并出现
    `AxivowAgentBoot` 开机回退任务（`Get-ScheduledTask AxivowAgentBoot`）。
-3. **注册码**：按提示粘贴一次性注册码（或经 `AXIVOW_ENROLLMENT_CODE` 传入）。
-   预期注册成功，`C:\ProgramData\Axivow\identity` 出现本机令牌，控制台不回显。
+3. **注册码**：按提示粘贴一次性注册码（`Read-Host` 隐藏回显；不要写入
+   `AXIVOW_ENROLLMENT_CODE` 等环境变量）。预期注册成功，
+   `C:\ProgramData\Axivow\identity` 出现本机令牌，控制台不回显。
 4. **心跳**：控制台端点页显示 `online`，最后心跳约每 30 秒更新；停止服务 90 秒后
    显示 `offline`（不是 `uninstalled`）。
 5. **Hook 事件**：以当前用户运行一次 Claude Code 交互。预期
@@ -87,7 +94,7 @@ macOS/Linux 需自行放置二进制、写配置并注册 launchd/systemd；Wind
 ## 2. 注册
 
 ```bash
-# 手工/批量注册从 stdin 输入；控制台一键命令可把 15 分钟单次码作为 shell 参数
+# 手工/批量注册从 stdin 输入；注册码不要放进命令行参数、环境变量或 URL
 read -r -s CODE
 printf '%s' "$CODE" | sudo /opt/axivow/axivow-agent enroll \
   --config /etc/axivow/agent.yaml
@@ -96,6 +103,13 @@ printf '%s' "$CODE" | sudo /opt/axivow/axivow-agent enroll \
 **预期**：输出 `注册成功：endpoint_id=... installation_id=...`；身份目录出现
 `agent_token`、`installation.id`、`policy_public_key.pem`，权限 0600。
 令牌不出现在终端输出、日志或控制台。
+
+校验既有令牌（无副作用，供安装脚本与排障使用）：
+
+```bash
+sudo /opt/axivow/axivow-agent verify --config /etc/axivow/agent.yaml
+# 有效：退出码 0；令牌被撤销/过期/端点删除：退出码 1（HTTP 401）
+```
 
 ## 3. 用户级 Claude Code 集成（每个登录用户）
 
@@ -144,7 +158,7 @@ axivow-agent install --config ~/.axivow/agent.yaml \
    `.previous` 并回报 `rolled_back`。
 5. Windows 升级下发需实机验证；在验证前不得把升级状态显示或表述为成功。
 
-### Offer 载荷与拒绝路径（v1/v2）
+### Offer 载荷与拒绝路径（v1/v2/v3）
 
 远程升级的成功判定以 target 达到 `verified` 为准，不能把 `pending`/`offered`/`sent`
 当成成功。控制面按端点能力选择载荷：
@@ -154,6 +168,10 @@ axivow-agent install --config ~/.axivow/agent.yaml \
 - **v2 载荷**：端点上报 `agent:upgrade_offer_v2` 时使用，额外绑定
   `min_source_version`、`rollout_id`、`rollback`。签名载荷按固定字段顺序重算，新增字段
   一并受签名保护。
+- **v3 载荷**：端点上报 `agent:upgrade_offer_v3`（本地同时有 installation/endpoint
+  ID）时使用，在 v2 字段之后追加 `installation_id`、`endpoint_id`。Agent 用本地
+  identity 重算并验签；ID 不符（例如把 offer 重放到另一端点）即拒绝。老 Agent 继续
+  收 v1/v2，新 Agent 对旧控制面的 v2 签名仍可回退验签。
 
 必须人工验证以下拒绝路径（保持旧版本并如实记录结果）：
 
@@ -165,8 +183,16 @@ axivow-agent install --config ~/.axivow/agent.yaml \
   目标版本低于当前版本；未上报 v2 能力的端点在计划级回滚中**不会收到 offer**（控制面
   记录「回滚 offer 需要端点能力 `agent:upgrade_offer_v2`」），target 保持非终态。
 - **失败候选的回滚**：让新版本启动失败（例如替换损坏二进制），重启后
-  `ConsumePending` 发现运行版本与目标不一致，Agent 恢复 `.previous` 并回报
-  `ROLLED_BACK`，target 置 `rolled_back`。
+  `ConsumePending` 发现运行版本与目标不一致，Agent 恢复 `.previous` 并回报失败
+  （`FAILED`，原因 `upgrade_failed`），target 置 `failed`。
+- **就绪超时回滚**：让新版本能替换但连不上控制面。`ReadinessTimeout`（90 秒）到期后
+  Agent 必须先把 `.previous` 恢复为可执行文件并停止进程；服务管理器拉起旧版本后上报
+  `FAILED`（`reason=health_check_failed`），target 置 `failed`。仅“停止进程、等同一
+  新版本重启”不算通过。
+- **手动单端点升级预检**：`POST /api/v1/endpoints/{id}/upgrade-jobs` 对不存在的版本、
+  缺少 OS/架构制品、降级或低于 `min_source_version` 必须返回 400
+  `upgrade_preflight_failed` 并给出 `details.issues[].code`；通过后 action 带
+  `expires_at = now + agent.command_ttl`。
 
 以上升级、拒绝和回滚步骤**只能在专用测试 VM 上执行**，禁止在开发机安装 Agent、注册
 服务或修改系统级配置。VM 地址与凭据维护在 `CLAUDE.local.md`，不写入本手册。

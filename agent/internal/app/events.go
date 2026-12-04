@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"time"
@@ -51,6 +53,9 @@ func (a *App) appendLocalEvent(ev *agentv1.RuntimeEvent) {
 	}
 }
 
+// spoolGapWindow 限频同一路径的读取拒绝/回收阻塞覆盖缺口与日志。
+const spoolGapWindow = 5 * time.Minute
+
 // eventLoop tails every configured hook event file (the daemon's own file and
 // each user's spool matched by state.event_spool_glob) and forwards records to
 // the control stream. Per-file offsets are kept in memory; after a restart the
@@ -61,6 +66,9 @@ func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
 	var prevCoverage coverageCounters
 	reportedUnclean := false
 	reportedMigrated := false
+	rejectedAt := map[string]time.Time{}
+	reclaimAt := map[string]time.Time{}
+	a.logEventSpoolConfig()
 	ticker := time.NewTicker(time.Duration(a.config.Runtime.EventPollSeconds) * time.Second)
 	defer ticker.Stop()
 	for {
@@ -71,7 +79,12 @@ func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
 			for _, path := range a.eventSpoolPaths() {
 				batch, err := agentruntime.ReadEventBatch(path, cursors[path], a.config.State.EventReadWindowBytes)
 				if err != nil {
-					a.logger.Warn("读取事件缓冲失败", "path", path, "error", err)
+					// 符号链接/非普通文件/属主不符不得按路径继续读取。
+					if errors.Is(err, agentruntime.ErrUnsafeSpool) {
+						a.reportSpoolGap(client, rejectedAt, path, "event_spool_rejected", err)
+					} else {
+						a.logger.Warn("读取事件缓冲失败", "path", path, "error", err)
+					}
 					continue
 				}
 				if batch == nil {
@@ -84,31 +97,103 @@ func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
 				}
 				cursors[path] = batch.Cursor()
 				if cleared, err := batch.Reclaim(path, a.config.State.EventFileMaxBytes); err != nil {
-					a.logger.Warn("清理事件缓冲失败", "path", path, "error", err)
+					switch {
+					case errors.Is(err, agentruntime.ErrReclaimBlocked):
+						// 只读挂载/权限不足：不能静默当成功，限频记录并上报缺口。
+						a.reportSpoolGap(client, reclaimAt, path, "spool_reclaim_blocked", err)
+					case errors.Is(err, agentruntime.ErrUnsafeSpool):
+						a.reportSpoolGap(client, rejectedAt, path, "event_spool_rejected", err)
+					default:
+						a.logger.Warn("清理事件缓冲失败", "path", path, "error", err)
+					}
 				} else if cleared {
 					delete(cursors, path)
 				}
 			}
 			// 所有覆盖缺口（容量淘汰、损坏、写失败、掉电窗口、越界 ACK、
-			// 迁移）都按增量分类上报，不能静默丢弃。
+			// 迁移）都按增量分类上报，不能静默丢弃。入队失败时保留上一快照，
+			// 下一周期重试，避免把未送达的缺口当成已上报。
 			st := client.QueueStats()
 			cur := coverageCountersFromStats(st)
 			delta, nonzero := coverageDelta(prevCoverage, cur)
-			prevCoverage = cur
 			uncleanDelta := st.Unclean && !reportedUnclean
 			if nonzero || uncleanDelta {
-				if ev := coverageGapEvent(delta, st, uncleanDelta, a.config.State.SpoolSyncIntervalMS); ev != nil {
-					client.Enqueue(ev)
+				ev := coverageGapEvent(delta, st, uncleanDelta, a.config.State.SpoolSyncIntervalMS)
+				if ev == nil {
+					prevCoverage = cur
+				} else if err := client.Enqueue(ev); err != nil {
+					a.logger.Warn("覆盖缺口入队失败，下一周期重试", "error", err)
+				} else {
+					prevCoverage = cur
+					reportedUnclean = reportedUnclean || uncleanDelta
 				}
+			} else {
+				prevCoverage = cur
 			}
-			reportedUnclean = reportedUnclean || uncleanDelta
 			if st.Migrated && !reportedMigrated {
-				reportedMigrated = true
 				if ev := coverageMigrationEvent(st); ev != nil {
-					client.Enqueue(ev)
+					if err := client.Enqueue(ev); err != nil {
+						a.logger.Warn("迁移覆盖缺口入队失败，下一周期重试", "error", err)
+					} else {
+						reportedMigrated = true
+					}
+				} else {
+					reportedMigrated = true
 				}
 			}
 		}
+	}
+}
+
+// logEventSpoolConfig 在启动时告警 glob 配置缺失或无效，避免用户级事件
+// 静默不被采集。
+func (a *App) logEventSpoolConfig() {
+	glob := a.config.State.EventSpoolGlob
+	if glob == "" {
+		a.logger.Warn("未配置 state.event_spool_glob，仅采集守护进程自身事件文件")
+		return
+	}
+	matches, err := filepath.Glob(glob)
+	if err != nil {
+		a.logger.Warn("state.event_spool_glob 无效，用户级事件文件不会被采集", "glob", glob, "error", err)
+		return
+	}
+	if len(matches) == 0 {
+		a.logger.Warn("state.event_spool_glob 当前无匹配文件，用户级事件文件暂不可采集", "glob", glob)
+	}
+}
+
+// reportSpoolGap 对同一路径限频记录日志并上报一次覆盖缺口，然后跳过该文件。
+func (a *App) reportSpoolGap(client *transport.Client, seen map[string]time.Time, path, reason string, cause error) {
+	now := time.Now()
+	if last, ok := seen[path]; ok && now.Sub(last) < spoolGapWindow {
+		return
+	}
+	seen[path] = now
+	a.logger.Warn("事件缓冲被拒绝或不可回收，已跳过并上报覆盖缺口",
+		"path", path, "reason", reason, "error", cause)
+	if ev := spoolGapEvent(path, reason); ev != nil {
+		if err := client.Enqueue(ev); err != nil {
+			a.logger.Warn("覆盖缺口入队失败", "reason", reason, "error", err)
+		}
+	}
+}
+
+// spoolGapEvent 构造读取拒绝/回收阻塞的覆盖缺口事件（只带路径哈希）。
+func spoolGapEvent(path, reason string) *agentv1.RuntimeEvent {
+	normalized, err := structpb.NewStruct(map[string]any{
+		"reason":    reason,
+		"path_hash": platform.HashPath(path),
+	})
+	if err != nil {
+		return nil
+	}
+	return &agentv1.RuntimeEvent{
+		EventId:            newCoverageEventID(),
+		Surface:            "cli",
+		NativeEventName:    "AxivowCoverageGap",
+		NormalizedFields:   normalized,
+		ObservedAtUnixNano: time.Now().UTC().UnixNano(),
 	}
 }
 
@@ -261,9 +346,24 @@ func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
 	if agentInstance == "" {
 		agentInstance = a.currentInstallationID()
 	}
+	// event_id 缺失时生成基于内容的稳定 ID，保证重放去重；同时声明缺口。
+	eventID := rec.EventID
+	coverage := rec.Coverage
+	if eventID == "" {
+		eventID = stableEventID(rec)
+		coverage = appendCoverage(coverage, "event_id", "event_id_missing")
+	}
+	// 缺失或越界的观察时间会让后端会话起点被拖到异常值：改用它接收时间，
+	// 并在事件上声明覆盖缺口。
+	observed := rec.ObservedAt
+	now := time.Now().UTC()
+	if normalized, ok := normalizeObservedAt(observed, now); !ok {
+		observed = normalized
+		coverage = appendCoverage(coverage, "observed_at", "observed_at_replaced")
+	}
 	assetID, assetLinkSource := a.skillAssetLink(rec)
 	return &agentv1.RuntimeEvent{
-		EventId:             rec.EventID,
+		EventId:             eventID,
 		AgentProduct:        rec.AgentProduct,
 		ProductVersion:      rec.ProductVersion,
 		AdapterVersion:      rec.AdapterVersion,
@@ -279,11 +379,54 @@ func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
 		AgentInstanceId:     agentInstance,
 		NormalizedFields:    fields,
 		NativePayloadJson:   rec.Raw,
-		FieldCoverage:       toProtoCoverage(rec.Coverage),
-		ObservedAtUnixNano:  rec.ObservedAt.UnixNano(),
+		FieldCoverage:       toProtoCoverage(coverage),
+		ObservedAtUnixNano:  observed.UnixNano(),
 		AssetId:             assetID,
 		AssetLinkSource:     assetLinkSource,
 	}
+}
+
+// observedAtFutureSlack 允许端点时钟少量超前；超过即视为异常。
+const observedAtFutureSlack = 5 * time.Minute
+
+// observedAtFloor 是可接受的最早观察时间（2000-01-01）。
+var observedAtFloor = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// normalizeObservedAt 返回可用观察时间与是否原本有效。缺失、早于 2000 或
+// 晚于 now+5m 的时间统一改用接收时间。
+func normalizeObservedAt(t, now time.Time) (time.Time, bool) {
+	if t.IsZero() || t.Before(observedAtFloor) || t.After(now.Add(observedAtFutureSlack)) {
+		return now, false
+	}
+	return t, true
+}
+
+// appendCoverage 追加一条不覆盖记录原声明的字段覆盖缺口。
+func appendCoverage(coverage []agentruntime.FieldCoverage, path, reason string) []agentruntime.FieldCoverage {
+	out := make([]agentruntime.FieldCoverage, 0, len(coverage)+1)
+	out = append(out, coverage...)
+	return append(out, agentruntime.FieldCoverage{
+		Path: path, State: agentruntime.CoverageNotCollected, Reason: reason,
+	})
+}
+
+// stableEventID 生成基于事件内容的稳定 ID：同一 spool 记录重放得到同一 ID，
+// 供后端 (installation_id,event_id) 唯一索引去重。
+func stableEventID(rec agentruntime.EventRecord) string {
+	h := sha256.New()
+	for _, part := range []string{
+		rec.AgentProduct, rec.NativeEventName, rec.NativeSessionID,
+		rec.NativeToolID, rec.SessionRunID,
+		rec.ObservedAt.UTC().Format(time.RFC3339Nano),
+	} {
+		h.Write([]byte(part))
+		h.Write([]byte{0})
+	}
+	if raw, err := json.Marshal(rec.Fields); err == nil {
+		h.Write(raw)
+	}
+	h.Write(rec.Raw)
+	return "evt-" + hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 func newRunID() string {

@@ -85,6 +85,34 @@ func TestHandleEventsMapsFieldCoverage(t *testing.T) {
 	}
 }
 
+// TestHandleEventsAcksFullBatch 断言后端持续返回全量 ACK：acknowledged_through
+// 为批次最大序号，accepted_event_ids 覆盖批次内所有事件（含重复事件语义），
+// Agent 侧的安全游标计算不能把这个行为当成回归。
+func TestHandleEventsAcksFullBatch(t *testing.T) {
+	store := &recordingRuntimeStore{}
+	srv := NewServer(nil, nil, nil, nil, store, nil)
+	stream := &fakeStream{ctx: context.Background()}
+	out := &sendQueue{stream: stream}
+	batch := &agentv1.RuntimeEventBatch{Events: []*agentv1.RuntimeEvent{
+		{EventId: "evt-a", Sequence: 11, AgentProduct: "codex", Surface: "cli", NativeEventName: "PreToolUse"},
+		{EventId: "evt-b", Sequence: 12, AgentProduct: "codex", Surface: "cli", NativeEventName: "PostToolUse"},
+	}}
+	if err := srv.handleEvents(context.Background(), out, endpointInst(), &agentv1.AgentHello{InstallationId: "inst-1"}, batch); err != nil {
+		t.Fatalf("handleEvents: %v", err)
+	}
+	frames := stream.sentFrames()
+	if len(frames) != 1 || frames[0].GetAck() == nil {
+		t.Fatalf("未发送 ACK: %d 帧", len(frames))
+	}
+	ack := frames[0].GetAck()
+	if ack.GetAcknowledgedThroughSequence() != 12 {
+		t.Fatalf("ack max=%d，期望 12", ack.GetAcknowledgedThroughSequence())
+	}
+	if got := ack.GetAcceptedEventIds(); !reflect.DeepEqual(got, []string{"evt-a", "evt-b"}) {
+		t.Fatalf("accepted ids=%v", got)
+	}
+}
+
 func TestSanitizeValueReplacesNUL(t *testing.T) {
 	input := map[string]any{
 		"stdout": "line1\x00line2",

@@ -131,9 +131,11 @@ func TestInstallScriptMachineServiceUserIntegration(t *testing.T) {
 		"file_signature",
 		"openssl dgst -sha256 -verify",
 		"发布制品签名校验失败",
-		// 一键命令可携带一次性注册码，无参数时回退交互输入。
-		`CODE="${1:-}"`,
+		// 注册码不经命令行参数传入，脚本只在终端隐藏回显读取。
 		"请粘贴一次性注册码",
+		"identity_registered",
+		"verify --config /etc/axivow/agent.yaml",
+		".bak.",
 		`printf '%s' "$CODE"`,
 		// 旧单元进入 StartLimit failed 后 restart 会被拒绝，必须先 reset-failed。
 		"systemctl reset-failed axivow-agent.service || true",
@@ -149,6 +151,10 @@ func TestInstallScriptMachineServiceUserIntegration(t *testing.T) {
 		"CSR",
 		"agent-ca",
 		`user_home="${HOME:-/root}"`,
+		// 注册码不得经命令行参数或环境变量传入。
+		`CODE="${1`,
+		"sh -s --",
+		"AXIVOW_ENROLLMENT_CODE",
 	}
 	for _, bad := range banned {
 		if strings.Contains(sh, bad) {
@@ -187,9 +193,13 @@ func TestInstallScriptPS1MachineServiceUserIntegration(t *testing.T) {
 		"$ReleasePublicKey",
 		"file_signature",
 		"openssl dgst -sha256 -verify",
-		// Windows 一键命令通过进程环境变量携带一次性注册码。
-		"AXIVOW_ENROLLMENT_CODE",
-		"Remove-Item Env:\\AXIVOW_ENROLLMENT_CODE",
+		// 注册码只经 Read-Host 隐藏回显读取，不进入环境变量或命令行参数。
+		"Read-Host '请粘贴一次性注册码",
+		"verify --config $ConfigPath",
+		".bak.",
+		// 停服务/停 Helper 及后续步骤都在 try 中，finally 恢复原运行状态。
+		"} finally {",
+		"恢复 AxivowAgent 服务失败",
 		// 服务已存在时用 sc.exe config 更新，不因 New-Service 失败中断。
 		"Get-Service -Name 'AxivowAgent'",
 		"Start-Process -FilePath 'sc.exe'",
@@ -215,6 +225,8 @@ func TestInstallScriptPS1MachineServiceUserIntegration(t *testing.T) {
 		"CSR",
 		"agent-ca",
 		"install --config $ConfigPath",
+		"AXIVOW_ENROLLMENT_CODE",
+		"$env:AXIVOW",
 	}
 	for _, bad := range banned {
 		if strings.Contains(ps1, bad) {
@@ -370,9 +382,154 @@ func TestInstallerEndpointsHostPort(t *testing.T) {
 	for _, c := range cases {
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/install/agent.sh", nil)
 		r.Host = c.host
-		_, _, grpcAddr := s.installerEndpoints(r)
+		_, _, grpcAddr, err := s.installerEndpoints(r)
+		if err != nil {
+			t.Fatalf("installerEndpoints(Host=%q) 返回错误: %v", c.host, err)
+		}
 		if grpcAddr != c.want {
 			t.Errorf("installerEndpoints(Host=%q) grpc_addr = %q，期望 %q", c.host, grpcAddr, c.want)
+		}
+	}
+}
+
+// TestInstallerRejectsInvalidHostOrProto ensures Host / X-Forwarded-Proto are
+// never interpolated into a script before strict validation: a crafted value
+// must return 400 and never produce a runnable script body.
+func TestInstallerRejectsInvalidHostOrProto(t *testing.T) {
+	cases := []struct{ name, host, proto string }{
+		{"shell substitution in host", "evil$(id).example.test", ""},
+		{"single quote in host", "evil';id;'.example.test", ""},
+		{"newline in host", "evil.example.test\nid", ""},
+		{"space in host", "evil example.test", ""},
+		{"path separator in host", "evil.example.test/path", ""},
+		{"empty host", "", ""},
+		{"oversized host", strings.Repeat("a", maxPublicHostLen+1), ""},
+		{"invalid scheme", "console.example.test", "javascript"},
+		{"scheme injection", "console.example.test", "https';id;'"},
+	}
+	handlers := map[string]func(*server, http.ResponseWriter, *http.Request){
+		"sh":  (*server).handleInstallScript,
+		"ps1": (*server).handleInstallScriptPS1,
+	}
+	for _, c := range cases {
+		for name, handle := range handlers {
+			t.Run(name+"/"+c.name, func(t *testing.T) {
+				s := &server{}
+				r := httptest.NewRequest(http.MethodGet, "/api/v1/install/agent."+name, nil)
+				r.Host = c.host
+				if c.proto != "" {
+					r.Header.Set("X-Forwarded-Proto", c.proto)
+				}
+				rec := httptest.NewRecorder()
+				handle(s, rec, r)
+				if rec.Code != http.StatusBadRequest {
+					t.Fatalf("非法 Host/proto 应返回 400，实际 %d: %s", rec.Code, rec.Body.String())
+				}
+				if body := rec.Body.String(); strings.Contains(body, "#!/bin/sh") ||
+					strings.Contains(body, "$ErrorActionPreference") ||
+					strings.Contains(body, "sudo") {
+					t.Fatalf("非法 Host/proto 仍生成了脚本内容: %s", body)
+				}
+			})
+		}
+	}
+}
+
+// TestInstallerEscapesInjectedValues guards the defense-in-depth escaping used
+// when a value is placed inside single-quoted sh / PowerShell strings.
+func TestInstallerEscapesInjectedValues(t *testing.T) {
+	if got, want := escapeShSingleQuoted(`a'b`), `a'\''b`; got != want {
+		t.Fatalf("sh 单引号转义 = %q，期望 %q", got, want)
+	}
+	if got, want := escapePS1SingleQuoted(`a'b`), `a''b`; got != want {
+		t.Fatalf("PowerShell 单引号转义 = %q，期望 %q", got, want)
+	}
+}
+
+// TestInstallScriptVerifiesExistingIdentity covers the reinstall contract:
+// a stored identity is verified first and only replaced after a rejected token.
+func TestInstallScriptVerifiesExistingIdentity(t *testing.T) {
+	sh, ps1 := renderInstallScripts()
+	shRequired := []string{
+		"identity_registered",
+		"verify --config /etc/axivow/agent.yaml",
+		"令牌有效，跳过注册（仅升级）",
+		".bak.",
+		"prompt_enrollment_code",
+		`stty "$stty_saved"`,
+		"未提供注册码",
+		"重新注册失败，已恢复旧身份目录",
+	}
+	for _, want := range shRequired {
+		if !strings.Contains(sh, want) {
+			t.Errorf("installScript 缺少 %q", want)
+		}
+	}
+	// stty 恢复必须覆盖失败的 read（|| CODE=''）和 EXIT/INT trap。
+	for _, want := range []string{"read -r CODE < /dev/tty || CODE=''", "trap 'stty \"$stty_saved\""} {
+		if !strings.Contains(sh, want) {
+			t.Errorf("installScript 缺少 stty 恢复保护 %q", want)
+		}
+	}
+	ps1Required := []string{
+		"verify --config $ConfigPath",
+		"令牌有效，跳过注册（仅升级）",
+		".bak.",
+		"Read-Host '请粘贴一次性注册码",
+		"重新注册失败，已恢复旧身份目录",
+	}
+	for _, want := range ps1Required {
+		if !strings.Contains(ps1, want) {
+			t.Errorf("installScriptPS1 缺少 %q", want)
+		}
+	}
+}
+
+// TestInstallScriptPS1TryFinallyRestoresService asserts that stopping the
+// Helper/service and every later step live inside try/finally and that the
+// finally block restores the prior running state.
+func TestInstallScriptPS1TryFinallyRestoresService(t *testing.T) {
+	_, ps1 := renderInstallScripts()
+	tryIdx := strings.Index(ps1, "\ntry {")
+	stopHelperIdx := strings.Index(ps1, "Stop-ScheduledTask -TaskName 'AxivowAgentHelper'")
+	stopServiceIdx := strings.Index(ps1, "Stop-Service -Name 'AxivowAgent' -Force")
+	finallyIdx := strings.Index(ps1, "} finally {")
+	if tryIdx < 0 || stopHelperIdx < 0 || stopServiceIdx < 0 || finallyIdx < 0 {
+		t.Fatalf("try/finally 结构缺失: try=%d stopHelper=%d stopService=%d finally=%d",
+			tryIdx, stopHelperIdx, stopServiceIdx, finallyIdx)
+	}
+	// Start-Service 在 try 内也会出现（正常启动），恢复动作必须出现在 finally 之后。
+	restoreServiceIdx := strings.Index(ps1[finallyIdx:], "Start-Service -Name 'AxivowAgent' -ErrorAction Stop")
+	if restoreServiceIdx < 0 {
+		t.Error("finally 中缺少恢复 Start-Service")
+	}
+	if !(tryIdx < stopHelperIdx && stopHelperIdx < finallyIdx) {
+		t.Error("Stop-ScheduledTask(AxivowAgentHelper) 必须位于 try 内（try 之前停止无法恢复）")
+	}
+	if !(tryIdx < stopServiceIdx && stopServiceIdx < finallyIdx) {
+		t.Error("Stop-Service 必须位于 try 内")
+	}
+	// enroll 与 sc.exe config 失败同样要经过 finally 恢复。
+	for _, step := range []string{"enroll --config $ConfigPath", "Start-Process -FilePath 'sc.exe'"} {
+		idx := strings.Index(ps1, step)
+		if idx < 0 || idx > finallyIdx {
+			t.Errorf("%q 必须位于 try 内，以便失败时经过 finally", step)
+		}
+	}
+}
+
+// TestInstallScriptServiceFailureIsFatal guards the observable-failure
+// contract: a service that never registered/active must not end as success.
+func TestInstallScriptServiceFailureIsFatal(t *testing.T) {
+	sh, ps1 := renderInstallScripts()
+	for _, want := range []string{"service_ok=0", "安装未完成", "exit 1"} {
+		if !strings.Contains(sh, want) {
+			t.Errorf("installScript 缺少失败出口 %q", want)
+		}
+	}
+	for _, want := range []string{"安装未完成：AxivowAgent 服务未运行", "throw"} {
+		if !strings.Contains(ps1, want) {
+			t.Errorf("installScriptPS1 缺少失败出口 %q", want)
 		}
 	}
 }

@@ -4,7 +4,9 @@ const installScriptPS1 = `# Axivow Agent 一键安装（Windows，管理员 Powe
 # 用法：irm %[1]s/api/v1/install/agent.ps1 | iex
 # 采用“机器级 Service + 用户级集成”两层结构：机器级服务使用共享策略缓存，
 # 并按 glob 汇总各用户事件 spool；当前管理员安装自己的用户级 Hook。
-# 说明：当前制品只做 SHA-256 校验，生产环境还需要发布签名验证。
+# 说明：一次性注册码不经环境变量或命令行参数传入；脚本在终端用 Read-Host 隐藏
+#       回显读取。重装时先校验既有身份令牌，失效才提示重新输入注册码并备份旧身份
+#       目录。部署配置了发布公钥时校验签名，否则仅做 SHA-256 校验并在输出中说明。
 $ErrorActionPreference = 'Stop'
 $Base = '%[1]s'
 $AgentBase = '%[2]s'
@@ -87,22 +89,26 @@ New-Item -ItemType Directory -Force -Path $InstallDir, $StateDir, (Join-Path $St
 # Windows 不能覆盖正在运行的 .exe：重跑安装（升级）前先停掉服务和开机回退任务，
 # 否则 Copy-Item 会因文件占用失败并中断整个安装。
 $targetExe = Join-Path $InstallDir 'axivow-agent.exe'
-# Helper 使用同一 EXE，必须在复制前停止，并在失败/成功路径恢复原运行状态。
-$helperTask = Get-ScheduledTask -TaskName 'AxivowAgentHelper' -ErrorAction SilentlyContinue
-$helperWasRunning = $helperTask -and $helperTask.State -eq 'Running'
-if ($helperWasRunning) { Stop-ScheduledTask -TaskName 'AxivowAgentHelper' -ErrorAction Stop }
-try {
+# 记录安装前服务、开机回退任务与 Helper 的运行状态。停服务/停 Helper 以及后续所有
+# 步骤都在 try 中，finally 恢复安装前的运行状态：任何一步失败（enroll、sc.exe
+# config、二进制复制等）都不能把原本在线的端点留在 Stopped。
 $existingService = Get-Service -Name 'AxivowAgent' -ErrorAction SilentlyContinue
-if ($existingService -and $existingService.Status -ne 'Stopped') {
+$serviceWasRunning = [bool]($existingService -and $existingService.Status -ne 'Stopped')
+$bootTask = Get-ScheduledTask -TaskName 'AxivowAgentBoot' -ErrorAction SilentlyContinue
+$bootTaskWasRunning = [bool]($bootTask -and $bootTask.State -eq 'Running')
+# Helper 使用同一 EXE，必须在复制前停止，并在 finally 中恢复。
+$helperTask = Get-ScheduledTask -TaskName 'AxivowAgentHelper' -ErrorAction SilentlyContinue
+$helperWasRunning = [bool]($helperTask -and $helperTask.State -eq 'Running')
+try {
+if ($helperWasRunning) { Stop-ScheduledTask -TaskName 'AxivowAgentHelper' -ErrorAction Stop }
+if ($serviceWasRunning) {
   Write-Host '==> 停止正在运行的 AxivowAgent 服务以替换二进制'
-  Stop-Service -Name 'AxivowAgent' -Force -ErrorAction SilentlyContinue
+  Stop-Service -Name 'AxivowAgent' -Force -ErrorAction Stop
   try { $existingService.WaitForStatus('Stopped', '00:00:30') } catch {}
 }
-$bootTask = Get-ScheduledTask -TaskName 'AxivowAgentBoot' -ErrorAction SilentlyContinue
-if ($bootTask -and $bootTask.State -eq 'Running') {
-  try { Stop-ScheduledTask -TaskName 'AxivowAgentBoot' } catch {}
-}
+if ($bootTaskWasRunning) { Stop-ScheduledTask -TaskName 'AxivowAgentBoot' -ErrorAction Stop }
 $exe = Get-ChildItem $tmp -Filter 'axivow-agent*.exe' | Select-Object -First 1
+if (-not $exe) { throw '制品压缩包中未找到 axivow-agent*.exe' }
 $copied = $false
 for ($i = 0; $i -lt 20; $i++) {
   try {
@@ -114,8 +120,6 @@ for ($i = 0; $i -lt 20; $i++) {
   }
 }
 if (-not $copied) {
-  # 保持端点可用优先于本次安装：恢复原服务后再报错。
-  if ($existingService) { try { Start-Service -Name 'AxivowAgent' -ErrorAction SilentlyContinue } catch {} }
   throw "替换 $targetExe 失败：文件仍被占用，请确认 AxivowAgent 服务已停止后重试"
 }
 
@@ -144,24 +148,40 @@ try {
   Write-Warning "无法收紧机器级配置 ACL：$($_.Exception.Message)"
 }
 
-# 已注册的端点重跑安装脚本只做升级：保留既有令牌，绝不重新注册产生重复端点。
+# 已注册的端点重跑安装脚本只做升级：先校验既有令牌，失效才备份旧身份并重新注册。
 $tokenPath = Join-Path $StateDir 'identity\agent_token'
 $installationPath = Join-Path $StateDir 'identity\installation.id'
+$identityPath = Join-Path $StateDir 'identity'
 if ((Test-Path -LiteralPath $tokenPath) -and (Test-Path -LiteralPath $installationPath)) {
-  Write-Host '==> 检测到已注册的设备身份，跳过注册（仅升级）'
-  Remove-Item Env:\AXIVOW_ENROLLMENT_CODE -ErrorAction SilentlyContinue
-} else {
-  Write-Host '==> 注册（令牌仅保存在端点本机）'
-  $plain = $env:AXIVOW_ENROLLMENT_CODE
-  if (-not $plain) {
+  Write-Host '==> 校验既有设备身份令牌'
+  & $targetExe verify --config $ConfigPath
+  if ($LASTEXITCODE -eq 0) {
+    Write-Host '==> 令牌有效，跳过注册（仅升级）'
+  } else {
+    Write-Warning '既有设备身份令牌已被控制面拒绝（过期、撤销或端点已删除）。'
     $secure = Read-Host '请粘贴一次性注册码（控制台生成）' -AsSecureString
     $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+    if (-not $plain) { throw '未提供注册码，无法重新注册' }
+    $backup = Join-Path $StateDir ('identity.bak.' + (Get-Date -Format 'yyyyMMddHHmmss'))
+    Move-Item -LiteralPath $identityPath -Destination $backup -ErrorAction Stop
+    New-Item -ItemType Directory -Force -Path $identityPath | Out-Null
+    Write-Host '==> 重新注册（令牌仅保存在端点本机）'
+    $plain | & $targetExe enroll --config $ConfigPath
+    if ($LASTEXITCODE -ne 0) {
+      Remove-Item -LiteralPath $identityPath -Recurse -Force -ErrorAction SilentlyContinue
+      Move-Item -LiteralPath $backup -Destination $identityPath -ErrorAction SilentlyContinue
+      throw '重新注册失败，已恢复旧身份目录'
+    }
+    Write-Host "  旧身份已备份到 $backup"
   }
-  Remove-Item Env:\AXIVOW_ENROLLMENT_CODE -ErrorAction SilentlyContinue
+} else {
+  Write-Host '==> 注册（令牌仅保存在端点本机）'
+  $secure = Read-Host '请粘贴一次性注册码（控制台生成）' -AsSecureString
+  $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
   if (-not $plain) { throw '未提供注册码' }
-  $plain | & (Join-Path $InstallDir 'axivow-agent.exe') enroll --config $ConfigPath
+  $plain | & $targetExe enroll --config $ConfigPath
   if ($LASTEXITCODE -ne 0) { throw '注册失败' }
-  Write-Host '注册完成：令牌仅保存在端点本机（身份目录，权限 0600），控制台不回显。'
+  Write-Host '注册完成：令牌仅保存在端点本机（身份目录权限已收紧），控制台不回显。'
 }
 
 Write-Host '==> 注册系统服务'
@@ -292,13 +312,6 @@ if ($LASTEXITCODE -ne 0) {
 }
 Show-AxivowProductStatus $env:USERPROFILE
 
-# 替换后立即恢复原有 Helper，而不是等下一次登录。
-} finally {
-  if ($helperWasRunning) {
-    try { Start-ScheduledTask -TaskName 'AxivowAgentHelper' -ErrorAction Stop }
-    catch { Write-Warning ("恢复 Helper 失败：{0}" -f $_.Exception.Message) }
-  }
-}
 Write-Host '==> 注册当前用户的登录 Helper'
 try {
   $helperAction = New-ScheduledTaskAction -Execute (Join-Path $InstallDir 'axivow-agent.exe') -Argument ('helper --config "{0}" --ensure-integration' -f $currentConfig)
@@ -323,6 +336,36 @@ foreach ($prof in $profiles) {
     Write-Host "  已写入 $otherConfig；该用户仍需在自己的会话中执行 install。"
   } catch {
     Write-Warning "跳过 $($prof.Name)：$($_.Exception.Message)"
+  }
+}
+
+# 服务未注册/未 active 且没有可用的开机回退任务时，安装视为失败并以错误结束，
+# 不再打印“安装完成”。
+$installedService = Get-Service -Name 'AxivowAgent' -ErrorAction SilentlyContinue
+$bootFallback = Get-ScheduledTask -TaskName 'AxivowAgentBoot' -ErrorAction SilentlyContinue
+if (-not ($installedService -and $installedService.Status -eq 'Running') -and -not $bootFallback) {
+  throw '安装未完成：AxivowAgent 服务未运行且开机回退任务未注册，请检查服务配置后重新运行安装脚本'
+}
+} finally {
+  # 恢复安装前的运行状态：失败路径不得把原本在线的端点留在 Stopped。成功路径上
+  # 服务与 Helper 已由脚本启动，这些恢复动作是 no-op。
+  if ($helperWasRunning) {
+    try {
+      $restoredHelper = Get-ScheduledTask -TaskName 'AxivowAgentHelper' -ErrorAction SilentlyContinue
+      if ($restoredHelper -and $restoredHelper.State -ne 'Running') { Start-ScheduledTask -TaskName 'AxivowAgentHelper' -ErrorAction Stop }
+    } catch { Write-Warning ("恢复 Helper 失败：{0}" -f $_.Exception.Message) }
+  }
+  if ($serviceWasRunning) {
+    try {
+      $restoredService = Get-Service -Name 'AxivowAgent' -ErrorAction SilentlyContinue
+      if ($restoredService -and $restoredService.Status -ne 'Running') { Start-Service -Name 'AxivowAgent' -ErrorAction Stop }
+    } catch { Write-Warning ("恢复 AxivowAgent 服务失败：{0}；请手动执行 Start-Service AxivowAgent" -f $_.Exception.Message) }
+  }
+  if ($bootTaskWasRunning) {
+    try {
+      $restoredBoot = Get-ScheduledTask -TaskName 'AxivowAgentBoot' -ErrorAction SilentlyContinue
+      if ($restoredBoot -and $restoredBoot.State -ne 'Running') { Start-ScheduledTask -TaskName 'AxivowAgentBoot' -ErrorAction Stop }
+    } catch { Write-Warning ("恢复开机回退任务失败：{0}" -f $_.Exception.Message) }
   }
 }
 

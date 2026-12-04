@@ -574,6 +574,9 @@ func (c Config) validate(path string) error {
 	if c.Enrollment.TokenTTL.D() <= 0 {
 		return fmt.Errorf("配置文件 %q 的 enrollment.token_ttl 必须为正数", path)
 	}
+	if c.Enrollment.TokenTTL.D() > 24*time.Hour {
+		return fmt.Errorf("配置文件 %q 的 enrollment.token_ttl 不能超过 24h", path)
+	}
 	if c.Assets.SkillUploadMaxBytes <= 0 {
 		return fmt.Errorf("配置文件 %q 的 assets.skill_upload_max_bytes 必须为正数", path)
 	}
