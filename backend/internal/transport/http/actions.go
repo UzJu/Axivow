@@ -42,40 +42,43 @@ type actionRecoverJSON struct {
 // actionIntentJSON 对齐 OpenAPI ControlActionIntent。state 是规范状态机
 // 词汇；command_id 在当前模型中就是 action id。
 type actionIntentJSON struct {
-	ID                 string            `json:"id"`
-	OrganizationID     string            `json:"organization_id,omitempty"`
-	Action             string            `json:"action"`
-	TargetType         string            `json:"target_type"`
-	TargetID           string            `json:"target_id"`
-	Reason             string            `json:"reason,omitempty"`
-	Parameters         map[string]string `json:"parameters,omitempty"`
-	ParamsHash         string            `json:"params_hash,omitempty"`
-	IntentHash         string            `json:"intent_hash,omitempty"`
-	RequiredCapability string            `json:"required_capability,omitempty"`
-	State              string            `json:"state"`
-	ApprovalRequestID  string            `json:"approval_request_id,omitempty"`
-	ApprovalGrantID    string            `json:"approval_grant_id,omitempty"`
-	CommandID          string            `json:"command_id,omitempty"`
-	ParentBatchID      string            `json:"parent_batch_id,omitempty"`
-	IdempotencyKey     string            `json:"idempotency_key,omitempty"`
-	CreatedBy          string            `json:"created_by,omitempty"`
-	CreatedAt          time.Time         `json:"created_at"`
-	ExpiresAt          *time.Time        `json:"expires_at,omitempty"`
-	CompletedAt        *time.Time        `json:"completed_at,omitempty"`
-	Events             []actionEventJSON `json:"events,omitempty"`
+	ID                     string                         `json:"id"`
+	OrganizationID         string                         `json:"organization_id,omitempty"`
+	Action                 string                         `json:"action"`
+	TargetType             string                         `json:"target_type"`
+	TargetID               string                         `json:"target_id"`
+	Reason                 string                         `json:"reason,omitempty"`
+	Parameters             map[string]string              `json:"parameters,omitempty"`
+	ParamsHash             string                         `json:"params_hash,omitempty"`
+	IntentHash             string                         `json:"intent_hash,omitempty"`
+	RequiredCapability     string                         `json:"required_capability,omitempty"`
+	State                  string                         `json:"state"`
+	ApprovalRequestID      string                         `json:"approval_request_id,omitempty"`
+	ApprovalGrantID        string                         `json:"approval_grant_id,omitempty"`
+	CommandID              string                         `json:"command_id,omitempty"`
+	ParentBatchID          string                         `json:"parent_batch_id,omitempty"`
+	IdempotencyKey         string                         `json:"idempotency_key,omitempty"`
+	CreatedBy              string                         `json:"created_by,omitempty"`
+	CreatedAt              time.Time                      `json:"created_at"`
+	ExpiresAt              *time.Time                     `json:"expires_at,omitempty"`
+	CompletedAt            *time.Time                     `json:"completed_at,omitempty"`
+	Events                 []actionEventJSON              `json:"events,omitempty"`
+	UninstallTarget        *runtime.UninstallReportTarget `json:"uninstall_target,omitempty"`
+	UninstallPendingReboot bool                           `json:"uninstall_pending_reboot,omitempty"`
 }
 
 type actionEventJSON struct {
-	ID         string    `json:"id"`
-	ActionID   string    `json:"action_id"`
-	Seq        int64     `json:"seq"`
-	State      string    `json:"state"`
-	Outcome    string    `json:"outcome,omitempty"`
-	Source     string    `json:"source,omitempty"`
-	ActorType  string    `json:"actor_type,omitempty"`
-	ActorID    string    `json:"actor_id,omitempty"`
-	Reason     string    `json:"reason,omitempty"`
-	OccurredAt time.Time `json:"occurred_at"`
+	ID                string         `json:"id"`
+	ActionID          string         `json:"action_id"`
+	Seq               int64          `json:"seq"`
+	State             string         `json:"state"`
+	Outcome           string         `json:"outcome,omitempty"`
+	Source            string         `json:"source,omitempty"`
+	ActorType         string         `json:"actor_type,omitempty"`
+	ActorID           string         `json:"actor_id,omitempty"`
+	Reason            string         `json:"reason,omitempty"`
+	OccurredAt        time.Time      `json:"occurred_at"`
+	UninstallEvidence map[string]any `json:"uninstall_evidence,omitempty"`
 }
 
 type actionCreateResponse struct {
@@ -119,17 +122,25 @@ func actionEventResponse(event runtime.ActionEvent) actionEventJSON {
 	case "agent":
 		source = "agent_grpc"
 	}
+	var uninstallEvidence map[string]any
+	switch event.EventType {
+	case runtime.UninstallOperatorReportEvent, runtime.UninstallCredentialRevokedEvent:
+		uninstallEvidence = event.Payload
+	case runtime.UninstallLegacyReclassifiedEvent:
+		uninstallEvidence = map[string]any{"source": event.Payload["source"], "legacy_uninstall_status": event.Payload["legacy_uninstall_status"]}
+	}
 	return actionEventJSON{
-		ID:         strconv.FormatInt(event.ID, 10),
-		ActionID:   event.ActionID,
-		Seq:        event.Seq,
-		State:      string(runtime.CanonicalActionStatus(event.ToStatus)),
-		Outcome:    event.EventType,
-		Source:     source,
-		ActorType:  event.ActorType,
-		ActorID:    event.ActorID,
-		Reason:     event.Reason,
-		OccurredAt: event.CreatedAt,
+		UninstallEvidence: uninstallEvidence,
+		ID:                strconv.FormatInt(event.ID, 10),
+		ActionID:          event.ActionID,
+		Seq:               event.Seq,
+		State:             string(runtime.CanonicalActionStatus(event.ToStatus)),
+		Outcome:           event.EventType,
+		Source:            source,
+		ActorType:         event.ActorType,
+		ActorID:           event.ActorID,
+		Reason:            event.Reason,
+		OccurredAt:        event.CreatedAt,
 	}
 }
 
@@ -231,6 +242,19 @@ func (s *server) handleActionGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := actionIntentResponse(action)
+	if action.Type == "uninstall" && action.TargetType == "endpoint" {
+		out.UninstallPendingReboot = action.ResultEvidence["pending_reboot"] == true
+		if store, ok := s.runtime.(uninstallOperatorStore); ok {
+			target, err := store.GetUninstallVerificationTarget(r.Context(), p.User.OrganizationID, action.ID, action.TargetID)
+			if err != nil && !errors.Is(err, runtime.ErrNotFound) {
+				s.writeActionError(w, r, err)
+				return
+			}
+			if err == nil {
+				out.UninstallTarget = &target
+			}
+		}
+	}
 	out.Events = make([]actionEventJSON, 0, len(events))
 	for _, event := range events {
 		out.Events = append(out.Events, actionEventResponse(event))

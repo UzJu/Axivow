@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -56,7 +55,7 @@ func TestIsolatedUninstallLifecycleAndOfflineDenialReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectEndpoint(inventory.EndpointOnline)
-	if bound, err := store.BindUninstallDispatch(ctx, orgID, action.ID, ep.ID, installation); err != nil || !bound {
+	if bound, err := store.BindUninstallDispatch(ctx, orgID, action.ID, ep.ID, installation, installation+"-hash"); err != nil || !bound {
 		t.Fatalf("bind dispatch: %v, %v", bound, err)
 	}
 	if err := store.MarkActionDelivered(ctx, orgID, action.ID); err != nil {
@@ -96,80 +95,138 @@ func TestIsolatedUninstallLifecycleAndOfflineDenialReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	evidence := runtime.UninstallVerification{UninstallVerificationTarget: target, ObservedAt: time.Now().UTC(), Service: "absent", Processes: "absent", Files: "absent", Source: "operator_os_postcheck"}
-	submit := func(proof runtime.UninstallVerification) error {
-		body, _ := json.Marshal(proof)
-		var fields map[string]any
-		if err := json.Unmarshal(body, &fields); err != nil {
-			return err
-		}
-		_, err := store.TransitionAction(ctx, orgID, action.ID, runtime.ActionPartial, runtime.ActionVerified, runtime.UninstallVerifierActor, "fixture-admin", "os postcheck", fields)
-		return err
+	report := runtime.UninstallVerification{UninstallVerificationTarget: target.UninstallVerificationTarget, ObservedAt: time.Now().UTC(), Service: "absent", Processes: "absent", Files: "absent", Source: "operator_os_postcheck"}
+	submit := func(v runtime.UninstallVerification) error {
+		return store.RecordUninstallOperatorReport(ctx, orgID, "fixture-admin", action.ID, ep.ID, v)
 	}
-	for _, edit := range []func(*runtime.UninstallVerification){
+	for _, change := range []func(*runtime.UninstallVerification){
 		func(v *runtime.UninstallVerification) { v.InstallationID = "another-installation" },
 		func(v *runtime.UninstallVerification) { v.ActionID = "another-action" },
 		func(v *runtime.UninstallVerification) { v.EndpointID = "another-endpoint" },
 		func(v *runtime.UninstallVerification) { v.StateVersion-- },
 		func(v *runtime.UninstallVerification) { v.ObservedAt = target.DeliveredAt.Add(-time.Second) },
-		func(v *runtime.UninstallVerification) { v.Service = "running" },
-		func(v *runtime.UninstallVerification) { v.Processes = "running" },
-		func(v *runtime.UninstallVerification) { v.Files = "pending_reboot" },
+		func(v *runtime.UninstallVerification) { v.Source = "machine_verified" },
 	} {
-		v := evidence
-		edit(&v)
-		if err := submit(v); !errors.Is(err, runtime.ErrActionStateConflict) && !errors.Is(err, runtime.ErrInvalidActionTransition) {
-			t.Fatalf("bad evidence accepted: %+v, %v", v, err)
+		bad := report
+		change(&bad)
+		if err := submit(bad); !errors.Is(err, runtime.ErrActionStateConflict) && !errors.Is(err, runtime.ErrInvalidActionTransition) {
+			t.Fatalf("bad report accepted: %v", err)
 		}
+	}
+	if err := store.RecordUninstallOperatorReport(ctx, "00000000-0000-4000-8000-000000000099", "fixture-admin", action.ID, ep.ID, report); !errors.Is(err, runtime.ErrNotFound) {
+		t.Fatalf("cross-org report: %v", err)
+	}
+	submitted := make(chan error, 2)
+	for range 2 {
+		go func() { submitted <- submit(report) }()
+	}
+	for range 2 {
+		if err := <-submitted; err != nil {
+			t.Fatal(err)
+		}
+	}
+	adverse := report
+	adverse.Service, adverse.Processes, adverse.Files = "running", "query_failed", "pending_reboot"
+	if err := submit(adverse); err != nil {
+		t.Fatal(err)
+	}
+	result, err := store.GetAction(ctx, orgID, action.ID)
+	if err != nil || result.Status != runtime.ActionPartial || result.ResultEvidence["pending_reboot"] != true {
+		t.Fatalf("machine outcome changed: %+v %v", result, err)
 	}
 	expectEndpoint(inventory.EndpointUninstallPartial)
 	if _, err := store.GetAgentInstallationByToken(ctx, installation+"-hash"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.GetUninstallVerificationTarget(ctx, "00000000-0000-4000-8000-000000000099", action.ID, ep.ID); !errors.Is(err, runtime.ErrNotFound) {
-		t.Fatalf("cross-organization evidence lookup: %v", err)
-	}
-	// Simulate a second credential attached to the same logical endpoint.
 	sibling := installation + "-new"
 	if _, err := store.pool.Exec(ctx, `INSERT INTO agent_installations (organization_id, endpoint_id, installation_id, agent_version, token_hash) VALUES ($1,$2,$3,'fixture',$4)`, orgID, ep.ID, sibling, sibling+"-hash"); err != nil {
 		t.Fatal(err)
 	}
-	results := make(chan error, 2)
+	heartbeat := func(id string) {
+		t.Helper()
+		if err := store.RecordHeartbeat(ctx, orgID, ep.ID, inventory.EndpointHeartbeat{Status: inventory.EndpointOnline, InstallationID: id, TokenHash: id + "-hash"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	heartbeat(sibling)
+	target, err = store.GetUninstallVerificationTarget(ctx, orgID, action.ID, ep.ID)
+	if err != nil || target.LastHeartbeatAt != nil {
+		t.Fatalf("sibling heartbeat attributed to target: %+v %v", target, err)
+	}
+	heartbeat(installation)
+	target, err = store.GetUninstallVerificationTarget(ctx, orgID, action.ID, ep.ID)
+	if err != nil || target.LastHeartbeatAt == nil || !target.LastHeartbeatAt.After(report.ObservedAt) {
+		t.Fatalf("target heartbeat not attributed: %+v %v", target, err)
+	}
+	revoke := func(id string) (string, error) {
+		return store.RevokeUninstallCredential(ctx, orgID, "fixture-admin", action.ID, ep.ID, id)
+	}
+	if _, err := revoke(sibling); !errors.Is(err, runtime.ErrActionStateConflict) {
+		t.Fatalf("sibling revoke: %v", err)
+	}
+	if _, err := store.RevokeUninstallCredential(ctx, "00000000-0000-4000-8000-000000000099", "fixture-admin", action.ID, ep.ID, installation); !errors.Is(err, runtime.ErrNotFound) {
+		t.Fatalf("wrong org revoke: %v", err)
+	}
+	if _, err := store.pool.Exec(ctx, `UPDATE agent_installations SET token_hash=$2 WHERE installation_id=$1`, installation, installation+"-replacement"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := revoke(installation); !errors.Is(err, runtime.ErrActionStateConflict) {
+		t.Fatalf("replacement token revoke: %v", err)
+	}
+	if _, err := store.GetAgentInstallationByToken(ctx, installation+"-replacement"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `UPDATE agent_installations SET token_hash=$2 WHERE installation_id=$1`, installation, installation+"-hash"); err != nil {
+		t.Fatal(err)
+	}
+	revocations := make(chan string, 2)
 	for range 2 {
-		go func() { results <- submit(evidence) }()
+		go func() {
+			state, err := revoke(installation)
+			if err != nil {
+				state = err.Error()
+			}
+			revocations <- state
+		}()
 	}
-	first, second := <-results, <-results
-	if (first == nil) == (second == nil) || (first != nil && !errors.Is(first, runtime.ErrActionStateConflict)) || (second != nil && !errors.Is(second, runtime.ErrActionStateConflict)) {
-		t.Fatalf("concurrent verification: %v, %v", first, second)
+	first, second := <-revocations, <-revocations
+	if !(first == "revoked" && second == "already_revoked" || second == "revoked" && first == "already_revoked") {
+		t.Fatalf("concurrent revoke: %s %s", first, second)
 	}
-	result, err := store.GetAction(ctx, orgID, action.ID)
-	if err != nil || result.Status != runtime.ActionVerified || result.ResultEvidence["source"] != "operator_os_postcheck" {
-		t.Fatalf("result=%+v err=%v", result, err)
+	expectEndpoint(inventory.EndpointUninstallPartial)
+	if _, err := store.GetAgentInstallationByToken(ctx, sibling+"-hash"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetAgentInstallationByToken(ctx, installation+"-hash"); !errors.Is(err, inventory.ErrNotFound) {
+		t.Fatalf("dispatch token still valid: %v", err)
+	}
+	before, err := store.GetEndpoint(ctx, orgID, ep.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordHeartbeat(ctx, orgID, ep.ID, inventory.EndpointHeartbeat{Status: inventory.EndpointOnline, InstallationID: installation, TokenHash: installation + "-hash"}); !errors.Is(err, inventory.ErrNotFound) {
+		t.Fatalf("revoked stream heartbeat: %v", err)
+	}
+	after, err := store.GetEndpoint(ctx, orgID, ep.ID)
+	if err != nil || !after.LastHeartbeatAt.Equal(*before.LastHeartbeatAt) {
+		t.Fatalf("revoked stream changed endpoint heartbeat: %v", err)
+	}
+	// A historical dispatch without a token snapshot cannot target a live token.
+	if _, err := store.pool.Exec(ctx, `UPDATE control_actions SET uninstall_token_hash=NULL WHERE id=$1`, action.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := revoke(installation); !errors.Is(err, runtime.ErrActionStateConflict) {
+		t.Fatalf("legacy revoke: %v", err)
 	}
 	events, err := store.ListActionEvents(ctx, orgID, action.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var verified int
+	counts := map[string]int{}
 	for _, event := range events {
-		if event.ToStatus == runtime.ActionVerified {
-			verified++
-		}
+		counts[event.EventType]++
 	}
-	if verified != 1 {
-		t.Fatalf("verification events: %d", verified)
-	}
-	expectEndpoint(inventory.EndpointUninstallPartial)
-	if err := store.RecordHeartbeat(ctx, orgID, ep.ID, inventory.EndpointHeartbeat{Status: inventory.EndpointOnline}); err != nil {
-		t.Fatal(err)
-	}
-	expectEndpoint(inventory.EndpointUninstallPartial)
-
-	if _, err := store.GetAgentInstallationByToken(ctx, sibling+"-hash"); err != nil {
-		t.Fatalf("unrelated installation lost its credential: %v", err)
-	}
-	var cleared bool
-	if err := store.pool.QueryRow(ctx, `SELECT token_hash IS NULL FROM agent_installations WHERE installation_id=$1`, installation).Scan(&cleared); err != nil || !cleared {
-		t.Fatalf("token cleared=%t, err=%v", cleared, err)
+	if counts[runtime.UninstallOperatorReportEvent] != 2 || counts[runtime.UninstallCredentialRevokedEvent] != 1 {
+		t.Fatalf("event counts: %v", counts)
 	}
 }

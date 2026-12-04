@@ -709,13 +709,14 @@ func (s *Server) deliverPending(ctx context.Context, out *sendQueue, inst invent
 		}
 		if a.Type == "uninstall" {
 			binding, ok := s.runtime.(interface {
-				BindUninstallDispatch(context.Context, string, string, string, string) (bool, error)
+				BindUninstallDispatch(context.Context, string, string, string, string, string) (bool, error)
 			})
-			if !ok || s.signer == nil {
+			auth, authenticated := authContextFrom(ctx)
+			if !ok || !authenticated || s.signer == nil {
 				logWithheldOnce(s.logger, a, "uninstall requires signed, installation-bound delivery", "")
 				continue
 			}
-			bound, err := binding.BindUninstallDispatch(ctx, inst.OrganizationID, a.ID, inst.EndpointID, inst.InstallationID)
+			bound, err := binding.BindUninstallDispatch(ctx, inst.OrganizationID, a.ID, inst.EndpointID, inst.InstallationID, auth.TokenHash)
 			if err != nil {
 				return err
 			}

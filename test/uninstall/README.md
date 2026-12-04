@@ -1,6 +1,11 @@
 # Axivow 卸载验收
 
-本轮以 `b7f2135` 为基线，复核 [独立审阅](REVIEW.md)。验证日期为 2026-12-05。Windows 主机只使用临时文件、替身服务管理器、模拟浏览器 API 和隔离回环数据库。验证记录不涉及真实端点或线上状态。
+卸载有三个独立事实。审批授权派发，人工报告记录观察，机器回报记录执行阶段。
+输入是已派发动作、管理员报告或明确撤销请求。输出是动作状态、审计记录和凭据状态。
+不变量是人工输入不推进机器清理状态，撤销只清除派发时绑定的凭据。
+报告缺字段、错目标或过期时拒绝。连接中断、缺证据或待重启时保留实际阶段。
+
+第三轮复验冻结于 `533da5a45eaa9639d35b3cb7e8571295c1e569e2`。[独立审阅](REVIEW.md) 指出旧终验路径的证据缺口。复杂技术顾问未给出裁定。本轮按总指挥在 `msg_4cd73b86ac15` 的决定实施。验证日期为 2026-12-05。
 
 ## 1. 本地权限与复现
 
@@ -18,150 +23,106 @@
 
 Daemon 拒绝不符合固定结构的内容。读取用户缓冲限制在用户目录内，只提取拒绝字段。读失败保留游标并记录日志。写入失败返回错误，IPC 与本地副本均失败时 CLI 明确报错。连接恢复后的双份和重放按 `(installation_id,event_id)` 去重，对应告警只投影一次。用户可修改或删除自己的缓冲。回环入口限速，任一本地进程都可以产生同类拒绝遥测，该事件无法证明进程身份。系统管理员可删除受保护副本。两处都无法持久化或缓冲在恢复前被删除时，平台可能得不到事件。
 
-## 3. 远程状态与独立终验
+## 3. 派发、观察和撤销
 
-| 事件 | 平台状态与意义 |
+| 输入或事件 | 当前结果 |
 | --- | --- |
-| HTTP 创建动作 | 请求等待审批，端点状态不变 |
-| 有效审批后发出绑定安装的签名帧 | 动作记录已派发，区别于端点确认收件 |
-| 端点确认收件 | 端点进入卸载中 |
-| 服务注销或清理失败 | 保留失败原因与已有清理结果 |
-| Agent 完成现阶段清理 | `PARTIAL`，保留安装令牌。Windows 已登记重启后删除时附有 `pending_reboot` |
-| 旧式成功或 Agent 自报 `VERIFIED` | 归为待核验 |
-| 收件后失去心跳和最终回报 | 显示失联，仍须独立核验 |
-| 合格的独立终验 | 动作、证据、审计与该安装令牌撤销同事务提交。同一端点还有有效安装时保留其端点状态和令牌 |
+| 端点页申请卸载 | `POST /endpoints/{id}/uninstall-jobs` 创建审批。端点状态保持原值。文中 API 路径均以 `/api/v1` 开头。 |
+| 审批通过后签名派发 | gRPC 以认证连接的组织、端点、安装 ID 和 token 摘要绑定动作。已派发与端点确认收件分开记录。 |
+| 收件、执行、错误或失联 | 端点回报进入对应阶段。心跳过期可产生失联状态，后续有效心跳可以恢复联机证据。 |
+| Agent 自报成功、旧 `VERIFIED` 或等待重启 | 保留部分完成或待核验。等待重启随端点回报独立显示。 |
+| 人工报告 | 旧的 `GET/POST /endpoints/{id}/uninstall-jobs/{action}/verification` 保留。提交写入动作时间线和安全审计，记录管理员、提交时间、组织、端点、动作、安装与报告内容。状态和凭据保持原值。 |
+| 明确撤销派发凭据 | `POST /endpoints/{id}/uninstall-jobs/{action}/revoke` 提交 `installation_id`。按派发快照比较并清除凭据，和审计、时间线一起提交。原整端点身份撤销仍通过 `POST /endpoints/{id}/revoke` 操作。 |
 
-Linux 在发送清理结果后以 `systemctl --no-block stop axivow-agent.service` 排队停止。进程仍在 unit 的 cgroup 内，等待自己的停止作业可能死锁。终验另外要求 systemd 观察到 `LoadState=not-found`、`ActiveState=inactive`、`MainPID=0`。macOS 在回报后 `bootout`，Windows 先禁用并登记 SCM 删除，服务处理器退出后由 SCM 完成。仍运行、服务查询失败或安装路径仍存在时保留待核验。Windows 延迟删除需要在获准重启后重新采集。
+旧反例在冻结版本的 HTTPS 夹具中复现。未调用 OS 采集器，管理员直接提交三个 `absent` 值且声称来源为 `operator_os_postcheck`。旧代码按该字符串接受来源，状态迁移事务将动作改为 `verified`、端点改为 `uninstalled`、清除 token。查询结果为 `verified | uninstalled | t | operator_os_postcheck`，详见 `baseline-http.log` 和 `baseline-http-state.log`。本轮用同形状 JSON 验证端点仍可凭派发 token 认证，动作仍为 `dispatched`。只有单独撤销才清除派发凭据。
 
-### 在授权的隔离 VM 上提交终验
+采集器读取 systemd、launchd 或 SCM、进程和文件，操作者负责把结果交给平台。仓库现有平台通道没有能把脚本实际执行与结果提交绑定的独立机器采集者。即使脚本真实运行，平台也只知道有权限的账号提交了报告。脚本的 `absent`、`running`、`present` 和 `query_failed` 都是人工观察。观察后同一安装的有效心跳单独显示。不同安装心跳不归到旧派发。撤销期间已经打开的 gRPC 流仍按既有机制定期重验，心跳写入另在数据库内校验当前凭据。
 
-1. 平台管理员在动作页取得已派发的卸载动作 ID 和端点 ID。在发命令前通过受信资产清单或测试 VM 控制台核对目标机器与安装 ID。卸载后身份文件可能消失，核对依赖已有设备映射。
-2. 在已登录平台的同源浏览器控制台读取派发记录，保存为 `target.json`。所用会话需有 `endpoints:revoke` 权限。
+报告和撤销均要求 `endpoints:revoke`、会话和 CSRF。报告须绑定组织、动作、端点、安装、OS、派发时间和状态版本，观察时间在派发之后且距平台当前时间不超过 15 分钟。同一操作者的相同提交在动作行锁下去重，状态版本已变化也能重试相同报告。不同的旧报告返回 409。撤销只匹配派发安装中的原凭据版本。已清除的凭据重试返回 `already_revoked`，安装不存在、未记录派发凭据或凭据已更换时拒绝。旧动作的撤销无法清除另一安装或重登记后的 token。终端已离线也可撤销，平台会阻止用旧凭据重新连接。
 
-~~~js
-const path = '/api/v1/endpoints/<endpoint-id>/uninstall-jobs/<action-id>/verification';
-const response = await fetch(path);
-if (!response.ok) throw Error(String(response.status));
-console.log(JSON.stringify(await response.json()));
-~~~
+### 操作与最小反例
 
-3. 从受信工作站把收集器与目标 JSON 复制到 VM 中 Agent 安装目录之外。用独立 OS 管理员进程采集。收集器枚举系统服务、进程和默认安装文件。对实际安装清单中的自定义二进制、配置、状态和其他 Axivow 专有残留路径，重复传入 `--extra-path <绝对路径>`。共享的 Hook 配置等需按实际使用者复核 Axivow 条目，配置文件本身可合法保留。任一检查发现残留、权限不足、查询失败或目标与机器无法核对时，停止提交。以下命令只读取系统状态。
+1. 在获准使用的测试 VM 上，从「响应动作 → 卸载动作详情」下载采集目标。通过登记时记录的测试终端和安装 ID 核对主机身份。复制 `test/uninstall/collect_evidence.py` 与目标 JSON 到 VM 的 Agent 安装目录之外。
+2. 在独立管理员终端运行 `sudo python3 -B collect_evidence.py uninstall-target.json > evidence.json`，Windows 管理员 PowerShell 运行 `python -B collect_evidence.py uninstall-target.json | Set-Content -Encoding utf8 evidence.json`。对清单里的自定义安装路径重复传入 `--extra-path <绝对路径>`。代码检查安装器采用的服务、任务、进程名与默认路径。重命名进程、当前安装清单之外的文件和共享 Hook 条目需要现场另查。采集时必须能确认目标机身份。
+3. 点击「提交人工报告」，粘贴 `evidence.json`。报告时间线显示操作人、观察结果与时间，仍在运行、查询失败和等待重启可以照实记录。脚本不会根据残留路径推断等待重启。Windows 重启安排以端点回报或管理员现场观察为依据。
+4. 需要禁用旧凭据时，点击「撤销派发凭据」，核对安装 ID 并确认。详情页独立展示凭据状态与清理状态。
 
-~~~sh
-sudo python3 -B collect_evidence.py target.json > evidence.json
-~~~
+最小正常示例为 `TestLocalUninstallAuthorizationIsolatedPostgres` 中的已派发动作、人工报告、显式撤销顺序。最小反例为同一用例的人工全 `absent` 报告与缺字段变体。前者只能进审计，后者返回 400。补充测试覆盖错目标、过期、重复与并发。HTTP 测试验证同请求重复，密码挑战测试另模拟丢失响应后的重试。已提权无密码反例见 `TestLocalUninstallRequiresPasswordEvenWhenElevated`。
 
-~~~powershell
-python -B collect_evidence.py target.json | Set-Content -Encoding utf8 evidence.json
-~~~
+### 历史迁移
 
-4. 由平台管理员复核目标和输出后，在观测后 15 分钟内用同源会话提交。服务器以动作组织、端点、安装、派发时间及当前状态版本核对报告。出于时钟校验，隔离 VM 和平台需使用同步时钟。状态竞争返回 409，重新读取派发记录并重新采集。
+迁移 90 将没有独立机器证据的旧成功卸载重分类为 `partial` 和 `uninstall_unconfirmed`，保留原始结果，并添加动作事件及端点修订审计。详情时间线显示原状态和来源。历史上清除的凭据不重建，确认仍需管理的设备通过现有受控登记恢复。历史派发没有凭据快照时只能记录观察，不能用新接口撤销当前凭据。迁移回滚保留修正记录。卸载分支包含 89 和 90，版本分支的迁移编号 89 冲突由总指挥在本地集成处理，尚未合并验证。
 
-~~~js
-// 在第 2 步同一个已登录且可信的浏览器控制台执行。
-const evidence = /* 粘贴 evidence.json 对象 */ {};
-const me = await fetch('/api/v1/auth/me');
-if (!me.ok) throw Error(String(me.status));
-const { csrf_token } = await me.json();
-const result = await fetch(path, {
-  method: 'POST',
-  headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf_token},
-  body: JSON.stringify(evidence),
-});
-console.log(result.status, await result.json());
-~~~
-
-终验采用授权管理员的独立现场证明。服务器能核对权限、证据字段、目标和状态版本，不能验证证明人实际所在的主机或防止授权证明人作假。收集器没有自动回传或硬件证明。进程扫描覆盖 Axivow 安装器所用名称，重命名进程和清单外文件需人工检查。浏览器只提供已存在的卸载请求页面，终验从该 API 操作。
-
-### 历史记录核对范围
-
-迁移 89 不重写旧动作，不推断旧派发究竟使用哪个安装，也不重建曾被清掉的摘要。需要复核的历史候选为 `type='uninstall' AND uninstall_installation_id IS NULL` 的旧 `verified` 或 `succeeded` 动作，以及同类动作对应的 `uninstalled` 端点。只读核对示例适用于负责人核准的副本。
-
-~~~sql
-SELECT c.id, c.organization_id, e.id AS endpoint_id, e.status,
-       c.status AS action_status, a.installation_id, a.token_hash IS NULL AS token_missing
-FROM control_actions c
-JOIN endpoints e ON e.id::text = c.target_id AND e.organization_id = c.organization_id
-LEFT JOIN agent_installations a ON a.endpoint_id = e.id AND a.organization_id = e.organization_id
-WHERE c.type = 'uninstall' AND c.target_type = 'endpoint'
-  AND c.uninstall_installation_id IS NULL
-  AND (c.status IN ('verified', 'succeeded') OR e.status = 'uninstalled');
-~~~
-
-逐项比对动作事件、受信设备清单和现场检查。失去令牌且确认应继续管理的设备，走既有受控重新登记流程。旧动作原始审计保留，旧记录不能从本终验接口补造派发绑定。已发出但缺绑定的未结束旧动作同样需要人工核对，必要时由负责人重新发起审批。
+隔离 PostgreSQL 中，迁移前复现的旧人工记录与先前夹具数据共 21 条旧 `verified` 动作。查询得到 21 条 `partial`、21 个修正事件、13 条端点修正审计。原凭据缺失仍保留，日志为 `round4-migration-state.log`。
 
 ## 4. 可复现验证
 
-### Windows Go 与 PostgreSQL
+日志目录为 `F:/ocr/Axivow/uninstall-item6-round4`。工具为 Windows Go 1.26.10、UCRT GCC 16.2.0、PostgreSQL 16.2、Node 24.15.0、npm 11.12.1、Python 3.11.0、Playwright 1.64.1。
 
-本轮基于 `b05aae3`。Go 1.26.10、MSYS2 UCRT GCC 16.2.0、PostgreSQL 16.2。以下从仓库根目录运行。使用专用数据目录和回环地址。Windows 用户名编码曾使 UTF8 初始化失败，因此专用夹具使用 SQL_ASCII。
+### Go、HTTPS 与 PostgreSQL
+
+从仓库根目录在 PowerShell 运行。夹具只使用回环 55491，先核对没有其他监听或现有 PID 文件。已有专用目录可以按下列归属校验后重用。新目录由 PostgreSQL 建在受控位置。
 
 ~~~powershell
+$logs = 'F:/ocr/Axivow/uninstall-item6-round4'
 $pg = 'F:/tmp/pgsql/pgsql/bin'
-$fixture = 'F:/ocr/Axivow/uninstall-item6-pg'
-$logs = 'F:/ocr/Axivow/uninstall-item6-round3'
-New-Item -ItemType Directory -Path $fixture,$logs -Force | Out-Null
-$env:TMP = $env:TEMP = $env:GOTMPDIR = $logs
-$env:CC = 'C:/msys64/ucrt64/bin/gcc.exe'
-$env:PATH = 'C:\msys64\ucrt64\bin;' + $env:PATH
+$data = 'F:/ocr/Axivow/uninstall-item6-pg/data'
+if ((Test-Path "$data/postmaster.pid") -or (Get-NetTCPConnection -LocalPort 55491 -State Listen -ErrorAction SilentlyContinue)) { throw 'fixture in use' }
+if (!(Test-Path "$data/PG_VERSION")) {
+  & "$pg/initdb.exe" -D $data -U postgres -A trust --encoding=SQL_ASCII --no-locale
+}
+& "$pg/pg_ctl.exe" -D $data -l "$logs/postgres-round4.log" -o '-p 55491 -h 127.0.0.1' -w start
+$dbPid = [int](Get-Content "$data/postmaster.pid" -TotalCount 1)
+if ((Get-NetTCPConnection -LocalPort 55491 -State Listen).OwningProcess -ne $dbPid) { throw 'fixture ownership mismatch' }
+(Get-Process -Id $dbPid).Path
 $env:CGO_ENABLED = '1'
+$env:CC = 'C:/msys64/ucrt64/bin/gcc.exe'
+$env:Path = 'C:/msys64/ucrt64/bin;' + $env:Path
+$env:TEMP = $env:TMP = $env:GOTMPDIR = $logs
 $env:AXIVOW_UNINSTALL_FIXTURE_PORT = '55491'
-if ((Get-NetTCPConnection -LocalPort 55491 -State Listen -ErrorAction SilentlyContinue) -or
-    (Test-Path "$fixture/data/postmaster.pid")) { throw 'fixture must be stopped' }
-if (-not (Test-Path "$fixture/data/PG_VERSION")) {
-  & "$pg/initdb.exe" -D "$fixture/data" -U postgres -A trust --no-locale -E SQL_ASCII
-  if ($LASTEXITCODE) { throw 'initdb failed' }
-}
-& "$pg/pg_ctl.exe" -D "$fixture/data" -l "$fixture/round3-postgres.log" -o '-p 55491 -h 127.0.0.1' -w start
-if ($LASTEXITCODE) { throw 'start failed' }
-$fixturePID = [int](Get-Content "$fixture/data/postmaster.pid" -TotalCount 1)
-$listener = Get-NetTCPConnection -LocalPort 55491 -State Listen
-if ($listener.LocalAddress -ne '127.0.0.1' -or $listener.OwningProcess -ne $fixturePID) { throw 'listener ownership mismatch' }
-try {
-  go test ./backend/internal/transport/http ./backend/internal/storage/postgres ./backend/internal/transport/agentgrpc ./backend/internal/runtime ./agent/cmd/axivow-agent ./agent/internal/platform ./agent/internal/app ./agent/internal/runtime ./internal/uninstallauth -run 'Uninstall|TestEventSpoolPathsIncludesGlob|Purge|Denial' -count=1 -v
-  if ($LASTEXITCODE) { throw 'targeted Go tests failed' }
-  go test ./backend/internal/storage/postgres -run '^TestIsolatedUninstallLifecycleAndOfflineDenialReplay$' -count=3 -v
-  if ($LASTEXITCODE) { throw 'isolated PostgreSQL tests failed' }
-} finally {
-  & "$pg/pg_ctl.exe" -D "$fixture/data" -m fast -w stop
-}
+go test ./agent/cmd/axivow-agent ./agent/internal/app ./agent/internal/platform ./backend/internal/runtime ./backend/internal/transport/agentgrpc ./backend/internal/transport/http ./backend/internal/storage/postgres ./internal/uninstallauth -run 'Uninstall|Purge' -count=3 -v
+go test ./agent/cmd/axivow-agent ./agent/internal/platform ./backend/internal/runtime ./backend/internal/transport/agentgrpc ./backend/internal/transport/http ./internal/uninstallauth -count=1
+python -B -m unittest discover -s test/uninstall -p test_collect_evidence.py -v
+if ((Get-NetTCPConnection -LocalPort 55491 -State Listen).OwningProcess -ne $dbPid) { throw 'fixture changed' }
+& "$pg/pg_ctl.exe" -D $data -m fast -w stop
 ~~~
 
-本轮夹具 PID 为 119872，监听与 `postmaster.pid` 一致。迁移到 89。5432 的共享通用 PostgreSQL 套件未运行。
-
-| 命令或范围 | 本轮结果 | 日志（在 `$logs` 下） |
+| 范围 | 退出码与结果 | 日志 |
 | --- | --- | --- |
-| 上述卸载定向测试 | 通过。Windows 的 chmod 失败注入跳过，通用会话存储夹具未配置 | `targeted-final.log` |
-| 上述 PostgreSQL 生命周期 | 通过三次。独立证据只提交一次，不影响同端点另一个安装的令牌。拒绝密码事件补报去重 | `postgres-replay-final.log` |
-| `go test ./agent/cmd/axivow-agent ./agent/internal/platform ./backend/internal/transport/http ./backend/internal/transport/agentgrpc ./backend/internal/runtime ./internal/uninstallauth -count=1` | 通过。真实回环 HTTPS、bcrypt、PG 挑战并发及后端重开、HTTP 断连、权限与 CSRF 均在本轮执行 | `packages.log`、`packages-final.log`、`targeted-final.log` |
-| `go test ./backend/internal/config -count=1` | 失败。Windows 混用路径分隔符使 `TestGatewayScopedTokenFilesResolve` 失败，基线相同 | `packages-final.log`、`baseline-config.log` |
-| `go test ./agent/internal/app ./agent/internal/runtime -count=1` | 失败。当前及基线报告相同八组失败，覆盖权限、事件身份、Windows 文件占用及自保护 | `full-agent.log`、`baseline-full-agent.log` |
-| `python -B -m unittest discover -s test/uninstall -p test_collect_evidence.py -v` | 两条通过。临时路径与系统查询替身覆盖运行中、残留文件及无读取权限 | `collector.log` |
-| `go build -o <隔离绝对输出> ./agent/cmd/axivow-agent` | `CGO_ENABLED=0` 下，`windows/amd64`、`linux/amd64`、`darwin/arm64` 均通过 | `build-windows-amd64.log` 等 |
+| 上述定向 Go 测试 | 0，三次。含密码挑战并发与重试、TLS 代理信任、普通请求拒绝及补报去重、人工报告与凭据撤销。Windows chmod 故障注入和默认 5432 的非卸载测试跳过。 | `round4-go-final.log` |
+| 上述六个 Go 包 | 0。覆盖原生 Windows 编译、隔离 HTTPS 和 PostgreSQL。 | `round4-packages.log` |
+| `go test ./agent/internal/app ./agent/internal/runtime ./backend/internal/config -count=1` | 当前与冻结版本均为 1。21 条失败项含子用例，名称相同。出错范围是 Windows 路径、权限、事件身份、文件并发和自保护。 | `round4-full-selected.log`、`round4-frozen-selected.log` |
+| 上述 Python 单元测试 | 0，两条。覆盖运行中的服务与进程、查询失败、残留路径及目标字段。 | `round4-collector.log` |
+| `go build -o <隔离绝对输出> ./agent/cmd/axivow-agent` | 0，`CGO_ENABLED=0` 下 `windows/amd64`、`linux/amd64`、`darwin/arm64` 各一次。 | `round4-target-exits.log` |
 
-基线使用 `git archive --format=tar -o <隔离 tar> b05aae3 agent api internal configs go.mod go.sum`，再单独解包 `b05aae3 backend`，使用同一 Go/GCC 路径与临时目录运行对应全包命令。新 HTTP 用例同时检查目标无最终回报时的独立核验，验证匿名、只读角色、缺 CSRF、重放拒绝及最后端点状态。文件仍在、进程运行、证据过早或跨目标时，状态和令牌保持原值。
+全包对照通过 `git archive --format=tar -o <隔离 tar> 533da5a agent api backend internal configs go.mod go.sum` 导出冻结版本，在相同环境和临时目录运行，未开启 5432 通用夹具。
 
 ### 前端
 
-Node 24.15.0、npm 11.12.1、Playwright 1.64.1、Python 3.11.0。本轮复用前轮由已跟踪 `frontend/package-lock.json` 安装的依赖。重建时在 `frontend` 按顺序运行以下命令。
+从 `frontend` 运行。重建依赖用 `npm ci --no-audit --no-fund`。本轮使用既有锁文件安装结果。
 
 ~~~powershell
-npm ci --no-audit --no-fund
 npx --no-install max setup
-npm run lint
+npm run biome:lint
 npm run tsc
 npm run build
 python -m http.server 8000 --bind 127.0.0.1 --directory dist
 ~~~
 
-确认监听属于启动的 Python 进程，并且 `Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8000/inventory/endpoints/` 返回 200。在另一终端执行 `npm run e2e -- uninstall.spec.ts --workers=1 --output=F:/ocr/Axivow/uninstall-item6-round3/playwright-final-results`，再用 Ctrl+C 停止专用服务器。类型生成、完整类型检查、构建均通过。Lint 保留 5 条已有 warning。两条 Chromium 用例在本轮最后一次运行通过，日志见 `frontend-setup.log`、`frontend-lint.log`、`frontend-tsc.log`、`frontend-build.log`、`frontend-ready-final.log` 和 `playwright-final.log`。浏览器用例模拟 API，验证卸载状态和请求权限。终验 HTTP 由 Go/PG 用例验证。
+确认 `127.0.0.1:8000/runtime/actions/` 由专用 Python 进程返回 200，再从另一终端运行 `npm run e2e -- uninstall.spec.ts --workers=1 --output=F:/ocr/Axivow/uninstall-item6-round4/playwright-results`，结束后停止该静态服务器。本轮使用日志目录的 `run_browser.py` 启动与关闭其子进程，直连回环就绪检查排除了系统代理。生成类型、lint、完整类型检查、构建和 Playwright 均退出 0。Lint 有 5 条既有警告。Chromium 三条用例通过，覆盖端点状态、申请权限、详情页人工报告、后续心跳与单独撤销。浏览器使用模拟 API，API 事务由实际 HTTPS/PostgreSQL 夹具覆盖。见 `round4-frontend-exits.log`、`round4-frontend-ready.log`、`round4-playwright.log` 和 `round4-frontend-stop.log`。
 
-根目录未跟踪 `package.json` 和 `pnpm-lock.yaml` 早于本轮，文件时间为 2026-12-05 00:48:38。Git 无法证明其来源。两文件原样保留。二审报告保留在工作树。
+根目录未跟踪的 `package.json` 与 `pnpm-lock.yaml` 在前轮已存在。Git 无法证明来源，保持原样。`REVIEW.md` 由 reviewer 维护。
 
-## 5. 最小示例与验证边界
+## 5. 原生环境与未验证项
 
-正例为上面的 `go test ./backend/internal/transport/http -run '^TestLocalUninstallAuthorizationIsolatedPostgres$' -count=1 -v`，需要启动隔离 PostgreSQL。测试在回环 TLS 上接受有效平台密码，并校验一次性授权绑定的目标。最小反例为 `go test ./agent/cmd/axivow-agent -run 'TestLocalUninstallRequiresPasswordEvenWhenElevated/elevated_missing_password|TestUninstallCredentialPromptRejectsRedirectedInput' -count=1 -v`。已提权标志为真时，缺密码仍在调用卸载前终止。请求重放、跨组织与跨端点在同组测试中拒绝。
+| 平台 | 本轮实际覆盖 | 所需原生验证 |
+| --- | --- | --- |
+| Windows | 原生编译、替身服务与临时路径、回环 TLS 和隔离 PostgreSQL。主机无可确认的可处置来宾环境。 | SCM 禁用、删除、服务退出和重启后延迟目录删除。管理员真实控制台确认密码无回显与错误输入拒绝。 |
+| Linux | 目标构建及 systemd 替身。WSL 命令退出 0 且无已登记实例。 | 检查结果回报与 `systemctl --no-block stop` 的实际顺序、服务 cgroup 退出、unit 清除和待核验状态。 |
+| macOS | 目标构建。没有可确认的来宾环境。 | launchd `bootout`、服务进程退出、文件清理和独立管理员报告。 |
 
-仅在新建测试 VM 上执行真实正例。在 Linux 或 macOS 运行 `sudo /opt/axivow/axivow-agent purge --require-password --config /etc/axivow/agent.yaml`，在管理员 PowerShell 运行 `& 'C:\Program Files\Axivow\axivow-agent.exe' purge --require-password --config 'C:\ProgramData\Axivow\agent.yaml'`。用登记的隔离 HTTPS 平台和测试管理员密码验证。反例在同一提权终端给错密码或取消，观察退出码非零、Agent 未清理和拒绝告警。macOS 安装路径以安装器实际 `INSTALL_DIR` 为准。
+未找到 Docker、Podman、Hyper-V `Get-VM`、VirtualBox、VMware 或 Windows Sandbox 的可用入口。`vmcompute` 运行仅说明服务存在。`hcsdiag list` 退出 `-2143878885`。详见 `native-discovery.log`。原生服务和真实控制台交互尚未证明。
 
-未执行原生 UAC/sudo/无回显交互、Windows SCM 和重启后文件删除、macOS launchd、Linux systemd 实机卸载，或跨真实网络的 daemon 补报。完整控制通路由隔离 HTTP/PostgreSQL 测试、Agent/服务替身、队列回归及浏览器应用测试分段覆盖。历史端点状态未回填。发布、部署及线上操作不在此验收范围。
+在单独登记的测试 VM 上运行 `sudo /opt/axivow/axivow-agent purge --require-password --config /etc/axivow/agent.yaml`，Windows 管理员 PowerShell 运行 `& 'C:\Program Files\Axivow\axivow-agent.exe' purge --require-password --config 'C:\ProgramData\Axivow\agent.yaml'`。macOS 使用安装器实际目录。用同一已提权终端验证合法密码、错误密码和取消，再用无终端进程验证拒绝。断开测试平台后尝试拒绝路径，恢复连接后查验唯一告警。远程正例从重新安装的测试实例发起独立审批，查看派发、确认、结束回报，随后从 OS 管理终端采集服务、进程和文件。另跑一次断连与必要的获准重启，查看动作保持实际阶段。测试只使用隔离实例与一次性测试账号。
+
+本地冻结 SHA 和文件清单由提交回报提供。

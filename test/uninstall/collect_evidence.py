@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only postcheck from a trusted OS administrator on the target machine."""
+"""Collect local observations for an administrator to submit as a human report."""
 
 import argparse
 from datetime import datetime, timezone
@@ -38,21 +38,33 @@ def unix_checks(system):
         unit = "axivow-agent.service"
         result = run("systemctl", "show", "-p", "LoadState", "-p", "ActiveState", "-p", "MainPID", unit)
         values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
-        service_absent = values == {"LoadState": "not-found", "ActiveState": "inactive", "MainPID": "0"}
+        if result.stderr or set(values) != {"LoadState", "ActiveState", "MainPID"}:
+            service = "query_failed"
+        elif values["ActiveState"] == "active" or values["MainPID"] != "0":
+            service = "running"
+        elif values == {"LoadState": "not-found", "ActiveState": "inactive", "MainPID": "0"}:
+            service = "absent"
+        else:
+            service = "present"
         files = [Path(p) for p in ("/etc/systemd/system/" + unit, "/etc/axivow", "/opt/axivow", "/var/lib/axivow")]
         helpers = Path(".config/systemd/user/axivow-agent-helper.service")
     else:
         checked("launchctl", "print", "system")
         result = run("launchctl", "print", "system/com.axivow.agent")
-        service_absent = result.returncode != 0 and "Could not find service" in result.stderr
+        service = ("present" if result.returncode == 0 else
+                   "absent" if "Could not find service" in result.stderr else "query_failed")
         files = [Path(p) for p in ("/Library/LaunchDaemons/com.axivow.agent.plist", "/etc/axivow", "/opt/axivow", "/Library/Application Support/Axivow")]
         helpers = Path("Library/LaunchAgents/com.axivow.agent.helper.plist")
     import pwd
     files.extend(Path(u.pw_dir) / helpers for u in pwd.getpwall() if u.pw_dir.startswith("/"))
     # Linux comm includes deleted executables and can truncate the helper name.
     # Use a prefix so neither case can be mistaken for absence.
-    processes = checked("ps", "-axo", "comm=").splitlines()
-    return service_absent, not any(Path(p.strip()).name.startswith(("axivow-agent", "axivow-launch")) for p in processes), files
+    try:
+        processes = checked("ps", "-axo", "comm=").splitlines()
+    except (RuntimeError, subprocess.SubprocessError, OSError):
+        return service, "query_failed", files
+    running = any(Path(p.strip()).name.startswith(("axivow-agent", "axivow-launch")) for p in processes)
+    return service, "running" if running else "absent", files
 
 
 def windows_checks():
@@ -66,14 +78,21 @@ $processes = @(Get-CimInstance Win32_Process | Where-Object { ($_.Name -like 'ax
 $tasks = @(Get-ScheduledTask | Where-Object { $_.TaskName -like 'AxivowAgent*' })
 @{service=($service.Count -eq 0 -and $tasks.Count -eq 0); processes=($processes.Count -eq 0)} | ConvertTo-Json -Compress
 """))
-    return checks["service"], checks["processes"], [Path(r"C:\Program Files\Axivow"), Path(r"C:\ProgramData\Axivow")]
+    return ("absent" if checks["service"] else "present",
+            "absent" if checks["processes"] else "running",
+            [Path(r"C:\Program Files\Axivow"), Path(r"C:\ProgramData\Axivow")])
 
 
-def evidence(target, observed_at, service_absent, processes_absent, paths):
-    if not service_absent or not processes_absent or not all(absent(p) for p in paths):
-        raise RuntimeError("service, process, or file absence not established (files may await reboot)")
-    return {**target, "observed_at": observed_at, "service": "absent", "processes": "absent",
-            "files": "absent", "source": "operator_os_postcheck"}
+def evidence(target, observed_at, service, processes, paths):
+    keys = ("action_id", "endpoint_id", "installation_id", "os", "delivered_at", "state_version")
+    # GET also returns platform metadata, which does not belong in an observation.
+    try:
+        files = "absent" if all(absent(p) for p in paths) else "present"
+    except OSError:
+        files = "query_failed"
+    return {**{key: target[key] for key in keys}, "observed_at": observed_at,
+            "service": service, "processes": processes, "files": files,
+            "source": "operator_os_postcheck"}
 
 
 def main():

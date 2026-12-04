@@ -16,7 +16,16 @@ func (s *Store) RecordHeartbeat(ctx context.Context, orgID, endpointID string, h
 		hb.SpoolDepth = 0
 	}
 	// 组织与端点联合过滤，心跳只能更新本组织内的目标端点。
-	if _, err := s.pool.Exec(ctx, `
+	// Lock endpoint before installation, as endpoint-wide revocation does.
+	// Both timestamps are committed only while the stream credential is active.
+	tag, err := s.pool.Exec(ctx, `
+WITH endpoint AS (SELECT id FROM endpoints WHERE organization_id = $4 AND id = $5 FOR UPDATE),
+ installation AS (
+    UPDATE agent_installations SET agent_version = COALESCE(NULLIF($6, ''), agent_version),
+        last_seen_at = now(), last_heartbeat_at = now()
+    WHERE endpoint_id = (SELECT id FROM endpoint) AND organization_id = $4
+        AND installation_id = $7 AND token_hash = $8 RETURNING endpoint_id
+ )
 UPDATE endpoints
 SET status = CASE
       WHEN status = 'uninstall_lost' THEN 'uninstalling'
@@ -24,15 +33,22 @@ SET status = CASE
       ELSE $1 END,
     policy_version = $2, spool_depth = $3,
     last_heartbeat_at = now(), last_seen_at = now()
-WHERE organization_id = $4 AND id = $5`,
-		string(hb.Status), hb.PolicyVersion, hb.SpoolDepth, orgID, endpointID,
-	); err != nil {
+WHERE id = (SELECT id FROM endpoint)
+  AND ($7 = '' OR id = (SELECT endpoint_id FROM installation))`, string(hb.Status), hb.PolicyVersion, hb.SpoolDepth, orgID, endpointID,
+		hb.AgentVersion, hb.InstallationID, hb.TokenHash)
+	if err != nil {
 		return err
+	}
+	if hb.InstallationID != "" {
+		if tag.RowsAffected() != 1 {
+			return inventory.ErrNotFound
+		}
+		return nil
 	}
 	if hb.AgentVersion == "" {
 		return nil
 	}
-	_, err := s.pool.Exec(ctx, `
+	_, err = s.pool.Exec(ctx, `
 UPDATE agent_installations SET agent_version = $1, last_seen_at = now()
 WHERE organization_id = $2 AND endpoint_id = $3`,
 		hb.AgentVersion, orgID, endpointID)

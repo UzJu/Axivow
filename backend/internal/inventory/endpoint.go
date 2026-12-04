@@ -72,10 +72,12 @@ type Endpoint struct {
 // EndpointHeartbeat 是 Agent 心跳上报的观测字段。策略版本和 spool 深度
 // 由 Agent 自行上报，服务端只负责落库，不据此推断安全状态。
 type EndpointHeartbeat struct {
-	Status        EndpointStatus
-	AgentVersion  string
-	PolicyVersion string
-	SpoolDepth    int64
+	InstallationID string
+	TokenHash      string
+	Status         EndpointStatus
+	AgentVersion   string
+	PolicyVersion  string
+	SpoolDepth     int64
 }
 
 // EndpointFilter narrows the endpoint listing.
