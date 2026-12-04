@@ -62,6 +62,11 @@ func (a *App) currentRun(rec agentruntime.EventRecord) string {
 	}
 	key := rec.AgentProduct + "\x00" + osUser + "\x00" + instance + "\x00" + rec.NativeSessionID
 
+	legacyKey := key
+	if rec.AgentProduct == "claude-code" && rec.LaunchImage != nil && rec.LaunchImage.InstanceID != "" {
+		key += "\x00" + rec.LaunchImage.InstanceID
+	}
+
 	a.runMu.Lock()
 	defer a.runMu.Unlock()
 	if a.runByID == nil {
@@ -69,7 +74,9 @@ func (a *App) currentRun(rec agentruntime.EventRecord) string {
 	}
 	now := time.Now().UTC()
 	if opensRun(rec.NativeEventName) {
-		a.runByID[key] = encodeRunValue("run-"+newRunID(), now)
+		value := encodeRunValue("run-"+newRunID(), now)
+		a.runByID[key] = value
+		a.runByID[legacyKey] = value
 	} else if value, ok := a.runByID[key]; ok {
 		// 刷新 lastSeen，让 LRU 淘汰真正最久未出现的会话。
 		runID, _ := decodeRunValue(value)

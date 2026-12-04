@@ -106,7 +106,6 @@ func normalize(e HookEvent, instanceID string) adapter.RuntimeEvent {
 
 	return adapter.RuntimeEvent{
 		Product:             adapter.ProductID(productID),
-		ProductVersion:      e.PluginVersion,
 		AdapterVersion:      adapterVersion,
 		Surface:             adapter.Surface(surface),
 		NativeEventName:     e.Event,

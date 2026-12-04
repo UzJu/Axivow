@@ -126,7 +126,6 @@ func normalize(event BridgeEvent) adapter.RuntimeEvent {
 	return adapter.RuntimeEvent{
 		ID:                  id,
 		Product:             productID,
-		ProductVersion:      strings.TrimSpace(event.HarnessVersion),
 		AdapterVersion:      adapterVersion,
 		Surface:             adapter.Surface(runtime.DetectSurfaceFor(productID)),
 		NativeEventName:     event.EventName,

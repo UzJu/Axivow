@@ -378,6 +378,7 @@ export function productLabel(product?: string): string {
 }
 
 export function assetProductVersion(asset: EndpointAsset): string {
+  if (asset.metadata?.install_version_conflict === true) return '';
   const version = asset.product_version ?? asset.metadata?.product_version;
   return typeof version === 'string' ? version.trim() : '';
 }
@@ -581,7 +582,8 @@ export function groupAgents(
           .filter(Boolean),
       ),
     ];
-    group.versions = summaryVersion ? [summaryVersion] : derived;
+    group.versions =
+      group.installations.length || !summaryVersion ? derived : [summaryVersion];
   }
   return [...groups.values()].sort(
     (a, b) => groupRank(a) - groupRank(b) || a.id.localeCompare(b.id),

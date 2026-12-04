@@ -166,9 +166,20 @@ func Migrate(cfg Config, dir string) error {
 		return fmt.Errorf("获取迁移锁连接: %w", err)
 	}
 	defer lockConn.Close()
-	const lockSQL = "SELECT pg_advisory_lock(hashtext('axivow_schema_migrations')::bigint)"
-	if _, err := lockConn.ExecContext(ctx, lockSQL); err != nil {
-		return fmt.Errorf("获取迁移锁: %w", err)
+	// A blocking advisory lock statement holds a snapshot while waiting. That
+	// snapshot can block CREATE INDEX CONCURRENTLY in the current migrator.
+	const lockSQL = "SELECT pg_try_advisory_lock(hashtext('axivow_schema_migrations')::bigint)"
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var locked bool
+		if err := lockConn.QueryRowContext(ctx, lockSQL).Scan(&locked); err != nil {
+			return fmt.Errorf("acquire schema migration lock: %w", err)
+		}
+		if locked {
+			break
+		}
+		<-ticker.C
 	}
 	defer func() {
 		_, _ = lockConn.ExecContext(ctx, "SELECT pg_advisory_unlock(hashtext('axivow_schema_migrations')::bigint)")

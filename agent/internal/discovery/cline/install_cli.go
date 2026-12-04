@@ -12,66 +12,19 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
 	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
+	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
-// discoverCLIInstall 发现 npm 全局安装的 cline CLI：PATH 可执行文件与已知
-// npm/alternate 全局目录并存时合并为一个安装资产，版本优先从 package.json 读取。
+// Package roots and shims are separate evidence. A global package version
+// cannot be attributed to a PATH entry unless the entry resolves into it.
 func discoverCLIInstall(env *environment) ([]inventory.Asset, bool) {
-	complete := true
-
-	lookPath := env.opts.lookPath
+	opts := env.opts
+	lookPath := opts.lookPath
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
-	installPath := ""
-	if path, err := lookPath("cline"); err == nil && path != "" {
-		installPath = path
-	} else if err != nil && !errors.Is(err, exec.ErrNotFound) {
-		complete = false
-	}
-
-	modulePath, version, versionSource, ok := cliModuleVersion(env.opts)
-	if !ok {
-		complete = false
-	}
-	if installPath == "" {
-		if modulePath == "" {
-			return nil, complete
-		}
-		installPath = modulePath
-	}
-	if version == "" && modulePath == "" && installPath != "" {
-		if resolved := resolveNodeModule(installPath); resolved != "" {
-			modulePath = resolved
-			version, versionSource, ok = readPackageVersion(filepath.Join(resolved, "package.json"))
-			if !ok {
-				complete = false
-			}
-		}
-	}
-
-	key := "cline:install:cli:" + shortFingerprint(env.opts.Home)
-	a := newProductAsset(inventory.AssetAgent, key)
-	a.SourcePath = installPath
-	a.ProductVersion = version
-	if versionSource == "" {
-		versionSource = "unknown"
-	}
-	a.Metadata = map[string]any{
-		"surface":        "cli",
-		"command":        "cline",
-		"install_path":   installPath,
-		"module_path":    modulePath,
-		"version_source": versionSource,
-		"installation":   "npm_global",
-	}
-	return []inventory.Asset{a}, complete
-}
-
-// cliModuleVersion 依次检查 execpaths.NodeModuleRoots 给出的全局 node_modules
-// 根目录（含 npm、nvm、fnm、pnpm），不维护本地目录列表。
-// 返回的 ok=false 表示存在候选目录但 package.json 无法读取/解析。
-func cliModuleVersion(opts Options) (modulePath, version, source string, ok bool) {
+	path, err := lookPath("cline")
+	complete := err == nil || errors.Is(err, exec.ErrNotFound)
 	candidates := opts.moduleCandidates
 	if candidates == nil {
 		goos := opts.GOOS
@@ -80,31 +33,51 @@ func cliModuleVersion(opts Options) (modulePath, version, source string, ok bool
 		}
 		candidates = cliModuleCandidates(opts.Home, goos)
 	}
-	ok = true
+	resolvedModule := resolveNodeModule(path)
+	candidates = append(append([]string{}, candidates...), resolvedModule)
+	var assets []inventory.Asset
+	seen := map[string]bool{}
 	for _, dir := range candidates {
-		v, s, readable, exists := readPackageVersionIfExists(filepath.Join(dir, "package.json"))
+		if dir == "" {
+			continue
+		}
+		canonical, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				complete = false
+			}
+			continue
+		}
+		key := canonicalClineKey(canonical)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		version, source, readable, exists := readPackageVersionIfExists(filepath.Join(canonical, "package.json"))
 		if !exists {
 			continue
 		}
 		if !readable {
-			ok = false
+			complete = false
 			continue
 		}
-		return dir, v, s, ok
+		a := newProductAsset(inventory.AssetAgent, "cline:install:cli:"+shortFingerprint(key))
+		a.SourcePath, a.ProductVersion = canonical, version
+		a.Metadata = map[string]any{"surface": "cli", "command": "cline", "install_path": canonical, "canonical_install_path": canonical,
+			"version_source": source, "identity_source": "npm-manifest", "installation": "npm_global"}
+		assets = append(assets, a)
 	}
-	return "", "", "", ok
-}
-
-func readPackageVersion(path string) (version, source string, ok bool) {
-	version, source, readable, exists := readPackageVersionIfExists(path)
-	if !exists {
-		return "", "unknown", false
+	if path != "" && resolvedModule == "" {
+		a := newProductAsset(inventory.AssetAgent, "cline:install:cli:"+shortFingerprint(opts.Home))
+		a.SourcePath = path
+		a.Metadata = map[string]any{"surface": "cli", "command": "cline", "install_path": path, "identity_source": "adapter-install-location", "version_source": "unknown"}
+		assets = append(assets, a)
 	}
-	return version, source, readable
+	return assets, complete
 }
 
 func readPackageVersionIfExists(path string) (version, source string, readable, exists bool) {
-	data, err := fsread.ReadFile(path)
+	data, err := fsread.ReadFileLimit(path, 128<<10)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", "", false, false
@@ -118,13 +91,14 @@ func readPackageVersionIfExists(path string) (version, source string, readable, 
 	if err := json.Unmarshal(data, &pkg); err != nil {
 		return "", "", false, true
 	}
-	if pkg.Name != "" && pkg.Name != "cline" {
+	if pkg.Name != "cline" {
 		return "", "", false, false
 	}
-	if pkg.Version == "" {
+	version = agentruntime.VersionText(pkg.Version)
+	if version == "" {
 		return "", "unknown", true, true
 	}
-	return pkg.Version, "package_json", true, true
+	return version, "package_json", true, true
 }
 
 // cliModuleCandidates 列出可能的 cline 包目录。全局 node_modules 根目录由
@@ -140,14 +114,24 @@ func cliModuleCandidates(home, goos string) []string {
 
 // resolveNodeModule 把 npm bin 符号链接解析回 node_modules/cline 目录。
 func resolveNodeModule(path string) string {
+	if !filepath.IsAbs(path) {
+		return ""
+	}
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return ""
 	}
 	slash := filepath.ToSlash(resolved)
-	const marker = "node_modules/cline"
+	const marker = "/node_modules/cline/"
 	if i := strings.Index(slash, marker); i >= 0 {
-		return filepath.FromSlash(slash[:i+len(marker)])
+		return filepath.FromSlash(slash[:i+len(marker)-1])
 	}
 	return ""
+}
+
+func canonicalClineKey(path string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(path)
+	}
+	return path
 }

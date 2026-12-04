@@ -92,7 +92,7 @@ func TestHandleHookObservesSessionStart(t *testing.T) {
 	if rec.Fields["session_key"] != "agent:main:fixture" {
 		t.Fatalf("fields = %v", rec.Fields)
 	}
-	if rec.ProductVersion != "2026.10.9" || rec.AdapterVersion == "" {
+	if rec.ProductVersion != "" || rec.AdapterVersion == "" {
 		t.Fatalf("versions = %q/%q", rec.ProductVersion, rec.AdapterVersion)
 	}
 }

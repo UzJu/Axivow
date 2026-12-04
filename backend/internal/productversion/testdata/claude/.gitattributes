@@ -1,0 +1,4 @@
+# Detached OpenPGP signatures cover the exact manifest bytes.
+/manifest.json -text
+/manifest.json.sig -text
+/claude-code.asc -text

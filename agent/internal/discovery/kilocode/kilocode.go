@@ -62,7 +62,6 @@ func Scan(home string, workspaces []string) inventory.Snapshot {
 func ScanWithOptions(opts Options) inventory.Snapshot {
 	return scan(opts.Home, opts.Workspaces, prober{
 		lookPath:          exec.LookPath,
-		detectVersion:     adapterkilocode.DetectVersionAt,
 		packageVersion:    installPackageVersion,
 		globalConfigDir:   adapterkilocode.GlobalConfigDir,
 		installCandidates: installCandidates,
@@ -73,20 +72,9 @@ func ScanWithOptions(opts Options) inventory.Snapshot {
 // installPackageVersion 优先读取安装自带的 package.json；Node CLI 在守护进程
 // PATH 缺少 node 时无法执行 --version，但包元数据仍可读。二进制不是符号链接时
 // 再按已知包名查全局 node_modules。
-func installPackageVersion(home, binaryPath string) (string, string) {
-	version, _, reason := packagejson.VersionFromBinary(binaryPath)
-	if version != "" {
-		return version, ""
-	}
-	if v, _, why := packagejson.VersionFromNodeModules(home, "@kilocode/cli"); v != "" {
-		return v, ""
-	} else if why != "" && reason == "" {
-		reason = why
-	}
-	if reason == "" {
-		reason = "未找到 @kilocode/cli 的 package.json"
-	}
-	return "", reason
+func installPackageVersion(_ string, binaryPath string) (string, string) {
+	version, _, reason := packagejson.VersionFromBinary(binaryPath, "@kilocode/cli")
+	return version, reason
 }
 
 func scan(home string, workspaces []string, p prober) inventory.Snapshot {
@@ -187,8 +175,7 @@ func discoverInstall(home string, p prober) ([]inventory.Asset, bool) {
 	if p.packageVersion != nil {
 		version, reason = p.packageVersion(home, path)
 	}
-	if version == "" {
-		// 包元数据不可用时才执行 --version；执行失败保留明确原因。
+	if version == "" && p.detectVersion != nil {
 		execVersion, execReason := p.detectVersion(path)
 		if execVersion != "" {
 			version, reason = execVersion, ""
@@ -202,13 +189,14 @@ func discoverInstall(home string, p prober) ([]inventory.Asset, bool) {
 	}
 	if version == "" {
 		if reason == "" {
-			reason = "无法从 package.json 或 kilo/kilocode --version 取得版本"
+			reason = "缺少与入口关联的 Kilo 包清单"
 		}
 		a.Metadata["version_error"] = reason
 		a.Confidence = 0.5
 		return []inventory.Asset{a}, false
 	}
 	a.ProductVersion = version
+	a.Metadata["version_source"] = "npm-manifest"
 	return []inventory.Asset{a}, true
 }
 

@@ -361,7 +361,10 @@ export default function EndpointsPage() {
 
   const openInventory = async (id: string, syncUrl = true) => {
     const request = ++inventoryRequest.current;
-    if (syncUrl) setEndpointParam(id);
+    if (syncUrl) {
+      openedParam.current = id;
+      setEndpointParam(id);
+    }
     setInventory(null);
     setInventoryOpen(true);
     setInventoryLoading(true);

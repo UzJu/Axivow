@@ -136,7 +136,7 @@ func TestLocalUninstallAuthorizationIsolatedPostgres(t *testing.T) {
 	}
 	user := identity.CreateUser{Username: "fixture-admin", Role: identity.RolePlatformAdmin, PasswordHash: passwordHash}
 	role := identity.Role{Name: user.Role, DisplayName: "Fixture admin", Permissions: identity.PermissionsFor(user.Role)}
-	if err := store.Bootstrap(ctx, identity.Organization{ID: org, Name: "local-uninstall-" + org}, []identity.Role{role}, user); err != nil {
+	if err := store.Bootstrap(ctx, identity.Organization{ID: org, Name: "local-uninstall-" + org}, []identity.Role{role, {Name: identity.RoleViewer, DisplayName: "Fixture viewer", Permissions: identity.PermissionsFor(identity.RoleViewer)}}, user); err != nil {
 		t.Fatal(err)
 	}
 	seeded, err := store.GetUserByUsername(ctx, org, user.Username)
