@@ -35,7 +35,10 @@ export async function getInitialState(): Promise<{
     return undefined;
   };
   const { location } = history;
-  if (![loginPath, changePasswordPath].includes(location.pathname)) {
+  // 反向代理对目录路由补斜杠（/user/login/），精确比较会误判为普通页面并触发
+  // /auth/me 401 跳转链，导致登录页反复重定向、登录后不跳转。
+  const pathname = location.pathname.replace(/\/+$/, '') || '/';
+  if (![loginPath, changePasswordPath].includes(pathname)) {
     const currentUser = await fetchUserInfo();
     return { fetchUserInfo, currentUser };
   }

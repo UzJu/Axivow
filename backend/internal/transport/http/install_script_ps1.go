@@ -8,6 +8,17 @@ const installScriptPS1 = `# Axivow Agent 一键安装（Windows，管理员 Powe
 #       回显读取。重装时先校验既有身份令牌，失效才提示重新输入注册码并备份旧身份
 #       目录。部署配置了发布公钥时校验签名，否则仅做 SHA-256 校验并在输出中说明。
 $ErrorActionPreference = 'Stop'
+# 交互终端下隐藏回显读取；标准输入被重定向（自动化安装）时从 stdin 读取一行。
+# 注册码始终只经 stdin 管道交给 enroll，不进入命令行参数或环境变量。
+function Read-EnrollmentCode {
+  if ([Console]::IsInputRedirected) {
+    $line = [Console]::In.ReadLine()
+    if ($line) { return $line }
+    return ''
+  }
+  $secure = Read-Host '请粘贴一次性注册码（控制台生成）' -AsSecureString
+  return [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+}
 $Base = '%[1]s'
 $AgentBase = '%[2]s'
 $GrpcAddr = '%[3]s'
@@ -159,8 +170,7 @@ if ((Test-Path -LiteralPath $tokenPath) -and (Test-Path -LiteralPath $installati
     Write-Host '==> 令牌有效，跳过注册（仅升级）'
   } else {
     Write-Warning '既有设备身份令牌已被控制面拒绝（过期、撤销或端点已删除）。'
-    $secure = Read-Host '请粘贴一次性注册码（控制台生成）' -AsSecureString
-    $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+    $plain = Read-EnrollmentCode
     if (-not $plain) { throw '未提供注册码，无法重新注册' }
     $backup = Join-Path $StateDir ('identity.bak.' + (Get-Date -Format 'yyyyMMddHHmmss'))
     Move-Item -LiteralPath $identityPath -Destination $backup -ErrorAction Stop
@@ -176,8 +186,7 @@ if ((Test-Path -LiteralPath $tokenPath) -and (Test-Path -LiteralPath $installati
   }
 } else {
   Write-Host '==> 注册（令牌仅保存在端点本机）'
-  $secure = Read-Host '请粘贴一次性注册码（控制台生成）' -AsSecureString
-  $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+  $plain = Read-EnrollmentCode
   if (-not $plain) { throw '未提供注册码' }
   $plain | & $targetExe enroll --config $ConfigPath
   if ($LASTEXITCODE -ne 0) { throw '注册失败' }
