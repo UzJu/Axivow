@@ -424,7 +424,7 @@ GET /api/v1/endpoints?unassigned=true&limit=10
 ```
 
 - 未登记时 `owner` 为 `null`；`owner.account` 可为空串。
-- `q` 搜索同时匹配主机名、资产、部门路径、用户名与账号。
+- `q` 搜索同时匹配主机名、资产、用户名与账号；部门路径通过 `department_id` 筛选，不并入 `q`。
 - 为兼容旧客户端，`group_id` 字段暂时保留，值与 `department.id` 相同。
 
 ## 9. 审计
