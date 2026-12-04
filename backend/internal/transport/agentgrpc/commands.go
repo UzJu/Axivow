@@ -122,19 +122,11 @@ func (s *Server) applyUninstallResult(ctx context.Context, inst inventory.AgentI
 	case runtime.ActionAcknowledged, runtime.ActionExecuting:
 		endpointStatus = inventory.EndpointUninstalling
 	case runtime.ActionSucceeded, runtime.ActionVerified:
-		proof := result.GetEvidence()
-		if status != runtime.ActionVerified || result.GetPartial() ||
-			result.GetEffectStatus() != agentv1.EffectStatus_EFFECT_STATUS_VERIFIED ||
-			result.GetDeliveredStatus() != agentv1.DeliveredStatus_DELIVERED_STATUS_DELIVERED ||
-			!proof.GetVerified() || proof.GetEvidenceType() != "uninstall_postcheck" ||
-			proof.GetSubjectType() != "endpoint" || proof.GetSubjectId() != inst.EndpointID || proof.GetVerificationSource() != "local_os_postcheck" {
-			status = runtime.ActionPartial
-			reason = "端点报告清理完成，缺少卸载后的系统核验证据"
-			endpointStatus = inventory.EndpointUninstallUnconfirmed
-		} else {
-			endpointStatus = inventory.EndpointUninstalled
-			payload = map[string]any{"kind": proof.GetEvidenceType(), "verification_source": proof.GetVerificationSource(), "endpoint_id": inst.EndpointID, "verified": true, "observed_at_unix_nano": proof.GetObservedAtUnixNano()}
-		}
+		// The reporting process cannot attest its own exit. Older agents
+		// sent verified after checking files/unit registration alone.
+		status = runtime.ActionPartial
+		reason = "端点报告清理完成，缺少服务及进程退出后的独立核验。"
+		endpointStatus = inventory.EndpointUninstallUnconfirmed
 	case runtime.ActionPartial:
 		endpointStatus = inventory.EndpointUninstallPartial
 	case runtime.ActionFailed:

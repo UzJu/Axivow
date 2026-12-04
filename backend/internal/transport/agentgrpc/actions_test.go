@@ -101,7 +101,7 @@ func TestUninstallResultRequiresDeliveryAndVerification(t *testing.T) {
 	}{
 		{"requested", runtime.ActionRequested, agentv1.ActionStatus_ACTION_STATUS_VERIFIED, true, "", runtime.ActionRequested, ""},
 		{"agent received", runtime.ActionDispatched, agentv1.ActionStatus_ACTION_STATUS_ACKNOWLEDGED, false, "", runtime.ActionAcknowledged, inventory.EndpointUninstalling},
-		{"verified", runtime.ActionAcknowledged, agentv1.ActionStatus_ACTION_STATUS_VERIFIED, true, "", runtime.ActionVerified, inventory.EndpointUninstalled},
+		{"legacy verification while process runs", runtime.ActionAcknowledged, agentv1.ActionStatus_ACTION_STATUS_VERIFIED, true, "", runtime.ActionPartial, inventory.EndpointUninstallUnconfirmed},
 		{"missing postcheck", runtime.ActionAcknowledged, agentv1.ActionStatus_ACTION_STATUS_VERIFIED, false, "", runtime.ActionPartial, inventory.EndpointUninstallUnconfirmed},
 		{"legacy success", runtime.ActionExecuting, agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED, false, "", runtime.ActionPartial, inventory.EndpointUninstallUnconfirmed},
 		{"pending remediation", runtime.ActionAcknowledged, agentv1.ActionStatus_ACTION_STATUS_PARTIAL, false, "reboot required", runtime.ActionPartial, inventory.EndpointUninstallPartial},

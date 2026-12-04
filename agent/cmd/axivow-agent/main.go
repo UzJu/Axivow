@@ -883,6 +883,13 @@ func runManageCommand(cmd string, args []string) {
 	if err := fs.Parse(args); err != nil {
 		os.Exit(2)
 	}
+	if cmd == "uninstall" {
+		if err := checkLocalUninstall(cmd); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+
 	exe, err := os.Executable()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Axivow：", err)
@@ -1056,7 +1063,7 @@ func runEnrollCommand(args []string) {
 // same app.Purge implementation as remote uninstall: stop service → restore
 // network → remove helper units and product integrations → delete white-listed
 // user files → delete machine state → delete binary. A corrupt or missing
-// config never blocks uninstall; default paths are used and reported.
+// cleanup configuration uses default paths when it cannot be read.
 func runPurgeCommand(args []string) {
 	fs := flag.NewFlagSet("purge", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -1064,6 +1071,8 @@ func runPurgeCommand(args []string) {
 	settings := fs.String("settings", "", "产品配置文件覆盖路径（Claude Code 为 settings.json）")
 	stateDirFlag := fs.String("state-dir", "", "机器级状态目录（配置不可读时用于恢复 DNS/代理/hosts 状态）")
 	dryRun := fs.Bool("dry-run", false, "只打印将删除的内容，不实际删除")
+	// The download wrapper uses this compatibility marker so older CLIs fail closed.
+	fs.Bool("require-password", false, "require the password-capable purge entry point")
 	var agents agentList
 	fs.Var(&agents, "agent", "只处理指定产品（可重复或逗号分隔；默认全部）")
 	all := fs.Bool("all", false, "处理全部已知产品")
@@ -1071,7 +1080,7 @@ func runPurgeCommand(args []string) {
 		os.Exit(2)
 	}
 	if !*dryRun {
-		if err := checkMachinePurgePrivilege(platform.HasMachineUninstallPrivilege()); err != nil {
+		if err := checkLocalUninstall("purge"); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

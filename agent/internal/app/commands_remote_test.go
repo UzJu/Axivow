@@ -2,11 +2,10 @@ package app
 
 import (
 	"context"
-	"log/slog"
+	"crypto/ed25519"
 	"testing"
 	"time"
 
-	"github.com/UzJu/Axivow/agent/internal/config"
 	"github.com/UzJu/Axivow/agent/internal/platform"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
@@ -27,23 +26,29 @@ func TestRemoteUninstallUsesUnifiedPurge(t *testing.T) {
 	}()
 
 	stopped := make(chan struct{})
-	a := &App{
-		logger:     slog.New(slog.DiscardHandler),
-		endpointID: "ep-1",
-		config: config.Config{State: config.StateConfig{
-			IdentityDir:     t.TempDir() + "/identity",
-			PolicyCacheFile: t.TempDir() + "/policy-cache.json",
-			EventSpoolFile:  t.TempDir() + "/events.jsonl",
-		}},
-		stop: func() { close(stopped) },
-	}
+	a, private := newCommandTestApp(t)
+	a.config.State.PolicyCacheFile = t.TempDir() + "/policy-cache.json"
+	a.config.State.EventSpoolFile = t.TempDir() + "/events.jsonl"
+	a.stop = func() { close(stopped) }
 	var reported []*agentv1.ActionResult
 	oldSend := sendUninstallResult
 	sendUninstallResult = func(_ *App, result *agentv1.ActionResult) {
 		reported = append(reported, result)
 	}
 	defer func() { sendUninstallResult = oldSend }()
-	a.scheduleRemoteCleanup("cmd-9")
+	command := newV3TestCommand(private, nil)
+	command.Action = agentv1.ControlAction_CONTROL_ACTION_UNINSTALL
+	command.Signature = ed25519.Sign(private, commandSignPayloadV3(command))
+	if result := a.handleCommand(command); result.Status != agentv1.ActionStatus_ACTION_STATUS_FAILED {
+		t.Fatalf("unapproved command reached cleanup: %v", result)
+	}
+	command.CommandId = "cmd-9"
+	command.Nonce = "test-approval-nonce"
+	command.ApprovalId = "fixture-approval"
+	command.Signature = ed25519.Sign(private, commandSignPayloadV3(command))
+	if result := a.handleCommand(command); result.Status != agentv1.ActionStatus_ACTION_STATUS_ACKNOWLEDGED {
+		t.Fatalf("signed, approved command was not acknowledged: %v", result)
+	}
 
 	select {
 	case opts := <-called:
@@ -61,7 +66,7 @@ func TestRemoteUninstallUsesUnifiedPurge(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("purge 完成后未停止 daemon")
 	}
-	if len(reported) != 1 || reported[0].CommandId != "cmd-9" || reported[0].Status != agentv1.ActionStatus_ACTION_STATUS_VERIFIED || !reported[0].GetEvidence().GetVerified() || reported[0].GetEvidence().GetSubjectId() != "ep-1" {
-		t.Fatalf("expected one verified result, got %v", reported)
+	if len(reported) != 1 || reported[0].CommandId != "cmd-9" || reported[0].Status != agentv1.ActionStatus_ACTION_STATUS_PARTIAL || reported[0].GetEvidence().GetVerified() {
+		t.Fatalf("expected one deferred result while the reporting process is running, got %v", reported)
 	}
 }

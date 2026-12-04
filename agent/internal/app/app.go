@@ -224,6 +224,7 @@ func (a *App) Run(ctx context.Context) error {
 	stopUpgradeDeadline := a.startUpgradeDeadline()
 	defer stopUpgradeDeadline()
 	ctx = runCtx
+	a.startUninstallDenialIngress(ctx)
 	a.logFullDiskAccess()
 	// The helper cannot reach the Backend itself: the daemon keeps the token and
 	// publishes session risk to the shared cache the helper reads per hook.
@@ -622,6 +623,7 @@ func (a *App) runOffline(ctx context.Context) error {
 		defer bg.Done()
 		a.discoveryLoop(ctx, nil)
 	}()
+	a.startUninstallDenialIngress(ctx)
 	a.logger.Info("Agent 以离线模式运行：不连接 Backend；资产写入 assets-snapshot.json，事件写入本地 spool",
 		"installation_id", id, "event_spool", a.config.EventSpoolPath())
 	<-ctx.Done()

@@ -39,7 +39,7 @@ func PurgeInstallDir() (removed, scheduled []string, failures map[string]error) 
 }
 
 // UnregisterRunningService removes persistent registration without stopping the
-// reporting daemon. The daemon exits after reporting.
+// reporting daemon. Its exit is pending until after its final report.
 func UnregisterRunningService() (bool, error) {
 	if _, err := os.Lstat(systemdUnitPath); err != nil {
 		if os.IsNotExist(err) {
@@ -62,7 +62,7 @@ func UnregisterRunningService() (bool, error) {
 		}
 		return false, err
 	}
-	return false, nil
+	return true, nil
 }
 
 func FinishUnregisterRunningService() error { return nil }
