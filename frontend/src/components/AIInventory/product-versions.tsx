@@ -16,6 +16,8 @@ const sourceLabels: Record<string, string> = {
   'claude-hook-tool-transcript': 'Claude Hook 与当次工具记录',
   'claude-npm-manifest': 'Claude npm 包清单',
   'claude-vscode-manifest': 'Claude VS Code 扩展清单',
+  'claude-linux-proc-exe': 'Linux 进程映像与 Anthropic 签名发行清单',
+  'claude-macos-proc-image': 'macOS 进程映像与 Anthropic 签名发行清单',
   'claude-windows-mapped-image': 'Windows 启动映像与 Anthropic 签名',
   'claude-signed-release-manifest': 'Anthropic 签名发行清单与文件摘要',
   'unverified-claude-native-layout': 'Claude 安装目录，身份未验证',
