@@ -19,7 +19,7 @@ type DepartmentOption = {
 function departmentOptions(departments: Department[]): DepartmentOption[] {
   const toOption = (node: ReturnType<typeof buildTree>[number]): DepartmentOption => ({
     value: node.id,
-    title: pathLabel(node),
+    title: node.name,
     children: node.children.length
       ? node.children.map(toOption)
       : undefined,

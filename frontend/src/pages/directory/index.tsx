@@ -1,5 +1,7 @@
 import {
   ApartmentOutlined,
+  BranchesOutlined,
+  DesktopOutlined,
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
@@ -130,7 +132,7 @@ function toSelectData(
 ): TreeSelectNode[] {
   return nodes.map((node) => ({
     value: node.id,
-    title: pathLabel(node),
+    title: node.name,
     disabled: disabledIds.has(node.id),
     children: node.children.length
       ? toSelectData(node.children, disabledIds)
@@ -230,7 +232,8 @@ function DirectEndpointsSection({
     {
       title: 'Agent 版本',
       width: 110,
-      render: (_: unknown, row: EndpointRow) => row.agent_version || '—',
+      render: (_: unknown, row: EndpointRow) =>
+        row.agent_version ? `v${row.agent_version}` : '—',
     },
     ...(canUpdate
       ? [
@@ -331,7 +334,8 @@ function UnassignedView({
     {
       title: 'Agent 版本',
       width: 110,
-      render: (_: unknown, row: EndpointRow) => row.agent_version || '—',
+      render: (_: unknown, row: EndpointRow) =>
+        row.agent_version ? `v${row.agent_version}` : '—',
     },
     ...(canUpdate
       ? [
@@ -849,6 +853,15 @@ export default function DirectoryPage() {
   const openMove = () =>
     setFormState({ mode: 'move', current: selectedDept });
 
+  const assignedCount = departments.reduce(
+    (total, item) => total + item.direct_endpoint_count,
+    0,
+  );
+  const maxDepth = departments.reduce(
+    (max, item) => Math.max(max, item.path?.length ?? 1),
+    0,
+  );
+
   const crumbItems = selectedDept
     ? (selectedDept.path?.length
         ? selectedDept.path
@@ -865,11 +878,6 @@ export default function DirectoryPage() {
         icon={<ApartmentOutlined />}
         title="组织目录"
         subtitle="维护企业部门树，并把终端归属到部门；归属只用于组织治理与筛选，不改变权限。"
-        meta={
-          <span>
-            共 {departments.length} 个部门 · 未归属终端 {unassignedCount} 台
-          </span>
-        }
         actions={
           canUpdate ? (
             <Button
@@ -896,6 +904,47 @@ export default function DirectoryPage() {
             </Button>
           }
         />
+      ) : null}
+
+      {!error && (departments.length > 0 || unassignedCount > 0) ? (
+        <div className="directory-summary">
+          <div className="directory-stat">
+            <span>
+              <ApartmentOutlined /> 部门
+            </span>
+            <b>
+              {departments.length}
+              <small>个</small>
+            </b>
+          </div>
+          <div className="directory-stat">
+            <span>
+              <DesktopOutlined /> 已归属终端
+            </span>
+            <b>
+              {assignedCount}
+              <small>台</small>
+            </b>
+          </div>
+          <div className="directory-stat">
+            <span>
+              <WarningOutlined /> 未归属终端
+            </span>
+            <b>
+              {unassignedCount}
+              <small>台</small>
+            </b>
+          </div>
+          <div className="directory-stat">
+            <span>
+              <BranchesOutlined /> 最深层级
+            </span>
+            <b>
+              {maxDepth}
+              <small>层</small>
+            </b>
+          </div>
+        </div>
       ) : null}
 
       <div className="directory-shell">

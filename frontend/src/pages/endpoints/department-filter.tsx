@@ -1,6 +1,6 @@
 import { Checkbox, Space, Switch, TreeSelect, Typography } from 'antd';
 import { useMemo } from 'react';
-import { buildTree, pathLabel } from '@/pages/directory/model';
+import { buildTree } from '@/pages/directory/model';
 import type { Department } from '@/services/axivow/departments';
 
 export type DepartmentFilterValue = {
@@ -20,7 +20,7 @@ function departmentOptions(departments: Department[]): DepartmentOption[] {
     node: ReturnType<typeof buildTree>[number],
   ): DepartmentOption => ({
     value: node.id,
-    title: pathLabel(node),
+    title: node.name,
     children: node.children.length
       ? node.children.map(toOption)
       : undefined,
@@ -74,7 +74,7 @@ export default function DepartmentFilter({
             unassigned: false,
           })
         }
-        style={{ width: 220 }}
+        style={{ width: 200 }}
       />
       {value.department_id && !value.unassigned ? (
         <Space size={4}>
