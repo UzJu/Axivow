@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # Axivow Web Console 镜像：Node 构建静态资源 → NGINX Unprivileged 提供。
 FROM node:26 AS build
 WORKDIR /src
