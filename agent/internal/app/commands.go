@@ -873,6 +873,12 @@ func (a *App) publishUninstallResult(commandID string, report PurgeReport) {
 		result.Partial = true
 		result.EffectStatus = agentv1.EffectStatus_EFFECT_STATUS_PARTIAL
 	}
+	for _, step := range report.Steps {
+		if step.Name == purgeInstallStep && step.Status == PurgeDeferred {
+			result.Evidence = &agentv1.ActionEvidence{EvidenceType: "uninstall_pending_reboot"}
+			result.Reason += "（已登记重启后删除）"
+		}
+	}
 	sendUninstallResult(a, result)
 }
 

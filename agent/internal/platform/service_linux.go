@@ -43,7 +43,8 @@ func PurgeInstallDir() (removed, scheduled []string, failures map[string]error) 
 func UnregisterRunningService() (bool, error) {
 	if _, err := os.Lstat(systemdUnitPath); err != nil {
 		if os.IsNotExist(err) {
-			return false, ErrNotInstalled
+			// systemd can still have the unit loaded even when its file vanished.
+			return true, ErrNotInstalled
 		}
 		return false, err
 	}
@@ -65,7 +66,11 @@ func UnregisterRunningService() (bool, error) {
 	return true, nil
 }
 
-func FinishUnregisterRunningService() error { return nil }
+func FinishUnregisterRunningService() error {
+	// Waiting for stop from inside the service's own cgroup can deadlock:
+	// systemd is waiting for this process. Explicit stop suppresses Restart=always.
+	return runServiceCommand("systemctl", "--no-block", "stop", "axivow-agent.service")
+}
 
 // RemoveService 停止、禁用并删除 Axivow systemd 单元，返回真实错误。
 func RemoveService() error {

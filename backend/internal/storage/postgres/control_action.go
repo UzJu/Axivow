@@ -66,13 +66,13 @@ func (s *Store) TransitionAction(ctx context.Context, orgID, actionID string, fr
 	var currentStatus string
 	var actionType string
 	var stateVersion int64
-	var targetType, targetID, approvalGrantID string
+	var targetType, targetID, approvalGrantID, uninstallInstallation string
 	err = tx.QueryRow(ctx, `
-SELECT status, type, state_version, target_type, target_id, COALESCE(approval_grant_id::text, '')
+SELECT status, type, state_version, target_type, target_id, COALESCE(approval_grant_id::text, ''), COALESCE(uninstall_installation_id, '')
 FROM control_actions
 WHERE organization_id = $1 AND id = $2
 FOR UPDATE`, orgID, actionID).Scan(&currentStatus, &actionType, &stateVersion,
-		&targetType, &targetID, &approvalGrantID)
+		&targetType, &targetID, &approvalGrantID, &uninstallInstallation)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return runtime.Action{}, runtime.ErrNotFound
 	}
@@ -82,6 +82,18 @@ FOR UPDATE`, orgID, actionID).Scan(&currentStatus, &actionType, &stateVersion,
 	current := runtime.ActionStatus(currentStatus)
 	if !runtime.ActionStatusEquivalent(from, current) {
 		return runtime.Action{}, fmt.Errorf("%w: 当前状态 %s，期望 %s", runtime.ErrActionStateConflict, current, from)
+	}
+	canonicalTo := runtime.CanonicalActionStatus(to)
+	if actionType == "uninstall" && canonicalTo == runtime.ActionVerified {
+		if actorType != runtime.UninstallVerifierActor || actorID == "" || current == runtime.ActionVerified || targetType != "endpoint" {
+			return runtime.Action{}, runtime.ErrInvalidActionTransition
+		}
+		if err := verifyUninstallTx(ctx, tx, orgID, actionID, targetID, evidenceJSON); err != nil {
+			return runtime.Action{}, err
+		}
+	}
+	if actionType == "uninstall" && actorType == "agent" && uninstallInstallation != actorID {
+		return runtime.Action{}, runtime.ErrActionStateConflict
 	}
 	// A repeated report of the current state is an idempotent no-op: no update
 	// and no new event. The row lock is released before re-reading.
@@ -96,7 +108,6 @@ FOR UPDATE`, orgID, actionID).Scan(&currentStatus, &actionType, &stateVersion,
 			return runtime.Action{}, err
 		}
 	}
-	canonicalTo := runtime.CanonicalActionStatus(to)
 	completed := actionOutcomeCompleted(canonicalTo)
 	// nil keeps the existing result_evidence; a supplied map replaces it.
 	var evidenceParam any
@@ -154,20 +165,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
 	if actionType == "uninstall" && targetType == "endpoint" && actorType == "agent" {
 		// The action result and endpoint projection must either both commit or
 		// both roll back, including token invalidation.
-		if status, ok := evidence["endpoint_status"].(string); ok {
-			if status == "uninstalled" && (canonicalTo != runtime.ActionVerified || evidence["verified"] != true) {
-				return runtime.Action{}, runtime.ErrInvalidActionTransition
-			}
-			tag, err := tx.Exec(ctx, `UPDATE endpoints SET status = $1
+		if status, ok := evidence["endpoint_status"].(string); ok && status != "uninstalled" {
+			_, err := tx.Exec(ctx, `UPDATE endpoints SET status = $1
 WHERE organization_id = $2 AND id::text = $3 AND status NOT IN ('revoked', 'uninstalled')`, status, orgID, targetID)
 			if err != nil {
 				return runtime.Action{}, err
-			}
-			if tag.RowsAffected() > 0 && status == "uninstalled" {
-				if _, err := tx.Exec(ctx, `UPDATE agent_installations SET token_hash = NULL
-WHERE organization_id = $1 AND endpoint_id::text = $2`, orgID, targetID); err != nil {
-					return runtime.Action{}, err
-				}
 			}
 		}
 	}

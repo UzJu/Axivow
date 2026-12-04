@@ -35,6 +35,10 @@ type deliveryRuntimeStore struct {
 	delivered []string
 }
 
+func (f *deliveryRuntimeStore) BindUninstallDispatch(_ context.Context, _, _, endpoint, installation string) (bool, error) {
+	return endpoint == "ep-1" && installation == endpointInst().InstallationID, nil
+}
+
 func (f *deliveryRuntimeStore) PendingActionsForEndpoint(_ context.Context, _, _ string) ([]runtime.Action, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1021,6 +1025,7 @@ func TestDeliverUninstallRequiresApprovedGrant(t *testing.T) {
 			action.Status, action.ApprovalRequestID, action.ApprovalGrantID = runtime.ActionApproved, "request-a", "grant-a"
 		}
 		srv, store, stream := deliveryTestServerWithApprovals(t, []runtime.Action{action}, []inventory.Capability{{Capability: capabilityAgentUninstall, State: "supported"}}, &fakeApprovalService{})
+		srv.signer, _ = newTestSigner(t)
 		if err := srv.deliverPending(context.Background(), &sendQueue{stream: stream}, endpointInst(), "windows", "amd64"); err != nil {
 			t.Fatal(err)
 		}

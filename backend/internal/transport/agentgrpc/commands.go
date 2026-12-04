@@ -37,7 +37,8 @@ func mapActionResultStatus(s agentv1.ActionStatus) (runtime.ActionStatus, bool) 
 	}
 }
 
-// handleActionResult records the agent-reported outcome. Uninstall requires a local OS post-check before the endpoint is marked uninstalled.
+// handleActionResult records agent reports. An independent operator supplies
+// the final uninstall evidence through the platform verification API.
 func (s *Server) handleActionResult(ctx context.Context, inst inventory.AgentInstallation, result *agentv1.ActionResult) error {
 	if result == nil || result.CommandId == "" || s.runtime == nil {
 		return nil
@@ -108,7 +109,28 @@ func (s *Server) handleActionResult(ctx context.Context, inst inventory.AgentIns
 }
 
 func (s *Server) applyUninstallResult(ctx context.Context, inst inventory.AgentInstallation, action runtime.Action, result *agentv1.ActionResult, status runtime.ActionStatus) error {
+	binding, ok := s.runtime.(interface {
+		UninstallDispatchMatches(context.Context, string, string, string) (bool, error)
+	})
+	if !ok {
+		return nil
+	}
+	bound, err := binding.UninstallDispatchMatches(ctx, inst.OrganizationID, action.ID, inst.InstallationID)
+	if err != nil || !bound {
+		return err
+	}
 	current := runtime.CanonicalActionStatus(action.Status)
+	if current == runtime.ActionApproved || current == runtime.ActionAuthorized {
+		// A frame can be answered before the delivery loop records its send.
+		if err := s.runtime.MarkActionDelivered(ctx, inst.OrganizationID, action.ID); err != nil {
+			return err
+		}
+		latest, err := s.runtime.GetAction(ctx, inst.OrganizationID, action.ID)
+		if err != nil {
+			return err
+		}
+		current = runtime.CanonicalActionStatus(latest.Status)
+	}
 	// Delivery must have passed the approval gate before the endpoint can report.
 	switch current {
 	case runtime.ActionDispatched, runtime.ActionAcknowledged, runtime.ActionExecuting, runtime.ActionSucceeded, runtime.ActionVerified, runtime.ActionPartial, runtime.ActionFailed, runtime.ActionUnsupported:
@@ -116,7 +138,6 @@ func (s *Server) applyUninstallResult(ctx context.Context, inst inventory.AgentI
 		return nil
 	}
 	var endpointStatus inventory.EndpointStatus
-	var payload map[string]any
 	reason := result.GetReason()
 	switch status {
 	case runtime.ActionAcknowledged, runtime.ActionExecuting:
@@ -142,11 +163,11 @@ func (s *Server) applyUninstallResult(ctx context.Context, inst inventory.AgentI
 	if current == status || !runtime.CanTransitionAction(action.Type, current, status) {
 		return nil
 	}
-	if payload == nil {
-		payload = make(map[string]any, 1)
+	payload := map[string]any{"endpoint_status": string(endpointStatus)}
+	if result.GetEvidence().GetEvidenceType() == "uninstall_pending_reboot" {
+		payload["pending_reboot"] = true
 	}
-	payload["endpoint_status"] = string(endpointStatus)
-	_, err := s.runtime.TransitionAction(ctx, inst.OrganizationID, action.ID, current, status, "agent", inst.InstallationID, reason, payload)
+	_, err = s.runtime.TransitionAction(ctx, inst.OrganizationID, action.ID, current, status, "agent", inst.InstallationID, reason, payload)
 	return err
 }
 

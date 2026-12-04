@@ -350,8 +350,10 @@ func (p *purger) machineStateStep() PurgeStepResult {
 	return PurgeStepResult{Name: name, Status: PurgeOK, Artifacts: artifacts}
 }
 
+const purgeInstallStep = "删除 Agent 二进制与安装目录"
+
 func (p *purger) installStep() PurgeStepResult {
-	name := "删除 Agent 二进制与安装目录"
+	name := purgeInstallStep
 	if !p.opts.DryRun && (p.opts.InstallPurge != nil || p.usePlatformInstallPurge()) {
 		// 运行中的 exe 无法自删；由平台登记重启后删除并逐项报告。
 		purge := p.opts.InstallPurge

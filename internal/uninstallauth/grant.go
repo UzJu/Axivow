@@ -16,6 +16,14 @@ const Lifetime = 30 * time.Second
 
 func ValidOperation(op string) bool { return op == "purge" || op == "uninstall" }
 
+func ValidDenialReason(reason string) bool {
+	switch reason {
+	case "os_admin_required", "authorization_unavailable", "credentials_missing", "cancelled", "credentials_denied", "invalid_authorization":
+		return true
+	}
+	return false
+}
+
 func ValidNonce(nonce string) bool {
 	b, err := hex.DecodeString(nonce)
 	return err == nil && len(b) == 32

@@ -37,7 +37,7 @@ func checkLocalUninstall(operation string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	elevated := platform.HasMachineUninstallPrivilege()
-	reason := localUninstallDenial(ctx, elevated, operation, loadUninstallTarget, promptUninstallCredentials, requestUninstallGrant)
+	reason := localUninstallDenial(ctx, elevated, operation, loadUninstallTarget, promptUninstallCredentials, requestUninstallGrant, rand.Reader)
 	if reason == "" {
 		return nil
 	}
@@ -96,6 +96,7 @@ func localUninstallDenial(ctx context.Context, elevated bool, operation string,
 	load func() (uninstallTarget, error),
 	prompt func(context.Context) (string, []byte, string),
 	exchange func(context.Context, uninstallTarget, uninstallauth.Request) (uninstallauth.Grant, string),
+	entropy io.Reader,
 ) string {
 	if !elevated {
 		return "os_admin_required"
@@ -119,7 +120,9 @@ func localUninstallDenial(ctx context.Context, elevated bool, operation string,
 		return "cancelled"
 	}
 	var nonce [32]byte
-	rand.Read(nonce[:])
+	if _, err := io.ReadFull(entropy, nonce[:]); err != nil {
+		return "authorization_unavailable"
+	}
 	req := uninstallauth.Request{Target: uninstallauth.Target{
 		Organization: target.identity.OrganizationID, Installation: target.identity.InstallationID,
 		TokenHash: uninstallauth.TokenHash(target.identity.AgentToken), Operation: operation, Nonce: hex.EncodeToString(nonce[:]),
