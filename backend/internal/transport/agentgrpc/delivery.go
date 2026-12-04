@@ -574,6 +574,10 @@ func (s *Server) deliverPending(ctx context.Context, out *sendQueue, inst invent
 		// Server without an approval service keeps the legacy path (tests and
 		// capability-unaware deployments); production always injects one.
 		var approvalGrantID, approvalParamsHash string
+		if a.Type == "uninstall" && (s.approvals == nil || a.ApprovalGrantID == "") {
+			logWithheldOnce(s.logger, a, "卸载需要有效审批授权", "")
+			continue
+		}
 		if s.approvals != nil &&
 			(strings.TrimSpace(a.ApprovalRequestID) != "" || strings.TrimSpace(a.ApprovalGrantID) != "") {
 			grantID, paramsHash, reason := s.checkApprovalGrant(ctx, inst.OrganizationID, a)

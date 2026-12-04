@@ -1013,3 +1013,24 @@ func TestDeliverPendingAgentTargetStillRequiresCapability(t *testing.T) {
 		t.Fatal("agent 动作应保持 pending")
 	}
 }
+
+func TestDeliverUninstallRequiresApprovedGrant(t *testing.T) {
+	for _, approved := range []bool{false, true} {
+		action := runtime.Action{ID: "uninstall-a", OrganizationID: "org-1", Type: "uninstall", TargetType: "endpoint", TargetID: "ep-1", Status: runtime.ActionRequested}
+		if approved {
+			action.Status, action.ApprovalRequestID, action.ApprovalGrantID = runtime.ActionApproved, "request-a", "grant-a"
+		}
+		srv, store, stream := deliveryTestServerWithApprovals(t, []runtime.Action{action}, []inventory.Capability{{Capability: capabilityAgentUninstall, State: "supported"}}, &fakeApprovalService{})
+		if err := srv.deliverPending(context.Background(), &sendQueue{stream: stream}, endpointInst(), "windows", "amd64"); err != nil {
+			t.Fatal(err)
+		}
+		frames := stream.sentFrames()
+		if !approved {
+			if len(frames) != 0 || len(store.deliveredIDs()) != 0 {
+				t.Fatalf("unauthorized uninstall was delivered: %v", frames)
+			}
+		} else if len(frames) != 1 || frames[0].GetCommand().GetAction() != agentv1.ControlAction_CONTROL_ACTION_UNINSTALL || frames[0].GetCommand().GetApprovalId() != "grant-a" || len(store.deliveredIDs()) != 1 {
+			t.Fatalf("authorized uninstall not dispatched: %v", frames)
+		}
+	}
+}

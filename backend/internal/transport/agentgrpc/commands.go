@@ -37,9 +37,7 @@ func mapActionResultStatus(s agentv1.ActionStatus) (runtime.ActionStatus, bool) 
 	}
 }
 
-// handleActionResult records the agent-reported outcome. A command is never
-// marked succeeded unless the agent reports SUCCEEDED, and an uninstall only
-// moves the endpoint to uninstalled after that explicit confirmation.
+// handleActionResult records the agent-reported outcome. Uninstall requires a local OS post-check before the endpoint is marked uninstalled.
 func (s *Server) handleActionResult(ctx context.Context, inst inventory.AgentInstallation, result *agentv1.ActionResult) error {
 	if result == nil || result.CommandId == "" || s.runtime == nil {
 		return nil
@@ -69,6 +67,9 @@ func (s *Server) handleActionResult(ctx context.Context, inst inventory.AgentIns
 	// success channel for them.
 	if action.Type == "upgrade" {
 		return nil
+	}
+	if action.Type == "uninstall" {
+		return s.applyUninstallResult(ctx, inst, action, result, status)
 	}
 	// An Agent acknowledgement proves the command reached the endpoint even if
 	// the delivery loop has not yet committed MarkActionDelivered. Record that
@@ -103,28 +104,58 @@ func (s *Server) handleActionResult(ctx context.Context, inst inventory.AgentIns
 	if action.Type == "recover" {
 		return s.applyRecoverResult(ctx, inst, action, result, status)
 	}
-	if action.Type != "uninstall" || s.inventory == nil {
-		return nil
-	}
-	switch result.Status {
-	case agentv1.ActionStatus_ACTION_STATUS_ACKNOWLEDGED:
-		// 受理只表示清理开始。Agent 在 purge 结束后还会回报 succeeded 或 failed。
-		return s.inventory.SetEndpointStatus(ctx, inst.OrganizationID, inst.EndpointID, inventory.EndpointUninstalling)
-	case agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED:
-		// SetEndpointStatus also clears the installation token for uninstalled
-		// endpoints, so a removed Agent cannot authenticate again.
-		return s.inventory.SetEndpointStatus(ctx, inst.OrganizationID, inst.EndpointID, inventory.EndpointUninstalled)
-	case agentv1.ActionStatus_ACTION_STATUS_FAILED:
-		// Partial cleanup is recoverable and must never be shown as uninstalled.
-		target := inventory.EndpointUninstallFailed
-		if uninstallPartiallyFailed(result.Reason) {
-			target = inventory.EndpointUninstallPartial
-		}
-		return s.inventory.SetEndpointStatus(ctx, inst.OrganizationID, inst.EndpointID, target)
+	return nil
+}
+
+func (s *Server) applyUninstallResult(ctx context.Context, inst inventory.AgentInstallation, action runtime.Action, result *agentv1.ActionResult, status runtime.ActionStatus) error {
+	current := runtime.CanonicalActionStatus(action.Status)
+	// Delivery must have passed the approval gate before the endpoint can report.
+	switch current {
+	case runtime.ActionDispatched, runtime.ActionAcknowledged, runtime.ActionExecuting, runtime.ActionSucceeded, runtime.ActionVerified, runtime.ActionPartial, runtime.ActionFailed, runtime.ActionUnsupported:
 	default:
-		// executing/unsupported keep the current endpoint state.
 		return nil
 	}
+	var endpointStatus inventory.EndpointStatus
+	var payload map[string]any
+	reason := result.GetReason()
+	switch status {
+	case runtime.ActionAcknowledged, runtime.ActionExecuting:
+		endpointStatus = inventory.EndpointUninstalling
+	case runtime.ActionSucceeded, runtime.ActionVerified:
+		proof := result.GetEvidence()
+		if status != runtime.ActionVerified || result.GetPartial() ||
+			result.GetEffectStatus() != agentv1.EffectStatus_EFFECT_STATUS_VERIFIED ||
+			result.GetDeliveredStatus() != agentv1.DeliveredStatus_DELIVERED_STATUS_DELIVERED ||
+			!proof.GetVerified() || proof.GetEvidenceType() != "uninstall_postcheck" ||
+			proof.GetSubjectType() != "endpoint" || proof.GetSubjectId() != inst.EndpointID || proof.GetVerificationSource() != "local_os_postcheck" {
+			status = runtime.ActionPartial
+			reason = "端点报告清理完成，缺少卸载后的系统核验证据"
+			endpointStatus = inventory.EndpointUninstallUnconfirmed
+		} else {
+			endpointStatus = inventory.EndpointUninstalled
+			payload = map[string]any{"kind": proof.GetEvidenceType(), "verification_source": proof.GetVerificationSource(), "endpoint_id": inst.EndpointID, "verified": true, "observed_at_unix_nano": proof.GetObservedAtUnixNano()}
+		}
+	case runtime.ActionPartial:
+		endpointStatus = inventory.EndpointUninstallPartial
+	case runtime.ActionFailed:
+		endpointStatus = inventory.EndpointUninstallFailed
+		if uninstallPartiallyFailed(reason) {
+			endpointStatus = inventory.EndpointUninstallPartial
+		}
+	case runtime.ActionUnsupported:
+		endpointStatus = inventory.EndpointUninstallFailed
+	default:
+		return nil
+	}
+	if current == status || !runtime.CanTransitionAction(action.Type, current, status) {
+		return nil
+	}
+	if payload == nil {
+		payload = make(map[string]any, 1)
+	}
+	payload["endpoint_status"] = string(endpointStatus)
+	_, err := s.runtime.TransitionAction(ctx, inst.OrganizationID, action.ID, current, status, "agent", inst.InstallationID, reason, payload)
+	return err
 }
 
 // applyRecoverResult propagates a recover command outcome onto the original

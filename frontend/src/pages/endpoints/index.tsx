@@ -88,6 +88,11 @@ const statusColor: Record<string, string> = {
   offline: 'default',
   revoked: 'red',
   uninstalling: 'orange',
+  uninstalled: 'green',
+  uninstall_unconfirmed: 'orange',
+  uninstall_lost: 'orange',
+  uninstall_partial: 'orange',
+  uninstall_failed: 'red',
   upgrading: 'blue',
 };
 
@@ -95,7 +100,12 @@ const statusLabels: Record<string, string> = {
   online: '在线',
   offline: '离线',
   revoked: '已撤销',
-  uninstalling: '卸载中',
+  uninstalling: '端点已收件，等待核验',
+  uninstalled: '已卸载',
+  uninstall_unconfirmed: '卸载待核验',
+  uninstall_lost: '卸载期间失联',
+  uninstall_partial: '卸载清理未完成',
+  uninstall_failed: '卸载失败',
   upgrading: '升级中',
 };
 
@@ -308,8 +318,12 @@ export default function EndpointsPage() {
     setConfirming(true);
     try {
       if (confirmAction.kind === 'uninstall') {
-        await createUninstallJob(confirmAction.id, reason);
-        message.success('卸载任务已下发，端点回报前不会变成已卸载');
+        const job = await createUninstallJob(confirmAction.id, reason);
+        message.success(
+          job.status === 'pending_approval'
+            ? '卸载请求已提交，等待审批'
+            : '卸载请求已提交',
+        );
       } else {
         await revokeEndpoint(confirmAction.id, reason);
         message.success('撤销请求已下发，端点回报前不会变成已撤销');
@@ -319,7 +333,7 @@ export default function EndpointsPage() {
     } catch {
       message.error(
         confirmAction.kind === 'uninstall'
-          ? '卸载任务下发失败'
+          ? '卸载请求提交失败'
           : '撤销请求下发失败',
       );
     } finally {
@@ -610,6 +624,11 @@ export default function EndpointsPage() {
               )}
             </ModalForm>,
           );
+        }
+        if (
+          canRevoke &&
+          !['revoked', 'uninstalled', 'uninstalling'].includes(r.status)
+        ) {
           actions.push(
             <Button
               key="uninstall"
@@ -622,7 +641,7 @@ export default function EndpointsPage() {
                   id: r.id,
                   hostname: r.hostname,
                 });
-                setConfirmReason('管理员下发卸载');
+                setConfirmReason('');
               }}
             >
               卸载
@@ -830,8 +849,8 @@ export default function EndpointsPage() {
       />
       <Modal
         open={confirmAction !== null}
-        title={confirmAction?.kind === 'revoke' ? '下发撤销' : '下发卸载任务'}
-        okText={confirmAction?.kind === 'revoke' ? '下发撤销' : '下发卸载'}
+        title={confirmAction?.kind === 'revoke' ? '下发撤销' : '申请卸载'}
+        okText={confirmAction?.kind === 'revoke' ? '下发撤销' : '提交审批'}
         cancelText="取消"
         okButtonProps={{
           danger: confirmAction?.kind === 'revoke',
@@ -846,7 +865,7 @@ export default function EndpointsPage() {
         <Typography.Paragraph>
           {confirmAction?.kind === 'revoke'
             ? `撤销「${confirmAction.hostname}」的端点身份。请求下发不等于端点已经撤销，要等端点回报后状态才会变化。`
-            : `向「${confirmAction?.hostname ?? ''}」下发卸载。任务下发不等于端点已经卸载，要等端点回报后状态才会变化。`}
+            : `申请卸载「${confirmAction?.hostname ?? ''}」。审批通过后平台发送命令，收到端点的系统核验结果后显示已卸载。`}
         </Typography.Paragraph>
         <label htmlFor="endpoint-action-reason">原因</label>
         <Input.TextArea

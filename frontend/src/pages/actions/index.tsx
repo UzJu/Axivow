@@ -108,11 +108,17 @@ const stateIcons: Record<string, ReactNode> = {
   cancelled: <StopOutlined />,
 };
 
-function stateTag(state: string) {
-  const meta = actionStateMeta[state] ?? {
-    label: state,
-    tone: 'default' as const,
-  };
+function displayedState(state: string, actionType?: string) {
+  if (actionType === 'uninstall') {
+    if (state === 'succeeded') return { label: '旧版回报，待核验', tone: 'warning' as const };
+    if (state === 'partial') return { label: '清理未完成或待核验', tone: 'warning' as const };
+    if (state === 'acknowledged') return { label: '端点已收件', tone: 'info' as const };
+  }
+  return actionStateMeta[state] ?? { label: state, tone: 'default' as const };
+}
+
+function stateTag(state: string, actionType?: string) {
+  const meta = displayedState(state, actionType);
   return (
     <StatusTag status={meta.tone} label={meta.label} icon={stateIcons[state]} />
   );
@@ -461,7 +467,7 @@ export default function ActionsPage() {
       title: '状态',
       key: 'state',
       width: 140,
-      render: (_, record) => stateTag(actionStateOf(record)),
+      render: (_, record) => stateTag(actionStateOf(record), actionTypeOf(record)),
     },
     {
       title: '审批请求',
@@ -556,10 +562,7 @@ export default function ActionsPage() {
   })();
 
   const currentMeta = current
-    ? (actionStateMeta[currentState] ?? {
-        label: currentState,
-        tone: 'default' as const,
-      })
+    ? displayedState(currentState, actionTypeOf(current))
     : null;
 
   return (
@@ -973,7 +976,7 @@ export default function ActionsPage() {
                       content: (
                         <div className={styles.eventContent}>
                           <div className={styles.eventTransition}>
-                            {stateTag(event.state)}
+                            {stateTag(event.state, actionTypeOf(current))}
                             {from ? (
                               <span className={styles.subtle}>
                                 {stateLabel(from)} → {stateLabel(event.state)}

@@ -38,6 +38,35 @@ func PurgeInstallDir() (removed, scheduled []string, failures map[string]error) 
 	return nil, nil, nil
 }
 
+// UnregisterRunningService removes persistent registration without stopping the
+// reporting daemon. The daemon exits after reporting.
+func UnregisterRunningService() (bool, error) {
+	if _, err := os.Lstat(systemdUnitPath); err != nil {
+		if os.IsNotExist(err) {
+			return false, ErrNotInstalled
+		}
+		return false, err
+	}
+	if err := runServiceCommand("systemctl", "disable", "axivow-agent.service"); err != nil {
+		return false, err
+	}
+	if err := os.Remove(systemdUnitPath); err != nil {
+		return false, err
+	}
+	if err := runServiceCommand("systemctl", "daemon-reload"); err != nil {
+		return false, err
+	}
+	if _, err := os.Lstat(systemdUnitPath); !os.IsNotExist(err) {
+		if err == nil {
+			err = fmt.Errorf("服务单元仍存在：%s", systemdUnitPath)
+		}
+		return false, err
+	}
+	return false, nil
+}
+
+func FinishUnregisterRunningService() error { return nil }
+
 // RemoveService 停止、禁用并删除 Axivow systemd 单元，返回真实错误。
 func RemoveService() error {
 	if _, err := os.Stat(systemdUnitPath); err != nil {

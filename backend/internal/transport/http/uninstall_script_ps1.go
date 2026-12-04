@@ -31,7 +31,9 @@ $UserConfig = Join-Path $env:USERPROFILE '.axivow\agent.yaml'
 
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-  throw '请以管理员身份运行 PowerShell'
+  # The local binary checks the effective OS token and spools the denial.
+  if (Test-Path -LiteralPath $ExePath) { & $ExePath purge }
+  throw '请通过 Windows 提权确认并在管理员 PowerShell 中重新运行'
 }
 
 $script:Failures = New-Object System.Collections.Generic.List[string]
@@ -119,8 +121,9 @@ if ($ExeAvailable) {
     # 配置缺失或损坏时 purge 会按平台默认路径继续，因此不能因配置不存在
     # 跳过 purge 否则防火墙/DNS 不会被恢复。
     & $ExePath purge --config $MachineConfig
-    if ($LASTEXITCODE -ne 0) { throw "axivow-agent purge 退出码 $LASTEXITCODE（部分项失败，见上方输出）" }
-    Write-Host '  purge 完成'
+    if ($LASTEXITCODE -eq 3) { Write-Warning '  purge 已登记延迟删除，请查看下面的目录检查结果' }
+    elseif ($LASTEXITCODE -ne 0) { throw "axivow-agent purge 退出码 $LASTEXITCODE（部分项失败，见上方输出）" }
+    else { Write-Host '  purge 完成' }
   } catch {
     Add-AxivowFailure '执行 purge' $_.Exception.Message
   }
@@ -189,7 +192,7 @@ Write-Host ''
 if ($script:Failures.Count -eq 0) {
   Write-Host '卸载完成：服务、计划任务、当前用户 Hook/Mods、身份与缓存已清理。'
 } else {
-  Write-Warning ("卸载完成，但有 {0} 项失败：" -f $script:Failures.Count)
+  Write-Warning ("卸载未完成，有 {0} 项失败：" -f $script:Failures.Count)
   foreach ($failure in $script:Failures) { Write-Host "  - $failure" }
   Write-Host '请按上方提示手工处理；未确认成功前不要视为已清理。'
 }

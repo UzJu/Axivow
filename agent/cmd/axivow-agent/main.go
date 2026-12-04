@@ -1070,6 +1070,12 @@ func runPurgeCommand(args []string) {
 	if err := fs.Parse(args); err != nil {
 		os.Exit(2)
 	}
+	if !*dryRun {
+		if err := checkMachinePurgePrivilege(platform.HasMachineUninstallPrivilege()); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	exe, _ := os.Executable()
 	configAbs, _ := filepath.Abs(*configPath)
 	opts := app.PurgeOptions{ConfigPath: configAbs, ExePath: exe, DryRun: *dryRun}
@@ -1130,6 +1136,9 @@ func runPurgeCommand(args []string) {
 	report.Print(os.Stdout)
 	if report.Failures() > 0 {
 		os.Exit(1)
+	}
+	if report.Deferred() > 0 {
+		os.Exit(3)
 	}
 }
 

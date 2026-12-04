@@ -89,116 +89,51 @@ func TestActionResultIgnoresActionAssignedToAnotherEndpoint(t *testing.T) {
 	}
 }
 
-func TestUninstallSucceededMarksEndpointUninstalled(t *testing.T) {
-	store := &fakeActionStore{actions: map[string]runtime.Action{
-		"cmd-1": {ID: "cmd-1", Type: "uninstall", TargetType: "endpoint", TargetID: "ep-1"},
-	}}
-	inv := &fakeStatusStore{}
-	srv := NewServer(nil, inv, nil, nil, store, nil)
-	if err := srv.handleActionResult(context.Background(), endpointInst(), &agentv1.ActionResult{
-		CommandId: "cmd-1",
-		Status:    agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED,
-	}); err != nil {
-		t.Fatalf("handleActionResult: %v", err)
-	}
-	updates := store.updateLog()
-	if len(updates) != 1 || updates[0].status != runtime.ActionSucceeded {
-		t.Fatalf("action updates = %+v", updates)
-	}
-	// SetEndpointStatus(uninstalled) is also what clears the installation token.
-	statuses := inv.recordedStatuses()
-	if len(statuses) != 1 || statuses[0] != inventory.EndpointUninstalled {
-		t.Fatalf("endpoint statuses = %+v, want [uninstalled]", statuses)
-	}
-}
-
-func TestUninstallAcknowledgedMarksUninstalling(t *testing.T) {
-	store := &fakeActionStore{actions: map[string]runtime.Action{
-		"cmd-1": {ID: "cmd-1", Type: "uninstall", TargetType: "endpoint", TargetID: "ep-1", Status: runtime.ActionSent},
-	}}
-	inv := &fakeStatusStore{}
-	srv := NewServer(nil, inv, nil, nil, store, nil)
-	if err := srv.handleActionResult(context.Background(), endpointInst(), &agentv1.ActionResult{
-		CommandId: "cmd-1",
-		Status:    agentv1.ActionStatus_ACTION_STATUS_ACKNOWLEDGED,
-	}); err != nil {
-		t.Fatalf("handleActionResult: %v", err)
-	}
-	// 受理只代表开始清理：端点显示 uninstalling，绝不显示 uninstalled。
-	if got := inv.recordedStatuses(); len(got) != 1 || got[0] != inventory.EndpointUninstalling {
-		t.Fatalf("endpoint statuses = %+v, want [uninstalling]", got)
-	}
-}
-
-func TestUninstallFollowUpAfterAcknowledgeMarksUninstalled(t *testing.T) {
-	store := &fakeActionStore{actions: map[string]runtime.Action{
-		"cmd-1": {ID: "cmd-1", Type: "uninstall", TargetType: "endpoint", TargetID: "ep-1", Status: runtime.ActionAcknowledged},
-	}}
-	inv := &fakeStatusStore{}
-	srv := NewServer(nil, inv, nil, nil, store, nil)
-	for _, status := range []agentv1.ActionStatus{
-		agentv1.ActionStatus_ACTION_STATUS_EXECUTING,
-		agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED,
-	} {
-		if err := srv.handleActionResult(context.Background(), endpointInst(), &agentv1.ActionResult{
-			CommandId: "cmd-1",
-			Status:    status,
-			Reason:    "卸载清理已完成",
-		}); err != nil {
-			t.Fatalf("handleActionResult(%s): %v", status, err)
-		}
-	}
-	if got := inv.recordedStatuses(); len(got) != 1 || got[0] != inventory.EndpointUninstalled {
-		t.Fatalf("endpoint statuses = %+v, want [uninstalled]", got)
-	}
-	action, err := store.GetAction(context.Background(), "", "cmd-1")
-	if err != nil || action.Status != runtime.ActionSucceeded {
-		t.Fatalf("action = %+v err=%v，最终应为 succeeded", action, err)
-	}
-}
-
-func TestUninstallExecutingStaysPending(t *testing.T) {
-	store := &fakeActionStore{actions: map[string]runtime.Action{
-		"cmd-1": {ID: "cmd-1", Type: "uninstall", TargetType: "endpoint", TargetID: "ep-1", Status: runtime.ActionSent},
-	}}
-	inv := &fakeStatusStore{}
-	srv := NewServer(nil, inv, nil, nil, store, nil)
-	if err := srv.handleActionResult(context.Background(), endpointInst(), &agentv1.ActionResult{
-		CommandId: "cmd-1",
-		Status:    agentv1.ActionStatus_ACTION_STATUS_EXECUTING,
-	}); err != nil {
-		t.Fatalf("handleActionResult: %v", err)
-	}
-	if got := inv.recordedStatuses(); len(got) != 0 {
-		t.Fatalf("执行中不得改变端点状态，statuses=%+v", got)
-	}
-}
-
-func TestUninstallFailedNeverMarksUninstalled(t *testing.T) {
+func TestUninstallResultRequiresDeliveryAndVerification(t *testing.T) {
 	cases := []struct {
-		reason string
-		want   inventory.EndpointStatus
+		name     string
+		initial  runtime.ActionStatus
+		status   agentv1.ActionStatus
+		proof    bool
+		reason   string
+		want     runtime.ActionStatus
+		endpoint inventory.EndpointStatus
 	}{
-		{reason: "helper cleanup failed", want: inventory.EndpointUninstallFailed},
-		{reason: "partial cleanup: hook removal failed", want: inventory.EndpointUninstallPartial},
+		{"requested", runtime.ActionRequested, agentv1.ActionStatus_ACTION_STATUS_VERIFIED, true, "", runtime.ActionRequested, ""},
+		{"agent received", runtime.ActionDispatched, agentv1.ActionStatus_ACTION_STATUS_ACKNOWLEDGED, false, "", runtime.ActionAcknowledged, inventory.EndpointUninstalling},
+		{"verified", runtime.ActionAcknowledged, agentv1.ActionStatus_ACTION_STATUS_VERIFIED, true, "", runtime.ActionVerified, inventory.EndpointUninstalled},
+		{"missing postcheck", runtime.ActionAcknowledged, agentv1.ActionStatus_ACTION_STATUS_VERIFIED, false, "", runtime.ActionPartial, inventory.EndpointUninstallUnconfirmed},
+		{"legacy success", runtime.ActionExecuting, agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED, false, "", runtime.ActionPartial, inventory.EndpointUninstallUnconfirmed},
+		{"pending remediation", runtime.ActionAcknowledged, agentv1.ActionStatus_ACTION_STATUS_PARTIAL, false, "reboot required", runtime.ActionPartial, inventory.EndpointUninstallPartial},
+		{"failed", runtime.ActionAcknowledged, agentv1.ActionStatus_ACTION_STATUS_FAILED, false, "service removal failed", runtime.ActionFailed, inventory.EndpointUninstallFailed},
+		{"partial failure", runtime.ActionAcknowledged, agentv1.ActionStatus_ACTION_STATUS_FAILED, false, "partial cleanup: hook removal failed", runtime.ActionFailed, inventory.EndpointUninstallPartial},
+		{"late ack", runtime.ActionVerified, agentv1.ActionStatus_ACTION_STATUS_ACKNOWLEDGED, false, "", runtime.ActionVerified, ""},
 	}
 	for _, tc := range cases {
-		store := &fakeActionStore{actions: map[string]runtime.Action{
-			"cmd-1": {ID: "cmd-1", Type: "uninstall", TargetType: "endpoint", TargetID: "ep-1"},
-		}}
-		inv := &fakeStatusStore{}
-		srv := NewServer(nil, inv, nil, nil, store, nil)
-		if err := srv.handleActionResult(context.Background(), endpointInst(), &agentv1.ActionResult{
-			CommandId: "cmd-1",
-			Status:    agentv1.ActionStatus_ACTION_STATUS_FAILED,
-			Reason:    tc.reason,
-		}); err != nil {
-			t.Fatalf("handleActionResult: %v", err)
-		}
-		statuses := inv.recordedStatuses()
-		if len(statuses) != 1 || statuses[0] != tc.want {
-			t.Fatalf("reason %q: statuses = %+v, want [%s]", tc.reason, statuses, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := &fakeActionStore{actions: map[string]runtime.Action{
+				"cmd-1": {ID: "cmd-1", Type: "uninstall", TargetType: "endpoint", TargetID: "ep-1", Status: tc.initial},
+			}}
+			srv := NewServer(nil, nil, nil, nil, store, nil)
+			result := &agentv1.ActionResult{CommandId: "cmd-1", Status: tc.status, Reason: tc.reason}
+			if tc.proof {
+				result.DeliveredStatus = agentv1.DeliveredStatus_DELIVERED_STATUS_DELIVERED
+				result.EffectStatus = agentv1.EffectStatus_EFFECT_STATUS_VERIFIED
+				result.Evidence = &agentv1.ActionEvidence{EvidenceType: "uninstall_postcheck", SubjectType: "endpoint", SubjectId: "ep-1", Verified: true, VerificationSource: "local_os_postcheck"}
+			}
+			if err := srv.handleActionResult(ctx, endpointInst(), result); err != nil {
+				t.Fatal(err)
+			}
+			action, err := store.GetAction(ctx, "", "cmd-1")
+			projected, _ := action.ResultEvidence["endpoint_status"].(string)
+			if err != nil || action.Status != tc.want || projected != string(tc.endpoint) {
+				t.Fatalf("action=%s projected=%s error=%v, want %s and %s", action.Status, projected, err, tc.want, tc.endpoint)
+			}
+			if tc.endpoint == inventory.EndpointUninstalled && action.ResultEvidence["verified"] != true {
+				t.Fatalf("missing OS post-check in action evidence: %v", action.ResultEvidence)
+			}
+		})
 	}
 }
 

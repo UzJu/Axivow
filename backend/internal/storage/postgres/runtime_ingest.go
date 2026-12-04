@@ -99,6 +99,9 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 
 	// 无原生 Session 的事件不推进任何会话状态。
 	for _, e := range accepted {
+		if err := recordLocalUninstallDenial(ctx, tx, orgID, e); err != nil {
+			return 0, err
+		}
 		if e.NativeSessionID != "" {
 			continue
 		}

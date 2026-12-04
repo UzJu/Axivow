@@ -151,6 +151,26 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
 	}); err != nil {
 		return runtime.Action{}, err
 	}
+	if actionType == "uninstall" && targetType == "endpoint" && actorType == "agent" {
+		// The action result and endpoint projection must either both commit or
+		// both roll back, including token invalidation.
+		if status, ok := evidence["endpoint_status"].(string); ok {
+			if status == "uninstalled" && (canonicalTo != runtime.ActionVerified || evidence["verified"] != true) {
+				return runtime.Action{}, runtime.ErrInvalidActionTransition
+			}
+			tag, err := tx.Exec(ctx, `UPDATE endpoints SET status = $1
+WHERE organization_id = $2 AND id::text = $3 AND status NOT IN ('revoked', 'uninstalled')`, status, orgID, targetID)
+			if err != nil {
+				return runtime.Action{}, err
+			}
+			if tag.RowsAffected() > 0 && status == "uninstalled" {
+				if _, err := tx.Exec(ctx, `UPDATE agent_installations SET token_hash = NULL
+WHERE organization_id = $1 AND endpoint_id::text = $2`, orgID, targetID); err != nil {
+					return runtime.Action{}, err
+				}
+			}
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return runtime.Action{}, err
 	}
