@@ -185,3 +185,19 @@
     font-size: 12px;
   }
 }
+
+// 固定列必须有实底，否则横向滚动时下层文字会透出来。
+.endpoint-table {
+  .ant-table-cell-fix-start,
+  .ant-table-cell-fix-end {
+    background: #fff;
+  }
+
+  .ant-table-cell-fix-start-shadow {
+    box-shadow: 6px 0 8px -6px rgba(31, 35, 41, 0.16);
+  }
+
+  .ant-table-cell-fix-end-shadow {
+    box-shadow: -6px 0 8px -6px rgba(31, 35, 41, 0.16);
+  }
+}

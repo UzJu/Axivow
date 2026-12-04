@@ -460,7 +460,8 @@ export default function EndpointsPage() {
     {
       title: '终端电脑',
       dataIndex: 'hostname',
-      width: 150,
+      width: 140,
+      fixed: 'left',
       render: (_, r) => (
         <Button
           type="link"
@@ -475,7 +476,8 @@ export default function EndpointsPage() {
     },
     {
       title: '用户名',
-      width: 140,
+      width: 120,
+      fixed: 'left',
       search: false,
       render: (_, r) => (
         <EndpointOwnerCell
@@ -490,7 +492,8 @@ export default function EndpointsPage() {
     },
     {
       title: '部门',
-      width: 220,
+      width: 180,
+      fixed: 'left',
       search: false,
       render: (_, r) => (
         <EndpointDepartmentCell
@@ -502,7 +505,7 @@ export default function EndpointsPage() {
     },
     {
       title: '采集覆盖',
-      width: 130,
+      width: 110,
       render: (_, r) => {
         const host = summaries.get(r.id);
         if (!host && summaryLoading) {
@@ -526,7 +529,7 @@ export default function EndpointsPage() {
     },
     {
       title: 'AI Agent',
-      width: 320,
+      width: 250,
       render: (_, r) => {
         const host = summaries.get(r.id);
         if (!host && summaryLoading) {
@@ -546,7 +549,7 @@ export default function EndpointsPage() {
     },
     {
       title: '资产总览',
-      width: 190,
+      width: 160,
       render: (_, r) => {
         const host = summaries.get(r.id);
         if (!host && summaryLoading) {
@@ -561,7 +564,7 @@ export default function EndpointsPage() {
           <span>风险</span>
         </Tooltip>
       ),
-      width: 240,
+      width: 190,
       search: false,
       render: (_, r) => {
         const host = summaries.get(r.id);
@@ -586,7 +589,7 @@ export default function EndpointsPage() {
     },
     {
       title: '模型端点',
-      width: 220,
+      width: 180,
       search: false,
       render: (_, r) => {
         const modelStatus = modelAddressStatus(
@@ -622,26 +625,26 @@ export default function EndpointsPage() {
     {
       title: '系统',
       dataIndex: 'os',
-      width: 150,
+      width: 120,
       render: (_, r) => <OSBadge os={r.os} architecture={r.architecture} />,
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: 96,
+      width: 90,
       render: (_, r) => <StatusBadge status={r.status} />,
     },
     {
       title: 'Agent 版本',
       dataIndex: 'agent_version',
-      width: 108,
+      width: 100,
       search: false,
       render: (_, r) => <AgentVersion version={r.agent_version} />,
     },
     {
       title: '目标版本',
       dataIndex: 'target_agent_version',
-      width: 130,
+      width: 110,
       search: false,
       render: (_, r) => (
         <TargetVersion actual={r.agent_version} target={r.target_agent_version} />
@@ -651,7 +654,7 @@ export default function EndpointsPage() {
       title: '最后心跳',
       dataIndex: 'last_heartbeat_at',
       valueType: 'dateTime',
-      width: 168,
+      width: 150,
       search: false,
     },
     {
@@ -661,13 +664,13 @@ export default function EndpointsPage() {
         </Tooltip>
       ),
       dataIndex: 'spool_depth',
-      width: 76,
+      width: 70,
       search: false,
     },
     {
       title: '操作',
       valueType: 'option',
-      width: 200,
+      width: 190,
       render: (_, r) => {
         const actions: ReactNode[] = [];
         if (canUpdate) {
@@ -796,7 +799,7 @@ export default function EndpointsPage() {
       <PageHeading
         icon={<DesktopOutlined />}
         title="终端资产"
-        subtitle="从电脑终端追踪 AI Agent、扩展组件与运行证据"
+        subtitle="从终端电脑追踪 AI Agent、扩展组件与运行证据；用户名与部门归属在这里维护。"
       />
       <InventoryStats
         endpoints={list.total ?? stats?.endpoints ?? 0}
@@ -818,11 +821,11 @@ export default function EndpointsPage() {
       <Space wrap className="inventory-filters">
         <Input
           aria-label="搜索终端及资产"
-          placeholder="搜索电脑、用户名、Agent、组件或路径"
+          placeholder="搜索终端、用户名、Agent 或路径"
           allowClear
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          style={{ width: 300 }}
+          style={{ width: 280 }}
         />
         <Select
           aria-label="操作系统"
@@ -834,7 +837,7 @@ export default function EndpointsPage() {
             value,
             label,
           }))}
-          style={{ width: 140 }}
+          style={{ width: 130 }}
         />
         <Select
           aria-label="终端状态"
@@ -846,7 +849,7 @@ export default function EndpointsPage() {
             value,
             label: statusLabels[value] ?? value,
           }))}
-          style={{ width: 140 }}
+          style={{ width: 130 }}
         />
         <Select
           aria-label="筛选 AI Agent"
@@ -858,7 +861,7 @@ export default function EndpointsPage() {
             value,
             label: productName(value),
           }))}
-          style={{ width: 180 }}
+          style={{ width: 160 }}
         />
         <DepartmentFilter
           departments={departments}
@@ -974,6 +977,7 @@ export default function EndpointsPage() {
         </div>
       ) : null}
       <ProTable<EndpointRow>
+        className="endpoint-table"
         headerTitle="端点"
         rowKey="id"
         search={false}
@@ -985,10 +989,12 @@ export default function EndpointsPage() {
             ? {
                 selectedRowKeys,
                 onChange: (keys) => setSelectedRowKeys(keys),
+                fixed: true,
               }
             : undefined
         }
-        scroll={{ x: 2580 }}
+        scroll={{ x: 2160 }}
+        tableAlertRender={false}
         columns={columns}
         onRow={(record) => ({
           onClick: (event) => {
