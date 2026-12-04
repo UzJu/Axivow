@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -175,5 +176,51 @@ func TestEndpointNativeClaudeEvidenceRequiresVerification(t *testing.T) {
 			a.ObservedAt == nil || a.ObservedAt.Format(time.RFC3339) != "2026-12-04T19:19:05Z" || b.Product != "unknown" || b.Version != "" || b.Location != "/home/b/claude" {
 			t.Fatalf("verified and replacement installations: %+v", body.Install)
 		}
+	}
+}
+
+type unixLaunchVersionStore struct {
+	*reviewVersionStore
+	rows []productversion.Observation
+}
+
+func (s *unixLaunchVersionStore) EndpointProductVersionsPage(context.Context, string, string, time.Time, time.Time, int, int64) (productversion.Page, error) {
+	return productversion.Page{Rows: append([]productversion.Observation(nil), s.rows...), Total: int64(len(s.rows))}, nil
+}
+
+func TestEndpointUnixLaunchClaimRequiresCurrentPlatformAndManifest(t *testing.T) {
+	at := time.Now().UTC()
+	claim := func(path, source, digest string) *productversion.LaunchClaim {
+		return &productversion.LaunchClaim{Path: path, Source: source, Release: "2.1.329", Digest: digest, Size: 377545232, ObservedAt: at}
+	}
+	versions := &unixLaunchVersionStore{reviewVersionStore: &reviewVersionStore{}, rows: []productversion.Observation{
+		{Product: "claude-code", RunID: "startup", Version: "2.1.329", LaunchClaim: claim("/first/claude", "claude-linux-proc-exe", "official-file")},
+		{Product: "claude-code", RunID: "resumed", LaunchClaim: claim("/second/claude", "claude-linux-proc-exe", "official-file")},
+		{Product: "claude-code", RunID: "wrong-image", LaunchClaim: claim("/replacement/claude", "claude-linux-proc-exe", "replacement")},
+		{Product: "claude-code", RunID: "wrong-platform", LaunchClaim: claim("/mac/claude", "claude-macos-proc-image", "official-file")},
+		{Product: "claude-code", RunID: "conflict", Version: "2.1.328", LaunchClaim: claim("/conflict/claude", "claude-linux-proc-exe", "official-file")},
+	}}
+	catalog := &nativeVersionCatalog{}
+	s := &server{runtime: versions, productVersions: catalog,
+		inventory: &orgScopedVersionInventory{fakeInventoryStore{endpoint: inventory.Endpoint{ID: "e1", OS: "linux", Architecture: "amd64"}}},
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/endpoints/e1/inventory?include_versions=true&include_probes=false&runtime_versions_page=1", nil)
+	req.SetPathValue("id", "e1")
+	req = req.WithContext(withPrincipal(req.Context(), principal{User: identity.User{OrganizationID: "org-1"}}))
+	rec := httptest.NewRecorder()
+	s.handleGetEndpointInventory(rec, req)
+	var body struct {
+		Runtime []productversion.Observation `json:"runtime_versions"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != 200 || len(body.Runtime) != 5 {
+		t.Fatalf("status %d body %s: %v", rec.Code, rec.Body, err)
+	}
+	for i, want := range []string{"/first/claude", "/second/claude", "", "", ""} {
+		if row := body.Runtime[i]; row.LaunchPath != want || (row.LaunchObservedAt != nil) != (want != "") || row.LaunchConflict != (row.RunID == "conflict") {
+			t.Fatalf("%s: %+v", row.RunID, row)
+		}
+	}
+	if body.Runtime[1].Version != "" || catalog.verified != 3 || strings.Contains(rec.Body.String(), "official-file") || strings.Contains(rec.Body.String(), "/replacement/claude") {
+		t.Fatalf("unverified evidence escaped: %s", rec.Body)
 	}
 }

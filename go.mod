@@ -8,6 +8,7 @@ require (
 	// Codex config.toml 只读解析（纯 Go、BSD-2-Clause）。
 	github.com/BurntSushi/toml v1.4.0
 	github.com/ProtonMail/go-crypto v1.5.2
+	github.com/ebitengine/purego v0.10.0
 	github.com/jackc/pgx/v5 v5.12.0
 	github.com/pressly/goose/v3 v3.29.0
 	// Skill AST 分析：tree-sitter 核心与 Python/JS/TS grammar（cgo，MIT）。
