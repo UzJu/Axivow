@@ -3,6 +3,7 @@ package runtime
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 )
@@ -25,6 +26,42 @@ func (b *EventBatch) Cursor() EventCursor { return b.cursor }
 // identity checks. It requires only read access to a user's spool.
 func ReadEventBatch(path string, cursor EventCursor, windowBytes int64) (*EventBatch, error) {
 	f, err := os.Open(path)
+	return readEventBatch(f, err, cursor, windowBytes, false)
+}
+
+// ReadUninstallDenialFallback keeps user-controlled reads inside the profile
+// and forwards only the fixed denial schema. Rotation belongs to its writer.
+func ReadUninstallDenialFallback(path string, cursor EventCursor, windowBytes int64) (*EventBatch, error) {
+	home := filepath.Dir(filepath.Dir(path))
+	root, err := os.OpenRoot(home)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	f, err := root.OpenFile(filepath.Join(".axivow", filepath.Base(path)), os.O_RDONLY|uninstallFallbackNonblock, 0)
+	batch, err := readEventBatch(f, err, cursor, windowBytes, true)
+	if batch == nil || err != nil {
+		return batch, err
+	}
+	records := batch.Records[:0]
+	for _, rec := range batch.Records {
+		reason, _ := rec.Fields["reason"].(string)
+		op, _ := rec.Fields["operation"].(string)
+		denial := UninstallDenial{ID: rec.EventID, Reason: reason, Operation: op}
+		if rec.NativeEventName == "AxivowLocalUninstallDenied" && denial.Valid() {
+			safe := denial.Record()
+			safe.ObservedAt = rec.ObservedAt
+			records = append(records, safe)
+		}
+	}
+	batch.Records = records
+	return batch, nil
+}
+
+func readEventBatch(f *os.File, err error, cursor EventCursor, windowBytes int64, regularOnly bool) (*EventBatch, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -35,6 +72,9 @@ func ReadEventBatch(path string, cursor EventCursor, windowBytes int64) (*EventB
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
+	}
+	if regularOnly && !info.Mode().IsRegular() {
+		return nil, errors.New("uninstall denial fallback is not a regular file")
 	}
 	offset := cursor.offset
 	if cursor.info == nil || !os.SameFile(cursor.info, info) {

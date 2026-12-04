@@ -333,7 +333,7 @@ Write-Host '  - 事件由各用户 Hook 写入 C:\Users\<用户>\.axivow\events.
 Write-Host '  - 可选产品（Claude Code / DeepSeek Harness 等）由 integrations.<product>.enabled 显式开启；未开启时只做只读发现。'
 Write-Host '  - DeepSeek Harness 需先由 dsh 初始化 profile，再设置 integrations.deepseek_harness.enabled=true 与 profile。'
 Write-Host '  - 其他用户需各自执行: axivow-agent.exe install --config "$env:USERPROFILE\.axivow\agent.yaml"'
-Write-Host ("  - 卸载: irm {0}/api/v1/install/uninstall-agent.ps1 | iex（会同时删除 AxivowAgentBoot 回退任务）" -f $Base)
+Write-Host ("  - 卸载: irm {0}/api/v1/install/uninstall-agent.ps1 | iex（在管理员 PowerShell 运行，按提示输入有卸载权限的平台管理员密码）" -f $Base)
 Write-Host '  - 当前制品仅做 SHA-256 校验，生产环境需补充发布签名验证。'
 Write-Host '  - 系统权限与 Hook 效果需人工验证。'
 `

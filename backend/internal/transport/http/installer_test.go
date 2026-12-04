@@ -378,65 +378,18 @@ func TestInstallerEndpointsHostPort(t *testing.T) {
 }
 
 func TestUninstallScriptPS1(t *testing.T) {
-	// 卸载脚本原样输出（不走 fmt），%USERPROFILE% 等字面量必须保持完好。
-	if strings.Contains(uninstallScriptPS1, "%!") {
-		t.Fatalf("uninstallScriptPS1 含被 fmt 破坏的转义：\n%s", uninstallScriptPS1)
-	}
-
-	required := []string{
-		// 管理员检查。
-		"Security.Principal.WindowsBuiltInRole",
-		// 服务与计划任务。
-		"Stop-Service -Name 'AxivowAgent'",
-		"sc.exe delete AxivowAgent",
-		"AxivowAgentHelper",
-		"AxivowAgentBoot",
-		"Unregister-ScheduledTask",
-		// 当前用户与机器级清理。
-		"uninstall --config $UserConfig",
-		"purge --config $MachineConfig",
-		`C:\Program Files\Axivow`,
-		`C:\ProgramData\Axivow`,
-		// 逐项汇总失败，不中断。
-		"Add-AxivowFailure",
-		"$script:Failures",
-		// 其他用户与延迟删除说明。
-		"其他用户",
-		"%USERPROFILE%",
-		"MOVEFILE_DELAY_UNTIL_REBOOT",
-		// exe/配置缺失时仍要恢复网络：purge 仅在 exe 存在时调用，配置缺失
-		// 交给 purge 的默认路径；exe 缺失时按白名单清理并尝试恢复防火墙。
-		"$ExeAvailable = Test-Path -LiteralPath $ExePath",
-		"Agent 二进制缺失",
-		"AxivowEgress-*",
-		"Axivow Egress",
-		"Remove-NetFirewallRule",
-		"ipconfig /flushdns",
-		"Add-AxivowFailure '恢复主机 DNS/代理/hosts'",
-		// 用户文件按 purge 白名单清理，绝不递归删除整个 .axivow。
-		"function Remove-AxivowUserFiles",
-		"events.jsonl",
-		"judge-bridge.json",
-		".axivow-managed.json",
-	}
-	for _, want := range required {
-		if !strings.Contains(uninstallScriptPS1, want) {
-			t.Errorf("uninstallScriptPS1 缺少 %q", want)
-		}
-	}
-
-	for _, bad := range []string{
-		"机器级配置或 Agent 二进制不存在，跳过 purge",
-		"$dir in @($InstallDir, $StateDir, (Join-Path $env:USERPROFILE '.axivow'))",
+	for _, want := range []string{
+		`& $ExePath purge --require-password --config $MachineConfig`,
+		`C:\Program Files\Axivow`, `C:\ProgramData\Axivow`, `$LASTEXITCODE -ne 0`,
 	} {
-		if strings.Contains(uninstallScriptPS1, bad) {
-			t.Errorf("uninstallScriptPS1 不应包含 %q", bad)
+		if !strings.Contains(uninstallScriptPS1, want) {
+			t.Errorf("uninstall script missing %q", want)
 		}
 	}
-
-	// 脚本经 irm | iex 执行，exit 会直接关掉用户的 PowerShell 会话。
-	if strings.Contains(uninstallScriptPS1, "exit 1") || strings.Contains(uninstallScriptPS1, "exit 0") {
-		t.Errorf("uninstallScriptPS1 不应调用 exit")
+	for _, bad := range []string{"Remove-Item", "Stop-Service", "sc.exe", "Unregister-ScheduledTask", "Remove-NetFirewallRule", "exit "} {
+		if strings.Contains(uninstallScriptPS1, bad) {
+			t.Errorf("uninstall script performs an operation outside guarded purge: %q", bad)
+		}
 	}
 }
 

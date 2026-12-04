@@ -810,7 +810,11 @@ func (a *App) scheduleRemoteCleanup(commandID string) {
 		if pending {
 			service.Status = PurgeDeferred
 		}
-		report.Steps = append(report.Steps, service)
+		// This process is still transmitting. Neither removing the unit nor
+		// finding it absent establishes that all managed processes are stopped.
+		report.Steps = append(report.Steps, service, PurgeStepResult{
+			Name: "Agent 服务和进程退出后核验", Status: PurgeDeferred,
+		})
 		for _, step := range report.Steps {
 			switch step.Status {
 			case PurgeFailed:

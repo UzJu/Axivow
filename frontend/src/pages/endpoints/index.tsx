@@ -865,7 +865,7 @@ export default function EndpointsPage() {
         <Typography.Paragraph>
           {confirmAction?.kind === 'revoke'
             ? `撤销「${confirmAction.hostname}」的端点身份。请求下发不等于端点已经撤销，要等端点回报后状态才会变化。`
-            : `申请卸载「${confirmAction?.hostname ?? ''}」。审批通过后平台发送命令，收到端点的系统核验结果后显示已卸载。`}
+            : `申请卸载「${confirmAction?.hostname ?? ''}」。审批通过后平台发送命令。服务和进程退出需要独立核验。`}
         </Typography.Paragraph>
         <label htmlFor="endpoint-action-reason">原因</label>
         <Input.TextArea

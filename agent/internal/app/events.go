@@ -69,7 +69,12 @@ func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
 			return
 		case <-ticker.C:
 			for _, path := range a.eventSpoolPaths() {
-				batch, err := agentruntime.ReadEventBatch(path, cursors[path], a.config.State.EventReadWindowBytes)
+				read := agentruntime.ReadEventBatch
+				fallback := strings.TrimSuffix(filepath.Base(path), ".1") == agentruntime.UninstallDenialFile && filepath.Dir(path) != filepath.Clean(a.config.IdentityDirPath())
+				if fallback {
+					read = agentruntime.ReadUninstallDenialFallback
+				}
+				batch, err := read(path, cursors[path], a.config.State.EventReadWindowBytes)
 				if err != nil {
 					a.logger.Warn("读取事件缓冲失败", "path", path, "error", err)
 					continue
@@ -83,6 +88,9 @@ func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
 					continue
 				}
 				cursors[path] = batch.Cursor()
+				if fallback {
+					continue
+				}
 				if cleared, err := batch.Reclaim(path, a.config.State.EventFileMaxBytes); err != nil {
 					a.logger.Warn("清理事件缓冲失败", "path", path, "error", err)
 				} else if cleared {
@@ -130,10 +138,27 @@ func (a *App) eventSpoolPaths() []string {
 		add(p)
 	}
 	addBase(a.config.EventSpoolPath())
+	if dir := a.config.IdentityDirPath(); dir != "" {
+		addBase(filepath.Join(dir, agentruntime.UninstallDenialFile))
+	}
+	// Older deployments may lack event_spool_glob. Discover only the
+	// uninstall-denial fallback under the standard installation homes.
+	for _, home := range platform.DefaultHomes() {
+		addBase(filepath.Join(home, ".axivow", agentruntime.UninstallDenialFile))
+	}
+
 	if glob := a.config.State.EventSpoolGlob; glob != "" {
 		if matches, err := filepath.Glob(glob); err == nil {
 			for _, m := range matches {
 				addBase(m)
+			}
+		}
+		if matches, err := filepath.Glob(filepath.Join(filepath.Dir(glob), agentruntime.UninstallDenialFile+"*")); err == nil {
+			for _, path := range matches {
+				base := strings.TrimSuffix(path, ".1")
+				if filepath.Base(base) == agentruntime.UninstallDenialFile {
+					addBase(base)
+				}
 			}
 		}
 	}

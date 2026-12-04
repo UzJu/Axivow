@@ -570,7 +570,7 @@ say "  - 设备信息：控制台「资产与端点 → 端点」应出现本机
 say "  - 可选产品（Claude Code / DeepSeek Harness 等）由 integrations.<product>.enabled 显式开启；未开启时只做只读发现。"
 say "  - DeepSeek Harness 需要先由 dsh 初始化 profile，再设置 integrations.deepseek_harness.enabled=true 与 profile。"
 say "  - 其他用户登录后需各自执行：$INSTALL_DIR/axivow-agent install --config ~/.axivow/agent.yaml"
-say "  - 卸载：sudo $INSTALL_DIR/axivow-agent purge --config /etc/axivow/agent.yaml；各用户另需执行 uninstall --config ~/.axivow/agent.yaml"
+say "  - 卸载：sudo $INSTALL_DIR/axivow-agent purge --require-password --config /etc/axivow/agent.yaml；按提示输入有卸载权限的平台管理员密码"
 say "注意：当前制品仅做 SHA-256 校验，生产环境需补充发布签名验证。"
 say "注意：系统权限、Hook 生效与阻断效果需按 docs/operations/agent-manual-test.md 人工验证。"
 `

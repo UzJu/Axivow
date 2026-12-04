@@ -19,6 +19,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 	"github.com/UzJu/Axivow/backend/internal/toolgrant"
+	"github.com/UzJu/Axivow/internal/uninstallauth"
 )
 
 // Options carries the dependencies and bounded session/auth parameters the
@@ -271,6 +272,7 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/install/agent.sh", s.requestID(http.HandlerFunc(s.handleInstallScript)))
 	mux.Handle("GET /api/v1/install/agent.ps1", s.requestID(http.HandlerFunc(s.handleInstallScriptPS1)))
 	mux.Handle("GET /api/v1/install/uninstall-agent.ps1", s.requestID(http.HandlerFunc(s.handleUninstallScriptPS1)))
+	mux.Handle("POST "+uninstallauth.Route, s.requestID(http.HandlerFunc(s.handleLocalUninstallAuthorization)))
 	mux.Handle("GET /api/v1/agent-releases", s.requestID(http.HandlerFunc(s.handleListAgentReleases)))
 	mux.Handle("GET /api/v1/agent-releases/{version}/{os}/{arch}", s.requestID(http.HandlerFunc(s.handleGetAgentRelease)))
 	// Agent-facing endpoints: enrollment is authenticated by the one-time code

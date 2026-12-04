@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 // userStateMarker 标记 <home>/.axivow 归 Axivow 管理。只有存在该标记时，
@@ -25,6 +27,9 @@ func userRuntimePaths(home string) []string {
 	base := filepath.Join(home, ".axivow")
 	return []string{
 		filepath.Join(base, "events.jsonl"),
+		filepath.Join(base, agentruntime.UninstallDenialFile),
+		filepath.Join(base, agentruntime.UninstallDenialFile+".1"),
+		filepath.Join(base, agentruntime.UninstallDenialFile+".lock"),
 		filepath.Join(base, "helper.log"),
 		filepath.Join(base, "sessions"),
 		filepath.Join(base, "identity"),

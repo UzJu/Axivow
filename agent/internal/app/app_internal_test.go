@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -164,7 +165,8 @@ func TestEventSpoolPathsIncludesGlob(t *testing.T) {
 		t.Fatal(err)
 	}
 	userEvents := filepath.Join(userDir, "events.jsonl")
-	for _, p := range []string{own, userEvents} {
+	userDenials := filepath.Join(userDir, agentruntime.UninstallDenialFile)
+	for _, p := range []string{own, userEvents, userDenials} {
 		if err := os.WriteFile(p, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -178,13 +180,10 @@ func TestEventSpoolPathsIncludesGlob(t *testing.T) {
 	paths := a.eventSpoolPaths()
 	// 每个事件文件都按「上一段 → 活动段」返回；段文件此时可能尚不存在，
 	// 读者按缺失文件为空处理。
-	want := []string{own + ".1", own, userEvents + ".1", userEvents}
-	if len(paths) != len(want) {
-		t.Fatalf("eventSpoolPaths = %v，期望 %v", paths, want)
-	}
-	for i, p := range want {
-		if paths[i] != p {
-			t.Fatalf("eventSpoolPaths[%d] = %q，期望 %q（先旧段后活动段）", i, paths[i], p)
+	for _, base := range []string{own, userEvents, userDenials} {
+		i := slices.Index(paths, base)
+		if i < 1 || paths[i-1] != base+".1" {
+			t.Fatalf("eventSpoolPaths = %v, missing ordered pair for %s", paths, base)
 		}
 	}
 }
