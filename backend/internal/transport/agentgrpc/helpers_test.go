@@ -30,6 +30,10 @@ type actionUpdate struct {
 	reason string
 }
 
+func (f *fakeActionStore) UninstallDispatchMatches(_ context.Context, _, _, installation string) (bool, error) {
+	return installation == endpointInst().InstallationID, nil
+}
+
 func (f *fakeActionStore) PendingActionsForEndpoint(_ context.Context, _, _ string) ([]runtime.Action, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -8,7 +9,9 @@ import (
 	"encoding/pem"
 	"io"
 	"os"
+	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/enrollment"
@@ -81,7 +84,7 @@ func TestLocalUninstallRequiresPasswordEvenWhenElevated(t *testing.T) {
 						consumed = grant
 					}
 					return grant, ""
-				})
+				}, rand.Reader)
 				if got != tc.reason || called != tc.wantExchange {
 					t.Fatalf("%s: got reason %q, exchanged=%v", op, got, called)
 				}
@@ -108,5 +111,24 @@ func TestUninstallCredentialPromptRejectsRedirectedInput(t *testing.T) {
 	}
 	if name, password, reason := readUninstallCredentials(context.Background(), reader, io.Discard); name != "" || len(password) != 0 || reason != "credentials_missing" {
 		t.Fatalf("redirected input returned username %q, %d password bytes, reason %q", name, len(password), reason)
+	}
+}
+
+func TestLocalUninstallEntropyFailurePreventsCredentialExchange(t *testing.T) {
+	for _, entropy := range []io.Reader{
+		iotest.ErrReader(io.ErrClosedPipe),
+		io.MultiReader(strings.NewReader("short random prefix"), iotest.ErrReader(io.ErrClosedPipe)),
+	} {
+		password := []byte("fixture-password")
+		reason := localUninstallDenial(context.Background(), true, "purge",
+			func() (uninstallTarget, error) { return uninstallTarget{}, nil },
+			func(context.Context) (string, []byte, string) { return "fixture-admin", password, "" },
+			func(context.Context, uninstallTarget, uninstallauth.Request) (uninstallauth.Grant, string) {
+				t.Fatal("credentials must stay local when entropy fails")
+				return uninstallauth.Grant{}, ""
+			}, entropy)
+		if reason != "authorization_unavailable" || !bytes.Equal(password, make([]byte, len(password))) {
+			t.Fatalf("expected denial and cleared password buffer, got reason %q", reason)
+		}
 	}
 }

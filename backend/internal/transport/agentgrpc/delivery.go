@@ -707,6 +707,22 @@ func (s *Server) deliverPending(ctx context.Context, out *sendQueue, inst invent
 		if s.signer != nil {
 			cmd.Signature = s.signer.Sign(commandSignPayload(cmd))
 		}
+		if a.Type == "uninstall" {
+			binding, ok := s.runtime.(interface {
+				BindUninstallDispatch(context.Context, string, string, string, string) (bool, error)
+			})
+			if !ok || s.signer == nil {
+				logWithheldOnce(s.logger, a, "uninstall requires signed, installation-bound delivery", "")
+				continue
+			}
+			bound, err := binding.BindUninstallDispatch(ctx, inst.OrganizationID, a.ID, inst.EndpointID, inst.InstallationID)
+			if err != nil {
+				return err
+			}
+			if !bound {
+				continue
+			}
+		}
 		if err := out.Send(&agentv1.BackendMessage{Body: &agentv1.BackendMessage_Command{Command: cmd}}); err != nil {
 			return err
 		}

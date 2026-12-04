@@ -32,11 +32,7 @@ func (d UninstallDenial) Valid() bool {
 	if !ok || err != nil || len(decoded) != 16 || !uninstallauth.ValidOperation(d.Operation) {
 		return false
 	}
-	switch d.Reason {
-	case "os_admin_required", "authorization_unavailable", "credentials_missing", "cancelled", "credentials_denied", "invalid_authorization":
-		return true
-	}
-	return false
+	return uninstallauth.ValidDenialReason(d.Reason)
 }
 
 func (d UninstallDenial) Record() EventRecord {
@@ -51,7 +47,9 @@ func ReportUninstallDenial(ctx context.Context, fallback, reason, operation stri
 
 func reportUninstallDenial(ctx context.Context, endpoint, fallback, reason, operation string) error {
 	var id [16]byte
-	rand.Read(id[:])
+	if _, err := rand.Read(id[:]); err != nil {
+		return err
+	}
 	denial := UninstallDenial{ID: uninstallDenialPrefix + hex.EncodeToString(id[:]), Reason: reason, Operation: operation}
 	if !denial.Valid() {
 		return errors.New("invalid uninstall denial")

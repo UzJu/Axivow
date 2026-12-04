@@ -1,6 +1,9 @@
 # Axivow Backend 本地开发配置（示例；不含密钥原文）
 # 管理 API 与 Agent 注册/Skill 上传共用同一 HTTP 监听；Agent 请求由每 Agent
 # 的 Bearer 令牌保护，不再使用 CA 或客户端证书。
+# 本地卸载认证默认要求后端直连 TLS。代理终止 TLS 时可配置专用代理的精确连接源 IP。
+# 代理必须覆盖 X-Forwarded-Proto，并限制到后端的链路和侦听访问。
+local_uninstall_trusted_tls_proxy_ips: []
 http_addr: "0.0.0.0:8080"
 grpc_addr: "0.0.0.0:9443"
 grpc_tls:

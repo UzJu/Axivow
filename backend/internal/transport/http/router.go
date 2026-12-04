@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -81,6 +82,8 @@ type Options struct {
 	// AutoModelProfile 是上传触发自动评估使用的模型 Profile；空值使用
 	// models.default_profile。
 	AutoModelProfile string
+
+	LocalUninstallTrustedTLSProxyIPs []netip.Addr
 }
 
 type server struct {
@@ -121,6 +124,8 @@ type server struct {
 	autoDetectors              []string
 	autoModelProfile           string
 	limiter                    *loginRateLimiter
+
+	localUninstallTrustedTLSProxyIPs []netip.Addr
 }
 
 // gatewayBodyReadPath reports whether a console gateway GET returns captured
@@ -215,6 +220,8 @@ func NewRouter(opts Options) http.Handler {
 		autoDetectors:              append([]string(nil), opts.AutoDetectors...),
 		autoModelProfile:           opts.AutoModelProfile,
 		limiter:                    newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
+
+		localUninstallTrustedTLSProxyIPs: append([]netip.Addr(nil), opts.LocalUninstallTrustedTLSProxyIPs...),
 	}
 
 	mux := http.NewServeMux()
@@ -260,6 +267,8 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("POST /api/v1/endpoints/{id}/upgrade-jobs", s.wrap(s.handleCreateUpgradeJob, identity.PermEndpointsUpdate))
 	mux.Handle("POST /api/v1/endpoints/{id}/scan-jobs", s.wrap(s.handleCreateScanJob, identity.PermEndpointsUpdate))
 	mux.Handle("POST /api/v1/endpoints/{id}/uninstall-jobs", s.wrap(s.handleCreateUninstallJob, identity.PermEndpointsRevoke))
+	mux.Handle("GET /api/v1/endpoints/{id}/uninstall-jobs/{action}/verification", s.wrap(s.handleUninstallVerification, identity.PermEndpointsRevoke))
+	mux.Handle("POST /api/v1/endpoints/{id}/uninstall-jobs/{action}/verification", s.wrap(s.handleUninstallVerification, identity.PermEndpointsRevoke))
 	mux.Handle("POST /api/v1/endpoints/{id}/revoke", s.wrap(s.handleRevokeEndpoint, identity.PermEndpointsRevoke))
 	mux.Handle("GET /api/v1/endpoint-groups", s.wrap(s.handleListEndpointGroups, identity.PermEndpointsRead))
 	mux.Handle("POST /api/v1/endpoint-groups", s.wrap(s.handleCreateEndpointGroup, identity.PermEndpointsUpdate))
