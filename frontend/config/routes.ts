@@ -94,13 +94,13 @@ export default [
       {
         path: '/runtime/sessions/terminals/:endpointId',
         name: '终端会话',
-        component: './runtime/sessions/terminal-detail',
+        component: './runtime/sessions/legacy-terminal-redirect',
         hideInMenu: true,
       },
       {
         path: '/runtime/sessions/:id',
         name: '会话详情',
-        component: './runtime/session-detail',
+        component: './runtime/sessions',
         hideInMenu: true,
       },
       {
