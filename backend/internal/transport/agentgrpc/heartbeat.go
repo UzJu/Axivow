@@ -20,10 +20,13 @@ func (s *Server) handleHeartbeat(ctx context.Context, inst inventory.AgentInstal
 			spoolDepth = math.MaxInt64
 		}
 	}
+	auth, _ := authContextFrom(ctx)
 	return s.inventory.RecordHeartbeat(ctx, inst.OrganizationID, inst.EndpointID, inventory.EndpointHeartbeat{
-		Status:        inventory.EndpointOnline,
-		AgentVersion:  hello.AgentVersion,
-		PolicyVersion: policyVersion,
-		SpoolDepth:    spoolDepth,
+		InstallationID: inst.InstallationID,
+		TokenHash:      auth.TokenHash,
+		Status:         inventory.EndpointOnline,
+		AgentVersion:   hello.AgentVersion,
+		PolicyVersion:  policyVersion,
+		SpoolDepth:     spoolDepth,
 	})
 }

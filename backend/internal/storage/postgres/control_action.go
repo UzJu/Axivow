@@ -84,13 +84,10 @@ FOR UPDATE`, orgID, actionID).Scan(&currentStatus, &actionType, &stateVersion,
 		return runtime.Action{}, fmt.Errorf("%w: 当前状态 %s，期望 %s", runtime.ErrActionStateConflict, current, from)
 	}
 	canonicalTo := runtime.CanonicalActionStatus(to)
+	// No independent collector feeds this release. Neither administrator nor
+	// Agent input may promote an uninstall to VERIFIED.
 	if actionType == "uninstall" && canonicalTo == runtime.ActionVerified {
-		if actorType != runtime.UninstallVerifierActor || actorID == "" || current == runtime.ActionVerified || targetType != "endpoint" {
-			return runtime.Action{}, runtime.ErrInvalidActionTransition
-		}
-		if err := verifyUninstallTx(ctx, tx, orgID, actionID, targetID, evidenceJSON); err != nil {
-			return runtime.Action{}, err
-		}
+		return runtime.Action{}, runtime.ErrInvalidActionTransition
 	}
 	if actionType == "uninstall" && actorType == "agent" && uninstallInstallation != actorID {
 		return runtime.Action{}, runtime.ErrActionStateConflict

@@ -203,10 +203,7 @@ func ValidateTransition(from, to ActionStatus) error {
 // the strict status-only table.
 func CanTransitionAction(actionType string, from, to ActionStatus) bool {
 	if actionType == "uninstall" && CanonicalActionStatus(to) == ActionVerified {
-		switch CanonicalActionStatus(from) {
-		case ActionDispatched, ActionAcknowledged, ActionExecuting, ActionPartial, ActionFailed, ActionExpired:
-			return true
-		}
+		return false
 	}
 	if actionType == "upgrade" {
 		from = CanonicalActionStatus(from)

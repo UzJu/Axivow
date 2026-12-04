@@ -35,8 +35,8 @@ type deliveryRuntimeStore struct {
 	delivered []string
 }
 
-func (f *deliveryRuntimeStore) BindUninstallDispatch(_ context.Context, _, _, endpoint, installation string) (bool, error) {
-	return endpoint == "ep-1" && installation == endpointInst().InstallationID, nil
+func (f *deliveryRuntimeStore) BindUninstallDispatch(_ context.Context, _, _, endpoint, installation, tokenHash string) (bool, error) {
+	return endpoint == "ep-1" && installation == endpointInst().InstallationID && tokenHash == "fixture-hash", nil
 }
 
 func (f *deliveryRuntimeStore) PendingActionsForEndpoint(_ context.Context, _, _ string) ([]runtime.Action, error) {
@@ -1026,7 +1026,8 @@ func TestDeliverUninstallRequiresApprovedGrant(t *testing.T) {
 		}
 		srv, store, stream := deliveryTestServerWithApprovals(t, []runtime.Action{action}, []inventory.Capability{{Capability: capabilityAgentUninstall, State: "supported"}}, &fakeApprovalService{})
 		srv.signer, _ = newTestSigner(t)
-		if err := srv.deliverPending(context.Background(), &sendQueue{stream: stream}, endpointInst(), "windows", "amd64"); err != nil {
+		ctx := withAuthContext(context.Background(), authContext{Installation: endpointInst(), TokenHash: "fixture-hash"})
+		if err := srv.deliverPending(ctx, &sendQueue{stream: stream}, endpointInst(), "windows", "amd64"); err != nil {
 			t.Fatal(err)
 		}
 		frames := stream.sentFrames()

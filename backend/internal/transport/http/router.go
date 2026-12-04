@@ -269,6 +269,7 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("POST /api/v1/endpoints/{id}/uninstall-jobs", s.wrap(s.handleCreateUninstallJob, identity.PermEndpointsRevoke))
 	mux.Handle("GET /api/v1/endpoints/{id}/uninstall-jobs/{action}/verification", s.wrap(s.handleUninstallVerification, identity.PermEndpointsRevoke))
 	mux.Handle("POST /api/v1/endpoints/{id}/uninstall-jobs/{action}/verification", s.wrap(s.handleUninstallVerification, identity.PermEndpointsRevoke))
+	mux.Handle("POST /api/v1/endpoints/{id}/uninstall-jobs/{action}/revoke", s.wrap(s.handleRevokeUninstallCredential, identity.PermEndpointsRevoke))
 	mux.Handle("POST /api/v1/endpoints/{id}/revoke", s.wrap(s.handleRevokeEndpoint, identity.PermEndpointsRevoke))
 	mux.Handle("GET /api/v1/endpoint-groups", s.wrap(s.handleListEndpointGroups, identity.PermEndpointsRead))
 	mux.Handle("POST /api/v1/endpoint-groups", s.wrap(s.handleCreateEndpointGroup, identity.PermEndpointsUpdate))

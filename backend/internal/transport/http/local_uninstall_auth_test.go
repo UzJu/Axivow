@@ -17,6 +17,7 @@ import (
 
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
+	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/storage/postgres"
 	"github.com/UzJu/Axivow/internal/uninstallauth"
 )
@@ -181,7 +182,7 @@ func TestLocalUninstallAuthorizationIsolatedPostgres(t *testing.T) {
 		}
 	}
 	makeRouter := func(db *postgres.Store) http.Handler {
-		return NewRouter(Options{Identity: db, Inventory: db, Runtime: db, PolicySigner: signer, LoginMaxFailures: 5, LoginFailureWindow: time.Minute, LoginLockDuration: time.Minute})
+		return NewRouter(Options{Identity: db, Inventory: db, Runtime: db, Actions: runtime.NewActionService(db, nil, nil), PolicySigner: signer, LoginMaxFailures: 5, LoginFailureWindow: time.Minute, LoginLockDuration: time.Minute})
 	}
 	servers := []*httptest.Server{server, httptest.NewTLSServer(makeRouter(store))}
 	t.Cleanup(servers[1].Close)
@@ -241,8 +242,8 @@ func TestLocalUninstallAuthorizationIsolatedPostgres(t *testing.T) {
 	if status := submit(restarted, strings.Repeat("cd", 32)); status != http.StatusOK {
 		t.Fatalf("new password exchange: %d", status)
 	}
-	t.Run("independent_verification_route", func(t *testing.T) {
-		testUninstallVerificationRoute(t, store, restarted, seeded, ep.ID, install, org)
+	t.Run("operator_report_and_explicit_credential_revoke", func(t *testing.T) {
+		testUninstallVerificationRoute(t, store, restarted, seeded, ep.ID, install, org, agentHash)
 	})
 }
 

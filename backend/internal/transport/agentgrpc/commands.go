@@ -110,12 +110,13 @@ func (s *Server) handleActionResult(ctx context.Context, inst inventory.AgentIns
 
 func (s *Server) applyUninstallResult(ctx context.Context, inst inventory.AgentInstallation, action runtime.Action, result *agentv1.ActionResult, status runtime.ActionStatus) error {
 	binding, ok := s.runtime.(interface {
-		UninstallDispatchMatches(context.Context, string, string, string) (bool, error)
+		UninstallDispatchMatches(context.Context, string, string, string, string) (bool, error)
 	})
 	if !ok {
 		return nil
 	}
-	bound, err := binding.UninstallDispatchMatches(ctx, inst.OrganizationID, action.ID, inst.InstallationID)
+	auth, _ := authContextFrom(ctx)
+	bound, err := binding.UninstallDispatchMatches(ctx, inst.OrganizationID, action.ID, inst.InstallationID, auth.TokenHash)
 	if err != nil || !bound {
 		return err
 	}

@@ -30,7 +30,7 @@ type actionUpdate struct {
 	reason string
 }
 
-func (f *fakeActionStore) UninstallDispatchMatches(_ context.Context, _, _, installation string) (bool, error) {
+func (f *fakeActionStore) UninstallDispatchMatches(_ context.Context, _, _, installation, _ string) (bool, error) {
 	return installation == endpointInst().InstallationID, nil
 }
 
