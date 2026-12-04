@@ -140,11 +140,6 @@ func (s *server) handleGetEndpointInventory(w http.ResponseWriter, r *http.Reque
 	}
 	if r.URL.Query().Get("include_versions") == "true" {
 		window, status := s.endpointProductVersions(r, p.User.OrganizationID, endpointID)
-		payload["runtime_versions"] = window.Rows
-		if window.Size > 0 {
-			payload["runtime_versions_page"] = window
-		}
-		payload["runtime_versions_status"] = status
 		var verifyNative func(string, string, int64) bool
 		if catalog, ok := s.productVersions.(interface {
 			VerifyClaudeNative(context.Context, string, string, string, string, int64) bool
@@ -155,6 +150,14 @@ func (s *server) handleGetEndpointInventory(w http.ResponseWriter, r *http.Reque
 				return ctx.Err() == nil && catalog.VerifyClaudeNative(ctx, endpoint.OS, endpoint.Architecture, version, digest, size)
 			}
 		}
+		for i := range window.Rows {
+			window.Rows[i].VerifyLaunch(endpoint.OS, verifyNative)
+		}
+		payload["runtime_versions"] = window.Rows
+		if window.Size > 0 {
+			payload["runtime_versions_page"] = window
+		}
+		payload["runtime_versions_status"] = status
 		payload["install_versions"] = inventory.VerifiedInstallationObservations(assets, endpoint.OS == "windows", verifyNative)
 		observed := make(map[string]bool, len(products))
 		for _, product := range products {

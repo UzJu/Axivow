@@ -126,6 +126,8 @@ Axivow 默认打包目标为 Windows amd64、Linux amd64/arm64、macOS amd64/arm
 
 ## Unix 原生安装证据
 
+本节保留 1a5350a 的初次结果。完整文件的后续复验见下方 Unix 会话与启动映像复验。
+
 Anthropic 安装文档的 Binary integrity and code signing 节给出 `~/.local/share/claude/versions/VERSION`、签名主密钥指纹 `31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE`，并说明签名始于 2.1.89。2026-12-04 19:19:05–06 UTC，固定官方源返回公钥及 2.1.329 的清单和独立签名，均为 HTTP 200。测试保留三个文件的原始字节。来源为 [Anthropic 安装文档](https://code.claude.com/docs/en/setup#binary-integrity-and-code-signing)、[公钥](https://downloads.claude.ai/keys/claude-code.asc)、[清单](https://downloads.claude.ai/claude-code-releases/2.1.329/manifest.json)和[签名](https://downloads.claude.ai/claude-code-releases/2.1.329/manifest.json.sig)。
 
 端点枚举版本目录内的文件，限制在规范用户目录下，以只读句柄采集路径、大小和 SHA-256。版本目录名提供查询候选。哈希完成后核对文件身份与路径并记录 UTC 采集时间。平台只在显式请求版本页时查询固定官方源，外发请求只包含规范发行号。版本缓存复用发行目录的客户端、请求合并、刷新和失败冷却策略，最多存 128 个版本，同步刷新上限为 4。上游不可达时，已有验证清单的最大可用年龄为 24 小时。新响应的签名或版本不符时清除验证结果。平台或摘要不符，以及缺少可用清单时，页面仍保留位置但身份和版本显示未知。已安装文件的证明只属于采集时刻，Unix 启动归属仍需要独立的会话证据。
@@ -188,3 +190,29 @@ npm run build
 版本与卸载分支都使用 Goose 89，迁移历史只存编号。建议在合并树保留卸载 89，将版本索引移动至 90 并沿用无事务并发 DDL、先删同名残留再建的重试语义。加 91 修复可能已登记为版本 89 的数据库的卸载对象。表和列以幂等方式创建，随后检查主键、外键、长度约束和列型，结构不符则失败并保留现有数据。90 在版本 89 历史上会重建现有两个索引，应按写入压力验证成本。保留 88、版本 89、卸载 89 三种独立初始化库，预期每种最终拥有有效索引、原始事件和完整卸载 schema。要求两台升级实例均运行非阻塞等待实现。历史 89 内容存在歧义，合并回滚降低版本可能删除仍在使用的卸载对象，应由合并方为 91 定义不可破坏的回退策略并在三类库上跑。当前分支维持原 89 文件，仅验证本分支升级，三类合并迁移仍待负责人验收。
 
 最终复跑的 PostgreSQL 身份记录见 `postgres-final-ownership.log`。两个池的迁移进程均成功，写入 5.1533 ms，最终数据库测试退出 0，见 `postgres-final-pass.log`。Windows 原生安装时间复核值为 `2026-12-04T20:17:08.2187039Z`，见 `claude-live-native-time.log`。Unix 新增代码复跑通过的日志为 `backend-native-manifest.log`、`native-cross-targets.log`、`frontend-tsc-native.log`、`frontend-tests-native.log` 及 `frontend-build-native.log`。在打包矩阵每个 `GOOS`/`GOARCH` 下用 `CGO_ENABLED=0 go build -trimpath -o "$v/axivow-final-$name" ./agent/cmd/axivow-agent` 构建，Unix 目标另用 `go test -c -o "$v/discover-test-$name" ./agent/internal/discovery/claudecode` 编译测试，均退出 0。
+
+## Unix 会话与启动映像复验
+
+| 证据 | Linux x64 | macOS arm64 / x64 |
+|---|---|---|
+| 官方 2.1.329 完整文件 | 官方 npm 包 SHA-512 SRI 匹配。`package/claude` 的 377,545,232 字节与 SHA-256 匹配官方签名清单。 | arm64 官方 npm 包 SHA-512 SRI 匹配。`package/claude` 的 360,277,120 字节与 SHA-256 匹配官方签名清单。x64 未下载。 |
+| 同用户同名进程及替换 | 无网络 QEMU Linux，UID 1000。两个同名测试可执行文件路径各自保留。恢复后 ID 变化。运行期间同字节换文件，采集为未知。 | 同一测试和正式 Agent 在两个架构交叉编译通过。需要 macOS 实机执行。 |
+| 厂商 CLI 与正常 Hook | 无网络 QEMU Linux 执行已验证的官方 CLI，正常调用 Axivow `hook` 子命令，走本地 spool。`SessionStart:startup` 与 `PostToolUse` 同映像，`SessionStart:resume` 同 session、新映像实例 ID、运行版本未知。 | 未执行。需要在两个架构分别验证同用户 `proc_pidpath`、`PROC_PIDREGIONPATHINFO` 的文件标识和权限，再跑同名、替换与官方 CLI 的回环。 |
+| 安装发现 | QEMU 内官方目录形状、两个路径、FIFO 拒绝和替换摘要夹具通过。 | 上轮发现测试交叉编译通过，待在真实 macOS 上执行。 |
+
+Linux 从 `/proc/PID/stat` 读取父 PID 和启动 tick，检查 `/proc/PID/status` 的所有 UID，并从 `/proc/PID/exe` 打开进程映像。macOS 通过 `kern.proc.pid` 获取创建时间和用户，通过 `proc_pidpath` 获取内核映像路径，并核对 `proc_pidinfo(PROC_PIDREGIONPATHINFO)` 返回的可执行区域设备号与 inode。macOS 文件的状态变更时间必须早于进程创建。两平台都复查祖先、规范路径及同一普通文件，限制到 12 层祖先、1 GiB 和 8 秒。虚拟机的早期 2 秒上限只读到约 137 MB，触发未知。进程启动标识加入本次系统启动标识，端点上报摘要、大小、独立实例 ID、路径、采集时间及发行提示。兼容入口的运行版本仍取当次工具记录。
+
+原生版本目录可提供发行提示。名为 `claude` 的其他安装位置需要当次工具版本作为发行提示。平台在显式版本请求中验证发行签名和平台摘要，成功后才公开启动路径。恢复时的历史转录不能填充运行版本。权限或运行证据缺失、发行号冲突、清单未验证、采集超时都保留未知。Linux 的路径是本次采集时内核映像路径。macOS 的权限、系统版本和 Rosetta 行为有待实机核对。
+
+2026-12-04 20:42–20:44 UTC 读取 [Linux x64 官方 npm 元数据](https://registry.npmjs.org/@anthropic-ai%2fclaude-code-linux-x64/2.1.329) 和 [macOS arm64 官方 npm 元数据](https://registry.npmjs.org/@anthropic-ai%2fclaude-code-darwin-arm64/2.1.329)。两个官方 npm tarball 合计 336,917,849 字节，续传完成后按注册表 SRI 核对，再提取唯一 `package/claude`。签名清单及主密钥来自前述官方固定源。系统接口依据 [Linux proc_pid_exe](https://man7.org/linux/man-pages/man5/proc_pid_exe.5.html)、[proc_pid_stat](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)、[Apple libproc](https://github.com/apple-oss-distributions/xnu/blob/main/libsyscall/wrappers/libproc/libproc.h) 和 [proc_info.h](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/proc_info.h)。2026-12-04 20:42 UTC 取回 Apple 头文件和内核实现进行核对。
+
+复现目录 `F:/tmp/axivow-item7-r3`。`extract-official.py` 验证并提取 npm 包，`npm-integrity.log` 记录来源、大小和完整 SRI。设置 `AXIVOW_CLAUDE_LINUX_X64` 和 `AXIVOW_CLAUDE_DARWIN_ARM64` 后，执行 `go test ./backend/internal/productversion -run '^TestClaudeNativeReleaseFiles$' -v -count=1`，退出 0，见 `claude-signed-binaries.log`。`init.go` 与 `initrd.py` 构建无网络 Linux 夹具，执行 `TestUnixLiveClaudeHook` 和 `TestNativeClaudeCandidatesKeepLocationsAndHashCurrentFile`，见 `linux-guest.log`。`live-init.go` 与 `live-initrd.py` 构建官方 CLI 回环。QEMU 使用 `F:/tmp/vmlinuz-virt` 和 `-nic none`，同一 UID 下运行 CLI 与 Hook。HTTP 回环服务固定提供 `Read` 指令和 SSE，应答、本地工具、会话恢复及 Hooks 为真实 CLI 链路，模型输出与 token 数来自替身。`linux-official-guest-8s.log` 记录 `AXIVOW-OFFICIAL-CLAUDE-EXIT 0`。
+
+| 回归命令 | 结果 |
+|---|---|
+| `go test ./backend/internal/transport/http ./backend/internal/transport/agentgrpc ./backend/internal/productversion ./backend/internal/inventory -count=1` | 退出 0。HTTP 覆盖签名匹配、替换文件、错误平台及恢复入口。 |
+| `go test -overlay F:/tmp/axivow-item7-r3/overlay-pg.json ./backend/internal/storage/postgres -run '^TestEndpointProductVersions' -count=1 -v -timeout=60s` | 五项均通过。55496 监听 PID 170140 与 `F:/tmp/axivow-item7-r3/postgres` 匹配，`axivow_test` 属于 `axivow`。测试结束后停止实例。见 `pg-identity.log`、`pg-test.log`。 |
+| `CGO_ENABLED=0 go test -c ./agent/internal/adapter/claudecode` 与 `go build -trimpath ./agent/cmd/axivow-agent` | darwin amd64/arm64、linux arm64 交叉编译通过。linux amd64 的二进制用于实际隔离运行。 |
+| `npm run tsc` 与 `npm test -- src/components/AIInventory` | 退出 0，19 项通过。 |
+
+Windows 的 Claude adapter 全包运行中，三个 Mods 安装测试在 `bridge.js` 中以未转义 Windows 路径匹配序列化的路径而失败。当前版本采集、Hook 与 HTTP 定向用例通过。Windows 全包失败见 `go-full.log`。冻结 `1a5350a` 单独重跑三个失败测试，退出 1，见 `mods-frozen.log`。`npm run lint` 与 `npx --no-install antd lint ./src` 均退出 0，见 `frontend-lint.log` 和 `antd-lint.log`。

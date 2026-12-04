@@ -167,8 +167,9 @@ func ObserveLaunchImage(data []byte) *runtime.LaunchImage {
 	if isCursorPayload(data) || json.Unmarshal(data, &e) != nil || e.SessionID == "" {
 		return nil
 	}
-	if e.HookEventName == "SessionStart" || toolTranscriptVersion(e, time.Now().UTC()) != "" {
-		return captureLaunchImage()
+	version := toolTranscriptVersion(e, time.Now().UTC())
+	if e.HookEventName == "SessionStart" || version != "" {
+		return captureLaunchImage(version)
 	}
 	return nil
 }
@@ -255,7 +256,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.
 	if sessionSource != "native" || (e.HookEventName != "SessionStart" && version == "") {
 		launch = nil
 	} else if collect {
-		launch = captureLaunchImage()
+		launch = captureLaunchImage(version)
 	}
 	obs := runtime.EventRecord{
 		ProductVersion:  version,

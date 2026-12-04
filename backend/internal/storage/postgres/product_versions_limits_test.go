@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -221,6 +222,49 @@ func TestEndpointProductVersionsKeepsLaunchProofSeparate(t *testing.T) {
 		case row.RunID == "no-proof" && row.Version == "2.1.329" && row.LaunchPath == "" && row.LaunchInstanceID == "":
 		default:
 			t.Fatalf("unexpected evidence projection: %+v", row)
+		}
+	}
+}
+
+func TestEndpointProductVersionsKeepsUnixClaimsSeparate(t *testing.T) {
+	store, ctx, org, endpoint, now := reviewVersionFixture(t)
+	type sample struct{ id, run, path, source string }
+	const linux = "claude-linux-proc-exe"
+	const mac = "claude-macos-proc-image"
+	const a = "claude-launch-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const b = "claude-launch-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const c = "claude-launch-cccccccccccccccccccccccccccccccc"
+	var events []runtime.Event
+	for i, v := range []sample{{a, "one", "/a/claude", linux}, {b, "one", "/b/claude", linux},
+		{c, "resumed", "/A/claude", mac}, {c, "resumed", "/a/claude", mac}} {
+		e := reviewVersionEvent(endpoint.ID, now.Add(time.Duration(i)*time.Millisecond))
+		e.AgentProduct, e.EventID, e.Sequence, e.SessionRunID = "claude-code", fmt.Sprint("unix-launch-", i), int64(i+1), v.run
+		e.NormalizedJSON, _ = json.Marshal(map[string]any{"_axivow_claude_launch_image": map[string]any{
+			"instance_id": v.id, "path": v.path, "source": v.source, "observed_at": e.ObservedAt.Format(time.RFC3339Nano),
+			"release_hint": "2.1.329", "sha256": strings.Repeat("a", 64), "size": 377545232,
+		}})
+		events = append(events, e)
+	}
+	if n, err := store.IngestEvents(ctx, org, events); err != nil || n != len(events) {
+		t.Fatalf("ingest=%d: %v", n, err)
+	}
+	rows, err := store.EndpointProductVersions(ctx, org, endpoint.ID, now)
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("rows=%+v: %v", rows, err)
+	}
+	for _, row := range rows {
+		if row.LaunchPath != "" || row.Version != "" {
+			t.Fatalf("unverified claim in public fields: %+v", row)
+		}
+		if row.LaunchInstanceID == c {
+			if !row.LaunchConflict || row.LaunchClaim != nil {
+				t.Fatalf("case-sensitive path conflict lost: %+v", row)
+			}
+			continue
+		}
+		want := map[string]string{a: "/a/claude", b: "/b/claude"}[row.LaunchInstanceID]
+		if want == "" || row.LaunchClaim == nil || row.LaunchClaim.Path != want || row.LaunchClaim.Size != 377545232 {
+			t.Fatalf("same-name instance lost: %+v", row)
 		}
 	}
 }

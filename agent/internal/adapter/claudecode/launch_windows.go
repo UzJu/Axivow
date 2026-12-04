@@ -10,7 +10,7 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
-func captureLaunchImage() *runtime.LaunchImage {
+func captureLaunchImage(string) *runtime.LaunchImage {
 	path, id := win.ClaudeLaunchImage(uint32(os.Getpid()), win.HookCreationTime())
 	if path == "" || id == "" {
 		return nil
