@@ -1,0 +1,246 @@
+// 组织目录页布局。只负责左右分栏与树/详情的间距，颜色沿用控制台的中性色；
+// 具体控件的交互与状态由 antd 组件承载。
+
+.directory-alert {
+  margin-bottom: 12px;
+}
+
+.directory-shell {
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.directory-tree-panel,
+.directory-detail-panel {
+  background: #fff;
+  border: 1px solid #e7e9ec;
+  border-radius: 8px;
+}
+
+.directory-tree-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 560px;
+  max-height: calc(100vh - 250px);
+  position: sticky;
+  top: 76px;
+}
+
+.directory-tree-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 12px 8px;
+}
+
+.directory-tree-body {
+  flex: 1;
+  overflow: auto;
+  padding: 2px 8px 10px;
+}
+
+.directory-tree-loading {
+  display: flex;
+  justify-content: center;
+  padding: 48px 0;
+}
+
+.directory-tree-node {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.directory-tree-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+
+  mark {
+    padding: 0 1px;
+    border-radius: 2px;
+    background: #fde68a;
+    color: inherit;
+  }
+}
+
+.directory-tree-count {
+  flex: none;
+  min-width: 22px;
+  padding: 0 5px;
+  border: 1px solid #eef1f3;
+  border-radius: 9px;
+  background: #fafbfb;
+  color: #616b76;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.directory-tree-foot {
+  padding: 8px 12px 12px;
+  border-top: 1px solid #eef1f3;
+}
+
+.directory-unassigned {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 38px;
+  padding: 0 10px;
+  border: 1px dashed #fde68a;
+  border-radius: 6px;
+  background: #fffbeb;
+  color: #92400e;
+
+  &.is-active {
+    outline: 2px solid #f3c46b;
+    outline-offset: 1px;
+  }
+}
+
+.directory-unassigned-name {
+  flex: 1;
+  text-align: left;
+}
+
+.directory-detail-panel {
+  min-height: 560px;
+  min-width: 0;
+}
+
+.directory-detail-head {
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid #eef1f3;
+}
+
+.directory-detail-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.directory-detail-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+
+  h2 {
+    margin: 0;
+    font-size: 18px;
+    line-height: 26px;
+    font-weight: 650;
+    color: #10222a;
+  }
+}
+
+.directory-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 14px 18px 12px;
+}
+
+.directory-stat {
+  padding: 9px 12px;
+  border: 1px solid #eef1f3;
+  border-radius: 6px;
+  background: #fafbfb;
+
+  span {
+    display: block;
+    color: #7a8794;
+    font-size: 11.5px;
+  }
+
+  b {
+    display: block;
+    font-size: 20px;
+    line-height: 28px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    color: #10222a;
+  }
+}
+
+.directory-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 48px 20px;
+  text-align: center;
+  color: #7a8794;
+
+  b {
+    font-size: 14px;
+    font-weight: 600;
+    color: #4a5866;
+  }
+
+  span {
+    max-width: 360px;
+    font-size: 12.5px;
+    line-height: 19px;
+  }
+}
+
+.directory-detail-empty {
+  min-height: 420px;
+}
+
+.directory-detail-loading {
+  display: flex;
+  justify-content: center;
+  padding: 120px 0;
+}
+
+.directory-owner {
+  display: flex;
+  flex-direction: column;
+  line-height: 18px;
+  min-width: 0;
+}
+
+.directory-owner-account {
+  color: #7a8794;
+  font-size: 11px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.directory-path-preview {
+  padding: 8px 10px;
+  border: 1px dashed #dfe4e8;
+  border-radius: 6px;
+  background: #fafbfb;
+  color: #4a5866;
+  font-size: 12.5px;
+  line-height: 19px;
+}
+
+@media (max-width: 1080px) {
+  .directory-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .directory-tree-panel {
+    position: static;
+    min-height: 0;
+    max-height: none;
+  }
+}

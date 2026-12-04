@@ -20,7 +20,14 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type Key,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   AssetCounts,
   EndpointInventoryView,
@@ -70,7 +77,23 @@ import {
   listEndpointInventorySummaries,
   listEndpointsPage,
 } from '@/services/axivow/inventory';
+import {
+  type Department,
+  type EndpointOwner,
+  listDepartments,
+} from '@/services/axivow/departments';
+import { pathLabel } from '@/pages/directory/model';
+import DepartmentFilter, {
+  type DepartmentFilterValue,
+} from './department-filter';
 import InstallAgentDrawer from './install-drawer';
+import EndpointOwnershipCard, {
+  EndpointDepartmentCell,
+  EndpointOwnerCell,
+} from './ownership-card';
+import AssignDepartmentModal, {
+  AssignOwnerModal,
+} from './ownership-modals';
 import RiskPanel from './risk-panel';
 import type { EndpointInventory } from './service';
 import { getEndpointInventory } from './service';
@@ -170,6 +193,19 @@ export default function EndpointsPage() {
   const [os, setOS] = useState<string>();
   const [status, setStatus] = useState<string>();
   const [product, setProduct] = useState<string>();
+  const [ownershipFilter, setOwnershipFilter] =
+    useState<DepartmentFilterValue>({
+      include_descendants: true,
+      unassigned: false,
+    });
+  const [departments, setDepartments] = useState<Department[]>([]);
+  const [departmentsLoading, setDepartmentsLoading] = useState(true);
+  const [departmentsError, setDepartmentsError] = useState('');
+  const [selectedRowKeys, setSelectedRowKeys] = useState<Key[]>([]);
+  const [assignDeptIds, setAssignDeptIds] = useState<string[] | null>(null);
+  const [assignOwnerIds, setAssignOwnerIds] = useState<string[] | null>(null);
+  const [assignOwnerInitial, setAssignOwnerInitial] =
+    useState<EndpointOwner | null>(null);
   const [stats, setStats] = useState<InventoryStatsData | null>(null);
   const [statsError, setStatsError] = useState('');
   const [summaries, setSummaries] = useState<
@@ -187,8 +223,18 @@ export default function EndpointsPage() {
   const [endpointParam, setEndpointParam] = useDrawerParam('endpoint');
   const openedParam = useRef<string | undefined>(undefined);
 
+  const filterKey = [
+    search,
+    os ?? '',
+    status ?? '',
+    product ?? '',
+    ownershipFilter.department_id ?? '',
+    ownershipFilter.unassigned ? 'unassigned' : '',
+    ownershipFilter.include_descendants ? 'descendants' : '',
+  ].join('|');
+
   const list = usePagedList<EndpointRow>({
-    key: [search, os ?? '', status ?? '', product ?? ''].join('|'),
+    key: filterKey,
     fetcher: (cursor) =>
       listEndpointsPage({
         cursor,
@@ -197,8 +243,20 @@ export default function EndpointsPage() {
         os,
         status,
         agent_product: product,
+        department_id: ownershipFilter.unassigned
+          ? undefined
+          : ownershipFilter.department_id,
+        include_descendants: ownershipFilter.department_id
+          ? ownershipFilter.include_descendants
+          : undefined,
+        unassigned: ownershipFilter.unassigned || undefined,
       }),
   });
+
+  // P1 只支持当前页多选；翻页或改筛选后清空，避免跨页误指派。
+  useEffect(() => {
+    setSelectedRowKeys([]);
+  }, [filterKey, list.page]);
 
   const pageIds = list.items.map((endpoint) => endpoint.id).join(',');
 
@@ -269,9 +327,43 @@ export default function EndpointsPage() {
     void loadStats();
   }, []);
 
+  const loadDepartments = async () => {
+    setDepartmentsLoading(true);
+    try {
+      const result = await listDepartments();
+      setDepartments(result.items);
+      setDepartmentsError('');
+    } catch (error) {
+      setDepartmentsError(
+        error instanceof Error ? error.message : '部门数据加载失败',
+      );
+    } finally {
+      setDepartmentsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadDepartments();
+  }, []);
+
+  const refreshInventory = async () => {
+    if (!inventory) return;
+    try {
+      const result = await getEndpointInventory(inventory.endpoint.id);
+      setInventory(result);
+      list.reload();
+      void loadDepartments();
+    } catch (error) {
+      message.error(
+        error instanceof Error ? error.message : '刷新端点详情失败',
+      );
+    }
+  };
+
   const refresh = () => {
     list.reload();
     void loadStats();
+    void loadDepartments();
     setSummaryRevision((value) => value + 1);
   };
 
@@ -379,6 +471,33 @@ export default function EndpointsPage() {
         >
           {r.hostname}
         </Button>
+      ),
+    },
+    {
+      title: '用户名',
+      width: 140,
+      search: false,
+      render: (_, r) => (
+        <EndpointOwnerCell
+          endpoint={r}
+          canUpdate={canUpdate}
+          onEdit={() => {
+            setAssignOwnerInitial(r.owner ?? null);
+            setAssignOwnerIds([r.id]);
+          }}
+        />
+      ),
+    },
+    {
+      title: '部门',
+      width: 220,
+      search: false,
+      render: (_, r) => (
+        <EndpointDepartmentCell
+          endpoint={r}
+          canUpdate={canUpdate}
+          onAssign={() => setAssignDeptIds([r.id])}
+        />
       ),
     },
     {
@@ -661,6 +780,16 @@ export default function EndpointsPage() {
   ];
 
   const productOptions = stats?.agent_products ?? [];
+  const selectedDepartment = departments.find(
+    (department) => department.id === ownershipFilter.department_id,
+  );
+  const ownershipFilterSummary = ownershipFilter.unassigned
+    ? '未归属终端'
+    : selectedDepartment
+      ? `${pathLabel(selectedDepartment)}${
+          ownershipFilter.include_descendants ? '（含子部门）' : ''
+        }`
+      : '';
 
   return (
     <>
@@ -689,7 +818,7 @@ export default function EndpointsPage() {
       <Space wrap className="inventory-filters">
         <Input
           aria-label="搜索终端及资产"
-          placeholder="搜索电脑、Agent、组件或路径"
+          placeholder="搜索电脑、用户名、Agent、组件或路径"
           allowClear
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -731,7 +860,32 @@ export default function EndpointsPage() {
           }))}
           style={{ width: 180 }}
         />
+        <DepartmentFilter
+          departments={departments}
+          value={ownershipFilter}
+          onChange={setOwnershipFilter}
+          loading={departmentsLoading}
+          error={departmentsError}
+        />
+        {ownershipFilterSummary ? (
+          <Typography.Text type="secondary">
+            当前筛选：{ownershipFilterSummary}
+          </Typography.Text>
+        ) : null}
       </Space>
+      {departmentsError && (
+        <Alert
+          type="warning"
+          showIcon
+          title="部门数据加载失败"
+          description={`${departmentsError}。暂时无法按部门筛选或批量指派，终端列表不受影响。`}
+          action={
+            <Button size="small" onClick={() => void loadDepartments()}>
+              重试
+            </Button>
+          }
+        />
+      )}
       {statsError && (
         <Alert
           type="warning"
@@ -787,6 +941,38 @@ export default function EndpointsPage() {
           }
         />
       )}
+      {canUpdate && selectedRowKeys.length > 0 ? (
+        <div className="endpoint-selection-bar">
+          <span>
+            已选 <b>{selectedRowKeys.length}</b> 台终端
+          </span>
+          <Space wrap>
+            <Button
+              size="small"
+              type="primary"
+              onClick={() => setAssignDeptIds(selectedRowKeys.map(String))}
+            >
+              指派部门
+            </Button>
+            <Button
+              size="small"
+              onClick={() => {
+                setAssignOwnerInitial(null);
+                setAssignOwnerIds(selectedRowKeys.map(String));
+              }}
+            >
+              指派用户名
+            </Button>
+            <Button
+              size="small"
+              type="text"
+              onClick={() => setSelectedRowKeys([])}
+            >
+              取消选择
+            </Button>
+          </Space>
+        </div>
+      ) : null}
       <ProTable<EndpointRow>
         headerTitle="端点"
         rowKey="id"
@@ -794,10 +980,20 @@ export default function EndpointsPage() {
         pagination={false}
         loading={list.loading}
         dataSource={list.items}
-        scroll={{ x: 2220 }}
+        rowSelection={
+          canUpdate
+            ? {
+                selectedRowKeys,
+                onChange: (keys) => setSelectedRowKeys(keys),
+              }
+            : undefined
+        }
+        scroll={{ x: 2580 }}
         columns={columns}
         onRow={(record) => ({
-          onClick: () => {
+          onClick: (event) => {
+            const target = event.target as HTMLElement;
+            if (target.closest('.ant-table-selection-column')) return;
             void openInventory(record.id);
           },
           style: { cursor: 'pointer' },
@@ -910,6 +1106,23 @@ export default function EndpointsPage() {
           style={{ marginTop: 8 }}
         />
       </Modal>
+      <AssignDepartmentModal
+        open={assignDeptIds !== null}
+        endpointIds={assignDeptIds ?? []}
+        departments={departments}
+        onClose={() => setAssignDeptIds(null)}
+        onAssigned={refresh}
+      />
+      <AssignOwnerModal
+        open={assignOwnerIds !== null}
+        endpointIds={assignOwnerIds ?? []}
+        initialOwner={assignOwnerInitial}
+        onClose={() => {
+          setAssignOwnerIds(null);
+          setAssignOwnerInitial(null);
+        }}
+        onAssigned={refresh}
+      />
       <Drawer
         open={inventoryOpen}
         onClose={() => {
@@ -923,16 +1136,24 @@ export default function EndpointsPage() {
         loading={inventoryLoading}
       >
         {inventory ? (
-          <EndpointInventoryView
-            key={inventory.endpoint.id}
-            inventory={inventory}
-            riskTab={
-              <RiskPanel
-                endpointId={inventory.endpoint.id}
-                assets={inventory.assets}
-              />
-            }
-          />
+          <>
+            <EndpointOwnershipCard
+              key={`ownership-${inventory.endpoint.id}`}
+              endpoint={inventory.endpoint as EndpointRow}
+              departments={departments}
+              onChanged={() => void refreshInventory()}
+            />
+            <EndpointInventoryView
+              key={inventory.endpoint.id}
+              inventory={inventory}
+              riskTab={
+                <RiskPanel
+                  endpointId={inventory.endpoint.id}
+                  assets={inventory.assets}
+                />
+              }
+            />
+          </>
         ) : null}
       </Drawer>
     </>
