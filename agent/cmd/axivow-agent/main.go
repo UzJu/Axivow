@@ -47,6 +47,10 @@ const (
 )
 
 func main() {
+	// Windows 控制台按本地代码页解码；在构造任何日志/CLI 输出前完成适配，
+	// 退出时恢复原代码页（重定向输出保持 UTF-8）。
+	restoreConsole := platform.AttachConsoleEncoding()
+	defer restoreConsole()
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "hook":
