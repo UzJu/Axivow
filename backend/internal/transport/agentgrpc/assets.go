@@ -79,6 +79,12 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 			metadata["adapter_version"] = item.AdapterVersion
 		}
 		assetType := mapAssetType(item.AssetType)
+		if assetType == inventory.AssetTypeAgent {
+			delete(metadata, "install_observed_at")
+			if item.ObservedAtUnixNano > 0 {
+				metadata["install_observed_at"] = time.Unix(0, item.ObservedAtUnixNano).UTC().Format(time.RFC3339Nano)
+			}
+		}
 		if assetType == inventory.AssetTypeUnknown {
 			// Never silently relabel an enum this build does not know as an
 			// agent asset; keep the raw numeric value as evidence instead.
@@ -306,8 +312,8 @@ func sourceScope(item *agentv1.AssetItem, snapshotScope string) string {
 
 func mapAssetType(t agentv1.AssetType) inventory.AssetType {
 	switch t {
-	case agentv1.AssetType_ASSET_TYPE_UNSPECIFIED:
-		// Legacy Agents predate the enum and send zero for their agent asset.
+	case agentv1.AssetType_ASSET_TYPE_UNSPECIFIED, agentv1.AssetType_ASSET_TYPE_AGENT:
+		// Legacy Agents predate the explicit agent enum and send zero.
 		return inventory.AssetTypeAgent
 	case agentv1.AssetType_ASSET_TYPE_SKILL:
 		return inventory.AssetTypeSkill

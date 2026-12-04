@@ -23,7 +23,7 @@ func TestNormalizeToolBefore(t *testing.T) {
 	if normalized.NativeSchemaVersion != fixtureSchema {
 		t.Fatalf("NativeSchemaVersion = %q", normalized.NativeSchemaVersion)
 	}
-	if normalized.Surface != "cli" || normalized.ProductVersion != fixtureVersion {
+	if normalized.Surface != "cli" || normalized.ProductVersion != "" {
 		t.Fatalf("surface/version = %q/%q", normalized.Surface, normalized.ProductVersion)
 	}
 	if normalized.Fields["surface"] != "cli" || normalized.Fields["tool_name"] != "bash" ||

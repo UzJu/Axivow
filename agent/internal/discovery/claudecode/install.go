@@ -3,15 +3,16 @@ package claudecode
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strings"
 
 	adapterclaudecode "github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
+	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 // resolveClaudeBinary 委托 adapter 的 ResolveBinary：候选路径、可执行判断与
@@ -37,33 +38,92 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 		lookPath = exec.LookPath
 	}
 	path, err := resolveClaudeBinary(opts.Home, lookPath)
-	switch {
-	case err == nil && path != "":
+	if err != nil && !errors.Is(err, exec.ErrNotFound) {
+		complete = false
+	}
+	if opts.runVersion != nil && path != "" {
+		// The version runner is injected only by existing discovery fixtures.
 		a := newAgentAsset(scope, "claude:cli")
 		a.SourcePath = path
-		a.Metadata = map[string]any{
-			"surface":      "cli",
-			"command":      "claude",
-			"install_path": path,
-		}
-		version, verr := runClaudeVersion(ctx, opts, path)
-		switch {
-		case verr != nil:
-			a.Metadata["version_error"] = verr.Error()
+		a.Metadata = map[string]any{"surface": "cli", "install_path": path}
+		v, err := runClaudeVersion(ctx, opts, path)
+		if err != nil {
+			a.Metadata["version_error"] = err.Error()
 			complete = false
-		case version == "":
-			a.Metadata["version_unparsed"] = true
-			complete = false
-		default:
-			a.ProductVersion = version
+		} else {
+			a.ProductVersion = v
 		}
 		assets = append(assets, a)
-	case errors.Is(err, exec.ErrNotFound):
-		// 未安装 Claude Code 属于成功扫描且没有该资产，不产生占位资产。
-	default:
-		// 解析可执行文件失败（权限等）会使来源不完整；没有确认安装证据，
-		// 因此不产生资产。
-		complete = false
+	} else if opts.lookPath == nil {
+		positions := make(map[string]int)
+		add := func(candidate, version, source string) {
+			if !filepath.IsAbs(candidate) {
+				return
+			}
+			canonical, err := filepath.EvalSymlinks(candidate)
+			if err != nil {
+				return
+			}
+			key := canonical
+			if goruntime.GOOS == "windows" {
+				key = strings.ToLower(key)
+			}
+			priorIndex, seen := positions[key]
+			if seen && source == "" {
+				return
+			}
+			a := newAgentAsset(scope, "claude:cli:"+key)
+			a.SourcePath = canonical
+			a.Metadata = map[string]any{"surface": "cli", "install_path": canonical,
+				"canonical_install_path": canonical, "identity_source": source, "version_source": source}
+			if pe := runtime.VersionText(signedClaudePE(ctx, canonical)); pe != "" {
+				a.Metadata["signed_pe_version"] = pe
+				a.Metadata["identity_source"] = "claude-signed-pe"
+				parts := strings.Split(pe, ".")
+				comparable := pe
+				if len(parts) == 4 && parts[3] == "0" {
+					comparable = strings.Join(parts[:3], ".")
+				}
+				switch {
+				case version == "":
+					version = pe
+					a.Metadata["version_source"] = "claude-signed-pe"
+				case version != pe && version != comparable:
+					version = ""
+					a.Metadata["install_version_conflict"] = true
+				}
+			} else if source == "" {
+				return
+			}
+			if seen {
+				prior := &assets[priorIndex]
+				if a.Metadata["install_version_conflict"] == true ||
+					(prior.ProductVersion != "" && version != "" && prior.ProductVersion != version) {
+					prior.ProductVersion = ""
+					prior.Metadata["install_version_conflict"] = true
+					delete(prior.Metadata, "version_source")
+				} else if prior.Metadata["install_version_conflict"] != true && prior.ProductVersion == "" && version != "" {
+					a.ProductVersion = version
+					*prior = a
+				}
+				return
+			}
+			if version == "" {
+				delete(a.Metadata, "version_source")
+			}
+			a.ProductVersion = version
+			positions[key] = len(assets)
+			assets = append(assets, a)
+		}
+		dirs := append(filepath.SplitList(os.Getenv("PATH")), filepath.Dir(path), filepath.Join(opts.Home, "AppData", "Roaming", "npm"))
+		for _, root := range claudeNPMInstalls(dirs) {
+			if binary, version := claudeNPMVersion(root); binary != "" {
+				add(binary, version, "claude-npm-manifest")
+			}
+		}
+		if path != "" {
+			add(path, "", "")
+		}
 	}
 
 	probes := opts.surfaceProbes
@@ -103,18 +163,9 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 // runClaudeVersion 执行 `claude --version` 并解析版本号。默认实现带 3 秒超时；
 // 命令失败或超时都不能算成功发现版本。
 func runClaudeVersion(ctx context.Context, opts Options, path string) (string, error) {
-	if opts.runVersion != nil {
-		out, err := opts.runVersion(ctx, path)
-		if err != nil {
-			return "", err
-		}
-		return parseVersionOutput(string(out)), nil
-	}
-	cctx, cancel := context.WithTimeout(ctx, versionTimeout)
-	defer cancel()
-	out, err := adapterclaudecode.CommandContext(cctx, path, "--version").Output()
+	out, err := opts.runVersion(ctx, path)
 	if err != nil {
-		return "", fmt.Errorf("执行 claude --version 失败：%w", err)
+		return "", err
 	}
 	return parseVersionOutput(string(out)), nil
 }

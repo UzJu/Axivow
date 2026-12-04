@@ -249,9 +249,23 @@ func skillNameFromJSONObject(data []byte) string {
 }
 
 func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
+	// Older spool records used the Axivow plugin version or install-time bridge metadata.
+	switch rec.AgentProduct {
+	case "kilocode", "openclaw", "deepseek-harness":
+		rec.ProductVersion, rec.VersionSource = "", ""
+	}
 	fields, err := structpb.NewStruct(rec.Fields)
 	if err != nil {
 		fields = nil
+	}
+	if fields != nil {
+		delete(fields.Fields, "_axivow_product_version_source")
+	}
+	if rec.VersionSource != "" && rec.ProductVersion != "" {
+		if fields == nil {
+			fields = &structpb.Struct{Fields: make(map[string]*structpb.Value)}
+		}
+		fields.Fields["_axivow_product_version_source"] = structpb.NewStringValue(rec.VersionSource)
 	}
 	osUser := rec.OSUserID
 	if osUser == "" {

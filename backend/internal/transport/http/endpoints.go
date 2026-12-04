@@ -4,8 +4,10 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
+	"github.com/UzJu/Axivow/backend/internal/productversion"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
 
@@ -126,14 +128,49 @@ func (s *server) handleGetEndpointInventory(w http.ResponseWriter, r *http.Reque
 			discoveryScopes = []inventory.DiscoveryScope{}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"endpoint":         endpoint,
 		"assets":           assets,
 		"coverage":         coverage,
 		"products":         products,
 		"probes":           probes,
 		"discovery_scopes": discoveryScopes,
-	})
+	}
+	if r.URL.Query().Get("include_versions") == "true" {
+		versions, status := s.endpointProductVersions(r, p.User.OrganizationID, endpointID)
+		payload["runtime_versions"] = versions
+		payload["runtime_versions_status"] = status
+		payload["install_versions"] = inventory.InstallationObservations(assets, endpoint.OS == "windows")
+		observed := make(map[string]bool, len(products))
+		for _, product := range products {
+			observed[product.AgentProduct] = true
+		}
+		for _, version := range versions {
+			observed[version.Product] = true
+		}
+		channels := []productversion.Channel{}
+		if s.productVersions != nil {
+			channels = s.productVersions.Channels(r.Context(), endpoint.OS, endpoint.Architecture, observed)
+		}
+		payload["channel_versions"] = channels
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *server) endpointProductVersions(r *http.Request, orgID, endpointID string) ([]productversion.Observation, string) {
+	store, ok := s.runtime.(productversion.Store)
+	if !ok {
+		return []productversion.Observation{}, "unavailable"
+	}
+	rows, err := store.EndpointProductVersions(r.Context(), orgID, endpointID, time.Now().UTC().Add(-7*24*time.Hour))
+	if err != nil {
+		s.logger.Warn("query endpoint runtime versions", "error", err)
+		return []productversion.Observation{}, "unavailable"
+	}
+	if rows == nil {
+		rows = []productversion.Observation{}
+	}
+	return rows, "observed"
 }
 
 func (s *server) handleListEndpointGroups(w http.ResponseWriter, r *http.Request) {

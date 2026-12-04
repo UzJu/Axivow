@@ -112,6 +112,7 @@ type EndpointAsset struct {
 	Metadata        map[string]any `json:"metadata,omitempty"`
 	Version         string         `json:"version,omitempty"`
 	ContentHash     string         `json:"content_hash,omitempty"`
+	ObservedAt      time.Time      `json:"-"`
 	// AddressClass is set for model_endpoint assets only; it classifies the
 	// reported endpoint or base_url evidence.
 	AddressClass EndpointAddressClass `json:"address_class,omitempty"`

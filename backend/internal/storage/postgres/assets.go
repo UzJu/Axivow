@@ -190,7 +190,7 @@ const endpointAssetSelect = `
 SELECT a.id, a.asset_type, a.name, COALESCE(NULLIF(o.agent_product, ''), a.agent_product),
        o.source_scope, o.source_key, o.source_path,
        o.permission_state, o.state, o.metadata,
-       COALESCE(v.version, ''), COALESCE(v.content_hash, '')
+       COALESCE(v.version, ''), COALESCE(v.content_hash, ''), o.last_seen_at
 FROM endpoint_asset_observations o
 JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
 LEFT JOIN asset_versions v ON v.id = o.asset_version_id
@@ -236,7 +236,7 @@ ORDER BY a.asset_type, a.name, o.source_scope, o.source_key`, args...)
 		var a inventory.EndpointAsset
 		var metadata []byte
 		if err := rows.Scan(&a.AssetID, &a.AssetType, &a.Name, &a.AgentProduct, &a.SourceScope, &a.SourceKey,
-			&a.SourcePath, &a.PermissionState, &a.State, &metadata, &a.Version, &a.ContentHash); err != nil {
+			&a.SourcePath, &a.PermissionState, &a.State, &metadata, &a.Version, &a.ContentHash, &a.ObservedAt); err != nil {
 			return nil, err
 		}
 		if len(metadata) > 0 {
@@ -253,7 +253,7 @@ ORDER BY a.asset_type, a.name, o.source_scope, o.source_key`, args...)
 //
 // The reported product/adapter version comes only from the endpoint's own agent
 // installation observation: asset_type = 'agent', still observed and readable,
-// and the row with the most recent last_seen_at that carries a non-empty value.
+// The legacy scalar product_version is set only when the reported values agree.
 // Every snapshot item carries the product/adapter version in its metadata, so
 // aggregating across all asset types by string comparison would let stale
 // copies (1.9.0 > 1.10.0), tombstones or component rows win over the live
@@ -273,17 +273,19 @@ WITH counted AS (
     GROUP BY agent_product
 ),
 product_versions AS (
-    SELECT DISTINCT ON (o.agent_product)
-           o.agent_product,
-           o.metadata->>'product_version' AS product_version
+    SELECT o.agent_product,
+           CASE WHEN COUNT(DISTINCT o.metadata->>'product_version') = 1
+                THEN MIN(o.metadata->>'product_version') ELSE '' END AS product_version
     FROM endpoint_asset_observations o
     JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
     WHERE o.organization_id = $1 AND o.endpoint_id = $2 AND o.agent_product <> ''
       AND a.asset_type = 'agent'
       AND o.state = 'observed'
       AND (o.permission_state = 'observed' OR o.permission_state = '')
+      AND COALESCE(o.metadata->>'install_evidence', 'true') <> 'false'
+      AND COALESCE(o.metadata->>'install_version_conflict', 'false') <> 'true'
       AND COALESCE(o.metadata->>'product_version', '') <> ''
-    ORDER BY o.agent_product, o.last_seen_at DESC, o.id DESC
+    GROUP BY o.agent_product
 ),
 adapter_versions AS (
     SELECT DISTINCT ON (o.agent_product)
