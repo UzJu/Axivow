@@ -1,6 +1,7 @@
 package httptransport
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
 	"github.com/UzJu/Axivow/backend/internal/policy"
+	"github.com/UzJu/Axivow/backend/internal/productversion"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 	"github.com/UzJu/Axivow/backend/internal/toolgrant"
@@ -82,6 +84,10 @@ type Options struct {
 	AutoModelProfile string
 }
 
+type channelCatalog interface {
+	Channels(context.Context, string, string, map[string]bool) []productversion.Channel
+}
+
 type server struct {
 	sandboxConfigured          bool
 	modelManager               *modelprovider.Manager
@@ -98,6 +104,7 @@ type server struct {
 	delegations                authorization.DelegationService
 	actions                    *runtime.ActionService
 	runtime                    runtime.Store
+	productVersions            channelCatalog
 	judgments                  judgment.Store
 	assessments                assessment.Store
 	ledger                     audit.LedgerStore
@@ -192,6 +199,7 @@ func NewRouter(opts Options) http.Handler {
 		delegations:                opts.Delegations,
 		actions:                    opts.Actions,
 		runtime:                    opts.Runtime,
+		productVersions:            productversion.NewCatalog(),
 		judgments:                  opts.Judgments,
 		assessments:                opts.Assessments,
 		ledger:                     opts.Ledger,

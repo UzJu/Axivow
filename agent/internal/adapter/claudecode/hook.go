@@ -231,6 +231,8 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.
 	// the owning Claude Code client instead of terminating every product process.
 	_ = runtime.RecordSessionPID(spoolPath, sessionID, productID, os.Getpid(), runtime.PIDKindHook)
 	obs := runtime.EventRecord{
+		ProductVersion:  toolTranscriptVersion(e, now),
+		VersionSource:   "claude-hook-tool-transcript",
 		EventID:         newEventID(),
 		NativeEventName: e.HookEventName,
 		AgentProduct:    productID,

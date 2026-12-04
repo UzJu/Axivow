@@ -196,9 +196,8 @@ func TestDiscoverReadsPackageVersionWithoutExecuting(t *testing.T) {
 	}
 }
 
-// TestDiscoverResolvesDispatcherToPackage 覆盖 ~/.qoder/entry/qoder 只是
-// dispatcher 的实机布局：按变体包名找到 @qoder-ai/qodercli/package.json。
-func TestDiscoverResolvesDispatcherToPackage(t *testing.T) {
+// An unrelated global package cannot identify the dispatcher target.
+func TestDiscoverKeepsUnboundDispatcherVersionUnknown(t *testing.T) {
 	home := t.TempDir()
 	pkgDir := filepath.Join(home, ".local", "lib", "node_modules", "@qoder-ai", "qodercli")
 	writeFile(t, filepath.Join(pkgDir, "package.json"),
@@ -215,17 +214,10 @@ func TestDiscoverResolvesDispatcherToPackage(t *testing.T) {
 		lookPath: func(string) (string, error) {
 			return dispatcher, nil
 		},
-		detectVersion: func(string) (string, string) {
-			t.Fatal("dispatcher 不应被执行")
-			return "", ""
-		},
 	})
-	if !snapshot.Complete {
-		t.Fatalf("dispatcher 触发的包元数据解析应 complete: %+v", snapshot)
-	}
 	install := findAssetBySourceKey(t, snapshot, "qoder:install:cli")
-	if install.ProductVersion != "1.1.81" {
-		t.Fatalf("版本 = %q，期望从 qodercli 包取得 1.1.81", install.ProductVersion)
+	if install.ProductVersion != "" {
+		t.Fatalf("dispatcher borrowed an unrelated package version %q", install.ProductVersion)
 	}
 }
 

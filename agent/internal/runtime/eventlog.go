@@ -42,6 +42,7 @@ type EventRecord struct {
 	NativeEventName string `json:"native_event_name"`
 	AgentProduct    string `json:"agent_product"`
 	ProductVersion  string `json:"product_version,omitempty"`
+	VersionSource   string `json:"version_source,omitempty"`
 	AdapterVersion  string `json:"adapter_version,omitempty"`
 	Surface         string `json:"surface"`
 	NativeSessionID string `json:"session_id,omitempty"`

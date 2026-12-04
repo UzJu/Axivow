@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -24,7 +23,6 @@ import (
 const (
 	productID      = "openclaw"
 	adapterVersion = "0.1.0"
-	versionTimeout = 3 * time.Second
 )
 
 var versionPattern = regexp.MustCompile(`\d{4}\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?`)
@@ -86,7 +84,7 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 					verr = reason
 				}
 				if verr == "" {
-					verr = "无法从 package.json 或 openclaw --version 取得版本"
+					verr = "缺少与入口关联的 OpenClaw 包清单"
 				}
 			}
 		}
@@ -94,7 +92,9 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 		install.SourcePath = exe
 		install.ProductVersion = version
 		install.Metadata = map[string]any{"surface": "gateway", "command": "openclaw", "install_path": exe}
-		if version == "" {
+		if version != "" {
+			install.Metadata["version_source"] = "npm-manifest"
+		} else {
 			install.Metadata["version_error"] = verr
 			install.Confidence = 0.5
 		}
@@ -147,23 +147,10 @@ func resolveBinary(opts Options) (string, string) {
 	return adapteropenclaw.ResolveBinary(opts.Home)
 }
 
-// openClawPackageVersion 从安装目录的 package.json 读取版本；CLI 入口通常是指向
-// 包内文件的符号链接，守护进程 PATH 缺少 node 时仍可读取。包不在入口路径上时
-// 再按全局 node_modules 中的 openclaw 包查找。
-func openClawPackageVersion(home, exe string) (string, string) {
-	version, _, reason := packagejson.VersionFromBinary(exe)
-	if version != "" {
-		return version, ""
-	}
-	if v, _, why := packagejson.VersionFromNodeModules(home, "openclaw"); v != "" {
-		return v, ""
-	} else if why != "" && reason == "" {
-		reason = why
-	}
-	if reason == "" {
-		reason = "未找到 openclaw 的 package.json"
-	}
-	return "", reason
+// Only associate a manifest with the entry that resolves into its package.
+func openClawPackageVersion(_ string, exe string) (string, string) {
+	version, _, reason := packagejson.VersionFromBinary(exe, "openclaw")
+	return version, reason
 }
 
 // probeVersion 返回版本或失败原因。原因用于 metadata.version_error，不能为空，
@@ -180,17 +167,7 @@ func probeVersion(ctx context.Context, opts Options, exe string) (string, string
 		}
 		return m, ""
 	}
-	cctx, cancel := context.WithTimeout(ctx, versionTimeout)
-	defer cancel()
-	out, err := exec.CommandContext(cctx, exe, "--version").Output()
-	if err != nil {
-		return "", "无法执行 openclaw --version（未安装、超时或不可执行）"
-	}
-	m := versionPattern.FindString(string(out))
-	if m == "" {
-		return "", "openclaw --version 输出中没有版本号"
-	}
-	return m, ""
+	return "", "缺少与入口关联的 OpenClaw 包清单"
 }
 
 func buildConfigAssets(cfg productConfig, opts Options, version string) ([]inventory.Asset, bool) {

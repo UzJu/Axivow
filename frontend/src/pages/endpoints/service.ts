@@ -58,6 +58,44 @@ export type DiscoveryScope = {
   observed_at: string;
 };
 
+export type RuntimeVersion = {
+  agent_product: string;
+  surface: string;
+  session_id: string;
+  run_id?: string;
+  agent_instance_id: string;
+  product_version?: string;
+  version_source?: string;
+  protocol_version?: string;
+  truncated?: boolean;
+  observed_at: string;
+};
+
+export type ChannelVersion = {
+  agent_product: string;
+  distribution: string;
+  channel: string;
+  version?: string;
+  status: 'confirmed' | 'cached' | 'unknown';
+  source_url?: string;
+  checked_at?: string;
+  confirmed_at?: string;
+};
+
+export type InstallVersion = {
+  id: string;
+  agent_product: string;
+  location: string;
+  canonical: boolean;
+  surface: string;
+  identity_source: string;
+  product_version?: string;
+  version_source?: string;
+  observed_at?: string;
+  time_source?: 'endpoint' | 'backend';
+  conflict?: boolean;
+};
+
 export type EndpointInventory = {
   endpoint: Endpoint;
   // Successfully identified assets on the host. Coverage gaps (not_found,
@@ -71,12 +109,26 @@ export type EndpointInventory = {
   products?: InventoryProduct[];
   // Roots the Agent actually scanned, including ones that produced no assets.
   discovery_scopes?: DiscoveryScope[];
+  install_versions?: InstallVersion[];
+  runtime_versions?: RuntimeVersion[];
+  runtime_versions_status?: 'observed' | 'unavailable';
+  channel_versions?: ChannelVersion[];
 };
 
-export async function getEndpointInventory(id: string) {
-  return request<EndpointInventory>(`/api/v1/endpoints/${id}/inventory`, {
-    method: 'GET',
-  });
+export async function getEndpointInventory(
+  id: string,
+  includeVersions?: boolean,
+) {
+  const query =
+    includeVersions === undefined
+      ? ''
+      : includeVersions
+        ? '?include_versions=true&include_probes=false'
+        : '?include_versions=false';
+  return request<EndpointInventory>(
+    `/api/v1/endpoints/${encodeURIComponent(id)}/inventory${query}`,
+    { method: 'GET' },
+  );
 }
 
 /** Findings belonging to assets currently observed on this endpoint. */

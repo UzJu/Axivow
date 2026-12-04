@@ -3,7 +3,6 @@ package cursor
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -128,13 +127,7 @@ func runCursorVersion(ctx context.Context, opts Options, path string) (string, e
 		}
 		return parseVersionOutput(string(out)), nil
 	}
-	cctx, cancel := context.WithTimeout(ctx, versionTimeout)
-	defer cancel()
-	out, err := execpaths.VersionCommand(cctx, path, runtime.GOOS).Output()
-	if err != nil {
-		return "", fmt.Errorf("执行 cursor-agent --version 失败：%w", err)
-	}
-	return parseVersionOutput(string(out)), nil
+	return "", nil
 }
 
 // parseVersionOutput 容错解析版本输出：取第一个带点的数字片段，否则返回首行摘要。

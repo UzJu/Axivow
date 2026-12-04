@@ -16,7 +16,6 @@ import (
 const (
 	productID      = "cursor"
 	adapterVersion = "0.1.0"
-	versionTimeout = 3 * time.Second
 	versionMaxLen  = 64
 )
 
