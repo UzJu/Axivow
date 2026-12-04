@@ -11,7 +11,9 @@ const changePasswordPath = '/user/force-change-password';
  */
 function redirectToLogin() {
   const { pathname, search, hash } = history.location;
-  if (pathname === loginPath || pathname === changePasswordPath) return;
+  // 目录路由经反向代理补斜杠（/user/login/），归一化后再比较，避免登录页自跳转循环。
+  const normalized = pathname.replace(/\/+$/, '') || '/';
+  if (normalized === loginPath || normalized === changePasswordPath) return;
   history.replace(
     `${loginPath}?redirect=${encodeURIComponent(pathname + search + hash)}`,
   );

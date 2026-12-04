@@ -471,11 +471,20 @@ func TestInstallScriptVerifiesExistingIdentity(t *testing.T) {
 			t.Errorf("installScript 缺少 stty 恢复保护 %q", want)
 		}
 	}
+	// 无控制终端（自动化安装）时 open /dev/tty 会失败，必须实际探测并回退 stdin。
+	for _, want := range []string{"( : < /dev/tty ) 2>/dev/null", "read -r CODE || CODE=''"} {
+		if !strings.Contains(sh, want) {
+			t.Errorf("installScript 缺少 stdin 回退 %q", want)
+		}
+	}
 	ps1Required := []string{
 		"verify --config $ConfigPath",
 		"令牌有效，跳过注册（仅升级）",
 		".bak.",
 		"Read-Host '请粘贴一次性注册码",
+		// stdin 被重定向（自动化安装）时从标准输入读取注册码。
+		"Read-EnrollmentCode",
+		"[Console]::IsInputRedirected",
 		"重新注册失败，已恢复旧身份目录",
 	}
 	for _, want := range ps1Required {

@@ -192,7 +192,9 @@ chmod 0600 /etc/axivow/agent.yaml
 prompt_enrollment_code() {
   CODE=''
   printf '\n请粘贴一次性注册码（控制台「端点 → 注册并安装 Agent」生成），输入不回显：\n'
-  if [ -r /dev/tty ]; then
+  # [ -r /dev/tty ] 只检查节点权限；无控制终端时 open 仍会失败，因此在子 shell
+  # 里实际打开一次，失败则回退到 stdin（支持通过管道传入注册码）。
+  if ( : < /dev/tty ) 2>/dev/null; then
     stty_saved=$(stty -g 2>/dev/null || true)
     if [ -n "$stty_saved" ]; then
       # 读取失败、EOF 或中断时也恢复终端回显；同时保留临时目录清理。
@@ -295,6 +297,8 @@ if [ "$os" = "darwin" ]; then
 PLIST
   chown root:wheel "$plist"; chmod 0644 "$plist"
   agent_log=/var/log/axivow-agent.log
+  # 首次安装时 launchd 尚未创建日志文件；先确保可读，避免重定向错误打断输出。
+  [ -e "$agent_log" ] || : >> "$agent_log" 2>/dev/null || true
   log_before=$(wc -l < "$agent_log" 2>/dev/null || echo 0)
   launchctl bootout system/com.axivow.agent 2>/dev/null || true
   # bootout is asynchronous: retry bootstrap until launchd releases the old job,
@@ -535,7 +539,7 @@ else
   else
     dsh_enabled=false
     if [ -n "$dsh_profile" ]; then
-      if [ -r /dev/tty ]; then
+      if ( : < /dev/tty ) 2>/dev/null; then
         printf '\n检测到 DeepSeek Harness profile「%%s」。是否为本用户接入 Axivow（显式 opt-in，默认否）？[y/N] ' "$dsh_profile" > /dev/tty
         answer=''
         read -r answer < /dev/tty || answer=''
