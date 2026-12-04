@@ -72,6 +72,7 @@ import {
   UNATTRIBUTED_LABEL,
   unattributedGroup,
 } from './model';
+import { EndpointProductVersions } from './product-versions';
 import { SkillPreviewDrawer } from './skill-preview';
 
 export { AssetVersionPanel } from './asset-version';
@@ -369,7 +370,7 @@ export function AgentGroupCard({
             className="inventory-plate-version"
             title={versionHint ? `版本：${versionHint}` : undefined}
           >
-            {versionText}
+            {group.versions.length ? `安装 ${versionText}` : versionText}
           </span>
         )}
       </span>
@@ -1296,6 +1297,13 @@ export function EndpointInventoryView({
           ...(riskTab
             ? [{ key: 'risk', label: '风险', children: riskTab }]
             : []),
+          {
+            key: 'agent-versions',
+            label: 'Agent 版本',
+            children: activeTab === 'agent-versions' && (
+              <EndpointProductVersions key={host.id} inventory={inventory} />
+            ),
+          },
           {
             key: 'assets',
             label: `资产 · ${products.length} 个产品`,

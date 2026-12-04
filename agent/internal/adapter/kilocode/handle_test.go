@@ -75,7 +75,7 @@ func TestHandleHookRecordsScrubbedEvent(t *testing.T) {
 	if observed.Raw != nil {
 		t.Fatal("Kilo 事件记录不得保留原始载荷")
 	}
-	if observed.AgentProduct != productID || observed.ProductVersion != fixtureVersion {
+	if observed.AgentProduct != productID || observed.ProductVersion != "" {
 		t.Fatalf("产品/版本 = %q/%q", observed.AgentProduct, observed.ProductVersion)
 	}
 	if observed.NativeSessionID != fixtureSessionID || observed.NativeToolID != fixtureToolCall {

@@ -75,8 +75,10 @@ func (f *fakeAssetStore) tombstonesByScope() map[string]tombstoneCall {
 func TestAssetSnapshotStoresMetadataAndFriendlyNames(t *testing.T) {
 	store := &fakeAssetStore{}
 	srv := NewServer(nil, &fakeStatusStore{}, store, nil, nil, nil)
+	observed := time.Date(2026, 12, 4, 17, 50, 49, 0, time.UTC)
 	metaAgent, _ := structpb.NewStruct(map[string]any{
 		"surface": "cli", "install_path": "/Users/alice/.local/bin/claude",
+		"canonical_install_path": "/opt/claude/bin/claude", "identity_source": "claude-npm-manifest", "version_source": "claude-npm-manifest",
 	})
 	metaPlugin, _ := structpb.NewStruct(map[string]any{
 		"plugin": "foo", "version": "1.2.3", "components": 4,
@@ -88,7 +90,8 @@ func TestAssetSnapshotStoresMetadataAndFriendlyNames(t *testing.T) {
 		ObservedAtUnixNano: time.Now().UnixNano(),
 		Items: []*agentv1.AssetItem{
 			{
-				AssetId: "a1", AssetType: agentv1.AssetType_ASSET_TYPE_AGENT,
+				ObservedAtUnixNano: observed.UnixNano(),
+				AssetId:            "a1", AssetType: agentv1.AssetType_ASSET_TYPE_AGENT,
 				Version: "2.1.0", SourceScope: "install:/Users/alice",
 				SourceKey: "claude:cli", Metadata: metaAgent,
 				AgentProduct: "claude-code", ProductVersion: "2.1.0", AdapterVersion: "1.0.0",
@@ -118,7 +121,7 @@ func TestAssetSnapshotStoresMetadataAndFriendlyNames(t *testing.T) {
 	if got := store.upserts[0].version.Version; got != "2.1.0" {
 		t.Fatalf("agent 版本 = %q", got)
 	}
-	for key, want := range map[string]string{"agent_product": "claude-code", "product_version": "2.1.0", "adapter_version": "1.0.0"} {
+	for key, want := range map[string]string{"agent_product": "claude-code", "product_version": "2.1.0", "adapter_version": "1.0.0", "canonical_install_path": "/opt/claude/bin/claude", "identity_source": "claude-npm-manifest", "version_source": "claude-npm-manifest", "install_observed_at": observed.Format(time.RFC3339Nano)} {
 		if got := store.upserts[0].obs.Metadata[key]; got != want {
 			t.Fatalf("%s = %v, want %s", key, got, want)
 		}

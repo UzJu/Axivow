@@ -8,13 +8,16 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
 	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
+	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 type manifest struct {
+	Name    string `json:"name"`
 	Version string `json:"version"`
 }
 
@@ -22,23 +25,25 @@ type manifest struct {
 // 路径先做符号链接解析（例如 ~/.local/bin/kilo -> @kilocode/cli/bin/kilo），
 // 再从该文件目录逐级向上查找最近的 package.json。找到但无法解析时返回原因，
 // 不再继续向上，避免误读无关父目录的清单。函数不执行任何进程。
-func VersionFromBinary(binaryPath string) (version, manifestPath, reason string) {
+func VersionFromBinary(binaryPath string, names ...string) (version, manifestPath, reason string) {
 	path := strings.TrimSpace(binaryPath)
 	if path == "" {
 		return "", "", "未提供 CLI 路径"
 	}
-	if resolved, err := filepath.EvalSymlinks(path); err == nil && resolved != "" {
-		path = resolved
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", "", "???? CLI ??"
 	}
-	dir := path
-	if info, err := os.Stat(path); err != nil || !info.IsDir() {
-		dir = filepath.Dir(path)
+	info, err := os.Stat(resolved)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", "", "CLI ??????????"
 	}
+	dir := filepath.Dir(resolved)
 	start := dir
 	for {
 		candidate := filepath.Join(dir, "package.json")
 		if _, err := os.Stat(candidate); err == nil {
-			return manifestVersion(candidate)
+			return manifestVersion(candidate, names...)
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -77,7 +82,7 @@ func versionFromNodeModulesAt(home, goos string, packageNames ...string) (versio
 				}
 				continue
 			}
-			v, path, why := manifestVersion(candidate)
+			v, path, why := manifestVersion(candidate, name)
 			if v != "" {
 				return v, path, ""
 			}
@@ -93,8 +98,8 @@ func versionFromNodeModulesAt(home, goos string, packageNames ...string) (versio
 }
 
 // manifestVersion 读取一个 package.json 的 version 字段。
-func manifestVersion(path string) (version, manifestPath, reason string) {
-	data, err := fsread.ReadFile(path)
+func manifestVersion(path string, names ...string) (version, manifestPath, reason string) {
+	data, err := fsread.ReadFileLimit(path, 128<<10)
 	if err != nil {
 		return "", path, "无法读取 " + path
 	}
@@ -102,7 +107,10 @@ func manifestVersion(path string) (version, manifestPath, reason string) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return "", path, "无法解析 " + path
 	}
-	if v := strings.TrimSpace(m.Version); v != "" {
+	if len(names) != 0 && !slices.Contains(names, m.Name) {
+		return "", path, "包名与产品不匹配"
+	}
+	if v := agentruntime.VersionText(m.Version); v != "" {
 		return v, path, ""
 	}
 	return "", path, path + " 缺少 version"

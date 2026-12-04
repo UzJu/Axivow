@@ -184,8 +184,17 @@ func (a *App) discoverySnapshots(ctx context.Context, homes []string) []inventor
 			mcpToolScope = &scope
 		}
 		for i := range snap.Assets {
-			if snap.Assets[i].AgentProduct == "" {
-				snap.Assets[i].AgentProduct = string(product)
+			item := &snap.Assets[i]
+			if item.AgentProduct == "" {
+				item.AgentProduct = string(product)
+			}
+			if item.AssetType == inventory.AssetAgent && item.Metadata["canonical_install_path"] == nil && filepath.IsAbs(item.SourcePath) {
+				if path, err := filepath.EvalSymlinks(item.SourcePath); err == nil {
+					if item.Metadata == nil {
+						item.Metadata = make(map[string]any)
+					}
+					item.Metadata["canonical_install_path"] = path
+				}
 			}
 		}
 		snap.Assets = dedupeAssetIDs(snap.Assets)

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter/deepseekharness"
+	"github.com/UzJu/Axivow/agent/internal/discovery/packagejson"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 	"go.yaml.in/yaml/v3"
 )
@@ -88,13 +89,19 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 	exe, reason := opts.ResolveDSH(opts.Home, opts.BinaryPath)
 	version := ""
 	if exe != "" {
-		version, _ = opts.DetectDSH(opts.Home, opts.BinaryPath)
+		if opts.DetectDSH != nil {
+			version, _ = opts.DetectDSH(opts.Home, opts.BinaryPath)
+		} else {
+			version, _, _ = packagejson.VersionFromBinary(exe, "@deepseek-ai/dsh")
+		}
 		install := newAsset(inventory.AssetAgent, scopedScope("deepseek-harness-install", opts.Home), "deepseek-harness:install:cli")
 		install.SourcePath = exe
 		install.ProductVersion = version
 		install.Metadata = map[string]any{"surface": "cli", "command": "dsh", "install_path": exe}
-		if version == "" {
-			install.Metadata["version_error"] = "无法通过 dsh --version 取得版本"
+		if version != "" {
+			install.Metadata["version_source"] = "npm-manifest"
+		} else {
+			install.Metadata["version_error"] = "缺少与入口关联的 DSH 包清单"
 			install.Confidence = 0.5
 		}
 		assets = append(assets, install)
@@ -219,9 +226,6 @@ func withDefaults(opts Options) Options {
 	}
 	if opts.ResolveDSH == nil {
 		opts.ResolveDSH = deepseekharness.ResolveBinary
-	}
-	if opts.DetectDSH == nil {
-		opts.DetectDSH = deepseekharness.DetectVersion
 	}
 	if opts.ReadFile == nil {
 		opts.ReadFile = os.ReadFile

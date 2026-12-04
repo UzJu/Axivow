@@ -28,7 +28,9 @@ export default defineConfig({
       // 会直接失败。测试里返回类名代理，行为与生产一致。
       enforce: 'pre' as const,
       load(id: string) {
-        if (!id.endsWith('.less')) {
+        // These files are side-effect imports in the real endpoint drawer.
+        const endpointStyles = /\/(?:components\/AIInventory\/style|pages\/endpoints\/(?:style|install-drawer))\.less$/;
+        if (!id.endsWith('.less') || endpointStyles.test(id)) {
           return null;
         }
         return 'export default new Proxy({}, { get: (_target, key) => String(key) });';

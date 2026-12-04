@@ -85,3 +85,25 @@ func TestLegacyClaudeRunBoundariesUnchanged(t *testing.T) {
 		t.Fatalf("SessionEnd must not open a run: %q -> %q", run, got)
 	}
 }
+
+func TestClaudeLaunchProofCannotBorrowAnotherProcessRun(t *testing.T) {
+	a := &App{installationID: "inst-1", runByID: map[string]string{}}
+	start := agentruntime.EventRecord{
+		NativeEventName: "SessionStart", AgentProduct: "claude-code", NativeSessionID: "same-session",
+		OSUserID: "user", AgentInstanceID: "same-profile",
+	}
+	start.LaunchImage = &agentruntime.LaunchImage{InstanceID: "first"}
+	first := runOf(a, start)
+	start.LaunchImage = &agentruntime.LaunchImage{InstanceID: "second"}
+	second := runOf(a, start)
+	tool := start
+	tool.NativeEventName = "PostToolUse"
+	tool.LaunchImage = &agentruntime.LaunchImage{InstanceID: "first"}
+	if first == "" || second == "" || first == second || runOf(a, tool) != first {
+		t.Fatalf("launch runs %q and %q were not independent", first, second)
+	}
+	tool.LaunchImage = &agentruntime.LaunchImage{InstanceID: "missing-startup"}
+	if got := runOf(a, tool); got != "" {
+		t.Fatalf("launch borrowed another process's run: %q", got)
+	}
+}

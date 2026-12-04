@@ -68,7 +68,13 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.
 			Path: "native_payload", State: runtime.CoverageNotCollected, Reason: "原始载荷无法解析，已丢弃以杜绝凭证泄漏",
 		})
 	}
+	version := ""
+	if e.HookEventName == "SessionStart" && e.Source == "startup" {
+		version = runtime.CodexStartupVersion(e.TranscriptPath, e.SessionID, now)
+	}
 	obs := runtime.EventRecord{
+		ProductVersion:  version,
+		VersionSource:   "codex-session-meta",
 		EventID:         newEventID(),
 		NativeEventName: e.HookEventName,
 		NativeAgentID:   e.AgentID,

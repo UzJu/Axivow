@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,13 +19,13 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
 	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
+	"github.com/UzJu/Axivow/agent/internal/discovery/packagejson"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
 const (
 	productID      = "codex"
 	adapterVersion = "0.1.0"
-	versionTimeout = 3 * time.Second
 	versionMaxLen  = 64
 )
 
@@ -137,6 +136,7 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 		return []inventory.Asset{a}, false
 	default:
 		a.ProductVersion = version
+		a.Metadata["version_source"] = "npm-manifest"
 	}
 	return []inventory.Asset{a}, true
 }
@@ -183,13 +183,8 @@ func runCodexVersion(ctx context.Context, opts Options, path string) (string, er
 		}
 		return parseVersionOutput(string(out)), nil
 	}
-	cctx, cancel := context.WithTimeout(ctx, versionTimeout)
-	defer cancel()
-	out, err := execpaths.VersionCommand(cctx, path, runtime.GOOS).Output()
-	if err != nil {
-		return "", fmt.Errorf("执行 codex --version 失败：%w", err)
-	}
-	return parseVersionOutput(string(out)), nil
+	version, _, _ := packagejson.VersionFromBinary(path, "@openai/codex")
+	return version, nil
 }
 
 // parseVersionOutput 容错解析版本输出：取第一个带点的数字片段，否则返回首行摘要。
