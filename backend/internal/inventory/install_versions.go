@@ -22,6 +22,10 @@ type InstallationEvidence struct {
 }
 
 func InstallationObservations(assets []EndpointAsset, windows bool) []InstallationEvidence {
+	return VerifiedInstallationObservations(assets, windows, nil)
+}
+
+func VerifiedInstallationObservations(assets []EndpointAsset, windows bool, verifyNative func(version, digest string, size int64) bool) []InstallationEvidence {
 	result := []InstallationEvidence{}
 	positions := make(map[[3]string]int)
 	for _, a := range assets {
@@ -56,6 +60,15 @@ func InstallationObservations(assets []EndpointAsset, windows bool) []Installati
 			row.ObservedAt = &utc
 			row.TimeSource = "backend"
 		}
+		if row.IdentitySource == "unverified-claude-native-layout" {
+			row.Product, row.Version, row.VersionSource = "unknown", "", ""
+			version := field("claude_native_release_hint")
+			if a.AgentProduct == "claude-code" && row.Canonical && !row.Conflict && row.TimeSource == "endpoint" &&
+				verifyNative != nil && verifyNative(version, field("claude_native_sha256"), nativeFileSize(a.Metadata["claude_native_size"])) {
+				row.Product, row.Version = a.AgentProduct, version
+				row.IdentitySource, row.VersionSource = "claude-signed-release-manifest", "claude-signed-release-manifest"
+			}
+		}
 		keyPath := row.Location
 		if windows {
 			keyPath = strings.ToLower(strings.ReplaceAll(keyPath, `\`, "/"))
@@ -63,12 +76,13 @@ func InstallationObservations(assets []EndpointAsset, windows bool) []Installati
 		if keyPath == "" {
 			keyPath = a.AssetID + "\x00" + a.SourceScope + "\x00" + a.SourceKey
 		}
-		key := [3]string{row.Product, row.Surface, keyPath}
+		key := [3]string{a.AgentProduct, row.Surface, keyPath}
 		row.ID = strings.Join(key[:], "\x1f")
 		if at, found := positions[key]; found {
 			prior := &result[at]
 			conflict := prior.Conflict || row.Conflict || (prior.Version != "" && row.Version != "" && prior.Version != row.Version)
-			if prior.ObservedAt == nil || (row.ObservedAt != nil && row.ObservedAt.After(*prior.ObservedAt)) {
+			if prior.Product == "unknown" && row.Product != "unknown" ||
+				(prior.Product == row.Product && (prior.ObservedAt == nil || row.ObservedAt != nil && row.ObservedAt.After(*prior.ObservedAt))) {
 				*prior = row
 			}
 			if conflict {
@@ -90,4 +104,13 @@ func InstallationObservations(assets []EndpointAsset, windows bool) []Installati
 		return a.Surface < b.Surface
 	})
 	return result
+}
+
+// gRPC Struct and PostgreSQL JSON numbers are decoded as float64.
+func nativeFileSize(value any) int64 {
+	size, _ := value.(float64)
+	if size <= 0 || size > 1<<30 || size != float64(int64(size)) {
+		return 0
+	}
+	return int64(size)
 }

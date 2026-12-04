@@ -48,7 +48,7 @@ func TestReviewVersionWindowRetainsStartup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 1 || rows[0].Version != "0.174.0" || !rows[0].Truncated {
+	if len(rows) != 1 || rows[0].Version != "0.174.0" || rows[0].Truncated {
 		t.Fatalf("startup version lost after 2048 later events: %+v", rows)
 	}
 }
@@ -127,5 +127,100 @@ func TestEndpointProductVersionsProductAndInstanceQuotas(t *testing.T) {
 	}
 	if !older || !claude {
 		t.Fatalf("other instance=%v other product=%v", older, claude)
+	}
+}
+
+func TestEndpointProductVersionsPagesKeepQuietUnknownInstance(t *testing.T) {
+	store, ctx, org, endpoint, now := reviewVersionFixture(t)
+	events := make([]runtime.Event, 2152)
+	for i := range events {
+		e := reviewVersionEvent(endpoint.ID, now.Add(time.Duration(i)*time.Millisecond))
+		e.EventID, e.Sequence = fmt.Sprint("mixed-", i), int64(i+1)
+		switch {
+		case i == 0:
+			e.AgentInstanceID, e.NativeSessionID, e.SessionRunID = "quiet", "quiet-session", "quiet-run"
+			e.ProductVersion, e.NormalizedJSON = "", nil
+		case i == 1:
+			e.AgentProduct, e.NativeSessionID, e.SessionRunID = "claude-code", "other-session", "other-run"
+			e.ProductVersion, e.NormalizedJSON = "", nil
+		case i < 104:
+			e.SessionRunID = e.EventID
+		default:
+			e.NativeEventName, e.SessionRunID = "PreToolUse", "mixed-103"
+			e.ProductVersion, e.NormalizedJSON = "", nil
+		}
+		events[i] = e
+	}
+	if n, err := store.IngestEvents(ctx, org, events); err != nil || n != len(events) {
+		t.Fatalf("ingest=%d: %v", n, err)
+	}
+	until := now.Add(time.Minute)
+	first, err := store.EndpointProductVersionsPage(ctx, org, endpoint.ID, now, until, 100, 0)
+	if err != nil || first.Total != 104 || len(first.Rows) != 100 || len(first.Products) != 2 {
+		t.Fatalf("first page: total=%d size=%d products=%v err=%v", first.Total, len(first.Rows), first.Products, err)
+	}
+	second, err := store.EndpointProductVersionsPage(ctx, org, endpoint.ID, now, until, 100, 100)
+	if err != nil || second.Total != 104 || len(second.Rows) != 4 {
+		t.Fatalf("second page: %+v %v", second, err)
+	}
+	keys := map[string]bool{}
+	quiet, other := false, false
+	for _, row := range append(first.Rows, second.Rows...) {
+		key := row.SessionID + "/" + row.RunID
+		if row.Truncated || keys[key] {
+			t.Fatalf("duplicate/truncated: %+v", row)
+		}
+		keys[key] = true
+		quiet = quiet || row.AgentInstanceID == "quiet" && row.Version == ""
+		other = other || row.Product == "claude-code" && row.Version == ""
+	}
+	if !quiet || !other {
+		t.Fatalf("quiet=%t other=%t", quiet, other)
+	}
+	empty, err := store.EndpointProductVersionsPage(ctx, org, endpoint.ID, now, until, 100, 200)
+	if err != nil || empty.Total != 104 || len(empty.Rows) != 0 {
+		t.Fatalf("out of range page: %+v %v", empty, err)
+	}
+	t.Log("2152 events, 104 distinct observations, 100+4 rows, both unknown instances retained")
+}
+
+func TestEndpointProductVersionsKeepsLaunchProofSeparate(t *testing.T) {
+	store, ctx, org, endpoint, now := reviewVersionFixture(t)
+	const launchA = "claude-launch-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const launchB = "claude-launch-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	type evidence struct{ run, version, id, path string }
+	var events []runtime.Event
+	for i, v := range []evidence{
+		{"first", "2.1.328", launchA, "D:/one/claude.exe"},
+		{"first", "2.1.329", launchB, "D:/two/claude.exe"},
+		{"first", "2.1.329", launchB, "D:/alias-conflict/claude.exe"},
+		{"resumed", "", launchA, "D:/one/claude.exe"},
+		{"no-proof", "2.1.329", "", ""},
+	} {
+		e := reviewVersionEvent(endpoint.ID, now.Add(time.Duration(i)*time.Millisecond))
+		e.AgentProduct, e.EventID, e.Sequence, e.SessionRunID, e.ProductVersion = "claude-code", fmt.Sprint("launch-", i), int64(i+1), v.run, v.version
+		fields := map[string]any{"_axivow_product_version_source": "claude-hook-tool-transcript"}
+		if v.id != "" {
+			fields["_axivow_claude_launch_image"] = map[string]string{"instance_id": v.id, "path": v.path, "source": "claude-windows-mapped-image", "observed_at": e.ObservedAt.Format(time.RFC3339Nano)}
+		}
+		e.NormalizedJSON, _ = json.Marshal(fields)
+		events = append(events, e)
+	}
+	if n, err := store.IngestEvents(ctx, org, events); err != nil || n != len(events) {
+		t.Fatalf("ingest=%d: %v", n, err)
+	}
+	rows, err := store.EndpointProductVersions(ctx, org, endpoint.ID, now)
+	if err != nil || len(rows) != 4 {
+		t.Fatalf("rows=%+v: %v", rows, err)
+	}
+	for _, row := range rows {
+		switch {
+		case row.RunID == "resumed" && row.Version == "" && row.LaunchPath == "D:/one/claude.exe":
+		case row.RunID == "first" && row.Version == "2.1.328" && row.LaunchInstanceID == launchA && row.LaunchPath == "D:/one/claude.exe" && row.LaunchObservedAt != nil:
+		case row.RunID == "first" && row.Version == "2.1.329" && row.LaunchInstanceID == launchB && row.LaunchConflict && row.LaunchPath == "":
+		case row.RunID == "no-proof" && row.Version == "2.1.329" && row.LaunchPath == "" && row.LaunchInstanceID == "":
+		default:
+			t.Fatalf("unexpected evidence projection: %+v", row)
+		}
 	}
 }

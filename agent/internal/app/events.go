@@ -260,12 +260,24 @@ func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
 	}
 	if fields != nil {
 		delete(fields.Fields, "_axivow_product_version_source")
+		delete(fields.Fields, "_axivow_claude_launch_image")
 	}
 	if rec.VersionSource != "" && rec.ProductVersion != "" {
 		if fields == nil {
 			fields = &structpb.Struct{Fields: make(map[string]*structpb.Value)}
 		}
 		fields.Fields["_axivow_product_version_source"] = structpb.NewStringValue(rec.VersionSource)
+	}
+	if image := rec.LaunchImage; rec.AgentProduct == "claude-code" && image != nil && image.Source == "claude-windows-mapped-image" {
+		if fields == nil {
+			fields = &structpb.Struct{Fields: make(map[string]*structpb.Value)}
+		}
+		if launch, err := structpb.NewStruct(map[string]any{
+			"instance_id": image.InstanceID, "path": image.Path, "source": image.Source,
+			"observed_at": image.ObservedAt.UTC().Format(time.RFC3339Nano),
+		}); err == nil {
+			fields.Fields["_axivow_claude_launch_image"] = structpb.NewStructValue(launch)
+		}
 	}
 	osUser := rec.OSUserID
 	if osUser == "" {

@@ -38,15 +38,16 @@ const (
 // EventRecord is the on-disk JSONL format shared by the short-lived hook
 // process (writer) and the daemon (reader). It carries only scrubbed fields.
 type EventRecord struct {
-	EventID         string `json:"event_id"`
-	NativeEventName string `json:"native_event_name"`
-	AgentProduct    string `json:"agent_product"`
-	ProductVersion  string `json:"product_version,omitempty"`
-	VersionSource   string `json:"version_source,omitempty"`
-	AdapterVersion  string `json:"adapter_version,omitempty"`
-	Surface         string `json:"surface"`
-	NativeSessionID string `json:"session_id,omitempty"`
-	SessionSource   string `json:"session_id_source,omitempty"`
+	EventID         string       `json:"event_id"`
+	NativeEventName string       `json:"native_event_name"`
+	AgentProduct    string       `json:"agent_product"`
+	ProductVersion  string       `json:"product_version,omitempty"`
+	VersionSource   string       `json:"version_source,omitempty"`
+	LaunchImage     *LaunchImage `json:"launch_image,omitempty"`
+	AdapterVersion  string       `json:"adapter_version,omitempty"`
+	Surface         string       `json:"surface"`
+	NativeSessionID string       `json:"session_id,omitempty"`
+	SessionSource   string       `json:"session_id_source,omitempty"`
 	// SessionRunID 是来源显式给出的 run 身份（bridge v2 ctx.run_id）。
 	// 写入、离线追加与上传都必须原样保留。
 	SessionRunID string `json:"session_run_id,omitempty"`

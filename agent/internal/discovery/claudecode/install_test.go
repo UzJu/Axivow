@@ -175,6 +175,7 @@ func TestDiscoveryVSCodeVariantSurfaces(t *testing.T) {
 			if err := os.MkdirAll(ext, 0o755); err != nil {
 				t.Fatal(err)
 			}
+			writeExtensionManifest(t, ext, `{"publisher":"Anthropic","name":"claude-code","version":"2.1.0"}`)
 			opts := testOptions(home)
 			opts.surfaceProbes = defaultSurfaceProbes(home)
 
@@ -182,7 +183,7 @@ func TestDiscoveryVSCodeVariantSurfaces(t *testing.T) {
 			if !snapshot.Complete {
 				t.Fatal("存在扩展证据时应标记 complete")
 			}
-			a := findAsset(t, snapshot, inventory.AssetAgent, "claude:vs-code")
+			a := findAsset(t, snapshot, inventory.AssetAgent, "claude:vs-code:"+ext)
 			if a.SourcePath != ext {
 				t.Fatalf("vs-code 证据路径 = %q，期望 %q", a.SourcePath, ext)
 			}
@@ -293,5 +294,44 @@ func TestParseVersionOutput(t *testing.T) {
 		if got := parseVersionOutput(input); got != want {
 			t.Errorf("parseVersionOutput(%q) = %q，期望 %q", input, got, want)
 		}
+	}
+}
+
+func TestDiscoveryVSCodeKeepsValidLocationsAfterInvalidEntry(t *testing.T) {
+	home := t.TempDir()
+	extensions := filepath.Join(home, ".vscode", "extensions")
+	bad := filepath.Join(extensions, "anthropic.claude-code-0-invalid")
+	first := filepath.Join(extensions, "anthropic.claude-code-2.1.328")
+	second := filepath.Join(home, ".vscode-insiders", "extensions", "anthropic.claude-code-2.1.329")
+	writeExtensionManifest(t, bad, `{"publisher":"other","name":"claude-code","version":"9.9.9"}`)
+	writeExtensionManifest(t, first, `{"publisher":"Anthropic","name":"claude-code","version":"2.1.328"}`)
+	writeExtensionManifest(t, second, `{"publisher":"Anthropic","name":"claude-code","version":"2.1.329"}`)
+	opts := testOptions(home)
+	opts.surfaceProbes = defaultSurfaceProbes(home)
+	snapshot := Discover(context.Background(), opts)
+	if snapshot.Complete {
+		t.Fatal("invalid first manifest must leave the scan incomplete")
+	}
+	found := map[string]string{}
+	for _, a := range snapshot.Assets {
+		if a.AssetType == inventory.AssetAgent && a.Metadata["surface"] == "vs-code" {
+			if a.Metadata["identity_source"] != "claude-vscode-manifest" || a.Metadata["version_source"] != "claude-vscode-manifest" || a.Metadata["canonical_install_path"] != a.SourcePath {
+				t.Fatalf("incomplete location evidence: %+v", a)
+			}
+			found[a.SourcePath] = a.ProductVersion
+		}
+	}
+	if len(found) != 2 || found[first] != "2.1.328" || found[second] != "2.1.329" {
+		t.Fatal(found)
+	}
+}
+
+func writeExtensionManifest(t *testing.T, dir, manifest string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

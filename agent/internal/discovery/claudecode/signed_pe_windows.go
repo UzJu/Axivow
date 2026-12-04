@@ -34,7 +34,7 @@ func signedClaudePE(ctx context.Context, path string) string {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	script := `$p=$env:AXIVOW_INSTALL_IMAGE; $s=Get-AuthenticodeSignature -LiteralPath $p; if ($s.Status -eq 'Valid' -and $s.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -eq 'Anthropic, PBC') { [Diagnostics.FileVersionInfo]::GetVersionInfo($p).ProductVersion | ConvertTo-Json -Compress }`
+	script := `$p=$env:AXIVOW_INSTALL_IMAGE; $s=Get-AuthenticodeSignature -LiteralPath $p; if ($s.Status -eq 'Valid' -and $s.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -eq 'Anthropic, PBC') { $v=[Diagnostics.FileVersionInfo]::GetVersionInfo($p); if ($v.ProductName -eq 'Claude Code') { $v.ProductVersion | ConvertTo-Json -Compress } }`
 	cmd := exec.CommandContext(ctx, filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", script)
 	cmd.Env = append(cmd.Environ(), "AXIVOW_INSTALL_IMAGE="+path)
 	data, err := cmd.Output()

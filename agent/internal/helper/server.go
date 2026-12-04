@@ -1210,8 +1210,9 @@ func resolveAdapter(r *http.Request, opts Options) (adapter.ProductID, integrati
 // same bridge envelope it would send per event. The hook process reuses it to
 // POST one observation event at a time.
 type BatchRequest struct {
-	Schema string            `json:"schema"`
-	Events []json.RawMessage `json:"events"`
+	Schema      string               `json:"schema"`
+	Events      []json.RawMessage    `json:"events"`
+	LaunchImage *runtime.LaunchImage `json:"launch_image,omitempty"`
 }
 
 // BatchRejection reports one event the helper rejected inside an accepted batch.
@@ -1275,7 +1276,17 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, opts Optio
 			continue
 		}
 		var out bytes.Buffer
-		if err := handler.HandleHook(bytes.NewReader(raw), &out, policy, opts.SpoolPath, instanceID); err != nil {
+		var err error
+		if _, ok := ad.(*integration.ClaudeCode); ok {
+			var launch *runtime.LaunchImage
+			if len(batch.Events) == 1 {
+				launch = batch.LaunchImage
+			}
+			err = claudecode.HandleHookWithImage(bytes.NewReader(raw), &out, policy, opts.SpoolPath, instanceID, launch)
+		} else {
+			err = handler.HandleHook(bytes.NewReader(raw), &out, policy, opts.SpoolPath, instanceID)
+		}
+		if err != nil {
 			resp.Rejected = append(resp.Rejected, BatchRejection{Index: i, Error: err.Error()})
 			continue
 		}

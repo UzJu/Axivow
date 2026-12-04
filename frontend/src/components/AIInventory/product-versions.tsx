@@ -15,6 +15,10 @@ const sourceLabels: Record<string, string> = {
   'cline-hook': 'Cline Hook',
   'claude-hook-tool-transcript': 'Claude Hook 与当次工具记录',
   'claude-npm-manifest': 'Claude npm 包清单',
+  'claude-vscode-manifest': 'Claude VS Code 扩展清单',
+  'claude-windows-mapped-image': 'Windows 启动映像与 Anthropic 签名',
+  'claude-signed-release-manifest': 'Anthropic 签名发行清单与文件摘要',
+  'unverified-claude-native-layout': 'Claude 安装目录，身份未验证',
   'claude-signed-pe': 'Anthropic 签名的 Claude 可执行文件',
   'adapter-install-discovery': '适配器安装发现',
 };
@@ -35,34 +39,55 @@ export function EndpointProductVersions({
   inventory: EndpointInventory;
 }) {
   const id = inventory.endpoint.id;
+  const [request, setRequest] = useState<{ number: number; until?: string }>({ number: 1 });
   const [versions, setVersions] = useState<EndpointInventory>();
   const [failed, setFailed] = useState(false);
+  const [loading, setLoading] = useState(true);
   useEffect(() => {
     let active = true;
-    getEndpointInventory(id, true).then(
+    setFailed(false);
+    setLoading(true);
+    getEndpointInventory(id, true, request).then(
       (result) => {
-        if (active) setVersions(result);
+        if (active) {
+          setVersions(result);
+          setLoading(false);
+        }
       },
       () => {
-        if (active) setFailed(true);
+        if (active) {
+          setFailed(true);
+          setLoading(false);
+        }
       },
     );
     return () => {
       active = false;
     };
-  }, [id]);
+  }, [id, request]);
   if (failed)
     return <Typography.Text type="danger">版本加载失败</Typography.Text>;
-  if (!versions)
+  if (!versions || versions.endpoint.id !== id)
     return <Typography.Text role="status">正在加载版本</Typography.Text>;
-  return <ProductVersions inventory={versions} />;
+  return (
+    <ProductVersions
+      inventory={versions}
+      loading={loading}
+      onPage={(number) => setRequest({ number, until: versions.runtime_versions_page?.until })}
+    />
+  );
 }
 
 export function ProductVersions({
   inventory,
+  loading,
+  onPage,
 }: {
   inventory: EndpointInventory;
+  loading?: boolean;
+  onPage?: (page: number) => void;
 }) {
+  const page = inventory.runtime_versions_page;
   return (
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
       <Typography.Text>
@@ -117,19 +142,20 @@ export function ProductVersions({
       />
       <Typography.Title level={5}>会话中的产品版本</Typography.Title>
       <Typography.Text type="secondary">
-        最近 7 天，每个产品最多 100
-        条。优先显示已有版本证据，再显示抽样的未知运行。
+        最近 7 天保留的会话观测。按实例交替排序，包含版本未知的运行。
+        {page && ` 共 ${page.total} 条观测。`}
       </Typography.Text>
       {inventory.runtime_versions?.some((row) => row.truncated) && (
         <Typography.Text type="warning">部分产品的结果已截断</Typography.Text>
       )}
       <Table<RuntimeVersion>
         size="small"
-        scroll={{ x: 950 }}
+        scroll={{ x: 1400 }}
         rowKey={(row) =>
           [
             row.agent_product,
             row.agent_instance_id,
+            row.launch_instance_id,
             row.session_id,
             row.run_id,
             row.surface,
@@ -144,7 +170,14 @@ export function ProductVersions({
               ? '没有会话版本观测'
               : '运行证据暂不可用',
         }}
-        pagination={{ pageSize: 10 }}
+        loading={loading}
+        pagination={page ? {
+          current: page.number,
+          pageSize: page.size,
+          total: page.total,
+          showSizeChanger: false,
+          onChange: onPage,
+        } : { pageSize: 10 }}
         columns={[
           { title: '产品', render: (_, row) => productName(row.agent_product) },
           {
@@ -171,7 +204,7 @@ export function ProductVersions({
             title: '会话 / 运行',
             render: (_, row) => (
               <span
-                title={[row.session_id, row.run_id, row.agent_instance_id]
+                title={[row.session_id, row.run_id, row.launch_instance_id ?? row.agent_instance_id]
                   .filter(Boolean)
                   .join(' / ')}
               >
@@ -179,6 +212,18 @@ export function ProductVersions({
                 {row.run_id ? ` / ${row.run_id.slice(-8)}` : ''}
               </span>
             ),
+          },
+          {
+            title: '启动安装位置',
+            render: (_, row) => row.launch_conflict
+              ? '未知（路径证据冲突）'
+              : row.launch_path || '未知',
+          },
+          {
+            title: '启动映像来源 / UTC 时间',
+            render: (_, row) => row.launch_source
+              ? `${sourceLabels[row.launch_source] ?? row.launch_source} / ${versionTime(row.launch_observed_at)}`
+              : '—',
           },
           { title: '观测时间', dataIndex: 'observed_at', render: versionTime },
         ]}

@@ -196,6 +196,15 @@ var ErrInvalidBatchPayload = errors.New("观察事件不是有效 JSON")
 // no decision: observation events must never be turned into a client decision.
 // A non-200 response is a *StatusError, exactly like Evaluate.
 func PostEvents(statePath string, product adapter.ProductID, payloads [][]byte, timeout time.Duration) (BatchResponse, error) {
+	return postEvents(statePath, product, payloads, timeout, nil)
+}
+
+// PostClaudeObservation forwards one native event and its local image evidence.
+func PostClaudeObservation(statePath string, payload []byte, timeout time.Duration, launch *agentruntime.LaunchImage) (BatchResponse, error) {
+	return postEvents(statePath, "claude-code", [][]byte{payload}, timeout, launch)
+}
+
+func postEvents(statePath string, product adapter.ProductID, payloads [][]byte, timeout time.Duration, launch *agentruntime.LaunchImage) (BatchResponse, error) {
 	if len(payloads) == 0 {
 		return BatchResponse{}, nil
 	}
@@ -215,7 +224,7 @@ func PostEvents(statePath string, product adapter.ProductID, payloads [][]byte, 
 	if err != nil {
 		return BatchResponse{}, err
 	}
-	body, err := json.Marshal(BatchRequest{Schema: "axivow.hook.events/v1", Events: events})
+	body, err := json.Marshal(BatchRequest{Schema: "axivow.hook.events/v1", Events: events, LaunchImage: launch})
 	if err != nil {
 		return BatchResponse{}, err
 	}
