@@ -124,6 +124,13 @@ func (s *server) handleInstallScriptPS1(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, http.StatusInternalServerError, "release_key_unreadable", "发布签名公钥不可读，拒绝下发安装脚本")
 		return
 	}
+	// Windows PowerShell 5.1 对无 BOM 的 .ps1 按系统 ANSI 代码页解码，保存为文件
+	// 再执行时中文提示会乱码并导致解析失败。默认响应必须保持无 BOM：irm | iex 会把
+	// BOM 原样交给 Invoke-Expression，5.1 会把它并入首个命令名而报错。
+	// 显式 ?download=1 供"保存到本地后执行"，此时前置 UTF-8 BOM。
+	if r.URL.Query().Get("download") == "1" {
+		_, _ = w.Write([]byte("\uFEFF"))
+	}
 	// PowerShell 单引号字符串不能跨行，PEM 以 base64 单行注入，脚本内解码。
 	_, _ = fmt.Fprintf(w, installScriptPS1,
 		escapePS1SingleQuoted(base),

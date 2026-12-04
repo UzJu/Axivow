@@ -93,8 +93,10 @@ curl -fsSL '${origin}/api/v1/install/agent.sh' -o agent.sh
 less agent.sh
 sudo sh agent.sh`;
 
+  // download=1 让脚本带 UTF-8 BOM：Windows PowerShell 5.1 对无 BOM 的 .ps1
+  // 按系统 ANSI 代码页解码，中文提示会乱码并导致解析失败。
   const windowsCommands = `# 先下载脚本审阅，再执行（脚本用 Read-Host 隐藏回显读取一次性注册码）
-Invoke-WebRequest -Uri '${origin}/api/v1/install/agent.ps1' -OutFile agent.ps1
+Invoke-WebRequest -Uri '${origin}/api/v1/install/agent.ps1?download=1' -OutFile agent.ps1
 notepad agent.ps1
 powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
 

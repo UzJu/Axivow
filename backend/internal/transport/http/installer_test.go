@@ -1,6 +1,7 @@
 package httptransport
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
 	"net/http"
@@ -432,6 +433,37 @@ func TestInstallerRejectsInvalidHostOrProto(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestInstallScriptPS1BOM 保证默认响应无 BOM（irm | iex 在 PowerShell 5.1 下会把
+// BOM 并入首个命令名而报错），而 ?download=1 保存版带 UTF-8 BOM，使 -File 执行
+// 按 UTF-8 解码，避免系统 ANSI 代码页把中文提示解码成乱码导致解析失败。
+func TestInstallScriptPS1BOM(t *testing.T) {
+	s := &server{installerGRPCPort: 9443}
+	get := func(url string) []byte {
+		r := httptest.NewRequest(http.MethodGet, url, nil)
+		r.Host = "console.example.test"
+		rec := httptest.NewRecorder()
+		s.handleInstallScriptPS1(rec, r)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s 应返回 200，实际 %d: %s", url, rec.Code, rec.Body.String())
+		}
+		return rec.Body.Bytes()
+	}
+	plain := get("/api/v1/install/agent.ps1")
+	if bytes.HasPrefix(plain, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatal("默认响应不能带 BOM：irm | iex 会报错")
+	}
+	if !bytes.HasPrefix(plain, []byte("# Axivow Agent")) {
+		t.Fatalf("默认响应应以脚本正文开头，实际前缀 %q", plain[:min(32, len(plain))])
+	}
+	download := get("/api/v1/install/agent.ps1?download=1")
+	if !bytes.HasPrefix(download, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatalf("download=1 响应必须以 UTF-8 BOM 开头，实际前缀 %x", download[:min(3, len(download))])
+	}
+	if !bytes.Contains(download, []byte("$ErrorActionPreference")) {
+		t.Fatal("download=1 响应缺少脚本正文")
 	}
 }
 
