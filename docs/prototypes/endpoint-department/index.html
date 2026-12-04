@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:,">
-<title>终端部门归属 · Axivow 控制台原型</title>
+<title>终端部门归属与用户名 · Axivow 控制台原型</title>
 <style>
   :root{
     --primary:#0e7c7b; --primary-hover:#129493; --primary-active:#0a5f5e;
@@ -452,7 +452,7 @@
         <div class="page-head">
           <div class="page-head-main">
             <div class="page-icon"><svg class="icon" style="width:19px;height:19px"><use href="#i-terminal"/></svg></div>
-            <div><h1>终端资产</h1><p>从终端电脑追踪 AI Agent、扩展组件与运行证据；使用人与部门归属在这里维护。</p></div>
+            <div><h1>终端资产</h1><p>从终端电脑追踪 AI Agent、扩展组件与运行证据；用户名与部门归属在这里维护。</p></div>
           </div>
           <div class="head-actions">
             <button class="btn"><svg class="icon icon-sm"><use href="#i-refresh"/></svg>刷新资产</button>
@@ -463,7 +463,7 @@
         <div class="stats five" id="endpointStats"></div>
 
         <div class="filter-bar">
-          <label class="search"><svg class="icon icon-sm"><use href="#i-search"/></svg><input id="endpointSearch" placeholder="搜索终端、使用人、Agent、组件或路径" aria-label="搜索终端"></label>
+          <label class="search"><svg class="icon icon-sm"><use href="#i-search"/></svg><input id="endpointSearch" placeholder="搜索终端、用户名、Agent、组件或路径" aria-label="搜索终端"></label>
           <div style="position:relative">
             <button class="select-btn" id="deptFilterBtn"><svg class="icon icon-sm"><use href="#i-building"/></svg><span id="deptFilterLabel" class="placeholder">全部部门</span><svg class="icon icon-sm chev"><use href="#i-chevron-down"/></svg></button>
             <div class="popover" id="deptFilterPopover">
@@ -488,7 +488,7 @@
           <span>已选 <b id="selectedCount">0</b> 台终端</span>
           <span class="spacer"></span>
           <button class="btn primary sm" id="btnBulkAssign">指派部门</button>
-          <button class="btn sm" id="btnBulkOwner">指派使用人</button>
+          <button class="btn sm" id="btnBulkOwner">指派用户名</button>
           <button class="btn text sm" id="btnClearSelection">取消选择</button>
         </div>
 
@@ -503,7 +503,7 @@
                 <tr>
                   <th style="width:38px"><span class="row-check" id="checkAll" role="checkbox" aria-label="选择当前页全部终端"><svg class="icon"><use href="#i-check"/></svg></span></th>
                   <th style="width:160px">终端电脑</th>
-                  <th style="width:130px">使用人</th>
+                  <th style="width:130px">用户名</th>
                   <th style="width:200px">部门</th>
                   <th style="width:110px">采集覆盖</th>
                   <th style="width:220px">AI Agent</th>
@@ -675,7 +675,7 @@
 
   function ownerCell(endpoint, interactive = true) {
     if (endpoint.owner) {
-      return `<span class="owner-cell ${interactive ? 'owner-link' : ''}" ${interactive ? `data-owner-endpoint="${endpoint.id}" title="更改使用人"` : ''}><b>${esc(endpoint.owner.name)}</b>${endpoint.owner.account ? `<span>${esc(endpoint.owner.account)}</span>` : ''}</span>`;
+      return `<span class="owner-cell ${interactive ? 'owner-link' : ''}" ${interactive ? `data-owner-endpoint="${endpoint.id}" title="更改用户名"` : ''}><b>${esc(endpoint.owner.name)}</b>${endpoint.owner.account ? `<span>${esc(endpoint.owner.account)}</span>` : ''}</span>`;
     }
     return interactive
       ? `<button class="btn text sm owner-empty" data-owner-endpoint="${endpoint.id}">未登记</button>`
@@ -719,7 +719,7 @@
       <div class="stat"><div class="stat-top">${icon('terminal', 'icon-sm')}终端总数</div><div class="stat-value">${state.endpoints.length}<small>台</small></div><div class="stat-foot">全部部门</div></div>
       <div class="stat"><div class="stat-top">${icon('shield', 'icon-sm')}在线</div><div class="stat-value">${online}<small>台</small></div><div class="stat-foot">心跳 90 秒内</div></div>
       <div class="stat ${unassigned ? 'warn' : ''}"><div class="stat-top">${icon('warning', 'icon-sm')}未归属部门</div><div class="stat-value">${unassigned}<small>台</small></div><div class="stat-foot">${unassigned ? '不会静默隐藏' : '全部已归属'}</div></div>
-      <div class="stat ${noOwner ? 'warn' : ''}"><div class="stat-top">${icon('users', 'icon-sm')}未登记使用人</div><div class="stat-value">${noOwner}<small>台</small></div><div class="stat-foot">${noOwner ? '建议补齐员工姓名' : '全部已登记'}</div></div>
+      <div class="stat ${noOwner ? 'warn' : ''}"><div class="stat-top">${icon('users', 'icon-sm')}未登记用户名</div><div class="stat-value">${noOwner}<small>台</small></div><div class="stat-foot">${noOwner ? '建议补齐员工姓名' : '全部已登记'}</div></div>
       <div class="stat"><div class="stat-top">${icon('building', 'icon-sm')}部门</div><div class="stat-value">${currentDepartments().length}<small>个</small></div><div class="stat-foot">多级部门树</div></div>`;
   }
 
@@ -850,7 +850,7 @@
     } else {
       body = direct.length ? `
         <div class="table-wrap"><table class="tbl">
-          <thead><tr><th style="width:170px">终端电脑</th><th style="width:150px">使用人</th><th style="width:140px">系统</th><th style="width:100px">状态</th><th style="width:105px">Agent 版本</th><th style="width:90px">操作</th></tr></thead>
+          <thead><tr><th style="width:170px">终端电脑</th><th style="width:150px">用户名</th><th style="width:140px">系统</th><th style="width:100px">状态</th><th style="width:105px">Agent 版本</th><th style="width:90px">操作</th></tr></thead>
           <tbody>${direct.map(endpoint => `<tr>
             <td><span class="host-link" data-open-endpoint="${endpoint.id}">${esc(endpoint.hostname)}</span></td>
             <td>${ownerCell(endpoint)}</td>
@@ -905,7 +905,7 @@
       </div>
       <div class="tab-body">
         ${list.length ? `<div class="table-wrap"><table class="tbl">
-          <thead><tr><th style="width:170px">终端电脑</th><th style="width:150px">使用人</th><th style="width:140px">系统</th><th style="width:100px">状态</th><th style="width:105px">Agent 版本</th><th style="width:90px">操作</th></tr></thead>
+          <thead><tr><th style="width:170px">终端电脑</th><th style="width:150px">用户名</th><th style="width:140px">系统</th><th style="width:100px">状态</th><th style="width:105px">Agent 版本</th><th style="width:90px">操作</th></tr></thead>
           <tbody>${list.map(endpoint => `<tr>
             <td><span class="host-link" data-open-endpoint="${endpoint.id}">${esc(endpoint.hostname)}</span></td>
             <td>${ownerCell(endpoint)}</td>
@@ -1401,15 +1401,15 @@
 
     const render = () => {
       openModal({
-        title: ids.length > 1 ? `批量登记使用人（${ids.length} 台）` : '更改使用人',
-        subtitle: sourceLabel || (ids.length > 1 ? '将覆盖这些终端当前的使用人。' : '使用人与部门归属相互独立。'),
+        title: ids.length > 1 ? `批量登记用户名（${ids.length} 台）` : '更改用户名',
+        subtitle: sourceLabel || (ids.length > 1 ? '将覆盖这些终端当前的用户名。' : '用户名与部门归属相互独立。'),
         body: `
-          <div class="alert info">${icon('info', 'icon-sm')}<div>将 ${ids.length} 台终端的使用人设为：<b data-owner-preview>${clear ? '未登记' : esc(nameValue.trim() || '未填写')}</b>${names.length > 1 ? `。示例：${esc(names.slice(0, 3).join('、'))}${names.length > 3 ? ' 等' : ''}` : ''}</div></div>
-          <div class="field"><label for="ownerName">姓名</label><input class="input" id="ownerName" maxlength="64" placeholder="例如：李晨" value="${esc(nameValue)}" ${clear ? 'disabled' : ''}><div class="hint" id="ownerError"></div></div>
+          <div class="alert info">${icon('info', 'icon-sm')}<div>将 ${ids.length} 台终端的用户名设为：<b data-owner-preview>${clear ? '未登记' : esc(nameValue.trim() || '未填写')}</b>${names.length > 1 ? `。示例：${esc(names.slice(0, 3).join('、'))}${names.length > 3 ? ' 等' : ''}` : ''}</div></div>
+          <div class="field"><label for="ownerName">用户名（员工姓名）</label><input class="input" id="ownerName" maxlength="64" placeholder="例如：李晨" value="${esc(nameValue)}" ${clear ? 'disabled' : ''}><div class="hint" id="ownerError"></div><div class="hint">用户名即员工姓名，用于展示与找人，不是登录账号。</div></div>
           <div class="field"><label for="ownerAccount">账号 / 工号（可选）</label><input class="input" id="ownerAccount" maxlength="64" placeholder="例如：lichen 或 E1024" value="${esc(accountValue)}" ${clear ? 'disabled' : ''}></div>
-          <label class="checkbox-inline" data-owner-clear><span class="checkbox ${clear ? 'checked' : ''}"><svg class="icon"><use href="#i-check"/></svg></span>清空使用人（置为未登记）</label>
+          <label class="checkbox-inline" data-owner-clear><span class="checkbox ${clear ? 'checked' : ''}"><svg class="icon"><use href="#i-check"/></svg></span>清空用户名（置为未登记）</label>
         `,
-        footer: `<div class="left">${ids.length > 1 ? '批量操作会把这些终端设为同一个使用人' : '使用人允许重名；账号/工号只作辅助区分'}</div><button class="btn" data-close-modal>取消</button><button class="btn primary" data-owner-confirm>${clear ? '清空使用人' : '保存使用人'}</button>`
+        footer: `<div class="left">${ids.length > 1 ? '批量操作会把这些终端设为同一个用户名' : '用户名允许重名；账号/工号只作辅助区分'}</div><button class="btn" data-close-modal>取消</button><button class="btn primary" data-owner-confirm>${clear ? '清空用户名' : '保存用户名'}</button>`
       });
       const nameInput = $('#ownerName');
       const accountInput = $('#ownerAccount');
@@ -1431,7 +1431,7 @@
       const confirm = () => {
         if (!clear) {
           const name = nameValue.trim();
-          if (!name) { $('#ownerError').textContent = '请输入使用人姓名'; return; }
+          if (!name) { $('#ownerError').textContent = '请输入用户名'; return; }
           if (name.length > 64) { $('#ownerError').textContent = '姓名不能超过 64 个字符'; return; }
           if (accountValue.trim().length > 64) { $('#ownerError').textContent = '账号/工号不能超过 64 个字符'; return; }
         }
@@ -1443,8 +1443,8 @@
         closeModal();
         state.selection.clear();
         renderAll();
-        if (clear) toast(`已清空 ${ids.length} 台终端的使用人`);
-        else toast(`已将 ${ids.length} 台终端的使用人设为 ${nameValue.trim()}`);
+        if (clear) toast(`已清空 ${ids.length} 台终端的用户名`);
+        else toast(`已将 ${ids.length} 台终端的用户名设为 ${nameValue.trim()}`);
         if (state.drawerEndpointId) renderDrawer(state.drawerEndpointId);
       };
       $('#modalBox [data-owner-confirm]')?.addEventListener('click', confirm);
@@ -1496,13 +1496,13 @@
       </div>
       <div class="drawer-body">
         <section class="drawer-section">
-          <h3>${icon('users', 'icon-sm')}使用人</h3>
+          <h3>${icon('users', 'icon-sm')}用户名</h3>
           <div class="dept-current">
             <div>${endpoint.owner ? ownerCell(endpoint, false) : '<span class="tag orange">未登记</span>'}</div>
-            <button class="btn sm" data-drawer-owner="${endpoint.id}">${endpoint.owner ? '更改使用人' : '登记使用人'}</button>
+            <button class="btn sm" data-drawer-owner="${endpoint.id}">${endpoint.owner ? '更改用户名' : '登记用户名'}</button>
           </div>
           <div class="divider"></div>
-          <div class="muted small">使用人只用于归属与找人，不等同于 Axivow 登录账号；与部门归属相互独立。</div>
+          <div class="muted small">用户名只用于归属与找人，不等同于 Axivow 登录账号；与部门归属相互独立。</div>
         </section>
         <section class="drawer-section">
           <h3>${icon('building', 'icon-sm')}归属部门</h3>
@@ -1525,11 +1525,11 @@
         <section class="drawer-section">
           <h3>${icon('folder', 'icon-sm')}AI Agent 与组件</h3>
           <div class="flex" style="gap:5px">${productTags(endpoint.products) || '<span class="muted">未上报</span>'}</div>
-          <div class="placeholder-block" style="margin-top:12px">资产、覆盖缺口与观测证据在现有终端详情中展示；本原型只聚焦使用人与部门归属。</div>
+          <div class="placeholder-block" style="margin-top:12px">资产、覆盖缺口与观测证据在现有终端详情中展示；本原型只聚焦用户名与部门归属。</div>
         </section>
       </div>`;
     $$('#endpointDrawer [data-drawer-assign]').forEach(btn => btn.addEventListener('click', () => openAssignModal([endpoint.id], `为 ${endpoint.hostname} 选择归属部门。`)));
-    $$('#endpointDrawer [data-drawer-owner]').forEach(btn => btn.addEventListener('click', () => openOwnerModal([endpoint.id], `为 ${endpoint.hostname} 登记使用人。`)));
+    $$('#endpointDrawer [data-drawer-owner]').forEach(btn => btn.addEventListener('click', () => openOwnerModal([endpoint.id], `为 ${endpoint.hostname} 登记用户名。`)));
     $$('#endpointDrawer [data-close-drawer]').forEach(btn => btn.addEventListener('click', closeDrawer));
   }
 
