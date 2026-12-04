@@ -120,3 +120,35 @@ wsl --unregister AxivowCompatConsole
 实际来宾的 PID 1 为 WSL `init`。候选 Ubuntu systemd 镜像在 150 秒后超时，只接收 1261568/356739129 字节。未找到可用的 Windows 或 macOS 来宾和 Docker、Podman、VirtualBox 或 `Get-VM`。`hcsdiag list` 退出 `-2143878885`，Windows 功能查询要求提升权限。已经注销本任务导入的两个 Alpine 来宾，注销命令均退出 0。详见 `guest-discovery.log`、`wsl-guest-boot.log`、`wsl-console.log` 和两份 `*-unregister.log`。
 
 原生远程服务退出、来宾重启后的清理和对应平台状态仍待验证。取得可处置的 systemd、Windows SCM 或 macOS launchd 来宾后，在独立的本地平台登记该实例，保留安装清单和测试管理员。先运行密码交互及断线拒绝告警，对照恢复连接后的告警。再登记新的派发安装，通过有审批权限的独立管理员批准卸载。记录控制动作 ID、安装 ID、已派发、收件和结果阶段。从宿主管理终端在来宾重启前后分别调用来宾 OS 的服务管理器和 `test/uninstall/collect_evidence.py`，保存退出码、进程清单、服务及文件状态。按 `test/uninstall/README.md` 中的人工报告与另行撤销流程提交，核对平台分别显示机器阶段、观察及凭据结果。现有采集通道只把通过此入口提交的观察归给管理员。服务替身的断言和 PTY 实测不包含本段的生命周期检查。
+
+## 05d1500 联合复跑与官方 Linux 服务卸载
+
+集成提交 `3dc4a2a8b95449d1dfbfb0249ee592a319ecc262` 合并 `8ddfea8d0bbad543ec886bfd9c3a50505a673c2b` 与 `05d15005dbf60fe47a6f2de738872cff44e176b0`。其后的本地提交修复官方 systemd 安装的远程卸载。上面的四种迁移起点仍使用同样的冻结输入。新日志位于 `F:/ocr/Axivow/integration-compat-logs/merge-05d150`。
+
+官方服务开启 `ProtectSystem=strict`。旧 Agent 在该命名空间中禁用自启动后无法删除 unit 文件。当前 Agent 在固定的 `axivow-agent.service` cgroup 中收到批准的卸载动作后，通过系统 systemd 启动一次性清理进程。清理入口从 stdin 读取有大小上限的签名命令，在固定机器配置下检查签名、有效期、组织、派发安装、审批标识和已持久化的本机收件记录。旧身份记录缺少端点 ID，服务端签名的组织和安装约束目标。安装身份目录内以独占创建消费命令。清理进程执行现有 `Purge`，自定义目录下只删除实际运行的 Agent 和安装器写入的包装器。常驻服务转发步骤结果，再请求 systemd 停止原服务。平台等待独立观察，凭据撤销仍是单独操作。
+
+既有官方安装只需升级二进制并重启 Agent，当前单元和安装身份可以保留。需要可调用系统 manager 的 root 服务、`/usr/bin/systemd-run` 支持 `--pipe`、`--wait` 和 `--collect`、可读的机器配置与原有签名密钥。缺少这些前提时返回失败。有代理失联或结果传输失败时，平台保留实际收件阶段。系统管理员仍可直接管理本机的文件和服务。
+
+### 联合回归
+
+按前文命令创建 PostgreSQL 实例。本轮使用独立 Windows PostgreSQL 16.2，回环 `55529`，数据目录为新日志根下的 `pgdata`。原 WSL 复验和版本复验使用各自资源。首次和修复后的 Go 命令都退出 0，修复后运行前文命令并在包列表追加 `./agent/internal/runtime`、在正则追加 `|Launch`。具体结果见 `final-go.log` 和 `exits.txt`。四种迁移起点、并发索引、授权和一次性挑战、拒绝补报、版本聚合和 HTTP 分页通过。`TestSystemdUninstallConsumesApprovedAcknowledgment` 验证伪造签名、缺本机收件、无审批、目标组织或安装不一致、过期、并发及重放。Unix 文件权限反例在 Windows 跳过。
+
+前端 `max setup`、完整类型检查、构建、19 条资产版本 Vitest 和 3 条 Chromium 卸载用例均退出 0，见 `frontend-exits.txt`。Chromium 使用夹具 API。`GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c -o <日志目录>/claude.test ./agent/internal/adapter/claudecode` 生成测试二进制，在 Ubuntu 来宾内运行 `./claude.test -test.v -test.run '^TestUnixLiveClaudeHook$'` 退出 0。该用例用真实 Linux 进程和 `/proc` 检查启动和恢复、不同实例的证据 ID、同字节替换后的拒绝。macOS arm64 的 Agent 和同包测试通过交叉构建，尚无原生执行结果。
+
+### 可处置来宾证据
+
+在独占的 `AxivowIntegration05d` WSL2 来宾运行 Ubuntu 24.04.4 基础镜像。镜像 SHA256 `C1E67EF7B17A6300E136118BD1DC04725009CB376C1AAD10ABCF8CD453628D58` 与发布校验文件一致。来宾禁用宿主磁盘自动挂载和 Windows 互操作，安装 systemd 255、PostgreSQL 16.15 和 nftables 1.0.9。真实平台使用该来宾回环 HTTPS `28446`、TLS gRPC `29446` 和 PostgreSQL `55596`。本机和其他任务的实例保持独立。
+
+从真实平台下载官方脚本，经 PTY 登记并安装原 `8ddfea8` Agent。以原 unit 和身份替换二进制并重启。比对旧二进制、当前二进制、官方 unit 的哈希及安装 ID，日志为 `guest-remote-retry.py.log`。随后用同一端点和安装运行以下检查。
+
+| 操作 | 观察 |
+| --- | --- |
+| root 下将 stdin 重定向至 `/dev/null` 后执行 `purge` | 退出 1，主 PID 和文件不变，平台收到 `credentials_missing` 对应告警 |
+| root 直接调用一次性内部入口 | 退出 1，文件和进程不变，平台在同一安装的去重键下收到另一条拒绝证据 |
+| `systemctl mask --runtime axivow-agent-uninstall.service`，由两个独立管理员审批 | 动作经 `approved`、`dispatched`、`acknowledged` 到 `failed`，端点 `uninstall_failed`，原 PID、文件、自启动和派发凭据均保留 |
+| 解开屏蔽，再创建并审批新动作 | 动作 `partial`，端点 `uninstall_partial`，服务 `not-found/inactive`，`MainPID=0`，unit、自启动链接、两个可执行文件、机器配置、状态、身份和运行目录缺失 |
+| 宿主明确终止并重启这一发行版 | PID 1 启动 ticks 从 `73001` 变为 `100786`，复查服务、进程和清单文件仍不存在。API 仍为 `partial`，派发凭据 `active` |
+
+测试脚本和完整命令记录保存在日志目录。`prepare-ubuntu.py` 生成带隔离配置的镜像，`guest-apt.sh` 安装基础依赖，`guest-nft.sh` 安装 nftables，`stage-guest.py`、`guest-build.sh`、`guest-platform.sh`、`guest-ready.sh` 构建并启动本地平台。`run-guest.py guest-remote-retry.py` 使用本轮已有测试账户跑失效和正例，`restart-evidence.py` 从宿主复查。最终证据在 `guest-remote-retry.py.log`、`owned-distro-restart.stdout`、`owned-distro-api.stdout` 和 `guest-uninstall-journal.log`。最早的来宾未装 nftables，应用如实报网络还原失败。该轮确实停止服务并清理了文件，补齐依赖后重新登记跑完整流程，正例脚本退出 0。
+
+实测范围为 Ubuntu 24.04 WSL2 上的 systemd 255 和该测试安装清单。Windows SCM、macOS launchd、其他 systemd 版本及完整虚拟机重启还需原生复验。当前平台尚无自动独立核验通道。重启后观察由宿主测试脚本采集，平台继续标记待核验。

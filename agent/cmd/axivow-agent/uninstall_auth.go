@@ -41,6 +41,10 @@ func checkLocalUninstall(operation string) error {
 	if reason == "" {
 		return nil
 	}
+	return reportLocalUninstallDenial(elevated, operation, reason)
+}
+
+func reportLocalUninstallDenial(elevated bool, operation, reason string) error {
 	fallback := ""
 	if elevated {
 		if cfg, err := config.Load(machineConfigPath()); err == nil && cfg.IdentityDirPath() != "" {

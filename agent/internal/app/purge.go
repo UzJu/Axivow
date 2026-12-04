@@ -96,16 +96,17 @@ func (r PurgeReport) Print(w io.Writer) {
 // PurgeOptions 是本地 purge 与远程卸载共用的输入。配置不可读时只填默认值
 // 也能执行；所有固定路径都可加 Prefix 供测试模拟文件系统。
 type PurgeOptions struct {
-	ConfigPath  string
-	StateDir    string
-	InstallDir  string
-	IdentityDir string
-	PolicyCache string
-	EventSpool  string
-	Homes       []string
-	ExePath     string
-	DryRun      bool
-	Prefix      string
+	ConfigPath   string
+	StateDir     string
+	InstallDir   string
+	IdentityDir  string
+	PolicyCache  string
+	EventSpool   string
+	Homes        []string
+	ExePath      string
+	DryRun       bool
+	Prefix       string
+	installPaths []string
 
 	RemoveService  func() error
 	InstallPurge   func() (removed, scheduled []string, failures map[string]error)
@@ -567,6 +568,9 @@ func expandPatterns(dir string, patterns []string) []string {
 }
 
 func (p *purger) installPaths() []string {
+	if p.opts.installPaths != nil {
+		return p.opts.installPaths
+	}
 	var paths []string
 	if exe := p.exePath(); exe != "" {
 		paths = append(paths, exe)
