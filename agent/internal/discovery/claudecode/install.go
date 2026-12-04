@@ -2,15 +2,16 @@ package claudecode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
-	"sort"
 	"strings"
 
 	adapterclaudecode "github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
@@ -124,6 +125,15 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 		if path != "" {
 			add(path, "", "")
 		}
+		if goruntime.GOOS == "windows" {
+			for _, candidate := range windowsNativePaths(opts.Home, dirs) {
+				add(candidate, "", "")
+			}
+		} else {
+			native, ok := discoverNativeClaude(ctx, opts.Home, scope)
+			assets = append(assets, native...)
+			complete = complete && ok
+		}
 	}
 
 	probes := opts.surfaceProbes
@@ -131,22 +141,27 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 		probes = defaultSurfaceProbes(opts.Home)
 	}
 	for _, probe := range probes {
-		evidence, evidenceErr := findSurfaceEvidence(probe.Patterns)
-		switch {
-		case evidenceErr != nil:
-			// 检查安装证据失败（权限等）使来源不完整，不产生占位资产。
-			complete = false
-		case evidence != "":
-			a := newAgentAsset(scope, "claude:"+probe.Surface)
-			a.SourcePath = evidence
-			a.Metadata = map[string]any{
-				"surface":      probe.Surface,
-				"install_path": evidence,
+		evidence, ok := surfaceEvidence(probe.Patterns)
+		complete = complete && ok
+		for _, path := range evidence {
+			a := newAgentAsset(scope, "claude:"+probe.Surface+":"+path)
+			a.SourcePath = path
+			a.Metadata = map[string]any{"surface": probe.Surface, "install_path": path, "canonical_install_path": path, "identity_source": "adapter-install-discovery"}
+			if probe.Surface == "vs-code" {
+				var manifest struct{ Publisher, Name, Version string }
+				data, err := fsread.ReadFileLimit(filepath.Join(path, "package.json"), 128<<10)
+				if err != nil || json.Unmarshal(data, &manifest) != nil || !strings.EqualFold(manifest.Publisher, "anthropic") || manifest.Name != "claude-code" {
+					complete = false
+					continue
+				}
+				a.Metadata["identity_source"] = "claude-vscode-manifest"
+				if a.ProductVersion = runtime.VersionText(manifest.Version); a.ProductVersion != "" {
+					a.Metadata["version_source"] = "claude-vscode-manifest"
+				}
+			} else if len(evidence) == 1 {
+				a = preserveSurfaceKey(a, scope, probe.Surface)
 			}
 			assets = append(assets, a)
-		default:
-			// 没有找到该运行表面的安装证据：属于成功扫描且没有该资产，
-			// 不产生 unsupported 占位资产。
 		}
 	}
 
@@ -217,32 +232,71 @@ func defaultSurfaceProbes(home string) []surfaceProbe {
 	}
 }
 
-// findSurfaceEvidence 查找第一个存在的证据路径。路径不存在返回空字符串；
-// 其他错误（如权限）原样返回，由调用方把来源标记为不完整。
-func findSurfaceEvidence(patterns []string) (string, error) {
+func surfaceEvidence(patterns []string) ([]string, bool) {
+	var positions []string
+	seen := make(map[string]bool)
+	complete := true
 	for _, pattern := range patterns {
-		if !strings.ContainsAny(pattern, "*?[") {
-			if _, err := os.Stat(pattern); err == nil {
-				return pattern, nil
-			} else if !os.IsNotExist(err) {
-				return "", err
+		matches := []string{pattern}
+		if strings.ContainsAny(pattern, "*?[") {
+			var err error
+			matches, err = filepath.Glob(pattern)
+			if err != nil {
+				complete = false
+				continue
 			}
-			continue
 		}
-		matches, err := filepath.Glob(pattern)
-		if err != nil {
-			return "", err
-		}
-		if len(matches) > 0 {
-			sort.Strings(matches)
-			return matches[0], nil
+		for _, path := range matches {
+			canonical, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				if !os.IsNotExist(err) {
+					complete = false
+				}
+				continue
+			}
+			key := canonical
+			if goruntime.GOOS == "windows" {
+				key = strings.ToLower(key)
+			}
+			if !seen[key] {
+				positions = append(positions, canonical)
+				seen[key] = true
+			}
 		}
 	}
-	return "", nil
+	return positions, complete
+}
+
+func preserveSurfaceKey(a inventory.Asset, scope, surface string) inventory.Asset {
+	key := newAgentAsset(scope, "claude:"+surface)
+	a.SourceKey, a.AssetID = key.SourceKey, key.AssetID
+	return a
 }
 
 func newAgentAsset(scope, key string) inventory.Asset {
 	a := newAsset(inventory.AssetAgent, scope, key)
 	a.AssetID = assetID(inventory.AssetAgent, scope+":"+key)
 	return a
+}
+
+// All locations are candidates. A valid product signature and PE metadata are
+// required before any path can enter installation inventory.
+func windowsNativePaths(home string, pathDirs []string) []string {
+	locations := make([]string, 0, len(pathDirs)+4)
+	for _, dir := range pathDirs {
+		if filepath.IsAbs(dir) {
+			locations = append(locations, filepath.Join(dir, "claude.exe"))
+		}
+	}
+	if filepath.IsAbs(home) {
+		locations = append(locations,
+			filepath.Join(home, ".local", "bin", "claude.exe"),
+			filepath.Join(home, "AppData", "Local", "Programs", "Claude", "claude.exe"),
+			filepath.Join(home, "AppData", "Local", "Microsoft", "WinGet", "Links", "claude.exe"),
+		)
+	}
+	if root := os.Getenv("ProgramFiles"); filepath.IsAbs(root) {
+		locations = append(locations, filepath.Join(root, "Claude", "claude.exe"))
+	}
+	return locations
 }

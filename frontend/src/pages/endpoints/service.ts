@@ -67,6 +67,11 @@ export type RuntimeVersion = {
   product_version?: string;
   version_source?: string;
   protocol_version?: string;
+  launch_instance_id?: string;
+  launch_path?: string;
+  launch_source?: string;
+  launch_observed_at?: string;
+  launch_conflict?: boolean;
   truncated?: boolean;
   observed_at: string;
 };
@@ -111,6 +116,7 @@ export type EndpointInventory = {
   discovery_scopes?: DiscoveryScope[];
   install_versions?: InstallVersion[];
   runtime_versions?: RuntimeVersion[];
+  runtime_versions_page?: { number: number; size: number; total: number; until: string };
   runtime_versions_status?: 'observed' | 'unavailable';
   channel_versions?: ChannelVersion[];
 };
@@ -118,13 +124,19 @@ export type EndpointInventory = {
 export async function getEndpointInventory(
   id: string,
   includeVersions?: boolean,
+  runtimePage?: { number: number; until?: string },
 ) {
-  const query =
+  let query =
     includeVersions === undefined
       ? ''
       : includeVersions
         ? '?include_versions=true&include_probes=false'
         : '?include_versions=false';
+  if (includeVersions && runtimePage) {
+    query += `&runtime_versions_page=${runtimePage.number}`;
+    if (runtimePage.until)
+      query += `&runtime_versions_until=${encodeURIComponent(runtimePage.until)}`;
+  }
   return request<EndpointInventory>(
     `/api/v1/endpoints/${encodeURIComponent(id)}/inventory${query}`,
     { method: 'GET' },

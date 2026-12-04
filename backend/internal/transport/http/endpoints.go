@@ -1,8 +1,10 @@
 package httptransport
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -137,16 +139,29 @@ func (s *server) handleGetEndpointInventory(w http.ResponseWriter, r *http.Reque
 		"discovery_scopes": discoveryScopes,
 	}
 	if r.URL.Query().Get("include_versions") == "true" {
-		versions, status := s.endpointProductVersions(r, p.User.OrganizationID, endpointID)
-		payload["runtime_versions"] = versions
+		window, status := s.endpointProductVersions(r, p.User.OrganizationID, endpointID)
+		payload["runtime_versions"] = window.Rows
+		if window.Size > 0 {
+			payload["runtime_versions_page"] = window
+		}
 		payload["runtime_versions_status"] = status
-		payload["install_versions"] = inventory.InstallationObservations(assets, endpoint.OS == "windows")
+		var verifyNative func(string, string, int64) bool
+		if catalog, ok := s.productVersions.(interface {
+			VerifyClaudeNative(context.Context, string, string, string, string, int64) bool
+		}); ok && (endpoint.OS == "linux" || endpoint.OS == "darwin") {
+			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			defer cancel()
+			verifyNative = func(version, digest string, size int64) bool {
+				return ctx.Err() == nil && catalog.VerifyClaudeNative(ctx, endpoint.OS, endpoint.Architecture, version, digest, size)
+			}
+		}
+		payload["install_versions"] = inventory.VerifiedInstallationObservations(assets, endpoint.OS == "windows", verifyNative)
 		observed := make(map[string]bool, len(products))
 		for _, product := range products {
 			observed[product.AgentProduct] = true
 		}
-		for _, version := range versions {
-			observed[version.Product] = true
+		for _, product := range window.Products {
+			observed[product] = true
 		}
 		channels := []productversion.Channel{}
 		if s.productVersions != nil {
@@ -157,20 +172,51 @@ func (s *server) handleGetEndpointInventory(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, payload)
 }
 
-func (s *server) endpointProductVersions(r *http.Request, orgID, endpointID string) ([]productversion.Observation, string) {
+const runtimeVersionsPageSize = 100
+
+type runtimeVersionWindow struct {
+	productversion.Page `json:"-"`
+	Number              int64     `json:"number"`
+	Size                int       `json:"size"`
+	Total               int64     `json:"total"`
+	Until               time.Time `json:"until"`
+}
+
+func (s *server) endpointProductVersions(r *http.Request, orgID, endpointID string) (runtimeVersionWindow, string) {
+	window := runtimeVersionWindow{Page: productversion.Page{Rows: []productversion.Observation{}}}
+	now := time.Now().UTC()
+	query := r.URL.Query()
+	if index, err := strconv.ParseInt(query.Get("runtime_versions_page"), 10, 32); err == nil && index > 0 {
+		if store, ok := s.runtime.(productversion.PagedStore); ok {
+			window.Number, window.Size, window.Until = index, runtimeVersionsPageSize, now
+			if until, err := time.Parse(time.RFC3339Nano, query.Get("runtime_versions_until")); err == nil && !until.After(now) && until.After(now.Add(-24*time.Hour)) {
+				window.Until = until.UTC()
+			}
+			page, err := store.EndpointProductVersionsPage(r.Context(), orgID, endpointID, window.Until.Add(-7*24*time.Hour), window.Until, window.Size, (index-1)*int64(window.Size))
+			if err != nil {
+				s.logger.Warn("query endpoint runtime version page", "error", err)
+				return window, "unavailable"
+			}
+			window.Page, window.Total = page, page.Total
+			return window, "observed"
+		}
+	}
 	store, ok := s.runtime.(productversion.Store)
 	if !ok {
-		return []productversion.Observation{}, "unavailable"
+		return window, "unavailable"
 	}
-	rows, err := store.EndpointProductVersions(r.Context(), orgID, endpointID, time.Now().UTC().Add(-7*24*time.Hour))
+	rows, err := store.EndpointProductVersions(r.Context(), orgID, endpointID, now.Add(-7*24*time.Hour))
 	if err != nil {
 		s.logger.Warn("query endpoint runtime versions", "error", err)
-		return []productversion.Observation{}, "unavailable"
+		return window, "unavailable"
 	}
-	if rows == nil {
-		rows = []productversion.Observation{}
+	if rows != nil {
+		window.Rows = rows
 	}
-	return rows, "observed"
+	for _, row := range window.Rows {
+		window.Products = append(window.Products, row.Product)
+	}
+	return window, "observed"
 }
 
 func (s *server) handleListEndpointGroups(w http.ResponseWriter, r *http.Request) {

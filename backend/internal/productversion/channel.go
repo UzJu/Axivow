@@ -87,11 +87,13 @@ const maxCachedAge = 24 * time.Hour
 // Catalog holds only fixed, vendor-published sources. Endpoint input can select
 // an allowlisted platform and product, but cannot choose the upstream host.
 type Catalog struct {
-	client  *http.Client
-	now     func() time.Time
-	mu      sync.Mutex
-	cache   map[source]Channel
-	refresh singleflight.Group
+	client          *http.Client
+	now             func() time.Time
+	mu              sync.Mutex
+	cache           map[source]Channel
+	refresh         singleflight.Group
+	claudeManifests map[string]claudeManifestObservation
+	claudeFetching  int
 }
 
 func NewCatalog() *Catalog {

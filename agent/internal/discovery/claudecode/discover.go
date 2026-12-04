@@ -78,7 +78,9 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 	assets = dedupeAssets(assets)
 	sortAssets(assets)
 	for i := range assets {
-		assets[i].ObservedAt = now
+		if assets[i].Metadata["claude_native_sha256"] == nil {
+			assets[i].ObservedAt = now
+		}
 	}
 	return inventory.Snapshot{
 		ScanID:      "claudecode-" + now.Format("20060102T150405"),

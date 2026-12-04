@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
 	qoderadapter "github.com/UzJu/Axivow/agent/internal/adapter/qoder"
 	"github.com/UzJu/Axivow/agent/internal/app"
 	"github.com/UzJu/Axivow/agent/internal/bridgeipc"
@@ -309,8 +310,12 @@ func runObserveEvent(agentAdapter integration.Adapter, data []byte, spoolPath, i
 		observeMS = 200
 	}
 	observeTimeout := time.Duration(observeMS) * time.Millisecond
+	var launch *runtime.LaunchImage
+	if spoolPath != "" {
+		launch = claudecode.ObserveLaunchImage(data)
+	}
 	if spoolPath != "" && !noHelper {
-		resp, err := helper.PostEvents(helper.StatePath(spoolPath), product, [][]byte{data}, observeTimeout)
+		resp, err := helper.PostClaudeObservation(helper.StatePath(spoolPath), data, observeTimeout, launch)
 		switch {
 		case err == nil:
 			if len(resp.Rejected) > 0 {
@@ -330,13 +335,13 @@ func runObserveEvent(agentAdapter integration.Adapter, data []byte, spoolPath, i
 			}
 		}
 	}
-	handler, ok := integration.HookHandlerFor(agentAdapter)
+	_, ok := integration.HookHandlerFor(agentAdapter)
 	if !ok {
 		fmt.Fprintf(os.Stderr, "Axivow Hook：产品 %q 未提供 Hook 处理\n", product)
 		return 1
 	}
 	// 本地回退只写 spool：观察事件的决策不得出现在 stdout。
-	if err := handler.HandleHook(bytes.NewReader(data), io.Discard, policy, spoolPath, instanceID); err != nil {
+	if err := claudecode.HandleHookWithImage(bytes.NewReader(data), io.Discard, policy, spoolPath, instanceID, launch); err != nil {
 		fmt.Fprintln(os.Stderr, "Axivow Hook：", err)
 		return 1
 	}
