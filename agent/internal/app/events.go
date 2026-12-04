@@ -268,14 +268,18 @@ func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
 		}
 		fields.Fields["_axivow_product_version_source"] = structpb.NewStringValue(rec.VersionSource)
 	}
-	if image := rec.LaunchImage; rec.AgentProduct == "claude-code" && image != nil && image.Source == "claude-windows-mapped-image" {
+	if image := rec.LaunchImage; rec.AgentProduct == "claude-code" && image != nil && (image.Source == "claude-windows-mapped-image" || image.Source == "claude-linux-proc-exe" || image.Source == "claude-macos-proc-image") {
 		if fields == nil {
 			fields = &structpb.Struct{Fields: make(map[string]*structpb.Value)}
 		}
-		if launch, err := structpb.NewStruct(map[string]any{
+		metadata := map[string]any{
 			"instance_id": image.InstanceID, "path": image.Path, "source": image.Source,
 			"observed_at": image.ObservedAt.UTC().Format(time.RFC3339Nano),
-		}); err == nil {
+		}
+		if image.ReleaseHint != "" {
+			metadata["release_hint"], metadata["sha256"], metadata["size"] = image.ReleaseHint, image.SHA256, image.Size
+		}
+		if launch, err := structpb.NewStruct(metadata); err == nil {
 			fields.Fields["_axivow_claude_launch_image"] = structpb.NewStructValue(launch)
 		}
 	}

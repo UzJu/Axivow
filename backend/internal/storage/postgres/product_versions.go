@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/productversion"
@@ -21,12 +22,18 @@ func (s *Store) endpointProductVersions(ctx context.Context, orgID, endpointID s
 	rows, err := s.pool.Query(ctx, `
 WITH images AS MATERIALIZED (
  SELECT e.id, e.session_id, e.session_run_id AS run_id, e.surface, e.native_schema_version AS protocol, e.observed_at,
-        j.value->>'instance_id' AS launch_id, j.value->>'path' AS path, j.value->>'observed_at' AS collected_at
+        j.value->>'instance_id' AS launch_id, j.value->>'path' AS path, j.value->>'observed_at' AS collected_at, j.value->>'source' AS launch_source,
+        j.value->>'release_hint' AS release_hint, j.value->>'sha256' AS digest, j.value->>'size' AS image_size
  FROM runtime_events e
  CROSS JOIN LATERAL (SELECT e.normalized_fields->'_axivow_claude_launch_image' AS value) j
  WHERE e.organization_id = $1 AND e.endpoint_id = $2 AND e.observed_at >= $3 AND e.observed_at <= $4
    AND e.source = 'agent' AND e.session_id IS NOT NULL AND left(e.native_event_name, 6) <> 'Axivow'
-   AND e.agent_product = 'claude-code' AND j.value->>'source' = 'claude-windows-mapped-image'
+   AND e.agent_product = 'claude-code'
+   AND (j.value->>'source' = 'claude-windows-mapped-image' OR (
+        j.value->>'source' IN ('claude-linux-proc-exe', 'claude-macos-proc-image')
+        AND left(j.value->>'path', 1) = '/' AND j.value->>'release_hint' ~ '^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$'
+        AND j.value->>'sha256' ~ '^[0-9a-f]{64}$' AND j.value->>'size' ~ '^[0-9]{1,10}$'
+   ))
    AND j.value->>'instance_id' ~ '^claude-launch-[0-9a-f]{32}$'
    AND length(j.value->>'path') BETWEEN 1 AND 32767 AND length(j.value->>'observed_at') BETWEEN 20 AND 35
 ), known AS MATERIALIZED (
@@ -69,13 +76,15 @@ WITH images AS MATERIALIZED (
    WHERE (i.session_id, i.run_id, 'claude-code', i.surface, i.protocol) = (v.session_id, v.run_id, v.agent_product, v.surface, v.protocol)
  )
 ), launch_paths AS (
- SELECT session_id, run_id, surface, protocol, launch_id, count(DISTINCT lower(path)) > 1 AS conflict,
+ SELECT session_id, run_id, surface, protocol, launch_id, count(DISTINCT ROW(launch_source, CASE WHEN launch_source = 'claude-windows-mapped-image' THEN lower(path) ELSE path END,
+                                  release_hint, digest, image_size)) > 1 AS conflict,
         (array_agg(path ORDER BY observed_at DESC, id DESC))[1] AS path,
-        (array_agg(collected_at ORDER BY observed_at DESC, id DESC))[1] AS collected_at
+        (array_agg(collected_at ORDER BY observed_at DESC, id DESC))[1] AS collected_at,
+        min(launch_source) AS launch_source, min(release_hint) AS release_hint, min(digest) AS digest, min(image_size) AS image_size
  FROM images GROUP BY session_id, run_id, surface, protocol, launch_id
 ), ranked_instances AS (
  SELECT v.*, s.agent_instance_id,
-    s.os_user_id, l.path, l.collected_at, l.conflict,
+    s.os_user_id, l.path, l.collected_at, l.conflict, l.launch_source, l.release_hint, l.digest, l.image_size,
     row_number() OVER (PARTITION BY v.agent_product, s.os_user_id, coalesce(nullif(v.launch_id, ''), s.agent_instance_id)
                        ORDER BY v.observed_at DESC, v.session_id, v.run_id, v.surface, v.version, v.protocol, v.launch_id) AS instance_rank
  FROM combined v
@@ -90,7 +99,7 @@ WITH images AS MATERIALIZED (
  SELECT count(*) AS total, coalesce(array_agg(DISTINCT agent_product), '{}'::text[]) AS products FROM ranked_products
 )
 SELECT totals.total, totals.products, p.agent_product, p.surface, p.session_id::text, p.run_id, p.agent_instance_id,
-       p.version, p.version_source, p.protocol, p.observed_at, p.result_limited, p.launch_id, p.path, p.collected_at, p.conflict
+       p.version, p.version_source, p.protocol, p.observed_at, p.result_limited, p.launch_id, p.path, p.collected_at, p.conflict, p.launch_source, p.release_hint, p.digest, p.image_size
 FROM totals LEFT JOIN LATERAL (
  SELECT * FROM ranked_products
  WHERE NOT $7 OR result_rank <= $5
@@ -107,9 +116,9 @@ ORDER BY p.result_rank, p.agent_product`, orgID, endpointID, since, until, limit
 		var product, surface, session, run, instance, version, source, protocol *string
 		var observed *time.Time
 		var limited, conflict *bool
-		var launchID, path, collected *string
+		var launchID, path, collected, launchSource, release, digest, imageSize *string
 		if err := rows.Scan(&page.Total, &page.Products, &product, &surface, &session, &run, &instance,
-			&version, &source, &protocol, &observed, &limited, &launchID, &path, &collected, &conflict); err != nil {
+			&version, &source, &protocol, &observed, &limited, &launchID, &path, &collected, &conflict, &launchSource, &release, &digest, &imageSize); err != nil {
 			return productversion.Page{}, err
 		}
 		if product == nil { // The total still exists if the requested page is empty.
@@ -122,10 +131,16 @@ ORDER BY p.result_rank, p.agent_product`, orgID, endpointID, since, until, limit
 		if launchID != nil && *launchID != "" {
 			item.LaunchInstanceID = *launchID
 			item.LaunchConflict = conflict != nil && *conflict
-			if !item.LaunchConflict && path != nil && collected != nil {
+			if !item.LaunchConflict && path != nil && collected != nil && launchSource != nil {
 				if t, err := time.Parse(time.RFC3339Nano, *collected); err == nil {
 					t = t.UTC()
-					item.LaunchPath, item.LaunchSource, item.LaunchObservedAt = *path, "claude-windows-mapped-image", &t
+					if *launchSource == "claude-windows-mapped-image" {
+						item.LaunchPath, item.LaunchSource, item.LaunchObservedAt = *path, *launchSource, &t
+					} else if release != nil && digest != nil && imageSize != nil {
+						if size, err := strconv.ParseInt(*imageSize, 10, 64); err == nil && size > 0 && size <= 1<<30 {
+							item.LaunchClaim = &productversion.LaunchClaim{Path: *path, Source: *launchSource, Release: *release, Digest: *digest, Size: size, ObservedAt: t}
+						}
+					}
 				}
 			}
 		}
