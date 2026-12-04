@@ -291,12 +291,24 @@ paths:
         - name: group_id
           in: query
           schema: { type: string }
+        - name: department_id
+          in: query
+          schema: { type: string }
+          description: Only endpoints assigned to this department. Mutually exclusive with unassigned=true.
+        - name: include_descendants
+          in: query
+          schema: { type: boolean, default: false }
+          description: With department_id, also match the department's descendants.
+        - name: unassigned
+          in: query
+          schema: { type: boolean, default: false }
+          description: Only endpoints with no department. Mutually exclusive with department_id.
         - name: q
           in: query
           schema: { type: string }
           description: >-
-            Matches the hostname, or an observed asset's name, source path or
-            AI product on the endpoint.
+            Matches the hostname, owner name/account, or an observed asset's
+            name, source path or AI product on the endpoint.
         - name: os
           in: query
           schema: { type: string }
@@ -453,6 +465,81 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      operationId: updateEndpointOwnership
+      summary: Update an endpoint's department and/or owner
+      tags: [endpoints]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointUpdate'
+      responses:
+        '200':
+          description: Updated endpoint with department and owner decoration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Endpoint'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /endpoints/department-assignments:
+    post:
+      operationId: bulkAssignEndpointDepartments
+      summary: Assign up to 200 endpoints to a department (null clears it)
+      tags: [endpoints]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DepartmentAssignmentRequest'
+      responses:
+        '200':
+          description: Per-endpoint result; successful rows are kept on partial failure
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssignmentResult'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /endpoints/owner-assignments:
+    post:
+      operationId: bulkAssignEndpointOwners
+      summary: Set the same owner on up to 200 endpoints (empty name clears it)
+      tags: [endpoints]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerAssignmentRequest'
+      responses:
+        '200':
+          description: Per-endpoint result; successful rows are kept on partial failure
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssignmentResult'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
 
   /endpoints/{endpointID}/inventory:
     parameters:
@@ -737,6 +824,133 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+
+  # ------------------------------------------------------------ departments
+  /departments:
+    get:
+      operationId: listDepartments
+      summary: List the organization department tree
+      tags: [endpoints]
+      x-permission: endpoints:read
+      description: |
+        Returns the flat department list (with parent_id) in path order. q
+        filters result nodes by name but never prunes ancestors from `path`.
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string }
+          description: Filter result nodes by name.
+      responses:
+        '200':
+          description: Departments and the unassigned endpoint count
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DepartmentList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createDepartment
+      summary: Create a department
+      tags: [endpoints]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DepartmentCreate'
+      responses:
+        '201':
+          description: Department created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Department'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Sibling department name conflict
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /departments/{departmentID}:
+    parameters:
+      - $ref: '#/components/parameters/DepartmentID'
+    get:
+      operationId: getDepartment
+      summary: Get one department with path and counts
+      tags: [endpoints]
+      x-permission: endpoints:read
+      responses:
+        '200':
+          description: Department
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Department'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      operationId: updateDepartment
+      summary: Rename or move a department
+      tags: [endpoints]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DepartmentUpdate'
+      responses:
+        '200':
+          description: Updated department
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Department'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Sibling name conflict or concurrent modification
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    delete:
+      operationId: deleteDepartment
+      summary: Delete an empty department after choosing an endpoint strategy
+      tags: [endpoints]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DepartmentDeleteRequest'
+      responses:
+        '204':
+          description: Department deleted
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Department still has children
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   # --------------------------------------------------------- enrollment tokens
   /enrollment-tokens:
@@ -5883,6 +6097,11 @@ components:
       in: path
       required: true
       schema: { type: string }
+    DepartmentID:
+      name: departmentID
+      in: path
+      required: true
+      schema: { type: string }
     AssetID:
       name: assetID
       in: path
@@ -6442,6 +6661,21 @@ components:
         capabilities:
           type: array
           items: { $ref: '#/components/schemas/Capability' }
+        department:
+          type: [object, 'null']
+          description: 部门归属；未归属时为 null。group_id 与 department.id 相同。
+          properties:
+            id: { type: string }
+            name: { type: string }
+            path:
+              type: array
+              items: { $ref: '#/components/schemas/DepartmentPathNode' }
+        owner:
+          type: [object, 'null']
+          description: 终端上登记的用户名（员工姓名）与可选账号/工号；未登记时为 null。
+          properties:
+            name: { type: string }
+            account: { type: string }
         created_at: { type: string, format: date-time }
 
     EndpointList:
@@ -6589,6 +6823,143 @@ components:
           type: array
           items: { $ref: '#/components/schemas/EndpointGroup' }
         next_cursor: { type: [string, 'null'] }
+
+    DepartmentPathNode:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+
+    Department:
+      type: object
+      required: [id, parent_id, name, labels, path, direct_endpoint_count, total_endpoint_count, created_at, updated_at]
+      properties:
+        id: { type: string }
+        parent_id: { type: [string, 'null'] }
+        name: { type: string }
+        labels:
+          type: object
+          additionalProperties: { type: string }
+        path:
+          type: array
+          items: { $ref: '#/components/schemas/DepartmentPathNode' }
+        direct_endpoint_count:
+          type: integer
+          description: Endpoints directly assigned to this node.
+        total_endpoint_count:
+          type: integer
+          description: Endpoints assigned to this node and all descendants.
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    DepartmentList:
+      type: object
+      required: [items, unassigned_endpoint_count]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Department' }
+        unassigned_endpoint_count:
+          type: integer
+          description: Endpoints in the organization with no department.
+
+    DepartmentCreate:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64 }
+        parent_id:
+          type: [string, 'null']
+          description: null creates a root department.
+        labels:
+          type: object
+          additionalProperties: { type: string }
+
+    DepartmentUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64 }
+        parent_id:
+          type: [string, 'null']
+          description: null moves the department to the root.
+        labels:
+          type: object
+          additionalProperties: { type: string }
+
+    DepartmentDeleteRequest:
+      type: object
+      properties:
+        strategy:
+          type: string
+          enum: [reassign_parent, unassign]
+          description: Required when the department still has directly assigned endpoints.
+
+    EndpointOwner:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        account: { type: string }
+
+    EndpointUpdate:
+      type: object
+      minProperties: 1
+      description: |
+        At least one field is required. department_id null unassigns; owner_name
+        "" clears the owner (owner_account must then be empty).
+      properties:
+        department_id: { type: [string, 'null'] }
+        owner_name: { type: string, maxLength: 64 }
+        owner_account: { type: string, maxLength: 64 }
+
+    DepartmentAssignmentRequest:
+      type: object
+      required: [endpoint_ids, department_id]
+      properties:
+        endpoint_ids:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items: { type: string }
+        department_id:
+          type: [string, 'null']
+          description: null unassigns the listed endpoints.
+
+    OwnerAssignmentRequest:
+      type: object
+      required: [endpoint_ids, owner_name]
+      properties:
+        endpoint_ids:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items: { type: string }
+        owner_name:
+          type: string
+          maxLength: 64
+          description: Empty string clears the owner; owner_account must then be empty.
+        owner_account:
+          type: string
+          maxLength: 64
+
+    AssignmentFailure:
+      type: object
+      required: [endpoint_id, code, message]
+      properties:
+        endpoint_id: { type: string }
+        code: { type: string }
+        message: { type: string }
+
+    AssignmentResult:
+      type: object
+      required: [updated, failed]
+      properties:
+        updated: { type: integer }
+        failed:
+          type: array
+          items: { $ref: '#/components/schemas/AssignmentFailure' }
 
     UpgradeJobRequest:
       type: object

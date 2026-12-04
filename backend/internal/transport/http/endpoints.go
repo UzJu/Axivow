@@ -12,12 +12,21 @@ import (
 func (s *server) handleListEndpoints(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	q := r.URL.Query()
+	unassigned := q.Get("unassigned") == "true"
+	departmentID := strings.TrimSpace(q.Get("department_id"))
+	if departmentID != "" && unassigned {
+		writeError(w, r, http.StatusBadRequest, "invalid_filter", "department_id 与 unassigned 不能同时使用")
+		return
+	}
 	filter := inventory.EndpointFilter{
-		Status:       inventory.EndpointStatus(q.Get("status")),
-		GroupID:      q.Get("group_id"),
-		OS:           strings.TrimSpace(q.Get("os")),
-		AgentProduct: strings.TrimSpace(q.Get("agent_product")),
-		Query:        strings.TrimSpace(q.Get("q")),
+		Status:             inventory.EndpointStatus(q.Get("status")),
+		GroupID:            q.Get("group_id"),
+		OS:                 strings.TrimSpace(q.Get("os")),
+		AgentProduct:       strings.TrimSpace(q.Get("agent_product")),
+		Query:              strings.TrimSpace(q.Get("q")),
+		DepartmentID:       departmentID,
+		IncludeDescendants: q.Get("include_descendants") == "true",
+		Unassigned:         unassigned,
 	}
 	endpoints, next, err := s.inventory.ListEndpoints(r.Context(), p.User.OrganizationID, q.Get("cursor"), parseLimit(r), filter)
 	if err != nil {
@@ -32,6 +41,10 @@ func (s *server) handleListEndpoints(w http.ResponseWriter, r *http.Request) {
 	if endpoints == nil {
 		endpoints = []inventory.Endpoint{}
 	}
+	if err := s.decorateEndpointsDepartment(r.Context(), p.User.OrganizationID, endpoints); err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询部门失败")
+		return
+	}
 	writeListWithTotal(w, endpoints, next, total)
 }
 
@@ -44,6 +57,11 @@ func (s *server) handleGetEndpoint(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询端点失败")
+		return
+	}
+	endpoint, err = s.decorateEndpointDepartment(r.Context(), p.User.OrganizationID, endpoint)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询部门失败")
 		return
 	}
 	writeJSON(w, http.StatusOK, endpoint)
@@ -125,6 +143,10 @@ func (s *server) handleGetEndpointInventory(w http.ResponseWriter, r *http.Reque
 		if discoveryScopes == nil {
 			discoveryScopes = []inventory.DiscoveryScope{}
 		}
+	}
+	if endpoint, err = s.decorateEndpointDepartment(r.Context(), p.User.OrganizationID, endpoint); err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询部门失败")
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"endpoint":         endpoint,
