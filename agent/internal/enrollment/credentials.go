@@ -19,6 +19,9 @@ const (
 	AgentTokenFile     = "agent_token"
 	InstallationIDFile = "installation.id"
 	OrganizationIDFile = "organization.id"
+	// EndpointIDFile 让守护进程在重启后仍能重算绑定 endpoint 的 v3 offer 载荷；
+	// 旧安装没有该文件时保持为空，v3 能力不会上报。
+	EndpointIDFile = "endpoint.id"
 )
 
 // Identity 是已注册设备的身份材料。
@@ -76,6 +79,11 @@ func StoreIdentity(dir string, id Identity) error {
 			return err
 		}
 	}
+	if id.EndpointID != "" {
+		if err := writeFileAtomic(filepath.Join(dir, EndpointIDFile), []byte(id.EndpointID), 0o600); err != nil {
+			return err
+		}
+	}
 	if len(id.PolicyPublicKeyPEM) > 0 {
 		if err := writeFileAtomic(filepath.Join(dir, "policy_public_key.pem"), id.PolicyPublicKeyPEM, 0o600); err != nil {
 			return err
@@ -104,6 +112,9 @@ func LoadIdentity(dir string) (Identity, error) {
 	}
 	if orgData, err := os.ReadFile(filepath.Join(dir, OrganizationIDFile)); err == nil {
 		id.OrganizationID = strings.TrimSpace(string(orgData))
+	}
+	if endpointData, err := os.ReadFile(filepath.Join(dir, EndpointIDFile)); err == nil {
+		id.EndpointID = strings.TrimSpace(string(endpointData))
 	}
 	if id.InstallationID == "" {
 		return Identity{}, errors.New("installation.id 为空")

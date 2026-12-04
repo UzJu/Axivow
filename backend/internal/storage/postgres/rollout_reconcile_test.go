@@ -43,6 +43,14 @@ func setTargetOfferedAt(t *testing.T, store *Store, ctx context.Context, targetI
 	}
 }
 
+func setActionDeliveredAt(t *testing.T, store *Store, ctx context.Context, actionID string, at time.Time) {
+	t.Helper()
+	if _, err := store.pool.Exec(ctx,
+		`UPDATE control_actions SET delivered_at = $2 WHERE id::text = $1`, actionID, at); err != nil {
+		t.Fatalf("回写 delivered_at: %v", err)
+	}
+}
+
 func TestReconcileSkipsStaleOfferedTargetInDB(t *testing.T) {
 	store, ctx, orgID := agentRolloutTestSetup(t)
 	created, target, _ := seedOfferedRollout(t, store, ctx, orgID, "host-stale")
@@ -88,7 +96,7 @@ func TestReconcileSkipsOfferedTargetOfTerminalPlanInDB(t *testing.T) {
 	}
 }
 
-func TestReconcileLeavesFreshOrDeliveredTargetsUntouchedInDB(t *testing.T) {
+func TestReconcileLeavesFreshOrDeliveredFreshTargetsUntouchedInDB(t *testing.T) {
 	store, ctx, orgID := agentRolloutTestSetup(t)
 	created, target, actionID := seedOfferedRollout(t, store, ctx, orgID, "host-fresh")
 	svc := rollout.NewService(store, nil, rollout.WithUpgradeOfferTTL(24*time.Hour))
@@ -97,7 +105,9 @@ func TestReconcileLeavesFreshOrDeliveredTargetsUntouchedInDB(t *testing.T) {
 	if skipped, err := svc.ReconcileOfferedTargets(ctx, time.Now().UTC()); err != nil || skipped != 0 {
 		t.Fatalf("新鲜 target = %d, %v；期望 0, nil", skipped, err)
 	}
-	// 已投递的 action 即使计划终态也不由收敛改写。
+	// 已投递但仍在 TTL 内的 target 也不收敛，不因计划终态提前失败。
+	// offered_at 很旧（模拟暂停很久后才投递），但实际投递时间是新的。
+	setTargetOfferedAt(t, store, ctx, target.ID, time.Now().UTC().Add(-2*time.Hour))
 	if err := store.MarkActionDelivered(ctx, orgID, actionID); err != nil {
 		t.Fatalf("MarkActionDelivered: %v", err)
 	}
@@ -106,11 +116,37 @@ func TestReconcileLeavesFreshOrDeliveredTargetsUntouchedInDB(t *testing.T) {
 		t.Fatalf("置终态: %v", err)
 	}
 	if skipped, err := svc.ReconcileOfferedTargets(ctx, time.Now().UTC()); err != nil || skipped != 0 {
-		t.Fatalf("已投递 target = %d, %v；期望 0, nil", skipped, err)
+		t.Fatalf("已投递未过期 target = %d, %v；期望 0, nil", skipped, err)
 	}
 	got, _ := store.GetRolloutTarget(ctx, orgID, created.ID, target.EndpointID)
 	if got.Status != inventory.RolloutTargetOffered {
-		t.Fatalf("已投递 target 被误改写: %+v", got)
+		t.Fatalf("已投递未过期 target 被误改写: %+v", got)
+	}
+}
+
+func TestReconcileFailsDeliveredStaleTargetInDB(t *testing.T) {
+	store, ctx, orgID := agentRolloutTestSetup(t)
+	created, target, actionID := seedOfferedRollout(t, store, ctx, orgID, "host-delivered-stale")
+	if err := store.MarkActionDelivered(ctx, orgID, actionID); err != nil {
+		t.Fatalf("MarkActionDelivered: %v", err)
+	}
+	setActionDeliveredAt(t, store, ctx, actionID, time.Now().UTC().Add(-2*time.Hour))
+	setTargetOfferedAt(t, store, ctx, target.ID, time.Now().UTC().Add(-2*time.Hour))
+
+	svc := rollout.NewService(store, nil, rollout.WithUpgradeOfferTTL(time.Hour))
+	converged, err := svc.ReconcileOfferedTargets(ctx, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("ReconcileOfferedTargets: %v", err)
+	}
+	if converged != 1 {
+		t.Fatalf("converged = %d，期望 1", converged)
+	}
+	got, err := store.GetRolloutTarget(ctx, orgID, created.ID, target.EndpointID)
+	if err != nil {
+		t.Fatalf("GetRolloutTarget: %v", err)
+	}
+	if got.Status != inventory.RolloutTargetFailed || got.ErrorCode != "offer_expired" {
+		t.Fatalf("已投递超时 target 应为 failed/offer_expired: %+v", got)
 	}
 }
 
@@ -162,6 +198,25 @@ func TestAbortSkipsUndeliveredOfferedTargetInDB(t *testing.T) {
 	got, err := store.GetRolloutTarget(ctx, orgID, created.ID, target.EndpointID)
 	if err != nil || got.Status != inventory.RolloutTargetSkipped {
 		t.Fatalf("abort 后未投递 offered target 应为 skipped: %+v, err = %v", got, err)
+	}
+}
+
+func TestAbortSkipsDeliveredOfferedTargetInDB(t *testing.T) {
+	store, ctx, orgID := agentRolloutTestSetup(t)
+	created, target, actionID := seedOfferedRollout(t, store, ctx, orgID, "host-abort-delivered")
+	if err := store.MarkActionDelivered(ctx, orgID, actionID); err != nil {
+		t.Fatalf("MarkActionDelivered: %v", err)
+	}
+	svc := rollout.NewService(store, nil)
+	if _, err := svc.Abort(ctx, orgID, created.ID, "取消发布"); err != nil {
+		t.Fatalf("Abort: %v", err)
+	}
+	got, err := store.GetRolloutTarget(ctx, orgID, created.ID, target.EndpointID)
+	if err != nil || got.Status != inventory.RolloutTargetSkipped {
+		t.Fatalf("abort 后已投递未执行 offered target 应为 skipped: %+v, err = %v", got, err)
+	}
+	if got.ErrorCode != "rollout_aborted" || got.ErrorDetail != "取消发布" {
+		t.Fatalf("中止原因未记录: %+v", got)
 	}
 }
 

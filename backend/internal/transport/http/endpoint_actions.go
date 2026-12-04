@@ -2,14 +2,21 @@ package httptransport
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
+	"github.com/UzJu/Axivow/backend/internal/rollout"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
+
+// defaultUpgradeActionTTL mirrors agentgrpc.defaultCommandTTL when the server
+// was assembled without an explicit agent.command_ttl.
+const defaultUpgradeActionTTL = time.Hour
 
 type revokeRequest struct {
 	Reason         string `json:"reason"`
@@ -46,7 +53,14 @@ type upgradeJobRequest struct {
 	RolloutID      string `json:"rollout_id"`
 }
 
-// handleCreateUpgradeJob 为端点建立升级任务（pending，非已成功）。
+// handleCreateUpgradeJob 为单个端点建立升级任务（pending，非已成功）。
+//
+// 创建前执行与计划级预检等价的门禁：目标版本必须存在于 release index、该
+// 端点 OS/架构有制品、目标版本不得低于端点当前版本（不降级），且端点版本
+// 满足目标版本的 min_source_version。失败返回 400 + rollout issues；通过后
+// 写入 ExpiresAt = now + agent.command_ttl，使过期 Worker 能清理长期未下发
+// 的人工升级 action。端点侧仍会再次校验 offer 签名、摘要和版本，菜单入口
+// 不是授权凭据。
 func (s *server) handleCreateUpgradeJob(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	var req upgradeJobRequest
@@ -54,15 +68,32 @@ func (s *server) handleCreateUpgradeJob(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
 		return
 	}
+	req.ReleaseVersion = strings.TrimSpace(req.ReleaseVersion)
 	if req.ReleaseVersion == "" {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "缺少 release_version")
 		return
 	}
 	endpointID := r.PathValue("id")
-	if _, err := s.inventory.GetEndpoint(r.Context(), p.User.OrganizationID, endpointID); err != nil {
+	endpoint, err := s.inventory.GetEndpoint(r.Context(), p.User.OrganizationID, endpointID)
+	if err != nil {
 		writeError(w, r, http.StatusNotFound, "not_found", "端点不存在")
 		return
 	}
+	releases, err := inventory.LoadReleaseIndex(s.agentReleasesDir)
+	if err != nil {
+		s.logger.Error("读取发布索引失败", "error", err)
+		writeError(w, r, http.StatusInternalServerError, "release_index_unavailable", "读取发布索引失败")
+		return
+	}
+	if issues := evaluateEndpointUpgrade(endpoint, req.ReleaseVersion, releases); len(issues) > 0 {
+		writeUpgradePreflightError(w, r, issues)
+		return
+	}
+	ttl := s.agentCommandTTL
+	if ttl <= 0 {
+		ttl = defaultUpgradeActionTTL
+	}
+	expiresAt := time.Now().UTC().Add(ttl)
 	action, err := s.runtime.CreateAction(r.Context(), p.User.OrganizationID, runtime.Action{
 		Type:           "upgrade",
 		TargetType:     "endpoint",
@@ -70,12 +101,70 @@ func (s *server) handleCreateUpgradeJob(w http.ResponseWriter, r *http.Request) 
 		Status:         runtime.ActionRequested,
 		Reason:         req.ReleaseVersion,
 		IdempotencyKey: "upgrade-" + endpointID + "-" + req.ReleaseVersion,
+		ExpiresAt:      &expiresAt,
 	})
 	if err != nil {
 		writeError(w, r, http.StatusConflict, "duplicate_action", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusAccepted, action)
+}
+
+// evaluateEndpointUpgrade 是无副作用的人工升级门禁，与 plans 的
+// rollout.EvaluatePreflight 使用相同的版本比较和 release 查找逻辑。
+func evaluateEndpointUpgrade(endpoint inventory.Endpoint, targetVersion string, releases []inventory.AgentRelease) []rollout.Issue {
+	target := strings.TrimSpace(targetVersion)
+	found := false
+	for _, release := range releases {
+		if release.Version == target {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return []rollout.Issue{{
+			Code:    rollout.IssueReleaseIndexInvalid,
+			Message: fmt.Sprintf("发布索引中没有目标版本 %s", target),
+		}}
+	}
+	if _, ok := inventory.FindRelease(releases, target, endpoint.OS, endpoint.Architecture); !ok {
+		return []rollout.Issue{{
+			Code: rollout.IssueArtifactMissing,
+			Message: fmt.Sprintf("目标版本 %s 缺少 %s/%s 制品",
+				target, endpoint.OS, endpoint.Architecture),
+			EndpointIDs: []string{endpoint.ID},
+		}}
+	}
+	current := strings.TrimSpace(endpoint.AgentVersion)
+	if current != "" && rollout.CompareVersions(current, target) >= 0 {
+		return []rollout.Issue{{
+			Code: rollout.IssueAlreadyOnVersion,
+			Message: fmt.Sprintf("端点版本 %s 已不低于目标版本 %s，普通升级不允许降级",
+				current, target),
+			EndpointIDs: []string{endpoint.ID},
+		}}
+	}
+	minSource := inventory.MinSourceVersionFor(releases, target)
+	if minSource != "" && (current == "" || rollout.CompareVersions(current, minSource) < 0) {
+		return []rollout.Issue{{
+			Code: rollout.IssueBelowMinSourceVersion,
+			Message: fmt.Sprintf("端点版本 %q 低于目标版本 %s 要求的最低来源版本 %s",
+				current, target, minSource),
+			EndpointIDs: []string{endpoint.ID},
+		}}
+	}
+	return nil
+}
+
+// writeUpgradePreflightError 返回与计划创建一致的 400 结构，控制台可直接
+// 展示 details.issues 中的稳定错误码与原因。
+func writeUpgradePreflightError(w http.ResponseWriter, r *http.Request, issues []rollout.Issue) {
+	writeJSON(w, http.StatusBadRequest, errorBody{
+		Code:      "upgrade_preflight_failed",
+		Message:   "升级预检失败",
+		RequestID: requestIDFrom(r.Context()),
+		Details:   map[string]any{"issues": issues},
+	})
 }
 
 type scanJobRequest struct {

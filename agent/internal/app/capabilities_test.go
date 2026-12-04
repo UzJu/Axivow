@@ -83,6 +83,7 @@ func TestCoreActionCapabilitiesDoNotOverclaim(t *testing.T) {
 		"skill:restore":          adapter.CapabilityUnknown,
 		"agent:upgrade":          adapter.CapabilityUnknown,
 		"agent:upgrade_offer_v2": adapter.CapabilityUnknown,
+		"agent:upgrade_offer_v3": adapter.CapabilityUnknown,
 		"agent:uninstall":        adapter.CapabilitySupported,
 	} {
 		if got := byName[name].State; got != want {
@@ -113,6 +114,32 @@ func TestCoreCapabilitiesReportUpgradeOfferV2(t *testing.T) {
 	}
 	if v2.ProductVersion != "1.2.3" || v2.Surface != coreCapabilitySurface {
 		t.Fatalf("%s 版本/surface 错误：%+v", coreCapabilityUpgradeOfferV2, v2)
+	}
+}
+
+// TestCoreCapabilitiesReportUpgradeOfferV3 锁定 v3 只在本机有 endpoint 绑定时
+// 上报 supported；否则控制面会签发本机无法重算的载荷。
+func TestCoreCapabilitiesReportUpgradeOfferV3(t *testing.T) {
+	base := coreCapabilityFacts{
+		AgentVersion:       "1.2.3",
+		ScanReady:          true,
+		SkillRoots:         true,
+		EndpointConfigured: true,
+	}
+	withBinding := base
+	withBinding.UpgradeBindingAvailable = true
+	caps := capabilitiesByName(coreActionCapabilities("darwin", withBinding))
+	v3 := caps[coreCapabilityUpgradeOfferV3]
+	if v3.State != adapter.CapabilitySupported {
+		t.Fatalf("%s 状态 = %s（%s），期望 supported", coreCapabilityUpgradeOfferV3, v3.State, v3.Reason)
+	}
+	if !strings.Contains(v3.Reason, "v1/v2") {
+		t.Fatalf("v3 reason 未说明兼容 v1/v2：%q", v3.Reason)
+	}
+
+	noBinding := capabilitiesByName(coreActionCapabilities("darwin", base))
+	if got := noBinding[coreCapabilityUpgradeOfferV3].State; got != adapter.CapabilityUnknown {
+		t.Fatalf("缺少 endpoint 绑定时 v3 状态 = %s，期望 unknown", got)
 	}
 }
 

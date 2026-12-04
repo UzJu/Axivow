@@ -2,6 +2,7 @@ package httptransport
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -10,18 +11,65 @@ import (
 	"strings"
 )
 
+// maxPublicHostLen bounds r.Host before it is interpolated into a script that
+// runs as root on the endpoint.
+const maxPublicHostLen = 255
+
+// errInvalidPublicHost is returned when the request host or forwarded scheme
+// could be used to inject text into the generated installer script.
+var errInvalidPublicHost = errors.New("invalid installer host or scheme")
+
 // publicBase builds the externally reachable base URL from the request so the
-// installer targets the same deployment the operator is using.
-func publicBase(r *http.Request) string {
+// installer targets the same deployment the operator is using. The scheme and
+// host are validated against a strict allow-list because both are embedded in
+// scripts that the endpoint executes as root.
+func publicBase(r *http.Request) (string, error) {
 	scheme := "https"
 	if r.TLS == nil {
-		if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
-			scheme = proto
+		if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" {
+			scheme = strings.ToLower(proto)
 		} else {
 			scheme = "http"
 		}
 	}
-	return scheme + "://" + r.Host
+	if scheme != "http" && scheme != "https" {
+		return "", errInvalidPublicHost
+	}
+	if !validPublicHost(r.Host) {
+		return "", errInvalidPublicHost
+	}
+	return scheme + "://" + r.Host, nil
+}
+
+// validPublicHost accepts only DNS names, IPv4 literals and bracketed IPv6
+// literals with an optional numeric port. Quotes, whitespace, slashes, shell
+// metacharacters and anything outside [A-Za-z0-9._\-\[\]:] are rejected.
+func validPublicHost(host string) bool {
+	if host == "" || len(host) > maxPublicHostLen {
+		return false
+	}
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '.', c == '-', c == '_', c == '[', c == ']', c == ':':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// escapeShSingleQuoted makes a value safe inside a POSIX shell single-quoted
+// string: a literal quote becomes '\” (close quote, escaped quote, reopen).
+func escapeShSingleQuoted(s string) string {
+	return strings.ReplaceAll(s, "'", `'\''`)
+}
+
+// escapePS1SingleQuoted makes a value safe inside a PowerShell single-quoted
+// string, where a literal quote is doubled.
+func escapePS1SingleQuoted(s string) string {
+	return strings.ReplaceAll(s, "'", "''")
 }
 
 // handleInstallScript serves a one-command installer for macOS/Linux:
@@ -35,27 +83,41 @@ func publicBase(r *http.Request) string {
 // the root $HOME) with a user-level config that only reads the shared cache
 // and appends to that user's spool. The problem is never installed for root.
 //
-// The script downloads the release artifact and verifies its SHA-256 only;
-// release signing is not implemented yet, so production deployments must add
-// signature verification. The enrollment code is read once from the terminal
-// and never via URL/env. The per-Agent Bearer token issued during enrollment
+// The script always verifies the artifact SHA-256. When the deployment has a
+// pinned release public key it additionally verifies the detached signature;
+// without a key it stays on the default SHA-256-only path and the script says
+// so explicitly. The enrollment code is read once from the terminal and never
+// via URL, argv or env. The per-Agent Bearer token issued during enrollment
 // is stored by the Agent itself in its identity directory (0600) and never
 // echoed back to the console or the script output.
 func (s *server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
-	base, agentBase, grpcAddr := s.installerEndpoints(r)
+	base, agentBase, grpcAddr, err := s.installerEndpoints(r)
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_host", "无效的 Host 或 X-Forwarded-Proto 请求头")
+		return
+	}
 	publicKey, err := s.releasePublicKeyPEM()
 	if err != nil {
 		s.logger.Error("读取发布签名公钥失败，拒绝下发安装脚本", "error", err)
 		writeError(w, r, http.StatusInternalServerError, "release_key_unreadable", "发布签名公钥不可读，拒绝下发安装脚本")
 		return
 	}
-	_, _ = fmt.Fprintf(w, installScript, base, agentBase, grpcAddr, publicKey, s.installerGRPCTLSmode(agentBase, grpcAddr))
+	_, _ = fmt.Fprintf(w, installScript,
+		escapeShSingleQuoted(base),
+		escapeShSingleQuoted(agentBase),
+		escapeShSingleQuoted(grpcAddr),
+		escapeShSingleQuoted(publicKey),
+		escapeShSingleQuoted(s.installerGRPCTLSmode(agentBase, grpcAddr)))
 }
 
 func (s *server) handleInstallScriptPS1(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	base, agentBase, grpcAddr := s.installerEndpoints(r)
+	base, agentBase, grpcAddr, err := s.installerEndpoints(r)
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_host", "无效的 Host 或 X-Forwarded-Proto 请求头")
+		return
+	}
 	publicKey, err := s.releasePublicKeyPEM()
 	if err != nil {
 		s.logger.Error("读取发布签名公钥失败，拒绝下发安装脚本", "error", err)
@@ -63,7 +125,12 @@ func (s *server) handleInstallScriptPS1(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	// PowerShell 单引号字符串不能跨行，PEM 以 base64 单行注入，脚本内解码。
-	_, _ = fmt.Fprintf(w, installScriptPS1, base, agentBase, grpcAddr, base64.StdEncoding.EncodeToString([]byte(publicKey)), s.installerGRPCTLSmode(agentBase, grpcAddr))
+	_, _ = fmt.Fprintf(w, installScriptPS1,
+		escapePS1SingleQuoted(base),
+		escapePS1SingleQuoted(agentBase),
+		escapePS1SingleQuoted(grpcAddr),
+		escapePS1SingleQuoted(base64.StdEncoding.EncodeToString([]byte(publicKey))),
+		escapePS1SingleQuoted(s.installerGRPCTLSmode(agentBase, grpcAddr)))
 }
 
 // releasePublicKeyPEM returns the pinned artifact-signing public key. An
@@ -84,10 +151,13 @@ func (s *server) releasePublicKeyPEM() (string, error) {
 // gRPC address from the request host and configured gRPC port. The Agent HTTP
 // API is served same-origin with the management API, so the Agent base is the
 // public base itself (Options.InstallerAgentPort is no longer needed).
-func (s *server) installerEndpoints(r *http.Request) (base, agentBase, grpcAddr string) {
-	base = publicBase(r)
+func (s *server) installerEndpoints(r *http.Request) (base, agentBase, grpcAddr string, err error) {
+	base, err = publicBase(r)
+	if err != nil {
+		return "", "", "", err
+	}
 	host := r.Host
-	if h, _, err := net.SplitHostPort(host); err == nil {
+	if h, _, splitErr := net.SplitHostPort(host); splitErr == nil {
 		host = h
 	} else {
 		// 无端口（含裸 IPv6 字面量）时 r.Host 不带端口；去掉 IPv6 方括号，
@@ -96,7 +166,7 @@ func (s *server) installerEndpoints(r *http.Request) (base, agentBase, grpcAddr 
 	}
 	agentBase = base
 	grpcAddr = net.JoinHostPort(host, strconv.Itoa(s.installerGRPCPort))
-	return base, agentBase, grpcAddr
+	return base, agentBase, grpcAddr, nil
 }
 
 // installerGRPCTLSmode reports which gRPC TLS block the install script must
@@ -127,9 +197,16 @@ func installerLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// compareSemver compares dotted numeric versions. Leading "v"/"V" prefixes and
+// surrounding whitespace are ignored so release indexes with mixed prefixes
+// sort consistently with the installer and rollout version checks.
 func compareSemver(a, b string) int {
-	as := strings.Split(a, ".")
-	bs := strings.Split(b, ".")
+	normalize := func(v string) string {
+		v = strings.TrimSpace(v)
+		return strings.TrimPrefix(strings.TrimPrefix(v, "v"), "V")
+	}
+	as := strings.Split(normalize(a), ".")
+	bs := strings.Split(normalize(b), ".")
 	for i := 0; i < len(as) || i < len(bs); i++ {
 		var x, y int
 		if i < len(as) {

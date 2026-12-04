@@ -50,11 +50,21 @@ agent_rollout:
 - 每轮扫描还会对所有 `active` 计划（含 `auto_advance=false`）执行幂等补物化：当前波
   中 `pending` 且没有 `action_id` 的 target 会被补建 upgrade action；**补物化不会推进
   波次**，手动计划仍需管理员显式 `promote`。
-- 同一轮扫描会收敛无法再投递的 `offered` target：计划已终态
-  （`completed`/`aborted`/`rolled_back`），或 `offered_at + agent.upgrade_offer_ttl`
-  已过，且关联 action 从未投递时，target 置 `skipped`，释放端点占用。`MaterializeWave`
-  创建 action 时即写入 `expires_at = now + agent.upgrade_offer_ttl`，动作过期 Worker
-  也会清理长期未下发的残留命令。
+- 同一轮扫描会收敛无法完成的 `offered` target，释放端点占用让波次结束：
+  - 关联 action **从未投递**（`delivered_at` 为空）且计划已终态
+    （`completed`/`aborted`/`rolled_back`）或 `offered_at + agent.upgrade_offer_ttl`
+    已过 → target 置 `skipped`；
+  - 关联 action **已投递**但实际投递时间（`delivered_at`，缺失时回退
+    `offered_at`）加 `agent.upgrade_offer_ttl` 已过且 Agent 没有任何回报 →
+    target 置 `failed`，`error_code=offer_expired`（`error_detail` 说明已投递但
+    无结果）。过期口径以实际投递时间为准，**不是**物化时间 `offered_at`：计划
+    暂停很久后才投递的 offer 不会在投递后立即被判失败，也不会误伤进行中的升级。
+    迟到的 Agent 结果按终态幂等忽略。
+
+  `MaterializeWave` 创建 action 时即写入 `expires_at = now +
+  agent.upgrade_offer_ttl`，动作过期 Worker 也会清理长期未下发的残留命令。
+  投递层在签名 offer 时把 deadline 取 `min(now + agent.upgrade_offer_ttl,
+  action.expires_at)`，因此已物化 action 的 offer 不会比 action 活得更久。
 
 ## 3. 创建计划（dry-run）
 
@@ -117,6 +127,33 @@ ROLLOUT_ID=$(jq -r '.rollout.id // empty' <<<"$CREATED")
 创建成功的计划状态是 `active` 但 `started_at` 为空，第一波为 `pending`；`start` 之后才
 真正开始第一波。创建会写审计 `agent.rollout.create`。
 
+### 3.1 手动单端点升级
+
+不经计划、只给单个端点下发升级时，使用 `POST /api/v1/endpoints/{id}/upgrade-jobs`
+（`endpoints:update`）：
+
+```bash
+curl -sS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
+  -H 'Content-Type: application/json' \
+  -d '{"release_version":"0.5.0"}' \
+  "$CP/api/v1/endpoints/$ENDPOINT_ID/upgrade-jobs" | jq .
+```
+
+创建前执行与计划预检等价的只读门禁；失败返回 HTTP 400
+`code=upgrade_preflight_failed`，`details.issues[].code` 取值：
+
+| code | 含义 |
+| --- | --- |
+| `release_index_invalid` | `release-index.yaml` 中没有该版本 |
+| `artifact_missing` | 该端点 OS/架构没有对应制品 |
+| `already_on_version` | 端点当前版本已不低于目标版本（禁止降级） |
+| `below_min_source_version` | 端点版本低于目标版本要求的最低来源版本 |
+
+通过后创建 `upgrade` action（HTTP 202，`pending`），并写入
+`expires_at = now + agent.command_ttl`；超过该时间仍未下发的动作由过期 Worker
+清理，不会长期滞留。创建成功只表示命令已排队，端点仍需验签、下载、重启并由心跳
+确认版本；`202`/`pending`/`offered` 都不是升级成功。
+
 ## 4. 推进 / 暂停 / 恢复 / 中止
 
 所有动作返回刷新后的计划详情 `{rollout, waves, target_counts}`，HTTP 200：
@@ -139,9 +176,10 @@ curl -fsS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
   终态 target）；最后一波全部终态后 `promote` 使计划 `completed`。
 - `pause` 只停止激活新波次和新 offer 的物化；**已物化的 upgrade action 仍可投递**，
   已开始的升级由 Agent 继续完成。
-- `abort` 除把 `pending` target 置 `skipped` 外，还会把**从未投递**（action 仍为
-  `requested`/`approved` 等且 `delivered_at` 为空）的 `offered` target 同步置
-  `skipped`；已真正投递/执行中的 target 保持原状，由 Agent 回报或 offer TTL 收敛。
+- `abort` 把 `pending` target 与**所有仍在 `offered` 的 target**（无论 action 是否
+  已投递）同步置 `skipped`，写入 `error_code=rollout_aborted` 与中止原因，释放
+  端点占用；已进入 `acknowledged`/`downloading`/`applying` 的 target 保持原状，
+  已开始的升级由 Agent 继续完成或回报。迟到的 Agent 结果按终态幂等忽略。
 - `pause`/`abort` 的 `reason` 上限 2000 字符；暂停审计为 `agent.rollout.pause`，
   中止为 `agent.rollout.abort`。
 - 自动计划由 Worker 的 `AutoAdvance` 推进；窗口（`window_start`/`window_end`）与
@@ -281,7 +319,7 @@ curl -fsS "$CP/metrics" | grep -E '^agent_rollout_'
 | --- | --- | --- |
 | 自动计划不推进 | Worker 进程是否运行；`auto_advance=true`；`started_at` 非空；当前时间在窗口内；当前波次是否仍有非终态 target；`advance_interval_seconds` 停留是否未到 | 启动 Worker；修正窗口/计划；等待 target 终态 |
 | 计划停在 `paused` | `pause_reason` 与审计 `agent.rollout.pause` | `window_elapsed`：`resume` 不会恢复自动推进（下一轮扫描会再次暂停），应手动 `promote` 剩余波次或新建覆盖新窗口的计划；`failure_threshold_exceeded`：先处理失败端点，再决定 `resume` 或计划级回滚 |
-| 端点一直 `offered` | Agent 是否在线；offer TTL（`agent.upgrade_offer_ttl`，默认 24h）；gRPC 连接；能力 `agent:upgrade_offer_v2` | 恢复连接；从未投递的 offered target 在计划终态或 `offered_at + TTL` 后由 Worker 置 `skipped`；重连后过期 offer 按 `EXPIRED` 上报时 `error_code=offer_expired`，按 `FAILED` 上报且原因不含稳定码时为 `upgrade_failed`，原文保留在 `error_detail`/日志 |
+| 端点一直 `offered` | Agent 是否在线；offer TTL（`agent.upgrade_offer_ttl`，默认 24h）；gRPC 连接；能力 `agent:upgrade_offer_v2`/`v3` | 恢复连接；从未投递的 offered target 在计划终态或 `offered_at + TTL` 后由 Worker 置 `skipped`；已投递但 `delivered_at + TTL` 后仍无回报的置 `failed(offer_expired)`（不以物化时间 `offered_at` 计算已投递 target）；重连后过期 offer 按 `EXPIRED` 上报时 `error_code=offer_expired`，按 `FAILED` 上报且原因不含稳定码时为 `upgrade_failed`，原文保留在 `error_detail`/日志 |
 | target `failed` | `error_code`/`error_detail`；Agent 日志 `/var/log/axivow-agent.log`；release index 的 SHA/签名 | 修复制品或端点后重新创建计划 |
 | 回滚 400/409 | `rollback_version_missing`、`rollout_preflight_failed`、`no_verified_targets`、`conflicting_rollout` | 见 §5 表 |
 | `/metrics` 503 | 数据库连通性；API/Worker 日志 | 修复数据库后重试，不接受全 0 |
@@ -297,12 +335,32 @@ curl -fsS "$CP/metrics" | grep -E '^agent_rollout_'
   （计划已 `completed`/`aborted`/等）。
 - **target 已终态或已跳过**：`升级计划 <id> 的端点目标状态为 <status>，未投递 upgrade offer`。
 
-### 8.4 target / 计划状态
+### 8.4 offer 载荷版本与端点绑定
+
+控制面按端点上报的能力选择签名载荷，字段顺序固定、逐字节校验：
+
+| 载荷 | 触发条件 | 绑定字段 |
+| --- | --- | --- |
+| v1 | 默认 | `version`、`os`、`arch`、`artifact_sha256`、`deadline`、`job_id` |
+| v2 | 端点上报 `agent:upgrade_offer_v2=supported` | v1 + `min_source_version`、`rollout_id`、`rollback` |
+| v3 | 端点上报 `agent:upgrade_offer_v3=supported` | v2 + enrollment 绑定的 `installation_id`、`endpoint_id` |
+
+- v3 载荷在 v2 字段之后追加两行安装/端点 ID（取自 authenticated enrollment，不新增
+  proto 字段）；Agent 用本地 identity 重算并验签，ID 不符即拒绝，因此 v3 offer 不能
+  被重放到另一端点。
+- 老 Agent 继续收到字节不变的 v1/v2；新 Agent 先试 v3，再回退 v2/v1，兼容尚未升级
+  的控制面。
+- **生产前提**：Agent 本地 identity 必须能提供 `installation_id` 与 `endpoint_id`；
+  只有两者都可解析时 Agent 才上报 `agent:upgrade_offer_v3=supported`。缺少
+  `endpoint_id` 时能力保持 `unknown`，升级继续使用 v2，不会声明本机无法验证的载荷。
+
+### 8.5 target / 计划状态
 
 - target：`pending → offered → acknowledged → downloading → applying → restarted →
   verified`；失败 `failed`；Agent 回退旧版本报 `rolled_back`；计划 `abort` 时把
-  `pending` 及从未投递的 `offered` target 置 `skipped`，已真正投递/执行中的 target
-  保持原状，由 Agent 回报或 offer TTL 收敛。
+  `pending` 及所有仍在 `offered` 的 target（含已投递未执行）置 `skipped` 并记录
+  `rollout_aborted`，已进入执行阶段的 target 保持原状，由 Agent 回报或 offer TTL
+  收敛。
 - `error_code` 优先使用 Agent 结果中精确匹配的稳定码：`below_min_source_version`、
   `downgrade_rejected`、`signature_invalid`、`offer_expired`、
   `artifact_digest_mismatch`；其他失败/回退原因统一记为 `upgrade_failed`。Agent 原文
@@ -311,10 +369,14 @@ curl -fsS "$CP/metrics" | grep -E '^agent_rollout_'
 - 计划：`active`（创建后未 `start` 时 `started_at` 为空）、`paused`、`completed`、
   `aborted`、`rolled_back`（状态枚举，含指标固定标签；当前计划级回滚流程不把源计划改成
   该状态，而是新建反向计划）。
-- `rolled_back` 结局：Agent 重启后发现实际运行版本不等于升级目标（`ConsumePending`
-  不匹配），回报 `ROLLED_BACK`，target 置 `rolled_back`；`error_code` 同样取稳定码
-  （如 `artifact_digest_mismatch`），无稳定码时为 `upgrade_failed`，回退原因保留在
-  `error_detail`。
+- `rolled_back` 结局：计划级回滚或显式回滚 offer 成功后 Agent 回报 `ROLLED_BACK`，
+  target 置 `rolled_back`；`error_code` 同样取稳定码（如 `artifact_digest_mismatch`），
+  无稳定码时为 `upgrade_failed`，回退原因保留在 `error_detail`。
+- **Unix 就绪超时回滚**：新版本在 `ReadinessTimeout`（90 秒）内没有连上控制面时，
+  Agent 先把 `.previous` 恢复到可执行文件路径、删除 pending 并写入失败标记，再停止
+  进程让服务管理器拉起旧版本；旧版本启动后上报 `FAILED`
+  （`reason=health_check_failed`），控制面把 target 置 `failed`。运行版本与 pending
+  不一致的 `ConsumePending` 分支同样会回滚并上报失败，且不再被启动门禁屏蔽。
 
 ## 9. 演练清单（可复制，测试环境专用）
 

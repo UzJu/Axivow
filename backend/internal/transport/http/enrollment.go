@@ -7,9 +7,15 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/UzJu/Axivow/backend/internal/audit"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
+
+// maxEnrollmentTokenTTLSeconds bounds a caller-supplied enrollment token
+// lifetime at 24 hours. Anything longer turns a one-time code into a durable
+// credential; larger values also risk duration overflow.
+const maxEnrollmentTokenTTLSeconds = 24 * 60 * 60
 
 // newInstallationID returns a random RFC 4122 version 4 UUID string used as
 // the agent installation identity.
@@ -46,6 +52,23 @@ func (s *server) handleCreateEnrollmentToken(w http.ResponseWriter, r *http.Requ
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "os 无效")
 		return
 	}
+	if req.ExpiresInSeconds < 0 || req.ExpiresInSeconds > maxEnrollmentTokenTTLSeconds {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "expires_in_seconds 必须在 0 到 86400 之间")
+		return
+	}
+	// The group must exist inside the caller's organization. Validating before
+	// creating the token means an invalid group never consumes an enrollment
+	// code (a token is only generated after this check).
+	if req.DeviceGroupID != nil {
+		if _, err := s.inventory.GetEndpointGroup(r.Context(), p.User.OrganizationID, *req.DeviceGroupID); err != nil {
+			if errors.Is(err, inventory.ErrNotFound) {
+				writeError(w, r, http.StatusBadRequest, "invalid_device_group", "device_group_id 不存在或不属于当前组织")
+			} else {
+				writeError(w, r, http.StatusInternalServerError, "internal_error", "校验设备组失败")
+			}
+			return
+		}
+	}
 
 	ttl := s.enrollmentTTL
 	if req.ExpiresInSeconds > 0 {
@@ -57,10 +80,17 @@ func (s *server) handleCreateEnrollmentToken(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	expiresAt := time.Now().Add(ttl)
-	if _, err := s.inventory.CreateEnrollmentToken(r.Context(), p.User.OrganizationID, tokenHash, req.OS, req.DeviceGroupID, expiresAt, p.User.ID); err != nil {
+	tokenID, err := s.inventory.CreateEnrollmentToken(r.Context(), p.User.OrganizationID, tokenHash, req.OS, req.DeviceGroupID, expiresAt, p.User.ID)
+	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "创建注册码失败")
 		return
 	}
+	// 审计只记录标识与期限，绝不写入注册码原文（明文只返回给创建者一次）。
+	s.recordAudit(r, "agent.enrollment_token.create", "enrollment_token", tokenID, "success", map[string]any{
+		"os":              req.OS,
+		"device_group_id": req.DeviceGroupID,
+		"expires_at":      expiresAt.Format(time.RFC3339),
+	})
 	writeJSON(w, http.StatusCreated, enrollmentTokenResponse{
 		Code:          code,
 		ExpiresAt:     expiresAt.Format(time.RFC3339),
@@ -104,8 +134,8 @@ func (s *server) handleEnrollAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
 		return
 	}
-	if req.OS == "" || req.Architecture == "" || req.AgentVersion == "" {
-		writeError(w, r, http.StatusBadRequest, "invalid_request", "缺少必填字段")
+	if !validOS(req.OS) || req.Architecture == "" || req.AgentVersion == "" {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "os/architecture/agent_version 缺失或无效")
 		return
 	}
 
@@ -154,6 +184,25 @@ func (s *server) handleEnrollAgent(w http.ResponseWriter, r *http.Request) {
 	if s.policySigner != nil {
 		policyKey = string(s.policySigner.PublicKeyPEM())
 	}
+	// Agent-originated audit: the enrollment code is the only credential here,
+	// so the actor is the new installation. Best-effort, like other audit writes.
+	if s.identity != nil {
+		_ = s.identity.AppendAudit(r.Context(), org.ID, audit.Record{
+			ActorID:    installationID,
+			ActorType:  "agent",
+			Action:     "agent.enroll",
+			TargetType: "endpoint",
+			TargetID:   endpoint.ID,
+			RequestID:  requestIDFrom(r.Context()),
+			Result:     "success",
+			Diff: map[string]any{
+				"installation_id": installationID,
+				"os":              req.OS,
+				"architecture":    req.Architecture,
+				"agent_version":   req.AgentVersion,
+			},
+		})
+	}
 	writeJSON(w, http.StatusCreated, enrollResponse{
 		EndpointID:      endpoint.ID,
 		InstallationID:  installationID,
@@ -162,6 +211,18 @@ func (s *server) handleEnrollAgent(w http.ResponseWriter, r *http.Request) {
 		PolicyVersion:   endpoint.PolicyVersion,
 		PolicyPublicKey: policyKey,
 	})
+}
+
+// handleAgentAuthCheck validates the presenting Agent's Bearer token without
+// any side effect. It lets the installer verify an existing installed identity
+// before skipping enrollment, so a revoked/expired token does not silently
+// leave the endpoint unauthenticated until it fails later at gRPC connect.
+func (s *server) handleAgentAuthCheck(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.agentInstallation(r); !ok {
+		writeError(w, r, http.StatusUnauthorized, "unauthorized", "Agent 令牌无效或已失效")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func validOS(os string) bool {

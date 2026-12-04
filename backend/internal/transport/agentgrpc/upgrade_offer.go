@@ -15,6 +15,11 @@ import (
 // offer payload and understand min_source_version/rollout_id/rollback.
 const capabilityAgentUpgradeOfferV2 = "agent:upgrade_offer_v2"
 
+// capabilityAgentUpgradeOfferV3 is reported by Agents that additionally bind
+// the offer to the enrollment installation and endpoint IDs. v3 appends the
+// two IDs to the v2 payload; no proto field is added.
+const capabilityAgentUpgradeOfferV3 = "agent:upgrade_offer_v3"
+
 // upgradeOfferSignPayloadV2 is the canonical byte sequence for a v2 offer.
 // Field order is frozen; the Agent recomputes it verbatim before applying.
 // Empty string fields still produce an empty line and rollback is rendered as
@@ -23,6 +28,17 @@ func upgradeOfferSignPayloadV2(version, osName, arch, artifactSHA256 string, dea
 	return []byte(fmt.Sprintf("axivow-upgrade-v2\n%s\n%s\n%s\n%s\n%d\n%s\n%s\n%s\n%s",
 		version, osName, arch, artifactSHA256, deadlineUnixNano, jobID,
 		minSourceVersion, rolloutID, strconv.FormatBool(rollback)))
+}
+
+// upgradeOfferSignPayloadV3 appends the enrollment installation and endpoint
+// IDs after the v2 fields. The v1/v2 payloads stay byte-identical, so older
+// Agents keep verifying their existing offers. Both IDs come from the
+// authenticated enrollment binding, never from the action row.
+func upgradeOfferSignPayloadV3(version, osName, arch, artifactSHA256 string, deadlineUnixNano int64, jobID, minSourceVersion, rolloutID string, rollback bool, installationID, endpointID string) []byte {
+	return []byte(fmt.Sprintf("axivow-upgrade-v3\n%s\n%s\n%s\n%s\n%d\n%s\n%s\n%s\n%s\n%s\n%s",
+		version, osName, arch, artifactSHA256, deadlineUnixNano, jobID,
+		minSourceVersion, rolloutID, strconv.FormatBool(rollback),
+		installationID, endpointID))
 }
 
 // endpointSupportsCapability reports whether the endpoint matrix declares the
@@ -55,10 +71,16 @@ type rolloutOfferGuard interface {
 // endpoint without the v2 capability keeps the action pending instead of
 // receiving a v1 offer that its monotonicity check would reject. The returned
 // offer is always signed with the shared policy signer when one is configured.
-func (s *Server) buildUpgradeOffer(a runtime.Action, release inventory.AgentRelease, deadline int64, caps []inventory.Capability) (*agentv1.UpgradeOffer, string) {
+//
+// v3 is selected only for endpoints that reported capabilityAgentUpgradeOfferV3
+// and whose authenticated enrollment binds both installation and endpoint IDs.
+// Older Agents keep receiving byte-identical v1/v2 payloads.
+func (s *Server) buildUpgradeOffer(a runtime.Action, release inventory.AgentRelease, deadline int64, caps []inventory.Capability, inst inventory.AgentInstallation) (*agentv1.UpgradeOffer, string) {
 	rolloutID := strings.TrimSpace(a.Parameters["rollout_id"])
 	rollback := strings.EqualFold(strings.TrimSpace(a.Parameters["rollback"]), "true")
-	v2 := endpointSupportsCapability(caps, capabilityAgentUpgradeOfferV2)
+	v3 := endpointSupportsCapability(caps, capabilityAgentUpgradeOfferV3) &&
+		strings.TrimSpace(inst.InstallationID) != "" && strings.TrimSpace(inst.EndpointID) != ""
+	v2 := v3 || endpointSupportsCapability(caps, capabilityAgentUpgradeOfferV2)
 	if rollback && !v2 {
 		return nil, "回滚 offer 需要端点能力 " + capabilityAgentUpgradeOfferV2 + "，未投递"
 	}
@@ -78,10 +100,17 @@ func (s *Server) buildUpgradeOffer(a runtime.Action, release inventory.AgentRele
 		offer.RolloutId = rolloutID
 		offer.Rollback = rollback
 		if s.signer != nil {
-			offer.Signature = s.signer.Sign(upgradeOfferSignPayloadV2(
-				offer.Version, offer.Os, offer.Architecture, offer.ArtifactSha256,
-				offer.DeadlineUnixNano, offer.JobId, offer.MinSourceVersion,
-				offer.RolloutId, offer.Rollback))
+			if v3 {
+				offer.Signature = s.signer.Sign(upgradeOfferSignPayloadV3(
+					offer.Version, offer.Os, offer.Architecture, offer.ArtifactSha256,
+					offer.DeadlineUnixNano, offer.JobId, offer.MinSourceVersion,
+					offer.RolloutId, offer.Rollback, inst.InstallationID, inst.EndpointID))
+			} else {
+				offer.Signature = s.signer.Sign(upgradeOfferSignPayloadV2(
+					offer.Version, offer.Os, offer.Architecture, offer.ArtifactSha256,
+					offer.DeadlineUnixNano, offer.JobId, offer.MinSourceVersion,
+					offer.RolloutId, offer.Rollback))
+			}
 		}
 	} else if s.signer != nil {
 		offer.Signature = s.signer.Sign(upgradeOfferSignPayload(

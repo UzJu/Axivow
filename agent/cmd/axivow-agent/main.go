@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -58,6 +59,9 @@ func main() {
 			return
 		case "enroll":
 			runEnrollCommand(os.Args[2:])
+			return
+		case "verify":
+			runVerifyCommand(os.Args[2:])
 			return
 		case "run":
 			runDaemon(os.Args[2:])
@@ -1050,6 +1054,61 @@ func runEnrollCommand(args []string) {
 		os.Exit(1)
 	}
 	fmt.Printf("注册成功：endpoint_id=%s installation_id=%s\n", identity.EndpointID, identity.InstallationID)
+}
+
+// runVerifyCommand 用本机保存的 Agent Bearer 令牌调用无副作用的
+// GET /api/v1/agent/auth-check。安装脚本在检测到既有身份时先运行本命令，
+// 只有控制面明确接受令牌才跳过注册；401 或其他失败返回非零退出码。
+func runVerifyCommand(args []string) {
+	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	configPath := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径")
+	identityDir := fs.String("identity-dir", "", "身份材料目录（默认使用配置中的 state.identity_dir）")
+	if err := fs.Parse(args); err != nil {
+		os.Exit(2)
+	}
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Axivow：", err)
+		os.Exit(2)
+	}
+	dir := *identityDir
+	if dir == "" {
+		dir = cfg.IdentityDirPath()
+	}
+	id, err := enrollment.LoadIdentity(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Axivow：读取本地身份失败：", err)
+		os.Exit(1)
+	}
+	if err := verifyAgentToken(context.Background(), cfg.Backend.Endpoint, id.AgentToken); err != nil {
+		fmt.Fprintln(os.Stderr, "Axivow：Agent 令牌校验失败：", err)
+		os.Exit(1)
+	}
+	fmt.Println("Agent 令牌有效。")
+}
+
+func verifyAgentToken(ctx context.Context, backendURL, token string) error {
+	url := strings.TrimRight(backendURL, "/") + "/api/v1/agent/auth-check"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := enrollment.NewHTTPClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	switch resp.StatusCode {
+	case http.StatusNoContent:
+		return nil
+	case http.StatusUnauthorized:
+		return errors.New("控制面拒绝了该令牌（401）")
+	default:
+		return fmt.Errorf("控制面返回 HTTP %d", resp.StatusCode)
+	}
 }
 
 // runPurgeCommand performs a complete, Axivow-owned uninstall. It runs the

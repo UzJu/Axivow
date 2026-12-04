@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/config"
+	"github.com/UzJu/Axivow/agent/internal/update"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
 
@@ -52,6 +54,15 @@ func signUpgradeOfferV2(t *testing.T, priv ed25519.PrivateKey, o *agentv1.Upgrad
 	payload := fmt.Sprintf("axivow-upgrade-v2\n%s\n%s\n%s\n%s\n%d\n%s\n%s\n%s\n%t",
 		o.Version, o.Os, o.Architecture, o.ArtifactSha256, o.DeadlineUnixNano,
 		o.JobId, o.MinSourceVersion, o.RolloutId, o.Rollback)
+	o.Signature = ed25519.Sign(priv, []byte(payload))
+}
+
+// signUpgradeOfferV3 按共享 v3 契约签名，绑定 installation/endpoint ID。
+func signUpgradeOfferV3(t *testing.T, priv ed25519.PrivateKey, o *agentv1.UpgradeOffer, installationID, endpointID string) {
+	t.Helper()
+	payload := fmt.Sprintf("axivow-upgrade-v3\n%s\n%s\n%s\n%s\n%d\n%s\n%s\n%s\n%t\n%s\n%s",
+		o.Version, o.Os, o.Architecture, o.ArtifactSha256, o.DeadlineUnixNano,
+		o.JobId, o.MinSourceVersion, o.RolloutId, o.Rollback, installationID, endpointID)
 	o.Signature = ed25519.Sign(priv, []byte(payload))
 }
 
@@ -115,5 +126,134 @@ func TestHandleUpgradeOfferRejectsDowngradeWithoutDownload(t *testing.T) {
 	}
 	if n := downloads.Load(); n != 0 {
 		t.Fatalf("降级拒绝时不得下载，实际请求 %d 次", n)
+	}
+}
+
+// TestHandleUpgradeOfferVerifiesV3Binding 锁定消费端：控制面按 v3 载荷签名
+// 时，Agent 必须用本地 installation/endpoint ID 重算才能通过验签。
+func TestHandleUpgradeOfferVerifiesV3Binding(t *testing.T) {
+	app, priv, _, downloads := newUpgradeTestApp(t)
+	app.installationID = "inst-1"
+	app.endpointID = "ep-1"
+	offer := &agentv1.UpgradeOffer{
+		JobId: "job-v3", Version: "0.5.0",
+		Os: runtime.GOOS, Architecture: runtime.GOARCH,
+		ArtifactSha256:   upgradeTestDigest,
+		DeadlineUnixNano: time.Now().Add(time.Hour).UnixNano(),
+		RolloutId:        "ro-1",
+	}
+	signUpgradeOfferV3(t, priv, offer, "inst-1", "ep-1")
+	// 验签通过后进入下载；测试服务器故意返回 500，用下载失败证明没有在验签阶段拒绝。
+	res := app.handleUpgradeOffer(context.Background(), offer)
+	if res.Reason == update.ReasonSignatureInvalid {
+		t.Fatalf("匹配本机身份的 v3 offer 不应验签失败: %v", res.Reason)
+	}
+	if n := downloads.Load(); n != 1 {
+		t.Fatalf("v3 验签通过后应尝试下载，实际 %d 次", n)
+	}
+
+	// 绑定到其他端点的 v3 offer 必须拒绝，且不得下载。
+	downloads.Store(0)
+	other := &agentv1.UpgradeOffer{
+		JobId: "job-v3-other", Version: offer.Version,
+		Os: offer.Os, Architecture: offer.Architecture,
+		ArtifactSha256:   offer.ArtifactSha256,
+		DeadlineUnixNano: offer.DeadlineUnixNano,
+		RolloutId:        offer.RolloutId,
+	}
+	signUpgradeOfferV3(t, priv, other, "inst-1", "ep-2")
+	res = app.handleUpgradeOffer(context.Background(), other)
+	if res.Reason != update.ReasonSignatureInvalid {
+		t.Fatalf("端点不匹配的 v3 offer 应验签失败，得到 %q", res.Reason)
+	}
+	if n := downloads.Load(); n != 0 {
+		t.Fatalf("v3 验签失败后不得下载，实际 %d 次", n)
+	}
+}
+
+func TestPendingUpgradeResultMapsFailure(t *testing.T) {
+	cases := []struct {
+		name     string
+		pr       update.PendingResult
+		want     agentv1.UpgradeOutcome
+		reason   string
+		wantSend bool
+	}{
+		{
+			name: "success", wantSend: true,
+			pr:   update.PendingResult{Status: update.PendingStatusSuccess, JobID: "j"},
+			want: agentv1.UpgradeOutcome_UPGRADE_OUTCOME_SUCCEEDED,
+		},
+		{
+			name: "plain rollback", wantSend: true,
+			pr:   update.PendingResult{Status: update.PendingStatusRolledBack, JobID: "j", RestoredVersion: "0.1.0"},
+			want: agentv1.UpgradeOutcome_UPGRADE_OUTCOME_ROLLED_BACK,
+		},
+		{
+			name: "failed pending", wantSend: true,
+			pr: update.PendingResult{Status: update.PendingStatusRolledBack, JobID: "j",
+				FailureCode: "health_check_failed"},
+			want:   agentv1.UpgradeOutcome_UPGRADE_OUTCOME_FAILED,
+			reason: "health_check_failed",
+		},
+		{
+			name: "unknown status", wantSend: false,
+			pr: update.PendingResult{Status: "other"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, ok := pendingUpgradeResult(tc.pr)
+			if ok != tc.wantSend {
+				t.Fatalf("send = %v，期望 %v", ok, tc.wantSend)
+			}
+			if !ok {
+				return
+			}
+			if res.Outcome != tc.want {
+				t.Fatalf("Outcome = %v，期望 %v", res.Outcome, tc.want)
+			}
+			if tc.reason != "" && res.Reason != tc.reason {
+				t.Fatalf("Reason = %q，期望 %q", res.Reason, tc.reason)
+			}
+		})
+	}
+}
+
+// TestReadinessTimeoutRestoresPrevious 锁定就绪超时行为：恢复旧二进制、写失败
+// 标记并停止进程，让服务管理器拉起旧版本。
+func TestReadinessTimeoutRestoresPrevious(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "axivow-agent")
+	if err := os.WriteFile(exe, []byte("new-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe+".previous", []byte("old-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pending := update.Pending{JobID: "job-1", Version: "0.2.0", PreviousVersion: "0.1.0", CreatedAt: time.Now().UTC()}
+	data, err := json.Marshal(pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe+".pending", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stopped := false
+	app := &App{logger: slog.Default(), version: "0.2.0", stop: func() { stopped = true }}
+	app.handleUpgradeReadinessTimeout(update.NewInstaller(exe), "0.2.0")
+
+	if !stopped {
+		t.Fatal("就绪超时应停止候选进程")
+	}
+	got, err := os.ReadFile(exe)
+	if err != nil || string(got) != "old-binary" {
+		t.Fatalf("ExePath 未恢复旧版本: %q, %v", got, err)
+	}
+	if _, err := os.Stat(exe + ".pending"); !os.IsNotExist(err) {
+		t.Fatalf("pending 应已删除: %v", err)
+	}
+	if _, err := os.Stat(exe + ".rolled-back"); err != nil {
+		t.Fatalf("失败标记未写入: %v", err)
 	}
 }

@@ -21,8 +21,14 @@ var (
 const undeliverableActionStatusesSQL = `('requested', 'pending_approval', 'approved', 'authorized',
   'expired', 'failed', 'unsupported', 'denied', 'cancelled')`
 
-// ListOfferedTargetCandidates 返回需要收敛的 offered target：关联 action 从未
-// 投递（delivered_at IS NULL），且计划已终态或 offered_at + offerTTL < now。
+// ListOfferedTargetCandidates 返回需要收敛的 offered target：
+//   - 关联 action 从未投递（delivered_at IS NULL，且仍处于未下发状态），
+//     并且计划已终态或 offered_at + offerTTL < now → skipped；
+//   - 关联 action 已投递但实际投递时间（`delivered_at`，回退 `offered_at`）
+//     加 offerTTL 已过，且 Agent 没有回报任何结果 → failed(offer_expired)。
+//     过期口径必须用投递时间：计划暂停很久后才投递的 offer 若按物化时间
+//     `offered_at` 计算，会在投递后立即被判过期，甚至误伤进行中的升级。
+//
 // 查询跨组织，按 offered_at 稳定排序并限制单轮数量。
 func (s *Store) ListOfferedTargetCandidates(ctx context.Context, now time.Time, offerTTL time.Duration, limit int) ([]rollout.ReconcileCandidate, error) {
 	if offerTTL <= 0 {
@@ -33,7 +39,8 @@ func (s *Store) ListOfferedTargetCandidates(ctx context.Context, now time.Time, 
 	}
 	cutoff := now.UTC().Add(-offerTTL)
 	rows, err := s.pool.Query(ctx, `
-SELECT r.organization_id::text, r.id::text, t.id::text, r.status, r.pause_reason
+SELECT r.organization_id::text, r.id::text, t.id::text, r.status, r.pause_reason,
+       (a.delivered_at IS NOT NULL) AS delivered
 FROM agent_rollout_targets t
 JOIN agent_rollouts r ON r.id = t.rollout_id
 JOIN control_actions a
@@ -41,11 +48,14 @@ JOIN control_actions a
  AND a.id::text = t.action_id
 WHERE t.status = 'offered'
   AND t.action_id <> ''
-  AND a.delivered_at IS NULL
-  AND a.status IN `+undeliverableActionStatusesSQL+`
+  AND t.offered_at IS NOT NULL
   AND (
-    r.status NOT IN ('active', 'paused')
-    OR (t.offered_at IS NOT NULL AND t.offered_at < $1)
+    (
+      a.delivered_at IS NULL
+      AND a.status IN `+undeliverableActionStatusesSQL+`
+      AND (r.status NOT IN ('active', 'paused') OR t.offered_at < $1)
+    )
+    OR (a.delivered_at IS NOT NULL AND COALESCE(a.delivered_at, t.offered_at) < $1)
   )
 ORDER BY t.offered_at ASC NULLS FIRST, t.id ASC
 LIMIT $2`, cutoff, limit)
@@ -56,7 +66,7 @@ LIMIT $2`, cutoff, limit)
 	out := []rollout.ReconcileCandidate{}
 	for rows.Next() {
 		var c rollout.ReconcileCandidate
-		if err := rows.Scan(&c.OrgID, &c.RolloutID, &c.TargetID, &c.RolloutStatus, &c.PauseReason); err != nil {
+		if err := rows.Scan(&c.OrgID, &c.RolloutID, &c.TargetID, &c.RolloutStatus, &c.PauseReason, &c.Delivered); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -64,10 +74,11 @@ LIMIT $2`, cutoff, limit)
 	return out, rows.Err()
 }
 
-// SkipUndeliveredOfferedTargets 把计划中 offered 且关联 action 从未投递的
-// target 以 From=offered 条件更新为 skipped。已投递或执行中的 target 不受
-// 影响；返回实际更新数，重复调用幂等。
-func (s *Store) SkipUndeliveredOfferedTargets(ctx context.Context, orgID, rolloutID string) (int, error) {
+// SkipOfferedTargets 把计划中所有仍在 offered 的 target 以 From=offered 条件
+// 更新为 skipped，并写入 error_code=rollout_aborted 与中止原因。无论 action
+// 是否已投递都释放占用；已进入 acknowledged/downloading/applying 的 target
+// 不受影响。返回实际更新数，重复调用幂等。
+func (s *Store) SkipOfferedTargets(ctx context.Context, orgID, rolloutID, reason string) (int, error) {
 	if !isUUIDText(rolloutID) {
 		return 0, inventory.ErrNotFound
 	}
@@ -75,18 +86,14 @@ func (s *Store) SkipUndeliveredOfferedTargets(ctx context.Context, orgID, rollou
 	err := s.pool.QueryRow(ctx, `
 WITH updated AS (
   UPDATE agent_rollout_targets t
-  SET status = 'skipped', updated_at = now()
-  FROM agent_rollouts r, control_actions a
+  SET status = 'skipped', error_code = 'rollout_aborted', error_detail = $3, updated_at = now()
+  FROM agent_rollouts r
   WHERE t.rollout_id = r.id
-    AND a.organization_id = r.organization_id
-    AND a.id::text = t.action_id
     AND r.organization_id = $1
     AND r.id = $2::uuid
     AND t.status = 'offered'
-    AND a.delivered_at IS NULL
-    AND a.status IN `+undeliverableActionStatusesSQL+`
   RETURNING t.id
 )
-SELECT count(*) FROM updated`, orgID, rolloutID).Scan(&skipped)
+SELECT count(*) FROM updated`, orgID, rolloutID, reason).Scan(&skipped)
 	return skipped, err
 }

@@ -11,7 +11,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -107,6 +106,10 @@ func newGapID() string {
 
 // rotateIfNeededLocked 在持有事件锁时把超限活动段滚动为上一段。调用方必须
 // 已持锁；轮转保证段边界落在记录边界。
+//
+// 上一段（.1）会被新段替换：若替换前它仍含字节，读取方可能尚未消费完，
+// 因此必须先写一条 event_segment_dropped 覆盖缺口（只带字节数，不带正文），
+// 不能让被删数据静默消失。
 func rotateIfNeededLocked(path string, segmentMaxBytes int64) error {
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -120,9 +123,27 @@ func rotateIfNeededLocked(path string, segmentMaxBytes int64) error {
 	}
 	// 上一段先删除再改名：只保留两段，顺序固定为 .1 → 活动段。
 	// 删除失败不影响 Unix 的覆盖式 rename；若 rename 也失败则回退截断。
+	dropped, hadPrev := droppedSegmentBytes(path + eventSegmentSuffix)
 	_ = os.Remove(path + eventSegmentSuffix)
 	renameErr := os.Rename(path, path+eventSegmentSuffix)
 	if renameErr == nil {
+		if hadPrev && dropped > 0 {
+			gap := EventRecord{
+				EventID:         newGapID(),
+				NativeEventName: CoverageGapEventName,
+				AgentProduct:    "axivow",
+				AdapterVersion:  "core",
+				Surface:         "cli",
+				Fields: map[string]any{
+					"reason":          "event_segment_dropped",
+					"bytes_discarded": dropped,
+				},
+				ObservedAt: time.Now().UTC(),
+			}
+			if err := writeGapLocked(path, gap); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	if truncated := os.Truncate(path, 0); truncated != nil {
@@ -141,6 +162,20 @@ func rotateIfNeededLocked(path string, segmentMaxBytes int64) error {
 		},
 		ObservedAt: time.Now().UTC(),
 	}
+	return writeGapLocked(path, gap)
+}
+
+// droppedSegmentBytes 返回即将被替换的上一段字节数与是否存在。
+func droppedSegmentBytes(path string) (int64, bool) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return 0, false
+	}
+	return info.Size(), true
+}
+
+// writeGapLocked 在已持有事件锁时向活动段追加一条缺口记录。
+func writeGapLocked(path string, gap EventRecord) error {
 	data, err := json.Marshal(gap)
 	if err != nil {
 		return err
@@ -153,10 +188,8 @@ func rotateIfNeededLocked(path string, segmentMaxBytes int64) error {
 	if _, err := f.Seek(0, io.SeekEnd); err != nil {
 		return err
 	}
-	if _, err := f.Write(append(data, '\n')); err != nil {
-		return err
-	}
-	return nil
+	_, err = f.Write(append(data, '\n'))
+	return err
 }
 
 func appendEventRecord(path string, rec EventRecord, segmentMaxBytes int64) error {
@@ -389,80 +422,4 @@ func discardPartialLine(br *bufio.Reader) (int64, bool) {
 		}
 		return n, true
 	}
-}
-
-// TruncateEventFile clears the spool file once it grows beyond maxBytes.
-func TruncateEventFile(path string, maxBytes int64) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil
-	}
-	if info.Size() <= maxBytes {
-		return nil
-	}
-	return os.Truncate(path, 0)
-}
-
-// TruncateEventFileFullyRead clears the file only when every byte up to
-// readOffset has been consumed and the file is still exactly that size. If a
-// producer appended after the read, this round is skipped so unread events are
-// never discarded. The lock lives in the side lock file so it stays valid
-// across writer rotation.
-func TruncateEventFileFullyRead(path string, maxBytes, readOffset int64) (bool, error) {
-	if _, err := os.Stat(path); err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	lock, err := lockEvent(path)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = unlockFile(lock); _ = lock.Close() }()
-	info, err := os.Stat(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	if info.Size() <= maxBytes || info.Size() != readOffset {
-		return false, nil
-	}
-	if err := os.Truncate(path, 0); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// DeleteEventSegmentIfFullyRead removes a rotated segment once the reader has
-// consumed exactly its whole contents. It never deletes unread bytes.
-func DeleteEventSegmentIfFullyRead(segment string, readOffset int64) (bool, error) {
-	base := strings.TrimSuffix(segment, eventSegmentSuffix)
-	if _, err := os.Stat(segment); err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	lock, err := lockEvent(base)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = unlockFile(lock); _ = lock.Close() }()
-	info, err := os.Stat(segment)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	if info.Size() != readOffset {
-		return false, nil
-	}
-	if err := os.Remove(segment); err != nil {
-		return false, err
-	}
-	return true, nil
 }

@@ -24,6 +24,7 @@ type faultFS struct {
 	data       map[string][]byte
 	dirs       map[string]bool
 	faults     map[string][]fault
+	syncFaults map[string][]error
 	removeOnce map[string]error
 	renameErr  error
 	written    int64
@@ -36,6 +37,7 @@ func newFaultFS() *faultFS {
 		data:       map[string][]byte{},
 		dirs:       map[string]bool{},
 		faults:     map[string][]fault{},
+		syncFaults: map[string][]error{},
 		removeOnce: map[string]error{},
 	}
 }
@@ -44,6 +46,12 @@ func (f *faultFS) failNextWrite(path string, afterBytes int, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.faults[path] = append(f.faults[path], fault{afterBytes: afterBytes, err: err})
+}
+
+func (f *faultFS) failNextSync(path string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.syncFaults[path] = append(f.syncFaults[path], err)
 }
 
 func (f *faultFS) failNextRemove(path string, err error) {
@@ -206,7 +214,16 @@ func (a *faultAppend) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (a *faultAppend) Sync() error { return nil }
+func (a *faultAppend) Sync() error {
+	a.fs.mu.Lock()
+	defer a.fs.mu.Unlock()
+	if q := a.fs.syncFaults[a.path]; len(q) > 0 {
+		err := q[0]
+		a.fs.syncFaults[a.path] = q[1:]
+		return err
+	}
+	return nil
+}
 
 func (a *faultAppend) Truncate(size int64) error {
 	a.fs.mu.Lock()

@@ -628,8 +628,15 @@ func (s *Server) deliverPending(ctx context.Context, out *sendQueue, inst invent
 				logWithheldOnce(s.logger, a, withholdReason, "")
 				continue
 			}
-			deadline := time.Now().Add(s.upgradeOfferTTL).UnixNano()
-			offer, withholdReason := s.buildUpgradeOffer(a, release, deadline, caps)
+			// Offer deadline is bounded by both the deployment TTL and the
+			// action's persisted expiry: a materialized rollout action carries
+			// expires_at = materialize time + upgrade_offer_ttl, so it must not
+			// advertise a later deadline than the action itself.
+			deadline := time.Now().Add(s.upgradeOfferTTL)
+			if a.ExpiresAt != nil && a.ExpiresAt.Before(deadline) {
+				deadline = *a.ExpiresAt
+			}
+			offer, withholdReason := s.buildUpgradeOffer(a, release, deadline.UnixNano(), caps, inst)
 			if withholdReason != "" {
 				logWithheldOnce(s.logger, a, withholdReason, capabilityAgentUpgradeOfferV2)
 				continue

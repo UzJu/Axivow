@@ -58,10 +58,13 @@ type Options struct {
 	SkillUploadMaxBytes        int64
 	AgentReleasesDir           string
 	AgentReleasesPublicKeyPath string
-	GatewayAdmin               http.Handler
-	PolicySigner               *identity.PolicySigner
-	InstallerAgentPort         int
-	InstallerGRPCPort          int
+	// AgentCommandTTL 是人工升级 action 的 expires_at 偏移，与 Agent gRPC
+	// 下发控制命令共用 agent.command_ttl；零值按 1h 处理。
+	AgentCommandTTL    time.Duration
+	GatewayAdmin       http.Handler
+	PolicySigner       *identity.PolicySigner
+	InstallerAgentPort int
+	InstallerGRPCPort  int
 	// InstallerGRPCTLS mirrors backend.grpc_tls.enabled so generated install
 	// scripts request TLS only when the Agent gRPC listener actually serves it.
 	InstallerGRPCTLS   bool
@@ -113,6 +116,7 @@ type server struct {
 	skillUploadMax             int64
 	agentReleasesDir           string
 	agentReleasesPublicKeyPath string
+	agentCommandTTL            time.Duration
 	policySigner               *identity.PolicySigner
 	installerAgentPort         int
 	installerGRPCPort          int
@@ -208,6 +212,7 @@ func NewRouter(opts Options) http.Handler {
 		skillUploadMax:             opts.SkillUploadMaxBytes,
 		agentReleasesDir:           opts.AgentReleasesDir,
 		agentReleasesPublicKeyPath: opts.AgentReleasesPublicKeyPath,
+		agentCommandTTL:            opts.AgentCommandTTL,
 		policySigner:               opts.PolicySigner,
 		installerAgentPort:         opts.InstallerAgentPort,
 		installerGRPCPort:          opts.InstallerGRPCPort,
@@ -282,6 +287,9 @@ func NewRouter(opts Options) http.Handler {
 	// header; Skill upload is authenticated by the per-Agent Bearer token. No
 	// web session or client certificate is involved.
 	mux.Handle("POST /api/v1/agent/enroll", s.requestID(http.HandlerFunc(s.handleEnrollAgent)))
+	// Side-effect-free token check used by `axivow-agent verify` before the
+	// installer decides to keep or replace an existing identity.
+	mux.Handle("GET /api/v1/agent/auth-check", s.requestID(http.HandlerFunc(s.handleAgentAuthCheck)))
 	mux.Handle("PUT /api/v1/agent/skill-contents/{sha256}", s.requestID(http.HandlerFunc(s.handleUploadSkillContent)))
 	// Session risks are pulled by the Agent daemon for local sync blocking; the
 	// installation token is the only scope input.

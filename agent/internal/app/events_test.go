@@ -3,9 +3,91 @@ package app
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
+	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
+
+// hasCoverage 判断事件是否声明了指定字段缺口。
+func hasCoverage(ev *agentv1.RuntimeEvent, path, reason string) bool {
+	for _, c := range ev.GetFieldCoverage() {
+		if c.GetFieldPath() == path && c.GetReason() == reason {
+			return true
+		}
+	}
+	return false
+}
+
+// TestToProtoEventNormalizesInvalidObservedAt 断言缺失/越界的观察时间改用接收
+// 时间并声明覆盖缺口，避免后端会话起点被拖到异常值。
+func TestToProtoEventNormalizesInvalidObservedAt(t *testing.T) {
+	a := &App{installationID: "inst-1", runByID: map[string]string{}}
+	floor := time.Date(1999, 12, 31, 0, 0, 0, 0, time.UTC)
+	future := time.Now().Add(24 * time.Hour)
+	for _, observed := range []time.Time{{}, floor, future} {
+		ev := a.toProtoEvent(agentruntime.EventRecord{
+			EventID: "evt-time", NativeEventName: "PreToolUse", AgentProduct: "codex",
+			ObservedAt: observed,
+		})
+		if got := time.Unix(0, ev.ObservedAtUnixNano); time.Since(got) > time.Minute {
+			t.Fatalf("异常观察时间未被替换: %v", got)
+		}
+		if !hasCoverage(ev, "observed_at", "observed_at_replaced") {
+			t.Fatalf("未声明 observed_at 覆盖缺口: %+v", ev.GetFieldCoverage())
+		}
+	}
+	valid := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	ev := a.toProtoEvent(agentruntime.EventRecord{
+		EventID: "evt-ok", NativeEventName: "PreToolUse", AgentProduct: "codex", ObservedAt: valid,
+	})
+	if ev.ObservedAtUnixNano != valid.UnixNano() {
+		t.Fatalf("合法观察时间被改写: %d", ev.ObservedAtUnixNano)
+	}
+	if hasCoverage(ev, "observed_at", "observed_at_replaced") {
+		t.Fatal("合法观察时间不应声明缺口")
+	}
+}
+
+// TestToProtoEventGeneratesStableIDForMissingEventID 断言 event_id 缺失时生成
+// 基于内容的稳定 ID（重放可去重），并声明缺口。
+func TestToProtoEventGeneratesStableIDForMissingEventID(t *testing.T) {
+	a := &App{installationID: "inst-1", runByID: map[string]string{}}
+	rec := agentruntime.EventRecord{
+		NativeEventName: "PreToolUse", AgentProduct: "codex",
+		ObservedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+	}
+	first := a.toProtoEvent(rec)
+	second := a.toProtoEvent(rec)
+	if first.EventId == "" || first.EventId != second.EventId {
+		t.Fatalf("缺失 event_id 未生成稳定 ID: %q vs %q", first.EventId, second.EventId)
+	}
+	if !hasCoverage(first, "event_id", "event_id_missing") {
+		t.Fatalf("未声明 event_id 覆盖缺口: %+v", first.GetFieldCoverage())
+	}
+	kept := a.toProtoEvent(agentruntime.EventRecord{EventID: "evt-keep", NativeEventName: "x"})
+	if kept.EventId != "evt-keep" {
+		t.Fatalf("已有 event_id 被改写: %q", kept.EventId)
+	}
+}
+
+// TestSpoolGapEventHidesPlainPath 断言读取拒绝/回收阻塞缺口只带路径哈希。
+func TestSpoolGapEventHidesPlainPath(t *testing.T) {
+	ev := spoolGapEvent(filepath.Join(t.TempDir(), "events.jsonl"), "spool_reclaim_blocked")
+	if ev == nil {
+		t.Fatal("应生成覆盖缺口事件")
+	}
+	fields := ev.NormalizedFields.AsMap()
+	if fields["reason"] != "spool_reclaim_blocked" {
+		t.Fatalf("reason=%v", fields["reason"])
+	}
+	if _, ok := fields["path_hash"]; !ok {
+		t.Fatal("缺少 path_hash")
+	}
+	if _, ok := fields["path"]; ok {
+		t.Fatal("不得包含明文路径")
+	}
+}
 
 // TestToProtoEventMapsNativeIDs 断言 spool 记录里的原生产品 ID 会映射到
 // RuntimeEvent 的 native_agent_id / native_tool_id / native_schema_version，

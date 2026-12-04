@@ -242,9 +242,10 @@ func (s *Service) Resume(ctx context.Context, orgID, rolloutID string) (inventor
 	return s.store.GetRollout(ctx, orgID, rolloutID)
 }
 
-// Abort 中止计划：不再物化新 offer；所有 pending target 置 skipped，从未投递的
-// offered target 同样置 skipped，释放端点占用。已真正投递/执行中的 target
-// 保持现状，由 ReconcileOfferedTargets 按 offer TTL 收敛或由 Agent 回报结束。
+// Abort 中止计划：不再物化新 offer；所有 pending target 置 skipped，所有仍在
+// offered 的 target（无论 action 是否已投递）同样置 skipped 并记录中止原因，
+// 释放端点占用。已进入 acknowledged/downloading/applying 的 target 保持现状，
+// 已开始的升级由 Agent 继续完成或回报。
 func (s *Service) Abort(ctx context.Context, orgID, rolloutID, reason string) (inventory.AgentRollout, error) {
 	reason, err := validateReason(reason)
 	if err != nil {
@@ -283,10 +284,11 @@ func (s *Service) Abort(ctx context.Context, orgID, rolloutID, reason string) (i
 		return inventory.AgentRollout{}, err
 	}
 	// 计划已终态后再收敛 offered target：投递层在发送前会复核计划状态，
-	// 因此此后的新投递会被 withheld；已真正投递的 action（delivered_at 非空）
-	// 不由这里改写，留给 TTL 收敛或 Agent 回报。
+	// 因此此后的新投递会被 withheld。offered 尚未开始执行，统一置 skipped
+	// （含已投递但未执行的情况），并记录中止原因；迟到的 Agent 结果按终态
+	// 幂等忽略。
 	if s.abortStore != nil {
-		if _, err := s.abortStore.SkipUndeliveredOfferedTargets(ctx, orgID, rolloutID); err != nil {
+		if _, err := s.abortStore.SkipOfferedTargets(ctx, orgID, rolloutID, reason); err != nil {
 			return inventory.AgentRollout{}, err
 		}
 	}
@@ -300,7 +302,9 @@ func (s *Service) ConfirmTargetVerified(ctx context.Context, orgID, rolloutID, e
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(observedVersion) != r.TargetVersion {
+	// 心跳版本按归一化后比较：允许端点上报 "v0.5.0" 或带首尾空白的形式，
+	// 但空版本永远不匹配目标版本。
+	if !versionsEqual(observedVersion, r.TargetVersion) {
 		return fmt.Errorf("%w: 心跳版本 %q，目标版本 %q", ErrVersionMismatch, observedVersion, r.TargetVersion)
 	}
 	target, err := s.store.GetRolloutTarget(ctx, orgID, rolloutID, endpointID)

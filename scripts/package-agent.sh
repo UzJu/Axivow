@@ -78,8 +78,11 @@ if sig:
     entry['file_signature'] = sig
 entries.append(entry)
 data['releases'] = sorted(entries, key=lambda r: (r['version'], r['os'], r['arch']))
-with open(path, 'w') as f:
+# 原子写：先写同目录临时文件再 rename，避免中断时留下半个索引或丢失已有发布。
+tmp_path = path + '.tmp'
+with open(tmp_path, 'w') as f:
     yaml.safe_dump(data, f, sort_keys=False, allow_unicode=True)
+os.replace(tmp_path, path)
 print(f"  indexed {artifact} ({sha[:12]})")
 PY
 done

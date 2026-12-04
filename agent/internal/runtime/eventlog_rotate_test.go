@@ -230,6 +230,50 @@ func TestReadCountsMalformedLineAsGap(t *testing.T) {
 	}
 }
 
+// TestRotationReportsDroppedPreviousSegment 断言轮转替换上一段时，如果它仍
+// 含字节，必须写 event_segment_dropped 覆盖缺口（带被删字节数、不带正文）。
+func TestRotationReportsDroppedPreviousSegment(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "events.jsonl")
+	prevData := bytes.Repeat([]byte("p"), 777)
+	if err := os.WriteFile(path+eventSegmentSuffix, prevData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const segmentMax = int64(512)
+	if err := os.WriteFile(path, bytes.Repeat([]byte("a"), int(segmentMax)+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := EventRecord{EventID: "e-new", NativeEventName: "x", ObservedAt: time.Now().UTC()}
+	if err := appendEventRecord(path, rec, segmentMax); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(bytes.TrimSuffix(data, []byte("\n")), []byte("\n"))
+	if len(lines) < 2 {
+		t.Fatalf("轮转后活动段应包含缺口与记录，实际 %d 行", len(lines))
+	}
+	var gap EventRecord
+	if err := json.Unmarshal(lines[0], &gap); err != nil {
+		t.Fatalf("首行不是缺口记录: %v", err)
+	}
+	if gap.NativeEventName != CoverageGapEventName || gap.Fields["reason"] != "event_segment_dropped" {
+		t.Fatalf("缺口记录错误: %+v", gap)
+	}
+	discarded, _ := gap.Fields["bytes_discarded"].(float64)
+	if int64(discarded) != int64(len(prevData)) {
+		t.Fatalf("bytes_discarded=%v，期望 %d", gap.Fields["bytes_discarded"], len(prevData))
+	}
+	// 新上一段确实是被替换的旧活动段。
+	info, err := os.Stat(path + eventSegmentSuffix)
+	if err != nil || info.Size() <= segmentMax {
+		t.Fatalf("上一段未按预期轮转: %v size=%d", err, info.Size())
+	}
+}
+
+// TestTruncateEventFileFullyReadUsesLockFile 断言回收使用独立锁文件。
 func TestTruncateEventFileFullyReadUsesLockFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "events.jsonl")
