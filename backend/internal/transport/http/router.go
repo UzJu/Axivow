@@ -399,6 +399,9 @@ func NewRouter(opts Options) http.Handler {
 
 	// Runtime sessions and control actions.
 	mux.Handle("GET /api/v1/sessions", s.wrap(s.handleListSessions, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/sessions/page", s.wrap(s.handleListSessionPage, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/sessions/summary", s.wrap(s.handleSessionSummary, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/sessions/new-count", s.wrap(s.handleNewSessionCount, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/tree", s.wrap(s.handleSessionTree, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/{id}/trace", s.wrap(s.handleGetSessionTrace, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/{id}/conversation", s.wrap(s.handleGetSessionConversation, identity.PermRuntimeRead))
