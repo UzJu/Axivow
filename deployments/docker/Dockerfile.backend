@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # Axivow Backend API 镜像：带 C 工具链的构建层 → 含 glibc 的 distroless 运行层。
 #
 # 静态扫描的 AST 检测依赖 tree-sitter 的 CGO bindings；CGO_ENABLED=0 会让这些
