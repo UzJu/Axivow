@@ -187,6 +187,12 @@ export default [
       { path: '/system', redirect: '/system/users' },
       { path: '/system/integrations', redirect: '/system/settings', hideInMenu: true },
       {
+        path: '/system/directory',
+        name: '组织目录',
+        access: 'canEndpoints',
+        component: './directory',
+      },
+      {
         path: '/system/users',
         name: '用户与角色',
         access: 'canUsers',

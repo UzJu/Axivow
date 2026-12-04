@@ -1,6 +1,10 @@
 import { request } from '@umijs/max';
 import type { Endpoint } from '@/services/ant-design-pro/api';
 import type {
+  DepartmentPathNode,
+  EndpointOwner,
+} from '@/services/axivow/departments';
+import type {
   DiscoveryScope,
   EndpointAsset,
 } from '@/pages/endpoints/service';
@@ -67,11 +71,23 @@ export type EndpointListParams = {
   os?: string;
   status?: string;
   agent_product?: string;
+  department_id?: string;
+  include_descendants?: boolean;
+  unassigned?: boolean;
 };
 
-/** 列表行：端点基础字段 + 进行中升级计划的目标版本（无计划时为空）。 */
+/** 终端上的部门引用；未归属时为 null。 */
+export type EndpointDepartmentRef = {
+  id: string;
+  name: string;
+  path: DepartmentPathNode[];
+};
+
+/** 列表行：端点基础字段 + 进行中升级计划的目标版本 + 组织归属。 */
 export type EndpointRow = Endpoint & {
   target_agent_version?: string | null;
+  department?: EndpointDepartmentRef | null;
+  owner?: EndpointOwner | null;
 };
 
 export async function listEndpointsPage(

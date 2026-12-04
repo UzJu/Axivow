@@ -9,6 +9,7 @@ const api = vi.hoisted(() => ({
   getInventoryStats: vi.fn(),
   listEndpointInventorySummaries: vi.fn(),
   listAgentReleases: vi.fn(),
+  listDepartments: vi.fn(),
 }));
 
 vi.mock('@/services/axivow/inventory', async (importOriginal) => {
@@ -20,6 +21,12 @@ vi.mock('@/services/axivow/inventory', async (importOriginal) => {
     getInventoryStats: api.getInventoryStats,
     listEndpointInventorySummaries: api.listEndpointInventorySummaries,
   };
+});
+
+vi.mock('@/services/axivow/departments', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/services/axivow/departments')>();
+  return { ...actual, listDepartments: api.listDepartments };
 });
 
 vi.mock('@/services/ant-design-pro/api', async (importOriginal) => {
@@ -67,6 +74,22 @@ beforeEach(async () => {
   });
   api.listEndpointInventorySummaries.mockResolvedValue([]);
   api.listAgentReleases.mockResolvedValue({ items: [] });
+  api.listDepartments.mockResolvedValue({
+    items: [
+      {
+        id: 'dept-1',
+        parent_id: null,
+        name: '研发部',
+        labels: {},
+        path: [{ id: 'dept-1', name: '研发部' }],
+        direct_endpoint_count: 3,
+        total_endpoint_count: 3,
+        created_at: '2026-12-04T00:00:00Z',
+        updated_at: '2026-12-04T00:00:00Z',
+      },
+    ],
+    unassigned_endpoint_count: 0,
+  });
   api.listEndpointsPage.mockResolvedValue({
     items: [
       endpoint({
@@ -118,15 +141,38 @@ describe('EndpointsPage target version column', () => {
       .element(page.getByRole('row', { name: /win-box/ }).getByText('已确认'))
       .toBeVisible();
     // 没有进行中计划时显示占位，不推断“已是最新”。
-    // 目标版本列是第 10 列；行内其他列可能也显示 —，按列定位。
+    // 新增用户名/部门列与多选列后，目标版本是第 13 个单元格（含选择列）。
     await expect
       .element(
         page
           .getByRole('row', { name: /linux-box/ })
           .getByRole('cell')
-          .nth(9),
+          .nth(12),
       )
       .toHaveTextContent('—');
+  });
+
+  it('passes the department filter and descendant flag to the list request', async () => {
+    await render(
+      <AntApp>
+        <EndpointsPage />
+      </AntApp>,
+    );
+
+    await expect
+      .element(page.getByRole('columnheader', { name: '部门' }))
+      .toBeVisible();
+    await page.getByRole('combobox', { name: '按部门筛选' }).click();
+    await page.getByText('研发部', { exact: true }).click();
+
+    await expect
+      .poll(() =>
+        api.listEndpointsPage.mock.calls.some(([params]) =>
+          params?.department_id === 'dept-1' &&
+          params?.include_descendants === true,
+        ),
+      )
+      .toBe(true);
   });
 
   it('localizes upgrade_failed and rollback endpoint states', async () => {
