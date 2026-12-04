@@ -2,6 +2,9 @@ package httptransport
 
 const installScriptPS1 = `# Axivow Agent 一键安装（Windows，管理员 PowerShell）
 # 用法：irm %[1]s/api/v1/install/agent.ps1 | iex
+# 保存到本地后执行：irm %[1]s/api/v1/install/agent.ps1?download=1 -OutFile axivow-agent-install.ps1
+#                     powershell -ExecutionPolicy RemoteSigned -File .\axivow-agent-install.ps1
+# download=1 会为该文件前置 UTF-8 BOM，Windows PowerShell 5.1 才会按 UTF-8 解码中文。
 # 采用“机器级 Service + 用户级集成”两层结构：机器级服务使用共享策略缓存，
 # 并按 glob 汇总各用户事件 spool；当前管理员安装自己的用户级 Hook。
 # 说明：一次性注册码不经环境变量或命令行参数传入；脚本在终端用 Read-Host 隐藏
