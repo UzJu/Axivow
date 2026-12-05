@@ -148,6 +148,7 @@ Axivow/
 - Backend API 当前只暴露 `/healthz` 与 `/api/v1/health` 脚手架健康检查；Worker 当前只启动并等待关闭信号。AI Gateway（`backend/internal/gateway`、`backend/cmd/axivow-gateway`）已实现 P0–P3；Migrator、Protobuf gRPC 服务、数据库与队列均未实现。
 - Frontend 已有可启动的 React Console 壳、占位路由、API Client 和共享 UI 包；页面未连接实际 Backend 业务 API。
 - 本地命令：`make build-agent`、`make build-backend`、`make build-worker`；前端安装依赖后运行 `cd frontend && pnpm dev` 或 `pnpm build`。`make build` 会构建上述 Go 程序及前端。
+- 本地固定端口：Backend HTTP `8080`、Agent gRPC `9444`、控制台 `8000`。所有本地配置和启动命令必须使用这三个端口；端口被占用时先停止旧进程，不要改端口另起实例（端点探针按固定地址连接，改端口会直接掉线）。
 - 安装前端依赖需 Node.js 26 LTS、pnpm 12；网络可用后先在 `frontend/` 生成并提交 `pnpm-lock.yaml`，再使用 `pnpm install --frozen-lockfile`；不提交构建产物或 `node_modules`。
 - 新增模块前先确认接口和依赖方向；已有占位包应随真实实现替换或扩展，不要把脚手架状态误报成产品能力。
 - 部署设计以 `docs/architecture/deployment.md` 为准：Docker Engine + Compose v2，Web/API/Worker/可选 Gateway/PostgreSQL 分容器；端点 Agent 为原生安装包；不可信评测使用独立 gVisor runner。该设计尚无可运行 Compose 实现。

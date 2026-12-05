@@ -15,7 +15,7 @@
 - 宿主机已安装 Go 1.26.10、`python3` 和 PyYAML（`python3 -c 'import yaml'`）、`ssh`、`scp`、`curl`、`nc`。
 - Backend 可访问：
   - HTTP 入口（enrollment / 健康检查），例如 `http://192.168.1.253:8000`；
-  - Agent gRPC 入口，例如 `192.168.1.253:9443`；
+  - Agent gRPC 入口，例如 `192.168.1.253:9444`；
   - 已准备一次性 enrollment code。
 - VM 能访问上述两个端口；若不能，使用 `--ssh-reverse-tunnel`，脚本会在宿主机建立 `ssh -N -R <port>:127.0.0.1:<port>`，并把 Agent 指向 VM 的 `127.0.0.1`。
 - VM 上没有正在运行的 Axivow LaunchDaemon 依赖；脚本不会安装或修改 LaunchDaemon。
@@ -26,14 +26,14 @@
 # 直连 Backend
 scripts/vm-runtime-matrix.sh \
   --backend-http http://192.168.1.253:8000 \
-  --backend-grpc 192.168.1.253:9443 \
+  --backend-grpc 192.168.1.253:9444 \
   --enroll-code <一次性注册码> \
   --output-dir /tmp
 
 # VM 到 Backend 新端口不可达时
 scripts/vm-runtime-matrix.sh \
   --backend-http http://192.168.1.253:8000 \
-  --backend-grpc 192.168.1.253:9443 \
+  --backend-grpc 192.168.1.253:9444 \
   --enroll-code <一次性注册码> \
   --ssh-reverse-tunnel \
   --output-dir /tmp
