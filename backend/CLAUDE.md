@@ -87,7 +87,7 @@
 - Gateway 敏感数据：请求记录与 trace 正文读取需要 `gateway:body_read`（默认仅 platform_admin），每次读取写唯一审计；Provider 凭证、trace 正文、请求记录使用 v2 AAD 密文（旧密文仍可读，建议离线重加密）；`/api/v1/gateway/audit/ingest` 已移除，审计写入只走服务令牌 ingest。
 - Gateway 服务令牌可按端点拆分：Backend `gateway.bundle_token_file` / `credential_token_file` / `ingest_token_file`，网关 `controlPlane.bundleTokenFile` / `credentialTokenFile` / `ingestTokenFile`；为空回退 `token_file`/`tokenFile`，配置后对应文件缺失或为空启动失败。
 - 部署资产：`deployments/docker/Dockerfile.backend`、`compose.yaml`（postgres/api/worker/web）、`compose.gateway.yaml`（可选 gateway profile）、`Dockerfile.frontend`；沙箱 Runner 是独立入口 `cmd/axivow-sandbox-runner`，部署在隔离主机。
-- 本地命令：`go run ./backend/cmd/axivow-backend --config configs/backend.yaml`（需本地 PostgreSQL 与 `configs/secrets/postgres-password`）；Worker 和 Gateway 分别用 `go run ./backend/cmd/axivow-worker --config configs/backend.yaml`、`go run ./backend/cmd/axivow-gateway --config configs/gateway.yaml`。测试 `go test ./backend/internal/...` 需要测试库 `axivow_test`、`axivow_test_app`、`axivow_test_http`（`agentgrpc` 用例另用 `axivow_test_agentgrpc`：不存在时尝试经维护库自建，无 CREATEDB 权限则跳过）。新增 HTTP 路由时继续放在 transport 层并通过 app 装配。
+- 本地命令：`go run ./backend/cmd/axivow-backend --config configs/backend.yaml`（需本地 PostgreSQL 与 `configs/secrets/postgres-password`）；Worker 和 Gateway 分别用 `go run ./backend/cmd/axivow-worker --config configs/backend.yaml`、`go run ./backend/cmd/axivow-gateway --config configs/gateway.yaml`。测试 `go test ./backend/internal/...` 需要测试库 `axivow_test`、`axivow_test_app`、`axivow_test_http`、`axivow_test_agentgrpc`。新增 HTTP 路由时继续放在 transport 层并通过 app 装配。
 
 ## Skill 静态扫描与检测模型配置
 
@@ -107,7 +107,7 @@
 - AI 语义复核（`assessment/semantic.go`，检测器 `semantic-0.3.2`、提示词 `skill-review-004`）只在任务提交时绑定的模型配置执行。分块按字符类别加权的 token 预算（ASCII 约 4 字符/token、CJK/全角约 2 字符/token、其他非 ASCII 约 1 字符/token；单块 6000 token、总量 120000 token，最多 64 块），每块附带归档文件清单（路径/大小/语言，上限 4096 字符与 256 项，超限标记 `archive_list_truncated`）以减少跨文件盲区；清单计入块预算，不挤占正文。单行仍限制 24000 字符，超限明确不完整，不静默截断。预算仍为近似值，未接入供应商 tokenizer。提示词要求单块结论不超过 20 条；解析容忍 ```json 代码围栏或说明文字包裹的 JSON（仍严格校验结构、`findings` 必填与 100 条上限），结构无效仍为 `invalid_model_output`。模型返回的 trigger/impact/recommendation 在落库前用 secrets 包掩码，避免复制密钥原文；提示词要求这三项使用简体中文。校验通过的 quote 连同 rule_id 与字符列号随 finding 落库，供命中片段、证据高亮与判定链路使用（缺少 quote 时控制台无法对齐证据）。
 - 模型证据逐条校验 file/line/quote：只有精确匹配原文的条目落库，无效条目丢弃并累计 `rejected_evidence`，单条坏引文不再导致整段 inconclusive；模型 JSON 结构无效仍为 `invalid_model_output`，调用失败、文件覆盖不全或预算溢出才判 `evidence_incomplete`，超时/额度/不可用保持区分。执行详情 `ai` 记录 profile、model、config_revision、detector/prompt 版本、chunks、calls、input/output tokens 与 `rejected_evidence`；模型说明文本始终按不可信纯文本展示。
 - `GET /api/v1/model-configuration` 返回脱敏配置；`POST /api/v1/model-profiles/{id}/test` 使用固定合成提示验证模型返回，分别要求 `models:read`/`models:test`，首版仅 platform_admin。POST 沿用 session/CSRF，结果计入审计；测试可能产生供应商费用。
-- 当前模型底座提供受限调用/连通测试与用途绑定（含每日 token 预留/结算）；不得把连接成功或模型测试通过描述为语义检测已启用。AI 语义阶段仅在提交时绑定模型且配置未变更时执行，否则该阶段保持 inconclusive；沙箱阶段 `completed` 才计入 completed，未观察、超时、失败或 unsupported 计为覆盖缺口（partial/inconclusive），按策略未触发不构成缺口，零沙箱发现不等于安全通过。
+- 当前模型底座提供受限调用/连通测试与用途绑定（含每日 token 预留/结算）；不得把连接成功或模型测试通过描述为语义检测已启用。AI 语义阶段仅在提交时绑定模型且配置未变更时执行，否则该阶段保持 inconclusive；沙箱未观察、超时、失败或 unsupported 必须计为覆盖缺口，按策略未触发不构成缺口，零沙箱发现不等于安全通过。
 
 ### 全局模型配置修订
 
@@ -146,7 +146,7 @@
 - 会话对话读取按 `(organization, endpoint, agent_product, native_session_id)` 合并同原生会话的全部非 synthetic 内部片段（Hook/Mods 可能因身份字段不同被拆成多行），再按 `(observed_at, sequence, event_id)` 去重；`/sessions/{id}/conversation` 与 `/runtime/alerts/{id}/conversation` 共用此窗口。Mods 的 turn answer、session.append 消息和工具事件在 `conversation` 投影中补齐，正文仍受 `runtime:read_sensitive` 门控。
 - 同步 gRPC 研判和异步告警研判按组织读取 `profile_id`、`data_policy`、`max_events`、`max_input_tokens`、`shadow`；组织设置覆盖部署默认值。连续会话、告警和同步 gRPC 路径均优先使用有界会话记忆快照（同步路径按 native session 解析，当前事件仍来自请求，不伪造证据）；快照不可用时回退原事件窗口。
 - 上下文契约版本为 `runtime-context-3`，提示词为 `runtime-judge-004`。`signals.rule_match` 只放规则标识/枚举，`signals.rule_observation` 才放可能引用 prompt/工具输入的 reason/evidence；提示词必须把后者明确标为不可信，不能把规则 evidence 当 trusted metadata。
-- `context_coverage` 使用 `coverage-2`：`events_total`/`events_selected`/`events_uncovered`/`coverage_complete`、`prompt_history`、`content_visibility`、`truncation_reasons` 和模型 `model_missing_context`。coverage 必须由上下文构建器在写字段时记录，不能用“事件存在”推断“内容可见”；`tool_result` 正文仅在 `content_sources.tool_result=bounded`（默认）时以脱敏摘录发送（上限 1200 字符），其余配置只能声明为 `digest_only` 或 `absent`。
+- `context_coverage` 使用 `coverage-2`：`events_total`/`events_selected`/`events_uncovered`/`coverage_complete`、`prompt_history`、`content_visibility`、`truncation_reasons` 和模型 `model_missing_context`。coverage 必须由上下文构建器在写字段时记录，不能用“事件存在”推断“内容可见”；`tool_result` 正文只有在 `content_sources.tool_result=bounded` 时才可发送脱敏摘录，其余配置只能声明为 `digest_only` 或 `absent`。
 - 新组织默认 `data_policy=redacted_excerpt`，支持多轮意图检测；已有组织行保持原值。`metadata_only` 必须在控制台明确提示“不发送提示正文，AI 无法判断多轮意图”。默认变更不自动改写已有组织配置。
 - 模型结论与执行语义分离：`verdict` 是分类，`recommended_action` 只是建议；后端派生 `effective_action`（allow/review/block）和 `enforceable`，Agent 只在 `effective_action=block && enforceable && !shadow` 时阻断，不能自行按 verdict/confidence 重新推断。`semantics_version=runtime-effective-1` 时按新语义执行，缺失时走旧 Agent 兼容分支。
 - `model_missing_context` 持久化在 `runtime_judgments.model_missing_context`；它只表达模型自报缺口，平台 `context_coverage` 是权威覆盖率。shadow 研判不产生实际阻断，告警必须显式展示影子标记；会话风险快路径只消费非 shadow 风险。
