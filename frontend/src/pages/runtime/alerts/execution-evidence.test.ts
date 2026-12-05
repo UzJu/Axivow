@@ -301,7 +301,12 @@ function dshObservation(extra: Partial<TraceEvent> = {}): TraceEvent {
   return event(
     'tools/pre-execute',
     { tool_name: 'bash', tool_call_id: 'call-1' },
-    { agent_product: 'deepseek-harness', native_tool_id: 'call-1', session_run_id: 'run-1', ...extra },
+    {
+      agent_product: 'deepseek-harness',
+      native_tool_id: 'call-1',
+      session_run_id: 'run-1',
+      ...extra,
+    },
   );
 }
 
@@ -313,7 +318,11 @@ describe('execution evidence for DeepSeek Harness', () => {
         event(
           'tool/result',
           { tool_result: 'listed 3 files', tool_status: 'ok' },
-          { agent_product: 'deepseek-harness', native_tool_id: 'call-1', session_run_id: 'run-1' },
+          {
+            agent_product: 'deepseek-harness',
+            native_tool_id: 'call-1',
+            session_run_id: 'run-1',
+          },
         ),
       ]),
     });
@@ -329,7 +338,11 @@ describe('execution evidence for DeepSeek Harness', () => {
         event(
           'tool/result',
           { tool_result: 'permission denied', tool_status: 'error' },
-          { agent_product: 'deepseek-harness', native_tool_id: 'call-1', session_run_id: 'run-1' },
+          {
+            agent_product: 'deepseek-harness',
+            native_tool_id: 'call-1',
+            session_run_id: 'run-1',
+          },
         ),
       ]),
     });
@@ -344,7 +357,11 @@ describe('execution evidence for DeepSeek Harness', () => {
         event(
           'tool/result',
           { tool_result: 'partial output', tool_status: 'interrupted' },
-          { agent_product: 'deepseek-harness', native_tool_id: 'call-1', session_run_id: 'run-1' },
+          {
+            agent_product: 'deepseek-harness',
+            native_tool_id: 'call-1',
+            session_run_id: 'run-1',
+          },
         ),
       ]),
     });
@@ -359,12 +376,20 @@ describe('execution evidence for DeepSeek Harness', () => {
         event(
           'tool/result',
           { tool_result: 'run B ok', tool_status: 'ok' },
-          { agent_product: 'deepseek-harness', native_tool_id: 'call-1', session_run_id: 'run-B' },
+          {
+            agent_product: 'deepseek-harness',
+            native_tool_id: 'call-1',
+            session_run_id: 'run-B',
+          },
         ),
         event(
           'tool/result',
           { tool_result: 'run A failed', tool_status: 'error' },
-          { agent_product: 'deepseek-harness', native_tool_id: 'call-1', session_run_id: 'run-1' },
+          {
+            agent_product: 'deepseek-harness',
+            native_tool_id: 'call-1',
+            session_run_id: 'run-1',
+          },
         ),
       ]),
     });
@@ -383,12 +408,20 @@ describe('execution evidence for DeepSeek Harness', () => {
         event(
           'tool/result',
           { tool_result: 'run B ok', tool_status: 'ok' },
-          { agent_product: 'deepseek-harness', native_tool_id: 'call-1', session_run_id: 'run-B' },
+          {
+            agent_product: 'deepseek-harness',
+            native_tool_id: 'call-1',
+            session_run_id: 'run-B',
+          },
         ),
         event(
           'tool/result',
           { tool_result: 'run A failed', tool_status: 'error' },
-          { agent_product: 'deepseek-harness', native_tool_id: 'call-1', session_run_id: 'run-A' },
+          {
+            agent_product: 'deepseek-harness',
+            native_tool_id: 'call-1',
+            session_run_id: 'run-A',
+          },
         ),
       ]),
     });
@@ -404,7 +437,11 @@ describe('execution evidence for DeepSeek Harness', () => {
         event(
           'tool/result',
           { tool_name: 'bash', tool_status: 'error' },
-          { agent_product: 'deepseek-harness', native_tool_id: 'call-1', session_run_id: 'run-1' },
+          {
+            agent_product: 'deepseek-harness',
+            native_tool_id: 'call-1',
+            session_run_id: 'run-1',
+          },
         ),
       ]),
     });

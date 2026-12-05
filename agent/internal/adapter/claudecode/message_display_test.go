@@ -86,8 +86,10 @@ func TestHookMessageDisplayDeltaTruncatedAndScrubbed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), secret) {
-		t.Fatalf("spool 中泄漏 delta 原始凭证: %s", data)
+	// 原文样本按产品默认保存在 _axivow_dlp.detections[].original；其余正文
+	// 必须完全脱敏。
+	if strings.Contains(spoolWithoutDLPSamples(t, spool), secret) {
+		t.Fatalf("spool 正文泄漏 delta 原始凭证: %s", data)
 	}
 	records, _, err := runtime.ReadEventRecords(spool, 0)
 	if err != nil {

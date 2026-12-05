@@ -1,7 +1,8 @@
 import { LockOutlined, UserOutlined } from '@ant-design/icons';
 import { history, useModel } from '@umijs/max';
-import { Alert, Button, Form, Input } from 'antd';
+import { Alert, Button, ConfigProvider, Form, Input } from 'antd';
 import { useState } from 'react';
+import GridScan from '@/components/GridScan';
 import { login } from '@/services/ant-design-pro/api';
 
 const getSafeRedirectUrl = (redirect: string | null): string => {
@@ -15,14 +16,14 @@ const getSafeRedirectUrl = (redirect: string | null): string => {
   }
 };
 
-// 左侧轨迹：Session → 工具调用 → 策略判定；observe 与 block 两条分支。
+// 左侧轨迹：Session → 工具调用 → 实时研判；observe 与 block 两条分支。
 function SessionTrace() {
   return (
-    <svg className="login-trace" viewBox="0 0 560 220" role="img" aria-label="会话轨迹：会话、工具调用、策略判定与阻断证据">
+    <svg className="login-trace" viewBox="0 0 560 220" role="img" aria-label="会话轨迹：会话、工具调用、实时研判与阻断证据">
       <defs>
         <linearGradient id="traceGrad" x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0%" stopColor="#3FE0C5" />
-          <stop offset="100%" stopColor="#6C7BFF" />
+          <stop offset="0%" stopColor="#4C8DFF" />
+          <stop offset="100%" stopColor="#9DB4FF" />
         </linearGradient>
       </defs>
       <path className="trace-line trace-line--settled" d="M28 110 H 150" />
@@ -36,7 +37,7 @@ function SessionTrace() {
       <circle className="trace-node trace-node--block" cx="500" cy="158" r="5" />
       <text className="trace-label" x="28" y="140">会话</text>
       <text className="trace-label" x="164" y="140">工具调用</text>
-      <text className="trace-label" x="314" y="140">策略判定</text>
+      <text className="trace-label" x="314" y="140">实时研判</text>
       <text className="trace-label trace-label--observe" x="452" y="50">observe · 记录</text>
       <text className="trace-label trace-label--block" x="452" y="180">block · 阻断</text>
     </svg>
@@ -79,67 +80,84 @@ export default function LoginPage() {
 
   return (
     <div className="login-shell">
-      <aside className="login-intro">
-        <div className="login-brand">
-          <img src="/logo-mark.webp" alt="Axivow" className="login-brand__mark" />
-          <span className="login-brand__name">Axivow</span>
-        </div>
+      <GridScan
+        className="login-shell__scan"
+        linesColor="#5d6a92"
+        scanColor="#5b8cff"
+        cells={7}
+        depth={3}
+        depthFade={0.62}
+        parallax={0.8}
+        reflection={0.4}
+        shading={0.72}
+        scanDuration={3.2}
+        scanDelay={2}
+        trail={0.55}
+        glow={0.75}
+      />
 
-        <div className="login-intro__body">
-          <p className="login-eyebrow">AI AGENT SECURITY</p>
-          <h1 className="login-headline">
-            每个 Agent 行为，
-            <br />
-            都有据可查。
-          </h1>
-          <p className="login-subline">
-            Axivow 观察 AI Agent 的会话、工具调用与技能配置，按平台策略判定，并把决定与证据留在控制台。
-          </p>
-          <SessionTrace />
-        </div>
+      <div className="login-brand">
+        <img src="/logo-mark.webp" alt="Axivow" className="login-brand__mark" />
+        <span className="login-brand__name">Axivow</span>
+      </div>
 
-        <p className="login-intro__foot">自托管 · 端到端设备身份 · 观察与阻断分开记录</p>
-      </aside>
+      <div className="login-layout">
+        <aside className="login-intro">
+          <div className="login-intro__body">
+            <p className="login-eyebrow">AI AGENT SECURITY</p>
+            <h1 className="login-headline">
+              每个 Agent 行为，
+              <br />
+              都有据可查。
+            </h1>
+            <p className="login-subline">
+              Axivow 持续监测 AI Agent 的会话、工具调用与技能配置，结合上下文实时研判风险，对相关行为执行记录或阻断，并在控制台留存研判结果和证据。
+            </p>
+            <SessionTrace />
+          </div>
 
-      <main className="login-panel">
-        <div className="login-form">
-          <h2 className="login-form__title">登录控制台</h2>
-          <p className="login-form__hint">
-            使用本地账号登录。首次部署使用初始管理员账号。如账号要求修改密码，登录后会进入改密页。
-          </p>
-          {loginError ? (
-            <Alert
-              type="error"
-              showIcon
-              title={loginError}
-              style={{ marginBottom: 16 }}
-              closable={{
-                'aria-label': '关闭登录错误',
-                onClose: () => setLoginError(''),
-              }}
-            />
-          ) : null}
-          <Form
-            layout="vertical"
-            requiredMark={false}
-            onFinish={handleSubmit}
-            onFinishFailed={() => setLoginError('')}
-            scrollToFirstError={{ focus: true }}
-            initialValues={{ username: 'admin' }}
-          >
-            <Form.Item name="username" label="用户名" rules={[{ required: true, message: '请输入用户名' }]}>
-              <Input size="large" prefix={<UserOutlined />} autoComplete="username" autoFocus />
-            </Form.Item>
-            <Form.Item name="password" label="密码" rules={[{ required: true, message: '请输入密码' }]}>
-              <Input.Password size="large" prefix={<LockOutlined />} autoComplete="current-password" />
-            </Form.Item>
-            <Button type="primary" htmlType="submit" size="large" block loading={submitting}>
-              登录
-            </Button>
-          </Form>
-          <p className="login-form__foot">账号由平台管理员创建；忘记密码请联系管理员离线重置。</p>
-        </div>
-      </main>
+          <p className="login-intro__foot">自托管 · 端到端设备身份 · 观察与阻断分开记录</p>
+        </aside>
+
+        <main className="login-panel">
+          <ConfigProvider theme={{ token: { colorPrimary: '#3b82f6', borderRadius: 8 } }} variant="outlined">
+            <div className="login-form">
+              <h2 className="login-form__title">登录控制台</h2>
+              <p className="login-form__slogan">查看 AI Agent 活动、风险研判与处置记录</p>
+              {loginError ? (
+                <Alert
+                  type="error"
+                  showIcon
+                  title={loginError}
+                  style={{ marginBottom: 16 }}
+                  closable={{
+                    'aria-label': '关闭登录错误',
+                    onClose: () => setLoginError(''),
+                  }}
+                />
+              ) : null}
+              <Form
+                layout="vertical"
+                requiredMark={false}
+                onFinish={handleSubmit}
+                onFinishFailed={() => setLoginError('')}
+                scrollToFirstError={{ focus: true }}
+                initialValues={{ username: 'admin' }}
+              >
+                <Form.Item name="username" label="用户名" rules={[{ required: true, message: '请输入用户名' }]}>
+                  <Input size="large" prefix={<UserOutlined />} autoComplete="username" autoFocus />
+                </Form.Item>
+                <Form.Item name="password" label="密码" rules={[{ required: true, message: '请输入密码' }]}>
+                  <Input.Password size="large" prefix={<LockOutlined />} autoComplete="current-password" />
+                </Form.Item>
+                <Button type="primary" htmlType="submit" size="large" block loading={submitting}>
+                  登录
+                </Button>
+              </Form>
+            </div>
+          </ConfigProvider>
+        </main>
+      </div>
     </div>
   );
 }

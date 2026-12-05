@@ -112,7 +112,7 @@ func BuildSpansFor(profiles []TraceProfile, status SessionStatus, sessionID stri
 }
 
 type spanBuilder struct {
-	sessionID        string
+	sessionID string
 	// idPrefix 是 Span ID 的作用域前缀；run 分组构建时包含 run 身份，
 	// 避免不同 run 的同名事件聚合到同一节点。
 	idPrefix         string

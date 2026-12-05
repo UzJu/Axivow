@@ -18,6 +18,7 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
+	"github.com/UzJu/Axivow/agent/internal/egress"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -51,7 +52,10 @@ type HookEvent struct {
 	ToolUseID    string          `json:"tool_use_id"`
 	ToolInput    json.RawMessage `json:"tool_input"`
 	ToolResponse json.RawMessage `json:"tool_response"`
-	DurationMS   json.RawMessage `json:"duration_ms"`
+	// ToolCalls is PostToolBatch's required batch array: one element per call
+	// with tool_name, tool_input, tool_use_id and optional tool_response.
+	ToolCalls  json.RawMessage `json:"tool_calls"`
+	DurationMS json.RawMessage `json:"duration_ms"`
 	// MCPServer 在 Claude Code 2.1.274+ 是 { name, source } 对象（McpServerProvenance），
 	// 早期或第三方形状也可能是字符串。用 RawMessage 保留原始形状，避免对象形状
 	// 使整条 Hook 输入解析失败而丢失 MCP 工具事件。
@@ -195,6 +199,13 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 	if spoolPath != "" {
 		recordHookEvents(spoolPath, e, data, policy, dlp, set, memo, decision, agentInstanceID)
 	}
+	// 模型地址已被平台策略拦截但仍继续提问时，模型请求必然失败；放行本次
+	// 提问，但用 systemMessage 明确告知用户，而不是让用户只看到网络错误。
+	if decision.Action == runtime.ActionAllow {
+		if notice := egressBlockNotice(policy, e); notice != "" {
+			return json.NewEncoder(stdout).Encode(hookOutput{SystemMessage: notice})
+		}
+	}
 	return writeDecision(stdout, e, decision)
 }
 
@@ -322,6 +333,7 @@ func normalize(e HookEvent) adapter.RuntimeEvent {
 	addStringField(fields, "tool_use_id", e.ToolUseID)
 	addRawField(fields, "tool_input", e.ToolInput)
 	addRawField(fields, "tool_response", e.ToolResponse)
+	addRawField(fields, "tool_calls", e.ToolCalls)
 	addStringField(fields, "cwd", e.Cwd)
 	addStringField(fields, "scratchpad_dir", e.ScratchpadDir)
 	addStringField(fields, "permission_mode", e.PermissionMode)
@@ -442,6 +454,42 @@ func decodeJSONValue(raw []byte) any {
 		return string(raw)
 	}
 	return v
+}
+
+// egressBlockNotice 在会话使用的模型地址已被 egress 策略阻断时给出用户
+// 可见提示。它只影响提示文本，不改变本次提问的放行/阻断决策。
+func egressBlockNotice(policy runtime.PolicyBundle, e HookEvent) string {
+	if e.HookEventName != "UserPromptSubmit" || policy.Runtime.Egress == nil {
+		return ""
+	}
+	// Claude Code 通过 ANTHROPIC_BASE_URL 指向模型地址；未设置时为官方默认地址。
+	host := egress.HostFromAddress(os.Getenv("ANTHROPIC_BASE_URL"))
+	if host == "" {
+		host = "api.anthropic.com"
+	}
+	d := policy.Runtime.Egress.Decide(host, productID)
+	if d.Expectation != egress.ActionBlock {
+		return ""
+	}
+	notice := fmt.Sprintf("%s: 模型地址 %s 已被平台策略拦截", securityBrand, host)
+	if reason := noticeReason(d.Reason); reason != "" {
+		notice += "（" + reason + "）"
+	}
+	return notice + "；请改用允许的模型地址，或联系管理员调整模型访问策略。"
+}
+
+// noticeReason 把策略原因收敛为单行有界文本；原因来自平台策略，仍按纯
+// 文本展示，不解释为格式或可执行内容。
+func noticeReason(reason string) string {
+	reason = strings.Join(strings.Fields(reason), " ")
+	if reason == "" {
+		return ""
+	}
+	runes := []rune(reason)
+	if len(runes) > 120 {
+		return string(runes[:120]) + "…"
+	}
+	return reason
 }
 
 // writeDecision 将决策写回 stdout。放行时输出为空（Claude Code 视为 allow）。

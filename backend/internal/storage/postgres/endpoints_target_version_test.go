@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
+	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
 
 func enrollTargetVersionEndpoint(t *testing.T, store *Store, orgID, hostname, tokenHash string) string {
@@ -82,5 +83,50 @@ func TestEndpointsExposeTargetAgentVersion(t *testing.T) {
 	ep, err := store.GetEndpoint(ctx, orgID, inProgress)
 	if err != nil || ep.TargetAgentVersion != "0.5.0" {
 		t.Fatalf("GetEndpoint target_agent_version = %q, err = %v", ep.TargetAgentVersion, err)
+	}
+}
+
+// TestEndpointsExposeManualUpgradeProgress 确认手工升级 action 的目标版本与
+// Agent 回报的阶段进入端点列表，不再只依赖灰度计划 target。
+func TestEndpointsExposeManualUpgradeProgress(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, orgID, "org-a", "admin")
+	endpointID := enrollTargetVersionEndpoint(t, store, orgID, "host-manual", "tok-manual")
+
+	action, err := store.CreateAction(ctx, orgID, runtime.Action{
+		Type:           "upgrade",
+		TargetType:     "endpoint",
+		TargetID:       endpointID,
+		Status:         runtime.ActionRequested,
+		Reason:         "0.7.9",
+		IdempotencyKey: "upgrade-" + endpointID + "-0.7.9",
+		Parameters:     map[string]string{"release_version": "0.7.9"},
+	})
+	if err != nil {
+		t.Fatalf("CreateAction: %v", err)
+	}
+	if _, err := store.RecordActionEvidence(ctx, orgID, action.ID, map[string]any{
+		"stage": "downloading", "reason": "已开始下载升级包",
+	}); err != nil {
+		t.Fatalf("RecordActionEvidence: %v", err)
+	}
+
+	got, err := store.GetEndpoint(ctx, orgID, endpointID)
+	if err != nil {
+		t.Fatalf("GetEndpoint: %v", err)
+	}
+	if got.TargetAgentVersion != "0.7.9" {
+		t.Fatalf("手工升级目标版本 = %q，期望 0.7.9", got.TargetAgentVersion)
+	}
+	if got.Upgrade == nil {
+		t.Fatal("端点应带最新 upgrade action 信息")
+	}
+	if got.Upgrade.ActionID != action.ID || got.Upgrade.Status != string(runtime.ActionRequested) {
+		t.Fatalf("upgrade 标识/状态 = %#v", got.Upgrade)
+	}
+	if got.Upgrade.Stage != "downloading" || got.Upgrade.Reason != "已开始下载升级包" {
+		t.Fatalf("upgrade 进度证据 = %#v", got.Upgrade)
 	}
 }

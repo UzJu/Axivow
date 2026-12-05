@@ -21,6 +21,29 @@ Other: `npm run openapi` (regenerate `src/services/`), `npm run simple` (**irrev
 - **`.umi` dir is auto-generated** — delete `src/.umi` and restart if dev server acts up
 - **One dev server per checkout** — utoopack holds `frontend/.turbopack/lock`; a second instance corrupts the cache, after which the server answers JS requests with `index.html` and the console shows `Unexpected token '<'` while the page stays on 正在加载资源. The same symptom can appear after long HMR sessions with a single instance; check with `curl -sI http://localhost:8000/umi.js` (must be `text/javascript`). If you see `Unable to acquire utoo pack dev persistent cache lock`, stop the listed PID; then stop every `utoopack-dev-server`, run `rm -rf .turbopack src/.umi node_modules/@utoo/pack/cjs/.turbopack`, then start exactly one `npm run dev`
 
+## Explanation Copy & Status Color (mandatory)
+
+- **Never use a colored banner, full-width notice box or large color block to carry explanatory copy.** This applies to pages, modals, drawers, forms, tables and empty states, and covers feature descriptions, field meanings, rule logic, effective timing, default behavior and static operational guidance.
+- **Never implement this with antd `Alert`, `Banner`, or a colored `Card`/`div`.** Changing the color or the component name does not make a full-width explanation box acceptable.
+- **Put the explanation next to the content it explains**: field help in `Form.Item extra`, section help in `Typography.Text type="secondary"` under the heading, key/value facts in `Descriptions`, long supplementary notes in `Collapse` or a details entry. Information needed for the current action stays visible by default.
+- **Color expresses concrete state and action**: `Tag`, `Badge`, primary buttons and field validation feedback are appropriate.
+- **`Alert` is reserved for real, current exceptions, failed operations, or blocking problems the user must handle now.** Its copy states the cause and the actionable next step.
+- **Secondary explanations use an antd help affordance**: place a `Tooltip` + `QuestionCircleOutlined` next to the heading, field or control, with the explanation shown on hover. Keep information required for the current action visible; move only supplementary description into hover help.
+
+## UI Terminology (mandatory)
+
+- **Execution boundary copy is fixed**: say「AI Gateway 执行运行规则；端点检测后脱敏上报。」Never imply that endpoints execute run rules; endpoints only detect, redact and report.
+
+- **User-facing state and mode labels are Chinese.** Render `observe` as「观察」and `block` as「拦截」. Never show `Observe`, `Obs`, `Block` or similar English shorthand in titles, tags, buttons, table cells, alerts, tooltips or toasts.
+- Keep enum values, permission names and protocol identifiers (`observe`, `block`, `policies:publish_block`, event names) unchanged in code.
+- Use one Chinese term per concept: the execution mode is「观察」/「拦截」; rule actions remain「阻断」/「改写」.
+
+## Component Usage (mandatory)
+
+- **Do not hand-roll UI primitives.** Every frontend component must be built from official Ant Design components (`Flex`, `Space`, `Card`, `Listy`, `Descriptions`, `Table`, `Tabs`, `Collapse`, `Tag`, `Typography`, `Alert`, `Modal`, `Drawer`, `Form`, etc.).
+- **Do not recreate layout, list, card, table, notice or dialog primitives with raw `div`/`span` plus custom CSS.** Use the antd component and its props for spacing, borders, grouping and feedback.
+- Custom CSS (`createStyles` / CSS Modules / Tailwind) is only for page-level layout or visual treatment that antd props cannot express; never as a substitute for an existing antd component.
+
 ## Architecture Essentials
 
 **Config**: `config/config.ts` (defineConfig), `config/routes.ts` (declarative routes). Route `name` → `menu.xxx` i18n key; `access` field gates visibility.

@@ -325,6 +325,10 @@ type Store interface {
 
 	CreateAction(ctx context.Context, orgID string, a Action) (Action, error)
 	GetAction(ctx context.Context, orgID, actionID string) (Action, error)
+	// ActionByIdempotencyKey returns the action stored under an idempotency key
+	// in the organization, or ErrNotFound. Callers use it to distinguish a
+	// duplicate submission from a retry after a terminal attempt.
+	ActionByIdempotencyKey(ctx context.Context, orgID, key string) (Action, error)
 	ListActions(ctx context.Context, orgID, cursor string, limit int) ([]Action, string, error)
 	// UpdateActionStatus records an Agent/operator-reported status. It loads the
 	// current state and only applies whitelisted transitions; it never performs
@@ -335,6 +339,9 @@ type Store interface {
 	// appends an immutable ActionEvent and returns the updated action. Repeating
 	// the current state (from == to) is an idempotent no-op.
 	TransitionAction(ctx context.Context, orgID, actionID string, from, to ActionStatus, actorType, actorID, reason string, evidence map[string]any) (Action, error)
+	// RecordActionEvidence merges Agent-reported progress evidence (for example
+	// an upgrade stage) into result_evidence without changing the status.
+	RecordActionEvidence(ctx context.Context, orgID, actionID string, evidence map[string]any) (Action, error)
 	// ListActionEvents returns the action timeline ordered by seq ascending.
 	ListActionEvents(ctx context.Context, orgID, actionID string) ([]ActionEvent, error)
 	// PendingActionsForEndpoint returns actions queued for delivery to an endpoint.

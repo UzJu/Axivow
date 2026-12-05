@@ -273,7 +273,7 @@ func (a *App) cacheDetectors(bundle agentruntime.PolicyBundle) {
 func classicHookFields(payload map[string]any) map[string]any {
 	keys := []string{
 		"prompt", "prompt_id",
-		"tool_name", "tool_use_id", "tool_input", "tool_response",
+		"tool_name", "tool_use_id", "tool_input", "tool_response", "tool_calls",
 		"error", "duration_ms", "mcp_server", "cwd",
 	}
 	fields := make(map[string]any, len(keys)+1)

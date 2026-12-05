@@ -655,12 +655,13 @@ export default function EndpointsPage() {
     {
       title: '目标版本',
       dataIndex: 'target_agent_version',
-      width: 110,
+      width: 150,
       search: false,
       render: (_, r) => (
         <TargetVersion
           actual={r.agent_version}
           target={r.target_agent_version}
+          upgrade={r.upgrade}
         />
       ),
     },
@@ -998,6 +999,9 @@ export default function EndpointsPage() {
         pagination={false}
         loading={list.loading}
         dataSource={list.items}
+        // 表格使用 dataSource + 自管理分页，ProTable 内置的 reload 只重跑
+        // request，在这里是空操作。把工具栏刷新图标接到真正的刷新逻辑。
+        options={{ reload: () => refresh() }}
         rowSelection={
           canUpdate
             ? {
@@ -1014,6 +1018,15 @@ export default function EndpointsPage() {
           onClick: (event) => {
             const target = event.target as HTMLElement;
             if (target.closest('.ant-table-selection-column')) return;
+            // Modal/Select 等弹层是 React portal：DOM 上在 body，但合成事件
+            // 仍沿 React 树冒泡到行，点击弹层内容不应再打开端点抽屉。
+            if (
+              target.closest(
+                '.ant-modal-root, .ant-drawer, .ant-select-dropdown, .ant-popover, .ant-dropdown',
+              )
+            ) {
+              return;
+            }
             void openInventory(record.id);
           },
           style: { cursor: 'pointer' },

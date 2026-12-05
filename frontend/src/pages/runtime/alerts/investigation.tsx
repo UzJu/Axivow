@@ -1,5 +1,15 @@
 import { Link } from '@umijs/max';
-import { Alert, Button, Descriptions, Table, Tag, Typography } from 'antd';
+import {
+  Alert,
+  Button,
+  Card,
+  Descriptions,
+  Flex,
+  Space,
+  Table,
+  Tag,
+  Typography,
+} from 'antd';
 import { useEffect, useState } from 'react';
 import type { RuntimeAlert } from '@/services/axivow/alerts';
 import { listRuntimeAlerts } from '@/services/axivow/alerts';
@@ -92,14 +102,16 @@ export default function AlertInvestigation({ alert }: { alert: RuntimeAlert }) {
   )[0];
   const eventCwd = sourceEvent?.normalized_fields?.cwd;
   return (
-    <div className="alert-detail-stack">
-      <div className="alert-section-intro">
-        <h3>从告警还原执行上下文</h3>
+    <Flex vertical gap={16}>
+      <Flex vertical gap={4}>
+        <Typography.Title level={5} style={{ margin: 0 }}>
+          从告警还原执行上下文
+        </Typography.Title>
         <Typography.Text type="secondary">
           证据事件与会话按内部会话 ID
           关联；同端点告警仅用于排查，不代表存在因果关系。
         </Typography.Text>
-      </div>
+      </Flex>
       <AlertRelatedSkills alertId={alert.alert_id} />
       {errors.length > 0 && (
         <Alert
@@ -117,17 +129,21 @@ export default function AlertInvestigation({ alert }: { alert: RuntimeAlert }) {
           description="该告警未上报内部会话 ID，无法加载执行链。原生会话 ID 不用于替代关联。"
         />
       )}
-      <section className="alert-drawer__section">
-        <div className="alert-drawer__section-head">
-          <h3>会话与命中环境</h3>
-          {sessionId && (
+      <Card
+        size="small"
+        title="会话与命中环境"
+        extra={
+          sessionId ? (
             <Link to={`/runtime/sessions/${encodeURIComponent(sessionId)}`}>
               打开完整会话 →
             </Link>
-          )}
-        </div>
+          ) : null
+        }
+      >
         {loading ? (
-          <p role="status">正在加载关联数据…</p>
+          <Typography.Text type="secondary" role="status">
+            正在加载关联数据…
+          </Typography.Text>
         ) : trace ? (
           <Descriptions
             column={{ xs: 1, sm: 2 }}
@@ -177,96 +193,126 @@ export default function AlertInvestigation({ alert }: { alert: RuntimeAlert }) {
         ) : (
           <Typography.Text type="secondary">暂无可用会话环境。</Typography.Text>
         )}
-      </section>
-      <section className="alert-drawer__section">
-        <div className="alert-drawer__section-head">
-          <h3>证据事件与执行链</h3>
-          <span>按观测时间排序</span>
-        </div>
-        <div className="alert-event-references">
-          {[...evidenceIds].map((id) => (
-            <Button
-              key={id}
-              disabled={!sessionId}
-              onClick={() => setEventId(id)}
-            >
-              {id}
-            </Button>
-          ))}
-        </div>
-        {trace?.events_truncated && (
-          <Alert
-            type="warning"
-            title={`当前仅展示 ${trace.events.length} / ${trace.event_total ?? '未知'} 条会话事件；证据引用可单独加载。`}
-          />
-        )}
-        <Table<TraceEvent>
-          rowKey="event_id"
-          size="small"
-          loading={loading}
-          dataSource={[...(trace?.events ?? [])].sort((a, b) =>
-            a.observed_at.localeCompare(b.observed_at),
+      </Card>
+      <Card
+        size="small"
+        title="证据事件与执行链"
+        extra={
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            按观测时间排序
+          </Typography.Text>
+        }
+      >
+        <Flex vertical gap={12}>
+          <Space wrap size={[8, 8]}>
+            {[...evidenceIds].map((id) => (
+              <Button
+                key={id}
+                disabled={!sessionId}
+                onClick={() => setEventId(id)}
+              >
+                {id}
+              </Button>
+            ))}
+          </Space>
+          {trace?.events_truncated && (
+            <Alert
+              type="warning"
+              title={`当前仅展示 ${trace.events.length} / ${trace.event_total ?? '未知'} 条会话事件；证据引用可单独加载。`}
+            />
           )}
-          pagination={{ pageSize: 8, showSizeChanger: false }}
-          scroll={{ x: 600 }}
-          columns={[
-            {
-              title: '时间',
-              key: 'time',
-              width: 180,
-              render: (_, item) => formatAlertTime(item.observed_at),
-            },
-            {
-              title: '事件',
-              key: 'name',
-              render: (_, item) => (
-                <>
-                  <Button type="link" onClick={() => setEventId(item.event_id)}>
-                    {item.native_event_name || item.event_id}
-                  </Button>
-                  {evidenceIds.has(item.event_id) && (
-                    <Tag color="orange">命中证据</Tag>
-                  )}
-                </>
-              ),
-            },
-            {
-              title: '工具调用 ID',
-              dataIndex: 'native_tool_id',
-              render: (value) => value || '未上报',
-            },
-          ]}
-          locale={{ emptyText: '暂无可用事件，不能据此判断未发生操作。' }}
-        />
-        {eventId && (
-          <div className="alert-event-detail">
-            <div className="alert-drawer__section-head">
-              <h3>事件详情</h3>
-              <Button onClick={() => setEventId('')}>收起</Button>
-            </div>
-            <Typography.Text copyable>{eventId}</Typography.Text>
-            {eventLoading && <p role="status">正在加载事件…</p>}
-            {eventError && (
-              <Alert
-                type="warning"
-                title={eventError}
-                action={
-                  <Button onClick={() => setRetry((n) => n + 1)}>重试</Button>
-                }
-              />
+          <Table<TraceEvent>
+            rowKey="event_id"
+            size="small"
+            loading={loading}
+            dataSource={[...(trace?.events ?? [])].sort((a, b) =>
+              a.observed_at.localeCompare(b.observed_at),
             )}
-            {event && (
-              <pre>
-                {event.normalized_fields
-                  ? JSON.stringify(event.normalized_fields, null, 2)
-                  : '事件内容未返回，可能未采集或当前账号无敏感内容读取权限。'}
-              </pre>
-            )}
-          </div>
-        )}
-      </section>
-      <section className="alert-drawer__section">
-        <h3>关联策略决策</h3>
+            pagination={{ pageSize: 8, showSizeChanger: false }}
+            scroll={{ x: 600 }}
+            columns={[
+              {
+                title: '时间',
+                key: 'time',
+                width: 180,
+                render: (_, item) => formatAlertTime(item.observed_at),
+              },
+              {
+                title: '事件',
+                key: 'name',
+                render: (_, item) => (
+                  <>
+                    <Button
+                      type="link"
+                      onClick={() => setEventId(item.event_id)}
+                    >
+                      {item.native_event_name || item.event_id}
+                    </Button>
+                    {evidenceIds.has(item.event_id) && (
+                      <Tag color="orange">命中证据</Tag>
+                    )}
+                  </>
+                ),
+              },
+              {
+                title: '工具调用 ID',
+                dataIndex: 'native_tool_id',
+                render: (value) => value || '未上报',
+              },
+            ]}
+            locale={{ emptyText: '暂无可用事件，不能据此判断未发生操作。' }}
+          />
+          {eventId && (
+            <Card
+              size="small"
+              type="inner"
+              title="事件详情"
+              extra={
+                <Button size="small" onClick={() => setEventId('')}>
+                  收起
+                </Button>
+              }
+            >
+              <Flex vertical gap={8}>
+                <Typography.Text copyable>{eventId}</Typography.Text>
+                {eventLoading ? (
+                  <Typography.Text type="secondary" role="status">
+                    正在加载事件…
+                  </Typography.Text>
+                ) : null}
+                {eventError && (
+                  <Alert
+                    type="warning"
+                    title={eventError}
+                    action={
+                      <Button onClick={() => setRetry((n) => n + 1)}>
+                        重试
+                      </Button>
+                    }
+                  />
+                )}
+                {event ? (
+                  <Typography.Paragraph
+                    style={{
+                      margin: 0,
+                      maxHeight: 420,
+                      overflow: 'auto',
+                      whiteSpace: 'pre-wrap',
+                      fontFamily: 'monospace',
+                      fontSize: 13,
+                    }}
+                  >
+                    {event.normalized_fields
+                      ? JSON.stringify(event.normalized_fields, null, 2)
+                      : '事件内容未返回，可能未采集或当前账号无敏感内容读取权限。'}
+                  </Typography.Paragraph>
+                ) : null}
+              </Flex>
+            </Card>
+          )}
+        </Flex>
+      </Card>
+      <Card size="small" title="关联策略决策">
         <Table
           rowKey={(item) => item.id || `${item.event_id}-${item.action}`}
           size="small"
@@ -308,12 +354,16 @@ export default function AlertInvestigation({ alert }: { alert: RuntimeAlert }) {
           ]}
           locale={{ emptyText: '当前会话数据中没有匹配的策略决策。' }}
         />
-      </section>
-      <section className="alert-drawer__section">
-        <div className="alert-drawer__section-head">
-          <h3>同端点告警</h3>
-          <span>端点共 {relatedTotal} 条 · 展示最近 20 条中的其他告警</span>
-        </div>
+      </Card>
+      <Card
+        size="small"
+        title="同端点告警"
+        extra={
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            端点共 {relatedTotal} 条 · 展示最近 20 条中的其他告警
+          </Typography.Text>
+        }
+      >
         {!endpointId ? (
           <Typography.Text type="secondary">
             未提供端点 ID，无法关联。
@@ -355,7 +405,7 @@ export default function AlertInvestigation({ alert }: { alert: RuntimeAlert }) {
             locale={{ emptyText: '当前返回范围内暂无其他告警。' }}
           />
         )}
-      </section>
-    </div>
+      </Card>
+    </Flex>
   );
 }

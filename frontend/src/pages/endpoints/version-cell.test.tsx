@@ -28,4 +28,37 @@ describe('TargetVersion', () => {
     await render(<TargetVersion actual="0.4.6" target={null} />);
     await expect.element(page.getByText('—')).toBeVisible();
   });
+
+  it('shows the agent-reported upgrade stage and terminal status', async () => {
+    const view = await render(
+      <TargetVersion
+        actual="0.7.8"
+        target="0.7.9"
+        upgrade={{
+          action_id: 'a1',
+          target_version: '0.7.9',
+          status: 'dispatched',
+          stage: 'downloading',
+        }}
+      />,
+    );
+    await expect.element(page.getByText(/v0\.7\.9/)).toBeVisible();
+    await expect.element(page.getByText('下载中')).toBeVisible();
+    await view.unmount();
+
+    await render(
+      <TargetVersion
+        actual="0.7.8"
+        target="0.7.9"
+        upgrade={{
+          action_id: 'a1',
+          target_version: '0.7.9',
+          status: 'failed',
+          stage: 'verifying',
+          reason: '签名校验失败',
+        }}
+      />,
+    );
+    await expect.element(page.getByText('升级失败')).toBeVisible();
+  });
 });

@@ -37,6 +37,11 @@ type ModelEgressStore interface {
 	// ListModelEgressByKeys returns the latest state for the given canonical
 	// address keys across every endpoint in the organization.
 	ListModelEgressByKeys(ctx context.Context, orgID string, keys []string) ([]ModelEgressRecord, error)
+	// PageModelEgressByAuthority pages one host:port authority's latest state
+	// per terminal and returns whole-authority aggregates. A terminal is
+	// (endpoint_id, agent_product); one terminal can report several URL paths,
+	// but only its newest row is counted or returned.
+	PageModelEgressByAuthority(ctx context.Context, orgID, host string, port, offset, limit int) ([]ModelEgressRecord, ModelEgressAuthorityAggregate, error)
 	// SummarizeModelEgress counts rows by expected action and enforcement
 	// evidence, plus per-layer state counts.
 	SummarizeModelEgress(ctx context.Context, orgID string) (ModelEgressSummary, error)
@@ -49,6 +54,43 @@ type ModelEgressLayerSummary struct {
 	Partial     int64  `json:"partial"`
 	Failed      int64  `json:"failed"`
 	Unsupported int64  `json:"unsupported"`
+}
+
+// ModelEgressDeliveryCounts counts distinct terminals by delivery state.
+type ModelEgressDeliveryCounts struct {
+	Delivered     int `json:"delivered"`
+	Withheld      int `json:"withheld"`
+	NotApplicable int `json:"not_applicable"`
+	Unknown       int `json:"unknown"`
+}
+
+// ModelEgressExecutionCounts counts distinct terminals by observed execution
+// evidence. NoEvidence includes withheld terminals and rows without an
+// expectation; it is not a security verdict.
+type ModelEgressExecutionCounts struct {
+	Blocked    int `json:"blocked"`
+	Unenforced int `json:"unenforced"`
+	Observe    int `json:"observe"`
+	Allowed    int `json:"allowed"`
+	NoEvidence int `json:"no_evidence"`
+}
+
+// ModelEgressVersionCount is one terminal policy version and its terminal
+// count.
+type ModelEgressVersionCount struct {
+	Version string `json:"version"`
+	Count   int    `json:"count"`
+}
+
+// ModelEgressAuthorityAggregate is whole-authority evidence across all pages.
+type ModelEgressAuthorityAggregate struct {
+	// EndpointCount counts distinct terminals; RowCount counts raw egress rows
+	// (one per terminal and canonical URL path).
+	EndpointCount  int                        `json:"endpoint_count"`
+	RowCount       int                        `json:"row_count"`
+	Delivery       ModelEgressDeliveryCounts  `json:"delivery"`
+	Execution      ModelEgressExecutionCounts `json:"execution"`
+	PolicyVersions []ModelEgressVersionCount  `json:"policy_versions"`
 }
 
 // ModelEgressSummary is the organization-wide egress status overview.

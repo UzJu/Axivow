@@ -1,7 +1,6 @@
 package httptransport
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -24,9 +23,24 @@ type egressPolicyResponse struct {
 	Status     string              `json:"status"`
 	Mode       string              `json:"mode"`
 	Policy     policy.EgressPolicy `json:"policy"`
+	// PublishedRevision is the revision agents currently receive. Revision is
+	// the organization's latest revision and may be an unpublished draft.
+	PublishedRevision int                    `json:"published_revision"`
+	Published         *egressPublishedPolicy `json:"published,omitempty"`
 	// YAML is the canonical document the console edits. It is rendered from the
 	// default policy when the organization never saved one.
 	YAML string `json:"yaml"`
+}
+
+// egressPublishedPolicy is the published document a console diffs a draft
+// against. It is omitted when the policy was never published.
+type egressPublishedPolicy struct {
+	Revision int                 `json:"revision"`
+	Hash     string              `json:"hash"`
+	Status   string              `json:"status"`
+	Mode     string              `json:"mode"`
+	Policy   policy.EgressPolicy `json:"policy"`
+	YAML     string              `json:"yaml"`
 }
 
 func (s *server) loadEgressPolicy(r *http.Request) (policy.Policy, policy.Revision, policy.EgressPolicy, error) {
@@ -55,6 +69,7 @@ func (s *server) loadEgressPolicy(r *http.Request) (policy.Policy, policy.Revisi
 // handleGetEgressPolicy returns the current draft/revision. An organization
 // that never saved one receives the built-in allow-nothing default.
 func (s *server) handleGetEgressPolicy(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
 	pol, rev, doc, err := s.loadEgressPolicy(r)
 	if err != nil && !errors.Is(err, policy.ErrNotFound) {
 		writeError(w, r, http.StatusInternalServerError, "invalid_policy", "解析模型地址访问控制策略失败")
@@ -75,12 +90,46 @@ func (s *server) handleGetEgressPolicy(w http.ResponseWriter, r *http.Request) {
 	if rev.Revision > 0 {
 		resp.Revision = rev.Revision
 		resp.Hash = rev.Hash
-		resp.YAML = rev.PolicyYAML
 	}
-	if resp.YAML == "" {
-		if rendered, err := policy.RenderEgressPolicy(doc); err == nil {
-			resp.YAML = rendered
+	if pol.ID != "" {
+		published, ok, err := s.policies.PublishedRevision(r.Context(), p.User.OrganizationID, pol.ID)
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "internal_error", "查询已发布模型地址访问控制策略失败")
+			return
 		}
+		if ok {
+			publishedDoc, err := policy.ParseEgressPolicy(published.PolicyYAML)
+			if err != nil {
+				writeError(w, r, http.StatusInternalServerError, "invalid_policy", "解析已发布模型地址访问控制策略失败")
+				return
+			}
+			publishedDoc = publishedDoc.Normalize()
+			mode := policy.ModeObserve
+			if published.Status == policy.StatusBlockPublished {
+				mode = policy.ModeBlock
+			}
+			rendered, err := policy.RenderEgressPolicy(publishedDoc)
+			if err != nil {
+				writeError(w, r, http.StatusInternalServerError, "invalid_policy", "渲染已发布模型地址访问控制策略失败")
+				return
+			}
+			resp.PublishedRevision = published.Revision
+			resp.Published = &egressPublishedPolicy{
+				Revision: published.Revision,
+				Hash:     published.Hash,
+				Status:   string(published.Status),
+				Mode:     string(mode),
+				Policy:   publishedDoc,
+				YAML:     rendered,
+			}
+		}
+	}
+	// 渲染规范化后的文档而不是回放存储原文：旧修订中的层级 observe 已归并为
+	// off，控制台不应再看到这个已移除的中间态。
+	if rendered, err := policy.RenderEgressPolicy(doc); err == nil {
+		resp.YAML = rendered
+	} else {
+		resp.YAML = rev.PolicyYAML
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -230,17 +279,9 @@ func (s *server) handlePublishEgressPolicy(w http.ResponseWriter, r *http.Reques
 			writeError(w, r, http.StatusForbidden, "egress_permission_denied", "没有发布阻断策略的权限")
 			return
 		}
-		capable, err := s.egressCapableEndpointExists(r.Context(), p.User.OrganizationID)
-		if err != nil {
-			writeError(w, r, http.StatusInternalServerError, "internal_error", "查询端点出口能力失败")
-			return
-		}
-		if !capable {
-			// 没有任何端点能消费 egress 策略时，后端不会把 egress 段下发给它，
-			// 发布阻断只会让控制台显示"已发布·阻断"而端点什么都没收到。
-			writeError(w, r, http.StatusUnprocessableEntity, "egress_withheld", "当前没有端点声明可执行模型地址出口策略；请先在端点启用 runtime.egress.verified 并重启 Agent")
-			return
-		}
+		// 端点是否已声明可执行 egress 只决定下发状态，不决定能否发布：
+		// 未声明支持的端点由投递层标记 withheld，控制台按端点汇总显示
+		// “未下发”，端点启用 runtime.egress.verified 后自动转为已下发。
 	} else if !identity.HasPermission(p.User.Role, identity.PermPoliciesPublishObserve) {
 		writeError(w, r, http.StatusForbidden, "egress_permission_denied", "没有发布观察策略的权限")
 		return
@@ -305,15 +346,7 @@ func (s *server) handleRollbackEgressPolicy(w http.ResponseWriter, r *http.Reque
 			writeError(w, r, http.StatusForbidden, "egress_permission_denied", "没有发布阻断策略的权限")
 			return
 		}
-		capable, err := s.egressCapableEndpointExists(r.Context(), p.User.OrganizationID)
-		if err != nil {
-			writeError(w, r, http.StatusInternalServerError, "internal_error", "查询端点出口能力失败")
-			return
-		}
-		if !capable {
-			writeError(w, r, http.StatusUnprocessableEntity, "egress_withheld", "当前没有端点声明可执行模型地址出口策略；请先在端点启用 runtime.egress.verified 并重启 Agent")
-			return
-		}
+		// 与 publish 一致：端点能力只影响下发状态（withheld），不阻止回滚发布。
 	} else if !identity.HasPermission(p.User.Role, identity.PermPoliciesPublishObserve) {
 		writeError(w, r, http.StatusForbidden, "egress_permission_denied", "没有发布观察策略的权限")
 		return
@@ -382,24 +415,4 @@ func (s *server) handleValidateEgressPolicy(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, egressPolicyValidateResponse{Valid: true, Policy: doc, HasBlock: doc.HasBlock(), YAML: rendered})
-}
-
-// egressCapabilityCounter 由支持按能力计数的端点存储实现。未实现时保持原有
-// 发布行为，避免测试替身或旧部署被新增校验打断。
-type egressCapabilityCounter interface {
-	CountEndpointsWithCapability(ctx context.Context, orgID, capability, state string) (int, error)
-}
-
-// egressCapableEndpointExists reports whether at least one endpoint in the
-// organization reports the egress policy capability as supported.
-func (s *server) egressCapableEndpointExists(ctx context.Context, orgID string) (bool, error) {
-	counter, ok := s.inventory.(egressCapabilityCounter)
-	if !ok {
-		return true, nil
-	}
-	count, err := counter.CountEndpointsWithCapability(ctx, orgID, "policy:egress:v1", "supported")
-	if err != nil {
-		return false, err
-	}
-	return count > 0, nil
 }

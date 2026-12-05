@@ -74,10 +74,12 @@ func TestParseSensitiveEventPage(t *testing.T) {
 // fakeSensitivePolicyStore 只实现敏感防护 GET/PUT 用到的策略存储方法。
 type fakeSensitivePolicyStore struct {
 	policy.Store
-	pol       policy.Policy
-	revisions map[int]policy.Revision
-	created   bool
-	saved     policy.Revision
+	pol              policy.Policy
+	revisions        map[int]policy.Revision
+	created          bool
+	saved            policy.Revision
+	publishedYAML    string
+	publishedVersion string
 }
 
 func (f *fakeSensitivePolicyStore) GetPolicyByCategory(_ context.Context, _, _ string) (policy.Policy, error) {
@@ -104,6 +106,13 @@ func (f *fakeSensitivePolicyStore) GetRevision(_ context.Context, _, _ string, r
 		return policy.Revision{}, policy.ErrNotFound
 	}
 	return rev, nil
+}
+
+func (f *fakeSensitivePolicyStore) PublishedSensitivePolicy(_ context.Context, _ string) (string, string, bool, error) {
+	if f.publishedYAML == "" {
+		return "", "", false, nil
+	}
+	return f.publishedYAML, f.publishedVersion, true, nil
 }
 
 func sensitiveProtectionRequest(method, body string) *http.Request {
@@ -365,5 +374,73 @@ func TestSensitiveProtectionCaptureOriginalRoundTrip(t *testing.T) {
 	}
 	if capture, err := dlp.ParseCaptureOriginal(store.saved.PolicyYAML); err != nil || capture {
 		t.Fatalf("显式关闭后应为 false: capture=%v err=%v", capture, err)
+	}
+}
+
+// TestGetSensitiveProtectionReturnsPublishedSnapshot 证明 GET 同时返回当前草稿
+// （顶层字段）与最近一次发布的不可变快照，控制台据此展示“已发布”和“草稿”。
+func TestGetSensitiveProtectionReturnsPublishedSnapshot(t *testing.T) {
+	draftYAML := sensitiveRuleYAML(dlp.ModeObserve, "")
+	publishedYAML := `apiVersion: axivow/v1
+kind: RuntimePolicy
+metadata:
+  name: 敏感信息防护
+spec:
+  mode: block
+  captureOriginal: true
+  detectors:
+    - category: pii.email
+      pattern: '[a-z]+@[a-z]+\.[a-z]+'
+      validator: none
+      enabled: true
+  rules:
+    - id: block-emails
+      priority: 10
+      when:
+        event: UserPromptSubmit
+        field: prompt
+        detector: pii.email
+      then:
+        action: deny
+`
+	store := &fakeSensitivePolicyStore{
+		pol: policy.Policy{
+			ID: "p1", Name: "敏感信息防护", Category: policy.CategorySensitiveData,
+			Mode: policy.ModeBlock, Status: policy.StatusBlockPublished, CurrentRevision: 8,
+		},
+		revisions:        map[int]policy.Revision{8: {Revision: 8, PolicyYAML: draftYAML}},
+		publishedYAML:    publishedYAML,
+		publishedVersion: "7",
+	}
+	s := &server{policies: store}
+	rec := httptest.NewRecorder()
+	s.handleGetSensitiveProtection(rec, sensitiveProtectionRequest(http.MethodGet, ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var got sensitiveProtectionResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("解析 GET: %v", err)
+	}
+	if got.CurrentRevision != 8 || got.Mode != dlp.ModeObserve {
+		t.Fatalf("顶层应为草稿 revision=8/observe，实际 revision=%d mode=%q", got.CurrentRevision, got.Mode)
+	}
+	if got.Published == nil {
+		t.Fatal("GET 未返回已发布快照")
+	}
+	if got.Published.Revision != 7 || got.Published.Mode != dlp.ModeBlock {
+		t.Fatalf("已发布快照 = revision %d mode %q，期望 7/block", got.Published.Revision, got.Published.Mode)
+	}
+	if got.Published.Status != string(policy.StatusBlockPublished) {
+		t.Fatalf("已发布状态 = %q", got.Published.Status)
+	}
+	if !got.Published.CaptureOriginal {
+		t.Fatal("已发布快照应保留 capture_original=true")
+	}
+	if len(got.Published.Detectors) != 1 || len(got.Published.Rules) != 1 {
+		t.Fatalf("已发布快照 detectors=%d rules=%d", len(got.Published.Detectors), len(got.Published.Rules))
+	}
+	if got.Published.Rules[0].ID != "block-emails" {
+		t.Fatalf("已发布规则 = %q", got.Published.Rules[0].ID)
 	}
 }

@@ -193,7 +193,7 @@ export function SessionEventsView({ trace }: { trace: SessionTrace }) {
 export function SessionPolicyView({ trace }: { trace: SessionTrace }) {
   if (!trace.policy_decisions.length) {
     return (
-      <Empty description="该会话没有策略判定记录。Observe 模式只记录不改变行为。" />
+      <Empty description="该会话没有策略判定记录。观察模式只记录、不改变行为。" />
     );
   }
   return (

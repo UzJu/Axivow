@@ -65,6 +65,22 @@ type DepartmentRef struct {
 	Path []DepartmentPathNode `json:"path"`
 }
 
+// EndpointUpgrade is the endpoint's latest platform-initiated upgrade action,
+// including the progress stage the Agent reported. It stays attached after a
+// terminal outcome so the console can show the last attempt and its failure
+// reason until a newer upgrade action exists. Status is the control-action
+// lifecycle state (requested/dispatched/succeeded/failed/...); Stage/Outcome
+// are Agent-reported and may lag behind Status.
+type EndpointUpgrade struct {
+	ActionID      string     `json:"action_id"`
+	TargetVersion string     `json:"target_version"`
+	Status        string     `json:"status"`
+	Stage         string     `json:"stage,omitempty"`
+	Outcome       string     `json:"outcome,omitempty"`
+	Reason        string     `json:"reason,omitempty"`
+	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
+}
+
 // Endpoint is the device inventory domain object.
 type Endpoint struct {
 	ID             string         `json:"id"`
@@ -77,13 +93,17 @@ type Endpoint struct {
 	InstallationID string         `json:"installation_id"`
 	AgentVersion   string         `json:"agent_version"`
 	// TargetAgentVersion is the target version of this endpoint's current
-	// non-terminal upgrade plan target. Empty when no plan is in progress; it
-	// is never inferred from the running version.
-	TargetAgentVersion string     `json:"target_agent_version"`
-	PolicyVersion      string     `json:"policy_version"`
-	LastHeartbeatAt    *time.Time `json:"last_heartbeat_at"`
-	LastSeenAt         *time.Time `json:"last_seen_at"`
-	SpoolDepth         int64      `json:"spool_depth"`
+	// non-terminal upgrade plan target or its latest platform-initiated upgrade
+	// action. Empty when neither exists; it is never inferred from the running
+	// version.
+	TargetAgentVersion string `json:"target_agent_version"`
+	// Upgrade describes the latest platform-initiated upgrade action and the
+	// Agent-reported progress stage. Nil means the endpoint never had one.
+	Upgrade         *EndpointUpgrade `json:"upgrade,omitempty"`
+	PolicyVersion   string           `json:"policy_version"`
+	LastHeartbeatAt *time.Time       `json:"last_heartbeat_at"`
+	LastSeenAt      *time.Time       `json:"last_seen_at"`
+	SpoolDepth      int64            `json:"spool_depth"`
 	// Capabilities is the endpoint-reported capability matrix. It is omitted
 	// from list rows unless the caller explicitly requests it; detail responses
 	// carry it when the endpoint has reported any capability.

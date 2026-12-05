@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
@@ -84,5 +85,8 @@ func (s *server) handleGetAgentRelease(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("ETag", `"`+rel.FileSHA256+`"`)
 	w.Header().Set("Content-Disposition", `attachment; filename="`+rel.Artifact+`"`)
+	// ServeContent 不主动写 Content-Length：大文件会走 chunked，Agent 端
+	// 由于无法在写盘前锚定大小会拒绝升级。显式声明大小（与哈希校验一致）。
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 	http.ServeContent(w, r, rel.Artifact, info.ModTime(), f)
 }

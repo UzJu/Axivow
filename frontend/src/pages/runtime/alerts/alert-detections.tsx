@@ -1,4 +1,4 @@
-import { Table, Tag, Typography } from 'antd';
+import { Flex, Table, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import type {
   RuntimeAlert,
@@ -98,7 +98,7 @@ export default function AlertDetections({ alert }: { alert: RuntimeAlert }) {
     return <Typography.Text type="danger">{error}</Typography.Text>;
   }
   return (
-    <div className="alert-detail-stack">
+    <Flex vertical gap={24}>
       {items.length >= MAX_ITEMS ? (
         <Typography.Text type="secondary">
           后端最多返回最近 {MAX_ITEMS} 条检测记录，当前列表仅包含这 {MAX_ITEMS}{' '}
@@ -120,6 +120,6 @@ export default function AlertDetections({ alert }: { alert: RuntimeAlert }) {
         scroll={{ x: 840 }}
         locale={{ emptyText: '暂无检测历史' }}
       />
-    </div>
+    </Flex>
   );
 }

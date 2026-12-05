@@ -212,11 +212,32 @@ func ExtractFacts(sessionID string, events []runtime.StoredEvent, maxFacts int) 
 	}
 	var facts []Fact
 	var reasons []string
+	seenCalls := map[string]struct{}{}
+	seenResults := map[string]struct{}{}
 	for _, event := range events {
+		if isPostToolBatchEvent(event) {
+			batchFacts, batchReasons, handled := extractBatchFacts(sessionID, event, seenCalls, seenResults)
+			if !handled {
+				reasons = appendUniqueString(reasons, "posttoolbatch_without_tool_calls")
+				continue
+			}
+			for _, reason := range batchReasons {
+				reasons = appendUniqueString(reasons, reason)
+			}
+			trackToolIDs(batchFacts, seenCalls, seenResults)
+			for _, fact := range batchFacts {
+				facts = append(facts, fact)
+				if len(facts) >= maxFacts {
+					return facts, appendUniqueString(reasons, "fact_budget_cap")
+				}
+			}
+			continue
+		}
 		extracted, reason := ExtractFact(sessionID, event)
 		if reason != "" {
 			reasons = appendUniqueString(reasons, reason)
 		}
+		trackToolIDs(extracted, seenCalls, seenResults)
 		for _, fact := range extracted {
 			facts = append(facts, fact)
 			if len(facts) >= maxFacts {
@@ -237,6 +258,9 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 	if kind == "" {
 		return nil, reason
 	}
+	// 助手输出与工具结果共用 FactToolResult；这里按分类时的 actor 固定区分，
+	// 避免后面的 MCP 升级把工具结果误判成助手输出。
+	assistantOutput := kind == FactToolResult && actor == ActorAgent
 	fact := Fact{
 		SchemaVersion: FactSchemaVersion,
 		ID:            FactID(sessionID, event.EventID, kind),
@@ -304,7 +328,10 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 
 	// Prompt / assistant final text. The adapter reports these as normalized
 	// fields; assistant text is never fused with the user's stated intent.
-	prompt := firstString(fields, "prompt", "message", "content", "text", "input_text", "output")
+	// last_assistant_message (Stop/SubagentStop) and messages (agent_end) are
+	// the turn-final assistant text in their native events.
+	prompt := firstString(fields, "prompt", "message", "content", "text", "input_text", "output",
+		"last_assistant_message", "messages")
 	if kind == FactPrompt {
 		fact.Data.Excerpt = boundText(prompt, 2000)
 		if prompt == "" {
@@ -352,8 +379,10 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 				fact.Coverage.TruncationReasons = appendUniqueString(fact.Coverage.TruncationReasons, "tool_result_cap")
 			}
 			fact.Coverage.Fields["tool_result_text"] = "excerpt_included"
-		} else if kind == FactToolResult {
+		} else if kind == FactToolResult && !assistantOutput {
 			// observed 不等于正文可见：工具结果事件存在但没有正文时显式声明缺口。
+			// 助手输出复用 FactToolResult（ActorAgent），但它不是工具结果，不能
+			// 声明该缺口；MCP 工具结果在下面仍按工具结果处理。
 			fact.Coverage.State = CoveragePartial
 			fact.Coverage.Missing = appendUniqueString(fact.Coverage.Missing, "tool_result_text")
 		}
@@ -368,7 +397,7 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 	}
 
 	// Paths and URLs are extracted from every string-like tool input/output.
-	for _, value := range []string{firstString(fields, "cwd"), firstMapString(input, "file_path"), firstMapString(input, "path")} {
+	for _, value := range []string{firstString(fields, "cwd"), firstString(fields, "file_path"), firstMapString(input, "file_path"), firstMapString(input, "path")} {
 		if value != "" {
 			fact.Data.Paths = appendUniqueString(fact.Data.Paths, boundText(value, 1024))
 		}

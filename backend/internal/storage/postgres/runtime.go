@@ -703,6 +703,22 @@ FROM control_actions WHERE organization_id = $1 AND id = $2`, orgID, actionID))
 	return a, err
 }
 
+// ActionByIdempotencyKey returns the action stored under an idempotency key in
+// the organization. Idempotency keys are globally unique, so the organization
+// scope only prevents returning another tenant's row.
+func (s *Store) ActionByIdempotencyKey(ctx context.Context, orgID, key string) (runtime.Action, error) {
+	if key == "" {
+		return runtime.Action{}, runtime.ErrNotFound
+	}
+	a, err := scanAction(s.pool.QueryRow(ctx, `
+SELECT `+actionColumns+`
+FROM control_actions WHERE organization_id = $1 AND idempotency_key = $2`, orgID, key))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return runtime.Action{}, runtime.ErrNotFound
+	}
+	return a, err
+}
+
 func (s *Store) ListActions(ctx context.Context, orgID, cursor string, limit int) ([]runtime.Action, string, error) {
 	if limit <= 0 {
 		limit = 50
@@ -744,17 +760,59 @@ FROM control_actions WHERE organization_id = $1`
 // UpdateActionStatus keeps the legacy per-report API but routes it through the
 // state machine: the current status is loaded first and the transition is
 // applied transactionally. It never performs an unconditional UPDATE.
+//
+// The read outside the transition's row lock can go stale: the delivery loop
+// may mark the same action dispatched between the read and the CAS. A stale
+// expectation is retried with a fresh read instead of surfacing a conflict to
+// the Agent stream; a transition the state machine really rejects still fails.
 func (s *Store) UpdateActionStatus(ctx context.Context, orgID, actionID string, status runtime.ActionStatus, reason string) (runtime.Action, error) {
-	current, err := s.GetAction(ctx, orgID, actionID)
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		current, err := s.GetAction(ctx, orgID, actionID)
+		if err != nil {
+			return runtime.Action{}, err
+		}
+		updated, err := s.TransitionAction(ctx, orgID, actionID, current.Status, status, "system", "", reason, nil)
+		if err == nil {
+			return updated, nil
+		}
+		if !errors.Is(err, runtime.ErrActionStateConflict) {
+			return runtime.Action{}, err
+		}
+		lastErr = err
+	}
+	return runtime.Action{}, lastErr
+}
+
+// RecordActionEvidence merges Agent-reported progress evidence into
+// result_evidence without changing the action status. It lets the console show
+// in-flight stages (for example an upgrade that is downloading or applying)
+// before the terminal outcome arrives. The merge keeps earlier keys so a later
+// report does not erase delivered_at-style evidence written by other paths.
+func (s *Store) RecordActionEvidence(ctx context.Context, orgID, actionID string, evidence map[string]any) (runtime.Action, error) {
+	data, err := actionEvidenceJSON(evidence)
 	if err != nil {
 		return runtime.Action{}, err
 	}
-	return s.TransitionAction(ctx, orgID, actionID, current.Status, status, "system", "", reason, nil)
+	if data == nil {
+		return s.GetAction(ctx, orgID, actionID)
+	}
+	tag, err := s.pool.Exec(ctx, `
+UPDATE control_actions
+SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || $3::jsonb,
+    updated_at = now()
+WHERE organization_id = $1 AND id = $2`, orgID, actionID, string(data))
+	if err != nil {
+		return runtime.Action{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		return runtime.Action{}, runtime.ErrNotFound
+	}
+	return s.GetAction(ctx, orgID, actionID)
 }
 
 func (s *Store) PendingActionsForEndpoint(ctx context.Context, orgID, endpointID string) ([]runtime.Action, error) {
-	// Only dispatchable states are delivered. pending_approval must stay queued
-	// until an approval grant moves it to approved.
+	// Only dispatchable states are delivered.
 	//
 	// The action target is resolved against this endpoint without trusting the
 	// row's own claim: endpoint targets match the endpoint id, session targets

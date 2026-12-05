@@ -75,6 +75,9 @@ body,
     margin-inline-start: 10px;
     font-size: 20px;
     line-height: 32px;
+    // ProLayout 的淡入关键帧与 antd Badge 的 antBadgeLoadingCircle 重名，
+    // 实际命中旋转 360°；标题只需要正常显示。
+    animation: none;
   }
 }
 
@@ -119,52 +122,83 @@ ol {
 
 /* ── 登录页：边界检查点 ───────────────────────────────────────────── */
 .login-shell {
-  display: grid;
-  grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+  position: relative;
   min-height: 100vh;
-  background: #f7f8fb;
+  overflow: hidden;
+  background: #0b1633;
+}
+
+.login-shell__scan {
+  z-index: 0;
+}
+
+/* 均匀压暗整张背景，不产生可感知的遮罩边缘 */
+.login-shell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: rgba(8, 17, 40, 0.22);
+}
+
+.login-layout {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 420px;
+  gap: 48px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1120px;
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: 0 40px;
 }
 
 .login-intro {
   position: relative;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  padding: 56px 64px;
-  overflow: hidden;
+  justify-content: center;
+  padding: 56px 0;
   color: #fff;
-  background:
-    radial-gradient(680px 420px at 12% 8%, rgba(46, 59, 255, 0.28), transparent 62%),
-    radial-gradient(520px 360px at 88% 100%, rgba(63, 224, 197, 0.18), transparent 60%),
-    #0b1633;
 }
 
-.login-intro::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background-image: radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px);
-  background-size: 26px 26px;
-  mask-image: linear-gradient(115deg, rgba(0, 0, 0, 0.9), transparent 62%);
+@keyframes login-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .login-brand {
-  position: relative;
-  z-index: 1;
+  position: absolute;
+  top: 36px;
+  left: 44px;
+  z-index: 2;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
+  color: #fff;
+  animation: login-rise 0.5s ease-out both;
 }
 
 .login-brand__mark {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  box-shadow:
+    0 0 0 1px rgba(96, 150, 255, 0.32),
+    0 8px 20px rgba(0, 0, 0, 0.35);
 }
 
 .login-brand__name {
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 600;
   letter-spacing: -0.01em;
 }
@@ -173,6 +207,7 @@ ol {
   position: relative;
   z-index: 1;
   max-width: 580px;
+  animation: login-rise 0.6s 0.08s ease-out both;
 }
 
 .login-eyebrow {
@@ -180,7 +215,7 @@ ol {
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.2em;
-  color: #3fe0c5;
+  color: #7db4ff;
 }
 
 .login-headline {
@@ -192,11 +227,12 @@ ol {
 }
 
 .login-subline {
-  max-width: 470px;
+  max-width: 560px;
   margin: 0;
   font-size: 14px;
   line-height: 1.75;
   color: rgba(255, 255, 255, 0.64);
+  text-wrap: pretty;
 }
 
 .login-trace {
@@ -230,7 +266,7 @@ ol {
 }
 
 .trace-node {
-  fill: #3fe0c5;
+  fill: #5b8cff;
 }
 
 .trace-node--observe {
@@ -265,76 +301,124 @@ ol {
   .trace-line--observe {
     animation: none;
   }
+
+  .login-brand,
+  .login-intro__body,
+  .login-intro__foot,
+  .login-form {
+    animation: none;
+  }
 }
 
 .login-intro__foot {
-  position: relative;
-  z-index: 1;
-  margin: 0;
+  margin: 36px 0 0;
   font-size: 12px;
   letter-spacing: 0.04em;
   color: rgba(255, 255, 255, 0.38);
+  animation: login-rise 0.6s 0.16s ease-out both;
 }
 
 .login-panel {
+  position: relative;
   display: grid;
   place-items: center;
-  padding: 48px 28px;
+  padding: 48px 0;
 }
 
 .login-form {
+  position: relative;
   width: 100%;
-  max-width: 372px;
+  max-width: 420px;
+  padding: 40px 36px 34px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: 20px;
+  background: rgba(250, 251, 253, 0.96);
+  box-shadow:
+    0 30px 70px rgba(2, 8, 26, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  backdrop-filter: blur(16px);
+  animation: login-rise 0.5s 0.12s ease-out both;
+}
+
+.login-form::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 10%;
+  width: 80%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, #5b8cff, transparent);
 }
 
 .login-form__title {
-  margin: 0 0 8px;
-  font-size: 24px;
+  margin: 0 0 6px;
+  font-size: 26px;
   font-weight: 600;
   letter-spacing: -0.01em;
   color: #0b1633;
 }
 
-.login-form__hint {
-  margin: 0 0 28px;
-  font-size: 13px;
-  line-height: 1.7;
-  color: #5a6478;
+.login-form__slogan {
+  margin: 0 0 30px;
+  font-size: 14px;
+  line-height: 1.6;
+  letter-spacing: 0.06em;
+  color: #6b7a99;
 }
 
 .login-form .ant-form-item-label > label {
   font-size: 13px;
-  color: #3a4459;
+  color: #445066;
 }
 
 .login-form .ant-input-affix-wrapper-lg {
-  border-radius: 8px;
+  min-height: 46px;
+  border-radius: 10px;
+  font-size: 15px;
 }
 
 .login-form .ant-btn-lg {
-  height: 44px;
-  border-radius: 8px;
+  height: 46px;
+  border-radius: 10px;
+  font-size: 15px;
   font-weight: 500;
+  box-shadow: 0 8px 20px rgba(59, 130, 246, 0.24);
 }
 
-.login-form__foot {
-  margin: 18px 0 0;
-  font-size: 12px;
-  line-height: 1.7;
-  color: #8a93a6;
+.login-form .ant-btn-primary:not(:disabled):hover {
+  box-shadow: 0 10px 26px rgba(59, 130, 246, 0.32);
 }
 
 @media (max-width: 880px) {
-  .login-shell {
+  .login-layout {
     grid-template-columns: 1fr;
+    gap: 0;
+    padding: 0 24px;
+  }
+
+  .login-brand {
+    top: 20px;
+    left: 20px;
+    gap: 10px;
+  }
+
+  .login-brand__mark {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+  }
+
+  .login-brand__name {
+    font-size: 19px;
   }
 
   .login-intro {
-    padding: 32px 28px 28px;
+    padding: 88px 4px 24px;
   }
 
   .login-intro__body {
-    margin-top: 28px;
+    margin-top: 0;
   }
 
   .login-headline {
@@ -348,7 +432,12 @@ ol {
   }
 
   .login-panel {
-    padding: 32px 24px 56px;
+    padding: 0 0 40px;
+  }
+
+  .login-form {
+    padding: 28px 22px 24px;
+    border-radius: 16px;
   }
 }
 

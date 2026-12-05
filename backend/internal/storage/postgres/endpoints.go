@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -29,7 +30,20 @@ LEFT JOIN LATERAL (
       AND r.status IN ('active','paused')
     ORDER BY t.updated_at DESC, t.id DESC
     LIMIT 1
-) tv ON true`
+) tv ON true
+LEFT JOIN LATERAL (
+    SELECT a.id, a.status,
+           COALESCE(NULLIF(a.parameters->>'release_version', ''), a.reason) AS target_version,
+           COALESCE(a.result_evidence, '{}'::jsonb) AS result_evidence,
+           a.updated_at
+    FROM control_actions a
+    WHERE a.organization_id = e.organization_id
+      AND a.type = 'upgrade'
+      AND a.target_type = 'endpoint'
+      AND a.target_id = e.id::text
+    ORDER BY a.created_at DESC
+    LIMIT 1
+) up ON true`
 
 // endpointSelect loads the full row including the capability matrix. The
 // matrix holds hundreds of entries per endpoint, so list responses use
@@ -37,26 +51,69 @@ LEFT JOIN LATERAL (
 const endpointSelect = `
 SELECT e.id, e.organization_id, e.hostname, e.os, e.architecture, e.group_id, e.status,
        e.policy_version, e.spool_depth, e.last_heartbeat_at, e.last_seen_at, e.created_at, e.capabilities,
-       COALESCE(i.installation_id, ''), COALESCE(i.agent_version, ''), COALESCE(tv.target_version, ''),
-       e.owner_name, e.owner_account` + endpointFrom
+       COALESCE(i.installation_id, ''), COALESCE(i.agent_version, ''),
+       COALESCE(tv.target_version, NULLIF(up.target_version, ''), ''),
+       e.owner_name, e.owner_account,
+       COALESCE(up.id::text, ''), COALESCE(up.status, ''), up.result_evidence, up.updated_at,
+       COALESCE(up.target_version, '')` + endpointFrom
 
 // endpointSummarySelect returns the same row without e.capabilities, so the
 // console list neither transfers nor parses the stored JSON matrix.
 const endpointSummarySelect = `
 SELECT e.id, e.organization_id, e.hostname, e.os, e.architecture, e.group_id, e.status,
        e.policy_version, e.spool_depth, e.last_heartbeat_at, e.last_seen_at, e.created_at,
-       COALESCE(i.installation_id, ''), COALESCE(i.agent_version, ''), COALESCE(tv.target_version, ''),
-       e.owner_name, e.owner_account` + endpointFrom
+       COALESCE(i.installation_id, ''), COALESCE(i.agent_version, ''),
+       COALESCE(tv.target_version, NULLIF(up.target_version, ''), ''),
+       e.owner_name, e.owner_account,
+       COALESCE(up.id::text, ''), COALESCE(up.status, ''), up.result_evidence, up.updated_at,
+       COALESCE(up.target_version, '')` + endpointFrom
+
+// decodeUpgradeEvidence extracts the Agent-reported progress fields stored in
+// control_actions.result_evidence. Unknown shapes are treated as absent.
+func decodeUpgradeEvidence(raw []byte) (stage, outcome, reason string) {
+	if len(raw) == 0 {
+		return "", "", ""
+	}
+	var evidence map[string]any
+	if err := json.Unmarshal(raw, &evidence); err != nil {
+		return "", "", ""
+	}
+	stage, _ = evidence["stage"].(string)
+	outcome, _ = evidence["outcome"].(string)
+	reason, _ = evidence["reason"].(string)
+	return stage, outcome, reason
+}
+
+// endpointUpgradeFromScan fills the latest upgrade action decoration, if any.
+func endpointUpgradeFromScan(targetVersion, actionID, status string, evidence []byte, updatedAt *time.Time) *inventory.EndpointUpgrade {
+	if actionID == "" && status == "" {
+		return nil
+	}
+	stage, outcome, reason := decodeUpgradeEvidence(evidence)
+	return &inventory.EndpointUpgrade{
+		ActionID:      actionID,
+		TargetVersion: targetVersion,
+		Status:        status,
+		Stage:         stage,
+		Outcome:       outcome,
+		Reason:        reason,
+		UpdatedAt:     updatedAt,
+	}
+}
 
 func scanEndpoint(row rowScanner) (inventory.Endpoint, error) {
 	var e inventory.Endpoint
 	var caps []byte
 	var ownerName, ownerAccount string
+	var upgradeActionID, upgradeStatus, upgradeTargetVersion string
+	var upgradeEvidence []byte
+	var upgradeUpdatedAt *time.Time
 	err := row.Scan(
 		&e.ID, &e.OrganizationID, &e.Hostname, &e.OS, &e.Architecture, &e.GroupID,
 		&e.Status, &e.PolicyVersion, &e.SpoolDepth, &e.LastHeartbeatAt, &e.LastSeenAt, &e.CreatedAt, &caps,
 		&e.InstallationID, &e.AgentVersion, &e.TargetAgentVersion,
 		&ownerName, &ownerAccount,
+		&upgradeActionID, &upgradeStatus, &upgradeEvidence, &upgradeUpdatedAt, &upgradeTargetVersion,
 	)
 	if err == nil && len(caps) > 0 {
 		_ = json.Unmarshal(caps, &e.Capabilities)
@@ -67,6 +124,9 @@ func scanEndpoint(row rowScanner) (inventory.Endpoint, error) {
 	if ownerName != "" {
 		e.Owner = &inventory.EndpointOwner{Name: ownerName, Account: ownerAccount}
 	}
+	if err == nil {
+		e.Upgrade = endpointUpgradeFromScan(upgradeTargetVersion, upgradeActionID, upgradeStatus, upgradeEvidence, upgradeUpdatedAt)
+	}
 	return e, err
 }
 
@@ -76,14 +136,21 @@ func scanEndpoint(row rowScanner) (inventory.Endpoint, error) {
 func scanEndpointSummary(row rowScanner) (inventory.Endpoint, error) {
 	var e inventory.Endpoint
 	var ownerName, ownerAccount string
+	var upgradeActionID, upgradeStatus, upgradeTargetVersion string
+	var upgradeEvidence []byte
+	var upgradeUpdatedAt *time.Time
 	err := row.Scan(
 		&e.ID, &e.OrganizationID, &e.Hostname, &e.OS, &e.Architecture, &e.GroupID,
 		&e.Status, &e.PolicyVersion, &e.SpoolDepth, &e.LastHeartbeatAt, &e.LastSeenAt, &e.CreatedAt,
 		&e.InstallationID, &e.AgentVersion, &e.TargetAgentVersion,
 		&ownerName, &ownerAccount,
+		&upgradeActionID, &upgradeStatus, &upgradeEvidence, &upgradeUpdatedAt, &upgradeTargetVersion,
 	)
 	if ownerName != "" {
 		e.Owner = &inventory.EndpointOwner{Name: ownerName, Account: ownerAccount}
+	}
+	if err == nil {
+		e.Upgrade = endpointUpgradeFromScan(upgradeTargetVersion, upgradeActionID, upgradeStatus, upgradeEvidence, upgradeUpdatedAt)
 	}
 	return e, err
 }

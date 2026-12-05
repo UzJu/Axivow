@@ -58,7 +58,9 @@ export function toolResultText(event?: TraceEvent): string {
   // 不同产品对工具结果使用不同别名：Claude 用 tool_response，DSH 用
   // tool_result。两者同等处理，不能因为命名不同把结果误报成“未采集”。
   const response =
-    fields.tool_response !== undefined ? fields.tool_response : fields.tool_result;
+    fields.tool_response !== undefined
+      ? fields.tool_response
+      : fields.tool_result;
   if (typeof response === 'string') return response;
   if (typeof response === 'number' || typeof response === 'boolean') {
     return String(response);
@@ -99,7 +101,11 @@ function toolStatusOf(event: TraceEvent): ToolStatus {
   const status = textValue(fields.tool_status).toLowerCase();
   if (status === 'ok') return 'ok';
   if (status === 'error' || status === 'failed') return 'error';
-  if (status === 'interrupted' || status === 'cancelled' || status === 'canceled') {
+  if (
+    status === 'interrupted' ||
+    status === 'cancelled' ||
+    status === 'canceled'
+  ) {
     return 'interrupted';
   }
   if (fields.interrupted === true || fields.is_interrupt === true) {
@@ -124,7 +130,9 @@ function contentRestricted(
   const hasResult =
     'tool_response' in fields || 'tool_result' in fields || 'output' in fields;
   return (
-    !hasResult && !('tool_input' in fields) && typeof fields.tool_name === 'string'
+    !hasResult &&
+    !('tool_input' in fields) &&
+    typeof fields.tool_name === 'string'
   );
 }
 

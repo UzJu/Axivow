@@ -339,6 +339,7 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/mcp-tools", s.wrap(s.handleListMCPTools, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/model-endpoints", s.wrap(s.handleListModelUsage, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/model-endpoints/addresses", s.wrap(s.handleListModelAddresses, identity.PermAssetsRead))
+	mux.Handle("GET /api/v1/model-endpoints/addresses/evidence", s.wrap(s.handleListModelAddressEvidence, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/model-endpoints/address-summary", s.wrap(s.handleModelAddressSummary, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/model-endpoints/egress-summary", s.wrap(s.handleEgressSummary, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/model-endpoints/{key}/endpoints", s.wrap(s.handleListModelUsageObservations, identity.PermAssetsRead))
