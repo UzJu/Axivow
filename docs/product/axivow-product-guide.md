@@ -38,7 +38,7 @@ Axivow 是面向 AI Agent 生态的统一安全平台，保护 Agent、Skill、M
 
 ## 5. AI BOM（资产发现与治理）
 
-AI BOM 下设五个并列入口：终端、AI Agent、Skill、MCP、AI 模型。终端视角看电脑拥有哪些 Agent 与组件；AI Agent 以产品为中心查看实例、组件和所在电脑；Skill/MCP 是可反查使用方的组件目录；AI 模型从地址视角汇总模型端点与访问状态。
+AI BOM 下设六个并列入口：终端、Agent 发布、AI Agent、Skill、MCP、AI 模型。终端视角看电脑拥有哪些 Agent 与组件；AI Agent 以产品为中心查看实例、组件和所在电脑；Skill/MCP 是可反查使用方的组件目录；AI 模型从地址视角汇总模型端点与访问状态。
 
 ### 5.1 终端资产
 
