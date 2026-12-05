@@ -20,7 +20,6 @@ export const actionStateMeta: Record<
   { label: string; tone: StatusTone }
 > = {
   requested: { label: '已请求', tone: 'info' },
-  pending_approval: { label: '等待审批', tone: 'warning' },
   approved: { label: '已批准', tone: 'info' },
   dispatched: { label: '已下发', tone: 'processing' },
   acknowledged: { label: '已确认', tone: 'info' },
@@ -34,7 +33,6 @@ export const actionStateMeta: Record<
   recovering: { label: '恢复中', tone: 'processing' },
   recovered: { label: '已恢复', tone: 'success' },
   verified: { label: '已验证', tone: 'success' },
-  denied: { label: '已拒绝', tone: 'error' },
   cancelled: { label: '已取消', tone: 'default' },
   // 早期端点返回的别名。
   authorized: { label: '已批准', tone: 'info' },
@@ -83,7 +81,6 @@ export function actionTypeLabelOf(type: string) {
 /** Cancel 只适用于仍可转移到 cancelled 的状态；executing/终态由后端拒绝。 */
 const cancellableStates = new Set([
   'requested',
-  'pending_approval',
   'approved',
   // 早期端点把 authorized 作为 approved 的别名。
   'authorized',

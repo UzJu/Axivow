@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/assessment"
 	"github.com/UzJu/Axivow/backend/internal/audit"
 	"github.com/UzJu/Axivow/backend/internal/authorization"
@@ -18,7 +17,6 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/policy"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
-	"github.com/UzJu/Axivow/backend/internal/toolgrant"
 )
 
 // Options carries the dependencies and bounded session/auth parameters the
@@ -34,8 +32,6 @@ type Options struct {
 	ModelUsage        inventory.ModelUsageStore
 	ModelEgress       inventory.ModelEgressStore
 	Policies          policy.Store
-	Approvals         approval.Service
-	ToolGrants        toolgrant.Service
 	// Delegations 是多 Agent 委派授权注册表；nil 时不注册委派路由。
 	Delegations authorization.DelegationService
 	Actions     *runtime.ActionService
@@ -108,8 +104,6 @@ type server struct {
 	modelUsage                 inventory.ModelUsageStore
 	modelEgress                inventory.ModelEgressStore
 	policies                   policy.Store
-	approvals                  approval.Service
-	toolGrants                 toolgrant.Service
 	delegations                authorization.DelegationService
 	actions                    *runtime.ActionService
 	runtime                    runtime.Store
@@ -207,8 +201,6 @@ func NewRouter(opts Options) http.Handler {
 		modelUsage:                 opts.ModelUsage,
 		modelEgress:                opts.ModelEgress,
 		policies:                   opts.Policies,
-		approvals:                  opts.Approvals,
-		toolGrants:                 opts.ToolGrants,
 		delegations:                opts.Delegations,
 		actions:                    opts.Actions,
 		runtime:                    opts.Runtime,
@@ -434,7 +426,7 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/sessions/{id}/conversation", s.wrap(s.handleGetSessionConversation, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/{id}/events/{eventID}", s.wrap(s.handleGetSessionEvent, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/{id}/stream", s.wrap(s.handleSessionStream, identity.PermRuntimeRead))
-	// Control action intents: authorization + approval gate before any runnable
+	// Control action intents: authorization gate before any runnable action.
 	// action exists. When the action service is not wired (older embeddings) the
 	// legacy read/create routes stay available.
 	if opts.Actions != nil {
@@ -472,24 +464,6 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("POST /api/v1/audit/export-jobs", s.wrap(s.handleCreateAuditExportJob, identity.PermAuditExport))
 	mux.Handle("GET /api/v1/audit/export-jobs/{id}", s.wrap(s.handleGetAuditExportJob, identity.PermAuditRead))
 	mux.Handle("GET /api/v1/audit/export-jobs/{id}/download", s.wrap(s.handleDownloadAuditExportJob, identity.PermAuditRead))
-
-	// Approval registry: request, approve/deny and revoke short-lived grants.
-	if opts.Approvals != nil {
-		mux.Handle("GET /api/v1/approval-requests", s.wrap(s.handleListApprovalRequests, identity.PermApprovalsRead))
-		// Bottleneck/abuse metrics: counts, ratios and latency, never reason text.
-		mux.Handle("GET /api/v1/approval-requests/metrics", s.wrap(s.handleApprovalMetrics, identity.PermApprovalsRead))
-		mux.Handle("POST /api/v1/approval-requests", s.wrap(s.handleCreateApprovalRequest, identity.PermActionsIssue))
-		mux.Handle("POST /api/v1/approval-requests/{id}/approve", s.wrap(s.handleApproveApprovalRequest, identity.PermApprovalsGrant))
-		mux.Handle("POST /api/v1/approval-requests/{id}/deny", s.wrap(s.handleDenyApprovalRequest, identity.PermApprovalsGrant))
-		mux.Handle("POST /api/v1/approval-grants/{id}/revoke", s.wrap(s.handleRevokeApprovalGrant, identity.PermApprovalsRevoke))
-	}
-
-	// Tool and data grants: execution-time authorization registry.
-	if opts.ToolGrants != nil {
-		mux.Handle("GET /api/v1/tool-grants", s.wrap(s.handleListToolGrants, identity.PermToolsRead))
-		mux.Handle("POST /api/v1/tool-grants", s.wrap(s.handleCreateToolGrant, identity.PermToolsWrite))
-		mux.Handle("POST /api/v1/tool-grants/{id}/revoke", s.wrap(s.handleRevokeToolGrant, identity.PermToolsWrite))
-	}
 
 	// Multi-agent delegations: a child agent only gets a subset of its parent's
 	// permissions. Runtime checks reject expired/revoked/over-broad delegations.

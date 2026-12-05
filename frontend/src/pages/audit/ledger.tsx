@@ -470,11 +470,6 @@ export default function AuditLedgerView() {
                       children: record.command_id || '—',
                     },
                     {
-                      key: 'approval',
-                      label: '审批 ID',
-                      children: record.approval_id || '—',
-                    },
-                    {
                       key: 'chain',
                       label: '链 ID',
                       children: record.chain_id || '—',

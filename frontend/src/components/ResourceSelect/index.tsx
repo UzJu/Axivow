@@ -160,7 +160,7 @@ export function EndpointSelect({
 
 /**
  * Agent 标识既可能是事件上报的 agent_instance_id，也可能是端点 Agent 的
- * installation_id；委派与工具授权都接受两种标识，因此分组列出。
+ * installation_id；委派接受两种标识，因此分组列出。
  */
 export function AgentInstanceSelect({
   value,

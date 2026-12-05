@@ -109,6 +109,26 @@ func rawPathValues(input map[string]any) []string {
 	return out
 }
 
+// stringValues 只接受字符串与字符串数组；其他类型返回空，不做猜测。
+func stringValues(v any) []string {
+	switch value := v.(type) {
+	case string:
+		return []string{value}
+	case []string:
+		return value
+	case []any:
+		out := make([]string, 0, len(value))
+		for _, item := range value {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
 // appendExactStrings 按原值去重，不做任何规范化：路径身份必须逐字节稳定。
 func appendExactStrings(out []string, values ...string) []string {
 	seen := make(map[string]bool, len(out)+len(values))

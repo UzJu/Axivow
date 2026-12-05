@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/authorization"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
@@ -103,7 +102,7 @@ func (l *fakeHTTPAuthLookups) LookupAction(_ context.Context, actionID string) (
 	return info, nil
 }
 
-func newActionHTTPServer(caps map[string]string) (*server, *fakeActionRuntimeStore, *fakeApprovalService) {
+func newActionHTTPServer(caps map[string]string) (*server, *fakeActionRuntimeStore) {
 	store := newFakeActionRuntimeStore()
 	lookups := &fakeHTTPAuthLookups{
 		endpoints: map[string]authorization.EndpointInfo{
@@ -114,9 +113,8 @@ func newActionHTTPServer(caps map[string]string) (*server, *fakeActionRuntimeSto
 		},
 	}
 	evaluator := authorization.NewEvaluator(lookups, lookups, lookups)
-	approvals := &fakeApprovalService{}
-	service := runtime.NewActionService(store, evaluator, approvals)
-	return &server{actions: service}, store, approvals
+	service := runtime.NewActionService(store, evaluator)
+	return &server{actions: service}, store
 }
 
 func actionHTTPRequest(method, target, body, role string) *http.Request {
@@ -127,7 +125,7 @@ func actionHTTPRequest(method, target, body, role string) *http.Request {
 }
 
 func TestCreateActionRequiresActionsIssuePermission(t *testing.T) {
-	s, _, _ := newActionHTTPServer(map[string]string{"agent:scan": "supported"})
+	s, _ := newActionHTTPServer(map[string]string{"agent:scan": "supported"})
 	handler := s.requirePermission(identity.PermActionsIssue, http.HandlerFunc(s.handleActionCreate))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, actionHTTPRequest(http.MethodPost, "/api/v1/actions", `{"action":"scan"}`, identity.RoleViewer))
@@ -137,7 +135,7 @@ func TestCreateActionRequiresActionsIssuePermission(t *testing.T) {
 }
 
 func TestCreateActionRejectsUnknownFields(t *testing.T) {
-	s, store, _ := newActionHTTPServer(map[string]string{"agent:scan": "supported"})
+	s, store := newActionHTTPServer(map[string]string{"agent:scan": "supported"})
 	body := `{"action":"scan","target_type":"endpoint","target_id":"ep-1","reason":"scan","idempotency_key":"k1","bogus":true}`
 	rec := httptest.NewRecorder()
 	s.handleActionCreate(rec, actionHTTPRequest(http.MethodPost, "/api/v1/actions", body, identity.RoleSecurityAdmin))
@@ -149,17 +147,8 @@ func TestCreateActionRejectsUnknownFields(t *testing.T) {
 	}
 }
 
-func TestCreateActionApprovalRequiredReturns202(t *testing.T) {
-	s, store, approvals := newActionHTTPServer(map[string]string{"os:process:enumerate": "supported"})
-	approvals.createFn = func(_ context.Context, orgID, requestedBy string, in approval.CreateInput) (approval.Request, error) {
-		return approval.Request{
-			ID: "req-1", OrganizationID: orgID, Action: in.Action,
-			TargetType: in.TargetType, TargetID: in.TargetID,
-			ParamsHash: in.ParamsHash, IntentHash: in.IntentHash,
-			RequestedBy: requestedBy, RequiredApprovals: in.RequiredApprovals,
-			Status: approval.StatusPending,
-		}, nil
-	}
+func TestCreateActionHighRiskReturnsAccepted(t *testing.T) {
+	s, store := newActionHTTPServer(map[string]string{"os:process:enumerate": "supported"})
 	body := `{"action":"kill_switch","target_type":"endpoint","target_id":"ep-1","reason":"隔离","idempotency_key":"k-kill"}`
 	rec := httptest.NewRecorder()
 	s.handleActionCreate(rec, actionHTTPRequest(http.MethodPost, "/api/v1/actions", body, identity.RoleSecurityAdmin))
@@ -168,33 +157,23 @@ func TestCreateActionApprovalRequiredReturns202(t *testing.T) {
 	}
 	var resp struct {
 		Action struct {
-			State             string `json:"state"`
-			ApprovalRequestID string `json:"approval_request_id"`
+			State string `json:"state"`
 		} `json:"action"`
-		ApprovalRequest *struct {
-			ID string `json:"id"`
-		} `json:"approval_request"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("响应不是 JSON: %v", err)
 	}
-	if resp.Action.State != "pending_approval" {
-		t.Fatalf("state = %q，期望 pending_approval", resp.Action.State)
-	}
-	if resp.ApprovalRequest == nil || resp.ApprovalRequest.ID != "req-1" {
-		t.Fatalf("approval_request = %+v", resp.ApprovalRequest)
-	}
-	if resp.Action.ApprovalRequestID != "req-1" {
-		t.Fatalf("approval_request_id = %q", resp.Action.ApprovalRequestID)
+	if resp.Action.State != "approved" {
+		t.Fatalf("state = %q，期望 approved", resp.Action.State)
 	}
 	created, ok := store.actions["act-1"]
-	if !ok || created.Status != runtime.ActionPendingApproval {
+	if !ok || created.Status != runtime.ActionApproved {
 		t.Fatalf("持久化动作 = %+v", created)
 	}
 }
 
 func TestCreateActionDeniedReturns403(t *testing.T) {
-	s, store, _ := newActionHTTPServer(map[string]string{"agent:scan": "unsupported"})
+	s, store := newActionHTTPServer(map[string]string{"agent:scan": "unsupported"})
 	body := `{"action":"scan","target_type":"endpoint","target_id":"ep-1","reason":"scan","idempotency_key":"k1"}`
 	rec := httptest.NewRecorder()
 	s.handleActionCreate(rec, actionHTTPRequest(http.MethodPost, "/api/v1/actions", body, identity.RoleSecurityAdmin))
@@ -207,7 +186,7 @@ func TestCreateActionDeniedReturns403(t *testing.T) {
 }
 
 func TestCancelTerminalActionReturns409(t *testing.T) {
-	s, store, _ := newActionHTTPServer(map[string]string{"agent:scan": "supported"})
+	s, store := newActionHTTPServer(map[string]string{"agent:scan": "supported"})
 	store.actions["act-1"] = runtime.Action{
 		ID: "act-1", OrganizationID: "org-1", Type: "scan", TargetType: "endpoint",
 		TargetID: "ep-1", Status: runtime.ActionSucceeded,
@@ -227,22 +206,12 @@ func TestCancelTerminalActionReturns409(t *testing.T) {
 }
 
 func TestRecoverActionCreatesCommandNotDatabaseRecovery(t *testing.T) {
-	s, store, _ := newActionHTTPServer(map[string]string{})
+	s, store := newActionHTTPServer(map[string]string{})
 	store.actions["act-0"] = runtime.Action{
 		ID: "act-0", OrganizationID: "org-1", Type: "kill_switch", TargetType: "endpoint",
 		TargetID: "ep-1", Status: runtime.ActionSucceeded,
 	}
-	s.actions = runtime.NewActionService(store, newRecoverTestEvaluator(), &fakeApprovalService{
-		createFn: func(_ context.Context, orgID, requestedBy string, in approval.CreateInput) (approval.Request, error) {
-			return approval.Request{
-				ID: "req-rec", OrganizationID: orgID, Action: in.Action,
-				TargetType: in.TargetType, TargetID: in.TargetID,
-				ParamsHash: in.ParamsHash, IntentHash: in.IntentHash,
-				RequestedBy: requestedBy, RequiredApprovals: in.RequiredApprovals,
-				Status: approval.StatusPending,
-			}, nil
-		},
-	})
+	s.actions = runtime.NewActionService(store, newRecoverTestEvaluator())
 
 	req := actionHTTPRequest(http.MethodPost, "/api/v1/actions/act-0/recover",
 		`{"reason":"恢复端点","idempotency_key":"idem-recover-1"}`, identity.RoleSecurityAdmin)
@@ -262,9 +231,6 @@ func TestRecoverActionCreatesCommandNotDatabaseRecovery(t *testing.T) {
 			State      string            `json:"state"`
 			Parameters map[string]string `json:"parameters"`
 		} `json:"action"`
-		ApprovalRequest *struct {
-			ID string `json:"id"`
-		} `json:"approval_request"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("响应不是 JSON: %v", err)
@@ -272,11 +238,8 @@ func TestRecoverActionCreatesCommandNotDatabaseRecovery(t *testing.T) {
 	if resp.Action.Action != "recover" || resp.Action.TargetType != "endpoint" || resp.Action.TargetID != "ep-1" {
 		t.Fatalf("response action = %+v，期望 recover/endpoint/ep-1", resp.Action)
 	}
-	if resp.Action.State != "pending_approval" {
-		t.Fatalf("state = %q，期望 pending_approval", resp.Action.State)
-	}
-	if resp.ApprovalRequest == nil || resp.ApprovalRequest.ID == "" {
-		t.Fatalf("approval_request = %+v，期望返回审批申请", resp.ApprovalRequest)
+	if resp.Action.State != "approved" {
+		t.Fatalf("state = %q，期望 approved", resp.Action.State)
 	}
 	if resp.Action.Parameters["original_action_id"] != "act-0" {
 		t.Fatalf("parameters = %+v", resp.Action.Parameters)
@@ -304,7 +267,7 @@ func newRecoverTestEvaluator() *authorization.Evaluator {
 }
 
 func TestGetActionIncludesEvents(t *testing.T) {
-	s, store, _ := newActionHTTPServer(map[string]string{"agent:scan": "supported"})
+	s, store := newActionHTTPServer(map[string]string{"agent:scan": "supported"})
 	store.actions["act-1"] = runtime.Action{
 		ID: "act-1", OrganizationID: "org-1", Type: "scan", TargetType: "endpoint",
 		TargetID: "ep-1", Status: runtime.ActionApproved,

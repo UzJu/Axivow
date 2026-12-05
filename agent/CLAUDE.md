@@ -28,8 +28,7 @@
 | `state.health_file` | 空 | 空表示按状态目录推导；非空必须绝对路径 |
 | `runtime.hook.decision_budget_ms` | 0 | 0 按产品推导，否则 300–60000 |
 | `runtime.hook.observe_budget_ms` | 200 | 50–5000；`decision_budget_ms>0` 时必须更小 |
-| `runtime.hook.authorize_max_ms` | 500 | 50–5000；加 `response_reserve_ms` 必须小于 `decision_budget_ms` |
-| `runtime.hook.response_reserve_ms` | 100 | 20–2000 |
+| `runtime.hook.response_reserve_ms` | 100 | 20–2000；`decision_budget_ms>0` 时必须更小 |
 | `runtime.hook.defer_pid_resolution` | true | 省略即 true；显式 false 仅用于回滚旧行为 |
 | `runtime.maintenance_interval_seconds` | 600 | 60–86400 |
 | `runtime.run_map_max_entries` | 4096 | 256–65536 |
@@ -89,7 +88,7 @@
 - Agent 配置样例位于仓库根目录 `configs/agent.yaml`；入口已通过 `--config` 加载 YAML，缺文件、未知字段或非法 endpoint 都会使启动失败。
 - OS 专属代码位于 `internal/platform/{darwin,windows,linux}/`，通过平台构建约束隔离；通用逻辑不得依赖系统专属包。
 - Agent 只依赖 `api/` 共享协议和 Agent 内部包；绝不导入 `backend/internal/`。
-- 不在 Agent 中实现平台身份/审批的最终权威逻辑；平台策略由 Backend 管理，Agent 执行已确认版本。
+- 不在 Agent 中实现平台身份/授权决策的最终权威逻辑；平台策略由 Backend 管理，Agent 执行已确认版本。
 - 安装、升级、卸载和服务管理必须可观察、幂等；Agent 支持单命令引导安装、平台远程下发升级、失败回滚和完整本机卸载。卸载移除 Agent 自有服务、程序、凭证、缓存/队列/日志和各 adapter 安装的接入组件，只保留用户及平台明确要求保留的数据，且不得删除无关用户配置。Claude Code 的分发和 Mods 细节见 [`docs/architecture/agent-distribution-and-hooks.md`](../docs/architecture/agent-distribution-and-hooks.md)。
 
 ## 验证要求

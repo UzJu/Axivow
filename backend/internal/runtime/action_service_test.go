@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/authorization"
 )
 
@@ -161,63 +160,10 @@ func (l *fakeAuthLookups) LookupAction(_ context.Context, actionID string) (auth
 	return info, nil
 }
 
-type fakeApprovalService struct {
-	created []approval.CreateInput
-}
-
-func (f *fakeApprovalService) CreateRequest(_ context.Context, orgID, requestedBy string, in approval.CreateInput) (approval.Request, error) {
-	f.created = append(f.created, in)
-	return approval.Request{
-		ID:                fmt.Sprintf("req-%d", len(f.created)),
-		OrganizationID:    orgID,
-		Action:            in.Action,
-		TargetType:        in.TargetType,
-		TargetID:          in.TargetID,
-		ParamsHash:        in.ParamsHash,
-		IntentHash:        in.IntentHash,
-		RequestedBy:       requestedBy,
-		RequiredApprovals: in.RequiredApprovals,
-		ApproverRole:      in.ApproverRole,
-		Status:            approval.StatusPending,
-		Reason:            in.Reason,
-		ExpiresAt:         time.Now().UTC().Add(in.ExpiresIn),
-		CreatedAt:         time.Now().UTC(),
-	}, nil
-}
-
-func (f *fakeApprovalService) GetRequest(context.Context, string, string) (approval.Request, error) {
-	return approval.Request{}, approval.ErrNotFound
-}
-
-func (f *fakeApprovalService) ListRequests(context.Context, string, approval.ListFilter) ([]approval.Request, string, error) {
-	return nil, "", nil
-}
-
-func (f *fakeApprovalService) Approve(context.Context, string, string, string, string, string, time.Duration) (approval.Request, approval.Grant, error) {
-	return approval.Request{}, approval.Grant{}, approval.ErrNotFound
-}
-
-func (f *fakeApprovalService) Deny(context.Context, string, string, string, string, string) (approval.Request, error) {
-	return approval.Request{}, approval.ErrNotFound
-}
-
-func (f *fakeApprovalService) RevokeGrant(context.Context, string, string, string, string, string) (approval.Grant, error) {
-	return approval.Grant{}, approval.ErrNotFound
-}
-
-func (f *fakeApprovalService) ValidateGrant(context.Context, string, string, string) (approval.Grant, error) {
-	return approval.Grant{}, approval.ErrNotFound
-}
-
-func (f *fakeApprovalService) ConsumeGrant(context.Context, string, string, string) (approval.Grant, error) {
-	return approval.Grant{}, approval.ErrNotFound
-}
-
 type actionTestEnv struct {
-	store     *fakeActionStore
-	approvals *fakeApprovalService
-	lookups   *fakeAuthLookups
-	service   *ActionService
+	store   *fakeActionStore
+	lookups *fakeAuthLookups
+	service *ActionService
 }
 
 func newActionTestEnv(endpointCaps map[string]string) *actionTestEnv {
@@ -231,11 +177,10 @@ func newActionTestEnv(endpointCaps map[string]string) *actionTestEnv {
 	}
 	evaluator := authorization.NewEvaluator(lookups, lookups, lookups)
 	store := newFakeActionStore()
-	approvals := &fakeApprovalService{}
-	service := NewActionService(store, evaluator, approvals)
+	service := NewActionService(store, evaluator)
 	fixed := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
 	service.now = func() time.Time { return fixed }
-	return &actionTestEnv{store: store, approvals: approvals, lookups: lookups, service: service}
+	return &actionTestEnv{store: store, lookups: lookups, service: service}
 }
 
 func userPrincipal(role string) authorization.Principal {
@@ -259,9 +204,6 @@ func TestActionServiceAllowCreatesApprovedAction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if result.PendingApproval || result.ApprovalRequest != nil {
-		t.Fatal("扫描动作不应要求审批")
-	}
 	if result.Action.Status != ActionApproved {
 		t.Fatalf("status = %s，期望 approved", result.Action.Status)
 	}
@@ -279,7 +221,7 @@ func TestActionServiceAllowCreatesApprovedAction(t *testing.T) {
 	}
 }
 
-func TestActionServiceRequireApprovalCreatesPendingActionAndRequest(t *testing.T) {
+func TestActionServiceHighRiskKillCreatesApprovedAction(t *testing.T) {
 	env := newActionTestEnv(map[string]string{"os:process:enumerate": "supported"})
 	intent := ActionIntent{
 		Type:           "kill_switch",
@@ -293,29 +235,8 @@ func TestActionServiceRequireApprovalCreatesPendingActionAndRequest(t *testing.T
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if !result.PendingApproval || result.ApprovalRequest == nil {
-		t.Fatal("kill_switch 应创建审批申请")
-	}
-	if result.Action.Status != ActionPendingApproval {
-		t.Fatalf("status = %s，期望 pending_approval", result.Action.Status)
-	}
-	if result.Action.ApprovalRequestID != result.ApprovalRequest.ID {
-		t.Fatalf("approval_request_id = %q，期望 %q", result.Action.ApprovalRequestID, result.ApprovalRequest.ID)
-	}
-	if len(env.approvals.created) != 1 {
-		t.Fatalf("审批申请数 = %d，期望 1", len(env.approvals.created))
-	}
-	created := env.approvals.created[0]
-	if created.Action != string(authorization.ActionRuntimeKillEndpoint) {
-		t.Fatalf("审批 action = %q", created.Action)
-	}
-	if created.RequiredApprovals != 1 || created.ApproverRole != "security_admin" {
-		t.Fatalf("审批义务 = %d/%s", created.RequiredApprovals, created.ApproverRole)
-	}
-	wantParams, _ := intent.ParamsHash()
-	wantIntent, _ := intent.IntentHash()
-	if created.ParamsHash != wantParams || created.IntentHash != wantIntent {
-		t.Fatalf("审批哈希未绑定 intent：params=%q intent=%q", created.ParamsHash, created.IntentHash)
+	if result.Action.Status != ActionApproved {
+		t.Fatalf("status = %s，期望 approved", result.Action.Status)
 	}
 	if result.Action.RequiredCapability != "os:process:enumerate" {
 		t.Fatalf("required_capability = %q", result.Action.RequiredCapability)
@@ -332,8 +253,8 @@ func TestActionServiceDenyCreatesNothing(t *testing.T) {
 	if denied.ReasonCode != authorization.ReasonCapabilityUnsupported {
 		t.Fatalf("reason = %q", denied.ReasonCode)
 	}
-	if len(env.store.created) != 0 || len(env.approvals.created) != 0 {
-		t.Fatal("deny 不应创建 action 或审批申请")
+	if len(env.store.created) != 0 {
+		t.Fatal("deny 不应创建 action")
 	}
 }
 
@@ -423,9 +344,6 @@ func TestActionServiceRecoverCreatesEndpointCommandAndRequestsRecovery(t *testin
 	if err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
-	if !result.PendingApproval || result.ApprovalRequest == nil {
-		t.Fatal("recover 需要 2 人审批")
-	}
 	if result.Action.Type != "recover" || result.Action.TargetType != "endpoint" || result.Action.TargetID != "ep-1" {
 		t.Fatalf("recover action = %s/%s/%s，期望 recover/endpoint/ep-1",
 			result.Action.Type, result.Action.TargetType, result.Action.TargetID)
@@ -435,19 +353,6 @@ func TestActionServiceRecoverCreatesEndpointCommandAndRequestsRecovery(t *testin
 		result.Action.Parameters["original_target_id"] != "ep-1" {
 		t.Fatalf("parameters = %+v", result.Action.Parameters)
 	}
-	if len(env.approvals.created) != 1 {
-		t.Fatalf("审批申请数 = %d", len(env.approvals.created))
-	}
-	created := env.approvals.created[0]
-	if created.Action != string(authorization.ActionRecover) {
-		t.Fatalf("审批 action = %q，期望 %s", created.Action, authorization.ActionRecover)
-	}
-	if created.RequiredApprovals != 2 || created.ApproverRole != "security_admin" {
-		t.Fatalf("审批义务 = %d/%s，期望 2/security_admin", created.RequiredApprovals, created.ApproverRole)
-	}
-	if created.TargetType != "endpoint" || created.TargetID != "ep-1" {
-		t.Fatalf("审批目标 = %s/%s，期望 endpoint/ep-1", created.TargetType, created.TargetID)
-	}
 	original := env.store.actions["act-9"]
 	if original.Status != ActionRecoveryRequested {
 		t.Fatalf("原动作状态 = %s，期望 recovery_requested（不得直接 recovered）", original.Status)
@@ -456,9 +361,9 @@ func TestActionServiceRecoverCreatesEndpointCommandAndRequestsRecovery(t *testin
 
 func TestActionServiceRecoverRejectsNonTerminalOriginal(t *testing.T) {
 	for _, status := range []ActionStatus{
-		ActionRequested, ActionPendingApproval, ActionApproved, ActionDispatched,
+		ActionRequested, ActionApproved, ActionDispatched,
 		ActionExecuting, ActionRecoveryRequested, ActionRecovering, ActionRecovered,
-		ActionVerified, ActionCancelled, ActionDenied,
+		ActionVerified, ActionCancelled,
 	} {
 		env := newActionTestEnv(map[string]string{})
 		env.lookups.actions["act-9"] = authorization.ActionInfo{OrgID: "org-1", TargetType: authorization.ResourceEndpoint, TargetID: "ep-1"}
@@ -470,8 +375,8 @@ func TestActionServiceRecoverRejectsNonTerminalOriginal(t *testing.T) {
 		if !errors.Is(err, ErrActionTerminal) {
 			t.Fatalf("status %s: err = %v，期望 ErrActionTerminal", status, err)
 		}
-		if len(env.store.created) != 0 || len(env.approvals.created) != 0 {
-			t.Fatalf("status %s: 非法原状态不得创建 action 或审批申请", status)
+		if len(env.store.created) != 0 {
+			t.Fatalf("status %s: 非法原状态不得创建 action", status)
 		}
 	}
 }

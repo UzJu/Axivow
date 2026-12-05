@@ -323,9 +323,6 @@ func TestHandleHookNormalizesEventNamesForSyncJudgment(t *testing.T) {
 						JudgmentID: "judgment-1", AlertID: "alert-1", Rationale: "credential theft",
 					}, nil
 				},
-				AuthorizeHandler: func(context.Context, judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
-					return judgebridge.AuthorizeResponse{Effect: "allow"}, nil
-				},
 			})
 			if err != nil {
 				t.Fatal(err)

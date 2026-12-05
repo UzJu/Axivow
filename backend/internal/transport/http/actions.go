@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/authorization"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
@@ -53,8 +52,6 @@ type actionIntentJSON struct {
 	IntentHash         string            `json:"intent_hash,omitempty"`
 	RequiredCapability string            `json:"required_capability,omitempty"`
 	State              string            `json:"state"`
-	ApprovalRequestID  string            `json:"approval_request_id,omitempty"`
-	ApprovalGrantID    string            `json:"approval_grant_id,omitempty"`
 	CommandID          string            `json:"command_id,omitempty"`
 	ParentBatchID      string            `json:"parent_batch_id,omitempty"`
 	IdempotencyKey     string            `json:"idempotency_key,omitempty"`
@@ -79,8 +76,7 @@ type actionEventJSON struct {
 }
 
 type actionCreateResponse struct {
-	Action          actionIntentJSON     `json:"action"`
-	ApprovalRequest *approvalRequestJSON `json:"approval_request,omitempty"`
+	Action actionIntentJSON `json:"action"`
 }
 
 func actionIntentResponse(action runtime.Action) actionIntentJSON {
@@ -95,8 +91,6 @@ func actionIntentResponse(action runtime.Action) actionIntentJSON {
 		IntentHash:         action.IntentHash,
 		RequiredCapability: action.RequiredCapability,
 		State:              string(runtime.CanonicalActionStatus(action.Status)),
-		ApprovalRequestID:  action.ApprovalRequestID,
-		ApprovalGrantID:    action.ApprovalGrantID,
 		CommandID:          action.ID,
 		ParentBatchID:      action.ParentBatchID,
 		IdempotencyKey:     action.IdempotencyKey,
@@ -173,13 +167,6 @@ func (s *server) handleActionCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := actionCreateResponse{Action: actionIntentResponse(result.Action)}
-	if result.ApprovalRequest != nil {
-		request := approvalRequestResponse(*result.ApprovalRequest)
-		out.ApprovalRequest = &request
-		if out.Action.ApprovalRequestID == "" {
-			out.Action.ApprovalRequestID = request.ID
-		}
-	}
 	writeJSON(w, http.StatusAccepted, out)
 }
 
@@ -198,14 +185,13 @@ func (s *server) handleActionList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	filter := runtime.ActionListFilter{
-		Statuses:          statuses,
-		Type:              strings.TrimSpace(q.Get("type")),
-		TargetType:        strings.TrimSpace(q.Get("target_type")),
-		TargetID:          strings.TrimSpace(q.Get("target_id")),
-		ApprovalRequestID: strings.TrimSpace(q.Get("approval_request_id")),
-		CommandID:         strings.TrimSpace(q.Get("command_id")),
-		Cursor:            q.Get("cursor"),
-		Limit:             parseLimit(r),
+		Statuses:   statuses,
+		Type:       strings.TrimSpace(q.Get("type")),
+		TargetType: strings.TrimSpace(q.Get("target_type")),
+		TargetID:   strings.TrimSpace(q.Get("target_id")),
+		CommandID:  strings.TrimSpace(q.Get("command_id")),
+		Cursor:     q.Get("cursor"),
+		Limit:      parseLimit(r),
 	}
 	actions, next, err := s.actions.List(r.Context(), p.User.OrganizationID, filter)
 	if err != nil {
@@ -277,13 +263,6 @@ func (s *server) handleRecoverAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := actionCreateResponse{Action: actionIntentResponse(result.Action)}
-	if result.ApprovalRequest != nil {
-		request := approvalRequestResponse(*result.ApprovalRequest)
-		out.ApprovalRequest = &request
-		if out.Action.ApprovalRequestID == "" {
-			out.Action.ApprovalRequestID = request.ID
-		}
-	}
 	writeJSON(w, http.StatusAccepted, out)
 }
 
@@ -296,7 +275,7 @@ func authorizationPrincipal(p principal) authorization.Principal {
 	}
 }
 
-// writeActionError 把授权/审批/状态机哨兵映射为稳定的 HTTP 语义。
+// writeActionError 把授权/状态机哨兵映射为稳定的 HTTP 语义。
 func (s *server) writeActionError(w http.ResponseWriter, r *http.Request, err error) {
 	var denied *runtime.ActionDeniedError
 	switch {
@@ -318,12 +297,6 @@ func (s *server) writeActionError(w http.ResponseWriter, r *http.Request, err er
 		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "分页游标无效")
 	case errors.Is(err, runtime.ErrNotFound):
 		writeError(w, r, http.StatusNotFound, "not_found", "动作不存在")
-	case errors.Is(err, approval.ErrDuplicatePending):
-		writeError(w, r, http.StatusConflict, "approval_exists", "同一参数已有待审批申请")
-	case errors.Is(err, approval.ErrInvalidInput):
-		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
-	case errors.Is(err, approval.ErrRequestExpired), errors.Is(err, approval.ErrAlreadyDecided):
-		writeError(w, r, http.StatusConflict, "approval_conflict", "审批申请已过期或已处理")
 	default:
 		if s.logger != nil {
 			s.logger.Error("动作操作失败", "error", err, "method", r.Method, "path", r.URL.Path)

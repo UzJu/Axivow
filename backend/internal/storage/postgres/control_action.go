@@ -17,8 +17,7 @@ import (
 // query uses it so scanAction always receives the same column order.
 const actionColumns = `id, organization_id, type, target_type, target_id, status, reason, idempotency_key,
        parameters, created_at, completed_at,
-       intent_hash, expires_at, COALESCE(approval_request_id::text, ''),
-       COALESCE(approval_grant_id::text, ''), required_capability,
+       intent_hash, expires_at, required_capability,
        delivered_at, result_evidence, COALESCE(parent_batch_id::text, ''),
        state_version, created_by_actor_type, created_by_actor_id, updated_at`
 
@@ -28,7 +27,7 @@ func actionOutcomeCompleted(status runtime.ActionStatus) bool {
 	switch runtime.CanonicalActionStatus(status) {
 	case runtime.ActionSucceeded, runtime.ActionPartial, runtime.ActionFailed,
 		runtime.ActionUnsupported, runtime.ActionExpired, runtime.ActionRecovered,
-		runtime.ActionRolledBack, runtime.ActionDenied, runtime.ActionCancelled,
+		runtime.ActionRolledBack, runtime.ActionCancelled,
 		runtime.ActionVerified:
 		return true
 	default:
@@ -66,13 +65,13 @@ func (s *Store) TransitionAction(ctx context.Context, orgID, actionID string, fr
 	var currentStatus string
 	var actionType string
 	var stateVersion int64
-	var targetType, targetID, approvalGrantID string
+	var targetType, targetID string
 	err = tx.QueryRow(ctx, `
-SELECT status, type, state_version, target_type, target_id, COALESCE(approval_grant_id::text, '')
+SELECT status, type, state_version, target_type, target_id
 FROM control_actions
 WHERE organization_id = $1 AND id = $2
 FOR UPDATE`, orgID, actionID).Scan(&currentStatus, &actionType, &stateVersion,
-		&targetType, &targetID, &approvalGrantID)
+		&targetType, &targetID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return runtime.Action{}, runtime.ErrNotFound
 	}
@@ -140,7 +139,6 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
 		TargetType:   targetType,
 		TargetID:     targetID,
 		ActionID:     actionID,
-		ApprovalID:   approvalGrantID,
 		ActorType:    actorType,
 		ActorID:      actorID,
 		Reason:       reason,
@@ -193,10 +191,10 @@ ORDER BY seq ASC`, orgID, actionID)
 }
 
 // actionExpiryDueStatusesSQL 列出可被后台过期任务改写的前置状态：
-// requested、pending_approval、approved 以及 approved 的旧别名 authorized。
+// requested、approved 以及 approved 的旧别名 authorized。
 // dispatched/acknowledged/executing 已由 Agent 租约接管，终态不可回退，二者
 // 都不参与离线过期。
-const actionExpiryDueStatusesSQL = `('requested', 'pending_approval', 'approved', 'authorized')`
+const actionExpiryDueStatusesSQL = `('requested', 'approved', 'authorized')`
 
 // actionExpiryReason 是系统过期迁移写入事件流的固定原因。
 const actionExpiryReason = "deadline_exceeded"
@@ -222,17 +220,16 @@ func (s *Store) ExpireDueActions(ctx context.Context, orgID string, now time.Tim
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	type dueAction struct {
-		id            string
-		status        string
-		stateVersion  int64
-		targetType    string
-		targetID      string
-		approvalGrant string
+		id           string
+		status       string
+		stateVersion int64
+		targetType   string
+		targetID     string
 	}
 	var total int64
 	for {
 		rows, err := tx.Query(ctx, `
-SELECT id, status, state_version, target_type, target_id, COALESCE(approval_grant_id::text, '')
+SELECT id, status, state_version, target_type, target_id
 FROM control_actions
 WHERE organization_id = $1
   AND status IN `+actionExpiryDueStatusesSQL+`
@@ -248,7 +245,7 @@ FOR UPDATE SKIP LOCKED`, orgID, now.UTC(), limit)
 		for rows.Next() {
 			var row dueAction
 			if err := rows.Scan(&row.id, &row.status, &row.stateVersion,
-				&row.targetType, &row.targetID, &row.approvalGrant); err != nil {
+				&row.targetType, &row.targetID); err != nil {
 				rows.Close()
 				return 0, err
 			}
@@ -304,7 +301,6 @@ VALUES ($1, $2, $3, $4, $5, $6, 'system', '', $7, '{}')`,
 				TargetType:   row.targetType,
 				TargetID:     row.targetID,
 				ActionID:     row.id,
-				ApprovalID:   row.approvalGrant,
 				Source:       audit.SourceWorker,
 				ActorType:    "system",
 				Reason:       actionExpiryReason,

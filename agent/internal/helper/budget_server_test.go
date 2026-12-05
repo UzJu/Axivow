@@ -1,7 +1,6 @@
 package helper
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,15 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/UzJu/Axivow/agent/internal/judgebridge"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 func TestHandleHookHonorsRequestBudget(t *testing.T) {
-	home := startToolAuthorizeBridge(t, func(ctx context.Context, _ judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
-		<-ctx.Done()
-		return judgebridge.AuthorizeResponse{}, ctx.Err()
-	})
+	home := t.TempDir()
 	srv, _ := startTestHelper(t, Options{Home: home, Adapter: &hookTestAdapter{handled: new([]string)}})
 	req := httptest.NewRequest(http.MethodPost, "/v1/hook",
 		strings.NewReader(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo hi"}}`))

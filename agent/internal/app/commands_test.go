@@ -1209,12 +1209,11 @@ func TestCommandSignPayloadV3Golden(t *testing.T) {
 		Product:            "claude-code",
 		IssuedAtUnixNano:   1000,
 		Nonce:              "nonce-1",
-		ApprovalId:         "grant-1",
 		ParamsHash:         commandParamsHash(params),
 		RequiredCapability: "agent:scan",
 		KeyId:              "key-1",
 	}
-	want := "axivow-command-v3\norg-1\ninst-1\ncmd-1\n4\n1\nep-1\nclaude-code\n1000\n2000\nnonce-1\ngrant-1\n" +
+	want := "axivow-command-v3\norg-1\ninst-1\ncmd-1\n4\n1\nep-1\nclaude-code\n1000\n2000\nnonce-1\n" +
 		cmd.ParamsHash + "\nagent:scan\nkey-1\nscan\n{\"a\":\"1\",\"b\":\"2\"}"
 	if got := string(commandSignPayloadV3(cmd)); got != want {
 		t.Fatalf("v3 payload = %q\nwant %q", got, want)

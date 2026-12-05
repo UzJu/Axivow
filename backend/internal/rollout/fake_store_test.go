@@ -289,9 +289,9 @@ func undeliverableActionStatuses(a runtime.Action) bool {
 		return false
 	}
 	switch runtime.CanonicalActionStatus(a.Status) {
-	case runtime.ActionRequested, runtime.ActionPendingApproval, runtime.ActionApproved,
+	case runtime.ActionRequested, runtime.ActionApproved,
 		runtime.ActionExpired, runtime.ActionFailed, runtime.ActionUnsupported,
-		runtime.ActionDenied, runtime.ActionCancelled:
+		runtime.ActionCancelled:
 		return true
 	default:
 		return false

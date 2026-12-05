@@ -338,10 +338,8 @@ type killSwitchRequest struct {
 }
 
 type killSwitchBatchResponse struct {
-	Batch           runtime.ActionBatch  `json:"batch"`
-	Actions         []runtime.Action     `json:"actions"`
-	ApprovalRequest *approvalRequestJSON `json:"approval_request,omitempty"`
-	PendingApproval bool                 `json:"pending_approval"`
+	Batch   runtime.ActionBatch `json:"batch"`
+	Actions []runtime.Action    `json:"actions"`
 }
 
 func isBatchKillTarget(targetType string) bool {
@@ -353,7 +351,7 @@ func isBatchKillTarget(targetType string) bool {
 	}
 }
 
-// handleIssueKillSwitch 走 ActionService 的目标解析/授权/审批链路。单目标
+// handleIssueKillSwitch 走 ActionService 的目标解析/授权链路。单目标
 // （endpoint/session/agent）返回一个 action；组目标展开为批次与逐端点子
 // action。权限与审计保持既有 actions:issue / action.kill_switch 语义。
 func (s *server) handleIssueKillSwitch(w http.ResponseWriter, r *http.Request) {
@@ -405,13 +403,8 @@ func (s *server) handleIssueKillSwitch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out := killSwitchBatchResponse{
-			Batch:           result.Batch,
-			Actions:         result.Actions,
-			PendingApproval: result.PendingApproval,
-		}
-		if result.ApprovalRequest != nil {
-			request := approvalRequestResponse(*result.ApprovalRequest)
-			out.ApprovalRequest = &request
+			Batch:   result.Batch,
+			Actions: result.Actions,
 		}
 		writeJSON(w, http.StatusAccepted, out)
 		s.recordAudit(r, "action.kill_switch", req.TargetType, req.TargetID, "requested", nil)
@@ -422,8 +415,7 @@ func (s *server) handleIssueKillSwitch(w http.ResponseWriter, r *http.Request) {
 		s.writeActionError(w, r, err)
 		return
 	}
-	// Single-target responses keep the frozen Action schema shape; the linked
-	// approval request is visible through approval_request_id.
+	// Single-target responses keep the frozen Action schema shape.
 	writeJSON(w, http.StatusAccepted, result.Action)
 	s.recordAudit(r, "action.kill_switch", req.TargetType, req.TargetID, "requested", nil)
 }

@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,7 +18,6 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
-	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/assessment"
 	"github.com/UzJu/Axivow/backend/internal/audit"
 	"github.com/UzJu/Axivow/backend/internal/authorization"
@@ -33,7 +31,6 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 	"github.com/UzJu/Axivow/backend/internal/sandbox"
 	"github.com/UzJu/Axivow/backend/internal/storage/postgres"
-	"github.com/UzJu/Axivow/backend/internal/toolgrant"
 	"github.com/UzJu/Axivow/backend/internal/transport/agentgrpc"
 	"os"
 
@@ -411,46 +408,6 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	// so the verification key is stable across Backend restarts.
 	gatewayAdmin := gwStore.Handler(signer)
 
-	// Tool/data grants back both the console registry API and the Agent's
-	// synchronous AuthorizeRuntimeAction RPC. Audit writing is deferred to P3.3.
-	toolGrantService := toolgrant.NewService(store)
-	// One approval registry is shared by the approval API, the action intent
-	// gate and ToolGrant approvals so a grant is always bound to the same
-	// organization scope. On approval the tool context is materialized into a
-	// short-lived ToolGrant; a failure is surfaced to the approver instead of
-	// being swallowed, so the approval is never reported as effective on its own.
-	approvalService := approval.NewService(store, approval.WithOnApproved(func(ctx context.Context, orgID string, req approval.Request, grant approval.Grant) error {
-		if req.ToolContext == nil {
-			return nil
-		}
-		scope := toolgrant.ResourceScope{}
-		if len(req.ToolContext.Resource) > 0 {
-			if err := json.Unmarshal(req.ToolContext.Resource, &scope); err != nil {
-				logger.Error("审批工具上下文 resource 解析失败", "approval_request_id", req.ID, "error", err)
-				return err
-			}
-		}
-		created, err := toolGrantService.CreateFromApproval(ctx, orgID, toolgrant.ApprovalGrantInput{
-			Principal: toolgrant.Principal{
-				Type: toolgrant.PrincipalType(req.ToolContext.PrincipalType),
-				ID:   req.ToolContext.PrincipalID,
-			},
-			Product:           req.ToolContext.Product,
-			Tool:              req.ToolContext.Tool,
-			Action:            toolgrant.Action(req.ToolContext.Action),
-			ResourceScope:     scope,
-			ParamsHash:        req.ToolContext.ParamsHash,
-			ApprovalRequestID: req.ID,
-			ExpiresAt:         &grant.ExpiresAt,
-			CreatedBy:         grant.ApprovedBy,
-		})
-		if err != nil {
-			logger.Error("审批通过后创建 ToolGrant 失败", "approval_request_id", req.ID, "approval_grant_id", grant.ID, "error", err)
-			return err
-		}
-		logger.Info("审批通过后创建 ToolGrant", "approval_request_id", req.ID, "tool_grant_id", created.ID)
-		return nil
-	}))
 	// Multi-agent delegations: a child agent's authorization is further bounded
 	// by an active parent delegation. The same store backs the registry API and
 	// the evaluator's runtime lookup, so a revoked delegation takes effect on the
@@ -458,7 +415,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	delegationService := authorization.NewDelegationService(store)
 	authorizationEvaluator := newAuthorizationEvaluator(organizationID, store, store)
 	authorizationEvaluator.WithDelegations(delegationService)
-	actionService := runtime.NewActionService(store, authorizationEvaluator, approvalService)
+	actionService := runtime.NewActionService(store, authorizationEvaluator)
 
 	// 上传触发的自动评估在每次请求时用当前模型配置构建策略；每小时上限与
 	// 沙箱策略修订来自 assessment_auto 部署配置。
@@ -488,8 +445,6 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		ModelUsage:                 store,
 		ModelEgress:                store,
 		Policies:                   store,
-		Approvals:                  approvalService,
-		ToolGrants:                 toolGrantService,
 		Delegations:                delegationService,
 		Actions:                    actionService,
 		Rollouts:                   rolloutService,
@@ -548,10 +503,6 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		agentgrpc.WithCommandTTL(cfg.Agent.CommandTTL.D()),
 		agentgrpc.WithUpgradeOfferTTL(cfg.Agent.UpgradeOfferTTL.D()),
 		agentgrpc.WithJudgmentRunner(judgeRunner),
-		// Same approval service as the HTTP approval API, so grants validated at
-		// delivery time always reference the registry an approver wrote to.
-		agentgrpc.WithApprovals(approvalService),
-		agentgrpc.WithToolGrants(toolGrantService),
 		agentgrpc.WithRolloutTracking(rolloutService),
 		agentgrpc.WithEgressStore(store))
 	grpcOpts := []grpc.ServerOption{

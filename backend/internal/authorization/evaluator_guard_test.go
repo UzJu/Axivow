@@ -5,16 +5,9 @@ import (
 	"errors"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/identity"
 )
-
-func TestApprovalGrantTTLIsFifteenMinutes(t *testing.T) {
-	if ApprovalGrantTTL != 15*time.Minute {
-		t.Fatalf("ApprovalGrantTTL = %v，期望 15m", ApprovalGrantTTL)
-	}
-}
 
 func TestEvaluatorRequiresInjectedLookups(t *testing.T) {
 	admin := Principal{Kind: PrincipalUser, OrgID: testOrg, Role: identity.RolePlatformAdmin}

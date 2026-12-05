@@ -209,7 +209,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 		return
 	}
 	// 产品的权威来源是请求头/路径；未显式指定时使用实际处理该请求的 adapter。
-	envelope, raw := normalizePayload(body)
+	envelope, _ := normalizePayload(body)
 	if product == "" {
 		product = ad.Descriptor().ID
 	}
@@ -279,35 +279,9 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 			}
 		}
 	}
-	// ToolGrant authorization runs for every normalized tool control point
-	// before contextual judgment. A deterministic block already denied the
-	// action, so it is authoritative and authorization is skipped. An allow
-	// decision leaves the AI judgment path unchanged.
+	// 工具与数据授权已从产品移除：工具调用不再经过人工审批或授权注册表，
+	// 只由确定性策略与会话研判决定是否阻断。
 	remaining := ctx.Err()
-	if !blocked && !deterministicOutputHeld(out.Bytes()) {
-		var deny []byte
-		if remaining != nil {
-			// 客户端已中止或预算已耗尽：按 D1=C 处理，不一律 deny。
-			toolName, _ := extractToolCall(raw)
-			failure := FailurePolicy{
-				Observe:    PolicyObserve(policy),
-				FailClosed: opts.FailClosed != nil && opts.FailClosed[product],
-				Offline:    opts.Offline,
-				SyncEvent:  runtime.IsSynchronousEvent(string(product), envelope.EventName),
-			}
-			deny = applyAuthorizationFailure(opts, product, envelope, instanceID, toolName,
-				envelopeCoverage(envelope, toolDataClassResult{Coverage: "not_collected"}), targetEventID,
-				FailureAuthorizeTimeout, failure)
-		} else {
-			deny = toolAuthorizeSyncBudget(ctx, opts, policy.Sensitive.DetectorSet(), product, envelope, raw, instanceID, budget, policy, targetEventID)
-		}
-		if len(deny) > 0 {
-			merged := mergeHookOutput(out.Bytes(), deny)
-			out.Reset()
-			_, _ = out.Write(merged)
-			blocked = true
-		}
-	}
 	// Contextual judgment runs after the deterministic path for every eligible
 	// synchronous control point, not just when self-protection stayed silent.
 	// The deterministic result is authoritative when it actually blocked;
@@ -374,7 +348,7 @@ func sessionRiskBlock(opts Options, product adapter.ProductID, payload []byte, p
 // judgeSyncWithBudget.
 func judgeSync(ctx context.Context, opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID string, history judgeHistory) []byte {
 	return judgeSyncWithBudget(ctx, opts, product, payload, policy, instanceID, history,
-		Budget{ClientMS: MaxWaitMS, WaitMS: MaxWaitMS, AuthMS: minAuthorizeMS, JudgeMS: MaxWaitMS, ObserveMS: defaultObserveMS}, "")
+		Budget{ClientMS: MaxWaitMS, WaitMS: MaxWaitMS, JudgeMS: MaxWaitMS, ObserveMS: defaultObserveMS}, "")
 }
 
 // judgeBudgetFor clamps the policy-declared judgment timeout to the remaining

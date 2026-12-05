@@ -304,8 +304,8 @@ func scanAction(row rowScanner) (runtime.Action, error) {
 	var params, evidence []byte
 	err := row.Scan(&a.ID, &a.OrganizationID, &a.Type, &a.TargetType, &a.TargetID, &a.Status,
 		&a.Reason, &a.IdempotencyKey, &params, &a.CreatedAt, &a.CompletedAt,
-		&a.IntentHash, &a.ExpiresAt, &a.ApprovalRequestID, &a.ApprovalGrantID,
-		&a.RequiredCapability, &a.DeliveredAt, &evidence, &a.ParentBatchID,
+		&a.IntentHash, &a.ExpiresAt, &a.RequiredCapability, &a.DeliveredAt,
+		&evidence, &a.ParentBatchID,
 		&a.StateVersion, &a.CreatedByActorType, &a.CreatedByActorID, &a.UpdatedAt)
 	if err != nil {
 		return a, err
@@ -656,13 +656,12 @@ func (s *Store) CreateAction(ctx context.Context, orgID string, a runtime.Action
 	err = tx.QueryRow(ctx, `
 INSERT INTO control_actions
   (organization_id, type, target_type, target_id, status, reason, idempotency_key, parameters,
-   intent_hash, expires_at, approval_request_id, approval_grant_id, required_capability,
+   intent_hash, expires_at, required_capability,
    created_by_actor_type, created_by_actor_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 RETURNING id`, orgID, a.Type, a.TargetType, a.TargetID, string(runtime.CanonicalActionStatus(a.Status)),
 		a.Reason, a.IdempotencyKey, actionParameters(a.Parameters), a.IntentHash, a.ExpiresAt,
-		nullableID(a.ApprovalRequestID), nullableID(a.ApprovalGrantID), a.RequiredCapability,
-		a.CreatedByActorType, a.CreatedByActorID).Scan(&id)
+		a.RequiredCapability, a.CreatedByActorType, a.CreatedByActorID).Scan(&id)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return runtime.Action{}, fmt.Errorf("重复的幂等键: %s", a.IdempotencyKey)
@@ -678,8 +677,6 @@ RETURNING id`, orgID, a.Type, a.TargetType, a.TargetID, string(runtime.Canonical
 		Reason:             a.Reason,
 		RequiredCapability: a.RequiredCapability,
 		IntentHash:         a.IntentHash,
-		ApprovalRequestID:  a.ApprovalRequestID,
-		ApprovalGrantID:    a.ApprovalGrantID,
 		ActorType:          a.CreatedByActorType,
 		ActorID:            a.CreatedByActorID,
 	}); err != nil {
@@ -932,7 +929,7 @@ ORDER BY e.id`, orgID, targetID)
 
 // CreateActionBatch writes the parent batch and every child action in one
 // transaction. Children carry parent_batch_id and get their own idempotency
-// key, approval request and state timeline. A duplicate child key aborts the
+// key and state timeline. A duplicate child key aborts the
 // whole transaction so a retried batch can never create a second batch row or
 // a partial set of children.
 func (s *Store) CreateActionBatch(ctx context.Context, orgID string, batch runtime.ActionBatch, actions []runtime.Action) (runtime.ActionBatch, []runtime.Action, error) {
@@ -959,16 +956,15 @@ RETURNING id::text, created_at`,
 		err := tx.QueryRow(ctx, `
 INSERT INTO control_actions
   (organization_id, type, target_type, target_id, status, reason, idempotency_key, parameters,
-   intent_hash, expires_at, approval_request_id, approval_grant_id, required_capability,
+   intent_hash, expires_at, required_capability,
    created_by_actor_type, created_by_actor_id, parent_batch_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 RETURNING id::text`,
 			orgID, action.Type, action.TargetType, action.TargetID,
 			string(runtime.CanonicalActionStatus(action.Status)), action.Reason,
 			action.IdempotencyKey, actionParameters(action.Parameters), action.IntentHash,
-			action.ExpiresAt, nullableID(action.ApprovalRequestID), nullableID(action.ApprovalGrantID),
-			action.RequiredCapability, action.CreatedByActorType, action.CreatedByActorID,
-			batch.ID,
+			action.ExpiresAt, action.RequiredCapability, action.CreatedByActorType,
+			action.CreatedByActorID, batch.ID,
 		).Scan(&id)
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -985,8 +981,6 @@ RETURNING id::text`,
 			Reason:             action.Reason,
 			RequiredCapability: action.RequiredCapability,
 			IntentHash:         action.IntentHash,
-			ApprovalRequestID:  action.ApprovalRequestID,
-			ApprovalGrantID:    action.ApprovalGrantID,
 			ActorType:          action.CreatedByActorType,
 			ActorID:            action.CreatedByActorID,
 		}); err != nil {
@@ -1009,23 +1003,6 @@ RETURNING id::text`,
 	return batch, created, nil
 }
 
-// RemainingBatchActions counts sibling actions of a batch that have not been
-// sent yet and may still need to validate the shared approval grant. Siblings
-// already dispatched (or terminal/withheld) no longer need it; the last action
-// leaving the queue consumes the grant.
-func (s *Store) RemainingBatchActions(ctx context.Context, orgID, batchID, excludeActionID string) (int, error) {
-	var count int
-	err := s.pool.QueryRow(ctx, `
-SELECT COUNT(*)
-FROM control_actions
-WHERE organization_id = $1
-  AND parent_batch_id::text = $2
-  AND id::text <> $3
-  AND status IN ('requested', 'authorized', 'approved')`,
-		orgID, batchID, excludeActionID).Scan(&count)
-	return count, err
-}
-
 // MarkActionDelivered performs a compare-and-set from a dispatchable state to
 // dispatched. Legacy rows already in "sent"/"dispatched" or any terminal state
 // are left untouched (idempotent no-op).
@@ -1036,13 +1013,13 @@ func (s *Store) MarkActionDelivered(ctx context.Context, orgID, actionID string)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var targetType, targetID, approvalID, status string
+	var targetType, targetID, status string
 	var stateVersion int64
 	err = tx.QueryRow(ctx, `
-SELECT target_type, target_id, COALESCE(approval_grant_id::text, ''), status, state_version
+SELECT target_type, target_id, status, state_version
 FROM control_actions
 WHERE organization_id = $1 AND id = $2
-FOR UPDATE`, orgID, actionID).Scan(&targetType, &targetID, &approvalID, &status, &stateVersion)
+FOR UPDATE`, orgID, actionID).Scan(&targetType, &targetID, &status, &stateVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return runtime.ErrNotFound
 	}
@@ -1079,7 +1056,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
 		return err
 	}
 	if err := s.appendActionTransitionAuditTx(ctx, tx, orgID, actionTransitionAudit{
-		TargetType: targetType, TargetID: targetID, ActionID: actionID, ApprovalID: approvalID,
+		TargetType: targetType, TargetID: targetID, ActionID: actionID,
 		Source: "system", ActorType: "system", Reason: "delivered",
 		FromStatus: status, ToStatus: string(runtime.ActionDispatched), StateVersion: newVersion,
 	}); err != nil {

@@ -147,14 +147,10 @@ type Action struct {
 	Parameters  map[string]string `json:"parameters,omitempty"`
 	CreatedAt   time.Time         `json:"created_at"`
 	CompletedAt *time.Time        `json:"completed_at"`
-	// IntentHash binds the immutable intent (target + parameters) so an
-	// approval grant cannot be replayed for a different action.
+	// IntentHash binds the immutable intent (target + parameters).
 	IntentHash string `json:"intent_hash,omitempty"`
 	// ExpiresAt is the deadline after which the action may not be dispatched.
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	// ApprovalRequestID/ApprovalGrantID link the action to its approval.
-	ApprovalRequestID string `json:"approval_request_id,omitempty"`
-	ApprovalGrantID   string `json:"approval_grant_id,omitempty"`
 	// RequiredCapability is the endpoint capability gate checked before
 	// delivery.
 	RequiredCapability string `json:"required_capability,omitempty"`

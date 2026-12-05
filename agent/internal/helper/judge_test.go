@@ -595,9 +595,6 @@ func TestHandleHookEscalatesNoOpinionToJudgeDeny(t *testing.T) {
 		Handler: func(context.Context, judgebridge.Request) (judgebridge.Response, error) {
 			return judgebridge.Response{Verdict: "malicious", Confidence: 0.99, RiskScore: 93, Rationale: "data exfiltration"}, nil
 		},
-		AuthorizeHandler: func(context.Context, judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
-			return judgebridge.AuthorizeResponse{Effect: "allow"}, nil
-		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -938,4 +935,19 @@ func TestJudgeFailureFollowsFailureMatrix(t *testing.T) {
 	if !found {
 		t.Fatalf("研判失败拒绝必须写 decision: %+v", records)
 	}
+}
+
+// assertCoverageGap 断言 spool 中存在指定 reason 的覆盖缺口记录。
+func assertCoverageGap(t *testing.T, spoolPath, reason string) {
+	t.Helper()
+	records, _, err := runtime.ReadEventRecords(spoolPath, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range records {
+		if rec.NativeEventName == runtime.CoverageGapEventName && rec.Fields["reason"] == reason {
+			return
+		}
+	}
+	t.Fatalf("未记录 reason=%s 的覆盖缺口: %+v", reason, records)
 }

@@ -405,16 +405,16 @@ func TestEvaluatorDelegationIntegration(t *testing.T) {
 	evaluator := testEvaluator().WithDelegations(lookup)
 	session := Resource{Type: ResourceSession, ID: "sess-1", OwnerOrgID: testOrg}
 
-	if got := evaluator.Evaluate(context.Background(), agent, ActionRuntimeKillSession, session); got.Effect != EffectRequireApproval {
-		t.Fatalf("合法委派判定 = (%s, %s)，期望 require_approval", got.Effect, got.ReasonCode)
+	if got := evaluator.Evaluate(context.Background(), agent, ActionRuntimeKillSession, session); got.Effect != EffectAllow {
+		t.Fatalf("合法委派判定 = (%s, %s)，期望 allow", got.Effect, got.ReasonCode)
 	}
 
 	// 无委派 principal 路径不变。
 	noDelegation := agent
 	noDelegation.DelegationID = ""
 	noDelegation.ParentAgentID = ""
-	if got := evaluator.Evaluate(context.Background(), noDelegation, ActionRuntimeKillSession, session); got.Effect != EffectRequireApproval {
-		t.Fatalf("无委派判定 = (%s, %s)，期望 require_approval", got.Effect, got.ReasonCode)
+	if got := evaluator.Evaluate(context.Background(), noDelegation, ActionRuntimeKillSession, session); got.Effect != EffectAllow {
+		t.Fatalf("无委派判定 = (%s, %s)，期望 allow", got.Effect, got.ReasonCode)
 	}
 
 	cases := []struct {
@@ -492,8 +492,8 @@ func TestEvaluatorDelegationChainAncestorRevoked(t *testing.T) {
 		Scopes: []string{string(ActionRuntimeKillSession)},
 	}
 	session := Resource{Type: ResourceSession, ID: "sess-1", OwnerOrgID: testOrg}
-	if got := evaluator.Evaluate(context.Background(), agent, ActionRuntimeKillSession, session); got.Effect != EffectRequireApproval {
-		t.Fatalf("合法链判定 = (%s, %s)，期望 require_approval", got.Effect, got.ReasonCode)
+	if got := evaluator.Evaluate(context.Background(), agent, ActionRuntimeKillSession, session); got.Effect != EffectAllow {
+		t.Fatalf("合法链判定 = (%s, %s)，期望 allow", got.Effect, got.ReasonCode)
 	}
 
 	revoked := now.Add(-time.Minute)
