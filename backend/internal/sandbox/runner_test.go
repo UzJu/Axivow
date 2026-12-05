@@ -8,6 +8,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -33,6 +35,35 @@ func TestRunnerRejectsUnpinnedImageAndInvalidArchive(t *testing.T) {
 		t.Fatal("invalid archive accepted")
 	}
 }
+func TestInjectArchiveUsesContainerTar(t *testing.T) {
+	dir := t.TempDir()
+	argsFile := filepath.Join(dir, "args")
+	docker := filepath.Join(dir, "docker")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + argsFile + "\nexit 0\n"
+	if err := os.WriteFile(docker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	models, err := modelprovider.NewManager("", modelprovider.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, err := NewRunner(docker, "image@sha256:"+strings.Repeat("a", 64), "profile", models, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.injectArchive(context.Background(), "axivow-eval-test", strings.NewReader("tar-stream")); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// docker cp 会被只读根文件系统拒绝，注入必须使用容器内 tar。
+	if got := strings.Join(strings.Fields(string(raw)), " "); got != "exec -i axivow-eval-test tar --no-same-owner -C /workspace -xf -" {
+		t.Fatalf("inject args = %q", got)
+	}
+}
+
 func TestActivationRequiresStructuredSkillCall(t *testing.T) {
 	if skillActivated([]byte(`{"type":"assistant","message":{"content":[{"type":"text","text":"I used axivow-evaluation"}]}}`), "axivow-evaluation") {
 		t.Fatal("model assertion treated as activation")

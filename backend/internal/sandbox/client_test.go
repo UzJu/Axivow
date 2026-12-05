@@ -15,6 +15,30 @@ func TestEvalRevisionDefaults(t *testing.T) {
 	}
 }
 
+func TestRunnerEndpointNormalizesEvaluatePath(t *testing.T) {
+	cases := map[string]string{
+		"https://runner:9443":                "https://runner:9443/evaluate",
+		"https://runner:9443/":               "https://runner:9443/evaluate",
+		"https://runner:9443/evaluate":       "https://runner:9443/evaluate",
+		"https://runner:9443/proxy/evaluate": "https://runner:9443/proxy/evaluate",
+	}
+	for raw, want := range cases {
+		got, err := runnerEndpoint(raw)
+		if err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if got != want {
+			t.Fatalf("%s: got %s, want %s", raw, got, want)
+		}
+	}
+	if _, err := runnerEndpoint("http://runner:9443"); err == nil {
+		t.Fatal("insecure scheme accepted")
+	}
+	if _, err := runnerEndpoint("https://runner:9443?x=1"); err == nil {
+		t.Fatal("query accepted")
+	}
+}
+
 func TestResultStatusErrorMapsRunnerResponses(t *testing.T) {
 	cases := []struct {
 		status int

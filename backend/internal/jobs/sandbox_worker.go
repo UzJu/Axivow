@@ -215,7 +215,34 @@ func (w *SandboxWorker) processOne(ctx context.Context) {
 		return
 	}
 
-	obs, err := w.runner.Evaluate(ctx, sandboxRunName(task), task.ContentHash, archive)
+	// Runner 执行期间持续观察 run 状态：run 被取消或离开 sandbox_running 时
+	// 取消请求，使 Runner 中止容器并及时清理，而不是等评估自然结束。
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	monitorDone := make(chan struct{})
+	go func() {
+		defer close(monitorDone)
+		ticker := time.NewTicker(sandboxPollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+				state, err := w.store.RunState(ctx, task.OrganizationID, task.AssessmentRunID)
+				if err != nil {
+					continue
+				}
+				if state != assessment.RunSandboxRunning {
+					cancelRun()
+					return
+				}
+			}
+		}
+	}()
+	obs, err := w.runner.Evaluate(runCtx, sandboxRunName(task), task.ContentHash, archive)
+	cancelRun()
+	<-monitorDone
 	switch {
 	case errors.Is(err, sandbox.ErrBusy):
 		// Runner 忙不是执行失败：不增加 failures，短暂退避后重新领取。
@@ -223,6 +250,13 @@ func (w *SandboxWorker) processOne(ctx context.Context) {
 		w.releaseAt(ctx, task, task.Failures, availableAt, "runner_busy")
 		return
 	case err != nil:
+		// 取消导致的失败应收敛为 cancelled，不占用失败次数。
+		if errors.Is(err, context.Canceled) {
+			if state, stateErr := w.store.RunState(ctx, task.OrganizationID, task.AssessmentRunID); stateErr == nil && state != assessment.RunSandboxRunning {
+				w.cancel(ctx, task, "run_not_running")
+				return
+			}
+		}
 		w.handleFailure(ctx, task, "runner_unavailable")
 		return
 	}
