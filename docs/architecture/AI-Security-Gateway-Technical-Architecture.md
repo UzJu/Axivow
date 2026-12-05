@@ -3332,7 +3332,7 @@ Go 标准库（HTTP/加密/JSON）、`go.yaml.in/yaml/v3`、`golang.org/x/text`�
 | --- | --- |
 | `docs/architecture/deployment.md` | Gateway 部署定位与镜像基线 |
 | `docs/architecture/backend-stack.md` | Backend 技术栈与模块边界 |
-| `backend/CLAUDE.md` | Backend 配置、依赖方向与实现状态 |
+| `backend/CLAUDE.md` | Backend 配置与依赖方向（实现状态见 `backend/README.md`） |
 | `docs/design/security/2026-11-03-model-endpoint-egress-control.md` | 网关收口与四层执行面 |
 
 ---

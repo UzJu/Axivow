@@ -6,7 +6,7 @@
 - 状态：历史方案（未落地）
 - 日期：2026-10-31
 - 范围：Axivow 企业安全控制台
-- 说明：当前实现以 `frontend/CLAUDE.md` 和 `frontend/src` 为准；本文保留早期选型记录。
+- 说明：当前实现以 `frontend/README.md`、`frontend/src` 和 `frontend/CLAUDE.md`（开发约定）为准；本文保留早期选型记录。
 
 ## 决策
 

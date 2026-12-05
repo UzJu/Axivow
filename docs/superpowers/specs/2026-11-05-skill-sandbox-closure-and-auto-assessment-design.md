@@ -1,7 +1,7 @@
 # Skill 沙箱评估闭环与采集即自动检测设计
 
 - 日期：2026-11-05（修订：2026-11-05）
-- 状态：已落地（2026-11-05 设计；核心决策已按本文实现，当前实现状态以 `backend/CLAUDE.md` 的“Skill 沙箱与自动评估”为准）
+- 状态：已落地（2026-11-05 设计；核心决策已按本文实现，当前实现状态以 `backend/README.md` 的当前状态段为准）
 - 相关文档：
   - [`docs/architecture/phase-1-implementation-details.md`](../../architecture/phase-1-implementation-details.md)
   - [`docs/superpowers/plans/details/2026-10-31-task-06-skill-ai-assessment-sandbox.md`](../plans/details/2026-10-31-task-06-skill-ai-assessment-sandbox.md)

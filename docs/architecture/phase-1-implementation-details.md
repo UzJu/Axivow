@@ -60,7 +60,7 @@ flowchart LR
 ## 共用权威约束
 
 - Axivow Go 服务严格使用 YAML；禁止环境变量、dotenv 和 Compose 环境注入。详见根目录 `CLAUDE.md` 与[部署架构](deployment.md)。
-- 首阶段 adapter 基线为 Claude Code、Codex 与 Cline；Cline 文件式 Hook 为 `preview`，JetBrains/Desktop 表面未实机确认并标 `unknown`。OpenClaw 通过独立 adapter 接入（契约见 [`openclaw-adapter-hooks.md`](openclaw-adapter-hooks.md)），不改变通用核心。平台 Agent 无关模型保持可扩展。当前已接入 11 个产品 ID（`claudecode`、`codex`、`cline`、`cursor`、`kilocode`、`openclaw`、`qoder`、`qoder-cn`、`workbuddy`、`hermes`、`deepseekharness`），逐产品能力与验证状态见 [`agent/CLAUDE.md`](../../agent/CLAUDE.md)。Gateway 已实现 P0–P3，使用独立 `compose.gateway.yaml` 可选部署，见 [`deployment.md`](deployment.md)。
+- 首阶段 adapter 基线为 Claude Code、Codex 与 Cline；Cline 文件式 Hook 为 `preview`，JetBrains/Desktop 表面未实机确认并标 `unknown`。OpenClaw 通过独立 adapter 接入（契约见 [`openclaw-adapter-hooks.md`](openclaw-adapter-hooks.md)），不改变通用核心。平台 Agent 无关模型保持可扩展。当前已接入 11 个产品 ID（`claudecode`、`codex`、`cline`、`cursor`、`kilocode`、`openclaw`、`qoder`、`qoder-cn`、`workbuddy`、`hermes`、`deepseekharness`），逐产品能力与验证状态见 [`agent/README.md`](../../agent/README.md) 的当前状态段。Gateway 已实现 P0–P3，使用独立 `compose.gateway.yaml` 可选部署，见 [`deployment.md`](deployment.md)。
 - 首批管理员 `admin / 123456` 首次登录强制改密；Skill 完整内容授权上传并保存在 PostgreSQL。
 - 阻断由平台策略配置；Observe 不改变行为。DLP 只处理 Agent Hook/Mods/Probe 实际可见且支持修改的字段，并标出未观测范围。
 - 安装、升级、卸载必须只管理 Axivow 自有文件和带所有权标记的集成，不改动无关用户配置；未收到 Agent 确认不能显示远程操作完成。

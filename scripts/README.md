@@ -1,6 +1,6 @@
 # 开发脚本
 
-存放可重复执行的本地开发、打包和验证脚本。脚本失败时返回非零状态；凭据只从环境变量、受控 Secret 文件或 `CLAUDE.local.md` 读取，不写入仓库。
+存放可重复执行的本地开发、打包和验证脚本。脚本失败时返回非零状态；凭据只从环境变量或受控 Secret 文件读取（本机值维护在 `CLAUDE.local.md`），不写入仓库。
 
 ## 部署
 
@@ -24,7 +24,7 @@
 
 ## 数据获取
 
-- `fetch-external-eval.sh [--out DIR] [--dataset ...]`：拉取固定 commit 的公开 Agent 安全基准并归一化为 JSONL，默认输出 `/tmp/axivow-external-eval`；只读解析，不执行数据集内容。
+- `fetch-external-eval.sh [--out DIR] [--dataset ...]`：拉取固定 commit 的公开 Agent 安全基准并归一化为 JSONL，默认输出 `/tmp/axivow-external-eval`（归一化结果写入其 `normalized/` 子目录）；只读解析，不执行数据集内容。
 
 ## CI 辅助（`ci/`）
 

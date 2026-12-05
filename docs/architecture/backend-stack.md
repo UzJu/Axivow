@@ -4,7 +4,7 @@
 - 日期：选型 2026-10-31；当前实现对照 2026-12-05
 - 范围：Axivow Backend、macOS/Windows/Linux Endpoint Agent、共享协议
 
-> **文档定位：**下文保留 2026-10-31 的技术选型论证，其中标注“曾评估/历史方案”的内容不再代表当前实现。当前实现以代码、`backend/README.md` 和 `backend/CLAUDE.md` 为准；`phase-1-implementation-status.md` 为 2026-10-31 历史快照，仅作参考。当前实际：Go 1.26（`go 1.26.0` / `toolchain go1.26.10`）、PostgreSQL 18 + pgx/v5 + 手写参数化查询 + goose 迁移（未使用 sqlc）、gRPC/Protobuf（Buf 生成，生成代码在 `api/gen/agent/v1/`）、PostgreSQL 租约队列（`FOR UPDATE SKIP LOCKED`，未引入 River）、Backend/Worker 以 `CGO_ENABLED=1` 构建并依赖 tree-sitter 做 AST 检测（Gateway 纯 Go、`CGO_ENABLED=0`）、AI Security Gateway 已实现 P0–P3、部署资产位于 `deployments/docker/`、前端为 Umi Max + antd 6 + npm。
+> **文档定位：**下文保留 2026-10-31 的技术选型论证，其中标注“曾评估/历史方案”的内容不再代表当前实现。当前实现以代码和 `backend/README.md` 的当前状态段为准；`phase-1-implementation-status.md` 为 2026-10-31 历史快照，仅作参考。当前实际：Go 1.26（`go 1.26.0` / `toolchain go1.26.10`）、PostgreSQL 18 + pgx/v5 + 手写参数化查询 + goose 迁移（未使用 sqlc）、gRPC/Protobuf（Buf 生成，生成代码在 `api/gen/agent/v1/`）、PostgreSQL 租约队列（`FOR UPDATE SKIP LOCKED`，未引入 River）、Backend/Worker 以 `CGO_ENABLED=1` 构建并依赖 tree-sitter 做 AST 检测（Gateway 纯 Go、`CGO_ENABLED=0`）、AI Security Gateway 已实现 P0–P3、部署资产位于 `deployments/docker/`、前端为 Umi Max + antd 6 + npm。
 
 ## 产品边界
 
@@ -62,7 +62,7 @@ gRPC 比单纯周期轮询更适合连续事件、策略推送和紧急控制；
 - **内容存储：PostgreSQL。**本阶段不引入对象存储服务。Skill 内容完整保存在 PostgreSQL `BYTEA`/TOAST 字段的独立不可变内容版本表中；优先考虑统一授权、事务、删除和 Docker 部署体验。此选择意味着数据库备份、WAL、复制、恢复和容量评估均包含 Skill 内容；需隔离高频事件表并避免把内容列拉入常规查询。超过单字段 1 GB 或内容体量使数据库备份/恢复目标无法满足时，再以容量数据为依据评估外置对象存储，而不是当前部署依赖。
 - **身份：**首阶段采用本地账号密码登录及组织 RBAC，不依赖 OIDC/SSO；首次初始化管理员为 `admin` / `123456`，首次登录强制改密，密码以 bcrypt cost 12 或更高代价哈希保存。Backend 对请求执行认证、授权、租户隔离和审计；Agent 使用独立设备身份和可撤销的每 Agent Bearer 令牌接入。不能信任前端传入的角色或策略结果。
 - **AI 能力：**Assessment/DLP 调用经配置的模型服务，通过 Provider Adapter 隔离供应商 API；服务端保护供应商密钥、超时、重试、限流和内容留存策略。此处不引入通用 Agent 框架作为主 Backend 架构依赖。
-- 当前实现状态以代码、`backend/README.md` 和 `backend/CLAUDE.md` 为准（`phase-1-implementation-status.md` 为 2026-10-31 历史快照，仅作参考）：REST API、Agent gRPC、PostgreSQL 存储、异步 Worker、Gateway 与沙箱 Runner 均已落地；实际依赖见 `go.mod`，本表中 River、OpenTelemetry 等未接入项已标注为历史方案。
+- 当前实现状态以代码和 `backend/README.md` 的当前状态段为准（`phase-1-implementation-status.md` 为 2026-10-31 历史快照，仅作参考）：REST API、Agent gRPC、PostgreSQL 存储、异步 Worker、Gateway 与沙箱 Runner 均已落地；实际依赖见 `go.mod`，本表中 River、OpenTelemetry 等未接入项已标注为历史方案。
 
 ## Agent 工程边界
 

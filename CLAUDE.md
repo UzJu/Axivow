@@ -79,11 +79,11 @@ Axivow/
 └── test/integration/                 # Agent-Backend/Gateway/Assessment 集成验证
 ```
 
-上述目录是代码边界。各模块能力以代码和对应模块 `CLAUDE.md` 为准，不以目录存在或文档描述推断已实现；`docs/architecture/phase-1-implementation-status.md`、`docs/architecture/backend-stack.md`、`docs/architecture/frontend-stack.md` 属历史或参考材料，不作为当前状态依据；各模块 README 以各自当前状态段为准。Backend 是 Go 模块化单体，API Server 和 Worker 可独立进程/容器部署；执行不可信 Skill 的沙箱必须进一步隔离。
+上述目录是代码边界。各模块逐项能力以代码、测试、实机记录和根 README 当前状态段及各模块 README 为准；模块 `CLAUDE.md` 只定义长期约束，不以目录存在或文档描述推断已实现。`docs/architecture/phase-1-implementation-status.md`、`docs/architecture/backend-stack.md`、`docs/architecture/frontend-stack.md` 属历史或参考材料，不作为当前状态依据。Backend 是 Go 模块化单体，API Server 和 Worker 可独立进程/容器部署；执行不可信 Skill 的沙箱必须进一步隔离。
 
 技术决策：
 
-- Agent 与 Backend：[`docs/architecture/backend-stack.md`](docs/architecture/backend-stack.md)（历史选型记录；当前后端事实以 `backend/CLAUDE.md` 和代码为准）
+- Agent 与 Backend：[`docs/architecture/backend-stack.md`](docs/architecture/backend-stack.md)（历史选型记录；当前后端约定以 `backend/CLAUDE.md` 为准，实现状态见 `backend/README.md`）
 - Agent 分发、系统兼容与 Claude Code Hooks：[`docs/architecture/agent-distribution-and-hooks.md`](docs/architecture/agent-distribution-and-hooks.md)
 - 前端：[`frontend/CLAUDE.md`](frontend/CLAUDE.md)（当前实现约定）；早期 Vite/pnpm 选型记录见 [`docs/architecture/frontend-stack.md`](docs/architecture/frontend-stack.md)（未落地）
 - 产品规划：[`docs/product/product-roadmap.md`](docs/product/product-roadmap.md)
@@ -145,7 +145,7 @@ Axivow/
 
 ## 常用命令与运行约束
 
-- 实现状态与能力清单以各模块 README 和代码为准：Agent 见 [`agent/README.md`](agent/README.md)，Backend 见 [`backend/README.md`](backend/README.md)，Console 见 [`frontend/README.md`](frontend/README.md)；本文件不维护逐项实现状态。
+- 实现状态概览见根 [`README.md`](README.md) 的当前状态段与各模块 README；逐项能力以代码、测试和实机记录为准：Agent 见 [`agent/README.md`](agent/README.md)，Backend 见 [`backend/README.md`](backend/README.md)，Console 见 [`frontend/README.md`](frontend/README.md)；本文件不维护逐项实现状态。
 - 本地命令：`make build-agent`、`make build-backend`、`make build-worker`；前端依赖安装用 `make frontend-install`（即 `cd frontend && npm ci`），开发运行 `cd frontend && npm run dev` 与 `npm run build`；`npm start` 会启用 Pro mock，联调真实 Backend 用 `npm run dev`。`make build` 会构建上述 Go 程序及前端（前端构建前需先运行 `make frontend-install`）。
 - 本地固定端口：Backend HTTP `8080`、Agent gRPC `9444`、控制台 `8000`。所有本地配置和启动命令必须使用这三个端口；端口被占用时先停止旧进程，不要改端口另起实例（端点探针按固定地址连接，改端口会直接掉线）。例外：`make deploy-local` 启动的 Docker Compose 使用 web `8081`、api HTTP `8080`（容器内，经 NGINX 反代）、api gRPC `9443`，见 `deployments/docker/compose.yaml` 与 `deployments/docker/README.md`。
 - 安装前端依赖需 Node.js ≥ 22 与 npm；在 `frontend/` 使用 `npm ci` 按已提交的 `package-lock.json` 安装；不提交构建产物或 `node_modules`。

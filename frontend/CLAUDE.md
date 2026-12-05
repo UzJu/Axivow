@@ -52,7 +52,7 @@ Other: `npm run openapi` (regenerate the Pro-generated files in `src/services/an
 
 **Auth**: `getInitialState()` calls `fetchCurrentUser` → `GET /api/v1/auth/me`; 401 → redirect login. `access.ts` derives capabilities from `currentUser.permissions` (permission strings such as `users:read`, `policies:publish_block`); there is no `currentUser.access === 'admin'`. Login submits to `/api/v1/auth/login`. Write requests carry an in-memory CSRF token (`X-CSRF-Token`, re-fetched from `/auth/me` after a full reload; see `src/services/ant-design-pro/api.ts`). The `admin`/`ant.design` mock credentials belong to the upstream Pro template only and do not apply to Axivow login.
 
-**State**: only `useModel('@@initialState')` is used today (currentUser/settings); there is no `src/models/`. If a `src/models/` directory is added later, document its conventions then. ProTable `request` prop for most data loading. `@tanstack/react-query` for complex server state.
+**State**: server/bootstrap state stays on `useModel('@@initialState')` (currentUser/settings). Do not add a `src/models/` layer without documenting its conventions here first. ProTable `request` prop for most data loading. `@tanstack/react-query` for complex server state.
 
 **Styling priority**: Tailwind CSS v4 (layout) → antd-style v4 / `createStyles` (theme tokens) → CSS Modules → Less (legacy only).
 

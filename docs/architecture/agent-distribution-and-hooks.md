@@ -1,6 +1,6 @@
 # Agent 分发与 Claude Code 首批 adapter 设计
 
-- 状态：主链路已实现（安装/升级/卸载/OS 探针/Hooks/Mods），Windows 与 Mods 运行时等项待专用 VM 实机验证；当前状态以代码和 [`agent/CLAUDE.md`](../../agent/CLAUDE.md) 为准，[`phase-1-implementation-status.md`](phase-1-implementation-status.md) 为 2026-10-31 历史快照，仅作参考
+- 状态：主链路已实现（安装/升级/卸载/OS 探针/Hooks/Mods），Windows 与 Mods 运行时等项待专用 VM 实机验证；当前状态以代码和 [`agent/README.md`](../../agent/README.md) 的当前状态段为准，[`phase-1-implementation-status.md`](phase-1-implementation-status.md) 为 2026-10-31 历史快照，仅作参考
 - 调研日期：2026-10-31
 - 范围：Endpoint Agent 的系统兼容、安装/升级/卸载、Skill 内容上传和 Claude Code 扩展事件
 
@@ -226,7 +226,7 @@ Mods hook 有执行预算、API/schema 变化和 early access 风险；桥接调
 - **诚实能力**：插件加载失败、`KILO_PURE`、删除插件、项目插件覆盖全局插件都可能导致无保护或改写被撤销；能力状态依赖心跳与版本，Kilo 不返回生效回执，统一使用 `emitted_deny`/`emitted_redact`，不声称 `enforced`。
 - **验证状态**：VM 实测（mock provider，Kilo 7.8.18）已完成：第 1、2、3、5、6 项通过，第 4、8、9、10 项部分通过，第 7 项未测。`tool.execute.before` 的 throw/原地改写与 `tool.execute.after` 原地改写已验证；真实模型/provider、VS Code、Windows 与用户 `!`/skill 模板/PTY 绕过仍未验证。
 
-### OpenClaw（已实现；能力状态以 `agent/CLAUDE.md` 为准）
+### OpenClaw（已实现；能力状态以 `agent/README.md` 当前状态段与代码为准）
 
 产品 ID 为 `openclaw`，adapter 通过 `agent/internal/integration` 注册。OpenClaw 没有 Claude Code 式的外部进程 hook；阻断能力只能由 Gateway 进程内的 TypeScript 桥接插件实现。因此采用双组件：Go adapter 负责发现、标准化、DLP、策略、spool 与上报，TS 插件只做事件转发与决策回传。
 
