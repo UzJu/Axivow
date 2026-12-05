@@ -4,16 +4,17 @@ import {
   Background,
   Controls,
   type Edge,
+  type EdgeProps,
   type EdgeTypes,
   type Node,
   ReactFlow,
-  SmoothStepEdge,
   useEdgesState,
   useNodesState,
   useReactFlow,
+  useStore,
 } from '@xyflow/react';
 import { Alert, Empty, Select, Space, Switch, Typography, theme } from 'antd';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useThemeMode } from '@/theme';
 import type {
   GraphNode,
@@ -23,11 +24,36 @@ import type {
   UnknownEventGroup,
 } from '../types';
 import { buildGraph, turnOptions } from './buildGraph';
-import { layoutGraph } from './layout';
+import { layoutGraph, type NodeSize } from './layout';
 import { traceNodeTypes } from './nodes';
+import { absoluteRects, type Point, routeEdges } from './routing';
 import '../style.less';
 
 type FlowNode = Node<GraphNodeData, TraceNodeKind>;
+
+type RoutedEdge = Edge<{ points: Point[] }>;
+
+/** 画布内边距与适配阈值：低于阈值时不再全图缩放，保留起始节点的可读比例。 */
+const VIEWPORT_PADDING = 40;
+const FIT_MIN_ZOOM = 0.7;
+const TARGET_ZOOM = 0.85;
+
+/** 执行图专用连线：按预计算折线绘制，走线只在布局预留的间隙中转向。 */
+function TraceEdge({ data, style }: EdgeProps<RoutedEdge>) {
+  const points = data?.points;
+  if (!points || points.length < 2) return null;
+  const path = points
+    .map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x},${point.y}`)
+    .join(' ');
+  return (
+    <path
+      d={path}
+      fill="none"
+      className="react-flow__edge-path"
+      style={style}
+    />
+  );
+}
 
 type Props = {
   trace: SessionTrace;
@@ -39,9 +65,9 @@ type Props = {
 const ALL_NODES = 'all';
 
 const EDGE_TYPES = {
-  hierarchy: SmoothStepEdge,
-  derived: SmoothStepEdge,
-  aggregate: SmoothStepEdge,
+  hierarchy: TraceEdge,
+  derived: TraceEdge,
+  aggregate: TraceEdge,
 } satisfies EdgeTypes;
 
 const UNKNOWN_REASON_MESSAGES: Record<
@@ -115,31 +141,49 @@ function describeUnknownGroups(groups: UnknownEventGroup[]) {
   });
 }
 
-function FitOnGraphChange({
-  signature,
-  fit,
+function FitOnLayout({
+  viewKey,
+  bounds,
   anchor,
+  ready,
 }: {
-  signature: string;
-  fit: boolean;
+  viewKey: string;
+  bounds: { x: number; y: number; width: number; height: number } | null;
   anchor: { x: number; y: number };
+  ready: boolean;
 }) {
   const flow = useReactFlow();
+  const width = useStore((state) => state.width);
+  const height = useStore((state) => state.height);
+  const applied = useRef<string | null>(null);
   useEffect(() => {
+    if (!ready || !bounds || width <= 0 || height <= 0) return;
+    // 只在新视图（会话/层级/聚合/点事件切换）首次测量完成后适配一次；
+    // 数据刷新沿用当前视口，避免反复跳回初始位置。
+    if (applied.current === viewKey) return;
     const timer = window.setTimeout(() => {
-      if (fit) {
-        void flow.fitView({ padding: 0.05 });
-      } else {
-        const zoom = 0.9;
+      const fitZoom = Math.min(
+        1,
+        (width - VIEWPORT_PADDING * 2) / Math.max(bounds.width, 1),
+        (height - VIEWPORT_PADDING * 2) / Math.max(bounds.height, 1),
+      );
+      if (fitZoom >= FIT_MIN_ZOOM) {
         void flow.setViewport({
-          x: 40 - anchor.x * zoom,
-          y: 40 - anchor.y * zoom,
-          zoom,
+          zoom: fitZoom,
+          x: (width - bounds.width * fitZoom) / 2 - bounds.x * fitZoom,
+          y: (height - bounds.height * fitZoom) / 2 - bounds.y * fitZoom,
+        });
+      } else {
+        void flow.setViewport({
+          zoom: TARGET_ZOOM,
+          x: VIEWPORT_PADDING - anchor.x * TARGET_ZOOM,
+          y: VIEWPORT_PADDING - anchor.y * TARGET_ZOOM,
         });
       }
+      applied.current = viewKey;
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [anchor.x, anchor.y, fit, flow, signature]);
+  }, [anchor.x, anchor.y, bounds, flow, height, ready, viewKey, width]);
   return null;
 }
 
@@ -173,30 +217,93 @@ export default function TraceCanvas({ trace, onSelect, focusRequest }: Props) {
       }),
     [trace, aggregate, focus, showPoints],
   );
+  // 节点尺寸在 React Flow 测量后回填；布局始终使用实际宽高，首帧以估算值兜底。
+  const [sizes, setSizes] = useState<Record<string, NodeSize>>({});
+  const sizesRef = useRef<Record<string, NodeSize>>({});
+  const sizeOf = useCallback((nodeId: string) => sizes[nodeId], [sizes]);
+
   const layouted = useMemo(
-    () => layoutGraph(built.nodes, built.edges),
-    [built.nodes, built.edges],
+    () => layoutGraph(built.nodes, built.edges, { sizeOf }),
+    [built.nodes, built.edges, sizeOf],
   );
   const flowNodes = useMemo(
     () => layouted as unknown as FlowNode[],
     [layouted],
   );
-  const flowEdges = useMemo(
-    () =>
-      built.edges.map((edge) => ({
-        ...edge,
-        style: { stroke: token.colorBorder },
-      })) as unknown as Edge[],
-    [built.edges, token.colorBorder],
-  );
+  const flowEdges = useMemo(() => {
+    const routes = routeEdges(layouted, built.edges, sizeOf);
+    return built.edges.map((edge) => ({
+      ...edge,
+      data: { points: routes.get(edge.id) ?? [] },
+      style: { stroke: token.colorBorder },
+    })) as unknown as Edge[];
+  }, [built.edges, layouted, sizeOf, token.colorBorder]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>(flowNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(flowEdges);
 
   useEffect(() => {
-    setNodes(flowNodes);
+    const next: Record<string, NodeSize> = {};
+    let changed = false;
+    for (const node of nodes) {
+      const width = node.measured?.width;
+      const height = node.measured?.height;
+      if (!width || !height) continue;
+      next[node.id] = { width, height };
+      const previous = sizesRef.current[node.id];
+      if (
+        !previous ||
+        Math.abs(previous.width - width) > 0.5 ||
+        Math.abs(previous.height - height) > 0.5
+      ) {
+        changed = true;
+      }
+    }
+    if (
+      !changed &&
+      Object.keys(next).length === Object.keys(sizesRef.current).length
+    ) {
+      return;
+    }
+    sizesRef.current = next;
+    setSizes(next);
+  }, [nodes]);
+
+  useEffect(() => {
+    // 合并位置而不是替换节点：保留 React Flow 的测量结果与选中状态。
+    setNodes((current) => {
+      const byId = new Map(current.map((node) => [node.id, node]));
+      return layouted.map((node) => {
+        const previous = byId.get(node.id);
+        return {
+          ...previous,
+          ...(node as unknown as FlowNode),
+          measured: previous?.measured,
+          selected: previous?.selected,
+        } as FlowNode;
+      });
+    });
     setEdges(flowEdges);
-  }, [flowNodes, flowEdges, setNodes, setEdges]);
+  }, [flowEdges, layouted, setEdges, setNodes]);
+
+  const allMeasured =
+    built.nodes.length > 0 && built.nodes.every((node) => sizes[node.id]);
+  const bounds = useMemo(() => {
+    if (layouted.length === 0) return null;
+    const rects = absoluteRects(layouted, sizeOf);
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const rect of rects.values()) {
+      minX = Math.min(minX, rect.x);
+      minY = Math.min(minY, rect.y);
+      maxX = Math.max(maxX, rect.x + rect.width);
+      maxY = Math.max(maxY, rect.y + rect.height);
+    }
+    if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+    return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+  }, [layouted, sizeOf]);
 
   const nodeById = useMemo(
     () => new Map(built.nodes.map((node) => [node.id, node])),
@@ -205,8 +312,15 @@ export default function TraceCanvas({ trace, onSelect, focusRequest }: Props) {
   const viewSpanCount = built.nodes.filter(
     (node) => node.type !== 'event',
   ).length;
-  const anchor = layouted.find((node) => node.type === 'session')?.position ??
-    layouted[0]?.position ?? { x: 0, y: 0 };
+  const anchor = useMemo(() => {
+    const rects = absoluteRects(layouted, sizeOf);
+    const entry =
+      layouted.find((node) => node.type === 'session') ??
+      layouted.find((node) => !node.parentId);
+    const rect = entry ? rects.get(entry.id) : undefined;
+    return rect ? { x: rect.x, y: rect.y } : { x: 0, y: 0 };
+  }, [layouted, sizeOf]);
+  const viewKey = `${trace.session?.id ?? ''}:${focus}:${aggregate}:${showPoints}`;
   const turnIds = new Set(turns.map((turn) => turn.id));
   const focusRequestOption =
     focusRequest && !turnIds.has(focusRequest)
@@ -422,8 +536,6 @@ export default function TraceCanvas({ trace, onSelect, focusRequest }: Props) {
             onEdgesChange={onEdgesChange}
             onNodeClick={(_, node) => onSelect(nodeById.get(node.id) ?? null)}
             onPaneClick={() => onSelect(null)}
-            fitView={focus !== ALL_NODES}
-            fitViewOptions={{ padding: 0.04 }}
             minZoom={0.03}
             maxZoom={1.8}
             panOnScroll
@@ -437,10 +549,11 @@ export default function TraceCanvas({ trace, onSelect, focusRequest }: Props) {
               bgColor={token.colorFillQuaternary}
             />
             <Controls showInteractive={false} />
-            <FitOnGraphChange
-              signature={`${focus}:${aggregate}:${showPoints}:${nodes.length}`}
-              fit={focus !== ALL_NODES}
+            <FitOnLayout
+              viewKey={viewKey}
+              bounds={bounds}
               anchor={anchor}
+              ready={allMeasured}
             />
           </ReactFlow>
         </div>
