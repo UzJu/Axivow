@@ -6,7 +6,8 @@ import { useState } from 'react';
 // 必须在内容区内轻量显示，不能再用 fixed 全屏覆盖，否则切菜单会像整页刷新。
 const Loading: React.FC = () => {
   const intl = useIntl();
-  // 启动占位仍在时直接留空，避免刷新过程出现第二份加载画面。
+  // 启动占位仍在时只留一个隐藏标记：让占位等到路由页面内容真正挂载后再退场，
+  // 否则会在布局菜单刚渲染、页面内容还没出来时就淡出，露出未完成的控制台。
   const [bootVisible] = useState(
     () =>
       typeof document !== 'undefined' &&
@@ -14,11 +15,12 @@ const Loading: React.FC = () => {
   );
 
   if (bootVisible) {
-    return null;
+    return <div className="axivow-route-loading" style={{ display: 'none' }} />;
   }
 
   return (
     <Flex
+      className="axivow-route-loading"
       vertical
       align="center"
       justify="center"
