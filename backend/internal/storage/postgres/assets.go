@@ -247,66 +247,22 @@ ORDER BY a.asset_type, a.name, o.source_scope, o.source_key`, args...)
 	return out, rows.Err()
 }
 
-// EndpointProducts aggregates each AI product's identified assets and coverage
-// gaps for one endpoint. Observations without an agent_product are excluded
-// because their ownership is unknown, not because they are safe.
+// EndpointProducts reads each AI product's identified asset and coverage gap
+// counts for one endpoint from the pre-aggregated rollup table. Observations
+// without an agent_product are excluded because their ownership is unknown,
+// not because they are safe.
 //
 // The reported product/adapter version comes only from the endpoint's own agent
 // installation observation: asset_type = 'agent', still observed and readable,
 // and the row with the most recent last_seen_at that carries a non-empty value.
-// Every snapshot item carries the product/adapter version in its metadata, so
-// aggregating across all asset types by string comparison would let stale
-// copies (1.9.0 > 1.10.0), tombstones or component rows win over the live
-// installation.
+// The rollup maintains that rule in endpoint_inventory_rollup_sync, so this
+// read is a simple keyed lookup and never rescans observation detail.
 func (s *Store) EndpointProducts(ctx context.Context, orgID, endpointID string) ([]inventory.EndpointProduct, error) {
 	rows, err := s.pool.Query(ctx, `
-WITH counted AS (
-    SELECT agent_product,
-           COUNT(DISTINCT asset_id) FILTER (
-               WHERE state = 'observed' AND (permission_state = 'observed' OR permission_state = '')
-           ) AS asset_count,
-           COUNT(*) FILTER (
-               WHERE state = 'observed' AND permission_state <> 'observed' AND permission_state <> ''
-           ) AS coverage_count
-    FROM endpoint_asset_observations
-    WHERE organization_id = $1 AND endpoint_id = $2 AND agent_product <> ''
-    GROUP BY agent_product
-),
-product_versions AS (
-    SELECT DISTINCT ON (o.agent_product)
-           o.agent_product,
-           o.metadata->>'product_version' AS product_version
-    FROM endpoint_asset_observations o
-    JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
-    WHERE o.organization_id = $1 AND o.endpoint_id = $2 AND o.agent_product <> ''
-      AND a.asset_type = 'agent'
-      AND o.state = 'observed'
-      AND (o.permission_state = 'observed' OR o.permission_state = '')
-      AND COALESCE(o.metadata->>'product_version', '') <> ''
-    ORDER BY o.agent_product, o.last_seen_at DESC, o.id DESC
-),
-adapter_versions AS (
-    SELECT DISTINCT ON (o.agent_product)
-           o.agent_product,
-           o.metadata->>'adapter_version' AS adapter_version
-    FROM endpoint_asset_observations o
-    JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
-    WHERE o.organization_id = $1 AND o.endpoint_id = $2 AND o.agent_product <> ''
-      AND a.asset_type = 'agent'
-      AND o.state = 'observed'
-      AND (o.permission_state = 'observed' OR o.permission_state = '')
-      AND COALESCE(o.metadata->>'adapter_version', '') <> ''
-    ORDER BY o.agent_product, o.last_seen_at DESC, o.id DESC
-)
-SELECT c.agent_product,
-       COALESCE(pv.product_version, ''),
-       COALESCE(av.adapter_version, ''),
-       c.asset_count,
-       c.coverage_count
-FROM counted c
-LEFT JOIN product_versions pv ON pv.agent_product = c.agent_product
-LEFT JOIN adapter_versions av ON av.agent_product = c.agent_product
-ORDER BY c.agent_product`, orgID, endpointID)
+SELECT agent_product, product_version, adapter_version, asset_count, coverage_count
+FROM endpoint_inventory_rollups
+WHERE organization_id = $1 AND endpoint_id = $2 AND agent_product <> ''
+ORDER BY agent_product`, orgID, endpointID)
 	if err != nil {
 		return nil, err
 	}
@@ -392,6 +348,9 @@ RETURNING id`, orgID, string(asset.AssetType), asset.Name, asset.AgentProduct, a
 INSERT INTO assets (id, organization_id, asset_type, name, agent_product, observed, approved, owner_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (id) DO UPDATE SET
+  asset_type = CASE
+    WHEN assets.asset_type = 'unknown' AND EXCLUDED.asset_type <> 'unknown'
+    THEN EXCLUDED.asset_type ELSE assets.asset_type END,
   name = CASE
     WHEN assets.agent_product <> '' AND assets.agent_product <> EXCLUDED.agent_product
     THEN assets.name ELSE EXCLUDED.name END,
@@ -467,6 +426,11 @@ ON CONFLICT (endpoint_id, agent_product, source_scope, source_key) DO UPDATE
 	if err != nil {
 		return err
 	}
+	// 同一事务内重算被触达的 (endpoint, product) 汇总桶，保证汇总与明细
+	// 一起提交或一起回滚。
+	if err := syncInventoryRollup(ctx, tx, orgID, obs.EndpointID, obs.AgentProduct); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 
@@ -476,6 +440,12 @@ ON CONFLICT (endpoint_id, agent_product, source_scope, source_key) DO UPDATE
 // means the observations that never reported one (legacy Agents), never
 // "every product on the endpoint".
 func (s *Store) TombstoneAbsentObservations(ctx context.Context, orgID, endpointID, agentProduct, sourceScope string, presentSourceKeys []string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
 	q := `
 UPDATE endpoint_asset_observations
 SET state = 'removed'
@@ -483,8 +453,15 @@ WHERE organization_id = $1 AND endpoint_id = $2 AND source_scope = $3
   AND NOT (source_key = ANY($4::text[]))
   AND agent_product = $5`
 	args := []any{orgID, endpointID, sourceScope, presentSourceKeys, agentProduct}
-	_, err := s.pool.Exec(ctx, q, args...)
-	return err
+	if _, err := tx.Exec(ctx, q, args...); err != nil {
+		return err
+	}
+	// 墓碑改变的是同一个 (endpoint, product) 桶的覆盖/识别计数；在同一事务内
+	// 重算汇总，页面读取不会看到明细已删除而汇总未更新的中间状态。
+	if err := syncInventoryRollup(ctx, tx, orgID, endpointID, agentProduct); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Store) SkillContentExists(ctx context.Context, orgID, sha256 string) (bool, error) {

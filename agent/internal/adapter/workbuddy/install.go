@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/adapter/installfile"
 )
 
@@ -42,7 +43,7 @@ func NewIntegrationState(home string, paths []string) IntegrationState {
 }
 
 // ErrProductNotInstalled 表示两个数据根都不存在；不得创建目录，也不得报告已安装。
-var ErrProductNotInstalled = errors.New("未发现 WorkBuddy 数据目录，产品未安装")
+var ErrProductNotInstalled = fmt.Errorf("%w: 未发现 WorkBuddy 数据目录，产品未安装", adapter.ErrProductNotInstalled)
 
 // ErrInvalidHookTimeout 表示配置的 Hook 超时超出可写入 settings.json 的范围。
 var ErrInvalidHookTimeout = errors.New("WorkBuddy Hook 超时必须在 1–120 秒之间")

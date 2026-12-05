@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
@@ -165,6 +166,11 @@ func modelUsageObs(orgID string, filter inventory.ModelUsageFilter) (string, []a
 // ListModelUsage returns one page of model identities, most used first. Each
 // row carries aggregate counts only; terminal-level evidence is paged
 // separately. ModelUsageSummary supplies the total across pages.
+//
+// The group aggregates, the representative sample row and the per-product
+// breakdown are produced by one statement. The observation CTE parses the JSON
+// metadata once and is materialised for its three consumers; the previous shape
+// re-ran the whole resolution CTE in a second query just to attach products.
 func (s *Store) ListModelUsage(ctx context.Context, orgID string, filter inventory.ModelUsageFilter, offset, limit int) ([]inventory.ModelEndpointUsage, error) {
 	if limit <= 0 {
 		limit = 50
@@ -182,19 +188,14 @@ func (s *Store) ListModelUsage(ctx context.Context, orgID string, filter invento
          COUNT(*) FILTER (WHERE gap) AS coverage_count,
          MIN(first_seen_at) FILTER (WHERE usable) AS first_seen_at,
          MAX(last_seen_at) FILTER (WHERE usable) AS last_seen_at,
-         COALESCE(array_agg(DISTINCT address) FILTER (WHERE usable AND address <> ''), '{}'::text[]) AS addresses
+         COALESCE(array_agg(DISTINCT address) FILTER (WHERE usable AND address <> ''), '{}'::text[]) AS addresses,
+         (array_agg(asset_name ORDER BY usable DESC, declared DESC, last_seen_at DESC))[1] AS sample_name,
+         (array_agg(display_metadata ORDER BY usable DESC, declared DESC, last_seen_at DESC))[1] AS sample_metadata,
+         (array_agg(kind ORDER BY usable DESC, declared DESC, last_seen_at DESC))[1] AS sample_kind
   FROM obs GROUP BY group_key
-), sample AS (
-  SELECT DISTINCT ON (group_key) group_key, asset_name, display_metadata, kind
-  FROM obs
-  ORDER BY group_key, usable DESC, declared DESC, last_seen_at DESC
-)
-SELECT agg.group_key, COALESCE(sample.asset_name, ''), COALESCE(sample.display_metadata, '{}'::jsonb),
-       COALESCE(sample.kind, 'endpoint'),
-       agg.endpoint_count, agg.asset_count, agg.approved_count, agg.coverage_count,
-       agg.first_seen_at, agg.last_seen_at, agg.addresses
-FROM agg LEFT JOIN sample ON sample.group_key = agg.group_key
-WHERE (agg.endpoint_count > 0 OR agg.coverage_count > 0)`
+), grouped AS (
+  SELECT * FROM agg
+  WHERE (agg.endpoint_count > 0 OR agg.coverage_count > 0)`
 	if filter.Query != "" {
 		args = append(args, "%"+filter.Query+"%")
 		// Match the model identity or any asset name in the group, not only the
@@ -207,8 +208,29 @@ WHERE (agg.endpoint_count > 0 OR agg.coverage_count > 0)`
 		args = append(args, filter.GroupKeys)
 		q += fmt.Sprintf(` AND agg.group_key = ANY($%d)`, len(args))
 	}
+	q += `), page AS (
+  SELECT * FROM grouped`
 	args = append(args, limit, offset)
-	q += fmt.Sprintf(` ORDER BY agg.endpoint_count DESC, agg.group_key ASC LIMIT $%d OFFSET $%d`, len(args)-1, len(args))
+	q += fmt.Sprintf(`
+  ORDER BY endpoint_count DESC, group_key ASC
+  LIMIT $%d OFFSET $%d`, len(args)-1, len(args))
+	q += `
+), products AS (
+  SELECT group_key, agent_product,
+         COUNT(DISTINCT endpoint_id) AS endpoint_count,
+         COUNT(DISTINCT asset_id) AS asset_count
+  FROM obs
+  WHERE usable
+  GROUP BY group_key, agent_product
+)
+SELECT p.group_key, COALESCE(p.sample_name, ''), COALESCE(p.sample_metadata, '{}'::jsonb),
+       COALESCE(p.sample_kind, 'endpoint'),
+       p.endpoint_count, p.asset_count, p.approved_count, p.coverage_count,
+       p.first_seen_at, p.last_seen_at, p.addresses,
+       pr.agent_product, pr.endpoint_count, pr.asset_count
+FROM page p
+LEFT JOIN products pr ON pr.group_key = p.group_key
+ORDER BY p.endpoint_count DESC, p.group_key ASC, pr.agent_product ASC`
 
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -219,66 +241,36 @@ WHERE (agg.endpoint_count > 0 OR agg.coverage_count > 0)`
 	for rows.Next() {
 		var item inventory.ModelEndpointUsage
 		var metadata []byte
+		var productAgent *string
+		var productEndpoints, productAssets *int64
 		if err := rows.Scan(&item.Key, &item.Name, &metadata, &item.Kind, &item.EndpointCount, &item.AssetCount,
-			&item.ApprovedCount, &item.CoverageCount, &item.FirstSeenAt, &item.LastSeenAt, &item.Addresses); err != nil {
+			&item.ApprovedCount, &item.CoverageCount, &item.FirstSeenAt, &item.LastSeenAt, &item.Addresses,
+			&productAgent, &productEndpoints, &productAssets); err != nil {
 			return nil, err
 		}
-		if len(metadata) > 0 {
-			_ = json.Unmarshal(metadata, &item.Metadata)
+		if len(out) == 0 || out[len(out)-1].Key != item.Key {
+			if len(metadata) > 0 {
+				_ = json.Unmarshal(metadata, &item.Metadata)
+			}
+			item.Products = []inventory.ModelUsageProduct{}
+			out = append(out, item)
 		}
-		out = append(out, item)
+		if productAgent != nil {
+			product := inventory.ModelUsageProduct{AgentProduct: *productAgent}
+			if productEndpoints != nil {
+				product.EndpointCount = *productEndpoints
+			}
+			if productAssets != nil {
+				product.AssetCount = *productAssets
+			}
+			last := &out[len(out)-1]
+			last.Products = append(last.Products, product)
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if err := s.attachModelUsageProducts(ctx, orgID, filter, out); err != nil {
 		return nil, err
 	}
 	return out, nil
-}
-
-func (s *Store) attachModelUsageProducts(ctx context.Context, orgID string, filter inventory.ModelUsageFilter, items []inventory.ModelEndpointUsage) error {
-	if len(items) == 0 {
-		return nil
-	}
-	keys := make([]string, 0, len(items))
-	for _, item := range items {
-		keys = append(keys, item.Key)
-	}
-	cte, args := modelUsageObs(orgID, filter)
-	args = append(args, keys)
-	q := cte + fmt.Sprintf(`
-SELECT group_key, agent_product,
-       COUNT(DISTINCT endpoint_id) FILTER (WHERE usable),
-       COUNT(DISTINCT asset_id) FILTER (WHERE usable)
-FROM obs
-WHERE group_key = ANY($%d) AND usable
-GROUP BY group_key, agent_product
-ORDER BY group_key, agent_product`, len(args))
-	rows, err := s.pool.Query(ctx, q, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	byKey := make(map[string][]inventory.ModelUsageProduct, len(items))
-	for rows.Next() {
-		var key string
-		var product inventory.ModelUsageProduct
-		if err := rows.Scan(&key, &product.AgentProduct, &product.EndpointCount, &product.AssetCount); err != nil {
-			return err
-		}
-		byKey[key] = append(byKey[key], product)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for i := range items {
-		items[i].Products = byKey[items[i].Key]
-		if items[i].Products == nil {
-			items[i].Products = []inventory.ModelUsageProduct{}
-		}
-	}
-	return nil
 }
 
 // ModelUsageSummary aggregates the same filtered observations without
@@ -323,6 +315,11 @@ FROM obs` + where
 // identity and the filtered total, newest observation first. Coverage gaps are
 // excluded: only identified usage belongs here; the summary reports unreadable
 // configurations separately.
+//
+// The filtered CTE is materialised once and serves both the total and the page
+// through a lateral join, instead of re-running the JSON resolution CTE for a
+// separate COUNT(*). The lateral join keeps the returned total correct even
+// when the requested offset is past the last row.
 func (s *Store) ListModelUsageObservations(ctx context.Context, orgID, groupKey, agentProduct, query string, offset, limit int) ([]inventory.ModelEndpointObservation, int64, error) {
 	if limit <= 0 {
 		limit = 50
@@ -353,32 +350,57 @@ endpoint_obs AS (
 	}
 	cte += `
 )`
-	var total int64
-	if err := s.pool.QueryRow(ctx, cte+"\nSELECT COUNT(*) FROM endpoint_obs", args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
 	args = append(args, limit, offset)
 	q := cte + fmt.Sprintf(`
-SELECT id, endpoint_id, hostname, os, status, agent_product, source_scope, source_key,
-       source_path, permission_state, state, metadata, first_seen_at, last_seen_at
-FROM endpoint_obs
-ORDER BY last_seen_at DESC, id DESC
-LIMIT $%d OFFSET $%d`, len(args)-1, len(args))
+SELECT t.total, e.id, e.endpoint_id, e.hostname, e.os, e.status, e.agent_product,
+       e.source_scope, e.source_key, e.source_path, e.permission_state, e.state,
+       e.metadata, e.first_seen_at, e.last_seen_at
+FROM (SELECT COUNT(*) AS total FROM endpoint_obs) t
+LEFT JOIN LATERAL (
+  SELECT id, endpoint_id, hostname, os, status, agent_product, source_scope, source_key,
+         source_path, permission_state, state, metadata, first_seen_at, last_seen_at
+  FROM endpoint_obs
+  ORDER BY last_seen_at DESC, id DESC
+  LIMIT $%d OFFSET $%d
+) e ON true`, len(args)-1, len(args))
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
 	var out []inventory.ModelEndpointObservation
+	var total int64
 	for rows.Next() {
-		var item inventory.ModelEndpointObservation
+		var id, endpointID, hostname, osName, status, product *string
+		var scope, sourceKey, sourcePath, permissionState, state *string
 		var metadata []byte
-		var id string
-		if err := rows.Scan(&id, &item.EndpointID, &item.EndpointHostname, &item.EndpointOS,
-			&item.EndpointStatus, &item.AgentProduct, &item.SourceScope, &item.SourceKey,
-			&item.SourcePath, &item.PermissionState, &item.State, &metadata,
-			&item.FirstSeenAt, &item.LastSeenAt); err != nil {
+		var firstSeenAt, lastSeenAt *time.Time
+		if err := rows.Scan(&total, &id, &endpointID, &hostname, &osName, &status, &product,
+			&scope, &sourceKey, &sourcePath, &permissionState, &state,
+			&metadata, &firstSeenAt, &lastSeenAt); err != nil {
 			return nil, 0, err
+		}
+		if id == nil {
+			// The page is empty (offset past the last row); only the total row exists.
+			continue
+		}
+		item := inventory.ModelEndpointObservation{
+			EndpointID:       derefString(endpointID),
+			EndpointHostname: derefString(hostname),
+			EndpointOS:       derefString(osName),
+			EndpointStatus:   derefString(status),
+			AgentProduct:     derefString(product),
+			SourceScope:      derefString(scope),
+			SourceKey:        derefString(sourceKey),
+			SourcePath:       derefString(sourcePath),
+			PermissionState:  derefString(permissionState),
+			State:            derefString(state),
+		}
+		if firstSeenAt != nil {
+			item.FirstSeenAt = *firstSeenAt
+		}
+		if lastSeenAt != nil {
+			item.LastSeenAt = *lastSeenAt
 		}
 		if len(metadata) > 0 {
 			_ = json.Unmarshal(metadata, &item.Metadata)
@@ -389,4 +411,12 @@ LIMIT $%d OFFSET $%d`, len(args)-1, len(args))
 		return nil, 0, err
 	}
 	return out, total, nil
+}
+
+// derefString returns the pointed-to string, or "" for a NULL column.
+func derefString(v *string) string {
+	if v == nil {
+		return ""
+	}
+	return *v
 }

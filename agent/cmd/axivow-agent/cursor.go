@@ -36,16 +36,27 @@ func applyCursorSettings(registry *integration.Registry, cfg config.Config) {
 // printInstallOutcome reports what was actually written instead of assuming
 // success. Skipped and partial installs must never look like a clean install.
 func printInstallOutcome(displayName string, outcome integration.InstallOutcome) {
+	name := installDisplayName(displayName)
 	switch outcome.Status {
 	case integration.InstallStatusSkipped:
-		fmt.Printf("已跳过 %s 集成：%s\n", displayName, outcome.Reason)
+		fmt.Printf("  skip  %-20s %s\n", name, strings.TrimSpace(outcome.Reason))
 	case integration.InstallStatusPartial:
-		fmt.Printf("已部分安装 %s 集成：%s；%s\n", displayName, strings.Join(outcome.Paths, ", "), outcome.Reason)
-	default:
 		if len(outcome.Paths) == 0 {
-			fmt.Printf("已安装 %s 集成\n", displayName)
+			fmt.Printf("  warn  %-20s %s\n", name, strings.TrimSpace(outcome.Reason))
 			return
 		}
-		fmt.Printf("已安装 %s 集成：%s\n", displayName, strings.Join(outcome.Paths, ", "))
+		fmt.Printf("  warn  %-20s %s; %s\n", name, strings.Join(outcome.Paths, ", "), strings.TrimSpace(outcome.Reason))
+	default:
+		if len(outcome.Paths) == 0 {
+			fmt.Printf("  ok    %-20s\n", name)
+			return
+		}
+		fmt.Printf("  ok    %-20s %s\n", name, strings.Join(outcome.Paths, ", "))
 	}
+}
+
+// installDisplayName keeps installer output ASCII while leaving product
+// descriptors (which the console renders) untouched.
+func installDisplayName(name string) string {
+	return strings.TrimSpace(strings.ReplaceAll(name, "（国内版）", " (China)"))
 }

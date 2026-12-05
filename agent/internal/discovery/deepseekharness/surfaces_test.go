@@ -145,6 +145,25 @@ func TestDSHInstructionsAreCandidatesNotLoaded(t *testing.T) {
 	}
 }
 
+// TestDSHAbsentProducesNoAssetsFromWorkspaceInstructions：产品未安装时，工作区
+// CLAUDE.md/AGENTS.md 属于配置该工作区的其他产品，不能归属为 DSH 资产。
+func TestDSHAbsentProducesNoAssetsFromWorkspaceInstructions(t *testing.T) {
+	root := t.TempDir()
+	workspace := filepath.Join(root, "work")
+	writeFile(t, filepath.Join(workspace, "CLAUDE.md"), "project rules\n")
+	opts := options(root)
+	opts.ResolveDSH = func(string, string) (string, string) { return "", "not found" }
+	opts.Workspaces = []string{workspace}
+	// 无 CLI、无显式 binary_path、无 ~/.dsh、无项目 .dsh。
+	snap := Discover(context.Background(), opts)
+	if !snap.Complete {
+		t.Fatalf("snapshot incomplete: %+v", snap)
+	}
+	if len(snap.Assets) != 0 {
+		t.Fatalf("未安装 DSH 时不应产生资产: %+v", snap.Assets)
+	}
+}
+
 // TestDSHModelEndpointsFromStaticConfig：只读非秘密字段。
 func TestDSHModelEndpointsFromStaticConfig(t *testing.T) {
 	root := t.TempDir()

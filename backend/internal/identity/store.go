@@ -47,6 +47,19 @@ type Store interface {
 	TouchSession(ctx context.Context, tokenHash string, lastSeen time.Time) error
 	SetSessionCSRF(ctx context.Context, tokenHash, csrfHash string) error
 
+	// OpenAPI 密钥。除 AuthenticateOpenAPIKey 外，所有查询都必须带
+	// organization_id；key_id 全局唯一，因此鉴权查询不按组织限定。
+	CreateOpenAPIKey(ctx context.Context, orgID string, input CreateOpenAPIKey) (OpenAPIKey, error)
+	ListOpenAPIKeys(ctx context.Context, orgID, cursor string, limit int) ([]OpenAPIKey, string, error)
+	GetOpenAPIKey(ctx context.Context, orgID, id string) (OpenAPIKey, error)
+	UpdateOpenAPIKey(ctx context.Context, orgID, id string, patch OpenAPIKeyPatch) (OpenAPIKey, error)
+	DeleteOpenAPIKey(ctx context.Context, orgID, id string) error
+	// AuthenticateOpenAPIKey 解析 axo_ 密钥，按 key_id 查询并以常量时间比较
+	// secret 摘要，然后拒绝禁用或过期密钥。任何失败都返回 ErrInvalidOpenAPIKey。
+	AuthenticateOpenAPIKey(ctx context.Context, raw string) (OpenAPIKey, error)
+	// TouchOpenAPIKey 尽力更新 last_used_at；失败不应影响请求。
+	TouchOpenAPIKey(ctx context.Context, id string, at time.Time) error
+
 	// Organization
 	GetOrganization(ctx context.Context) (Organization, error)
 

@@ -28,6 +28,7 @@ import {
 } from 'antd';
 import type { TableColumnsType, TreeDataNode } from 'antd';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { PagedFooter } from '@/components/PagedFooter';
 import { PageHeading } from '@/components/SecurityPage';
 import { type PagedListState, usePagedList } from '@/hooks/usePagedList';
 import { apiErrorMessage } from '@/services/axivow/actions';
@@ -102,6 +103,7 @@ function toTreeData(
   nodes: ReturnType<typeof buildTree>,
   visible: Set<string> | null,
   query: string,
+  onAddChild: ((departmentId: string) => void) | null,
 ): TreeDataNode[] {
   return filterTree(nodes, visible).map((node) => ({
     key: node.id,
@@ -113,9 +115,23 @@ function toTreeData(
         <span className="directory-tree-count" title="含子部门终端数">
           {node.total_endpoint_count}
         </span>
+        {onAddChild ? (
+          <Button
+            type="text"
+            size="small"
+            className="directory-tree-add"
+            icon={<PlusOutlined />}
+            aria-label={`在「${node.name}」下添加子部门`}
+            title="添加子部门"
+            onClick={(event) => {
+              event.stopPropagation();
+              onAddChild(node.id);
+            }}
+          />
+        ) : null}
       </span>
     ),
-    children: toTreeData(node.children, visible, query),
+    children: toTreeData(node.children, visible, query, onAddChild),
   }));
 }
 
@@ -158,15 +174,7 @@ function OwnerText({ endpoint }: { endpoint: EndpointRow }) {
 
 function Pager({ list }: { list: PagedListState<EndpointRow> }) {
   return (
-    <Space style={{ marginTop: 12 }}>
-      <Button size="small" disabled={!list.hasPrev} onClick={list.prev}>
-        上一页
-      </Button>
-      <Button size="small" disabled={!list.hasNext} onClick={list.next}>
-        下一页
-      </Button>
-      <Typography.Text type="secondary">第 {list.page} 页</Typography.Text>
-    </Space>
+    <PagedFooter list={list} pageSize={PAGE_SIZE} style={{ marginTop: 12 }} />
   );
 }
 
@@ -799,9 +807,13 @@ export default function DirectoryPage() {
     () => visibleDepartmentIds(departments, search),
     [departments, search],
   );
+  const openCreate = useCallback(
+    (parentId: string | null) => setFormState({ mode: 'create', parentId }),
+    [],
+  );
   const treeData = useMemo(
-    () => toTreeData(roots, visible, search),
-    [roots, visible, search],
+    () => toTreeData(roots, visible, search, canUpdate ? openCreate : null),
+    [roots, visible, search, canUpdate, openCreate],
   );
   const effectiveExpanded = search.trim() && visible
     ? [...visible]
@@ -846,8 +858,6 @@ export default function DirectoryPage() {
     }
   };
 
-  const openCreate = (parentId: string | null) =>
-    setFormState({ mode: 'create', parentId });
   const openRename = () =>
     setFormState({ mode: 'rename', current: selectedDept });
   const openMove = () =>
@@ -1116,6 +1126,7 @@ export default function DirectoryPage() {
                 </div>
               </div>
               <Tabs
+                className="directory-tabs"
                 items={[
                   {
                     key: 'endpoints',

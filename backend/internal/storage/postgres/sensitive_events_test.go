@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
@@ -16,16 +17,19 @@ func TestListSensitiveEventsHandlesGatewayEventWithoutEndpoint(t *testing.T) {
 		`INSERT INTO organizations (name) VALUES ('org-gateway-event') RETURNING id`).Scan(&orgID); err != nil {
 		t.Fatalf("插入组织: %v", err)
 	}
+	observedAt := time.Now().UTC()
 	if _, err := store.pool.Exec(ctx, `
 INSERT INTO runtime_events
   (organization_id, installation_id, endpoint_id, event_id, sequence, agent_product,
-   surface, native_event_name, normalized_fields, source)
+   surface, native_event_name, normalized_fields, source, observed_at)
 VALUES ($1, 'gateway-install', NULL, 'evt-gateway-1', 1, 'gateway',
         'gateway', 'model.response',
-        '{"_axivow_dlp":{"categories":["pii.email"],"applied":false}}', 'gateway')`,
-		orgID); err != nil {
+        '{"_axivow_dlp":{"categories":["pii.email"],"applied":false}}', 'gateway', $2)`,
+		orgID, observedAt); err != nil {
 		t.Fatalf("插入网关事件: %v", err)
 	}
+	projectTestDlpEvent(t, store, orgID, "gateway-install", "evt-gateway-1", "", "", "gateway", "model.response",
+		`{"_axivow_dlp":{"categories":["pii.email"],"applied":false}}`, "", observedAt)
 
 	page, err := store.ListSensitiveEvents(ctx, orgID, runtime.SensitiveEventFilter{})
 	if err != nil {

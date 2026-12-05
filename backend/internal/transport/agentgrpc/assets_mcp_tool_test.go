@@ -108,6 +108,9 @@ func TestMapAssetTypeUnspecifiedStaysAgent(t *testing.T) {
 	if got := mapAssetType(agentv1.AssetType_ASSET_TYPE_UNSPECIFIED); got != inventory.AssetTypeAgent {
 		t.Fatalf("UNSPECIFIED = %q，期望 agent（旧 Agent 兼容）", got)
 	}
+	if got := mapAssetType(agentv1.AssetType_ASSET_TYPE_AGENT); got != inventory.AssetTypeAgent {
+		t.Fatalf("AGENT = %q，期望 agent（安装面统计依赖该类型）", got)
+	}
 	if got := mapAssetType(agentv1.AssetType_ASSET_TYPE_MCP_TOOL); got != inventory.AssetTypeMCPTool {
 		t.Fatalf("MCP_TOOL = %q", got)
 	}

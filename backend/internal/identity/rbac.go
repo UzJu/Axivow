@@ -24,6 +24,14 @@ const (
 	PermEndpointsUpdate = "endpoints:update"
 	PermEndpointsRevoke = "endpoints:revoke"
 
+	// PermAgentReleasesWrite 通过控制台上传并发布 Agent 制品。只授予
+	// platform_admin；安装器与制品下载仍是公开只读资源，不使用该权限。
+	PermAgentReleasesWrite = "agent_releases:write"
+
+	// PermInstallKeysWrite 轮换/吊销组织安装密钥。只授予 platform_admin；
+	// 读取安装配置（含密钥）需要 endpoints:enroll。
+	PermInstallKeysWrite = "install_keys:write"
+
 	PermAssetsRead        = "assets:read"
 	PermAssetsContentRead = "assets:content_read"
 	PermAssetsApprove     = "assets:approve"
@@ -65,6 +73,10 @@ const (
 	PermAuditVerify = "audit:verify"
 	PermAuditExport = "audit:export"
 
+	// 系统管理 → OpenAPI 密钥。只授予 platform_admin。
+	PermOpenAPIKeysRead  = "openapi_keys:read"
+	PermOpenAPIKeysWrite = "openapi_keys:write"
+
 	// Gateway 控制面：读取应用于 trace/审计，写入用于 Key、路由与发布。
 	PermGatewayRead  = "gateway:read"
 	PermGatewayWrite = "gateway:write"
@@ -92,6 +104,8 @@ var allPermissions = []string{
 	PermUsersRead, PermUsersWrite,
 	PermAgentsRead, PermAgentsDelegate,
 	PermEndpointsRead, PermEndpointsEnroll, PermEndpointsUpdate, PermEndpointsRevoke,
+	PermAgentReleasesWrite,
+	PermInstallKeysWrite,
 	PermAssetsRead, PermAssetsContentRead, PermAssetsApprove,
 	PermAssessmentsRun,
 	PermFindingsRead, PermFindingsTriage,
@@ -101,6 +115,7 @@ var allPermissions = []string{
 	PermApprovalsRead, PermApprovalsGrant, PermApprovalsRevoke,
 	PermToolsRead, PermToolsWrite,
 	PermAuditRead, PermAuditVerify, PermAuditExport,
+	PermOpenAPIKeysRead, PermOpenAPIKeysWrite,
 	PermGatewayRead, PermGatewayWrite, PermGatewayBodyRead,
 }
 

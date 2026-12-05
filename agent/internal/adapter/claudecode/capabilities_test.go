@@ -1,6 +1,8 @@
 package claudecode
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -261,5 +263,43 @@ func TestClaudeCommandRunsLauncherDirectlyOffWindows(t *testing.T) {
 		if cmd.Args[i] != wantArgs[i] {
 			t.Errorf("cmd.Args[%d] = %q，期望 %q", i, cmd.Args[i], wantArgs[i])
 		}
+	}
+}
+
+// TestClaudeInstanceIDIgnoresProcessPath：Hook（用户进程）与 Mods 处理
+// （root 守护进程）的 PATH 不同，但必须得到同一个实例 ID，否则同一个
+// native session 会被拆成多行 agent_sessions。
+func TestClaudeInstanceIDIgnoresProcessPath(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("可执行位语义由 Windows 候选列表覆盖")
+	}
+	home := t.TempDir()
+	homeBin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(homeBin, 0o755); err != nil {
+		t.Fatalf("创建 home bin: %v", err)
+	}
+	homeClaude := filepath.Join(homeBin, "claude")
+	if err := os.WriteFile(homeClaude, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("写入 home claude: %v", err)
+	}
+
+	wantSum := sha256.Sum256([]byte(home + "|" + homeClaude))
+	want := "claude-" + hex.EncodeToString(wantSum[:8])
+
+	pathBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(pathBin, "claude"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("写入 PATH claude: %v", err)
+	}
+	t.Setenv("PATH", pathBin)
+
+	if got := ClaudeInstanceID(home); got != want {
+		t.Fatalf("ClaudeInstanceID = %q，期望按 home 解析的 %q（不得采用调用进程 PATH）", got, want)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if got := ClaudeInstanceID(home); got != want {
+		t.Fatalf("PATH 变化后 ClaudeInstanceID = %q，期望稳定的 %q", got, want)
+	}
+	if other := ClaudeInstanceID(t.TempDir()); other == want {
+		t.Fatalf("不同 home 得到相同实例 ID %q", other)
 	}
 }

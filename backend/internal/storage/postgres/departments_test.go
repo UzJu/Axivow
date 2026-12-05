@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
@@ -101,6 +102,56 @@ func TestUpdateDepartmentRejectsCycle(t *testing.T) {
 		ParentID: &a.ID, ParentIDSet: true,
 	}); !errors.Is(err, inventory.ErrDepartmentCycle) {
 		t.Fatalf("移动到自身应报 cycle，得到 %v", err)
+	}
+}
+
+func TestDepartmentDepthIsNotLimited(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	bootstrapOrg(ctx, t, store, testOrgID, "org-a", "admin")
+
+	// 不同公司的组织层级差异很大，创建与移动都不设层级上限。
+	var parentID *string
+	var chain []inventory.Department
+	for i := 0; i < 12; i++ {
+		dept, err := store.CreateDepartment(ctx, testOrgID, inventory.DepartmentCreate{
+			Name:     fmt.Sprintf("部门-%02d", i+1),
+			ParentID: parentID,
+		})
+		if err != nil {
+			t.Fatalf("CreateDepartment(第 %d 层): %v", i+1, err)
+		}
+		chain = append(chain, dept)
+		parentID = &dept.ID
+	}
+	if got := len(chain[11].Path); got != 12 {
+		t.Fatalf("第 12 层部门 path 长度 = %d，期望 12", got)
+	}
+
+	// 带子树的部门移动到深处时同样不限层级。
+	extra, err := store.CreateDepartment(ctx, testOrgID, inventory.DepartmentCreate{Name: "独立组"})
+	if err != nil {
+		t.Fatalf("CreateDepartment(独立组): %v", err)
+	}
+	child, err := store.CreateDepartment(ctx, testOrgID, inventory.DepartmentCreate{Name: "独立子组", ParentID: &extra.ID})
+	if err != nil {
+		t.Fatalf("CreateDepartment(独立子组): %v", err)
+	}
+	moved, err := store.UpdateDepartment(ctx, testOrgID, extra.ID, inventory.DepartmentUpdate{
+		ParentID: &chain[10].ID, ParentIDSet: true,
+	})
+	if err != nil {
+		t.Fatalf("移动带子树部门到第 12 层: %v", err)
+	}
+	if got := len(moved.Path); got != 12 {
+		t.Fatalf("移动后部门 path 长度 = %d，期望 12", got)
+	}
+	movedChild, err := store.GetDepartment(ctx, testOrgID, child.ID)
+	if err != nil {
+		t.Fatalf("GetDepartment(独立子组): %v", err)
+	}
+	if got := len(movedChild.Path); got != 13 {
+		t.Fatalf("移动后子部门 path 长度 = %d，期望 13", got)
 	}
 }
 

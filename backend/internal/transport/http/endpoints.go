@@ -1,6 +1,7 @@
 package httptransport
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -28,7 +29,8 @@ func (s *server) handleListEndpoints(w http.ResponseWriter, r *http.Request) {
 		IncludeDescendants: q.Get("include_descendants") == "true",
 		Unassigned:         unassigned,
 	}
-	endpoints, next, err := s.inventory.ListEndpoints(r.Context(), p.User.OrganizationID, q.Get("cursor"), parseLimit(r), filter)
+	endpoints, next, err := s.listEndpointRows(r.Context(), p.User.OrganizationID, q.Get("cursor"), parseLimit(r), filter,
+		q.Get("include_capabilities") == "true")
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询端点失败")
 		return
@@ -46,6 +48,30 @@ func (s *server) handleListEndpoints(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeListWithTotal(w, endpoints, next, total)
+}
+
+// listEndpointRows loads the console endpoint list. The capability matrix is
+// excluded by default: it is tens of kilobytes per endpoint and no list column
+// uses it. Callers that render capability state (runtime trace views) opt in
+// with include_capabilities=true. The summary path also avoids loading and
+// parsing the stored matrix per row.
+func (s *server) listEndpointRows(ctx context.Context, orgID, cursor string, limit int, filter inventory.EndpointFilter, includeCapabilities bool) ([]inventory.Endpoint, string, error) {
+	if includeCapabilities {
+		return s.inventory.ListEndpoints(ctx, orgID, cursor, limit, filter)
+	}
+	if lister, ok := s.inventory.(inventory.EndpointSummaryStore); ok {
+		return lister.ListEndpointSummaries(ctx, orgID, cursor, limit, filter)
+	}
+	// Test fakes and older stores only implement ListEndpoints; trim the
+	// matrix before it is serialized.
+	items, next, err := s.inventory.ListEndpoints(ctx, orgID, cursor, limit, filter)
+	if err != nil {
+		return nil, "", err
+	}
+	for i := range items {
+		items[i].Capabilities = nil
+	}
+	return items, next, nil
 }
 
 func (s *server) handleGetEndpoint(w http.ResponseWriter, r *http.Request) {

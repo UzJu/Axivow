@@ -12,6 +12,7 @@ import (
 	modelegress "github.com/UzJu/Axivow/agent/internal/egress"
 	platformegress "github.com/UzJu/Axivow/agent/internal/platform/egress"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
+	"github.com/UzJu/Axivow/agent/internal/transport"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
 
@@ -30,7 +31,7 @@ func (a *App) modelEgressCapability() adapter.Capability {
 	case !platformegress.Supported():
 		cap.State = adapter.CapabilityUnsupported
 		cap.Reason = "当前平台没有系统出口规则实现"
-	case !a.config.Runtime.Egress.Verified:
+	case !a.egressVerified.Load():
 		cap.State = adapter.CapabilityPendingReview
 		cap.Reason = "模型地址出口控制尚未在测试 VM 验证；确认后设置 runtime.egress.verified=true"
 	default:
@@ -158,6 +159,11 @@ func (a *App) scheduleEgressExpiry(bundle runtime.PolicyBundle) {
 	})
 }
 
+// sendEgressFrame 可在测试中替换，避免为观察一次上报构造真实控制流。
+var sendEgressFrame = func(c *transport.Client, report *agentv1.EgressReport) {
+	c.SendEgressReport(report)
+}
+
 // sendEgressReport publishes the current enforcement state. It never reports a
 // block without an applied layer.
 func (a *App) sendEgressReport() {
@@ -243,7 +249,7 @@ func (a *App) sendEgressReport() {
 			})
 		}
 	}
-	a.client.SendEgressReport(report)
+	sendEgressFrame(a.client, report)
 }
 
 func egressCapabilities(status modelegress.Status) []*agentv1.LayerCapability {

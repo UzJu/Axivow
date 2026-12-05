@@ -1,0 +1,134 @@
+package postgres
+
+import (
+	"context"
+	"strconv"
+
+	"github.com/UzJu/Axivow/backend/internal/runtime"
+)
+
+// sensitiveSummaryEndpointLimit 限制汇总返回的终端行数。页面是终端聚合视图，
+// 超出上限时前端提示只展示命中最多的终端；EndpointCount 仍是完整去重计数。
+const sensitiveSummaryEndpointLimit = 500
+
+// SummarizeSensitiveEvents 聚合当前筛选范围内的命中：总数、分类构成、未归属
+// 终端数，以及按命中数倒序的终端分组。所有查询共享 newSensitiveEventQuery
+// 生成的 WHERE，保证与列表、facets 完全一致的筛选语义。
+func (s *Store) SummarizeSensitiveEvents(ctx context.Context, orgID string, filter runtime.SensitiveEventFilter) (runtime.SensitiveEventSummary, error) {
+	summary := runtime.SensitiveEventSummary{
+		Categories: []runtime.SensitiveFacet{},
+		Endpoints:  []runtime.SensitiveEndpointGroup{},
+	}
+	q := newSensitiveEventQuery(orgID, filter)
+	if q.noMatch {
+		return summary, nil
+	}
+	// 终端分组始终需要 endpoints join；搜索过滤时 aggJoins 已包含两个 join。
+	from := sensitiveEventFrom
+	if q.aggJoins != "" {
+		from += q.aggJoins
+	} else {
+		from += "\n LEFT JOIN endpoints en ON en.id = e.endpoint_id"
+	}
+
+	if err := s.pool.QueryRow(ctx,
+		`SELECT count(*),
+		        count(DISTINCT e.endpoint_id) FILTER (WHERE e.endpoint_id IS NOT NULL),
+		        count(*) FILTER (WHERE e.endpoint_id IS NULL)`+
+			from+q.whereSQL(),
+		q.args...).Scan(&summary.Total, &summary.EndpointCount, &summary.UnassignedCount); err != nil {
+		return runtime.SensitiveEventSummary{}, err
+	}
+
+	categoryRows, err := s.pool.Query(ctx,
+		`SELECT cat.category, count(*) AS n`+from+`
+ CROSS JOIN LATERAL unnest(e.categories) AS cat(category)`+q.whereSQL()+`
+ GROUP BY cat.category
+ ORDER BY n DESC, cat.category`, q.args...)
+	if err != nil {
+		return runtime.SensitiveEventSummary{}, err
+	}
+	defer categoryRows.Close()
+	for categoryRows.Next() {
+		var facet runtime.SensitiveFacet
+		if err := categoryRows.Scan(&facet.Value, &facet.Count); err != nil {
+			return runtime.SensitiveEventSummary{}, err
+		}
+		summary.Categories = append(summary.Categories, facet)
+	}
+	if err := categoryRows.Err(); err != nil {
+		return runtime.SensitiveEventSummary{}, err
+	}
+
+	endpointRows, err := s.pool.Query(ctx,
+		`SELECT e.endpoint_id::text,
+		        COALESCE(en.hostname, ''),
+		        count(*) AS event_count,
+		        COALESCE(array_agg(DISTINCT e.agent_product) FILTER (WHERE e.agent_product <> ''), '{}'::text[]),
+		        min(e.observed_at),
+		        max(e.observed_at)`+from+q.whereSQL()+`
+   AND e.endpoint_id IS NOT NULL
+ GROUP BY e.endpoint_id, en.hostname
+ ORDER BY event_count DESC, max(e.observed_at) DESC, e.endpoint_id
+ LIMIT `+strconv.Itoa(sensitiveSummaryEndpointLimit), q.args...)
+	if err != nil {
+		return runtime.SensitiveEventSummary{}, err
+	}
+	defer endpointRows.Close()
+	for endpointRows.Next() {
+		group := runtime.SensitiveEndpointGroup{Categories: []runtime.SensitiveFacet{}}
+		if err := endpointRows.Scan(
+			&group.EndpointID,
+			&group.Hostname,
+			&group.EventCount,
+			&group.AgentProducts,
+			&group.FirstSeen,
+			&group.LastSeen,
+		); err != nil {
+			return runtime.SensitiveEventSummary{}, err
+		}
+		summary.Endpoints = append(summary.Endpoints, group)
+	}
+	if err := endpointRows.Err(); err != nil {
+		return runtime.SensitiveEventSummary{}, err
+	}
+
+	categoriesByEndpoint, err := s.sensitiveEndpointCategories(ctx, from, q)
+	if err != nil {
+		return runtime.SensitiveEventSummary{}, err
+	}
+	for i := range summary.Endpoints {
+		if items, ok := categoriesByEndpoint[summary.Endpoints[i].EndpointID]; ok {
+			summary.Endpoints[i].Categories = items
+		}
+	}
+	return summary, nil
+}
+
+// sensitiveEndpointCategories 返回每个终端内的分类构成，保持与全局分类一致
+// 的逐元素计数语义（重复分类计多次）。
+func (s *Store) sensitiveEndpointCategories(ctx context.Context, from string, q sensitiveEventQuery) (map[string][]runtime.SensitiveFacet, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT e.endpoint_id::text, cat.category, count(*) AS n`+from+`
+ CROSS JOIN LATERAL unnest(e.categories) AS cat(category)`+q.whereSQL()+`
+   AND e.endpoint_id IS NOT NULL
+ GROUP BY e.endpoint_id, cat.category
+ ORDER BY e.endpoint_id, n DESC, cat.category`, q.args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make(map[string][]runtime.SensitiveFacet)
+	for rows.Next() {
+		var endpointID string
+		var facet runtime.SensitiveFacet
+		if err := rows.Scan(&endpointID, &facet.Value, &facet.Count); err != nil {
+			return nil, err
+		}
+		result[endpointID] = append(result[endpointID], facet)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}

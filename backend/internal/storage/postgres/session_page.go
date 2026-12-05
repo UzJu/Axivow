@@ -15,24 +15,72 @@ import (
 const sessionActivitySQL = "COALESCE(snap.activity_at, s.started_at)"
 
 // sessionActivitySnapshotSQL builds the lateral snapshot aggregate. The
-// argument is the placeholder index for as_of.
-const sessionActivitySnapshotSQL = `LEFT JOIN LATERAL (
+// argument is the placeholder index for as_of. Activity spans every internal
+// row of the native session: Hook and Mods can split one conversation across
+// rows that differ only in os_user_id/agent_instance_id.
+var sessionActivitySnapshotSQL = `LEFT JOIN LATERAL (
 	SELECT MAX(ev.observed_at) AS activity_at
-	FROM runtime_events ev
-	WHERE ev.organization_id = s.organization_id
-	  AND ev.session_id = s.id
+	FROM agent_sessions sib
+	JOIN runtime_events ev ON ev.organization_id = sib.organization_id AND ev.session_id = sib.id
+	WHERE sib.organization_id = s.organization_id
 	  AND ev.observed_at <= $%d
+	  AND ` + sessionSiblingScopeSQL("sib", "s") + `
 ) snap ON TRUE`
 
 // sessionActivityLatestSQL is the unbounded variant used only for the
 // has_newer banner, where the question is whether anything happened after the
 // snapshot.
-const sessionActivityLatestSQL = `LEFT JOIN LATERAL (
+var sessionActivityLatestSQL = `LEFT JOIN LATERAL (
 	SELECT MAX(ev.observed_at) AS activity_at
-	FROM runtime_events ev
-	WHERE ev.organization_id = s.organization_id
-	  AND ev.session_id = s.id
+	FROM agent_sessions sib
+	JOIN runtime_events ev ON ev.organization_id = sib.organization_id AND ev.session_id = sib.id
+	WHERE sib.organization_id = s.organization_id
+	  AND ` + sessionSiblingScopeSQL("sib", "s") + `
 ) snap ON TRUE`
+
+// sessionSiblingScopeSQL matches every internal row that belongs to the same
+// native conversation as canonical. Synthetic rows and rows without a native
+// id only match themselves. os_user_id/agent_instance_id are deliberately not
+// part of the scope: Hook and Mods may derive different values for one native
+// session.
+func sessionSiblingScopeSQL(sib, canonical string) string {
+	return fmt.Sprintf(`(
+	%s.id = %s.id
+	OR (%s.organization_id = %s.organization_id
+	    AND COALESCE(%s.native_session_id, '') <> ''
+	    AND COALESCE(%s.native_session_id, '') <> ''
+	    AND %s.session_id_source <> 'synthetic'
+	    AND %s.session_id_source <> 'synthetic'
+	    AND %s.endpoint_id = %s.endpoint_id
+	    AND %s.agent_product = %s.agent_product
+	    AND %s.native_session_id = %s.native_session_id)
+)`, sib, canonical,
+		sib, canonical,
+		sib, canonical,
+		sib, canonical,
+		sib, canonical,
+		sib, canonical,
+		sib, canonical)
+}
+
+// canonicalSessionSQL keeps one listing row per native conversation: the
+// earliest (started_at, id) row represents the group, and synthetic or
+// native-less rows always represent themselves.
+func canonicalSessionSQL(alias string) string {
+	return fmt.Sprintf(`(
+	%s.session_id_source = 'synthetic'
+	OR COALESCE(%s.native_session_id, '') = ''
+	OR NOT EXISTS (
+		SELECT 1 FROM agent_sessions cnd
+		WHERE cnd.organization_id = %s.organization_id
+		  AND cnd.endpoint_id = %s.endpoint_id
+		  AND cnd.agent_product = %s.agent_product
+		  AND cnd.native_session_id = %s.native_session_id
+		  AND cnd.session_id_source <> 'synthetic'
+		  AND (cnd.started_at, cnd.id) < (%s.started_at, %s.id)
+	)
+)`, alias, alias, alias, alias, alias, alias, alias, alias)
+}
 
 // sessionPageColumns lists the Session contract fields plus the endpoint
 // hostname joined for the listing row.
@@ -49,6 +97,9 @@ func sessionPageScope(orgID, endpointID, osUserID, agentProduct, agentInstanceID
 	asOf time.Time) (string, []any) {
 	args := []any{orgID}
 	clause := "s.organization_id = $1"
+	// One native session is one listing row even when Hook/Mods reported it
+	// under different identities.
+	clause += " AND " + canonicalSessionSQL("s")
 	addEq := func(column, value string) {
 		if value == "" {
 			return
@@ -73,24 +124,28 @@ func sessionPageScope(orgID, endpointID, osUserID, agentProduct, agentInstanceID
 	switch risk {
 	case "risk":
 		args = append(args, asOf)
+		// 风险判定按整个原生会话聚合：事件可能落在同会话的任一内部行上。
+		// EXISTS 命中即短路。
 		clause += fmt.Sprintf(` AND EXISTS (
-			SELECT 1 FROM policy_decisions d
+			SELECT 1 FROM agent_sessions rsib
 			JOIN runtime_events re
-			  ON re.organization_id = d.organization_id AND re.event_id = d.event_id
-			WHERE d.organization_id = s.organization_id
-			  AND re.session_id = s.id
+			  ON re.organization_id = rsib.organization_id AND re.session_id = rsib.id
+			JOIN policy_decisions d
+			  ON d.organization_id = re.organization_id AND d.event_id = re.event_id
+			WHERE %s
 			  AND d.observed_at <= $%d
 			  AND d.action IN ('denied','would_block','redacted','would_redact')
-		)`, len(args))
+		)`, sessionSiblingScopeSQL("rsib", "s"), len(args))
 	case "gap":
 		args = append(args, asOf)
 		clause += fmt.Sprintf(` AND EXISTS (
-			SELECT 1 FROM runtime_events ge
-			WHERE ge.organization_id = s.organization_id
-			  AND ge.session_id = s.id
+			SELECT 1 FROM agent_sessions gsib
+			JOIN runtime_events ge
+			  ON ge.organization_id = gsib.organization_id AND ge.session_id = gsib.id
+			WHERE %s
 			  AND ge.observed_at <= $%d
 			  AND ge.native_event_name = 'AxivowCoverageGap'
-		)`, len(args))
+		)`, sessionSiblingScopeSQL("gsib", "s"), len(args))
 	}
 	if search = strings.TrimSpace(search); search != "" {
 		args = append(args, search)
@@ -98,19 +153,26 @@ func sessionPageScope(orgID, endpointID, osUserID, agentProduct, agentInstanceID
 		// Search is literal (strpos), not LIKE, so caller input cannot become a
 		// wildcard. Prompt text is only searched when the caller holds
 		// runtime:read_sensitive; otherwise it would leak through q hits.
+		// Identity columns and prompts are matched across the whole native
+		// conversation, not just the representative row.
 		clause += fmt.Sprintf(` AND (
 			strpos(lower(s.id::text), lower($%d)) > 0
 			OR strpos(lower(COALESCE(e.hostname, '')), lower($%d)) > 0
-			OR strpos(lower(s.os_user_id), lower($%d)) > 0
-			OR strpos(lower(s.agent_product), lower($%d)) > 0`, n, n, n, n)
+			OR strpos(lower(s.agent_product), lower($%d)) > 0
+			OR EXISTS (
+				SELECT 1 FROM agent_sessions usib
+				WHERE %s
+				  AND strpos(lower(usib.os_user_id), lower($%d)) > 0
+			)`, n, n, n, sessionSiblingScopeSQL("usib", "s"), n)
 		if allowPromptSearch {
 			clause += fmt.Sprintf(`
 			OR EXISTS (
-				SELECT 1 FROM runtime_events qe
-				WHERE qe.organization_id = s.organization_id
-				  AND qe.session_id = s.id
+				SELECT 1 FROM agent_sessions qsib
+				JOIN runtime_events qe
+				  ON qe.organization_id = qsib.organization_id AND qe.session_id = qsib.id
+				WHERE %s
 				  AND strpos(lower(COALESCE(qe.normalized_fields->>'prompt', '')), lower($%d)) > 0
-			)`, n)
+			)`, sessionSiblingScopeSQL("qsib", "s"), n)
 		}
 		clause += "\n\t\t)"
 	}
@@ -254,19 +316,27 @@ WHERE ` + clause
 // sessionPolicyCounts aggregates policy decisions per session. Decisions carry
 // no session id; they are joined through the triggering event, using the same
 // action buckets as the terminal risk view.
+//
+// The page ids are canonical UUIDs, so they bind as uuid[] and use the
+// (organization_id, session_id, observed_at) event index; `session_id::text`
+// would force a per-row cast and defeat it. The decision lookup rides the
+// (organization_id, event_id) index added for this join.
 func (s *Store) sessionPolicyCounts(ctx context.Context, orgID string, sessionIDs []string, asOf time.Time) (map[string]agentRisk, error) {
-	rows, err := s.pool.Query(ctx, `
-SELECT e.session_id::text,
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
+SELECT canon.id::text,
        COUNT(*) FILTER (WHERE d.action IN ('denied','would_block','redacted','would_redact')),
        COUNT(*) FILTER (WHERE d.action = 'denied')
-FROM policy_decisions d
+FROM agent_sessions canon
+JOIN agent_sessions sib ON %s
 JOIN runtime_events e
-  ON e.organization_id = d.organization_id AND e.event_id = d.event_id
-WHERE d.organization_id = $1
-  AND e.session_id IS NOT NULL
-  AND e.session_id::text = ANY($2::text[])
+  ON e.organization_id = sib.organization_id AND e.session_id = sib.id
+JOIN policy_decisions d
+  ON d.organization_id = e.organization_id AND d.event_id = e.event_id
+WHERE canon.organization_id = $1
+  AND canon.id = ANY($2::uuid[])
   AND d.observed_at <= $3
-GROUP BY e.session_id`, orgID, sessionIDs, asOf)
+  AND d.action IN ('denied','would_block','redacted','would_redact')
+GROUP BY canon.id`, sessionSiblingScopeSQL("sib", "canon")), orgID, sessionIDs, asOf)
 	if err != nil {
 		return nil, fmt.Errorf("统计会话策略决定: %w", err)
 	}
@@ -283,17 +353,21 @@ GROUP BY e.session_id`, orgID, sessionIDs, asOf)
 	return out, rows.Err()
 }
 
-// sessionCoverageGapCounts counts AxivowCoverageGap events per session.
+// sessionCoverageGapCounts counts AxivowCoverageGap events per session. The
+// partial index on (organization_id, session_id, observed_at) covers exactly
+// this predicate; binding the page ids as uuid[] keeps it usable.
 func (s *Store) sessionCoverageGapCounts(ctx context.Context, orgID string, sessionIDs []string, asOf time.Time) (map[string]int, error) {
-	rows, err := s.pool.Query(ctx, `
-SELECT session_id::text, COUNT(*)
-FROM runtime_events
-WHERE organization_id = $1
-  AND native_event_name = 'AxivowCoverageGap'
-  AND session_id IS NOT NULL
-  AND session_id::text = ANY($2::text[])
-  AND observed_at <= $3
-GROUP BY session_id`, orgID, sessionIDs, asOf)
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
+SELECT canon.id::text, COUNT(*)
+FROM agent_sessions canon
+JOIN agent_sessions sib ON %s
+JOIN runtime_events e
+  ON e.organization_id = sib.organization_id AND e.session_id = sib.id
+WHERE canon.organization_id = $1
+  AND canon.id = ANY($2::uuid[])
+  AND e.native_event_name = 'AxivowCoverageGap'
+  AND e.observed_at <= $3
+GROUP BY canon.id`, sessionSiblingScopeSQL("sib", "canon")), orgID, sessionIDs, asOf)
 	if err != nil {
 		return nil, fmt.Errorf("统计会话覆盖缺口: %w", err)
 	}
@@ -326,29 +400,36 @@ func (s *Store) SummarizeSessions(ctx context.Context, orgID string, query runti
 		AsOf:           query.AsOf,
 		CountPrecision: runtime.SessionCountPrecisionExact,
 	}
+	// Risk and coverage-gap evidence is aggregated over the whole native
+	// conversation, matching the page filters and per-row counts.
 	summarySQL := fmt.Sprintf(`
 SELECT COUNT(*),
        COUNT(*) FILTER (WHERE s.status IN ('active','resumed')),
        COUNT(*) FILTER (WHERE EXISTS (
-           SELECT 1 FROM policy_decisions d
+           SELECT 1 FROM agent_sessions rsib
            JOIN runtime_events re
-             ON re.organization_id = d.organization_id AND re.event_id = d.event_id
-           WHERE d.organization_id = s.organization_id
-             AND re.session_id = s.id
+             ON re.organization_id = rsib.organization_id AND re.session_id = rsib.id
+           JOIN policy_decisions d
+             ON d.organization_id = re.organization_id AND d.event_id = re.event_id
+           WHERE %s
              AND d.observed_at <= $%d
              AND d.action IN ('denied','would_block','redacted','would_redact')
        )),
        COUNT(*) FILTER (WHERE EXISTS (
-           SELECT 1 FROM runtime_events ge
-           WHERE ge.organization_id = s.organization_id
-             AND ge.session_id = s.id
-             AND ge.observed_at <= $%d
+           SELECT 1 FROM agent_sessions gsib
+           JOIN runtime_events ge
+             ON ge.organization_id = gsib.organization_id AND ge.session_id = gsib.id
+           WHERE %s
              AND ge.native_event_name = 'AxivowCoverageGap'
+             AND ge.observed_at <= $%d
        ))
 FROM agent_sessions s
 LEFT JOIN endpoints e ON e.id = s.endpoint_id AND e.organization_id = s.organization_id
 %s
-WHERE %s`, asOfArg, asOfArg, snapshot, clause)
+WHERE %s`,
+		sessionSiblingScopeSQL("rsib", "s"), asOfArg,
+		sessionSiblingScopeSQL("gsib", "s"), asOfArg,
+		snapshot, clause)
 	err := s.pool.QueryRow(ctx, summarySQL, args...).Scan(
 		&summary.ApproxTotal, &summary.ApproxActive,
 		&summary.ApproxRisky, &summary.ApproxCoverageGaps)
@@ -373,7 +454,9 @@ FROM endpoints WHERE organization_id = $1`
 // CountNewSessions counts sessions created (started_at) in (Since, Until].
 func (s *Store) CountNewSessions(ctx context.Context, orgID string, query runtime.NewSessionQuery) (int, error) {
 	args := []any{orgID, query.Since, query.Until}
-	clause := "organization_id = $1 AND started_at > $2 AND started_at <= $3"
+	// New sessions are counted per native conversation, not per internal row.
+	clause := "organization_id = $1 AND started_at > $2 AND started_at <= $3 AND " +
+		canonicalSessionSQL("agent_sessions")
 	if query.EndpointID != "" {
 		args = append(args, query.EndpointID)
 		clause += fmt.Sprintf(" AND endpoint_id = $%d", len(args))

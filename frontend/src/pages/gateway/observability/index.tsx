@@ -10,6 +10,7 @@ import {
   DatePicker,
   Descriptions,
   Input,
+  Pagination,
   Select,
   Space,
   Spin,
@@ -383,9 +384,16 @@ export default function GatewayObservabilityPage() {
     setCursorStack((stack) => [...stack, nextCursor]);
   };
 
-  const goPrevPage = () => {
+  // Cursors are only handed forward, so antd page clicks can revisit loaded
+  // pages by trimming the cursor stack, or advance exactly one page.
+  const goToPage = (target: number) => {
+    if (target === page) return;
     setPagerNotice('');
-    setCursorStack((stack) => stack.slice(0, -1));
+    if (target < page) {
+      setCursorStack((stack) => stack.slice(0, target - 1));
+      return;
+    }
+    goNextPage();
   };
 
   const selectTrace = (id: string) => {
@@ -578,37 +586,27 @@ export default function GatewayObservabilityPage() {
                 <span className={styles.pagerTotal}>
                   已加载 {items.length} 条
                 </span>
-                <Select
+                <Pagination
+                  disabled={loading}
+                  current={page}
+                  pageSize={pageSize}
+                  pageSizeOptions={PAGE_SIZES}
+                  showLessItems
+                  showSizeChanger
                   size="small"
-                  value={pageSize}
-                  onChange={changePageSize}
-                  style={{ width: 92 }}
-                  options={PAGE_SIZES.map((size) => ({
-                    value: size,
-                    label: `${size} / 页`,
-                  }))}
-                />
-                <Button
-                  size="small"
-                  aria-label="上一页"
-                  disabled={page <= 1 || loading}
-                  onClick={goPrevPage}
-                >
-                  ‹
-                </Button>
-                <span className={styles.muted}>
-                  第 {page} / {MAX_PAGES} 页
-                </span>
-                <Button
-                  size="small"
-                  aria-label="下一页"
-                  disabled={
-                    !hasMore || !nextCursor || pageCapReached || loading
+                  total={
+                    pageCapReached
+                      ? page * pageSize
+                      : page * pageSize + (hasMore && nextCursor ? 1 : 0)
                   }
-                  onClick={goNextPage}
-                >
-                  ›
-                </Button>
+                  onChange={(nextPage, nextSize) => {
+                    if (nextSize !== pageSize) {
+                      changePageSize(nextSize);
+                      return;
+                    }
+                    goToPage(nextPage);
+                  }}
+                />
               </div>
               <div className={styles.pagerNote}>
                 最多浏览前 200 页；更早数据请用上方「定位时间」或缩小时间范围。

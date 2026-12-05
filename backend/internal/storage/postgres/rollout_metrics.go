@@ -19,40 +19,21 @@ func (s *Store) RolloutMetrics(ctx context.Context) (rollout.MetricsSnapshot, er
 		Pauses:   map[string]int64{},
 	}
 
-	rolloutCounts, err := s.rolloutGroupedCounts(ctx,
-		`SELECT status, count(*) FROM agent_rollouts GROUP BY status`)
+	// 四个状态分组统计每次抓取都要执行；合并成一次往返，三张表各扫描一遍。
+	counts, err := s.rolloutGroupedCounts(ctx)
 	if err != nil {
 		return rollout.MetricsSnapshot{}, fmt.Errorf("查询 rollout 状态计数: %w", err)
 	}
-	for status, count := range rolloutCounts {
+	for status, count := range counts["rollout"] {
 		snap.Rollouts[inventory.RolloutStatus(status)] = count
 	}
-
-	targetCounts, err := s.rolloutGroupedCounts(ctx,
-		`SELECT status, count(*) FROM agent_rollout_targets GROUP BY status`)
-	if err != nil {
-		return rollout.MetricsSnapshot{}, fmt.Errorf("查询 rollout target 状态计数: %w", err)
-	}
-	for status, count := range targetCounts {
+	for status, count := range counts["target"] {
 		snap.Targets[inventory.RolloutTargetStatus(status)] = count
 	}
-
-	waveCounts, err := s.rolloutGroupedCounts(ctx,
-		`SELECT status, count(*) FROM agent_rollout_waves GROUP BY status`)
-	if err != nil {
-		return rollout.MetricsSnapshot{}, fmt.Errorf("查询 rollout wave 状态计数: %w", err)
-	}
-	for status, count := range waveCounts {
+	for status, count := range counts["wave"] {
 		snap.Waves[inventory.WaveStatus(status)] = count
 	}
-
-	pauseCounts, err := s.rolloutGroupedCounts(ctx,
-		`SELECT pause_reason, count(*) FROM agent_rollouts
-		 WHERE status = 'paused' AND pause_reason <> '' GROUP BY pause_reason`)
-	if err != nil {
-		return rollout.MetricsSnapshot{}, fmt.Errorf("查询 rollout 暂停原因计数: %w", err)
-	}
-	snap.Pauses = pauseCounts
+	snap.Pauses = counts["pause"]
 
 	upgrade, err := s.rolloutUpgradeDuration(ctx)
 	if err != nil {
@@ -62,22 +43,45 @@ func (s *Store) RolloutMetrics(ctx context.Context) (rollout.MetricsSnapshot, er
 	return snap, nil
 }
 
-// rolloutGroupedCounts 执行 “分组键, count(*)” 查询。SQL 是包内常量，不接受
-// 调用方拼接的表名/列名。
-func (s *Store) rolloutGroupedCounts(ctx context.Context, query string) (map[string]int64, error) {
-	rows, err := s.pool.Query(ctx, query)
+// rolloutGroupedCounts 一次查询返回 rollout/target/wave 的状态分组计数与暂停
+// 原因分组计数。SQL 是包内常量，不接受调用方拼接的表名/列名；每条分支只做
+// 单表 state 分组，迁移中的 status 索引保证 index-only 扫描。
+func (s *Store) rolloutGroupedCounts(ctx context.Context) (map[string]map[string]int64, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT kind, key, count FROM (
+  SELECT 'rollout'::text AS kind, status AS key, count(*) AS count
+  FROM agent_rollouts GROUP BY status
+  UNION ALL
+  SELECT 'target', status, count(*) FROM agent_rollout_targets GROUP BY status
+  UNION ALL
+  SELECT 'wave', status, count(*) FROM agent_rollout_waves GROUP BY status
+  UNION ALL
+  SELECT 'pause', pause_reason, count(*)
+  FROM agent_rollouts WHERE status = 'paused' AND pause_reason <> ''
+  GROUP BY pause_reason
+) grouped`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]int64{}
+	out := map[string]map[string]int64{
+		"rollout": {},
+		"target":  {},
+		"wave":    {},
+		"pause":   {},
+	}
 	for rows.Next() {
-		var key string
+		var kind, key string
 		var count int64
-		if err := rows.Scan(&key, &count); err != nil {
+		if err := rows.Scan(&kind, &key, &count); err != nil {
 			return nil, err
 		}
-		out[key] = count
+		bucket, ok := out[kind]
+		if !ok {
+			bucket = map[string]int64{}
+			out[kind] = bucket
+		}
+		bucket[key] = count
 	}
 	return out, rows.Err()
 }

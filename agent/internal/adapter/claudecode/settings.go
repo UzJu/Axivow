@@ -1,9 +1,11 @@
 // Package claudecode 的 Settings 安装器。
 //
-// 所有权识别基于命令中的稳定 marker `AXIVOW_MANAGED_HOOK=1`，不依赖可执行文件路径：
-// 版本槽位切换或配置路径变化时，安装器会原地更新已有 Hook，卸载器仍能识别并删除，
-// 不会产生重复 Hook。写入前备份，临时文件 + rename 原子替换，并以锁文件串行化
-// 与用户/其他插件的并发修改。
+// 所有权识别基于命令中的稳定 marker，不依赖可执行文件路径：Unix 使用
+// `AXIVOW_MANAGED_HOOK=1`，Windows 使用 `--managed-by axivow`（纯参数命令，
+// 兼容 Git Bash / PowerShell / cmd.exe）。版本槽位切换或配置路径变化时，
+// 安装器会原地更新已有 Hook，卸载器仍能识别并删除，不会产生重复 Hook。
+// 写入前备份，临时文件 + rename 原子替换，并以锁文件串行化与用户/其他插件
+// 的并发修改。
 package claudecode
 
 import (
@@ -50,19 +52,35 @@ func (e *HooksDisabledError) Error() string { return e.Reason }
 // hookCommand builds the registered command, carrying the ownership marker.
 func hookCommand(exePath, configPath, event string) string {
 	if runtime.GOOS == "windows" {
-		return "set \"" + ManagedHookMarker + "\" && " + hookcmd.WindowsQuote(exePath) +
-			" hook --config " + hookcmd.WindowsQuote(configPath) +
-			" --agent claude-code --event " + event
+		return windowsHookCommand(exePath, configPath, event)
 	}
 	return ManagedHookMarker + " " + hookcmd.ShellQuote(exePath) +
 		" hook --config " + hookcmd.ShellQuote(configPath) +
 		" --agent claude-code --event " + event
 }
 
+// windowsHookCommand 不依赖 cmd.exe 语法。Claude Code 在 Windows 上以
+// shell 形式执行 Hook：有 Git Bash 时走 bash，没有时走 PowerShell；旧的
+// `set "AXIVOW_MANAGED_HOOK=1" && ...` 在 PowerShell 5.1 会因 `&&` 直接报
+// 解析错误（所在位置 行:1 字符: 29）。这里改成纯可执行文件 + 参数，并把
+// 所有权标记改用 hook 子命令已支持的 --managed-by axivow，三种 shell 都能
+// 正确解析。
+func windowsHookCommand(exePath, configPath, event string) string {
+	return hookcmd.WindowsQuote(exePath) +
+		" hook --config " + hookcmd.WindowsQuote(configPath) +
+		" --agent claude-code --event " + event +
+		" --managed-by axivow"
+}
+
 // isAxivowHookCommand identifies Axivow-owned commands by the stable marker,
-// independent of the executable or config path.
+// independent of the executable or config path. The legacy env-var marker is
+// still recognized so existing installs can be upgraded in place.
 func isAxivowHookCommand(command string) bool {
-	return strings.Contains(command, ManagedHookMarker) && strings.Contains(command, " hook ")
+	if !strings.Contains(command, " hook ") {
+		return false
+	}
+	return strings.Contains(command, ManagedHookMarker) ||
+		strings.Contains(command, "--managed-by axivow")
 }
 
 // Install merges Axivow hooks into the settings file. It fails with

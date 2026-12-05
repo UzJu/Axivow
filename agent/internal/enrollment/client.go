@@ -16,6 +16,8 @@ type EnrollRequest struct {
 	Architecture string `json:"architecture"`
 	AgentVersion string `json:"agent_version"`
 	Hostname     string `json:"hostname"`
+	// InstallationID lets reinstallations reuse the existing endpoint.
+	InstallationID string `json:"installation_id,omitempty"`
 }
 
 type enrollResponse struct {

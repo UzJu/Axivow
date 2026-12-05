@@ -147,3 +147,52 @@ func TestNormalizeAllFixtures(t *testing.T) {
 		}
 	}
 }
+
+// TestNormalizeLLMOutputExtractsAssistantText：OpenClaw 2026.12.3 的
+// lastAssistant 是 OpenAI 风格消息，正文在 content parts 的 text 中；thinking
+// 与工具片段不属于助手正文。旧版字符串形态和 assistantTexts 回退也要保留。
+func TestNormalizeLLMOutputExtractsAssistantText(t *testing.T) {
+	cases := []struct {
+		name  string
+		event map[string]any
+		want  string
+	}{
+		{
+			name: "content parts",
+			event: map[string]any{"lastAssistant": map[string]any{
+				"role": "assistant",
+				"content": []any{
+					map[string]any{"type": "thinking", "thinking": "internal reasoning"},
+					map[string]any{"type": "text", "text": "final answer"},
+				},
+			}},
+			want: "final answer",
+		},
+		{
+			name:  "legacy string",
+			event: map[string]any{"lastAssistant": "legacy reply"},
+			want:  "legacy reply",
+		},
+		{
+			name: "assistant texts fallback",
+			event: map[string]any{
+				"lastAssistant":  nil,
+				"assistantTexts": []any{"first", "second"},
+			},
+			want: "first\nsecond",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := bridgePayload(t, "llm_output", tc.event, baseCtx())
+			event, err := parseBridgeEvent(payload)
+			if err != nil {
+				t.Fatalf("parseBridgeEvent: %v", err)
+			}
+			normalized := normalize(event)
+			if got, _ := normalized.Fields["output"].(string); got != tc.want {
+				t.Fatalf("output = %q，期望 %q", got, tc.want)
+			}
+		})
+	}
+}

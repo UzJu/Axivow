@@ -84,8 +84,16 @@ export default [
     access: 'canRuntime',
     routes: [
       { path: '/runtime', redirect: '/runtime/sessions' },
-      { path: '/runtime/alerts', name: '运行时告警', component: './runtime/alerts' },
-      { path: '/runtime/detections', redirect: '/runtime/alerts?view=findings', hideInMenu: true },
+      {
+        path: '/runtime/alerts',
+        name: '运行时告警',
+        component: './runtime/alerts',
+      },
+      {
+        path: '/runtime/detections',
+        redirect: '/runtime/alerts?view=findings',
+        hideInMenu: true,
+      },
       {
         path: '/runtime/sessions',
         name: 'Agent 会话',
@@ -113,7 +121,12 @@ export default [
         name: '可观测性',
         component: './runtime/observability',
       },
-      { path: '/runtime/approvals', name: '审批中心', access: 'canApprovals', component: './approvals' },
+      {
+        path: '/runtime/approvals',
+        name: '审批中心',
+        access: 'canApprovals',
+        component: './approvals',
+      },
       {
         path: '/runtime/actions',
         name: '响应动作',
@@ -134,7 +147,13 @@ export default [
         access: 'canFindings',
         component: './skill-tasks',
       },
-      { path: '/detection/skills/tasks/:taskId', name: '检测任务详情', access: 'canFindings', component: './skills/detail', hideInMenu: true },
+      {
+        path: '/detection/skills/tasks/:taskId',
+        name: '检测任务详情',
+        access: 'canFindings',
+        component: './skills/detail',
+        hideInMenu: true,
+      },
       {
         path: '/detection/mcp',
         name: 'MCP 检测',
@@ -155,9 +174,24 @@ export default [
         access: 'canPolicies',
         component: './protection/sensitive-data',
       },
-      { path: '/protection/runtime', name: '运行时策略', access: 'canPolicies', component: './protection/runtime' },
-      { path: '/protection/tool-grants', name: '工具与数据授权', access: 'canToolGrants', component: './tool-grants' },
-      { path: '/protection/delegations', name: 'Agent 委派', access: 'canDelegations', component: './delegations' },
+      {
+        path: '/protection/runtime',
+        name: '运行时策略',
+        access: 'canPolicies',
+        component: './protection/runtime',
+      },
+      {
+        path: '/protection/tool-grants',
+        name: '工具与数据授权',
+        access: 'canToolGrants',
+        component: './tool-grants',
+      },
+      {
+        path: '/protection/delegations',
+        name: 'Agent 委派',
+        access: 'canDelegations',
+        component: './delegations',
+      },
       {
         path: '/protection/model-access',
         name: '模型访问控制',
@@ -172,11 +206,36 @@ export default [
     icon: 'cloud',
     routes: [
       { path: '/gateway', redirect: '/gateway/apps' },
-      { path: '/gateway/apps', name: '应用与接入', access: 'canGateway', component: './gateway/apps' },
-      { path: '/gateway/routes', name: '模型与路由', access: 'canGateway', component: './gateway/routes' },
-      { path: '/gateway/requests', name: '请求记录', access: 'canGateway', component: './gateway/requests' },
-      { path: '/gateway/observability', name: '可观测', access: 'canGateway', component: './gateway/observability' },
-      { path: '/gateway/usage', name: '用量与健康', access: 'canGateway', component: './gateway/usage' },
+      {
+        path: '/gateway/apps',
+        name: '应用与接入',
+        access: 'canGateway',
+        component: './gateway/apps',
+      },
+      {
+        path: '/gateway/routes',
+        name: '模型与路由',
+        access: 'canGateway',
+        component: './gateway/routes',
+      },
+      {
+        path: '/gateway/requests',
+        name: '请求记录',
+        access: 'canGateway',
+        component: './gateway/requests',
+      },
+      {
+        path: '/gateway/observability',
+        name: '可观测',
+        access: 'canGateway',
+        component: './gateway/observability',
+      },
+      {
+        path: '/gateway/usage',
+        name: '用量与健康',
+        access: 'canGateway',
+        component: './gateway/usage',
+      },
     ],
   },
   {
@@ -185,7 +244,11 @@ export default [
     icon: 'setting',
     routes: [
       { path: '/system', redirect: '/system/users' },
-      { path: '/system/integrations', redirect: '/system/settings', hideInMenu: true },
+      {
+        path: '/system/integrations',
+        redirect: '/system/settings',
+        hideInMenu: true,
+      },
       {
         path: '/system/directory',
         name: '组织目录',
@@ -197,6 +260,12 @@ export default [
         name: '用户与角色',
         access: 'canUsers',
         component: './users',
+      },
+      {
+        path: '/system/openapi-keys',
+        name: 'OpenAPI 密钥',
+        access: 'canOpenAPIKeys',
+        component: './openapi-keys',
       },
       {
         path: '/system/roles',

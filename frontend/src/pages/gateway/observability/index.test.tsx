@@ -152,21 +152,27 @@ describe('GatewayObservabilityPage', () => {
         <GatewayObservabilityPage />
       </AntApp>,
     );
-    await expect.element(page.getByText('第 1 / 200 页')).toBeVisible();
+    await expect
+      .element(page.getByRole('button', { name: /Previous Page|上一页/ }))
+      .toBeDisabled();
 
-    await page.getByRole('button', { name: '下一页' }).click();
+    await page.getByRole('button', { name: /Next Page|下一页/ }).click();
     await vi.waitFor(() => expect(api.listTraces).toHaveBeenCalledTimes(2));
     expect(api.listTraces.mock.calls[1][0]).toMatchObject({
       limit: 50,
       cursor: 'cur-2',
     });
-    await expect.element(page.getByText('第 2 / 200 页')).toBeVisible();
+    await expect
+      .element(page.getByRole('button', { name: /Previous Page|上一页/ }))
+      .toBeEnabled();
     await expect.element(page.getByText('trace-2').first()).toBeVisible();
 
-    await page.getByRole('button', { name: '上一页' }).click();
+    await page.getByRole('button', { name: /Previous Page|上一页/ }).click();
     await vi.waitFor(() => expect(api.listTraces).toHaveBeenCalledTimes(3));
     expect(api.listTraces.mock.calls[2][0]).not.toHaveProperty('cursor');
-    await expect.element(page.getByText('第 1 / 200 页')).toBeVisible();
+    await expect
+      .element(page.getByRole('button', { name: /Previous Page|上一页/ }))
+      .toBeDisabled();
   });
 
   it('resets the cursor stack when the applied filters change', async () => {
@@ -192,7 +198,7 @@ describe('GatewayObservabilityPage', () => {
         <GatewayObservabilityPage />
       </AntApp>,
     );
-    await page.getByRole('button', { name: '下一页' }).click();
+    await page.getByRole('button', { name: /Next Page|下一页/ }).click();
     await vi.waitFor(() => expect(api.listTraces).toHaveBeenCalledTimes(2));
 
     await page.getByPlaceholder('应用（回车查询）').fill('real-e2e');
@@ -200,7 +206,9 @@ describe('GatewayObservabilityPage', () => {
     await vi.waitFor(() => expect(api.listTraces).toHaveBeenCalledTimes(3));
     expect(api.listTraces.mock.calls[2][0]).toMatchObject({ app: 'real-e2e' });
     expect(api.listTraces.mock.calls[2][0]).not.toHaveProperty('cursor');
-    await expect.element(page.getByText('第 1 / 200 页')).toBeVisible();
+    await expect
+      .element(page.getByRole('button', { name: /Previous Page|上一页/ }))
+      .toBeDisabled();
   });
 
   it('falls back to the first page when a cursor is rejected', async () => {
@@ -222,11 +230,13 @@ describe('GatewayObservabilityPage', () => {
         <GatewayObservabilityPage />
       </AntApp>,
     );
-    await page.getByRole('button', { name: '下一页' }).click();
+    await page.getByRole('button', { name: /Next Page|下一页/ }).click();
 
     await vi.waitFor(() => expect(api.listTraces).toHaveBeenCalledTimes(3));
     expect(api.listTraces.mock.calls[2][0]).not.toHaveProperty('cursor');
     await expect.element(page.getByText(/已回到第一页/)).toBeVisible();
-    await expect.element(page.getByText('第 1 / 200 页')).toBeVisible();
+    await expect
+      .element(page.getByRole('button', { name: /Previous Page|上一页/ }))
+      .toBeDisabled();
   });
 });

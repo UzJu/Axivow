@@ -38,6 +38,8 @@ type Options struct {
 	LookPath   func(string) (string, error)
 	RunVersion func(context.Context, string) ([]byte, error)
 	ReadConfig func(context.Context, string, string, string) ([]byte, error)
+	// RunSkills 返回 `openclaw skills list --json` 的输出；为空时使用真实 CLI。
+	RunSkills func(context.Context, string, string) ([]byte, error)
 
 	// packageVersion 未导出：测试可注入，避免读取宿主机安装。生产默认读取
 	// 二进制对应包的 package.json。
@@ -113,8 +115,13 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 		complete = false
 	}
 	if exe != "" && len(cfg.present) > 0 {
-		cfgAssets, skillsComplete := buildConfigAssets(cfg, opts, version)
-		assets = append(assets, cfgAssets...)
+		assets = append(assets, buildConfigAssets(cfg, opts, version)...)
+	}
+	// Skill 清单由 `openclaw skills list --json` 枚举：它覆盖 bundled、
+	// custodian、plugin 与本地安装的 Skill，config entries 与目录扫描只作补充。
+	if exe != "" {
+		skillAssets, skillsComplete := buildSkillAssets(ctx, cfg, opts, exe, version)
+		assets = append(assets, skillAssets...)
 		if !skillsComplete {
 			complete = false
 		}
@@ -193,14 +200,13 @@ func probeVersion(ctx context.Context, opts Options, exe string) (string, string
 	return m, ""
 }
 
-func buildConfigAssets(cfg productConfig, opts Options, version string) ([]inventory.Asset, bool) {
+func buildConfigAssets(cfg productConfig, opts Options, version string) []inventory.Asset {
 	scope := scopedScope("openclaw-config", opts.Home)
 	workspace := strings.TrimSpace(cfg.Agents.Defaults.Workspace)
 	if workspace == "" {
 		workspace = adapteropenclaw.WorkspacePath(opts.Home)
 	}
 	var assets []inventory.Asset
-	complete := true
 
 	// Agents: default "main" exists even when no explicit entries are configured.
 	agents := cfg.Agents.Entries
@@ -269,25 +275,6 @@ func buildConfigAssets(cfg productConfig, opts Options, version string) ([]inven
 		assets = append(assets, a)
 	}
 
-	for _, id := range sortedKeys(cfg.Skills.Entries) {
-		entry := cfg.Skills.Entries[id]
-		a := newAsset(inventory.AssetSkill, scope, "openclaw:skill:"+id)
-		a.Metadata = map[string]any{"skill": id, "enabled": entry.Enabled == nil || *entry.Enabled, "source": "entry"}
-		assets = append(assets, a)
-	}
-	skillDirs := append([]string{}, cfg.Skills.Load.ExtraDirs...)
-	skillDirs = append(skillDirs, filepath.Join(workspace, "skills"))
-	for _, dir := range dedupeStrings(skillDirs) {
-		if dir == "" {
-			continue
-		}
-		got, ok := discoverSkillDir(dir, scope)
-		assets = append(assets, got...)
-		if !ok {
-			complete = false
-		}
-	}
-
 	for _, name := range sortedKeys(cfg.MCP.Servers) {
 		server := cfg.MCP.Servers[name]
 		a := newAsset(inventory.AssetMCPServer, scope, "openclaw:mcp:"+name)
@@ -349,53 +336,7 @@ func buildConfigAssets(cfg productConfig, opts Options, version string) ([]inven
 		assets = append(assets, a)
 	}
 
-	return assets, complete
-}
-
-// discoverSkillDir records SKILL.md presence and size without reading or
-// uploading skill content. Only the configured directory and its immediate
-// children are inspected.
-func discoverSkillDir(dir, scope string) ([]inventory.Asset, bool) {
-	info, err := os.Stat(dir)
-	if os.IsNotExist(err) {
-		return nil, true
-	}
-	if err != nil {
-		return nil, false
-	}
-	if !info.IsDir() {
-		return nil, true
-	}
-	var assets []inventory.Asset
-	complete := true
-	add := func(path string) {
-		info, err := os.Stat(path)
-		if err != nil {
-			complete = false
-			return
-		}
-		a := newAsset(inventory.AssetSkill, scope, "openclaw:skill-dir:"+shortFingerprint(path))
-		a.SourcePath = path
-		a.Metadata = map[string]any{"skill_md": path, "size": info.Size(), "mtime": info.ModTime().UTC().Format(time.RFC3339)}
-		assets = append(assets, a)
-	}
-	if fileExists(filepath.Join(dir, "SKILL.md")) {
-		add(filepath.Join(dir, "SKILL.md"))
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return assets, false
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		candidate := filepath.Join(dir, entry.Name(), "SKILL.md")
-		if fileExists(candidate) {
-			add(candidate)
-		}
-	}
-	return assets, complete
+	return assets
 }
 
 func newAsset(assetType inventory.AssetType, sourceScope, sourceKey string) inventory.Asset {

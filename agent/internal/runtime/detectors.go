@@ -290,10 +290,14 @@ func builtinDetectorSpecs() []DetectorSpec {
 var (
 	defaultDetectorOnce sync.Once
 	defaultDetectorSet  DetectorSet
+	defaultPolicyOnce   sync.Once
+	defaultPolicySet    DetectorSet
 	detectorSetCache    sync.Map // 规则指纹 -> DetectorSet，避免每个事件重复编译
 )
 
-// DefaultDetectorSet 返回只含内置规则的集合。
+// DefaultDetectorSet 返回只含内置规则、且不采集命中原文的集合，供健康探针和
+// 内部日志类脱敏使用。端点事件 DLP 走 Policy.DetectorSet，未收到平台规则时
+// 使用按产品默认采集原文的 defaultPolicyDetectorSet。
 func DefaultDetectorSet() DetectorSet {
 	defaultDetectorOnce.Do(func() {
 		set, err := CompileDetectorSet(nil)
@@ -305,6 +309,22 @@ func DefaultDetectorSet() DetectorSet {
 		defaultDetectorSet = set
 	})
 	return defaultDetectorSet
+}
+
+// defaultPolicyDetectorSet 是未收到平台规则时的内置规则集：按产品默认采集
+// 命中原文样本（与部署默认 dlp.capture_original: true 一致），使控制台
+// “查看原文”不依赖先发布策略；平台策略声明规则且 captureOriginal=false 时
+// 以策略值为准。
+func defaultPolicyDetectorSet() DetectorSet {
+	defaultPolicyOnce.Do(func() {
+		set, err := CompileDetectorSetWithCapture(nil, true)
+		if err != nil {
+			defaultPolicySet = DetectorSet{}
+			return
+		}
+		defaultPolicySet = set
+	})
+	return defaultPolicySet
 }
 
 // CompileDetectorSet 以内置规则为底，应用平台策略下发的覆盖与新增。
@@ -493,7 +513,10 @@ func detectorValidator(name string) func(string) bool {
 // 端点 DLP 变成静默失效。
 func (p Policy) DetectorSet() DetectorSet {
 	if len(p.Detectors) == 0 && !p.CaptureOriginal {
-		return DefaultDetectorSet()
+		// 未收到平台策略（或策略未声明规则）：使用内置规则集，并按产品默认
+		// 采集命中原文样本。控制台发布的敏感策略始终携带规则列表，因此
+		// 显式关闭 captureOriginal 时走下面的按策略编译分支。
+		return defaultPolicyDetectorSet()
 	}
 	key := detectorSetKey(p.Detectors, p.CaptureOriginal)
 	if cached, ok := detectorSetCache.Load(key); ok {
@@ -501,7 +524,9 @@ func (p Policy) DetectorSet() DetectorSet {
 	}
 	set, err := CompileDetectorSetWithCapture(p.Detectors, p.CaptureOriginal)
 	if err != nil {
-		set = DefaultDetectorSet()
+		// 策略不可编译时不静默失效：回退内置规则，但保留策略声明的
+		// captureOriginal，避免失败路径改变原文采集行为。
+		set, _ = CompileDetectorSetWithCapture(nil, p.CaptureOriginal)
 	}
 	detectorSetCache.Store(key, set)
 	return set

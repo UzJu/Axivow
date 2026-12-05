@@ -60,6 +60,18 @@ API、Worker、Gateway、Migrator 来自同一 Backend 源码和 OCI 镜像，�
 4. 运行 `docker compose -f compose.yaml -f compose.production.yaml config --quiet` 校验 Compose，执行一次性 migrator，再启动 `web`、`api`、`worker`；`gateway` 按需通过 Compose profile 启动。
 5. 验证 Web/API 健康状态、Agent gRPC Bearer 认证与连接（若 9443 直接暴露，同时验证部署边界 TLS）、数据库持久化、策略和事件链路；首次配置阶段不得把健康探针成功误报为业务功能可用。
 
+### 边缘负载均衡（CLB/ALB）
+
+典型生产拓扑是域名 → CLB（HTTPS 监听）→ ECS 的 web 容器，CLB 终止浏览器侧 TLS；Agent gRPC 使用独立 TCP 监听透传到 api 的 9443，由后端 `grpc_tls` 终止 TLS。web 的 NGINX 必须把 `X-Forwarded-Proto` 透传给后端，安装脚本据此生成 `https://<域名>` 的一键安装命令；安装脚本的 gRPC 地址取自控制台 Host，因此 gRPC 证书 SAN 必须包含该域名。ECS 安全组只允许负载均衡访问 8081/9443，避免公网直连绕过协议校验。
+
+### Agent 制品交付
+
+控制面镜像不包含端点 Agent 制品；安装页依赖 `agent_releases.dir` 中的 `release-index.yaml` 与制品。发布部署必须同时交付制品，否则一键安装不可用：
+
+- 随部署交付：发布流水线构建并签名全平台制品（`scripts/package-agent.sh`），用 `scripts/package-agent-bundle.sh` 打成发布包随发行物提供；`deploy-local.sh --with-agent` 构建全部目标平台，`--agent-bundle` 导入发布包并校验每个制品的 SHA-256。
+- 控制台上传：`POST /api/v1/agent-releases`（`agent_releases:write`，仅 platform_admin）接收 tar.gz 发布包，校验包结构、每个制品的 SHA-256 及（配置公钥时的）签名，全部通过后才原子写入独立的可写卷（`agent_releases.uploads_dir`）；同一 version/os/arch 覆盖只读目录条目。制品下载仍是公开只读资源。
+- 签名：生产制品必须携带 `file_signature`，部署配置 `agent_releases.public_key_file`；安装脚本与控制台上传都会拒绝缺失或不匹配的签名（支持 RSA/ECDSA 公钥）。
+
 升级顺序：先备份 PostgreSQL（含完整 Skill 内容），验证镜像签名/digest，再运行该版本 migrator，最后更新相同版本的 API/Worker/Web/Gateway 容器并执行健康和兼容检查。Compose 单机升级可能有短暂维护窗口，不承诺零停机。数据库迁移不可逆时禁止只回退旧镜像；使用兼容迁移或恢复升级前备份。`docker compose down` 默认保留 named volume；删除数据库卷是破坏性操作，必须通过单独的人工数据清理流程。
 
 该部署目标是单 Linux 主机的自托管基线，不包含高可用、自动水平扩缩、跨区域复制或备份目标系统；后续部署规模与 RPO/RTO 确认后再设计集群化方案。

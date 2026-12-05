@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,8 +31,32 @@ func (s *server) requestID(next http.Handler) http.Handler {
 
 // authenticate loads the session and user from the cookie and enforces the
 // forced password-change gate. It is applied to every protected route.
+//
+// 带 `Authorization: Bearer axo_...` 的请求按 OpenAPI 密钥鉴权：密钥存在但
+// 无效时直接 401，不回落到 Cookie；密钥请求天然跳过强制改密门槛。
 func (s *server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if raw, ok := bearerToken(r.Header.Get("Authorization")); ok && strings.HasPrefix(raw, "axo_") {
+			key, err := s.identity.AuthenticateOpenAPIKey(r.Context(), raw)
+			if err != nil {
+				writeError(w, r, http.StatusUnauthorized, "invalid_api_key", "OpenAPI 密钥无效或已失效")
+				return
+			}
+			// last_used_at 尽力更新并节流：为空或早于 1 分钟才写库。
+			now := time.Now()
+			if key.LastUsedAt == nil || now.Sub(*key.LastUsedAt) > time.Minute {
+				_ = s.identity.TouchOpenAPIKey(r.Context(), key.ID, now)
+			}
+			// 复制到独立变量后再取地址，principal 持有稳定指针。
+			authenticated := key
+			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal{
+				User:        identity.User{OrganizationID: authenticated.OrganizationID},
+				APIKey:      &authenticated,
+				Permissions: append([]string(nil), authenticated.Scopes...),
+			})))
+			return
+		}
+
 		cookie, err := r.Cookie(sessionCookieName)
 		if err != nil {
 			writeError(w, r, http.StatusUnauthorized, "unauthenticated", "未登录或会话已失效")
@@ -61,9 +86,10 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 		_ = s.identity.TouchSession(r.Context(), tokenHash, time.Now())
 
 		next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal{
-			User:      user,
-			TokenHash: tokenHash,
-			CSRFHash:  sess.CSRFHash,
+			User:        user,
+			TokenHash:   tokenHash,
+			CSRFHash:    sess.CSRFHash,
+			Permissions: identity.PermissionsFor(user.Role),
 		})))
 	})
 }
@@ -76,8 +102,21 @@ func (s *server) requirePermission(perm string, next http.Handler) http.Handler 
 			writeError(w, r, http.StatusUnauthorized, "unauthenticated", "未登录")
 			return
 		}
-		if !identity.HasPermission(p.User.Role, perm) {
+		if !p.hasPermission(perm) {
 			writeError(w, r, http.StatusForbidden, "forbidden", "没有执行该操作的权限")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// rejectAPIKey forbids OpenAPI keys on routes without a permission code.
+// 这些路由面向控制台会话（/auth/me、logout、change-password 等），
+// 必须放在 authenticate 内层，保证 principal 已经就绪。
+func (s *server) rejectAPIKey(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p, ok := principalFrom(r.Context()); ok && p.APIKey != nil {
+			writeError(w, r, http.StatusForbidden, "api_key_not_allowed", "该接口仅允许控制台会话访问")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -94,7 +133,8 @@ func (s *server) csrfProtect(next http.Handler) http.Handler {
 				writeError(w, r, http.StatusUnauthorized, "unauthenticated", "未登录")
 				return
 			}
-			if identity.HashToken(r.Header.Get("X-CSRF-Token")) != p.CSRFHash {
+			// OpenAPI 密钥请求不携带 Cookie 与 X-CSRF-Token，不做 CSRF 校验。
+			if p.APIKey == nil && identity.HashToken(r.Header.Get("X-CSRF-Token")) != p.CSRFHash {
 				writeError(w, r, http.StatusForbidden, "invalid_csrf", "CSRF 校验失败")
 				return
 			}

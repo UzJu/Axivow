@@ -445,6 +445,9 @@ describe('buildGraph — fixture A: Claude Code session', () => {
     expect(result.unknownEvents.map((unknown) => unknown.event_id)).toEqual([
       'e5',
     ]);
+    expect(result.unknownGroups).toEqual([
+      { reason: 'unmapped', name: 'MysteryEvent', count: 1 },
+    ]);
     expect(findNode(result.nodes, 'evt:e5')).toBeUndefined();
     expect(findNode(result.nodes, 'evt:e6')).toBeUndefined();
     expect(result.nodes.some((node) => node.id.includes('e6'))).toBe(false);

@@ -30,3 +30,10 @@ func IsMissingProductError(err error) bool {
 	return strings.Contains(message, "executable file not found") ||
 		strings.Contains(message, "command not found")
 }
+
+// IsUnsupportedProductError reports whether err means the product exists but
+// its version or configuration cannot host Axivow integration. Callers report
+// "skipped" with the reason, never a failed install.
+func IsUnsupportedProductError(err error) bool {
+	return err != nil && errors.Is(err, adapter.ErrProductUnsupported)
+}

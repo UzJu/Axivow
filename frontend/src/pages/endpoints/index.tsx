@@ -5,7 +5,12 @@ import {
   WindowsFilled,
 } from '@ant-design/icons';
 import type { ProColumns } from '@ant-design/pro-components';
-import { ModalForm, ProFormSelect, ProFormText, ProTable } from '@ant-design/pro-components';
+import {
+  ModalForm,
+  ProFormSelect,
+  ProFormText,
+  ProTable,
+} from '@ant-design/pro-components';
 import { useModel } from '@umijs/max';
 import {
   Alert,
@@ -55,10 +60,12 @@ import {
   riskApplicableIDs,
 } from '@/components/AssetRisk/model';
 import { useAssetRiskSummaries } from '@/components/AssetRisk/useAssetRiskSummaries';
+import { PagedFooter } from '@/components/PagedFooter';
 import { PageHeading } from '@/components/SecurityPage';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useDrawerParam } from '@/hooks/useDrawerParam';
 import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
+import { pathLabel } from '@/pages/directory/model';
 import type { AgentRelease } from '@/services/ant-design-pro/api';
 import {
   createScanJob,
@@ -67,6 +74,11 @@ import {
   listAgentReleases,
   revokeEndpoint,
 } from '@/services/ant-design-pro/api';
+import {
+  type Department,
+  type EndpointOwner,
+  listDepartments,
+} from '@/services/axivow/departments';
 import type {
   EndpointInventorySummary,
   EndpointRow,
@@ -77,12 +89,6 @@ import {
   listEndpointInventorySummaries,
   listEndpointsPage,
 } from '@/services/axivow/inventory';
-import {
-  type Department,
-  type EndpointOwner,
-  listDepartments,
-} from '@/services/axivow/departments';
-import { pathLabel } from '@/pages/directory/model';
 import DepartmentFilter, {
   type DepartmentFilterValue,
 } from './department-filter';
@@ -91,9 +97,7 @@ import EndpointOwnershipCard, {
   EndpointDepartmentCell,
   EndpointOwnerCell,
 } from './ownership-card';
-import AssignDepartmentModal, {
-  AssignOwnerModal,
-} from './ownership-modals';
+import AssignDepartmentModal, { AssignOwnerModal } from './ownership-modals';
 import RiskPanel from './risk-panel';
 import type { EndpointInventory } from './service';
 import { getEndpointInventory } from './service';
@@ -193,11 +197,12 @@ export default function EndpointsPage() {
   const [os, setOS] = useState<string>();
   const [status, setStatus] = useState<string>();
   const [product, setProduct] = useState<string>();
-  const [ownershipFilter, setOwnershipFilter] =
-    useState<DepartmentFilterValue>({
+  const [ownershipFilter, setOwnershipFilter] = useState<DepartmentFilterValue>(
+    {
       include_descendants: true,
       unassigned: false,
-    });
+    },
+  );
   const [departments, setDepartments] = useState<Department[]>([]);
   const [departmentsLoading, setDepartmentsLoading] = useState(true);
   const [departmentsError, setDepartmentsError] = useState('');
@@ -293,9 +298,7 @@ export default function EndpointsPage() {
     listEndpointInventorySummaries(ids)
       .then((items) => {
         if (!active) return;
-        setSummaries(
-          new Map(items.map((item) => [item.endpoint_id, item])),
-        );
+        setSummaries(new Map(items.map((item) => [item.endpoint_id, item])));
         setSummaryError('');
       })
       .catch((error) => {
@@ -460,24 +463,33 @@ export default function EndpointsPage() {
     {
       title: '终端电脑',
       dataIndex: 'hostname',
-      width: 140,
-      fixed: 'left',
+      width: 160,
+      ellipsis: true,
       render: (_, r) => (
-        <Button
-          type="link"
-          onClick={(e) => {
-            e.stopPropagation();
-            void openInventory(r.id);
-          }}
-        >
-          {r.hostname}
-        </Button>
+        <Tooltip title={r.hostname}>
+          <Button
+            type="link"
+            style={{
+              maxWidth: '100%',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              display: 'inline-block',
+              verticalAlign: 'bottom',
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              void openInventory(r.id);
+            }}
+          >
+            {r.hostname}
+          </Button>
+        </Tooltip>
       ),
     },
     {
       title: '用户名',
       width: 120,
-      fixed: 'left',
       search: false,
       render: (_, r) => (
         <EndpointOwnerCell
@@ -493,7 +505,6 @@ export default function EndpointsPage() {
     {
       title: '部门',
       width: 180,
-      fixed: 'left',
       search: false,
       render: (_, r) => (
         <EndpointDepartmentCell
@@ -568,7 +579,9 @@ export default function EndpointsPage() {
       search: false,
       render: (_, r) => {
         const host = summaries.get(r.id);
-        const summariesForHost = host ? assetRisksOf(riskIndex, host.assets) : [];
+        const summariesForHost = host
+          ? assetRisksOf(riskIndex, host.assets)
+          : [];
         return (
           <AssetRiskBadge
             aggregate={
@@ -600,9 +613,7 @@ export default function EndpointsPage() {
         }
         return (
           <Space size={[4, 4]} wrap>
-            <span className="endpoint-model-total">
-              {modelStatus.total} 个
-            </span>
+            <span className="endpoint-model-total">{modelStatus.total} 个</span>
             {modelAddressClassRows(modelStatus).map((row) => (
               <Tag
                 key={row.class}
@@ -625,7 +636,7 @@ export default function EndpointsPage() {
     {
       title: '系统',
       dataIndex: 'os',
-      width: 120,
+      width: 160,
       render: (_, r) => <OSBadge os={r.os} architecture={r.architecture} />,
     },
     {
@@ -647,7 +658,10 @@ export default function EndpointsPage() {
       width: 110,
       search: false,
       render: (_, r) => (
-        <TargetVersion actual={r.agent_version} target={r.target_agent_version} />
+        <TargetVersion
+          actual={r.agent_version}
+          target={r.target_agent_version}
+        />
       ),
     },
     {
@@ -1019,18 +1033,12 @@ export default function EndpointsPage() {
           ) : null,
         ]}
       />
-      <Space style={{ marginTop: 12 }}>
-        <Button size="small" disabled={!list.hasPrev} onClick={list.prev}>
-          上一页
-        </Button>
-        <Button size="small" disabled={!list.hasNext} onClick={list.next}>
-          下一页
-        </Button>
-        <Typography.Text type="secondary">
-          第 {list.page} 页
-          {list.total === undefined ? '' : ` · 共 ${list.total} 台终端`}
-        </Typography.Text>
-      </Space>
+      <PagedFooter
+        list={list}
+        pageSize={PAGE_SIZE}
+        totalUnit="台终端"
+        style={{ marginTop: 12 }}
+      />
       <Modal
         open={Boolean(confirmAction)}
         title={

@@ -70,7 +70,9 @@ export type Endpoint = {
   last_heartbeat_at: string | null;
   last_seen_at: string | null;
   spool_depth: number;
-  capabilities: unknown[];
+  // 列表接口默认不下发能力矩阵（体积大），详情接口在已上报时返回；
+  // 需要能力信息的调用方显式传 include_capabilities=true。
+  capabilities?: unknown[];
   created_at: string;
 };
 

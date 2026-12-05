@@ -19,6 +19,12 @@ import (
 // result) or, for synchronous judgments without an alert id, by the alert's
 // native session id and rule id. Only the latest match is attached.
 //
+// The two match arms are separate UNION ALL branches so each uses its own
+// index: the aggregation_version>=2 path is a primary-key probe on
+// latest_judgment_id, and the legacy path is gated by aggregation_version<2
+// and resolves alert_id / session_id through their indexes. A single OR
+// predicate degenerated into scanning runtime_judgments for every alert row.
+//
 // The alert table stays unqualified and the lateral columns carry a
 // judgment_ prefix so the WHERE/ORDER BY fragments appended by GetAlert and
 // ListAlerts remain unambiguous.
@@ -36,28 +42,40 @@ const alertSelect = `SELECT id, organization_id, dedup_key, protection_id,
        experiment_id, arm
 FROM runtime_alerts
 LEFT JOIN LATERAL (
-    SELECT j.id::text AS judgment_id,
-           j.status AS judgment_status,
-           COALESCE(j.verdict, '') AS judgment_verdict,
-           j.risk_score AS judgment_risk_score,
-           j.confidence AS judgment_confidence,
-           j.recommended_action AS judgment_recommended_action,
-           j.trigger_kind AS judgment_trigger_kind,
-           j.error_code AS judgment_error_code,
-           j.shadow AS judgment_shadow,
-           j.created_at AS judgment_created_at,
-           (j.created_at < runtime_alerts.last_seen) AS judgment_stale
-    FROM runtime_judgments j
-    WHERE j.organization_id = runtime_alerts.organization_id
-      AND (j.id = runtime_alerts.latest_judgment_id
-           OR (runtime_alerts.aggregation_version < 2
-               AND (j.alert_id = runtime_alerts.id
-                    OR (j.alert_id IS NULL
-                        AND (COALESCE(runtime_alerts.scope->>'session_id', '') <> ''
-                             OR COALESCE(runtime_alerts.scope->>'runtime_session_id', '') <> '')
-                        AND (j.session_id = runtime_alerts.scope->>'session_id'
-                             OR j.session_id = runtime_alerts.scope->>'runtime_session_id')))))
-    ORDER BY j.created_at DESC, j.id DESC
+    SELECT b.id::text AS judgment_id,
+           b.status AS judgment_status,
+           COALESCE(b.verdict, '') AS judgment_verdict,
+           b.risk_score AS judgment_risk_score,
+           b.confidence AS judgment_confidence,
+           b.recommended_action AS judgment_recommended_action,
+           b.trigger_kind AS judgment_trigger_kind,
+           b.error_code AS judgment_error_code,
+           b.shadow AS judgment_shadow,
+           b.created_at AS judgment_created_at,
+           (b.created_at < runtime_alerts.last_seen) AS judgment_stale
+    FROM (
+        (SELECT j.id, j.status, j.verdict, j.risk_score, j.confidence,
+                j.recommended_action, j.trigger_kind, j.error_code, j.shadow, j.created_at
+         FROM runtime_judgments j
+         WHERE j.organization_id = runtime_alerts.organization_id
+           AND j.id = runtime_alerts.latest_judgment_id
+         LIMIT 1)
+        UNION ALL
+        (SELECT j.id, j.status, j.verdict, j.risk_score, j.confidence,
+                j.recommended_action, j.trigger_kind, j.error_code, j.shadow, j.created_at
+         FROM runtime_judgments j
+         WHERE runtime_alerts.aggregation_version < 2
+           AND j.organization_id = runtime_alerts.organization_id
+           AND (j.alert_id = runtime_alerts.id
+                OR (j.alert_id IS NULL
+                    AND (COALESCE(runtime_alerts.scope->>'session_id', '') <> ''
+                         OR COALESCE(runtime_alerts.scope->>'runtime_session_id', '') <> '')
+                    AND (j.session_id = runtime_alerts.scope->>'session_id'
+                         OR j.session_id = runtime_alerts.scope->>'runtime_session_id')))
+         ORDER BY j.created_at DESC, j.id DESC
+         LIMIT 1)
+    ) b
+    ORDER BY b.created_at DESC, b.id DESC
     LIMIT 1
 ) j ON true`
 

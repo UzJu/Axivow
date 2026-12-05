@@ -127,13 +127,13 @@ func TestInstallScriptMachineServiceUserIntegration(t *testing.T) {
 		"mods-bridge.json",
 		// 签名能力如实表述。
 		"SHA-256",
-		"生产环境需补充发布签名验证",
+		"production deployments should add release signature verification",
 		"RELEASE_PUBLIC_KEY=",
 		"file_signature",
 		"openssl dgst -sha256 -verify",
-		"发布制品签名校验失败",
+		"Release artifact signature verification failed",
 		// 注册码不经命令行参数传入，脚本只在终端隐藏回显读取。
-		"请粘贴一次性注册码",
+		"Paste a one-time enrollment code",
 		"identity_registered",
 		"verify --config /etc/axivow/agent.yaml",
 		".bak.",
@@ -187,27 +187,27 @@ func TestInstallScriptPS1MachineServiceUserIntegration(t *testing.T) {
 		"New-AxivowUserConfig",
 		"install --config $currentConfig",
 		// 其他用户需各自执行 install。
-		"其他用户",
+		"Other users",
 		// 签名能力如实表述。
 		"SHA-256",
-		"生产环境需补充发布签名验证",
+		"production deployments should add release signature verification",
 		"$ReleasePublicKey",
 		"file_signature",
 		"openssl dgst -sha256 -verify",
 		// 注册码只经 Read-Host 隐藏回显读取，不进入环境变量或命令行参数。
-		"Read-Host '请粘贴一次性注册码",
+		"Read-Host 'Paste a one-time enrollment code",
 		"verify --config $ConfigPath",
 		".bak.",
 		// 停服务/停 Helper 及后续步骤都在 try 中，finally 恢复原运行状态。
 		"} finally {",
-		"恢复 AxivowAgent 服务失败",
+		"Failed to restore the AxivowAgent service",
 		// 服务已存在时用 sc.exe config 更新，不因 New-Service 失败中断。
 		"Get-Service -Name 'AxivowAgent'",
 		"Start-Process -FilePath 'sc.exe'",
 		"binPath= ",
 		"start= auto",
 		// 服务启动失败不中断安装，回退到开机计划任务并告警。
-		"服务未能启动",
+		"Service failed to start",
 		"Register-ScheduledTask -TaskName 'AxivowAgentBoot'",
 		"-User 'SYSTEM'",
 		"-RunLevel Highest",
@@ -252,8 +252,8 @@ func TestInstallScriptEmbedsGRPCTLS(t *testing.T) {
 		"enabled: false",
 		"allow_insecure: true",
 		`# ca_file: "/etc/axivow/grpc-ca.pem"`,
-		"错误：本次安装的 gRPC 控制流不加密",
-		"设备令牌会明文传输",
+		"Note: the gRPC control stream is not encrypted",
+		"device tokens travel in plaintext",
 	} {
 		if !strings.Contains(sh, want) {
 			t.Errorf("installScript 缺少 %q", want)
@@ -269,7 +269,7 @@ func TestInstallScriptEmbedsGRPCTLS(t *testing.T) {
 		"enabled: false",
 		"allow_insecure: true",
 		`# ca_file: "C:\ProgramData\Axivow\grpc-ca.pem"`,
-		"错误：本次安装的 gRPC 控制流不加密",
+		"Note: the gRPC control stream is not encrypted",
 	} {
 		if !strings.Contains(ps1, want) {
 			t.Errorf("installScriptPS1 缺少 %q", want)
@@ -485,12 +485,12 @@ func TestInstallScriptVerifiesExistingIdentity(t *testing.T) {
 	shRequired := []string{
 		"identity_registered",
 		"verify --config /etc/axivow/agent.yaml",
-		"令牌有效，跳过注册（仅升级）",
+		"Token is valid; skipping enrollment (upgrade only)",
 		".bak.",
 		"prompt_enrollment_code",
 		`stty "$stty_saved"`,
-		"未提供注册码",
-		"重新注册失败，已恢复旧身份目录",
+		"No enrollment code provided",
+		"Re-enrollment failed; the previous identity directory was restored",
 	}
 	for _, want := range shRequired {
 		if !strings.Contains(sh, want) {
@@ -503,21 +503,30 @@ func TestInstallScriptVerifiesExistingIdentity(t *testing.T) {
 			t.Errorf("installScript 缺少 stty 恢复保护 %q", want)
 		}
 	}
-	// 无控制终端（自动化安装）时 open /dev/tty 会失败，必须实际探测并回退 stdin。
-	for _, want := range []string{"( : < /dev/tty ) 2>/dev/null", "read -r CODE || CODE=''"} {
+	// 自动化安装必须使用受控注册码文件；不能从 `curl | sh` 的 stdin 读取，
+	// 那会把脚本自身剩余内容当成注册码消费掉。
+	for _, want := range []string{
+		"( : < /dev/tty ) 2>/dev/null",
+		"--enrollment-code-file",
+		"0400 or 0600",
+		"remove_enrollment_code_file",
+	} {
 		if !strings.Contains(sh, want) {
-			t.Errorf("installScript 缺少 stdin 回退 %q", want)
+			t.Errorf("installScript 缺少非交互输入保护 %q", want)
 		}
 	}
 	ps1Required := []string{
 		"verify --config $ConfigPath",
-		"令牌有效，跳过注册（仅升级）",
+		"Token is valid; skipping enrollment (upgrade only)",
 		".bak.",
-		"Read-Host '请粘贴一次性注册码",
-		// stdin 被重定向（自动化安装）时从标准输入读取注册码。
+		"Read-Host 'Paste a one-time enrollment code",
+		// 自动化安装读取受控注册码文件；stdin 重定向仍保留为兼容路径。
 		"Read-EnrollmentCode",
+		"-EnrollmentCodeFile",
+		"NonInteractive",
+		"Remove-EnrollmentCodeFile",
 		"[Console]::IsInputRedirected",
-		"重新注册失败，已恢复旧身份目录",
+		"Re-enrollment failed; the previous identity directory was restored",
 	}
 	for _, want := range ps1Required {
 		if !strings.Contains(ps1, want) {
@@ -563,12 +572,12 @@ func TestInstallScriptPS1TryFinallyRestoresService(t *testing.T) {
 // contract: a service that never registered/active must not end as success.
 func TestInstallScriptServiceFailureIsFatal(t *testing.T) {
 	sh, ps1 := renderInstallScripts()
-	for _, want := range []string{"service_ok=0", "安装未完成", "exit 1"} {
+	for _, want := range []string{"service_ok=0", "Installation incomplete", "exit 1"} {
 		if !strings.Contains(sh, want) {
 			t.Errorf("installScript 缺少失败出口 %q", want)
 		}
 	}
-	for _, want := range []string{"安装未完成：AxivowAgent 服务未运行", "throw"} {
+	for _, want := range []string{"Installation incomplete: the AxivowAgent service is not running", "throw"} {
 		if !strings.Contains(ps1, want) {
 			t.Errorf("installScriptPS1 缺少失败出口 %q", want)
 		}

@@ -12,10 +12,23 @@ import (
 const sessionCookieName = "axivow_session"
 
 // principal is the authenticated caller placed in the request context.
+// APIKey 非空表示调用方是 OpenAPI 密钥；此时 User 只填充 OrganizationID，
+// 权限判定必须使用 Permissions 精确匹配，不能回落到角色。
 type principal struct {
-	User      identity.User
-	TokenHash string
-	CSRFHash  string
+	User        identity.User
+	TokenHash   string
+	CSRFHash    string
+	APIKey      *identity.OpenAPIKey
+	Permissions []string
+}
+
+// hasPermission 按调用方类型判定权限：API key 用 scope 精确匹配，
+// 会话用户使用内置角色矩阵。
+func (p principal) hasPermission(perm string) bool {
+	if p.APIKey != nil {
+		return p.APIKey.HasScope(perm)
+	}
+	return identity.HasPermission(p.User.Role, perm)
 }
 
 type ctxKey int

@@ -1,7 +1,8 @@
 import { DesktopOutlined, LinkOutlined } from '@ant-design/icons';
 import { Link } from '@umijs/max';
-import { Alert, Button, Skeleton, Space, Tag, Typography } from 'antd';
+import { Alert, Button, Skeleton, Tag, Typography } from 'antd';
 import { productName } from '@/components/AIInventory/model';
+import { PagedFooter } from '@/components/PagedFooter';
 import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
 import type { SkillTask } from '@/services/axivow/assessments';
 import type { AssetObservation } from '@/services/axivow/assets';
@@ -111,17 +112,7 @@ export default function AffectedEndpoints({ task }: { task: SkillTask }) {
           </ul>
         ) : null}
         {observations.length > 0 ? (
-          <Space>
-            <Button size="small" disabled={!list.hasPrev} onClick={list.prev}>
-              上一页
-            </Button>
-            <Button size="small" disabled={!list.hasNext} onClick={list.next}>
-              下一页
-            </Button>
-            <Typography.Text type="secondary">
-              第 {list.page} 页
-            </Typography.Text>
-          </Space>
+          <PagedFooter list={list} pageSize={20} />
         ) : null}
         {observations.length > 0 ? (
           <Typography.Text type="secondary" className={styles.endpointHint}>

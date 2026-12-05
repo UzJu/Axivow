@@ -11,11 +11,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
 
-const endpointSelect = `
-SELECT e.id, e.organization_id, e.hostname, e.os, e.architecture, e.group_id, e.status,
-       e.policy_version, e.spool_depth, e.last_heartbeat_at, e.last_seen_at, e.created_at, e.capabilities,
-       COALESCE(i.installation_id, ''), COALESCE(i.agent_version, ''), COALESCE(tv.target_version, ''),
-       e.owner_name, e.owner_account
+const endpointFrom = `
 FROM endpoints e
 LEFT JOIN LATERAL (
     SELECT installation_id, agent_version
@@ -35,6 +31,23 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) tv ON true`
 
+// endpointSelect loads the full row including the capability matrix. The
+// matrix holds hundreds of entries per endpoint, so list responses use
+// endpointSummarySelect unless the caller explicitly asks for capabilities.
+const endpointSelect = `
+SELECT e.id, e.organization_id, e.hostname, e.os, e.architecture, e.group_id, e.status,
+       e.policy_version, e.spool_depth, e.last_heartbeat_at, e.last_seen_at, e.created_at, e.capabilities,
+       COALESCE(i.installation_id, ''), COALESCE(i.agent_version, ''), COALESCE(tv.target_version, ''),
+       e.owner_name, e.owner_account` + endpointFrom
+
+// endpointSummarySelect returns the same row without e.capabilities, so the
+// console list neither transfers nor parses the stored JSON matrix.
+const endpointSummarySelect = `
+SELECT e.id, e.organization_id, e.hostname, e.os, e.architecture, e.group_id, e.status,
+       e.policy_version, e.spool_depth, e.last_heartbeat_at, e.last_seen_at, e.created_at,
+       COALESCE(i.installation_id, ''), COALESCE(i.agent_version, ''), COALESCE(tv.target_version, ''),
+       e.owner_name, e.owner_account` + endpointFrom
+
 func scanEndpoint(row rowScanner) (inventory.Endpoint, error) {
 	var e inventory.Endpoint
 	var caps []byte
@@ -51,6 +64,24 @@ func scanEndpoint(row rowScanner) (inventory.Endpoint, error) {
 	if e.Capabilities == nil {
 		e.Capabilities = []inventory.Capability{}
 	}
+	if ownerName != "" {
+		e.Owner = &inventory.EndpointOwner{Name: ownerName, Account: ownerAccount}
+	}
+	return e, err
+}
+
+// scanEndpointSummary scans endpointSummarySelect rows: identical to
+// scanEndpoint but without the capability matrix. Capabilities stays nil and is
+// omitted from the JSON response.
+func scanEndpointSummary(row rowScanner) (inventory.Endpoint, error) {
+	var e inventory.Endpoint
+	var ownerName, ownerAccount string
+	err := row.Scan(
+		&e.ID, &e.OrganizationID, &e.Hostname, &e.OS, &e.Architecture, &e.GroupID,
+		&e.Status, &e.PolicyVersion, &e.SpoolDepth, &e.LastHeartbeatAt, &e.LastSeenAt, &e.CreatedAt,
+		&e.InstallationID, &e.AgentVersion, &e.TargetAgentVersion,
+		&ownerName, &ownerAccount,
+	)
 	if ownerName != "" {
 		e.Owner = &inventory.EndpointOwner{Name: ownerName, Account: ownerAccount}
 	}
@@ -114,10 +145,22 @@ func endpointFilterConditions(q string, args *[]any, filter inventory.EndpointFi
 }
 
 func (s *Store) ListEndpoints(ctx context.Context, orgID, cursor string, limit int, filter inventory.EndpointFilter) ([]inventory.Endpoint, string, error) {
+	return s.listEndpoints(ctx, endpointSelect, orgID, cursor, limit, filter, scanEndpoint)
+}
+
+// ListEndpointSummaries returns console list rows without the capability
+// matrix. The stored matrix is tens of kilobytes per endpoint; skipping it
+// avoids reading, parsing and serializing hundreds of capability entries per
+// row. Ordering, filtering and cursor semantics match ListEndpoints.
+func (s *Store) ListEndpointSummaries(ctx context.Context, orgID, cursor string, limit int, filter inventory.EndpointFilter) ([]inventory.Endpoint, string, error) {
+	return s.listEndpoints(ctx, endpointSummarySelect, orgID, cursor, limit, filter, scanEndpointSummary)
+}
+
+func (s *Store) listEndpoints(ctx context.Context, selectQuery, orgID, cursor string, limit int, filter inventory.EndpointFilter, scan func(rowScanner) (inventory.Endpoint, error)) ([]inventory.Endpoint, string, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	q := endpointSelect + ` WHERE e.organization_id = $1`
+	q := selectQuery + ` WHERE e.organization_id = $1`
 	args := []any{orgID}
 	q = endpointFilterConditions(q, &args, filter)
 	if cursor != "" {
@@ -135,7 +178,7 @@ func (s *Store) ListEndpoints(ctx context.Context, orgID, cursor string, limit i
 
 	var endpoints []inventory.Endpoint
 	for rows.Next() {
-		e, err := scanEndpoint(rows)
+		e, err := scan(rows)
 		if err != nil {
 			return nil, "", err
 		}
@@ -313,6 +356,25 @@ func (s *Store) SetEndpointCapabilities(ctx context.Context, orgID, endpointID s
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// CountEndpointsWithCapability counts the organization's endpoints whose
+// reported capability matrix contains the given capability/state pair. It backs
+// the egress publish guard: a block policy that no endpoint can consume must
+// not be presented as protecting anything.
+func (s *Store) CountEndpointsWithCapability(ctx context.Context, orgID, capability, state string) (int, error) {
+	var count int
+	err := s.pool.QueryRow(ctx, `
+SELECT count(*)
+FROM endpoints e
+CROSS JOIN LATERAL jsonb_array_elements(e.capabilities) AS c
+WHERE e.organization_id = $1
+  AND lower(c->>'capability') = lower($2)
+  AND lower(c->>'state') = lower($3)`, orgID, capability, state).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("统计端点能力: %w", err)
+	}
+	return count, nil
 }
 
 // mergeCapabilities replaces entries that share (agent_product, surface) with

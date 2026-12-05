@@ -48,8 +48,14 @@ agent:
 agent_releases:
   # 只读挂载：发布流水线产出的制品与 release-index.yaml。
   dir: "agent-releases"
-  # 可选：发布制品签名公钥（PEM）。配置后一键安装必须验证 file_signature。
+  # 控制台上传发布包写入的可写卷；同一 version/os/arch 的上传条目覆盖只读目录。
+  uploads_dir: "/var/lib/axivow/agent-releases"
+  # 可选：发布制品签名公钥（PEM）。配置后控制台上传和安装脚本都必须验证 file_signature。
   # public_key_file: "secrets/release-public.pem"
+installer:
+  # 安装密钥加密封装密钥（32 字节，0600）。必须位于可写卷，首次启动自动生成；
+  # 丢失后控制台无法解密现有安装密钥，需要轮换生成新的。
+  secret_file: "/var/lib/axivow/install-state/secret"
 policy_signing:
   # 平台策略快照签名密钥（ed25519 PEM）。secrets/ 为只读挂载，必须在首次启动前预置。
   key_file: "secrets/policy-signing-key.pem"

@@ -1,6 +1,7 @@
 package httptransport
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -229,6 +230,17 @@ func (s *server) handlePublishEgressPolicy(w http.ResponseWriter, r *http.Reques
 			writeError(w, r, http.StatusForbidden, "egress_permission_denied", "没有发布阻断策略的权限")
 			return
 		}
+		capable, err := s.egressCapableEndpointExists(r.Context(), p.User.OrganizationID)
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "internal_error", "查询端点出口能力失败")
+			return
+		}
+		if !capable {
+			// 没有任何端点能消费 egress 策略时，后端不会把 egress 段下发给它，
+			// 发布阻断只会让控制台显示"已发布·阻断"而端点什么都没收到。
+			writeError(w, r, http.StatusUnprocessableEntity, "egress_withheld", "当前没有端点声明可执行模型地址出口策略；请先在端点启用 runtime.egress.verified 并重启 Agent")
+			return
+		}
 	} else if !identity.HasPermission(p.User.Role, identity.PermPoliciesPublishObserve) {
 		writeError(w, r, http.StatusForbidden, "egress_permission_denied", "没有发布观察策略的权限")
 		return
@@ -291,6 +303,15 @@ func (s *server) handleRollbackEgressPolicy(w http.ResponseWriter, r *http.Reque
 		}
 		if !identity.HasPermission(p.User.Role, identity.PermPoliciesPublishBlock) {
 			writeError(w, r, http.StatusForbidden, "egress_permission_denied", "没有发布阻断策略的权限")
+			return
+		}
+		capable, err := s.egressCapableEndpointExists(r.Context(), p.User.OrganizationID)
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "internal_error", "查询端点出口能力失败")
+			return
+		}
+		if !capable {
+			writeError(w, r, http.StatusUnprocessableEntity, "egress_withheld", "当前没有端点声明可执行模型地址出口策略；请先在端点启用 runtime.egress.verified 并重启 Agent")
 			return
 		}
 	} else if !identity.HasPermission(p.User.Role, identity.PermPoliciesPublishObserve) {
@@ -361,4 +382,24 @@ func (s *server) handleValidateEgressPolicy(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, egressPolicyValidateResponse{Valid: true, Policy: doc, HasBlock: doc.HasBlock(), YAML: rendered})
+}
+
+// egressCapabilityCounter 由支持按能力计数的端点存储实现。未实现时保持原有
+// 发布行为，避免测试替身或旧部署被新增校验打断。
+type egressCapabilityCounter interface {
+	CountEndpointsWithCapability(ctx context.Context, orgID, capability, state string) (int, error)
+}
+
+// egressCapableEndpointExists reports whether at least one endpoint in the
+// organization reports the egress policy capability as supported.
+func (s *server) egressCapableEndpointExists(ctx context.Context, orgID string) (bool, error) {
+	counter, ok := s.inventory.(egressCapabilityCounter)
+	if !ok {
+		return true, nil
+	}
+	count, err := counter.CountEndpointsWithCapability(ctx, orgID, "policy:egress:v1", "supported")
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }

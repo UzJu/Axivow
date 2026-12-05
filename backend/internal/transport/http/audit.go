@@ -23,9 +23,14 @@ func (s *server) recordAudit(r *http.Request, action, targetType, targetID, resu
 	if !ok || s.identity == nil {
 		return
 	}
+	// OpenAPI 密钥调用时以密钥身份记录，不伪装成某个用户。
+	actorID, actorType := p.User.ID, "user"
+	if p.APIKey != nil {
+		actorID, actorType = p.APIKey.ID, "api_key"
+	}
 	_ = s.identity.AppendAudit(r.Context(), p.User.OrganizationID, audit.Record{
-		ActorID:    p.User.ID,
-		ActorType:  "user",
+		ActorID:    actorID,
+		ActorType:  actorType,
 		Action:     action,
 		TargetType: targetType,
 		TargetID:   targetID,

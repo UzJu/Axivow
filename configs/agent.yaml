@@ -90,7 +90,8 @@ runtime:
     enabled: false
     # 模型地址出口控制（平台下发的 egress 策略）是否已在本平台测试 VM 完成
     # 验证。false 时 Agent 上报 policy:egress:v1=pending_review，后端不下发
-    # egress 策略块；验证通过后再置 true。
+    # egress 策略块；验证通过后再置 true。Agent 每 30 秒按内容哈希轮询配置
+    # 文件，修改本项无需重启服务；其余 runtime.egress 变更仍需重启。
     verified: false
     # 通配域名需要本地 DNS 解析器；默认关闭，因为开启并改写系统 DNS 会影响
     # 整机解析。set_system_dns=true 时会在启用期间把系统 DNS 指向本地监听，

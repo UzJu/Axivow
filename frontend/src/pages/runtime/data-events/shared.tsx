@@ -48,7 +48,7 @@ export function RedactedText({
           className="ev-redaction"
           title={product ? `由 ${product} 在端点脱敏` : '端点脱敏'}
         >
-          {product ? (
+          {product && !inline ? (
             <span className="ev-redaction__product">{product}</span>
           ) : null}
           <span className="ev-redaction__label">已脱敏</span>

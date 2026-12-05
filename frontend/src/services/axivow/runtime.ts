@@ -306,8 +306,11 @@ export type SessionTreeResponse = {
 };
 
 export async function listRuntimeEndpoints() {
+  // 运行时视图依赖能力矩阵判断 Hook 覆盖与阻断状态；列表接口默认
+  // 不返回 capabilities（体积大），这里显式要求下发。
   return request<ListResponse<RuntimeEndpoint>>('/api/v1/endpoints', {
     method: 'GET',
+    params: { include_capabilities: true },
   });
 }
 

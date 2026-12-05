@@ -111,6 +111,21 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 		assets = append(assets, install)
 	}
 
+	// 静态 Skill/指令目录（含工作区 AGENTS.md/CLAUDE.md）不是产品存在的证据：
+	// 工作区里的 CLAUDE.md 属于配置该工作区的任意 Agent 产品。只有解析到 CLI、
+	// 显式配置了 binary_path，或存在 DSH 自己的 home / 项目 .dsh 目录时，才把
+	// 这些候选归属到 deepseek-harness；否则产品视为未安装，不产生任何资产。
+	if !dshPresent(opts, exe) {
+		return inventory.Snapshot{
+			ScanID:       "deepseek-harness-" + now.Format("20060102T150405"),
+			SourceScope:  productID,
+			AgentProduct: productID,
+			Complete:     true,
+			Assets:       []inventory.Asset{},
+			ObservedAt:   now,
+		}
+	}
+
 	profilesDir := filepath.Join(opts.HarnessHome, "profiles")
 	var profileNames []string
 	entries, err := opts.ReadDir(profilesDir)
@@ -207,6 +222,24 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 		Assets:       assets,
 		ObservedAt:   now,
 	}
+}
+
+// dshPresent reports whether the endpoint holds DeepSeek Harness-specific
+// evidence. A workspace AGENTS.md/CLAUDE.md is shared convention, not evidence
+// that this product is installed.
+func dshPresent(opts Options, exe string) bool {
+	if exe != "" || strings.TrimSpace(opts.BinaryPath) != "" {
+		return true
+	}
+	if info, err := os.Stat(opts.HarnessHome); err == nil && info.IsDir() {
+		return true
+	}
+	for _, workspace := range opts.Workspaces {
+		if info, err := os.Stat(filepath.Join(workspace, ".dsh")); err == nil && info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 func withDefaults(opts Options) Options {

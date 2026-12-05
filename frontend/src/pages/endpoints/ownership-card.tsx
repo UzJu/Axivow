@@ -1,5 +1,6 @@
 import {
   ApartmentOutlined,
+  QuestionCircleOutlined,
   UserOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
@@ -172,60 +173,60 @@ export default function EndpointOwnershipCard({
         title={
           <Space size={6}>
             <UserOutlined />
-            用户名
+            归属信息
+            <Tooltip title="用户名即员工姓名，不是登录账号；归属只用于组织治理与筛选，不改变终端可见范围、策略执行或权限。">
+              <QuestionCircleOutlined
+                style={{ color: 'var(--ant-color-text-tertiary)' }}
+              />
+            </Tooltip>
           </Space>
         }
-        extra={
-          canUpdate ? (
-            <Button size="small" onClick={() => setOwnerOpen(true)}>
-              {owner ? '更改用户名' : '登记用户名'}
-            </Button>
-          ) : null
-        }
       >
-        {owner ? (
-          <div className="ownership-current">
-            <b>{owner.name}</b>
-            {owner.account ? <span>{owner.account}</span> : null}
-          </div>
-        ) : (
-          <Tag color="orange" icon={<WarningOutlined />}>
-            未登记
-          </Tag>
-        )}
-        <Typography.Paragraph type="secondary" style={{ margin: '8px 0 0' }}>
-          用户名即员工姓名，不是登录账号；归属只用于组织治理与筛选，不改变权限。
-        </Typography.Paragraph>
-      </Card>
+        <Space size={24} wrap>
+          <Space size={8}>
+            <Typography.Text type="secondary">用户名</Typography.Text>
+            {owner ? (
+              <span className="ownership-current">
+                <b>{owner.name}</b>
+                {owner.account ? <span>{owner.account}</span> : null}
+              </span>
+            ) : (
+              <Tag color="orange" icon={<WarningOutlined />}>
+                未登记
+              </Tag>
+            )}
+            {canUpdate ? (
+              <Button
+                size="small"
+                type="link"
+                onClick={() => setOwnerOpen(true)}
+              >
+                {owner ? '更改用户名' : '登记用户名'}
+              </Button>
+            ) : null}
+          </Space>
 
-      <Card
-        size="small"
-        title={
-          <Space size={6}>
+          <Space size={8}>
             <ApartmentOutlined />
-            归属部门
+            <Typography.Text type="secondary">归属部门</Typography.Text>
+            {departmentLabel ? (
+              <Typography.Text>{departmentLabel}</Typography.Text>
+            ) : (
+              <Tag color="orange" icon={<WarningOutlined />}>
+                未归属
+              </Tag>
+            )}
+            {canUpdate ? (
+              <Button
+                size="small"
+                type="link"
+                onClick={() => setDepartmentOpen(true)}
+              >
+                {departmentLabel ? '更改部门' : '指派部门'}
+              </Button>
+            ) : null}
           </Space>
-        }
-        extra={
-          canUpdate ? (
-            <Button size="small" onClick={() => setDepartmentOpen(true)}>
-              {departmentLabel ? '更改部门' : '指派部门'}
-            </Button>
-          ) : null
-        }
-      >
-        {departmentLabel ? (
-          <div className="ownership-current">
-            <b>{departmentLabel}</b>
-          </div>
-        ) : (
-          <Tag color="orange" icon={<WarningOutlined />}>
-            未归属
-          </Tag>
-        )}
-        <Typography.Paragraph type="secondary" style={{ margin: '8px 0 0' }}>
-          归属是组织元数据，不改变终端可见范围、策略执行或 Agent 状态。
-        </Typography.Paragraph>
+        </Space>
       </Card>
 
       <AssignOwnerModal

@@ -122,8 +122,14 @@ export default function MCPPage() {
       ]);
       if (request !== listRequest.current) return;
       if (listResult.status === 'fulfilled') {
+        const loadedSummary = listResult.value.summary;
         setItems(listResult.value.items ?? []);
-        setSummary(listResult.value.summary ?? EMPTY_SUMMARY);
+        // 旧版本 Backend 在无数据时可能返回 product_breakdown: null，统一补成空数组。
+        setSummary({
+          ...EMPTY_SUMMARY,
+          ...loadedSummary,
+          product_breakdown: loadedSummary?.product_breakdown ?? [],
+        });
         setTotal(listResult.value.total ?? 0);
       } else {
         setError(

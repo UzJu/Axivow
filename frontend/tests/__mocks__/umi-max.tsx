@@ -22,6 +22,7 @@ export function useModel() {
           'endpoints:enroll',
           'endpoints:update',
           'endpoints:revoke',
+          'agent_releases:write',
           'assets:read',
           'assets:approve',
           'findings:read',

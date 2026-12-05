@@ -1,10 +1,15 @@
 import {
-  CheckCircleOutlined,
+  AppleOutlined,
   CopyOutlined,
   DownloadOutlined,
+  KeyOutlined,
+  LinuxOutlined,
   ReloadOutlined,
+  UploadOutlined,
   WarningOutlined,
+  WindowsOutlined,
 } from '@ant-design/icons';
+import { useModel } from '@umijs/max';
 import {
   Alert,
   App,
@@ -15,22 +20,50 @@ import {
   Segmented,
   Space,
   Tag,
+  Tooltip,
   Typography,
+  Upload,
 } from 'antd';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentRelease } from '@/services/ant-design-pro/api';
+import { listAgentReleases } from '@/services/ant-design-pro/api';
 import {
-  createEnrollmentToken,
-  listAgentReleases,
-} from '@/services/ant-design-pro/api';
+  getInstallSettings,
+  publishAgentReleaseBundle,
+  rotateInstallKey,
+} from './service';
 import './install-drawer.less';
 
 const { Text } = Typography;
 
 const OS_OPTIONS = [
-  { value: 'darwin', label: 'macOS' },
-  { value: 'linux', label: 'Linux' },
-  { value: 'windows', label: 'Windows' },
+  {
+    value: 'darwin',
+    label: 'macOS',
+    icon: (
+      <span aria-hidden="true">
+        <AppleOutlined />
+      </span>
+    ),
+  },
+  {
+    value: 'linux',
+    label: 'Linux',
+    icon: (
+      <span aria-hidden="true">
+        <LinuxOutlined />
+      </span>
+    ),
+  },
+  {
+    value: 'windows',
+    label: 'Windows',
+    icon: (
+      <span aria-hidden="true">
+        <WindowsOutlined />
+      </span>
+    ),
+  },
 ];
 
 const ARCH_OPTIONS = [
@@ -45,14 +78,53 @@ interface Props {
 
 export default function InstallAgentDrawer({ open, onClose }: Props) {
   const { message } = App.useApp();
+  const commandRef = useRef<HTMLPreElement>(null);
+  const { initialState } = useModel('@@initialState');
+  const canPublish =
+    initialState?.currentUser?.permissions?.includes('agent_releases:write') ??
+    false;
+  const canRotateKey =
+    initialState?.currentUser?.permissions?.includes('install_keys:write') ??
+    false;
   const [osName, setOsName] = useState('darwin');
   const [arch, setArch] = useState('arm64');
   const [releases, setReleases] = useState<AgentRelease[]>([]);
   const [loading, setLoading] = useState(false);
-  const [code, setCode] = useState('');
-  const [codeOs, setCodeOs] = useState('');
-  const [generating, setGenerating] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [installKey, setInstallKey] = useState('');
+  const [keyPrefix, setKeyPrefix] = useState('');
+  const [keyLoading, setKeyLoading] = useState(false);
+  const [keyError, setKeyError] = useState('');
+  const [rotating, setRotating] = useState(false);
   const [loadError, setLoadError] = useState('');
+
+  const loadInstallSettings = useCallback(async () => {
+    setKeyLoading(true);
+    setKeyError('');
+    try {
+      const settings = await getInstallSettings();
+      setInstallKey(settings.key);
+      setKeyPrefix(settings.prefix);
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : '加载安装密钥失败');
+    } finally {
+      setKeyLoading(false);
+    }
+  }, []);
+
+  const rotateKey = async () => {
+    setRotating(true);
+    try {
+      const settings = await rotateInstallKey();
+      setInstallKey(settings.key);
+      setKeyPrefix(settings.prefix);
+      message.success('安装密钥已轮换，旧密钥立即失效');
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '轮换安装密钥失败');
+    } finally {
+      setRotating(false);
+    }
+  };
 
   const refresh = () => {
     setLoading(true);
@@ -63,6 +135,19 @@ export default function InstallAgentDrawer({ open, onClose }: Props) {
         setLoadError(err instanceof Error ? err.message : '加载发布信息失败'),
       )
       .finally(() => setLoading(false));
+  };
+
+  const publishBundle = async (file: File) => {
+    setPublishing(true);
+    try {
+      const resp = await publishAgentReleaseBundle(file);
+      message.success(`已发布 ${resp.published.length} 个制品`);
+      refresh();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '发布制品失败');
+    } finally {
+      setPublishing(false);
+    }
   };
 
   const release = useMemo(
@@ -77,25 +162,46 @@ export default function InstallAgentDrawer({ open, onClose }: Props) {
     if (fallback) setArch(fallback.arch);
   }, [releases, osName, arch]);
 
+  // 打开抽屉即加载发布信息和安装密钥；用户不需要点击生成。
+  useEffect(() => {
+    if (!open) return;
+    refresh();
+    void loadInstallSettings();
+    // refresh 每次渲染重新创建，只应随 open 触发一次。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, loadInstallSettings]);
+
   const downloadUrl = release
     ? `/api/v1/agent-releases/${release.version}/${release.os}/${release.arch}`
     : '';
   const origin = typeof window === 'undefined' ? '' : window.location.origin;
-  const activeCode = codeOs === osName ? code : '';
-  // 注册码不进入命令：脚本在终端隐藏回显读取，避免出现在 shell 历史、
-  // 进程列表或 PowerShell 环境变量中。
-  const unixOneLiner = `curl -fsSL ${origin}/api/v1/install/agent.sh | sudo sh`;
-  const windowsOneLiner = `irm ${origin}/api/v1/install/agent.ps1 | iex`;
+  // 部署命令内嵌可复用安装密钥；打开抽屉即自动获取，用户不需要生成或输入。
+  const unixOneLiner = installKey
+    ? `curl -fsSL ${origin}/api/v1/install/agent.sh | sudo sh -s -- --install-key ${installKey}`
+    : `curl -fsSL ${origin}/api/v1/install/agent.sh | sudo sh`;
+  const windowsOneLiner = installKey
+    ? `irm ${origin}/api/v1/install/agent.ps1?download=1 -OutFile agent.ps1\npowershell -ExecutionPolicy Bypass -File .\\agent.ps1 -InstallKey ${installKey}`
+    : `irm ${origin}/api/v1/install/agent.ps1 | iex`;
   const command = osName === 'windows' ? windowsOneLiner : unixOneLiner;
 
-  const unixCommands = `# 先下载脚本审阅，再执行（脚本会在终端隐藏回显读取一次性注册码）
+  const unixCommands = installKey
+    ? `# 先下载脚本审阅，再执行（命令已包含安装密钥）
+curl -fsSL '${origin}/api/v1/install/agent.sh' -o agent.sh
+less agent.sh
+sudo sh agent.sh --install-key ${installKey}`
+    : `# 先下载脚本审阅，再执行
 curl -fsSL '${origin}/api/v1/install/agent.sh' -o agent.sh
 less agent.sh
 sudo sh agent.sh`;
 
   // download=1 让脚本带 UTF-8 BOM：Windows PowerShell 5.1 对无 BOM 的 .ps1
   // 按系统 ANSI 代码页解码，中文提示会乱码并导致解析失败。
-  const windowsCommands = `# 先下载脚本审阅，再执行（脚本用 Read-Host 隐藏回显读取一次性注册码）
+  const windowsCommands = installKey
+    ? `# 先下载脚本审阅，再执行（命令已包含安装密钥）
+Invoke-WebRequest -Uri '${origin}/api/v1/install/agent.ps1?download=1' -OutFile agent.ps1
+notepad agent.ps1
+powershell -ExecutionPolicy Bypass -File .\\agent.ps1 -InstallKey ${installKey}`
+    : `# 先下载脚本审阅，再执行
 Invoke-WebRequest -Uri '${origin}/api/v1/install/agent.ps1?download=1' -OutFile agent.ps1
 notepad agent.ps1
 powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
@@ -104,30 +210,42 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
 
   const copyCommand = useCallback(
     async (text: string) => {
-      try {
-        await navigator.clipboard.writeText(text);
-        message.success('已复制');
-      } catch {
-        message.error('复制失败，请手动选择命令');
+      // HTTPS 或 localhost 是安全上下文，剪贴板 API 可可靠写入。
+      if (
+        typeof window !== 'undefined' &&
+        window.isSecureContext &&
+        navigator.clipboard?.writeText
+      ) {
+        try {
+          await navigator.clipboard.writeText(text);
+          message.success('已复制');
+          return;
+        } catch {
+          // 继续退化到选区方式。
+        }
       }
+      // HTTP 局域网访问不是安全上下文：浏览器会禁止程序化写剪贴板，
+      // execCommand 也可能“返回成功但没有写入”。这里改为选中命令本身，
+      // 由用户按系统复制快捷键完成，保证复制内容就是命令。
+      const pre = commandRef.current;
+      const selection =
+        typeof window === 'undefined' ? null : window.getSelection();
+      if (pre && selection) {
+        const range = document.createRange();
+        range.selectNodeContents(pre);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        message.info('已选中命令，请按 Ctrl+C（macOS 为 Cmd+C）复制');
+        return;
+      }
+      message.error('请手动选择命令后复制');
     },
     [message],
   );
 
-  const generateCode = useCallback(async () => {
-    setGenerating(true);
-    try {
-      const resp = await createEnrollmentToken({ os: osName });
-      setCode(resp.code);
-      setCodeOs(osName);
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '生成注册码失败');
-    } finally {
-      setGenerating(false);
-    }
-  }, [message, osName]);
-
-  const signed = release && release.signing_identity !== 'local-unsigned';
+  // 构建来源只作信息展示：本地构建仅校验 SHA-256 完整性，不代表也已启用
+  // 供应链签名（公钥、脚本与制品同源时签名不构成额外信任）。
+  const isLocalBuild = release?.signing_identity === 'local-unsigned';
 
   return (
     <Drawer
@@ -141,30 +259,25 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
       onClose={onClose}
       size="large"
       styles={{ wrapper: { width: 'min(780px, 100vw)' } }}
-      afterOpenChange={(visible) => {
-        if (visible) {
-          refresh();
-          return;
-        }
-        setCode('');
-        setCodeOs('');
-      }}
     >
       <div className="install-sheet">
         <section className="install-block">
           <header className="install-block-head">
-            <span className="install-eyebrow">安装</span>
-            <h2>选择平台，复制命令</h2>
+            <div className="install-step-label">
+              <span>01</span>选择平台
+            </div>
+            <h2>平台与架构</h2>
             <p>
-              脚本会自动检测系统与架构，下载已发布制品并校验 SHA-256，
-              完成二进制、系统服务与一次性注册。
+              制品按平台和架构发布；安装脚本会在目标机器上自动识别系统与架构。
             </p>
           </header>
 
-          <div className="install-toolbar">
+          <div className="install-platform-row">
             <div className="install-field">
               <span>设备平台</span>
               <Segmented
+                className="install-platform-control"
+                size="large"
                 value={osName}
                 onChange={(value) => setOsName(String(value))}
                 options={OS_OPTIONS}
@@ -174,31 +287,63 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
               <div className="install-field">
                 <span>架构</span>
                 <Segmented
+                  size="large"
                   value={arch}
                   onChange={(value) => setArch(String(value))}
                   options={ARCH_OPTIONS}
                 />
               </div>
             )}
-            <div className="install-release">
+          </div>
+
+          <div className="install-releasebar">
+            <div className="install-release-state">
               {release ? (
                 <>
                   <b>v{release.version}</b>
-                  <Tag color={signed ? 'green' : 'orange'}>
-                    {signed ? '已签名' : '本地未签名'}
+                  <Tag color={isLocalBuild ? 'default' : 'blue'}>
+                    {isLocalBuild ? '本地构建' : '发布构建'}
                   </Tag>
+                  <span className="install-release-target">
+                    {release.os} / {release.arch}
+                  </span>
                 </>
               ) : (
-                <Text type="secondary">无可用制品</Text>
+                <Text type="secondary">当前平台暂无可用制品</Text>
               )}
-              <Button
-                type="text"
-                size="small"
-                icon={<ReloadOutlined />}
-                onClick={refresh}
-                loading={loading}
-                aria-label="刷新发布信息"
-              />
+            </div>
+            <div className="install-release-actions">
+              <Tooltip title="刷新发布信息">
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<ReloadOutlined />}
+                  onClick={refresh}
+                  loading={loading}
+                  aria-label="刷新发布信息"
+                />
+              </Tooltip>
+              {canPublish ? (
+                <Upload
+                  accept=".tar.gz,.tgz"
+                  showUploadList={false}
+                  disabled={publishing}
+                  beforeUpload={(file) => {
+                    void publishBundle(file);
+                    return Upload.LIST_IGNORE;
+                  }}
+                >
+                  <Tooltip title="上传发布包（tar.gz，包含 release-index.yaml 与制品）">
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<UploadOutlined />}
+                      loading={publishing}
+                      aria-label="上传发布包"
+                    />
+                  </Tooltip>
+                </Upload>
+              ) : null}
             </div>
           </div>
 
@@ -208,11 +353,39 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
             <Alert
               type="warning"
               showIcon
-              title={`当前部署未发布 ${osName}/${arch} 制品`}
-              description="请先运行 scripts/package-agent.sh，并把制品与 release-index.yaml 放入 Backend 的 agent-releases 目录，然后刷新。"
+              title={`本部署尚未发布 ${osName}/${arch} 制品`}
+              description={
+                canPublish
+                  ? '上传由发布流水线生成的 tar.gz 发布包（包含 release-index.yaml 与制品），校验通过后即可安装。'
+                  : '请由平台管理员上传发布包或随部署交付制品，然后刷新。'
+              }
+              action={
+                canPublish ? (
+                  <Upload
+                    accept=".tar.gz,.tgz"
+                    showUploadList={false}
+                    disabled={publishing}
+                    beforeUpload={(file) => {
+                      void publishBundle(file);
+                      return Upload.LIST_IGNORE;
+                    }}
+                  >
+                    <Button
+                      size="small"
+                      icon={<UploadOutlined />}
+                      loading={publishing}
+                    >
+                      上传发布包
+                    </Button>
+                  </Upload>
+                ) : undefined
+              }
             />
           ) : (
             <>
+              <div className="install-step-label install-step-gap">
+                <span>02</span>执行安装
+              </div>
               <div className="install-command">
                 <div className="install-command-bar">
                   <span>
@@ -222,66 +395,61 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
                     size="small"
                     type="primary"
                     icon={<CopyOutlined />}
-                    disabled={generating}
+                    disabled={keyLoading || Boolean(keyError) || !installKey}
                     onClick={() => void copyCommand(command)}
                   >
                     复制命令
                   </Button>
                 </div>
-                <pre>{command}</pre>
+                <pre ref={commandRef}>{command}</pre>
               </div>
 
-              {activeCode ? (
-                <Space style={{ marginTop: 12 }} wrap>
-                  <Text type="secondary">
-                    一次性注册码（安装脚本会提示粘贴）：
-                  </Text>
-                  <Text code copyable={{ text: activeCode }}>
-                    {activeCode}
-                  </Text>
-                </Space>
-              ) : null}
+              <div className="install-enroll">
+                <div className="install-enroll-main">
+                  <span className="install-enroll-title">安装密钥</span>
+                  <span className="install-enroll-hint">
+                    {keyLoading
+                      ? '正在加载安装密钥…'
+                      : keyError
+                        ? keyError
+                        : installKey
+                          ? `axik_${keyPrefix}… · 不限台数 · 已内嵌到命令`
+                          : '安装密钥不可用'}
+                  </span>
+                </div>
+                {canRotateKey ? (
+                  <Button
+                    icon={<KeyOutlined />}
+                    onClick={() => void rotateKey()}
+                    loading={rotating}
+                  >
+                    轮换密钥
+                  </Button>
+                ) : null}
+              </div>
 
-              {code && codeOs !== osName ? (
+              {keyError ? (
                 <Alert
-                  type="info"
+                  type="warning"
                   showIcon
-                  title="先前生成的注册码仍然有效"
-                  description="切换平台不会作废已生成的注册码。当前命令还没有包含注册码，需要此平台的命令时再生成。"
                   style={{ marginTop: 12 }}
+                  title="安装密钥暂不可用"
+                  description={keyError}
                 />
               ) : null}
 
               <div className="install-status">
                 <span
-                  className={`install-status-dot ${code ? 'is-ok' : ''}`}
+                  className={`install-status-dot ${installKey ? 'is-ok' : ''}`}
                   aria-hidden
                 />
-                {generating ? (
-                  <Text type="secondary">正在生成一次性注册码…</Text>
-                ) : activeCode ? (
-                  <Text type="secondary">
-                    注册码已单独显示，不会写入安装命令或环境变量；安装脚本会在终端隐藏输入。15
-                    分钟内有效，仅可注册一台设备。重新生成不会作废尚未使用的注册码。
-                  </Text>
-                ) : code ? (
-                  <Text type="secondary">
-                    当前平台还没有生成注册码。先前的注册码在过期前仍然有效。
-                  </Text>
-                ) : (
-                  <Text type="secondary">
-                    生成注册码后，复制命令并在目标机器执行，按提示粘贴注册码。注册码 15
-                    分钟内有效，仅可注册一台设备。
-                  </Text>
-                )}
-                <Button
-                  type="link"
-                  size="small"
-                  onClick={() => void generateCode()}
-                  loading={generating}
-                >
-                  {code && codeOs === osName ? '重新生成' : '生成注册码'}
-                </Button>
+                <Text type="secondary">
+                  {keyLoading
+                    ? '正在准备部署命令…'
+                    : installKey
+                      ? '同一条命令可用于多台设备；重装或升级会复用已有设备，不会新增设备记录。'
+                      : '安装密钥不可用时无法生成部署命令。'}
+                </Text>
               </div>
             </>
           )}
@@ -289,25 +457,40 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
 
         <section className="install-block is-secondary">
           <header className="install-block-head">
-            <span className="install-eyebrow">安装后</span>
+            <div className="install-step-label">
+              <span>03</span>安装后
+            </div>
             <h2>确认设备上线</h2>
           </header>
 
-          <ul className="install-checklist">
+          <ol className="install-steps">
             <li>
-              <CheckCircleOutlined />约 10 秒内，设备出现在「终端」列表并显示
-              online。
+              <span className="install-step-index">01</span>
+              <div>
+                <b>设备出现在终端列表</b>
+                <p>约 10 秒内状态变为 online。</p>
+              </div>
             </li>
             <li>
-              <CheckCircleOutlined />
-              进入终端详情，确认资产、发现范围与 Agent 版本已上报。
+              <span className="install-step-index">02</span>
+              <div>
+                <b>核对资产与版本</b>
+                <p>进入终端详情，确认资产、发现范围与 Agent 版本已上报。</p>
+              </div>
             </li>
-            <li>
-              <WarningOutlined />
-              macOS 项目位于 Desktop / Documents / Downloads 时，为 axivow-agent
-              授予完全磁盘访问权限，否则项目文件会进入当前缺口。
+            <li className="is-warning">
+              <span className="install-step-index">
+                <WarningOutlined />
+              </span>
+              <div>
+                <b>macOS 完全磁盘访问权限</b>
+                <p>
+                  项目位于 Desktop / Documents / Downloads 时，为 axivow-agent
+                  授予完全磁盘访问权限，否则项目文件会进入当前缺口。
+                </p>
+              </div>
             </li>
-          </ul>
+          </ol>
 
           <Collapse
             ghost
@@ -337,8 +520,10 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
                             },
                             {
                               key: 'signing',
-                              label: '签名身份',
-                              children: release.signing_identity,
+                              label: '构建来源',
+                              children: isLocalBuild
+                                ? '本地构建'
+                                : `发布构建（${release.signing_identity}）`,
                             },
                             {
                               key: 'sha',
@@ -357,12 +542,12 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
                       ) : (
                         <Text type="secondary">当前平台暂无已发布制品</Text>
                       )}
-                      {release && !signed && (
+                      {release && isLocalBuild && (
                         <Alert
-                          type="warning"
+                          type="info"
                           showIcon
                           style={{ marginTop: 8 }}
-                          title="该制品为本地构建，未签名；生产发布必须使用签名制品。"
+                          title="本地构建制品仅校验 SHA-256 完整性，未使用发布签名；适合开发与测试，对外分发建议使用发布流水线制品。"
                         />
                       )}
                       <Space style={{ marginTop: 8 }} wrap>

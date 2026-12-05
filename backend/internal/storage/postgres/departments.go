@@ -130,24 +130,6 @@ func (s *Store) GetDepartment(ctx context.Context, orgID, departmentID string) (
 	return inventory.Department{}, inventory.ErrDepartmentNotFound
 }
 
-// departmentDepth returns the depth of a node (root = 1); 0 means it does not
-// exist in the organization.
-func (s *Store) departmentDepth(ctx context.Context, orgID, departmentID string) (int, error) {
-	var depth int
-	err := s.pool.QueryRow(ctx, `
-WITH RECURSIVE chain AS (
-    SELECT id, parent_id, 1 AS depth
-    FROM endpoint_groups WHERE organization_id = $1 AND id = $2
-    UNION ALL
-    SELECT g.id, g.parent_id, c.depth + 1
-    FROM endpoint_groups g
-    JOIN chain c ON g.id = c.parent_id
-    WHERE g.organization_id = $1 AND c.depth < 64
-)
-SELECT COALESCE(MAX(depth), 0) FROM chain`, orgID, departmentID).Scan(&depth)
-	return depth, err
-}
-
 func departmentLabelsFromDB(raw []byte) (map[string]string, error) {
 	if len(raw) == 0 {
 		return map[string]string{}, nil
@@ -163,18 +145,16 @@ func departmentLabelsFromDB(raw []byte) (map[string]string, error) {
 }
 
 // CreateDepartment inserts a node under an optional parent. The sibling-name
-// unique index is the authority for conflicts.
+// unique index is the authority for conflicts; a missing or foreign-organization
+// parent is rejected explicitly. Tree depth is not limited.
 func (s *Store) CreateDepartment(ctx context.Context, orgID string, in inventory.DepartmentCreate) (inventory.Department, error) {
 	if in.ParentID != nil {
-		depth, err := s.departmentDepth(ctx, orgID, *in.ParentID)
+		exists, err := s.departmentExists(ctx, orgID, *in.ParentID)
 		if err != nil {
 			return inventory.Department{}, err
 		}
-		if depth == 0 {
+		if !exists {
 			return inventory.Department{}, inventory.ErrDepartmentNotFound
-		}
-		if depth+1 > inventory.MaxDepartmentDepth {
-			return inventory.Department{}, inventory.ErrDepartmentDepthExceeded
 		}
 	}
 	labels, err := departmentLabelsJSON(in.Labels)
@@ -198,8 +178,9 @@ RETURNING id`, orgID, in.ParentID, in.Name, labels).Scan(&id)
 	return s.GetDepartment(ctx, orgID, id)
 }
 
-// UpdateDepartment renames and/or moves a node. Move validation rejects cycles
-// and depth overflow; the name unique index is the authority for conflicts.
+// UpdateDepartment renames and/or moves a node. Move validation rejects cycles;
+// the name unique index is the authority for conflicts. Tree depth is not
+// limited.
 func (s *Store) UpdateDepartment(ctx context.Context, orgID, departmentID string, in inventory.DepartmentUpdate) (inventory.Department, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -244,11 +225,11 @@ WHERE organization_id = $1 AND id = $2`, orgID, departmentID).Scan(
 	}
 
 	if newParent != nil {
-		targetDepth, err := departmentDepthTx(ctx, tx, orgID, *newParent)
+		exists, err := departmentExistsTx(ctx, tx, orgID, *newParent)
 		if err != nil {
 			return inventory.Department{}, err
 		}
-		if targetDepth == 0 {
+		if !exists {
 			return inventory.Department{}, inventory.ErrDepartmentNotFound
 		}
 		inSubtree, err := departmentInSubtreeTx(ctx, tx, orgID, departmentID, *newParent)
@@ -257,13 +238,6 @@ WHERE organization_id = $1 AND id = $2`, orgID, departmentID).Scan(
 		}
 		if inSubtree {
 			return inventory.Department{}, inventory.ErrDepartmentCycle
-		}
-		height, err := departmentSubtreeHeightTx(ctx, tx, orgID, departmentID)
-		if err != nil {
-			return inventory.Department{}, err
-		}
-		if targetDepth+height > inventory.MaxDepartmentDepth {
-			return inventory.Department{}, inventory.ErrDepartmentDepthExceeded
 		}
 	}
 
@@ -392,64 +366,43 @@ func lockDepartmentTreeTx(ctx context.Context, tx pgx.Tx, orgID string) error {
 	return rows.Err()
 }
 
-func departmentDepthTx(ctx context.Context, tx pgx.Tx, orgID, departmentID string) (int, error) {
-	var depth int
-	err := tx.QueryRow(ctx, `
-WITH RECURSIVE chain AS (
-    SELECT id, parent_id, 1 AS depth
-    FROM endpoint_groups WHERE organization_id = $1 AND id = $2
-    UNION ALL
-    SELECT g.id, g.parent_id, c.depth + 1
-    FROM endpoint_groups g
-    JOIN chain c ON g.id = c.parent_id
-    WHERE g.organization_id = $1 AND c.depth < 64
-)
-SELECT COALESCE(MAX(depth), 0) FROM chain`, orgID, departmentID).Scan(&depth)
-	return depth, err
+func departmentExistsTx(ctx context.Context, tx pgx.Tx, orgID, departmentID string) (bool, error) {
+	var exists bool
+	err := tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM endpoint_groups WHERE organization_id = $1 AND id = $2)`,
+		orgID, departmentID).Scan(&exists)
+	return exists, err
 }
 
 // departmentInSubtreeTx reports whether target is root itself or a descendant
-// of root.
+// of root. The visited array terminates traversal even if stored data already
+// contains a cycle; there is no depth limit.
 func departmentInSubtreeTx(ctx context.Context, tx pgx.Tx, orgID, rootID, targetID string) (bool, error) {
 	var found bool
 	err := tx.QueryRow(ctx, `
 WITH RECURSIVE sub AS (
-    SELECT id FROM endpoint_groups WHERE organization_id = $1 AND id = $2
+    SELECT id, ARRAY[id] AS visited
+    FROM endpoint_groups WHERE organization_id = $1 AND id = $2
     UNION ALL
-    SELECT g.id FROM endpoint_groups g
-    JOIN sub ON g.parent_id = sub.id
-    WHERE g.organization_id = $1
+    SELECT g.id, s.visited || g.id
+    FROM endpoint_groups g
+    JOIN sub s ON g.parent_id = s.id
+    WHERE g.organization_id = $1 AND NOT (g.id = ANY(s.visited))
 )
 SELECT EXISTS (SELECT 1 FROM sub WHERE id = $3)`, orgID, rootID, targetID).Scan(&found)
 	return found, err
 }
 
-// departmentSubtreeHeightTx returns the maximum depth inside the subtree
-// rooted at departmentID, counting the root as 1.
-func departmentSubtreeHeightTx(ctx context.Context, tx pgx.Tx, orgID, departmentID string) (int, error) {
-	var height int
-	err := tx.QueryRow(ctx, `
-WITH RECURSIVE sub AS (
-    SELECT id, 1 AS depth FROM endpoint_groups WHERE organization_id = $1 AND id = $2
-    UNION ALL
-    SELECT g.id, s.depth + 1 FROM endpoint_groups g
-    JOIN sub s ON g.parent_id = s.id
-    WHERE g.organization_id = $1 AND s.depth < 64
-)
-SELECT COALESCE(MAX(depth), 0) FROM sub`, orgID, departmentID).Scan(&height)
-	return height, err
-}
-
 func departmentPathTx(ctx context.Context, tx pgx.Tx, orgID, departmentID string) ([]inventory.DepartmentPathNode, error) {
 	rows, err := tx.Query(ctx, `
 WITH RECURSIVE chain AS (
-    SELECT id, parent_id, name, 1 AS depth
+    SELECT id, parent_id, name, ARRAY[id] AS visited, 1 AS depth
     FROM endpoint_groups WHERE organization_id = $1 AND id = $2
     UNION ALL
-    SELECT g.id, g.parent_id, g.name, c.depth + 1
+    SELECT g.id, g.parent_id, g.name, c.visited || g.id, c.depth + 1
     FROM endpoint_groups g
     JOIN chain c ON g.id = c.parent_id
-    WHERE g.organization_id = $1 AND c.depth < 64
+    WHERE g.organization_id = $1 AND NOT (g.id = ANY(c.visited))
 )
 SELECT id, name FROM chain ORDER BY depth DESC`, orgID, departmentID)
 	if err != nil {

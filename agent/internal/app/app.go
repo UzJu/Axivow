@@ -91,6 +91,10 @@ type App struct {
 	// policy update so stale expiry goroutines cannot accumulate.
 	egressExpiryTimer *time.Timer
 	egressSeq         uint64
+	// egressVerified 是 runtime.egress.verified 的运行期值。配置文件只支持
+	// 这个开关热加载：它决定后端是否下发给本端 egress 策略，必须能在不重启
+	// 服务的情况下生效；其余 egress 结构配置仍在启动时读取。
+	egressVerified atomic.Bool
 
 	// statusMu guards status, the last self-check status reported to the
 	// Control Plane. The health snapshot reports a degraded transport from it.
@@ -124,7 +128,7 @@ func New(logger *slog.Logger, version string, cfg config.Config, configPath stri
 	integration.ConfigureKiloCode(registry, cfg.Integrations.Kilocode.BinaryPath)
 	integration.ConfigureQoder(registry, cfg.Integrations.Qoder.ConfigDir, cfg.Integrations.QoderCN.ConfigDir)
 	integration.ConfigureDeepSeekHarness(registry, deepSeekHarnessSettings(cfg))
-	return &App{
+	app := &App{
 		logger:         logger,
 		version:        version,
 		config:         cfg,
@@ -136,6 +140,8 @@ func New(logger *slog.Logger, version string, cfg config.Config, configPath stri
 		scanNow:        make(chan struct{}, 1),
 		healthInterval: defaultHealthInterval,
 	}
+	app.egressVerified.Store(cfg.Runtime.Egress.Verified)
+	return app
 }
 
 // cursorSettings maps the YAML integrations.cursor block to adapter settings.
@@ -297,6 +303,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	launch(func() { a.discoveryLoop(ctx, client) })
 	launch(func() { a.eventLoop(ctx, client) })
+	launch(func() { a.watchEgressConfig(ctx) })
 	a.startCollectors(ctx, client, &bg)
 	// W6b 维护清理器：启动立即清理一次，之后按 maintenance_interval_seconds 周期执行。
 	// 健康快照每 30 秒原子写入 state.health_file；两者都不阻塞事件路径。

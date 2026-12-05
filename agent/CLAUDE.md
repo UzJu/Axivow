@@ -5,6 +5,7 @@
 ## 配置与协作约束
 
 - Agent 运行配置只从显式指定的 YAML 文件加载；禁止 `os.Getenv`、`os.LookupEnv`、环境变量覆盖、dotenv 和 `${VAR}` 插值。CLI flag 仅用于指定配置文件路径或执行一次性操作。
+- 唯一支持运行期热加载的配置项是 `runtime.egress.verified`：Agent 每 30 秒按内容哈希轮询 `--config` 文件，变化后严格重新解析并重报 `policy:egress:v1` 能力；文件非法或不可读时保留当前值。其余配置（含 egress 的结构性参数）仍只在启动时读取，变更后需重启。
 - Endpoint Agent 是 macOS/Windows/Linux 原生程序，不放入 Control Plane Docker Compose。容器部署仅用于平台服务和隔离评测 runner；Agent 发布/安装边界见 [`docs/architecture/deployment.md`](../docs/architecture/deployment.md)。
 - 新增 Agent 配置必须同时更新 YAML schema/Go 类型、`configs/agent.yaml`、严格字段及范围校验、安装/升级/卸载行为和本文档；不要在 Agent 内硬编码可部署配置。
 - 产品 Hook 安装参数放在 `integrations.<product>`：Cursor 使用 `enabled`、`scope`（both/project/user）、`project_roots`、`hook_timeout_seconds`（1–120）、`fail_closed`。`project_roots` 为空时继承 `discovery.workspace_roots`；`enabled=false` 或客户端版本低于 3.0.0 时不写任何 hooks 文件，Hook 子命令退出 0。安装器只增量管理带 `--managed-by axivow` 的条目，不覆盖用户条目与未知字段。
