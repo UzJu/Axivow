@@ -45,8 +45,8 @@ ls ~/.dsh/profiles           # 记录实际 profile
 
 ## 4. 观察与阻断对照
 
-1. Observe：策略为 observe，确认工具执行且记录 would_block（若有命中）。
-2. Block：只对 `tools/pre-execute` 配置 deny，使用**会产生副作用**的测试命令（例如写入沙箱标记文件）：
+1. 观察（Observe）：策略为 observe，确认工具执行且记录 would_block（若有命中）。
+2. 拦截（Block）：只对 `tools/pre-execute` 配置 deny，使用**会产生副作用**的测试命令（例如写入沙箱标记文件）：
    - 先跑 allow 对照，确认标记文件出现；
    - 再跑 deny，确认标记文件不出现，且宿主正常结束。
 3. 分别制造：helper 失败、CLI 失败、两者同时失败、`fail_closed` 开/关。
@@ -87,7 +87,7 @@ DSH 版本：            制品 hash：
 profile：
 注册：pass/fail        首事件：时间 / event_id
 安装：pass/fail        页面状态：发现 / 未启用 / 已保护
-Observe：pass/fail     Block 对照：allow 标记 / deny 标记
+观察：pass/fail         拦截对照：allow 标记 / deny 标记
 资产：Skill 数 / MCP 数 / 指令数 / 模型端点
 卸载：pass/fail        残留：
 未执行项与原因：
