@@ -85,9 +85,14 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 	complete := true
 	var assets []inventory.Asset
 
+	// 只有解析到 CLI 时才产生安装证据。产品未安装是正常状态，不能合成
+	// not_found 占位资产：不存在不等于“存在但读不到”，否则每台机器都会
+	// 恒定多出一个覆盖缺口。显式配置了 binary_path 却找不到文件属于
+	// “声明存在但缺失”，仍按缺口上报；profile 选中的 bundle 同理。
 	exe, reason := opts.ResolveDSH(opts.Home, opts.BinaryPath)
 	version := ""
-	if exe != "" {
+	switch {
+	case exe != "":
 		version, _ = opts.DetectDSH(opts.Home, opts.BinaryPath)
 		install := newAsset(inventory.AssetAgent, scopedScope("deepseek-harness-install", opts.Home), "deepseek-harness:install:cli")
 		install.SourcePath = exe
@@ -98,7 +103,7 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 			install.Confidence = 0.5
 		}
 		assets = append(assets, install)
-	} else {
+	case strings.TrimSpace(opts.BinaryPath) != "":
 		install := newAsset(inventory.AssetAgent, scopedScope("deepseek-harness-install", opts.Home), "deepseek-harness:install:cli")
 		install.PermissionState = inventory.PermissionNotFound
 		install.Confidence = 0.9
