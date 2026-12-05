@@ -4,7 +4,7 @@
 
 模型配置是系统级共享资源，入口为“系统管理 → 系统配置 → AI 模型”。供应商连接负责协议、地址和凭据；模型负责远端模型 ID 与调用参数；全局默认模型供未显式指定模型的业务复用。全局配置没有 Skill 专属字段。Skill 评估、运行时分析、审计摘要等是调用方，持有各自提示词、输入授权和结果校验，不能反向污染模型目录。
 
-通用服务提供 ResolveProfile(id) 与 Generate(ctx, profileID, system, input)，profileID 为空时使用全局默认模型。当前协议实现提供文本生成，不把尚未实现的 embedding/图像/语音接口展示为可用能力。
+通用服务提供 ResolveProfile(id) 与 Generate(ctx, profileID, system, input)，profileID 为空时使用全局默认模型。当前模型底座支持文本生成与 embedding Profile（embedding 用于语义检测的检索/向量用途），不把尚未实现的图像/语音接口展示为可用能力。
 
 ## 官方产品调研（2026-11-01）
 

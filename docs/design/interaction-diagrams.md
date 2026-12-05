@@ -1,6 +1,6 @@
 # Axivow 全产品交互图解
 
-> 配套规范：[交互与前后端逻辑规范](interaction-and-data-contracts.md)，v1.9，2026-10-31。
+> 配套规范：[交互与前后端逻辑规范](interaction-and-data-contracts.md)，v1.11，2026-10-31（2026-12-05 校订）。
 > 本文每个菜单页面均有独立 Mermaid 图；先读总图，再按页面查看。图表示目标交互，不代表所有节点已有代码。AI Gateway 是正式一级菜单，不加进度标签；各能力实现/配置状态在页内说明，例外审批、部分聚合和可观测性能力仍按主规范逐步实现。
 > 实线表示导航或有明确业务依据的流程；虚线表示跨模块关联或有条件的证据关系。箭头不自动证明已发生调用、已完成执行或具备授权；全部读取与写入仍由后端校验。
 
@@ -20,11 +20,11 @@ flowchart TB
   BOM --> Skill["Skill"]
   BOM --> MCP["MCP"]
   BOM --> Model["AI 模型"]
-  Runtime --> Alert["告警中心"]
+  Runtime --> Alert["运行时告警"]
   Runtime --> Session["Agent 会话"]
   Runtime --> DataEvents["敏感数据事件"]
   Runtime --> Coverage["可观测性"]
-  Runtime --> Response["响应记录"]
+  Runtime --> Response["响应动作"]
   Detection --> SkillScan["Skill 检测"]
   Detection --> MCPScan["MCP 检测"]
   Protection --> DLP["敏感信息防护"]
@@ -32,7 +32,7 @@ flowchart TB
   Protection --> Injection["提示词攻击防护"]
   Protection --> Access["模型访问控制"]
   Admin --> Users["用户与角色"]
-  Admin --> Engines["接入与检测引擎"]
+  Admin --> Engines["系统配置"]
   Admin --> Retention["数据与留存"]
   Admin --> Audit["审计日志"]
   Gateway --> Apps["应用与接入"]
@@ -202,7 +202,7 @@ flowchart TB
 
 ## 5. 运行时安全
 
-### 5.1 告警中心
+### 5.1 运行时告警
 
 对应 FLOW-05a、FLOW-06、NAV-01a。原始事件不是告警，告警聚合不丢失原始证据。
 
@@ -211,7 +211,7 @@ flowchart LR
   Events["运行时事件 / 策略与 DLP 证据"] --> Detect["适用检测与规则判断"]
   Detect --> Alert["生成告警 · 明确风险依据"]
   Alert --> Group["按定义聚合/去重 · 保留发生次数"]
-  Group --> List["告警中心 · 严重度/终端/Agent/时间/状态"]
+  Group --> List["运行时告警 · 严重度/终端/Agent/时间/状态"]
   List --> Detail["证据 / 实例 / Session / 资产版本"]
   Detail --> Case["关联处置记录 · 分派与调查"]
   Case --> Action["策略或响应任务"]
@@ -278,7 +278,7 @@ flowchart TB
   Detail --> Permission["服务端正文权限与读取审计"]
 ```
 
-### 5.5 响应记录
+### 5.5 响应动作
 
 对应 FLOW-10。恢复限制不等于恢复所有已发生副作用。
 
@@ -422,7 +422,7 @@ flowchart LR
 
 ## 8. 能力与页面边界
 
-检测页复用 AssessmentRun/Finding，防护页复用 Policy/Revision/部署/例外，响应记录复用 Action。资产批准、检测触发、识别规则与运行时防护不可互相替代。正式菜单的存在不证明后台能力已实现，缺少配置或执行能力在页内明确说明。
+检测页复用 AssessmentRun/Finding，防护页复用 Policy/Revision/部署/例外，响应动作复用 Action。资产批准、检测触发、识别规则与运行时防护不可互相替代。正式菜单的存在不证明后台能力已实现，缺少配置或执行能力在页内明确说明。
 
 ## 9. AI Gateway
 
@@ -510,7 +510,7 @@ flowchart LR
   Denied["无写权限"] --> Disabled["界面说明，后端仍拒绝越权写入"]
 ```
 
-### 10.2 接入与检测引擎
+### 10.2 系统配置
 
 对应 FLOW-12/13。Probe 部署仍在终端入口，此处统一管理外部连接及订阅。
 

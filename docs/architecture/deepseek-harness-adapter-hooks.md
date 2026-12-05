@@ -120,20 +120,19 @@ v1 保持可读（标 `v1`/legacy，不承诺跨重投去重）；新插件只�
 ## 5. 阻断语义
 
 - `agent/pre-step`：监听器拒绝返回 `{ kind: 'reject' }`。该事件没有 reason 通道，因此不能向模型展示自定义原因；这也是它只作为次级控制点的原因。
-- `tools/pre-execute`：插件先把决策按 `exec.callId`（缺失时退回执行 token）写入进程内映射，再委托 `next()`，最终由 `ctx.tools.guard()` 单调检查。guard 没有 allow 返回值，后续 waterfall 监听器无法把拒绝改回放行。guard 在消费后删除条目；条目按 60 秒 TTL 与 2048 条上限回收。拒绝无法存入映射时（映射已满或调用没有 `callId`/token），`tools/pre-execute` 直接返回 `{kind:'deny'}` 拒绝该次调用并记 `gate_decision_unstored` 缺口：策略拒绝不会因为存储失败而变成放行，也不会影响其它调用。
+- `tools/pre-execute`：插件先把决策按 `exec.callId`（缺失时退回执行 token）写入进程内映射，再委托 `next()`，最终由 `ctx.tools.guard()` 单调检查。guard 没有 allow 返回值，后续 waterfall 监听器无法把拒绝改回放行。guard 在消费后删除条目；条目按 60 秒 TTL 与 2048 条上限回收。拒绝无法存入映射时（映射已满或调用没有 `callId`/token），`tools/pre-execute` 直接返回 `{kind:'deny'}` 拒绝该次调用并记 `gate_decision_unstored` 缺口：自保护拒绝不会因为存储失败而变成放行，也不会影响其它调用。
 - 参数不可改写：`PreToolDecision` 明确排除输入改写，参数在策略前已解析、冻结并写入日志。因此 `deepseek-harness` **不声明** `redact`，`DeclareProductNoRedaction` 已登记；策略的 redact 意图只记录为 `would_redact`。
 - `tools/post-execute` 首版不接入：工具已经执行，阻断结果不能撤销副作用，结果改写也不是脱敏；它不注册为事件，也不产生额外观测。
 - `tools/result` 只用于核对调用结局，本身不产生第二条工具结果记录：当 gate 决策带 `rule_id` 时生成 `AxivowToolOutcome`（`call_id`、`tool_status`、`action`、`would_action`、`rule_id`）；当调用的是 `skill` 工具时也生成一条，只带 `skill_name` 与 `tool_status`，用于把 `attempted` 升级为 `loaded/failed`。该记录不含工具返回正文，工具调用本身仍由 `session/event` 的 `tool/call` / `tool/result` 记录一次。
 
-### 5.1 共同规则入口与评估回执
+### 5.1 同步决策入口与当前边界
 
-自 2026-11-03 起，DSH 与其它 adapter 一样通过 `integration/ruleexec` 合并平台策略、内置规则与 always-on 自保护，不再各自调用 `runtime.Decide`。
+自提交 `bce2394` 删除本地规则引擎与 `integration/ruleexec` 后，DSH 同步门禁只执行 always-on 自保护：`synchronousDecision` 调用 `runtime.SynchronousDecision` → `deepseekHarnessSelfProtection`，只保护 Axivow 自有状态与已安装 bundle 不被 write/edit/shell 篡改，不读取平台策略或内置规则。其余上下文研判由 per-user helper 的 AI 研判链路在 handler 返回后执行。
 
-- canonical 只读视图：`tools/pre-execute → PreToolUse`、`tool/result → PostToolUse`（补 `tool_response`）、`user/message → UserPromptSubmit`（仅 `source_kind` 为空或 `user`）、`session/created → ModsAgentSpawn`（仅 `origin=subagent` 且有 parentSession）。`agent/pre-step` 不映射成用户意图，因为它混有历史工具文本。
-- 工具事实先支持有源码证据的 `bash(command)`、`read/write/edit(file_path)` 与 `str_replace_editor`；其余工具显式记录覆盖缺口，不复用不匹配的 Bash 规则。
-- 默认 `ruleexec.Options.RulesUnverified=true`：策略与内置规则的 deny/redact 一律降级为 would_block/would_redact。部署在目标 Harness 版本完成两个同步控制点的实机验证后，可通过 `integrations.deepseek_harness.trust_control_points: true` 显式启用真实拒绝；默认仍为 false。
-- 评估回执：v2 信封按 `(event_id, 输入摘要)` 持久记录首次决策、命中与覆盖。helper 已执行但响应丢失时，CLI 回退复用回执，不再累计预算/用量/污点；摘要不一致拒绝复用并记缺口，回执损坏记 `replay_unknown`。回执目录有 24h / 4096 条上限。
-- 会话状态文件的读改写使用跨进程锁（`rulepack-session.lock`），锁超时记覆盖缺口，不把“未更新”当成已检查。
+- `api/events/deepseek-harness-capabilities.json` 仍固定 Agent 侧 canonical 映射（`tool.before → tools/pre-execute`、`tool.after → tool/result` 等），用于能力与契约测试；它不再驱动 Agent 本地规则判定。Backend 侧原 `product_support.go` 能力矩阵已随本地规则引擎删除，运行时只保留 `traceprofile.go` 的原生事件映射。
+- `integrations.deepseek_harness.trust_control_points` 保留为部署断言，只影响能力上报原因；当前不会把平台策略规则重新变成本地 deny。
+- 本地门禁不产生策略 `would_block` 结论；非自保护目标返回 allow，不得表述为已阻断。
+- 同步控制点在真实 Harness 运行时验证前仍为 `pending_review`。
 
 ### 5.3 本地单 Session 取消（S14）
 
@@ -143,11 +142,9 @@ v1 保持可读（标 `v1`/legacy，不承诺跨重投去重）；新插件只�
 - 轮询失败不影响同步门禁；命令游标先推进再执行，避免异常时重复取消。
 - 它不替代 Backend gRPC 控制面；当前只提供本地受控入口，后台 job 与外部 subagent 不在停止保证内。
 
-### 5.2 Backend 能力矩阵
+### 5.2 Backend 能力矩阵（已随规则引擎移除）
 
-`backend/internal/dlp/product_support.go` 已纳入 `deepseek-harness`。映射为 `tool.before=tools/pre-execute`、`tool.after=tool/result`、`prompt.submit=user/message`、`agent.spawn=session/created`、`turn.usage=assistant/message`；`agent/pre-step` 是同步点但没有 canonical 规则映射。
-
-产品不进入 `productBlockVerificationLevels`，因此任何规则都只显示 `unknown`（未完成实机验证），不能显示 `block`。两端映射由 `api/events/deepseek-harness-capabilities.json` 固定，Agent 与 Backend 各有一条测试读取同一文件。
+`backend/internal/dlp/product_support.go` 与 `productBlockVerificationLevels` 已随本地规则引擎删除，Backend 不再维护逐规则阻断能力矩阵。`api/events/deepseek-harness-capabilities.json` 保留为 Agent 侧契约文件，由 `TestDSHCapabilityContractParity` 读取，固定 `tool.before=tools/pre-execute`、`tool.after=tool/result`、`prompt.submit=user/message`、`agent.spawn=session/created`、`turn.usage=assistant/message`，并声明 `agent/pre-step` 为同步点但没有 canonical 规则映射。Backend 只按 `backend/internal/runtime/traceprofile.go` 的原生事件名构建 Trace/Span，不据此判断 block 能力。
 
 ## 6. 失败模式
 
@@ -192,7 +189,7 @@ Hook 门控只读文件，不执行 CLI：`enabled=false`、状态缺失、`mode
 | `<product>.version` | 低于基线 `unsupported`；等于基线 `supported`；高于基线或无法探测 `unknown` |
 | `hook:install` / `hook:plugin` / `hook:surface:plugin` | profile 选中且解析到完整 bundle 且版本等于基线 → `supported`；profile 缺失、未选中、bundle 不完整 → `unsupported`；版本高于基线/无法探测或读取失败 → `unknown` |
 | `hook:observe:<event>` | 与安装状态一致 |
-| `hook:sync:agent/pre-step`、`hook:sync:tools/pre-execute` | 安装且版本为基线时为 `pending_review`：源码契约已接入，但未在真实 Harness 运行时验证。策略与内置规则因此**只产出 would_block**，不声称已阻断；`fail_closed` 由插件独立生效。版本未知时保持 `unknown` |
+| `hook:sync:agent/pre-step`、`hook:sync:tools/pre-execute` | 安装且版本为基线时为 `pending_review`：源码契约已接入，但未在真实 Harness 运行时验证。本地规则引擎与 `integration/ruleexec` 已删除，同步门禁当前只执行 always-on 自保护，不评估平台策略；`fail_closed` 由插件独立生效。版本未知时保持 `unknown` |
 | `hook:redact` | `unsupported`：参数在策略前已冻结，只能记录 would_redact |
 | `kill:session` | 安装与版本确认后为 `pending_review`：本地受认证控制队列已接入，按 Session+run 精确取消 live Agent；未在真实 Harness 验证，后台 job/外部 subagent 不在保证范围 |
 
@@ -224,7 +221,7 @@ bundle 名必须是合法的 npm 包名（`name` 或 `@scope/name`），patch �
 bundle 在工具/技能服务就绪后以及 `tools/change` / `skills/change` 后发布有界摘要（`axivow.deepseek-harness.inventory/v1`）。插件只读取已挂载的注册表，不执行工具、不加载 Skill 正文、不连接 MCP server，也不发送工具描述或参数 schema；只发送名称、来源标签、定义哈希与字节数。
 
 - 观察分片按 `snapshot_id + scope + generation` 归并；只有全部片到齐且 `complete=true` 才替换上一完整代，半份不删除旧资产，旧 generation 不覆盖新代。
-- Handler 在 `AxivowInventoryObservation` 分支落 per-user cache（spool 同目录），**不进入** `runtime.Decide`，也不创建 Session。
+- Handler 在 `AxivowInventoryObservation` 分支落 per-user cache（spool 同目录），**不进入**同步决策路径，也不创建 Session。
 - 工具来源未知时资产保持 `mcp_source=unassigned`，不凭 `mcp__` 前缀创建已确认的 server 关系。完整 MCP 来源映射仍依赖上游只读扩展，未包含该扩展的产品继续降级。
 
 ## 10. 未验证与不声称

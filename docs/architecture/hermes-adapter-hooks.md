@@ -209,7 +209,7 @@ Hermes 规范形态：
 
 - `message` 必须非空；策略原因为空时使用固定文案，不得输出空 message。
 - Hermes 同时接受 Claude/Cursor 兼容形态 `{"decision":"block","reason":"..."}`，但 Axivow 只输出上面的 Hermes 规范形态，避免双写歧义。
-- 只对 `pre_tool_call` 输出 block；其余事件即使策略为 deny 也不输出阻断 JSON（仅记录 `would_block`/`detected`）。
+- 只对 `pre_tool_call` 输出 block；其余事件不输出阻断 JSON（仅记录 `would_block`/`detected`）。当前本地同步门禁只执行 always-on 自保护，平台策略规则不再在本地评估。
 - 策略作用域：`pre_tool_call` 只由 Hermes 声明，属于产品专属同步点；deny/redact 策略必须显式写 `scope.products: ["hermes"]`。未限定 `scope.products` 的策略只适用于被至少两个产品共同声明且全部验证为同步/可改写的事件，因此 Hermes 专属事件不能用无 scope 策略；`post_tool_call` 等只 Observe 事件在任何 scope 下都不得 deny。
 
 ### 5.2 modify
@@ -354,6 +354,8 @@ hooks:
 
 ## 11. Task 10 验收记录（2026-11-01）
 
+> 2026-12-05 注：本地规则引擎删除后，`TestE2EFixtureHookChain` 的 deny/redact 分支在未完成实机验证时断言不输出决策；下表是删除前的验收记录，当前行为见 §13。
+
 ### 11.1 环境与隔离
 
 | 项 | 值 |
@@ -438,14 +440,14 @@ Task 9（Backend：DLP 事件目录、按产品的会话结束、显示名、pro
 - [Agent 分发与 hooks 设计](agent-distribution-and-hooks.md) §6
 - [Codex hook adapter 契约](codex-adapter-hooks.md)（同类文档结构参考）
 
-## 13. 逐规则阻断验证状态（2026-11-03）
+## 13. 逐规则阻断验证状态（2026-11-03；2026-12-05 修订）
 
-Hermes 的 `pre_tool_call` 是同步控制点，但内置规则按逐规则白名单决定是否允许实际 deny；未列入白名单的规则即使策略为 block，也只记录 `would_block`。
+> **2026-12-05 更新：** 本地规则引擎与 `agent/internal/adapter/hermes/hook.go` 的 `VerifiedBlockRules` 已随提交 `bce2394` 删除。当前 `pre_tool_call` 同步门禁只执行 always-on 自保护（`runtime.SynchronousDecision`），不再按平台策略规则 deny。下表是已删除规则引擎的历史验证记录，不代表当前能力。
 
-当前 macOS VM 已验证：
+历史上 Hermes 的 `pre_tool_call` 曾按逐规则白名单决定是否允许实际 deny；未列入白名单的规则即使策略为 block，也只记录 `would_block`。
+
+当时 macOS VM 已验证：
 
 | 规则 | 控制点 | 结果 |
 | --- | --- | --- |
 | `rt.command.recursive_delete` | `pre_tool_call` | `denied` / `emitted_deny`，命令未执行，Hermes 返回 `Axivow Security blocked` |
-
-白名单实现位于 `agent/internal/adapter/hermes/hook.go` 的 `VerifiedBlockRules`。新增规则前必须在真实 Hermes 版本/表面完成同样的端到端阻断验证，不能用 observe 结果替代。

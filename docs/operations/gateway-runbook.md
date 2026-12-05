@@ -168,10 +168,11 @@ BENCHTIME=100ms scripts/ci/gateway-bench.sh
 
 ## 控制面不可用与失败关闭
 
-网关继续使用 last-known-good。检查：
+网关继续使用 last-known-good。检查网关进程日志（网关以 JSON 写标准输出，没有独立的
+日志文件配置；Compose 部署用下面的命令，systemd/前台运行时直接看进程输出）：
 
 ```bash
-tail -100 /var/log/axivow-gateway.log
+docker compose -p axivow -f deployments/docker/compose.yaml -f deployments/docker/compose.gateway.yaml logs --tail=100 gateway
 ```
 
 失败语义（默认 `failureMode.request: closed`）：
@@ -212,9 +213,9 @@ tail -100 /var/log/axivow-gateway.log
 
 ```bash
 # 被拒绝的请求（需审计入库）
-grep -E "rejected_content_type|rejected_large_body|no_protocol_match|parse_failed|read_body_failed|redact_failed" /var/log/axivow-gateway.log
+docker compose -p axivow -f deployments/docker/compose.yaml -f deployments/docker/compose.gateway.yaml logs gateway | grep -E "rejected_content_type|rejected_large_body|no_protocol_match|parse_failed|read_body_failed|redact_failed"
 # 不可检查的响应
-grep "response_not_inspectable" /var/log/axivow-gateway.log
+docker compose -p axivow -f deployments/docker/compose.yaml -f deployments/docker/compose.gateway.yaml logs gateway | grep "response_not_inspectable"
 ```
 
 覆盖缺口（`gateway.response_content_type_unscanned`、`gateway.responses_stream_unscanned`）不写应用日志，而是随 trace findings 入库；排查时查 `gateway_traces` 的 findings 或 response 事件的 `categories`，并结合 `request_coverage` span 判断请求侧覆盖状态，不能仅凭日志缺失推断“已检查”。
@@ -419,7 +420,7 @@ bash test/integration/gateway_retention_test.sh
 test/integration/gateway_retention_test.sh
 ```
 
-- 默认通过 Docker 容器 `axivow-postgres` 的容器内 `psql` 连接 `axivow_test`，宿主机无需安装 psql；可用 `GW_RETENTION_PG_CONTAINER`、`GW_RETENTION_PG_DB`、`GW_RETENTION_PG_USER`、`GW_RETENTION_SCHEMA` 覆盖。每次运行重建 schema，默认结束后清理；`GW_RETENTION_KEEP=1` 保留现场以便排查。
+- 默认通过 Docker 容器 `axivow-postgres` 的容器内 `psql` 连接 `axivow_test`，宿主机无需安装 psql；可用 `GW_RETENTION_PG_CONTAINER`、`GW_RETENTION_PG_DB`、`GW_RETENTION_PG_USER`、`GW_RETENTION_SCHEMA` 覆盖。`make deploy-local` 以 `-p axivow` 启动的 Compose 容器名为 `axivow-postgres-1`，此时需设置 `GW_RETENTION_PG_CONTAINER=axivow-postgres-1`。每次运行重建 schema，默认结束后清理；`GW_RETENTION_KEEP=1` 保留现场以便排查。
 - 覆盖项：`gateway_create_trace_partition(day)` 重复调用幂等（同名分区仍只有 1 个）；跨两天写入按 `tableoid` 落到对应 `gateway_traces_YYYYMMDD`；未建分区的日期落入 `gateway_traces_default`；`gateway_trace_content` 无日分区时落入默认分区；`DROP TABLE gateway_traces_YYYYMMDD` 后过期数据消失、当日与默认分区数据仍在。
 - 2026-11-04 本机执行结果：14 项检查全部 PASS（过期日 2026-11-03、当日 2026-11-04），重复运行结果一致；固化成失败场景（同一天同时作为过期/当日）按预期输出 FAIL 且退出码为 1。
 - 该脚本只验证分区/保留期 SQL 语义，不验证 Backend 是否按计划触发。截至 2026-11-04，`backend/internal/jobs` 的 retention worker 中没有 `gateway_create_trace_partition` 或 Gateway 分区清理逻辑；上线前需由外部计划任务或后续实现补齐，并在测试 VM 上演练。

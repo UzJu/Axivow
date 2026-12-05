@@ -1,6 +1,6 @@
 # Axivow 全产品交互与前后端逻辑规范
 
-> 版本：v1.9 · 编写日期：2026-10-31。适用：当前首阶段、后续 Gateway 与多 Agent 生态迭代。
+> 版本：v1.11 · 编写日期：2026-10-31；v1.10/v1.11 按当前控制台实现校订。适用：当前首阶段、后续 Gateway 与多 Agent 生态迭代。
 > 本文是后续需求、页面、接口和状态设计的统一基线，不表示文中规划能力已经实现。现状来自本次工作区源码静态阅读，未运行测试或进行部署验收。
 > 产品范围以[产品路线图](../product/product-roadmap.md)和[首阶段范围](../product/phase-1-development-design.md)为依据；线上兼容行为以已发布 API 契约为准。发现冲突时记录差异、同步修订契约与实现，不能用本文静默改变现有接口。
 
@@ -29,7 +29,7 @@
 | AI 资产 | 产品与终端双视角；inventory 返回 `assets/coverage/products/probes`；归属优先顶层产品字段，兼容 metadata；旧安装来源有兼容识别 | 成功资产与覆盖缺口分开计数；产品、安装实例、组件、版本不能混作一种对象 |
 | 清单查询 | 通用列表为 cursor 分页；资产目录仍遍历终端后限并发读取各端点 inventory | 当前聚合是过渡实现，不能扩展为所有运营页面的查询架构 |
 | 评估 | 静态 Worker 与 findings 已有代码；AI 检测与 gVisor 沙箱已实现，覆盖与 Runner 就绪状态按能力显示 | 不把“没有发现”或 `completed` 自动解释为安全；检测器分别报告覆盖与结果 |
-| 运行时 | Session、SessionRun、事件、策略决定与派生 Span 有后端实现；前端会话详情主要消费事件与判定 | Runs/Spans 的后端存在与前端完整呈现分别登记。旧状态文档中“无 runs/Span 永远为空”的说法不能沿用 |
+| 运行时 | Session、SessionRun、事件、策略决定与派生 Span 有后端实现；前端会话详情消费事件、对话投影与判定 | Runs/Spans 的后端存在与前端完整呈现分别登记。旧状态文档中“无 runs/Span 永远为空”的说法不能沿用 |
 | 策略 | 草稿/版本/Observe/Block 发布/回滚、签名分发与端点缓存已有实现 | 发布、送达、应用、控制点验证是不同事实；分组部署矩阵和模拟需补契约 |
 | 响应 | Kill Switch、恢复、升级/卸载动作及回报已有实现 | 接受任务不代表执行完成；能力和目标范围由服务端确认 |
 | Gateway | 控制面与请求记录已实现，部分统计/闭环仍按缺口列出 | 可选接入能力，未配置时不能展示成已启用；支持无 Endpoint 的应用接入 |
@@ -133,36 +133,41 @@ AI BOM
 ```text
 安全概览
 AI BOM
-├── 终端（端点）
+├── 终端
+├── Agent 发布
 ├── AI Agent
 ├── Skill
 ├── MCP
 └── AI 模型
 运行时安全
-├── 告警中心
+├── 运行时告警
 ├── Agent 会话
 ├── 敏感数据事件
 ├── 可观测性
-└── 响应记录
+└── 响应动作
 安全检测
 ├── Skill 检测
 └── MCP 检测
 安全防护
 ├── 敏感信息防护
-├── 威胁操作防护
-├── 提示词攻击防护
+├── 运行时策略
 └── 模型访问控制
 系统管理
+├── 组织目录
 ├── 用户与角色
-├── 接入与检测引擎
+├── OpenAPI 密钥
+├── 系统配置
 ├── 数据与留存
 └── 审计日志
 AI Gateway
 ├── 应用与接入
 ├── 模型与路由
 ├── 请求记录
+├── 可观测
 └── 用量与健康
 ```
+
+威胁操作防护、提示词攻击防护目前没有独立菜单与页面，属规划能力；相关规则语义应先并入共享策略模型，再增加对应入口。Agent 发布承载 Agent 制品发布与灰度升级计划，属于 Probe 部署生命周期，不改变「终端是核心调查维度」的定位。
 
 运行时安全不设独立的进程活动、网络活动菜单。进程、网络是 Probe 采集的关联证据，在终端详情、Agent/会话调查和告警证据中按上下文查看。原始探针事件不自动成为告警；告警须有检测/策略依据、聚合去重与处置状态。组件评估风险与运行时告警区分来源，关联到同一终端/资产风险视图，但不把两者数量相加当成受影响资产数量。AI Gateway 是正式一级菜单，名称不附带“后续启用”等进度标签。各页面内部展示能力是否已实现、是否配置及适用范围；正式导航不代表所有后台功能已经实现。其他菜单同样不以假成功掩盖实现缺口。
 
@@ -171,30 +176,32 @@ AI Gateway
 | 菜单与当前路由 | 主对象/默认视角 | 后续内容 |
 | --- | --- | --- |
 | 安全概览 `/overview` | 组织运营摘要 | 风险、覆盖、任务积压、数据新鲜度 |
-| AI BOM → 终端（端点） `/inventory/endpoints` | 一行一台电脑 | 部署、组、实例、诊断、资产/进程/网络 |
+| AI BOM → 终端 `/inventory/endpoints` | 一行一台电脑 | 部署、组、实例、诊断、资产/进程/网络 |
+| AI BOM → Agent 发布 `/inventory/rollouts`、`/inventory/rollouts/:id` | 一行一个升级计划，详情查看波次与目标 | 制品发布、灰度推进、失败率暂停与回滚；不放宽端点本地控制语义 |
 | AI BOM → AI Agent `/inventory/assets` | 一行一个 Agent 产品，可展开终端 | BOM、实例、统一组件目录、批准注册表 |
 | AI BOM → Skill `/inventory/skills` | 一行一个 Skill 资产，展开版本及部署关系 | 来源、哈希、上传/检测/批准状态、使用 Agent 与终端；复用 `/skills/:id` 详情 |
 | AI BOM → MCP `/inventory/mcp` | 一行一个 MCP Server 资产，展开版本与配置观测 | 传输方式、命令/URL、工具清单、权限、批准状态及关联 Agent/终端；不展示凭证值 |
 | AI BOM → AI 模型 `/inventory/models` | 模型与端点两个关联集合，默认提供终端配置分布与排行 | 模型标识/别名、供应商、端点分类、关联终端/Agent、配置普及度与有证据的实际使用；复用已采集 model_endpoint，不依赖 Gateway 启用 |
 | 安全检测 → Skill 检测 `/detection/skills` | Skill 版本的检查任务、报告、风险发现 | 复用 `/detection` 页内检测任务、风险发现与 `/skills/:id` 能力，补类型筛选及上下文 |
 | 安全检测 → MCP 检测 `/detection/mcp` | Server 配置/版本、工具证据及其任务与发现 | 逐检测器展示实际覆盖，不假设已有完整 MCP 检测器 |
+| 运行时安全 → 运行时告警 `/runtime/alerts` | 聚合后的运行时安全告警及处置状态 | 关联证据、检测实例与 AI 研判；原始事件与自保护命中分别表达来源 |
 | 运行时安全 → 敏感数据事件 `/runtime/data-events` | 每次可见数据检测命中及实际动作 | 关联终端/实例/Session、数据类别、规则版本与受控证据；满足条件才升级告警 |
 | 运行时安全 → Agent 会话 `/runtime/sessions`、`/:id` | Session → Run/Trace | 子 Agent、工具、系统证据、决策关联 |
 | 运行时安全 → 可观测性 `/runtime/observability` | 终端 → Agent 实例的采集覆盖与数据健康 | 能力、接入、实际证据、缺口、上报质量及诊断入口 |
-| 安全防护 → 四类能力页 `/protection/sensitive-data`、`/threat-operations`、`/prompt-injection`、`/model-access` | 敏感信息、威胁操作、提示词攻击、模型访问规则 | 共用现有 `/governance/policies`、`/:id` 策略模型；规则详情包含版本、部署、例外及执行记录 |
-| 运行时安全 → 响应记录 `/runtime/actions` | 一行一个 action | 执行回报、批量父子任务、恢复 |
-| 用户与角色 / 审计日志 `/system/users`、`/system/audit` | 身份、管理证据 | 保留、导出、集成及组织设置 |
-| AI Gateway | 正式一级菜单；控制面与请求记录已实现，部分统计/闭环仍按缺口列出 | 页面内说明接入与配置状态，不在菜单名称附加阶段标注 |
+| 安全防护 → 能力页 `/protection/sensitive-data`、`/protection/runtime`、`/protection/model-access` | 敏感信息识别与运行规则、运行时 AI 研判配置、模型访问（egress）策略 | 共用现有 `/governance/policies`、`/:id` 策略模型；规则详情包含版本、部署、例外及执行记录。威胁操作防护、提示词攻击防护的独立页面属规划 |
+| 运行时安全 → 响应动作 `/runtime/actions` | 一行一个 action | 执行回报、批量父子任务、恢复 |
+| 系统管理 → 用户与角色 / 组织目录 / OpenAPI 密钥 / 系统配置 / 数据与留存 / 审计日志 `/system/users`、`/system/directory`、`/system/openapi-keys`、`/system/settings`、`/system/retention`、`/system/audit` | 身份与角色、部门树、API 密钥、全局模型与评估配置、留存（规划占位）、审计证据 | 保留、导出、集成及组织设置 |
+| AI Gateway → 应用与接入 / 模型与路由 / 请求记录 / 可观测 / 用量与健康 | 正式一级菜单；控制面与请求记录已实现，部分统计/闭环仍按缺口列出 | 页面内说明接入与配置状态，不在菜单名称附加阶段标注 |
 
 Skill 和 MCP 是 AI BOM 下与终端、AI Agent并列的二级菜单，不仅是 Agent 抽屉中的页签。它们复用统一资产、版本、观测和关系模型及计数规则；从任一入口修改审批或查看风险，其他视角保持一致。MCP 首层以 Server 为单位，Tool 是其下属能力，不能与 Server 混为同一计数。Tool 未采集时显示未检查，不推算数量。Plugin、Prompt、Hook 等仍通过 AI Agent/BOM 关系查看，本次不新增其独立菜单。
 
 ### NAV-01b：按具体安全能力组织，共用底层业务模型
 
-不再单设“安全评估”“策略中心”“应急响应”一级菜单。评估任务/风险发现是 Skill 检测和 MCP 检测页内的页签与报告；版本、发布、生效、例外审批是各防护规则的详情能力；响应由终端、会话、告警发起，统一在运行时安全 → 响应记录查询执行与恢复。已有路由可作为兼容入口，不在此次文档变更中重命名代码。
+不再单设“安全评估”“策略中心”“应急响应”一级菜单。评估任务/风险发现是 Skill 检测和 MCP 检测页内的页签与报告；版本、发布、生效、例外审批是各防护规则的详情能力；响应由终端、会话、告警发起，统一在运行时安全 → 响应动作查询执行与恢复。已有路由可作为兼容入口，不在此次文档变更中重命名代码。
 
-AI BOM 的 Skill/MCP 负责资产及部署台账，安全检测的 Skill/MCP 检测负责固定版本的检查和报告；两处使用相同资产 ID、版本、内容与风险证据。敏感数据事件保存运行时命中事实，告警中心保存满足规则、经聚合的安全告警；一次命中不必产生告警，告警可关联多次命中。敏感信息规则配置位于安全防护，不与命中记录混用。
+AI BOM 的 Skill/MCP 负责资产及部署台账，安全检测的 Skill/MCP 检测负责固定版本的检查和报告；两处使用相同资产 ID、版本、内容与风险证据。敏感数据事件保存运行时命中事实，运行时告警保存满足规则、经聚合的安全告警；一次命中不必产生告警，告警可关联多次命中。敏感信息规则配置位于安全防护，不与命中记录混用。
 
-安全防护四个入口共用 Policy/Revision、作用范围、能力检查、Observe/Block、部署回报、审计和例外机制，不各建一套策略系统。资产批准、自动评估触发与运行时策略仍是不同业务；没有强制能力的目标只能声明可观察或不支持。数据与留存、审计、内容授权保留独立边界。
+安全防护各能力入口共用 Policy/Revision、作用范围、能力检查、Observe/Block、部署回报、审计和例外机制，不各建一套策略系统。资产批准、自动评估触发与运行时策略仍是不同业务；没有强制能力的目标只能声明可观察或不支持。数据与留存、审计、内容授权保留独立边界。
 
 ### NAV-02：导航上下文
 
@@ -594,7 +601,9 @@ AI BOM → AI 模型是独立二级入口，首期复用已有 `model_endpoint` 
 
 仅撤销资产批准状态不代表停止加载或执行。缺少能识别目标 Skill/hash 的控制点时，显示“治理决定已记录，无法在此目标强制执行”；允许的替代措施另建明确动作，不能自动扩大为终止整台电脑所有 Agent。发布成功、端点应用和某次调用被拦截保留不同证据；不存在执行机会时不得伪造阻断成功次数。
 
-### FLOW-08a：安全防护四类配置入口
+### FLOW-08a：安全防护能力配置入口（含规划）
+
+当前控制台已有敏感信息防护 `/protection/sensitive-data`、运行时策略（运行时 AI 研判配置）`/protection/runtime` 与模型访问控制 `/protection/model-access` 三个入口。威胁操作防护和提示词攻击防护仍是规划能力，没有对应的独立页面与路由；下表保留其目标交互，用于后续契约设计。
 
 | 能力页 | 配置与交互 | 执行边界 |
 | --- | --- | --- |
@@ -642,7 +651,7 @@ AI BOM → AI 模型是独立二级入口，首期复用已有 `model_endpoint` 
 
 ### FLOW-12：身份、审计、留存、报告与集成
 
-用户列表和角色来自后端；高权限变更、禁用、最后一个管理员保护、会话失效必须服务端执行。首阶段单角色，不在前端叠加未实现权限。
+用户列表和角色来自后端；高权限变更、禁用、最后一个管理员保护、会话失效必须服务端执行。内置角色由后端维护（platform_admin、security_admin、security_analyst、endpoint_admin、viewer），并支持组织级自定义角色；前端只展示后端返回的权限，不叠加未实现权限。
 
 审计保留 actor、action、target、result、reason、request_id、时间和变更摘要；资产内容读取、导出、权限/策略/响应动作均需定义审计点。写操作与审计失败的一致性按业务级别约定，不仅写浏览器 console。
 
@@ -662,7 +671,7 @@ AI BOM → AI 模型是独立二级入口，首期复用已有 `model_endpoint` 
 
 ### STATE-01：端点
 
-现有枚举：`registered / online / offline / degraded / upgrade_pending / upgrading / rollback / revoked / uninstalling / uninstalled / uninstall_failed / uninstall_partial`。
+现有枚举：`registered / online / offline / degraded / upgrade_pending / upgrading / upgrade_failed / rollback / revoked / uninstalling / uninstalled / uninstall_failed / uninstall_partial`。
 
 - online/offline 是连接健康；upgrading/uninstalling 是操作生命周期。现有单 status 可能混合两者，后续拆为 connectivity、lifecycle、active_job，迁移期间保留兼容。
 - registered → online 需心跳；超阈值 → offline 由服务端巡检判定，前端不能单靠浏览器时间写状态。
@@ -671,7 +680,7 @@ AI BOM → AI 模型是独立二级入口，首期复用已有 `model_endpoint` 
 
 ### STATE-02：评估与风险
 
-现有 Run 枚举：`queued / static_running / ai_running / sandbox_pending / sandbox_running / completed / partial / inconclusive / failed / cancelled`。规范按请求的检测器分别执行，未必每个任务经过所有阶段。取消、超时、重试的 API 未实现前不提供可操作按钮；重试产生新运行引用旧运行。
+现有 Run 枚举：`queued / static_running / ai_running / sandbox_pending / sandbox_running / completed / partial / inconclusive / failed / cancelled`。规范按请求的检测器分别执行，未必每个任务经过所有阶段。取消已提供 `POST /api/v1/assessments/{id}/cancel`；超时与重试的 API 未实现前不提供可操作按钮；重试产生新运行引用旧运行。
 
 | 状态 | 展示语义 | 允许的后续交互 |
 | --- | --- | --- |
@@ -688,7 +697,7 @@ Finding 现有枚举：`open / triaged / remediation_requested / accepted_risk /
 
 - Policy 现有：`draft / validated / observe_published / block_published / superseded / rolled_back`；规划部署子状态 pending/sent/applied/failed/expired/unsupported 必须独立于修订状态。
 - Session 现有：`active / resumed / ended / stale`；stale 仅表示缺少新证据，不能当正常结束或已终止。Run 单独保留原生边界。
-- Action 现有：`requested / authorized / sent / acknowledged / executing / succeeded / failed / unsupported / recovered / rolled_back / expired`。一般过程 requested → authorized/sent → acknowledged/executing → 终态，但允许当前生产者跳过未产生的中间状态；不自动补假时间。
+- Action 现有两套兼容词汇：legacy `requested / authorized / sent / acknowledged / executing / succeeded / failed / unsupported / recovered / rolled_back / expired`，以及运行时防护状态机使用的 `approved / dispatched / partial / verified / recovery_requested / recovering / cancelled`（`sent` 规范化为 `dispatched`）。一般过程 requested → authorized/dispatched → acknowledged/executing → 终态，但允许当前生产者跳过未产生的中间状态；不自动补假时间。
 - received/acknowledged 只代表已接收；succeeded 需实际执行回报。超时但结果未知应显示待确认，不能由 UI 改成 failed 后立刻重复执行。
 
 ## 9. 前后端契约与权限（API / AUTH）
@@ -843,6 +852,7 @@ I2/I3 在对象和契约冻结后可独立开发；Gateway 不应阻塞首阶段
 
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
+| 2026-12-05 | v1.11 | 按当前控制台与后端实现校正：NAV-01a 菜单与路由（运行时告警/响应动作、安全防护实际入口、Agent 发布、系统管理、Gateway 可观测）、端点与 Action 状态枚举、内置角色与模型能力描述 |
 | 2026-10-31 | v1.10 | 控制台按 NAV-01a 调整菜单并保留旧路径重定向；敏感信息识别规则改为控制台配置、后端版本化保存并经 `spec.detectors` 下发，内置规则仅作默认兜底 |
 | 2026-10-31 | v1.9 | 确认具体能力菜单：安全检测/安全防护，运行时增加敏感数据事件/响应记录，Gateway 保留正式一级入口；同步各能力与共享模型边界 |
 | 2026-10-31 | v1.8 | 统一归属/追踪/评估前置语义；补风险存在与接受、恶意确认、变化自动闭环、模型配置优先级及身份连续性 |

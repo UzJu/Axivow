@@ -7,7 +7,7 @@ Agent 接入协议面向多个产品 adapter，不与 Claude Code 事件 schema 
 - `proto/axivow/agent/v1/`：Agent 与 Backend 的 gRPC/Protobuf 长连接协议；目录层级与 `axivow.agent.v1` 包名一致。
 - `openapi/`：Backend 面向浏览器和外部平台的 REST/JSON API 契约。
 - `events/`：可跨传输协议使用的事件 Schema 与兼容规则。
-- `gen/`：仅放跨 Agent/Backend 共享的 Protobuf wire types 等机器生成代码；禁止手工修改，使用仓库生成脚本更新。OpenAPI 客户端生成物归 `frontend/packages/api-client/`，不集中放在这里。生成代码不能替代服务端领域模型或授权校验。
+- `gen/`：仅放跨 Agent/Backend 共享的 Protobuf wire types 等机器生成代码；禁止手工修改，使用仓库生成脚本更新。OpenAPI 客户端不放在这里：控制台业务调用由手写服务层 `frontend/src/services/axivow/` 和手写客户端 `frontend/src/services/ant-design-pro/api.ts` 提供，当前没有从 `openapi/axivow.yaml` 生成的客户端代码（`frontend/packages/api-client/` 是早期方案，仓库中不存在）。生成代码不能替代服务端领域模型或授权校验。
 
 契约变更需检查 Agent 与 Backend 不同版本之间的兼容性，并同步更新 Go 生成物和前端 API Client。
 

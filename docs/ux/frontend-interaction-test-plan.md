@@ -1,6 +1,8 @@
 # 前端全页面交互测试方案
 
 > 版本：2026-11-17 ｜ 适用：Axivow Web Console（`frontend/`，源码在 `frontend/src`，Ant Design Pro / Umi Max）
+>
+> 范围注记（2026-12-05）：本文是 2026-11-17 的执行记录与方案快照。此后菜单新增「AI BOM → Agent 发布」「系统管理 → 组织目录」「系统管理 → OpenAPI 密钥」，Agent 会话页改为全局会话浏览器（按会话 / 按终端），`/runtime/sessions/terminals/:endpointId` 现为重定向，会话详情一级页签为 4 个。下表页面集合与 Tab 数反映当时状态，新增页面沿用同一测试方法但未在本记录中执行。
 
 ## 1. 目标
 

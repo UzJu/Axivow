@@ -1,6 +1,6 @@
 # 运行时防护与敏感信息防护策略拆分契约
 
-> **2026-12-05 更新：** 运行时策略已不再接受 `spec.builtinRules`（`backend/internal/transport/http/policies.go`、`backend/internal/dlp/policy.go` 明确拒绝），规则目录、规则告警和 Agent 本地规则执行已删除。本文 §1.1、§1.3（runtime 默认值）、§2（runtime section 示例）、§3（内置运行时规则）与 §4（运行时页内置规则）中的 `builtin_rules` 内容属于已废弃协议，仅保留历史设计参考；当前仅 sensitive 侧的 detectors/rules 契约仍然有效。运行时检测见 [`runtime-detection-implementation-status.md`](runtime-detection-implementation-status.md)。
+> **2026-12-05 更新：** 运行时策略已不再接受 `spec.builtinRules`（`backend/internal/transport/http/policies.go`、`backend/internal/dlp/policy.go` 明确拒绝），规则目录、规则告警和 Agent 本地规则执行已删除。本文 §1.1、§1.3（runtime 默认值）、§2（runtime section 示例）、§3（内置运行时规则）与 §4（运行时页内置规则）中的 `builtin_rules` 内容属于已废弃协议，仅保留历史设计参考。当前 sensitive 侧只有 detectors 与 captureOriginal 会渲染进 Agent bundle；`rules` 仍可保存在 Backend 策略记录中，但 `RenderPolicyBundle` 不下发，Agent 解析带 `rules` 的 bundle 会拒绝。运行时检测见 [`runtime-detection-implementation-status.md`](runtime-detection-implementation-status.md)。
 
 - 日期：2026-11-02
 - 目标：运行时防护（runtime）与敏感信息防护（sensitive_data）各自拥有独立策略、独立版本、独立 Observe/Block 模式；不再共用一个 `mode` 或互相覆盖规则。
@@ -110,7 +110,7 @@ spec:
 ## 3. Agent 行为
 
 - 解析 bundle，缓存两个 section（可新增 `PolicyBundle` 类型；不要破坏现有 `Policy` 的公开字段）。
-- **DLP 平台规则**（`runtime.Decide` 使用的 `Policy.Rules`、`Policy.Mode`、`Policy.Scope`、`Policy.CaptureOriginal`）以及 **DLP 识别器**（`DetectorSet`）必须使用 `sensitive` section。
+- **DLP 识别器**（`DetectorSet`）与 `CaptureOriginal` 必须使用 `sensitive` section；本地规则列表（`Policy.Rules`）已随本地规则引擎删除，不再是策略字段。策略 mode/scope 与 `sensitive` 的 DLP 语义分别生效。
 - **运行时 section**只提供 mode/scope/judgment/egress 等配置；Agent 不再执行内置运行时规则，运行时检测由 AI 语义链路承担。
 - 一个 section 的 block 不得被另一个 section 的 observe 降级；反之亦然。
 - 自保护（always-on）不变。

@@ -10,8 +10,8 @@
 
 | 项 | 结论 |
 | --- | --- |
-| 支持基线 | 当前最新稳定版；本契约基线 `2026.10.9` |
-| 最低支持 | `2026.10.9`（低于此版本拒绝安装） |
+| 支持基线 | 完整验证基线 `2026.10.9`；本契约的字段抓取与事件目录以该版本为准 |
+| 最低支持 | `2026.4.15`（旧版兼容基线，低于此版本拒绝安装）；`2026.4.16`–`2026.10.8` 未逐一验证，能力保持 `unknown`，见 §17 |
 | 高于基线的版本 | 允许安装，能力标 `untested_version` / `unknown`，直到跑完兼容检查 |
 | 兼容检查 | 每次 OpenClaw 新稳定版与最新 beta：加载插件 → 抓取 P0 事件 → 验证两个阻断点 → 校验配置补丁 |
 | 不写死上限 | 代码中不设置最高版本；差异通过 capability 探测与字段覆盖表达 |
@@ -396,17 +396,19 @@ OpenClaw 只有两套 hook 系统：
 仍未覆盖：`message_received`、`message_sent`、`before_compaction`、`after_compaction`、`subagent_spawned` 的实机触发；incognito 会话；Windows/Linux 实机。
 
 
-## 15. 逐规则阻断验证状态（2026-11-03）
+## 15. 逐规则阻断验证状态（2026-11-03；2026-12-05 修订）
 
-OpenClaw 的 `before_tool_call` 是同步控制点，但内置规则按逐规则白名单决定是否允许实际 deny；未列入白名单的规则即使策略为 block，也只记录 `would_block`。
+> **2026-12-05 更新：** 本地规则引擎与 `agent/internal/adapter/openclaw/hook.go` 的 `VerifiedBlockRules` 已随提交 `bce2394` 删除。当前 `before_tool_call` 同步门禁只执行 always-on 自保护（`runtime.SynchronousDecision`），不再按平台策略规则 deny；`hook:block:before_tool_call` 保持 `pending_review`。下表是已删除规则引擎的历史验证记录，不代表当前能力。
 
-当前 macOS VM 已验证：
+历史上 OpenClaw 的 `before_tool_call` 曾按逐规则白名单决定是否允许实际 deny；未列入白名单的规则即使策略为 block，也只记录 `would_block`。
+
+当时 macOS VM 已验证：
 
 | 规则 | 控制点 | 结果 |
 | --- | --- | --- |
 | `rt.command.download_exec` | `before_tool_call` | `denied` / `emitted_block`，工具调用失败，agent 收到品牌化 `Axivow Security blocked` 原因 |
 
-白名单实现位于 `agent/internal/adapter/openclaw/hook.go` 的 `VerifiedBlockRules`。新增规则前必须在真实 OpenClaw 版本完成同样的端到端阻断验证。`before_tool_call` 目前不携带 cwd/workspace 事实；依赖工作区边界的规则（如 `rt.command.recursive_delete`）不得据此声明确认检查或阻断。
+`before_tool_call` 目前不携带 cwd/workspace 事实；依赖工作区边界的规则不得据此声明确认检查或阻断。
 
 ## 16. Skill 资产发现（2026-12-05，OpenClaw 2026.12.3）
 

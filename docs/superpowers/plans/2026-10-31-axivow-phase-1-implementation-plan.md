@@ -1,5 +1,7 @@
 # Axivow 首阶段产品闭环实施计划
 
+> 状态（2026-12-05 核对）：本文件是 2026-10-31 的首阶段历史实施计划，保留任务与验收追溯。文中技术栈与目录（Vite、pnpm workspace、`apps/console`、`packages/api-client`、River、sqlc、独立 migrator 等）不代表当前实现；当前事实以根目录与各模块 `CLAUDE.md`、`docs/architecture/` 和代码为准（前端 Umi Max + npm 单应用，Backend pgx + 手写参数化查询 + goose，异步队列为 PostgreSQL 租约）。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 交付可自托管部署的 Axivow 首阶段产品，使企业可管理员工账号和 Endpoint Agent，从平台分发并管理三平台探针，盘点 Claude Code 资产，评估 Skills，并通过多 Session 运行时事件、平台策略和控制台完成可追溯的端点安全闭环。

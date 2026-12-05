@@ -2,6 +2,8 @@
 
 本次范围：运行时告警列表、调查抽屉、全屏展开、运行时防护规则的产品能力摘要。所有关联数据使用现有接口；不生成虚构统计、处置历史或执行结果。
 
+> 现状注记（2026-12-05）：本文记录 2026-11-01 的调查链路。运行时规则目录与规则告警已退役（运行时策略不再接受 `spec.rules`/`spec.builtinRules`），当前告警来源为 AI 检测结论投影与端点自保护联锁；告警详情另可使用 `GET /api/v1/runtime/alerts/{alertID}/detections` 与 `/judgments`。调查接口（`/api/v1/sessions/{id}/trace`、`/events/{eventID}`）与权限投影仍适用。
+
 ## 已追踪的链路
 
 1. `agent/internal/adapter/claudecode/hook.go`：解析 Hook，规范化 cwd/tool_input/tool_use_id/agent_id，脱敏后产生观察事件；规则命中产生 `AxivowPolicyDecision`，其 `target_event_id` 指向观察事件，并携带 action、execution_status、findings。
@@ -27,7 +29,7 @@ Codex、Cursor、Cline、Kilo Code、OpenClaw、Qoder、WorkBuddy、Hermes 的�
 | 执行链 | trace.events | 默认最多返回最近 1000 条；显示截断提示，证据 ID 可单独请求；缺事件不能推断无行为 |
 | 策略决策 | policy_decisions，event_id 指向原始观察事件 | 用命中事件引用或同规则筛选；策略动作与执行回报分列 |
 | 同端点告警 | alerts?endpoint_id=... | 最近 20 条中的其他告警；仅空间关联，不断言因果 |
-| 检测逻辑 | 当前 builtin_rules 目录 | 标注“当前规则目录 · 非命中时快照” |
+| 检测逻辑 | AI 检测结论投影与自保护联锁（`builtin_rules` 目录已退役） | 显示来源与检测家族；不把“无告警”当作通过 |
 | 处置 | alert.status/assignee_id/comment/updated_at | 仅当前状态与最近备注，更新时间是告警更新时间，不冒充处置时间线 |
 
 ## 执行结论的边界

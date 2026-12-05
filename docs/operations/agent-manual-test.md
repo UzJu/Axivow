@@ -302,7 +302,9 @@ Hook/Mods 集成、`purge` 与安装/数据目录，单项失败不中断并汇�
 ## 已知限制（必须如实记录）
 
 - Agent 认证使用每台 Agent 独立的随机 Bearer 令牌，无固定有效期；撤销后需重新注册。
-- gRPC TLS 为可选项，默认关闭；非回环部署必须启用或在受控 TLS 边界之后。
+- gRPC TLS 按地址推导：回环地址默认明文，非回环地址默认启用 TLS；非回环使用明文必须
+  显式 `allow_insecure: true`。仓库 `configs/agent.yaml` 显式 `grpc_tls.enabled: false`
+  仅用于本地联调。
 - 运行时阻断依赖 Claude Code Hooks/Mods 的同步控制点；OS 层 Kill Switch 是端点级
   进程终止，不是会话级策略阻断。
 - OS 探针为用户态采样：macOS 轮询而非 FSEvents，Linux inotify 无触发 PID，

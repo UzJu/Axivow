@@ -3,6 +3,10 @@
 > 状态：方案 v1，待评审。
 > 关联原型：[`docs/prototypes/agent-sessions/index.html`](../prototypes/agent-sessions/index.html)
 > 关联现状：[`docs/design/agent-session-workspace.md`](./agent-session-workspace.md)
+>
+> 实现注记（2026-12-05）：全局会话列表与「按会话 / 按终端」切换已落地，
+> `/runtime/sessions/terminals/:endpointId` 现为重定向；会话详情当前是 4 个一级视图
+> （会话回放 / 执行链路 / 安全研判 / 采集详情），本文提出的 8 视图分组与上下文面板仍是提案。
 
 ## 0. 结论摘要
 
@@ -365,7 +369,7 @@ type SessionListItem = {
 
 ### 10.1 列表
 
-`GET /api/v1/runtime/sessions`
+`GET /api/v1/sessions`（当前列表路径；不要写成 `/runtime/sessions` API）
 
 参数：`range, endpoint_id, agent_product, os_user_id, status, risk, q, order, page, page_size, as_of`
 
@@ -373,7 +377,7 @@ type SessionListItem = {
 
 ### 10.2 摘要
 
-`GET /api/v1/runtime/sessions/summary`
+`GET /api/v1/sessions/summary`
 
 参数：与列表相同的筛选 + `range`。
 
@@ -395,7 +399,7 @@ type SessionSummary = {
 
 ### 10.3 新会话计数
 
-`GET /api/v1/runtime/sessions/new-count?since=<as_of>&filters=...`
+`GET /api/v1/sessions/new-count?since=<as_of>&filters=...`
 
 - 只返回 `as_of` 之后的新会话数量与 `latest_as_of`，不返回行。
 - 前端每隔 30–60 秒或用户手动刷新时读取；不做自动插入。
@@ -403,16 +407,19 @@ type SessionSummary = {
 
 ### 10.4 会话详情
 
-- `GET /api/v1/runtime/sessions/{id}`
-- `GET /api/v1/runtime/sessions/{id}/trace`
-- `GET /api/v1/runtime/sessions/{id}/conversation?cursor=...`（消息流内部分页，与会话列表页码无关）
-- `GET /api/v1/runtime/sessions/{id}/coverage`
+当前已实现的读取接口：
+
+- `GET /api/v1/sessions/{id}/trace`
+- `GET /api/v1/sessions/{id}/conversation?cursor=...`（消息流内部分页，与会话列表页码无关）
+- `GET /api/v1/sessions/{id}/events/{eventID}`、`GET /api/v1/sessions/{id}/stream`
+
+方案中的 `GET /api/v1/sessions/{id}`（单会话摘要）与 `GET /api/v1/sessions/{id}/coverage` 尚未实现；覆盖信息当前由 Trace 事件、会话树与端点能力组合表达。
 
 要求：
 
 - 详情接口按 `id` 直接读取，不依赖列表。
 - Trace 返回 `trace_profiles`、`interval_profile_id`、`runs`、`spans`、`events`、`policy_decisions`。
-- 覆盖接口返回事件矩阵、端点能力、字段覆盖；无 Profile 时返回空矩阵 + 原因。
+- 覆盖接口（实现后）返回事件矩阵、端点能力、字段覆盖；无 Profile 时返回空矩阵 + 原因。
 - 权限：会话读取、对话读取、原始事件读取分开授权。
 
 ### 10.5 保留与性能

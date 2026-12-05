@@ -68,7 +68,7 @@ concurrency: 2                # 1–8；省略或 0 使用默认 2，同一进�
 - `model_profile` 必须填写 `models.yaml` 中真实存在的 Profile ID（`profiles[].id`，例如 `model-1793516759643`），且该 Profile 引用的 Provider 必须是 `protocol: anthropic`；Runner 按 `id` 精确匹配 Profile，再用它在容器内启动模型 Relay。`configs/models.yaml` 样例里没有 `default` Profile，因此 `default` 不是有效示例；Profile 名称（`profiles[].name`）和 `default_profile` 也不能替代 ID。找不到 ID 或 Protocol 不是 `anthropic` 时，任务在启动容器前失败（Claude Harness 需要 Anthropic 协议 Profile）。
 - `concurrency` 决定进程内执行槽位数。启动时 Runner 读取 `docker info` 的 `NCPU`/`MemTotal`，要求至少 `concurrency × 1 CPU` 与 `concurrency × 512 MiB`；容量不足或无法读取时启动失败，不会把未知容量当作可用。
 - Runner 启动时执行一次容器对账：只清理带 `axivow.sandbox=true` 标签的残留容器。该节点必须只运行一个 Axivow Runner。
-- 启动命令：`./bin/axivow-sandbox-runner --config /etc/axivow/sandbox-runner.yaml`。
+- 先在仓库根目录构建二进制：`go build -o bin/axivow-sandbox-runner ./backend/cmd/axivow-sandbox-runner`（Makefile 未提供该目标）；启动命令：`./bin/axivow-sandbox-runner --config /etc/axivow/sandbox-runner.yaml`。
 - 容器内 `AXIVOW_CANARY` 由 Runner 按任务哈希注入，仅用于合成观测；不是运维配置项，不要尝试通过 YAML 或宿主机环境设置。
 
 ### 3.1 准备模型 Profile

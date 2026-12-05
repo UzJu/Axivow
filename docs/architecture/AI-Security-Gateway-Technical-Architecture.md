@@ -1487,7 +1487,7 @@ spec:
 
 - **deny 优先**：任一条 block 命中即阻断，与顺序无关。
 - **多规则脱敏**：按 priority 顺序应用；后一条规则在前一条的结果上继续匹配（避免重叠替换冲突，需要记录已替换区间）。
-- **observe 模式**：只记录 `would_block` / `would_redact`，不改变流量；这与现有 `Decide()` 的语义一致（见 `agent/internal/runtime/policy.go`）。
+- **observe 模式**：只记录 `would_block` / `would_redact`，不改变流量；这与运行时 observe 语义一致（本地规则引擎已删除，端点在 observe 下不改变流量）。
 
 ### 11.4 动作语义
 
@@ -2397,6 +2397,8 @@ type Verdict struct {
 | GET | `/api/v1/gateway/bundles` | 数据面拉取 Bundle（含 `If-None-Match`） | Gateway 服务身份 |
 | GET | `/api/v1/gateway/audit` | 查询请求审计 | `gateway:audit:read` |
 | GET | `/api/v1/gateway/usage` | 用量聚合 | `gateway:read` |
+
+> **实现对照（2026-12-05）：** 当前落地权限只有 `gateway:read`（只读元数据）、`gateway:write`（所有变更，含 Key 创建/禁用、策略发布/回滚）与 `gateway:body_read`（读取捕获的请求/响应正文，默认仅 platform_admin），见 `backend/internal/identity/rbac.go` 与 `backend/internal/transport/http/router.go`。上表中的 `gateway:admin`、`gateway:publish`、`gateway:audit:read`、`gateway:trace:read`、`gateway:trace:content` 是设计阶段拟定的细分权限，未按该粒度实现；实际路径与权限以 `api/openapi/axivow.yaml` 和 `docs/operations/gateway-runbook.md` 为准。
 
 约定：
 

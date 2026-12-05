@@ -599,8 +599,9 @@ sandbox:
 - 新增 Manager/Worker/netd 骨架与 YAML 配置。
 - Kata runtime 校验、preflight、安装脚本、Worker 健康检查。
 - Task Sandbox + 评估 Harness 复用（评估执行后端可切换）。
+- 控制台 Sandbox 只读 API，以及 Sandbox 列表/详情页（状态、进度、执行记录、日志、生命周期）。
 - 单元/集成测试；不改变默认 `legacy_runner`。
-- 退出标准：假 Docker 集成测试通过；专用节点上 Kata smoke test 与一次评估任务真实通过（如环境可用）。
+- 退出标准：假 Docker 集成测试通过；前端页面使用真实 API；专用节点上 Kata smoke test 与一次评估任务真实通过（如环境可用）。
 
 ### Phase 2：多模式与网络
 
@@ -609,9 +610,10 @@ sandbox:
 - 依赖安装白名单流程。
 - 退出标准：三种模式生命周期、隔离与网络策略在真实节点验收。
 
-### Phase 3：控制台与全面验收
+### Phase 3：控制台扩展与全面验收
 
-- Sandbox 列表/详情、Skill 检测页扩展、Worker 视图。
+- Skill 检测页扩展：Runtime、Guest Kernel、资源与网络异常。
+- Worker 视图与运维可观测性完善。
 - 安全测试报告、性能测试报告、部署与运维手册、迁移与回滚演练。
 - 退出标准：用户列出的验收项在真实环境完成并留存证据。
 

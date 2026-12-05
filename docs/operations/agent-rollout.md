@@ -23,8 +23,9 @@
   只读查看（`GET /api/v1/agent-rollouts`、`.../{id}`、`.../{id}/targets`）需要
   `endpoints:read`。
 - 本地具备 `curl`、`jq`。下面的命令默认 Backend 地址为
-  `http://127.0.0.1:8000`（测试部署）；仓库示例配置的 `http_addr` 是
-  `0.0.0.0:8080`，请按实际部署修改 `CP`。
+  `http://127.0.0.1:8080`，与仓库示例配置的 `http_addr: "0.0.0.0:8080"` 一致；控制台
+  开发服务器是 `8000`，只代理 `/api/`，`/metrics` 等根路径必须直连 Backend。请按实际
+  部署修改 `CP`。
 
 ## 2. 配置与生效
 
@@ -73,7 +74,7 @@ agent_rollout:
 `excluded_already_on_version`，以及每波的 `{seq, endpoints}`（端点数量，不是端点清单）。
 
 ```bash
-CP=http://127.0.0.1:8000
+CP=http://127.0.0.1:8080
 read -r -s AXIVOW_ADMIN_PASSWORD
 LOGIN=$(jq -n --arg u admin --arg p "$AXIVOW_ADMIN_PASSWORD" \
   '{username:$u,password:$p}' |
@@ -234,13 +235,13 @@ curl -fsS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
 在部署机执行（compose 的 `postgres` 服务、库 `axivow`、用户 `axivow`）：
 
 ```bash
-docker compose -f deployments/docker/compose.yaml exec -T postgres \
+docker compose -p axivow -f deployments/docker/compose.yaml exec -T postgres \
   psql -U axivow -d axivow -c \
   "SELECT id, target_version, rollback_version, status, auto_advance, pause_reason,
           started_at, completed_at
    FROM agent_rollouts ORDER BY created_at DESC LIMIT 10;"
 
-docker compose -f deployments/docker/compose.yaml exec -T postgres \
+docker compose -p axivow -f deployments/docker/compose.yaml exec -T postgres \
   psql -U axivow -d axivow -c \
   "SELECT w.rollout_id, w.seq, w.status, w.percent,
           count(*) FILTER (WHERE t.status='pending')     AS pending,
@@ -255,7 +256,7 @@ docker compose -f deployments/docker/compose.yaml exec -T postgres \
    WHERE w.rollout_id = '$ROLLOUT_ID'
    GROUP BY w.rollout_id, w.seq, w.status, w.percent ORDER BY w.seq;"
 
-docker compose -f deployments/docker/compose.yaml exec -T postgres \
+docker compose -p axivow -f deployments/docker/compose.yaml exec -T postgres \
   psql -U axivow -d axivow -c \
   "SELECT created_at, actor_type, action, target_id, result, diff
    FROM audit_records WHERE action LIKE 'agent.rollout.%'

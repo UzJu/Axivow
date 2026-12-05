@@ -97,14 +97,6 @@ spec:
 | 配置准入（托管配置写 `HTTPS_PROXY`） | Claude Code、Codex、OpenClaw、Cline 扩展 | 改客户应用配置 |
 | 系统代理 / PAC（只把模型域名指向代理，其余 DIRECT） | Chromium/Electron、系统 WebView、部分 CLI | Node 默认不读系统代理 |
 | 系统级过滤（本期不做，见 3.6） | 所有进程，含 Cursor | 系统扩展 / 内核驱动 / eBPF |
-
-### 3.6 系统级过滤（本期不做）
-
-本期不引入系统扩展或内核驱动，因此不做系统级过滤。影响：
-
-- Cursor 等不读系统代理、也没有可写托管配置的客户端，只受 DNS 层约束：域名被黑洞，但**没有连接记录，也没有进程级策略**。
-- 控制台必须把这类产品标为"仅 DNS 阻断"，不能显示为完整防护。
-- 如果后续客户要求覆盖 Cursor 的连接记录与进程级控制，再启用 macOS Network Extension / Windows WFP / Linux eBPF；这是独立的平台工程，不与本期用户态方案混做。
 | 不导入 | 仍受 DNS 层约束，但没有连接记录与进程归因 | 无 |
 
 ### 3.6 系统级过滤（本期不做）

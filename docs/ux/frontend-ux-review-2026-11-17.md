@@ -19,7 +19,7 @@
 - **复测**：4 条全部显示“已过期”；详情标签为“已过期”，展示“该请求已处理（已过期），不能再次审批”，审批按钮消失；接口 `all=4 / expired=4 / pending=0`，UI 选择“已过期”返回 4 行。
 - **证据**：[审批列表](screenshots/runtime-approvals.jpg)、[过期详情](screenshots/interaction-approval-expired.jpg)、[已过期筛选](screenshots/interaction-approvals-filter-expired.jpg)。
 
-> 注：本文为 2026-11-17 历史审查记录。文中引用的 `frontend/src/pages/approvals/service.ts`、`backend/internal/storage/postgres/approval.go` 等相关文件后续已调整/删除，当前实现以代码为准。
+> 注：本文为 2026-11-17 历史审查记录。文中引用的 `frontend/src/pages/approvals/service.ts`、`backend/internal/storage/postgres/approval.go` 等相关文件后续已调整/删除，当前实现以代码为准。文中「32 个菜单页面」是当时的页面集合；此后菜单新增「AI BOM → Agent 发布」「系统管理 → 组织目录」「系统管理 → OpenAPI 密钥」，Agent 会话页也已改为全局会话浏览器，结论不覆盖这些新页面。
 
 ### P2（中）审批页 `useForm` 未连接 Form 的运行时告警
 

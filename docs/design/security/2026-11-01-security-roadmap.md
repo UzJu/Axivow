@@ -2,6 +2,8 @@
 
 调研日期：2026-11-01。本文是设计与开发计划，不代表相关能力已经实现。工期是工程估算，性能数值是待基准测试验证的目标。
 
+> 现状注记（2026-12-05）：第 1 节的“本次代码核对”是调研当日快照。其后 AI 语义阶段、gVisor 沙箱 Worker、全局模型配置与 Skill 内容上传均已实现；`backend/internal/jobs/assessment_worker.go` 已不再对 ai/sandbox 请求固定返回 inconclusive。当前实现状态以 `backend/CLAUDE.md` 和代码为准，本文保留总体架构与调研依据。
+
 逐需求的数据结构、接口、状态机、代码落点、实施步骤和验收用例见[六项详细开发计划](../../superpowers/plans/security/README.md)。本文保留总体架构与调研依据。
 
 ## 1. 决策与现状

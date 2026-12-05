@@ -97,7 +97,7 @@
 
 ### 5.1 数据表
 
-新增 `install_keys`：
+新增 `install_keys`（实现说明：当前版本未新建独立表，而是复用 `enrollment_tokens`，以 `kind='install'` 标识并增加 `name`/`prefix`/`secret_ciphertext`/`last_used_at` 列，注册查找继续使用既有 `token_hash`；见 §11 与迁移 00110）：
 
 | 字段 | 说明 |
 | --- | --- |
@@ -115,8 +115,8 @@
 
 ### 5.2 接口
 
-- `GET /api/v1/install-settings`（`endpoints:read` 或 platform_admin）：返回安装密钥（仅 platform_admin 返回完整值）、部署命令所需地址和提示。
-- `POST /api/v1/install-keys/rotate`、`POST /api/v1/install-keys/revoke`（platform_admin）。
+- `GET /api/v1/install-settings`（`endpoints:enroll`）：返回组织安装密钥和部署命令所需地址；有 `endpoints:enroll` 权限的管理员即可读取完整值（安装命令本身需要它）。
+- `POST /api/v1/install-keys/rotate`、`POST /api/v1/install-keys/revoke`（`install_keys:write`，默认仅 platform_admin）。
 - `POST /api/v1/agent/enroll`：新增 `installation_id` 字段；`X-Enrollment-Code` 语义扩展为安装密钥或一次性注册码。
 - 现有一次性注册码接口保留为高级选项。
 

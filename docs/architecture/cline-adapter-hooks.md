@@ -324,7 +324,7 @@ Windows 下 `<Documents>` 若 `~/OneDrive/Documents` 存在且 `~/Documents` 不
 
 - 测试机：macOS 27.2 arm64（Parallels VM，`10.211.55.9`），Go 1.26.10，`GOTOOLCHAIN=local`、`GOPROXY=off`。
 - 该 VM **没有** VS Code、Cline 扩展、`code` CLI 和 `~/Documents/Cline/Hooks`；按任务约束未安装 VS Code/Cline。因此第 12.3 节的真实 4.1.26 实机步骤**本次未执行**，本节只登记自动化已验证的部分。
-- 自动化入口：`test/integration/cline_hook_test.go`。测试黑盒驱动构建出的 `axivow-agent` 二进制，覆盖 CLI 装配 + 真实 adapter 链路（脚本安装 → hook 子命令 → `cline.HandleHook` → 解析 → normalize → DLP → `runtime.Decide` → spool → stdout）；未 mock 这些函数。所有用例使用 `t.TempDir()` 临时 home 与显式路径，不读取开发者真实 home。
+- 自动化入口：`test/integration/cline_hook_test.go`。测试黑盒驱动构建出的 `axivow-agent` 二进制，覆盖 CLI 装配 + 真实 adapter 链路（脚本安装 → hook 子命令 → `cline.HandleHook` → 解析 → normalize → DLP → `runtime.SynchronousDecision` → spool → stdout）；未 mock 这些函数。所有用例使用 `t.TempDir()` 临时 home 与显式路径，不读取开发者真实 home。
 - 已执行命令（均在上述 VM 内）：
   - `go test ./test/integration/ -run Cline -v`
   - `go test ./agent/... ./test/integration/ && go vet ./agent/... && go build ./agent/cmd/axivow-agent`

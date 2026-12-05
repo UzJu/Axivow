@@ -30,7 +30,7 @@
 
 ## 契约生产者/消费者映射
 
-首阶段契约源在 `api/`，由契约负责人单写。生成物由生成命令产出：Protobuf Go wire types 归 `api/gen/`，Pro 演示契约生成物归 `frontend/src/services/ant-design-pro/`；两者都不得手改。Pro 演示契约生成物包括 `login.ts`、`index.ts` 等按 `frontend/config/oneapi.json` 经 `npm run openapi` 生成的文件。Axivow 手写服务层与生成物分开维护：`frontend/src/services/axivow/` 是按 `api/openapi/axivow.yaml` 对齐的业务服务层；`frontend/src/services/ant-design-pro/api.ts`（约 576 行）是手写的 Axivow 类型化 API 客户端，被前端页面大量引用。两者都不是生成物，`api.ts` 不得被 `npm run openapi` 覆盖，字段契约仍以 `api/` 为准。下表是 Task 1 冻结的契约面到生产者/消费者的映射，消费者确认后不得自行改动字段语义、ID 来源或状态机。
+首阶段契约源在 `api/`，由契约负责人单写。生成物由生成命令产出：Protobuf Go wire types 归 `api/gen/`，Pro 演示契约生成物归 `frontend/src/services/ant-design-pro/`；两者都不得手改。Pro 演示契约生成物包括 `login.ts`、`index.ts` 等按 `frontend/config/oneapi.json` 经 `npm run openapi` 生成的文件。Axivow 手写服务层与生成物分开维护：`frontend/src/services/axivow/` 是按 `api/openapi/axivow.yaml` 对齐的业务服务层；`frontend/src/services/ant-design-pro/api.ts`（约 615 行）是手写的 Axivow 类型化 API 客户端，被前端页面大量引用。两者都不是生成物，`api.ts` 不得被 `npm run openapi` 覆盖，字段契约仍以 `api/` 为准。下表是 Task 1 冻结的契约面到生产者/消费者的映射，消费者确认后不得自行改动字段语义、ID 来源或状态机。
 
 | 契约源 | 生产者 | 消费者 |
 | --- | --- | --- |

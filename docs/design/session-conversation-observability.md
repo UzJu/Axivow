@@ -1,9 +1,12 @@
 # 会话对话可观测重设计（v1.2）
 
 > 状态：v1.2 已实施，并完成本地联调验证（对话回放、标题、分页）。目标读者：Agent adapter、Backend、Frontend 负责人。
-> 关联文档：[`agent-session-workspace.md`](./agent-session-workspace.md)（终端列表 → 会话工作台 → 执行图/瀑布/时间线/事件/策略/覆盖）。
+> 关联文档：[`agent-session-workspace.md`](./agent-session-workspace.md)（会话工作台与执行图/瀑布/时间线/事件/策略/覆盖；其终端列表入口已被 [`agent-session-browser-redesign.md`](./agent-session-browser-redesign.md) 取代）。
 > 本文不替代既有工作台设计，而是补上其中缺失的一等视图：**对话回放**。
 > 修订记录见附录 B。
+>
+> 实现注记（2026-12-05）：当前会话详情页把该视图命名为「会话回放」，一级页签为
+> 会话回放 / 执行链路（执行图、瀑布、事件）/ 安全研判 / 采集详情；其余空态与权限语义同本文。
 
 ## 0. 结论摘要
 
