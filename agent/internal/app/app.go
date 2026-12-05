@@ -125,6 +125,7 @@ func New(logger *slog.Logger, version string, cfg config.Config, configPath stri
 	// 守护进程也可能触发安装/清理，必须使用 YAML 中的产品集成参数，而不是
 	// adapter 默认值。发现同样要使用 YAML 指定的二进制与配置目录覆盖值。
 	integration.ConfigureCursor(registry, cursorSettings(cfg))
+	integration.ConfigureCodex(registry, cfg.Integrations.Codex.Scope)
 	integration.ConfigureKiloCode(registry, cfg.Integrations.Kilocode.BinaryPath)
 	integration.ConfigureQoder(registry, cfg.Integrations.Qoder.ConfigDir, cfg.Integrations.QoderCN.ConfigDir)
 	integration.ConfigureDeepSeekHarness(registry, deepSeekHarnessSettings(cfg))
@@ -208,6 +209,9 @@ func (a *App) claudeAdapter() (integration.Adapter, bool) {
 
 // Run 启动 Agent daemon，直到 ctx 取消。
 func (a *App) Run(ctx context.Context) error {
+	// scope=system 时由 root 机器服务幂等补装 /etc/codex/hooks.json；失败只
+	// 记录日志，不阻塞或终止 Agent 启动。后台执行，避免慢盘/权限问题拖住启动。
+	a.ensureSystemCodexHooks()
 	if a.config.Backend.Offline {
 		return a.runOffline(ctx)
 	}

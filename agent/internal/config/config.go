@@ -28,6 +28,12 @@ type Config struct {
 // switches. Product adapters are the only consumers; core discovery, inventory
 // and policy stay product-agnostic.
 type IntegrationsConfig struct {
+	// EnsureIntervalSeconds is the per-user helper's periodic integration
+	// ensure interval. The helper installs/repairs every selected product once
+	// at startup and then again every interval. Nil selects the 60 second
+	// default; an explicit value must stay within 30..1800 seconds.
+	EnsureIntervalSeconds *int `yaml:"ensure_interval_seconds"`
+
 	Cursor    CursorIntegrationConfig    `yaml:"cursor"`
 	Codex     CodexIntegrationConfig     `yaml:"codex"`
 	Kilocode  KilocodeIntegrationConfig  `yaml:"kilocode"`
@@ -39,6 +45,15 @@ type IntegrationsConfig struct {
 	Cline     ClineIntegrationConfig     `yaml:"cline"`
 
 	DeepSeekHarness DeepSeekHarnessIntegrationConfig `yaml:"deepseek_harness"`
+}
+
+// EnsureInterval reports the effective per-user helper ensure interval in
+// seconds (default 60).
+func (c IntegrationsConfig) EnsureInterval() int {
+	if c.EnsureIntervalSeconds == nil {
+		return 60
+	}
+	return *c.EnsureIntervalSeconds
 }
 
 // DeepSeekHarnessIntegrationConfig controls the Axivow Cordis bundle installed
@@ -196,10 +211,18 @@ func (c Config) CursorProjectRoots() []string {
 	return c.Discovery.WorkspaceRoots
 }
 
-// CodexIntegrationConfig controls Codex hooks.json installation. Enabled is a
+// CodexIntegrationConfig controls Codex hooks installation. Enabled is a
 // pointer so a missing key means enabled instead of Go's zero value (false).
 type CodexIntegrationConfig struct {
 	Enabled *bool `yaml:"enabled"`
+	// Scope selects the hooks installation scope:
+	//   - "user" (default, empty equivalent): write $CODEX_HOME/hooks.json,
+	//     which Codex requires the user to trust once in the TUI.
+	//   - "system": install /etc/codex/hooks.json from the root machine
+	//     service, which Codex loads as managed and does not require trust.
+	// "both" is rejected: system and user hooks are additive, so every event
+	// would run twice.
+	Scope string `yaml:"scope"`
 	// HookTimeoutSeconds bounds every registered event handler except the
 	// short-timeout ones. Range 1..120 seconds.
 	HookTimeoutSeconds int `yaml:"hook_timeout_seconds"`
@@ -710,12 +733,19 @@ func (c *Config) applyDefaults() {
 	if c.Probe.FileReconcileSeconds == 0 {
 		c.Probe.FileReconcileSeconds = 30
 	}
+	if c.Integrations.EnsureIntervalSeconds == nil {
+		ensure := 60
+		c.Integrations.EnsureIntervalSeconds = &ensure
+	}
 	if c.Integrations.Cursor.Scope == "" {
 		c.Integrations.Cursor.Scope = "both"
 	}
 	if c.Integrations.Cursor.HookTimeoutSeconds == nil {
 		timeout := 10
 		c.Integrations.Cursor.HookTimeoutSeconds = &timeout
+	}
+	if c.Integrations.Codex.Scope == "" {
+		c.Integrations.Codex.Scope = "user"
 	}
 	if c.Integrations.Codex.HookTimeoutSeconds == 0 {
 		c.Integrations.Codex.HookTimeoutSeconds = 10
@@ -904,6 +934,9 @@ func (c Config) Validate() error {
 			return fmt.Errorf("%s 必须在 1 到 3600 之间（0 表示默认），实际 %d", name, value)
 		}
 	}
+	if err := validateRange("integrations.ensure_interval_seconds", c.Integrations.EnsureInterval(), 30, 1800); err != nil {
+		return err
+	}
 	if err := validateRange("integrations.hermes.hook_timeout_seconds", c.Integrations.Hermes.HookTimeoutSeconds, 1, 120); err != nil {
 		return err
 	}
@@ -914,6 +947,13 @@ func (c Config) Validate() error {
 	}
 	if err := validateRange("integrations.cursor.hook_timeout_seconds", c.Integrations.Cursor.TimeoutSeconds(), 1, 120); err != nil {
 		return err
+	}
+	switch c.Integrations.Codex.Scope {
+	case "user", "system":
+	case "both":
+		return errors.New("integrations.codex.scope 不支持 both：系统托管 hooks 与用户级 hooks 会叠加，每个事件将执行两次；请选择 user 或 system")
+	default:
+		return fmt.Errorf("integrations.codex.scope 必须是 user 或 system，实际 %q", c.Integrations.Codex.Scope)
 	}
 	if err := validateRange("integrations.codex.hook_timeout_seconds", c.Integrations.Codex.HookTimeoutSeconds, 1, 120); err != nil {
 		return err

@@ -146,6 +146,11 @@ probe:
   socket_interval_seconds: 15
   file_reconcile_seconds: 30
 integrations:
+  # 每用户 helper 的接入复查周期（秒，30–1800，默认 60）。helper 启动后立即
+  # 安装/修复一次，之后按该间隔复查，使用户在 helper 启动后新安装的产品无需
+  # 重启 helper 即可接入。已是最新的产品走只读快速路径，不重写 hooks.json；
+  # 单个产品安装失败按指数退避重试（基础间隔起翻倍，上限 10 分钟）。
+  ensure_interval_seconds: 60
   cursor:
     # 是否安装 Cursor Hooks。false 时只保留发现与能力上报，不写任何 hooks.json。
     enabled: true
@@ -160,8 +165,14 @@ integrations:
     fail_closed: false
   # 各 AI 产品接入安装开关。uninstall 不受 enabled 影响，始终清理自有条目。
   codex:
-    # 为 false 时跳过 Codex hooks.json 安装（已有安装不会被自动移除）。
+    # 为 false 时跳过 Codex hooks 安装（已有安装不会被自动移除）。
     enabled: true
+    # hooks 安装范围：
+    #   user（默认，空值等价）：写 $CODEX_HOME/hooks.json，用户需在 Codex TUI 信任一次；
+    #   system：由 root 机器服务安装 /etc/codex/hooks.json，Codex 视为 managed，无需用户信任，
+    #           codex exec 无头场景也可执行；仅支持 Linux/macOS。
+    # both 会被拒绝：系统与用户 hooks 叠加会让每个事件执行两次。
+    scope: user
     # hooks.json 中普通事件的 handler 超时（秒，1–120）。
     hook_timeout_seconds: 10
     # SessionEnd/Interrupt 使用短超时（秒，1–3；Codex 自身上限为 3）。
