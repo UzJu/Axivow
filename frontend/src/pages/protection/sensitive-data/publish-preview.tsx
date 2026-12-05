@@ -1204,7 +1204,7 @@ export default function PublishPreview({
                   children: intl.formatMessage({
                     id: 'pages.protection.sensitiveData.preview.gatewayEffectiveNote',
                     defaultMessage:
-                      '发布后 Gateway 重新加载已发布策略；运行规则只作用于经过 Gateway 的模型请求/响应。',
+                      '运行规则只作用于经过 Gateway 的模型请求/响应；发布策略后需在「AI Gateway → 模型与路由」发布配置，Gateway 才会加载新的检测规则。',
                   }),
                 },
                 {

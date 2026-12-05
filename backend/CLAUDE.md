@@ -81,7 +81,7 @@
 - `/healthz` 与 `/api/v1/health` 仅返回进程存活，不得作为数据库可用或 Agent 服务就绪的探针。
 - 异步队列必须基于 PostgreSQL 租约（`FOR UPDATE SKIP LOCKED`），不引入 River 等外部队列。
 - `api/proto/axivow/agent/v1/` 为协议源，`api/gen/agent/v1/` 为生成代码（不得手工编辑）；`api/openapi/axivow.yaml` 是管理 API 契约源，HTTP handler 手写；新增 HTTP 路由必须放在 transport 层并通过 app 装配。
-- Gateway 控制面：Key 创建/禁用自动发布，路由/Provider 必须显式发布；`/policy/revisions` 与 `/policy/rollback` 提供历史查询与回滚；Bundle ETag 必须使用内容哈希，发布版本以组织内 `MAX(version)+1` 为基线。
+- Gateway 控制面：Key 创建/禁用自动发布，路由/Provider 必须显式发布；敏感数据策略发布会把当前检测器/规则同步到 Gateway 控制面并标记待发布（规则未变化时不标记），所有 Bundle 发布（含 Key 自动发布）在签名前重新读取已发布策略，启动加载发现与最近签名 Bundle 不一致时也标记待发布；`/policy/revisions` 与 `/policy/rollback` 提供历史查询与回滚；Bundle ETag 必须使用内容哈希，发布版本以组织内 `MAX(version)+1` 为基线。
 - Gateway 敏感数据：请求记录与 trace 正文读取必须要求 `gateway:body_read`（默认仅 platform_admin）并写唯一审计；Provider 凭证、trace 正文、请求记录必须使用 v2 AAD 密文（旧密文仍可读，建议离线重加密）；审计写入只走服务令牌 ingest，不得恢复 `/api/v1/gateway/audit/ingest`。
 - Gateway 服务令牌可按端点拆分：Backend `gateway.bundle_token_file` / `credential_token_file` / `ingest_token_file`，网关 `controlPlane.bundleTokenFile` / `credentialTokenFile` / `ingestTokenFile`；为空回退 `token_file`/`tokenFile`，配置后对应文件缺失或为空必须启动失败。
 

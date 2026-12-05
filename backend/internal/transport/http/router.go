@@ -1,6 +1,7 @@
 package httptransport
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -65,8 +66,13 @@ type Options struct {
 	InstallKeySecretPath string
 	// AgentCommandTTL 是人工升级 action 的 expires_at 偏移，与 Agent gRPC
 	// 下发控制命令共用 agent.command_ttl；零值按 1h 处理。
-	AgentCommandTTL    time.Duration
-	GatewayAdmin       http.Handler
+	AgentCommandTTL time.Duration
+	GatewayAdmin    http.Handler
+	// GatewayPolicySync refreshes the in-process gateway DLP rules after a
+	// sensitive-data policy publish. It must not publish a bundle: the console
+	// reports the pending change and an operator with gateway:write publishes
+	// it, matching the existing "save draft, publish explicitly" model.
+	GatewayPolicySync  func(ctx context.Context) error
 	PolicySigner       *identity.PolicySigner
 	InstallerAgentPort int
 	InstallerGRPCPort  int
@@ -137,6 +143,7 @@ type server struct {
 	autoEnqueuer               assessment.AutoEnqueuer
 	autoDetectors              []string
 	autoModelProfile           string
+	gatewayPolicySync          func(context.Context) error
 	limiter                    *loginRateLimiter
 }
 
@@ -246,6 +253,7 @@ func NewRouter(opts Options) http.Handler {
 		autoEnqueuer:               opts.AutoEnqueuer,
 		autoDetectors:              append([]string(nil), opts.AutoDetectors...),
 		autoModelProfile:           opts.AutoModelProfile,
+		gatewayPolicySync:          opts.GatewayPolicySync,
 		limiter:                    newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
 	}
 	if opts.InstallKeySecretPath != "" {

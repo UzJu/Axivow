@@ -15,6 +15,7 @@ const api = vi.hoisted(() => ({
   publishSensitiveProtectionConfig: vi.fn(),
   validateSensitivePattern: vi.fn(),
   listEndpointsPage: vi.fn(),
+  getPolicyStatus: vi.fn(),
 }));
 
 vi.mock('@umijs/max', async (importOriginal) => ({
@@ -38,6 +39,10 @@ vi.mock('@/services/axivow/sensitive-protection', () => ({
   getSensitiveProtectionConfig: api.getSensitiveProtectionConfig,
   saveSensitiveProtectionConfig: api.saveSensitiveProtectionConfig,
   publishSensitiveProtectionConfig: api.publishSensitiveProtectionConfig,
+}));
+
+vi.mock('@/services/axivow/gateway', () => ({
+  getPolicyStatus: api.getPolicyStatus,
 }));
 
 vi.mock('@/services/ant-design-pro/api', async (importOriginal) => {
@@ -151,6 +156,11 @@ beforeEach(async () => {
   });
   api.publishSensitiveProtectionConfig.mockResolvedValue({
     status: 'observe_published',
+  });
+  api.getPolicyStatus.mockResolvedValue({
+    version: '7',
+    published_at: null,
+    dirty: false,
   });
   api.validateSensitivePattern.mockResolvedValue({
     valid: true,
@@ -306,6 +316,27 @@ describe('SensitiveProtectionPage', () => {
 
     await expect.element(page.getByText('rule-1')).toBeVisible();
     await expect.element(page.getByText('有未保存改动')).toBeVisible();
+  });
+
+  it('warns that the gateway bundle still needs publishing after a policy publish', async () => {
+    api.getPolicyStatus.mockResolvedValue({
+      version: '7',
+      published_at: null,
+      dirty: true,
+    });
+    await renderPage();
+    await addDefaultRule();
+
+    await page.getByRole('button', { name: '检查并发布' }).click();
+    await page.getByRole('button', { name: '保存并发布为观察' }).click();
+
+    await expect
+      .element(
+        page.getByText(
+          'AI Gateway 检测规则已更新但尚未发布，请在「AI Gateway → 模型与路由」发布后生效',
+        ),
+      )
+      .toBeVisible();
   });
 
   it('keeps the draft and previous published revision when publishing fails', async () => {

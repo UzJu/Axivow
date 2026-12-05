@@ -1828,7 +1828,7 @@ export default {
   'pages.protection.sensitiveData.preview.gatewayEffective':
     'Gateway effective',
   'pages.protection.sensitiveData.preview.gatewayEffectiveNote':
-    'After publishing, the Gateway reloads the published policy; runtime rules apply only to model requests/responses that pass through the Gateway.',
+    'Runtime rules apply only to model requests/responses that pass through the Gateway; after publishing the policy, publish the configuration under AI Gateway → Models & Routes before the Gateway loads the new detection rules.',
   'pages.protection.sensitiveData.preview.gatewayRedact':
     'AI Gateway redaction',
   'pages.protection.sensitiveData.preview.generatedOnSave': 'Generated on save',
@@ -1880,6 +1880,8 @@ export default {
   'pages.protection.sensitiveData.preview.title': 'Review and publish · {mode}',
   'pages.protection.sensitiveData.preview.unnamed': 'Unnamed',
   'pages.protection.sensitiveData.preview.validator': 'Validator',
+  'pages.protection.sensitiveData.gatewayPendingPublish':
+    'AI Gateway detection rules changed but the bundle is not published yet; publish the configuration under AI Gateway → Models & Routes to apply them',
   'pages.protection.sensitiveData.publishBlockSuccess':
     'Block policy v{revision} published; Agents receive it at the next policy sync, see "Agent sync" for endpoint receipts',
   'pages.protection.sensitiveData.publishFailed': 'Publish failed',

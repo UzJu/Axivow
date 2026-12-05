@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -357,10 +358,30 @@ func (s *server) handlePublishSensitiveProtection(w http.ResponseWriter, r *http
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "发布敏感信息防护策略失败")
 		return
 	}
+	s.syncGatewayPolicy(r.Context())
 	s.recordAudit(r, "sensitive_protection.publish", "policy", pol.ID, "success", map[string]any{
 		"revision": target.Revision, "mode": string(mode),
 	})
 	writeJSON(w, http.StatusAccepted, updated)
+}
+
+// syncGatewayPolicy refreshes the in-process gateway rule snapshot after a
+// sensitive-data policy publish so the console reports the pending gateway
+// publish. It deliberately does not publish a bundle: a bundle publish signs
+// the current snapshot but also requires gateway:write and the strict-streaming
+// route prerequisite. A refresh failure must not fail the policy publish that
+// already committed; it is logged and the next explicit publish retries.
+func (s *server) syncGatewayPolicy(ctx context.Context) {
+	if s.gatewayPolicySync == nil {
+		return
+	}
+	if err := s.gatewayPolicySync(ctx); err != nil {
+		logger := s.logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.Warn("敏感数据策略已发布，但 Gateway 检测规则刷新失败", "error", err)
+	}
 }
 
 type sensitivePatternTestRequest struct {

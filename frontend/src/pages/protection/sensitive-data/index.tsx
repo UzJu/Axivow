@@ -15,6 +15,7 @@ import {
 import { createStyles } from 'antd-style';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import HelpTip from '@/components/HelpTip';
+import { getPolicyStatus } from '@/services/axivow/gateway';
 import { listEndpointsPage } from '@/services/axivow/inventory';
 import {
   getSensitiveProtectionConfig,
@@ -419,6 +420,23 @@ export default function SensitiveProtectionPage() {
               { revision: saved.revision },
             ),
       );
+      // Gateway 规则快照已刷新，但签名 Bundle 仍需在「模型与路由」显式发布；
+      // 读取 dirty 状态避免把“已发布策略”误当成数据面已生效。
+      void getPolicyStatus()
+        .then((status) => {
+          if (status.dirty) {
+            message.warning(
+              intl.formatMessage({
+                id: 'pages.protection.sensitiveData.gatewayPendingPublish',
+                defaultMessage:
+                  'AI Gateway 检测规则已更新但尚未发布，请在「AI Gateway → 模型与路由」发布后生效',
+              }),
+            );
+          }
+        })
+        .catch(() => {
+          // 网关状态读取失败不影响策略发布结果。
+        });
     } catch (err) {
       const text =
         err instanceof Error

@@ -1634,7 +1634,7 @@ export default {
   'pages.protection.sensitiveData.preview.gatewayBlock': 'AI Gateway 拦截',
   'pages.protection.sensitiveData.preview.gatewayEffective': 'Gateway 生效',
   'pages.protection.sensitiveData.preview.gatewayEffectiveNote':
-    '发布后 Gateway 重新加载已发布策略；运行规则只作用于经过 Gateway 的模型请求/响应。',
+    '运行规则只作用于经过 Gateway 的模型请求/响应；发布策略后需在「AI Gateway → 模型与路由」发布配置，Gateway 才会加载新的检测规则。',
   'pages.protection.sensitiveData.preview.gatewayRedact': 'AI Gateway 脱敏',
   'pages.protection.sensitiveData.preview.generatedOnSave': '保存时生成',
   'pages.protection.sensitiveData.preview.issueBlocked':
@@ -1678,6 +1678,8 @@ export default {
   'pages.protection.sensitiveData.preview.title': '检查并发布 · {mode}',
   'pages.protection.sensitiveData.preview.unnamed': '未命名',
   'pages.protection.sensitiveData.preview.validator': '校验器',
+  'pages.protection.sensitiveData.gatewayPendingPublish':
+    'AI Gateway 检测规则已更新但尚未发布，请在「AI Gateway → 模型与路由」发布后生效',
   'pages.protection.sensitiveData.publishBlockSuccess':
     '已发布拦截策略 v{revision}；Agent 将在下次策略同步时接收，终端回执见“Agent 同步”',
   'pages.protection.sensitiveData.publishFailed': '发布失败',
