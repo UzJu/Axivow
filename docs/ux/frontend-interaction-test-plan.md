@@ -2,7 +2,7 @@
 
 > 版本：2026-11-17 ｜ 适用：Axivow Web Console（`frontend/`，源码在 `frontend/src`，Ant Design Pro / Umi Max）
 >
-> 范围注记（2026-12-05）：本文是 2026-11-17 的执行记录与方案快照。此后菜单新增「AI BOM → Agent 发布」「系统管理 → 组织目录」「系统管理 → OpenAPI 密钥」，Agent 会话页改为全局会话浏览器（按会话 / 按终端），`/runtime/sessions/terminals/:endpointId` 现为重定向，会话详情一级页签为 4 个。下表页面集合与 Tab 数反映当时状态，新增页面沿用同一测试方法但未在本记录中执行。
+> 范围注记（2026-12-05）：本文是 2026-11-17 的执行记录与方案快照。此后菜单新增「AI BOM → Agent 发布」「系统管理 → 组织目录」「系统管理 → OpenAPI 密钥」，Agent 会话页改为全局会话浏览器（按会话 / 按终端），`/runtime/sessions/terminals/:endpointId` 现为重定向，会话详情一级页签为 4 个；审批中心与工具/数据授权已从产品移除。下表页面集合与 Tab 数反映当时状态，新增页面沿用同一测试方法但未在本记录中执行。
 
 ## 1. 目标
 
@@ -12,7 +12,7 @@
 
 - **29 个菜单页面**：安全概览、AI BOM（终端/AI Agent/Skill/MCP/AI 模型）、运行时（告警/会话/敏感数据事件/可观测/响应动作）、安全检测（Skill/MCP）、安全防护（敏感信息/运行时/模型访问）、AI Gateway（应用/路由/请求/可观测/用量）、系统管理（用户/角色/配置/留存/审计）。
 - **5 类详情路由**：`/runtime/sessions/:id`、`/runtime/sessions/terminals/:endpointId`、`/detection/skills/tasks/:taskId`、`/skills/:id`、`/governance/policies/:id`。
-- **关键弹窗/抽屉**：审批详情与决定、端点详情与升级、资产详情、告警详情、Skill/MCP 详情、新建用户、新增 DLP 类别。
+- **关键弹窗/抽屉**：端点详情与升级、资产详情、告警详情、Skill/MCP 详情、新建用户、新增 DLP 类别。
 - 不计入页面：`/governance/*` 的旧别名重定向（`hideInMenu`，按设计跳到对应防护页）。
 
 ## 3. 环境与工具

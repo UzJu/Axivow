@@ -1,7 +1,7 @@
 # Axivow 全产品交互图解
 
 > 配套规范：[交互与前后端逻辑规范](interaction-and-data-contracts.md)，v1.11，2026-10-31（2026-12-05 校订）。
-> 本文每个菜单页面均有独立 Mermaid 图；先读总图，再按页面查看。图表示目标交互，不代表所有节点已有代码。AI Gateway 是正式一级菜单，不加进度标签；各能力实现/配置状态在页内说明，例外审批、部分聚合和可观测性能力仍按主规范逐步实现。
+> 本文每个菜单页面均有独立 Mermaid 图；先读总图，再按页面查看。图表示目标交互，不代表所有节点已有代码。AI Gateway 是正式一级菜单，不加进度标签；各能力实现/配置状态在页内说明，例外能力（规划）、部分聚合和可观测性能力仍按主规范逐步实现。
 > 实线表示导航或有明确业务依据的流程；虚线表示跨模块关联或有条件的证据关系。箭头不自动证明已发生调用、已完成执行或具备授权；全部读取与写入仍由后端校验。
 
 ## 1. 全产品总图：菜单与核心对象
@@ -360,7 +360,7 @@ flowchart TB
 flowchart LR
   Object["命令 / 敏感路径 / 工具或 MCP 操作"] --> Condition["条件、例外、目标实例与范围"]
   Condition --> Capability["OS/版本/adapter/同步控制能力检查"]
-  Capability --> Mode["Observe 或 Block"]
+  Capability --> Mode["观察 或 拦截"]
   Mode --> Publish["校验、修订与授权发布"]
   Publish --> Result["目标应用与真实执行回报"]
   Result --> Evidence["命中、告警与审计"]
@@ -415,7 +415,7 @@ flowchart LR
   Applied --> Result["适用控制点的实际结果"]
   Applied --> Quiet["未发生适用行为，不伪造成功次数"]
   Review --> Unsupported["不支持 / 未确认 / 过期原因"]
-  Revision --> Exception["详情内例外申请、授权审批与有效期"]
+  Revision --> Exception["详情内例外申请、授权与有效期"]
   Exception --> ApplyException["限范围下发、到期/撤销与审计"]
   Result --> Rollback["需要时回滚并重新分发"]
 ```

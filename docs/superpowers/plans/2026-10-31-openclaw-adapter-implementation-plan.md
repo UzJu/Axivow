@@ -1,5 +1,7 @@
 # OpenClaw Adapter 实施计划
 
+> 2026-12-05 注记：本文件为历史实施计划。文中 Step 6 的 `pnpm --dir frontend build` 属已退役前端方案，当前前端构建为 `cd frontend && npm run build`，以 `frontend/CLAUDE.md` 为准。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 让 Axivow Endpoint Agent 在 OpenClaw 上具备资产发现、运行时事件采集、本地 DLP、已验证控制点阻断/改写与审计上报能力，并把 OpenClaw 纳入平台的会话、事件与治理视图。

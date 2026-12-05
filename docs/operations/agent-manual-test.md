@@ -82,7 +82,7 @@ macOS/Linux 需自行放置二进制、写配置并注册 launchd/systemd；Wind
 5. **Hook 事件**：以当前用户运行一次 Claude Code 交互。预期
    `%USERPROFILE%\.axivow\events.jsonl` 增长，Session Trace 出现对应事件。
    Hook/Mods 在 Windows 上的实际控制点能力尚未实机验证，需如实记录。
-6. **策略下发**：控制台发布 Observe 策略。预期日志出现「已应用平台策略」；
+6. **策略下发**：控制台发布观察（observe）策略。预期日志出现「已应用平台策略」；
    服务不可用、仅靠 `AxivowAgentBoot` 运行时的行为需实机确认。
 7. **升级**：控制台下发升级任务。预期状态以实机结果为准；验证前不得显示或表述为
    `succeeded`。
@@ -134,15 +134,15 @@ axivow-agent install --config ~/.axivow/agent.yaml \
 | 离线 | 停止服务 90 秒后控制台显示 `offline`，不是 `uninstalled` |
 | 资产 | Skill/MCP/Plugin/Prompt/Hook/模型端点；多用户机器应出现各用户资产 |
 
-## 5. 策略 Observe / Block
+## 5. 策略观察 / 拦截（Observe / Block）
 
 1. 控制台创建策略 → 编辑 YAML → 发布 `observe`。
 2. 在线 Agent 应在 5 秒轮询内应用新版本（日志出现「已应用平台策略 version=...」），
    无需重连。
 3. 触发命中规则的事件（例如在 Prompt 中输入测试密钥形态字符串）。
-4. **Observe 预期**：Claude Code 行为不变；Session Trace 出现
+4. **观察预期**：Claude Code 行为不变；Session Trace 出现
    `would_block`/`would_redact` 决定。
-5. 发布 `block` 后重复：仅 `UserPromptSubmit` / `PreToolUse` 生效，
+5. 发布 `block`（拦截）后重复：仅 `UserPromptSubmit` / `PreToolUse` 生效，
    其他事件显示「不支持同步阻断」。
 6. 人工验证过期：把策略 `expiresAt` 设为过去时间，确认 `failureMode=open`
    时放行并告警、`closed` 时在同步控制点拒绝。
@@ -297,7 +297,7 @@ Hook/Mods 集成、`purge` 与安装/数据目录，单项失败不中断并汇�
 
 - 控制台撤销测试设备并删除测试用户。
 - 删除测试机上的测试目录（如 `/tmp/axivow-*`）。
-- 若测试过策略 Block，确认已回滚到 Observe 或删除策略。
+- 若测试过拦截（Block）策略，确认已回滚到观察（Observe）或删除策略。
 
 ## 已知限制（必须如实记录）
 

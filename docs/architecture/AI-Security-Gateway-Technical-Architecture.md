@@ -2536,7 +2536,7 @@ type AuditSink interface {
 - 只展示**实际经过网关**的流量，不混入端点 Agent 的观测。
 - 原 `/runtime/observability` 迁移到 `/gateway/observability` 并完全重构；端点 Agent 的采集覆盖（权限不足、产品不支持等）仍留在终端详情的「发现覆盖」，不合并成"已覆盖全部 AI 使用"。
 - 策略编辑仍在「安全防护」；Gateway 页面只提供跳转。
-- 四个已有路由 + 新增可观测路由使用 `access: 'canGateway'`（对应 `gateway:read`）；写操作需 `gateway:write`，发布/回滚需 `gateway:publish`。
+- 四个已有路由 + 新增可观测路由使用 `access: 'canGateway'`（对应 `gateway:read`）；写操作需 `gateway:write`。当前实现中发布/回滚也归入 `gateway:write`，设计阶段的 `gateway:publish` 未单独实现（见 18.1 实现对照）。
 - `/protection/model-access`（模型访问控制）是端点出口控制，与 Gateway 是不同执行面。
 - 前端框架为 Umi Max v4 + antd v6 + ProComponents v3，使用 npm；不是 Vite/pnpm 多包结构。
 
@@ -2550,6 +2550,8 @@ Langfuse 式可观测需要独立的 trace 存储与查询接口，不能复用�
 | GET | `/api/v1/gateway/traces/{id}` | trace 详情（span、generation、Token、延迟、评分） | `gateway:trace:read` |
 | GET | `/api/v1/gateway/traces/{id}/content` | 输入输出正文（脱敏后） | `gateway:trace:content` |
 | GET | `/api/v1/gateway/sessions/{id}/traces` | 会话下的 trace 列表 | `gateway:trace:read` |
+
+> **实现对照（2026-12-05）：** 当前仅实现 `GET /api/v1/gateway/traces`（权限 `gateway:read`）与 `GET /api/v1/gateway/traces/{id}/content`（权限 `gateway:body_read`），见 `backend/internal/gateway/admin/http.go` 与 `api/openapi/axivow.yaml`。上表的 `gateway:trace:read` / `gateway:trace:content` 细分权限，以及 trace 详情、会话 trace 列表接口未按该设计实现；不要按上表权限码或未实现路径对接。
 
 约束：
 
@@ -2890,7 +2892,7 @@ services:
 
 ### 22.4 升级
 
-- 顺序：migrator → API → Worker → Gateway。
+- 顺序：API（启动时执行 goose 迁移）→ Worker → Gateway。当前没有独立 migrator 服务，迁移由 API/Worker 启动时应用；本节其余升级细节仍为设计目标。
 - 网关升级前先让 LB 摘流，等待排空。
 - Bundle schema 带 `min_gateway_version`，旧网关拒绝新 schema 并告警。
 - 不承诺零停机（Compose 单机）。

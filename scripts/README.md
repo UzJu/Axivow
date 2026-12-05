@@ -15,7 +15,7 @@
 
 - `vm-agent-verify.sh --host HOST --user USER`：macOS VM 上的 L2 只读验证（SSH/OS、`axivow-agent version`、服务运行、Hook JSON、helper、崩溃后重启、健康快照；`--purge` 额外验证卸载恢复）。凭据从 `AXIVOW_VM_PASSWORD`（配合 sshpass）或 ssh-agent/密钥读取；脚本不安装、不写 Axivow 配置。
 - `vm-runtime-matrix.sh`：P5 全产品 adapter 边界矩阵，在专用 macOS VM 上用真实信封调用 `axivow-agent hook`，检查退出码、stdout 和本地事件 spool。
-- `vm-real-client-block.sh`：真实 Claude Code 的 ToolGrant deny 阻断对照实验（allow 基线 → deny 阻断），只在 VM 临时 HOME 和 `/tmp` 目录运行。
+- `vm-real-client-block.sh`：真实 Claude Code 的 ToolGrant deny 阻断对照实验（allow 基线 → deny 阻断），只在 VM 临时 HOME 和 `/tmp` 目录运行。工具与数据授权（ToolGrant）已于 2026-12-05 从产品移除，该脚本仅保留为历史证据，不应作为现行能力验证。
 - `vm-real-client-matrix.sh`：多客户端阻断矩阵，覆盖 Claude Code、Codex 真实 CLI，以及 Cursor、WorkBuddy 等客户端的静态接入证据。
 - `vm-bypass-redteam.sh`：VM 运行时防护绕过红队矩阵（egress、helper fail-closed、Kill Switch、Hook 绕过）。
 - `linux-egress-verify.sh [--image IMAGE] [--output-dir DIR] [--keep]`：在 privileged Linux 容器内验证 nftables egress 规则真实生效；需要 Docker，默认镜像 `ubuntu:24.04`。说明见 `test/vm/linux-egress/README.md`。

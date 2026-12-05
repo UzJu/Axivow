@@ -1,6 +1,6 @@
 # 运行时检测灰度与回滚 Runbook
 
-本文是 `docs/superpowers/plans/security/19-runtime-protection-completion-plan.md` P5.4/P5.5 的运维执行说明。它描述**如何**在真实环境按 S1–S4 放量，不代表已经完成生产灰度；实际放量必须在目标部署上按本文门禁逐阶段执行并留档。
+本文是 `docs/superpowers/plans/security/19-runtime-protection-completion-plan.md` P5.4/P5.5 中**运行时检测灰度与回滚部分**的运维执行说明。该计划中的审批中心（`ApprovalRequest`/`ApprovalGrant`）、工具与数据授权（`ToolGrant`）和 `AuthorizeRuntimeAction` 未实施且已于 2026-12-05 退役，不属于本文范围；运行时研判、Kill Switch、灰度与审计账本的现行契约以 `backend/CLAUDE.md` 和 [`runtime-detection-implementation-status.md`](runtime-detection-implementation-status.md) 为准。本文描述**如何**在真实环境按 S1–S4 放量，不代表已经完成生产灰度；实际放量必须在目标部署上按本文门禁逐阶段执行并留档。
 
 ## 1. 前置条件
 

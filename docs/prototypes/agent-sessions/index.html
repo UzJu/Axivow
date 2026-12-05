@@ -537,7 +537,6 @@
         <div class="menu-sub-item active">Agent 会话</div>
         <div class="menu-sub-item">敏感数据事件</div>
         <div class="menu-sub-item">可观测性</div>
-        <div class="menu-sub-item">审批中心</div>
         <div class="menu-sub-item">响应动作</div>
       </div>
       <div class="menu-item"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m9 11 3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>安全检测</div>
@@ -1338,7 +1337,7 @@ function overviewHTML(s){
           <button class="btn" onclick="openEvidence('coverage')">采集覆盖</button>
           <button class="btn" onclick="toast('原型占位：导出证据')">导出证据</button>
         </div>
-        <p class="disclaimer" style="margin:9px 0 0">本页只负责浏览与可观测；告警研判、审批与响应动作在对应页面完成。</p>
+        <p class="disclaimer" style="margin:9px 0 0">本页只负责浏览与可观测；告警研判与响应动作在对应页面完成。</p>
       </section>
     </div>
   `;
@@ -1892,7 +1891,7 @@ function renderInspector(){
       </div>
       <div class="insp-section">
         <h4>处置</h4>
-        <div class="insp-empty" style="padding:6px 0;text-align:left">可创建审批或响应动作；原型不连接后端。</div>
+        <div class="insp-empty" style="padding:6px 0;text-align:left">可创建响应动作；原型不连接后端。</div>
         <button class="btn" style="margin-top:8px" onclick="toast('原型占位：创建研判任务')">创建研判任务</button>
       </div>
     `;

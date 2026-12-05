@@ -3,6 +3,8 @@
 调研日期：2026-10-31
 用途：为 Axivow 产品规划补足企业级 Agent 安全能力。下列内容是厂商公开产品/技术文档中的能力描述，属于厂商自述，不代表本次进行了产品实测或效果验证。
 
+> 现状注记（2026-12-05）：审批中心（`ApprovalRequest`）与工具/数据授权（ToolGrant）已从产品移除。本文涉及 Axivow 自身“Require Approval/审批流程/例外审批”的差距分析与建议仅作 2026-10-31 调研记录，不再作为当前实现方向；竞品描述仍属外部产品事实。
+
 ## 1. 调研范围
 
 重点查看了 Microsoft Defender for Endpoint AI Agent Runtime Protection、BeyondTrust AI Agent Security、Google Cloud Agent Gateway，以及 Amazon Bedrock AgentCore 的官方文档。它们覆盖端点发现/拦截、Agent Gateway/身份注册，以及沙箱、会话和评测等不同方向。
@@ -23,7 +25,7 @@
 
 - 端点 Agent 发现 Agent、Skill、MCP、Plugin、Prompt 和模型端点。
 - Skill 完整内容上传，AI 语义分析与隔离 Agent Harness 沙箱评测。
-- Claude Code Hook 生命周期采集、Observe/Block、平台下发策略。
+- Claude Code Hook 生命周期采集、观察/拦截、平台下发策略。
 - 多 Session 的实体建模、事件关联、时间线和关联可信度。
 - Agent/Gateway 双接入、自托管 Docker、企业安全团队为主要用户。
 - 模型端点配置声明与实际网络观测区分，以及 Hook 数据可见性边界。
@@ -35,7 +37,7 @@
 | P0 | **Hook 之外的强制控制与覆盖矩阵** | 规划端点进程识别、文件访问、进程执行和网络出口观察/控制的能力层；逐 OS 列出是否需系统扩展/管理员授权、是否支持审计/阻断。Hook 控制点作为高语义上下文来源，系统层控制作为兜底，不声称单一方式覆盖全部。 |
 | P0 | **模型请求发送前 DLP 的接入边界** | Agent Hook 能对暴露字段做检查，但无法保证看到完整拼装上下文。完整请求检查、脱敏和阻断属于后续 Gateway；首阶段端点层对受支持 Hook/Mods 可见字段尽力检测并标注覆盖，不声称取得完整模型请求。 |
 | P0 | **Agent 身份与人类身份分离** | 将设备用户、Agent 进程/实例和会话分开标识；关联签名/路径/进程树和 Agent 产品版本。逐步接入企业 IdP/凭证库，让高风险 Agent 可以使用受限身份或短期凭证，而非天然继承用户全部权限。 |
-| P0 | **策略审批与发布验证** | 策略支持 Draft、Audit/Observe、Require Approval、Block、Exception/TTL；Block 只能由平台授权角色发布，用户只能按配置申请例外。发布前可在历史事件上 dry-run/replay，显示将命中、近似命中和证据不足事件；发布后跟踪命中与实际阻断结果。 |
+| P0 | **策略审批与发布验证（历史建议；审批中心已从产品移除）** | 策略支持 Draft、Audit/Observe、Require Approval、Block、Exception/TTL；Block 只能由平台授权角色发布，用户只能按配置申请例外。发布前可在历史事件上 dry-run/replay，显示将命中、近似命中和证据不足事件；发布后跟踪命中与实际阻断结果。 |
 | P0 | **Session 调查的 Trace 结构** | 采用 Session → Trace/Turn → Span/Event 的父子结构，串联 Prompt、模型端点、MCP/工具调用、进程/文件/网络、风险、策略决策和结果；支持并发、恢复、子 Agent、多跳 Gateway、乱序及去重。 |
 | P1 | **批准资产注册表与 AI BOM** | 除“发现了什么”外，记录资产 Owner、审批状态、来源/签名、版本/哈希、风险、用途、访问权限和生命周期；Agent、Skill、MCP 工具、模型端点和凭证身份构成关系图。对未批准端点或组件可告警/限制。 |
 | P1 | **安全响应与 Kill Switch** | 告警不仅能工单处置，还应提供撤销策略、禁用/隔离某 Agent 或 Skill、阻断模型端点/目的主机、停止相关进程/Session、隔离端点等动作，并保留人工确认和恢复记录。实际可执行动作按 OS/接入方式声明。 |

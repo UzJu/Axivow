@@ -1,5 +1,7 @@
 # Task 8 详细设计：Docker 自托管部署、运行配置与集成验收
 
+> 2026-12-05 注记：本文为 2026-10-31 首阶段历史设计；独立 `migrator` Compose 服务未落地，当前 Compose 为 web/api/worker/postgres（Gateway 可选），迁移由 API/Worker 启动时用 goose 应用，见 `deployments/docker/compose.yaml` 与 `docs/architecture/deployment.md`。
+
 - 总体计划：[Axivow 首阶段产品闭环实施计划](../2026-10-31-axivow-phase-1-implementation-plan.md)
 - 共享设计索引：[首阶段功能实现细节](../../../architecture/phase-1-implementation-details.md)
 - 范围依据：[首阶段开发设计](../../../product/phase-1-development-design.md)

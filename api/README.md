@@ -9,7 +9,7 @@ Agent 接入协议面向多个产品 adapter，不与 Claude Code 事件 schema 
 - `events/`：可跨传输协议使用的事件 Schema 与兼容规则。
 - `gen/`：仅放跨 Agent/Backend 共享的 Protobuf wire types 等机器生成代码；禁止手工修改，使用仓库生成脚本更新。OpenAPI 客户端不放在这里：控制台业务调用由手写服务层 `frontend/src/services/axivow/` 和手写客户端 `frontend/src/services/ant-design-pro/api.ts` 提供，当前没有从 `openapi/axivow.yaml` 生成的客户端代码（`frontend/packages/api-client/` 是早期方案，仓库中不存在）。生成代码不能替代服务端领域模型或授权校验。
 
-契约变更需检查 Agent 与 Backend 不同版本之间的兼容性，并同步更新 Go 生成物和前端 API Client。
+契约变更需检查 Agent 与 Backend 不同版本之间的兼容性，并同步更新 Go 生成物和前端手写服务层/客户端。
 
 ## 已冻结的首阶段契约面（Task 1）
 
@@ -22,7 +22,7 @@ Agent 接入协议面向多个产品 adapter，不与 Claude Code 事件 schema 
 | Runtime 事件 Schema | `events/v1/runtime-event.schema.json` | 共享事件信封，统一 `agent_product`/`adapter_version`/`surface`/原生事件名与 `observed/not_observed/not_collected/unknown` 覆盖语义 |
 | 资产快照 Schema | `events/v1/asset-snapshot.schema.json` | 资产清单信封，统一 `asset_type`/`permission_state`/`content_state` 与 tombstone 语义 |
 
-生成物与实现状态：Protobuf Go 代码已生成（`api/gen/agent/v1/`）；OpenAPI 前端客户端生成物尚未生成；gRPC 服务与 Backend 领域实现由后续任务落地。跨进程字段或接口变更必须先更新以上契约源，再按所有权更新生成物与各模块实现。
+生成物与实现状态：Protobuf Go 代码已生成（`api/gen/agent/v1/`）；Agent gRPC 服务与 Backend 领域实现已落地（见 `backend/README.md`）；未从 `openapi/axivow.yaml` 生成前端客户端，控制台使用手写服务层与客户端（见上文 `gen/` 说明）。下表为首阶段冻结时的契约范围，当前 `/api/v1` 路由已扩展（部门、运行时、AI Gateway 等），以 `api/openapi/axivow.yaml` 与代码为准。跨进程字段或接口变更必须先更新以上契约源，再按所有权更新生成物与各模块实现。
 
 验证命令（首个版本建立对比基准）：
 
