@@ -30,12 +30,6 @@ type Principal struct {
 	// Scopes 是 Agent token 的显式动作授权（例如 "runtime:kill_session"）。
 	// 只做精确匹配，不支持通配符；空切片表示没有动作 scope。
 	Scopes []string
-	// ParentAgentID 是发起委派的父 Agent 实例标识；为空表示该 principal 不是
-	// 通过子委派获得的权限。仅用于与 DelegationID 对应的委派记录交叉校验。
-	ParentAgentID string
-	// DelegationID 非空时，Evaluator 会在组织/RBAC 之后额外校验该委派仍然
-	// 有效且覆盖动作与资源；委派无效一律拒绝，不能回退到父级权限。
-	DelegationID string
 }
 
 // hasScope 报告 Agent principal 是否被显式授予 action。

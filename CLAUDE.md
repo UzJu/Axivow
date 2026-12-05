@@ -7,7 +7,7 @@ Axivow is a unified AI security platform designed to protect agents, skills, MCP
 平台围绕四类安全能力和统一治理展开：
 
 - **安全评估（Assessment）**：识别 Agent、Skill、MCP 集成和 Prompt 中的安全风险。
-- **访问控制（Access Control）**：管理 Agent 对工具、数据和集成的访问权限。
+- **访问控制（Access Control）**：管理 Agent 实例与端点接入的访问边界。
 - **威胁检测（Threat Detection）**：发现 Prompt Injection、数据泄露和不安全交互。
 - **AI 安全网关（AI Security Gateway）**：治理可接入网关的模型请求与响应。
 - **审计与治理（Audit & Governance）**：记录事件、策略决策和交互过程，支持从开发到部署的治理。

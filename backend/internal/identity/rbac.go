@@ -11,13 +11,9 @@ const (
 	PermUsersWrite  = "users:write"
 
 	// PermReferencesRead 读取跨模块引用目录（模型 Profile、用户、Agent 实例、
-	// 端点），只返回选择所需的最小字段。它与各资源的管理权限分离：能写研判、
-	// 委派、授权或审计保留的角色需要它来渲染选择器，但不需要读取完整管理配置。
+	// 端点），只返回选择所需的最小字段。它与各资源的管理权限分离：能写研判
+	// 或审计保留的角色需要它来渲染选择器，但不需要读取完整管理配置。
 	PermReferencesRead = "references:read"
-
-	// 多 Agent 委派：读取委派链；创建/撤销父 Agent -> 子 Agent 委派。
-	PermAgentsRead     = "agents:read"
-	PermAgentsDelegate = "agents:delegate"
 
 	PermEndpointsRead   = "endpoints:read"
 	PermEndpointsEnroll = "endpoints:enroll"
@@ -94,7 +90,6 @@ var allPermissions = []string{
 	PermModelsRead, PermModelsTest, PermModelsWrite,
 	PermReferencesRead,
 	PermUsersRead, PermUsersWrite,
-	PermAgentsRead, PermAgentsDelegate,
 	PermEndpointsRead, PermEndpointsEnroll, PermEndpointsUpdate, PermEndpointsRevoke,
 	PermAgentReleasesWrite,
 	PermInstallKeysWrite,
@@ -115,7 +110,6 @@ var allPermissions = []string{
 var BuiltinRoles = map[string][]string{
 	RolePlatformAdmin: allPermissions,
 	RoleSecurityAdmin: {
-		PermAgentsRead, PermAgentsDelegate,
 		PermEndpointsRead,
 		PermReferencesRead,
 		PermAssetsRead, PermAssetsContentRead, PermAssetsApprove,
@@ -128,7 +122,6 @@ var BuiltinRoles = map[string][]string{
 		PermGatewayRead, PermGatewayWrite,
 	},
 	RoleSecurityAnalyst: {
-		PermAgentsRead,
 		PermEndpointsRead,
 		PermAssetsRead, PermAssetsContentRead,
 		PermFindingsRead, PermFindingsTriage,

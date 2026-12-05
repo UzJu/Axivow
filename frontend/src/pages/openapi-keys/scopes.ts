@@ -17,8 +17,6 @@ export const SCOPE_GROUPS: ScopeGroup[] = [
       { value: 'users:read', label: '查看用户与角色' },
       { value: 'users:write', label: '管理用户与角色' },
       { value: 'references:read', label: '读取资源引用目录' },
-      { value: 'agents:read', label: '查看 Agent 委派' },
-      { value: 'agents:delegate', label: '创建与撤销 Agent 委派' },
     ],
   },
   {

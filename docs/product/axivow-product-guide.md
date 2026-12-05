@@ -156,13 +156,7 @@ AI BOM 下设五个并列入口：终端、AI Agent、Skill、MCP、AI 模型。
 
 ![运行时安全](../ux/screenshots/protection-runtime.jpg)
 
-### 8.3 Agent 委派
-
-管理父 Agent 向子 Agent 的权限子集与有效期；撤销父委派时下游同时失效。
-
-![Agent 委派](../ux/screenshots/protection-delegations.jpg)
-
-### 8.4 模型访问控制
+### 8.3 模型访问控制
 
 查看已采集的模型地址、分类、访问状态与阻断规则，并把不允许的地址加入阻断规则；策略经签名文档下发、由端点本地执行层拦截。
 

@@ -120,9 +120,8 @@ func (s *server) handleListUserReferences(w http.ResponseWriter, r *http.Request
 	writeList(w, items, next)
 }
 
-// handleListAgentReferences 汇总可以作为委派/授权主体的 Agent 标识：
-// 端点的 installation_id，以及运行时已上报的 agent_instance_id。委派和工具
-// 授权都接受这两种标识，因此同一列表同时服务两个表单。
+// handleListAgentReferences 汇总可作为 Agent 标识的两类来源：端点的
+// installation_id，以及运行时已上报的 agent_instance_id。
 func (s *server) handleListAgentReferences(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	orgID := p.User.OrganizationID
