@@ -11,6 +11,7 @@ Axivow is a unified AI security platform designed to protect agents, skills, MCP
 - **威胁检测（Threat Detection）**：发现 Prompt Injection、数据泄露和不安全交互。
 - **AI 安全网关（AI Security Gateway）**：治理可接入网关的模型请求与响应。
 - **审计与治理（Audit & Governance）**：记录事件、策略决策和交互过程，支持从开发到部署的治理。
+- **通用 Sandbox Runtime（执行能力）**：Sandbox 是平台级通用执行能力，不得只面向 Skill 检测定制；Skill 评估只是首个消费者，Agent Session、用户工作区与后续工具复用同一 Manager/Worker 契约。核心对象、协议和配置不得依赖 Skill、AssessmentRun、findings、canary 等产品字段；这些字段留在各自 adapter 与消费者证据中。
 
 Axivow 面向通用 AI Agent 安全，不是 Claude Code 专用产品。首批交付适配 Claude Code；后续可扩展 Hermes、OpenClaw 等 Agent。资产、会话、事件、策略、DLP、审计和 Backend API 必须保持 Agent 无关；产品专属发现逻辑、Hook/插件接入、事件字段和能力差异封装在各自 adapter 中。任何 Claude Code 专属事件或 Mods 细节不得成为通用领域对象的必填条件。
 

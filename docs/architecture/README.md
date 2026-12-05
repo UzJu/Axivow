@@ -9,6 +9,9 @@
 - [自托管容器部署架构](deployment.md)：Docker Compose 服务拓扑、镜像、网络/Secret 边界、升级、备份和 Skill 沙箱部署。
 - [Skill Sandbox 现状审计](sandbox-runtime-audit.md)：现有 gVisor Runner、Docker 调用点、队列/证据/API/前端/部署事实与能力缺口。
 - [Sandbox Runtime 架构设计（Docker + Kata）](sandbox-runtime-architecture.md)：Manager/Worker/Egress Gateway、三种 Sandbox 模式、状态机、隔离/网络/配额/审计、API、数据模型、前端与迁移回滚。
+- [Sandbox Runtime Phase 1 实施计划](../superpowers/plans/2026-12-05-sandbox-runtime-phase-1-foundation.md)：Manager/Worker、Task Sandbox、Kata 强制校验、执行后端切换、Sandbox 列表/详情。
+- [Sandbox Runtime Phase 2 实施计划](../superpowers/plans/2026-12-05-sandbox-runtime-phase-2-session-egress.md)：Session/Persistent、文件 API、netd、Egress Gateway、控制台文件/网络页签。
+- [Sandbox Runtime Phase 3 实施计划](../superpowers/plans/2026-12-05-sandbox-runtime-phase-3-console-acceptance.md)：Skill 检测页运行环境、Worker/Egress 页面、指标、安全/性能验收与回滚演练。
 - [首阶段功能实现细节索引](phase-1-implementation-details.md)：跨任务数据路径、共用约束及 Task 1–8 详细设计导航；每项计划各有独立实现文档。
 - [OpenClaw Adapter Hooks 契约](openclaw-adapter-hooks.md)：事件目录、桥接信封、决策输出、权限门控、安装机制与实机验证结论。
 - [DeepSeek Harness Adapter 接入契约](deepseek-harness-adapter-hooks.md)：Cordis bundle 接入、事件目录、单调 guard、fail-open/fail_closed、bundle 安装与未验证边界。
