@@ -9,8 +9,11 @@ function removeBootPlaceholder() {
   if (!root || !document.getElementById('axivow-boot')) return;
 
   // React 会先提交一层空壳容器，再渲染加载态/页面；仅凭子节点会提前移除占位。
-  // 以可见文本作为“已有内容”的判断，保证占位与页面之间没有空白帧。
-  const hasContent = () => (root.textContent?.trim().length ?? 0) > 0;
+  // 以“有可见文本且路由加载态已结束”作为内容就绪的判断：路由仍在校加载时，
+  // 启动占位继续全屏显示，避免在布局刚出现、页面内容未就绪时提前淡出。
+  const hasContent = () =>
+    (root.textContent?.trim().length ?? 0) > 0 &&
+    !root.querySelector('.axivow-route-loading');
 
   const remove = () => {
     const boot = document.getElementById('axivow-boot');
