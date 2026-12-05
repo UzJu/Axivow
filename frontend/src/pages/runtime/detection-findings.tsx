@@ -1,10 +1,24 @@
-import { ReloadOutlined } from '@ant-design/icons';
+import {
+  CheckCircleOutlined,
+  ClockCircleOutlined,
+  CloseCircleOutlined,
+  ExclamationCircleOutlined,
+  EyeOutlined,
+  MinusCircleOutlined,
+  QuestionCircleOutlined,
+  ReloadOutlined,
+  StopOutlined,
+  WarningOutlined,
+} from '@ant-design/icons';
 import { Link } from '@umijs/max';
 import {
   Alert,
   App,
   Button,
   Card,
+  Collapse,
+  Descriptions,
+  Drawer,
   Empty,
   Flex,
   Space,
@@ -12,8 +26,10 @@ import {
   Tag,
   Tooltip,
   Typography,
+  theme,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
+import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatAlertTime, severityMeta } from '@/pages/runtime/alerts/model';
 import {
@@ -58,22 +74,55 @@ type Props = {
   bare?: boolean;
 };
 
-/** 颜色是前端展示层；枚举值与标签由后端 metadata 提供。 */
-const verdictColors: Record<string, string> = {
-  malicious: 'red',
-  suspicious: 'orange',
-  benign: 'green',
-  undetermined: 'default',
+/** 颜色与图标是前端展示层；枚举值与标签由后端 metadata 提供。 */
+const verdictMeta: Record<string, { color?: string; icon: ReactNode }> = {
+  malicious: { color: 'red', icon: <CloseCircleOutlined /> },
+  suspicious: { color: 'orange', icon: <ExclamationCircleOutlined /> },
+  benign: { color: 'green', icon: <CheckCircleOutlined /> },
+  undetermined: { icon: <MinusCircleOutlined /> },
 };
 
-const statusColors: Record<string, string> = {
-  open: 'blue',
-  needs_review: 'gold',
-  confirmed: 'red',
-  false_positive: 'default',
-  insufficient_context: 'purple',
-  conflict: 'volcano',
+const statusMeta: Record<string, { color?: string; icon: ReactNode }> = {
+  open: { color: 'blue', icon: <ClockCircleOutlined /> },
+  needs_review: { color: 'gold', icon: <EyeOutlined /> },
+  confirmed: { color: 'red', icon: <CheckCircleOutlined /> },
+  false_positive: { icon: <StopOutlined /> },
+  insufficient_context: {
+    color: 'purple',
+    icon: <QuestionCircleOutlined />,
+  },
+  conflict: { color: 'volcano', icon: <WarningOutlined /> },
 };
+
+function VerdictTag({
+  value,
+  metadata,
+}: {
+  value: string;
+  metadata?: DetectionMetadata;
+}) {
+  const meta = verdictMeta[value];
+  return (
+    <Tag color={meta?.color} icon={meta?.icon}>
+      {optionLabel(metadata?.verdicts, value)}
+    </Tag>
+  );
+}
+
+function StatusTag({
+  value,
+  metadata,
+}: {
+  value: string;
+  metadata?: DetectionMetadata;
+}) {
+  const meta = statusMeta[value];
+  return (
+    <Tag color={meta?.color} icon={meta?.icon}>
+      {optionLabel(metadata?.statuses, value)}
+    </Tag>
+  );
+}
 
 function optionLabel(
   options: { value: string; label: string }[] | undefined,
@@ -92,6 +141,12 @@ function coverageLabel(
 ) {
   if (!state) return '未上报';
   return optionLabel(metadata?.coverage_states, state);
+}
+
+function coverageIcon(state?: string) {
+  if (state === 'complete') return <CheckCircleOutlined />;
+  if (state) return <ExclamationCircleOutlined />;
+  return <QuestionCircleOutlined />;
 }
 
 /** 会话列用内部 Session UUID 下钻，与 trace 路由保持一致。 */
@@ -130,6 +185,7 @@ export default function DetectionFindings({
   const [cursorMode, setCursorMode] = useState(false);
   const [total, setTotal] = useState<number>();
   const [metadata, setMetadata] = useState<DetectionMetadata>();
+  const [active, setActive] = useState<RuntimeDetectionFinding | null>(null);
   const itemsRef = useRef<RuntimeDetectionFinding[]>([]);
   const nextCursorRef = useRef<string | undefined>(undefined);
   const requestId = useRef(0);
@@ -213,6 +269,9 @@ export default function DetectionFindings({
           item.detection_id === updated.detection_id ? updated : item,
         ),
       );
+      setActive((prev) =>
+        prev?.detection_id === updated.detection_id ? updated : prev,
+      );
       message.success(status === 'confirmed' ? '已标记确认' : '已标记误报');
     } catch (cause) {
       message.error(cause instanceof Error ? cause.message : '处置失败');
@@ -264,44 +323,40 @@ export default function DetectionFindings({
     title: '检测名称',
     dataIndex: 'detection_name',
     width: 200,
-    render: (_: unknown, finding: RuntimeDetectionFinding) => (
-      <Flex vertical>
-        <Typography.Text
-          strong
-          ellipsis={{
-            tooltip:
-              finding.detection_name || finding.family_label || finding.family,
-          }}
-        >
-          {finding.detection_name || finding.family_label || finding.family}
-        </Typography.Text>
-        <Typography.Text type="secondary">
-          {finding.family_label || finding.family}
-        </Typography.Text>
-      </Flex>
-    ),
+    render: (_: unknown, finding: RuntimeDetectionFinding) => {
+      const name =
+        finding.detection_name || finding.family_label || finding.family;
+      return (
+        <Flex vertical>
+          <Tooltip title={name}>
+            <Typography.Link
+              ellipsis
+              aria-label={`查看 ${name} 详情`}
+              onClick={() => setActive(finding)}
+            >
+              {name}
+            </Typography.Link>
+          </Tooltip>
+          <Typography.Text type="secondary">
+            {finding.family_label || finding.family}
+          </Typography.Text>
+        </Flex>
+      );
+    },
   };
 
   const verdictColumn = {
     title: '结论',
     dataIndex: 'verdict',
     width: 96,
-    render: (value: string) => (
-      <Tag color={verdictColors[value] ?? 'default'}>
-        {optionLabel(metadata?.verdicts, value)}
-      </Tag>
-    ),
+    render: (value: string) => <VerdictTag value={value} metadata={metadata} />,
   };
 
   const statusColumn = {
     title: '状态',
     dataIndex: 'status',
     width: 120,
-    render: (value: string) => (
-      <Tag color={statusColors[value] ?? 'default'}>
-        {optionLabel(metadata?.statuses, value)}
-      </Tag>
-    ),
+    render: (value: string) => <StatusTag value={value} metadata={metadata} />,
   };
 
   const riskColumn = {
@@ -333,7 +388,8 @@ export default function DetectionFindings({
           }
         >
           <Tag
-            color={state === 'complete' ? 'green' : state ? 'gold' : 'default'}
+            color={state === 'complete' ? 'green' : state ? 'gold' : undefined}
+            icon={coverageIcon(state)}
           >
             {coverageLabel(state, metadata)}
           </Tag>
@@ -356,6 +412,17 @@ export default function DetectionFindings({
     render: (value: string) => <SessionCell sessionId={value} />,
   };
 
+  const detailColumn = {
+    title: '详情',
+    key: 'detail',
+    width: 70,
+    render: (_: unknown, finding: RuntimeDetectionFinding) => (
+      <Button type="link" size="small" onClick={() => setActive(finding)}>
+        详情
+      </Button>
+    ),
+  };
+
   const columns: ColumnsType<RuntimeDetectionFinding> = global
     ? [
         nameColumn,
@@ -374,6 +441,7 @@ export default function DetectionFindings({
         coverageColumn,
         sessionColumn,
         recentColumn,
+        detailColumn,
         ...triageColumn,
       ]
     : [
@@ -388,6 +456,7 @@ export default function DetectionFindings({
             `${evidenceCount(finding)} 条`,
         },
         recentColumn,
+        detailColumn,
         ...triageColumn,
       ];
 
@@ -402,7 +471,7 @@ export default function DetectionFindings({
       size="small"
       loading={loading}
       dataSource={data}
-      scroll={global ? { x: 1060 } : undefined}
+      scroll={global ? { x: 1130 } : undefined}
       tableLayout={global ? 'fixed' : undefined}
       pagination={
         global && !cursorMode
@@ -427,61 +496,6 @@ export default function DetectionFindings({
               global ? '没有符合筛选条件的检测结论。' : '尚无家族级检测结论'
             }
           />
-        ),
-      }}
-      expandable={{
-        expandedRowRender: (finding) => (
-          <Flex vertical gap="small">
-            {finding.summary ? (
-              <Typography.Paragraph style={{ marginBottom: 0 }}>
-                {finding.summary}
-              </Typography.Paragraph>
-            ) : null}
-            {finding.rationale ? (
-              <Typography.Paragraph
-                type="secondary"
-                style={{ marginBottom: 0 }}
-              >
-                {finding.rationale}
-              </Typography.Paragraph>
-            ) : null}
-            <Space wrap>
-              <Tag>家族：{finding.family_label || finding.family}</Tag>
-              <Tag>
-                覆盖：{coverageLabel(finding.coverage?.state, metadata)}
-              </Tag>
-              <Tag>置信度：{Math.round((finding.confidence ?? 0) * 100)}%</Tag>
-              <Tag>版本：{finding.version}</Tag>
-            </Space>
-            {finding.coverage?.missing?.length ? (
-              <Typography.Text type="warning">
-                缺失字段：{finding.coverage.missing.join('、')}
-              </Typography.Text>
-            ) : null}
-            {finding.coverage?.truncation_reasons?.length ? (
-              <Typography.Text type="secondary">
-                截断原因：{finding.coverage.truncation_reasons.join('、')}
-              </Typography.Text>
-            ) : null}
-            {finding.evidence?.length ? (
-              <div>
-                <Typography.Text strong>原始证据</Typography.Text>
-                <ul>
-                  {finding.evidence.map((item) => (
-                    <li key={`${item.event_id}-${item.quote}`}>
-                      <Typography.Text code>{item.event_id}</Typography.Text>{' '}
-                      <Typography.Text>{item.quote}</Typography.Text>{' '}
-                      <Tag>{item.integrity}</Tag>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ) : (
-              <Typography.Text type="secondary">
-                没有可引用的原始证据
-              </Typography.Text>
-            )}
-          </Flex>
         ),
       }}
       columns={columns}
@@ -511,6 +525,13 @@ export default function DetectionFindings({
           </Button>
         </Flex>
       ) : null}
+      <FindingDetailDrawer
+        finding={active}
+        metadata={metadata}
+        canTriage={canTriage}
+        onClose={() => setActive(null)}
+        onTriage={(finding, status) => void triage(finding, status)}
+      />
     </>
   );
 
@@ -534,5 +555,257 @@ export default function DetectionFindings({
     >
       {body}
     </Card>
+  );
+}
+
+type FindingDetailDrawerProps = {
+  finding: RuntimeDetectionFinding | null;
+  metadata?: DetectionMetadata;
+  canTriage: boolean;
+  onClose: () => void;
+  onTriage: (
+    finding: RuntimeDetectionFinding,
+    status: 'confirmed' | 'false_positive',
+  ) => void;
+};
+
+/**
+ * 检测结论详情抽屉：把长文本、覆盖缺口与原始证据从表格行中拆出，表格保
+ * 持紧凑可扫读。证据按不可信内容展示，不执行也不作为 HTML 渲染。
+ */
+function FindingDetailDrawer({
+  finding,
+  metadata,
+  canTriage,
+  onClose,
+  onTriage,
+}: FindingDetailDrawerProps) {
+  const { token } = theme.useToken();
+  const missing = finding?.coverage?.missing ?? [];
+  const truncation = finding?.coverage?.truncation_reasons ?? [];
+  const missingContext = finding?.missing_context ?? [];
+  const severity = finding ? severityMeta(finding.severity) : undefined;
+  const name = finding
+    ? finding.detection_name || finding.family_label || finding.family
+    : '检测结论详情';
+
+  return (
+    <Drawer
+      open={Boolean(finding)}
+      onClose={onClose}
+      size={680}
+      destroyOnHidden
+      title={
+        finding ? (
+          <Flex vertical gap={2}>
+            <span style={{ fontSize: 16, fontWeight: 600 }}>{name}</span>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {finding.family_label || finding.family} · {finding.detection_id}
+            </Typography.Text>
+          </Flex>
+        ) : (
+          name
+        )
+      }
+      footer={
+        finding && canTriage ? (
+          <Flex justify="flex-end" gap={8}>
+            <Button
+              disabled={finding.status === 'false_positive'}
+              onClick={() => onTriage(finding, 'false_positive')}
+            >
+              标记误报
+            </Button>
+            <Button
+              type="primary"
+              disabled={finding.status === 'confirmed'}
+              onClick={() => onTriage(finding, 'confirmed')}
+            >
+              确认结论
+            </Button>
+          </Flex>
+        ) : null
+      }
+    >
+      {finding ? (
+        <Flex vertical gap={20}>
+          <Flex gap={6} wrap align="center">
+            <VerdictTag value={finding.verdict} metadata={metadata} />
+            <Tag color={severity?.color} icon={<WarningOutlined />}>
+              {severity?.label}
+            </Tag>
+            <StatusTag value={finding.status} metadata={metadata} />
+          </Flex>
+
+          <Descriptions
+            size="small"
+            bordered
+            column={{ xs: 1, md: 2 }}
+            items={[
+              {
+                key: 'risk',
+                label: '风险分',
+                children: `${finding.risk_score} / 100`,
+              },
+              {
+                key: 'confidence',
+                label: '模型置信度',
+                children: `${Math.round((finding.confidence ?? 0) * 100)}%`,
+              },
+              {
+                key: 'coverage',
+                label: '覆盖',
+                children: coverageLabel(finding.coverage?.state, metadata),
+              },
+              {
+                key: 'version',
+                label: '检测版本',
+                children: `v${finding.version}`,
+              },
+              {
+                key: 'first',
+                label: '首次发现',
+                children: formatAlertTime(finding.first_seen),
+              },
+              {
+                key: 'last',
+                label: '最近发现',
+                children: formatAlertTime(finding.last_seen),
+              },
+              {
+                key: 'session',
+                label: '会话',
+                span: 2,
+                children: <SessionCell sessionId={finding.session_id} />,
+              },
+            ]}
+          />
+
+          {finding.summary ? (
+            <div>
+              <Typography.Text strong>研判摘要</Typography.Text>
+              <Typography.Paragraph style={{ margin: '6px 0 0' }}>
+                {finding.summary}
+              </Typography.Paragraph>
+            </div>
+          ) : null}
+
+          {finding.rationale ? (
+            <div>
+              <Typography.Text strong>判定理由</Typography.Text>
+              <Typography.Paragraph
+                type="secondary"
+                style={{ margin: '6px 0 0' }}
+              >
+                {finding.rationale}
+              </Typography.Paragraph>
+            </div>
+          ) : null}
+
+          {missing.length || truncation.length || missingContext.length ? (
+            <div>
+              <Typography.Text strong>覆盖缺口</Typography.Text>
+              <Flex vertical gap={8} style={{ marginTop: 8 }}>
+                {missing.length ? (
+                  <Collapse
+                    size="small"
+                    defaultActiveKey={
+                      missing.length <= 8 ? ['missing'] : undefined
+                    }
+                    items={[
+                      {
+                        key: 'missing',
+                        label: `缺失字段（${missing.length}）`,
+                        children: (
+                          <Flex gap={4} wrap>
+                            {missing.map((field) => (
+                              <Tag key={field} color="gold">
+                                {field}
+                              </Tag>
+                            ))}
+                          </Flex>
+                        ),
+                      },
+                    ]}
+                  />
+                ) : null}
+                {truncation.length ? (
+                  <Flex gap={4} wrap align="center">
+                    <Typography.Text type="secondary">
+                      截断原因：
+                    </Typography.Text>
+                    {truncation.map((reason) => (
+                      <Tag key={reason}>{reason}</Tag>
+                    ))}
+                  </Flex>
+                ) : null}
+                {missingContext.length ? (
+                  <Flex gap={4} wrap align="center">
+                    <Typography.Text type="secondary">
+                      缺失上下文：
+                    </Typography.Text>
+                    {missingContext.map((item) => (
+                      <Tag key={item} color="volcano">
+                        {item}
+                      </Tag>
+                    ))}
+                  </Flex>
+                ) : null}
+              </Flex>
+            </div>
+          ) : null}
+
+          <div>
+            <Typography.Text strong>原始证据</Typography.Text>
+            <Typography.Paragraph
+              type="secondary"
+              style={{ margin: '2px 0 8px', fontSize: 12 }}
+            >
+              来自运行时事件的原始文本，属于不可信内容，仅用于核对。
+            </Typography.Paragraph>
+            {finding.evidence?.length ? (
+              <Flex vertical gap={8}>
+                {finding.evidence.map((item) => (
+                  <Card
+                    key={`${item.event_id}-${item.quote}`}
+                    size="small"
+                    variant="outlined"
+                    styles={{ body: { padding: 12 } }}
+                  >
+                    <Flex vertical gap={6}>
+                      <Flex justify="space-between" gap={8} wrap align="center">
+                        <Typography.Text
+                          code
+                          copyable={{ text: item.event_id }}
+                          style={{ fontSize: 12 }}
+                        >
+                          {item.event_id}
+                        </Typography.Text>
+                        <Tag>{item.integrity}</Tag>
+                      </Flex>
+                      <Typography.Paragraph
+                        style={{
+                          margin: 0,
+                          fontFamily: token.fontFamilyCode,
+                          fontSize: 12,
+                          whiteSpace: 'pre-wrap',
+                          wordBreak: 'break-word',
+                        }}
+                      >
+                        {item.quote}
+                      </Typography.Paragraph>
+                    </Flex>
+                  </Card>
+                ))}
+              </Flex>
+            ) : (
+              <Typography.Text type="secondary">
+                没有可引用的原始证据。
+              </Typography.Text>
+            )}
+          </div>
+        </Flex>
+      ) : null}
+    </Drawer>
   );
 }

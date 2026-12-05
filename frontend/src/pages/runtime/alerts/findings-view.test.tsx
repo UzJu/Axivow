@@ -129,6 +129,16 @@ describe('RuntimeDetectionFindingsView', () => {
     expect(params.get('q')).toBe('凭据');
   });
 
+  it('opens the finding detail drawer with coverage and evidence', async () => {
+    await renderView();
+
+    await page.getByText('读取凭据并外传').click();
+
+    await expect.element(page.getByText('研判摘要')).toBeVisible();
+    await expect.element(page.getByText('缺失字段（1）')).toBeVisible();
+    await expect.element(page.getByText('cat ~/.ssh/id_rsa')).toBeVisible();
+  });
+
   it('keeps the view read-only without runtime:triage', async () => {
     await renderView();
 
