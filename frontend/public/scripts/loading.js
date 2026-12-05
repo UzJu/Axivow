@@ -1,12 +1,16 @@
 /**
- * loading 占位
- * 解决首次加载时白屏的问题
+ * 首屏加载占位
+ * 在 umi.js 执行、React 挂载前展示 Axivow 品牌启动页，避免刷新时白屏。
+ *
+ * 占位挂在 body 上而不是 #root 里：React 挂载时会清空 #root，若占位在其内部，
+ * 会被提前移除并露出空白，随后路由加载态再出现，形成“两次加载”的割裂感。
+ * 样式注入到 head 并保留，src/loading.tsx 复用同一套 .axv-boot 视觉。
  */
 (() => {
-  const _root = document.querySelector('#root');
-  if (_root && _root.innerHTML === '') {
-    _root.innerHTML = `
-      <style>
+  const STYLE_ID = 'axivow-boot-style';
+  const BOOT_ID = 'axivow-boot';
+
+  const STYLE = `
         html,
         body,
         #root {
@@ -14,189 +18,269 @@
           margin: 0;
           padding: 0;
         }
-        #root {
-          background-repeat: no-repeat;
-          background-size: 100% auto;
-        }
 
-        .loading-title {
-          font-size: 1.1rem;
-        }
-
-        .loading-sub-title {
-          margin-top: 20px;
-          font-size: 1rem;
-          color: #888;
-        }
-
-        .page-loading-warp {
+        .axv-boot {
+          position: fixed;
+          inset: 0;
+          z-index: 9999;
           display: flex;
           align-items: center;
           justify-content: center;
-          padding: 26px;
+          overflow: hidden;
+          color: #0b1633;
+          background-color: #f6f8fc;
+          background-image:
+            radial-gradient(640px 360px at 50% 42%, rgba(76, 141, 255, 0.14), transparent 72%),
+            linear-gradient(rgba(16, 36, 78, 0.05) 1px, transparent 1px),
+            linear-gradient(90deg, rgba(16, 36, 78, 0.05) 1px, transparent 1px);
+          background-size: auto, 44px 44px, 44px 44px;
+          font-family:
+            AlibabaSans, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+            'Helvetica Neue', Arial, sans-serif;
+          -webkit-font-smoothing: antialiased;
         }
-        .ant-spin {
+
+        .axv-boot__scan {
           position: absolute;
-          display: none;
-          -webkit-box-sizing: border-box;
-          box-sizing: border-box;
-          margin: 0;
-          padding: 0;
-          color: rgba(0, 0, 0, 0.65);
-          color: #1890ff;
-          font-size: 14px;
-          font-variant: tabular-nums;
-          line-height: 1.5;
-          text-align: center;
-          list-style: none;
-          opacity: 0;
-          -webkit-transition: -webkit-transform 0.3s
-            cubic-bezier(0.78, 0.14, 0.15, 0.86);
-          transition: -webkit-transform 0.3s
-            cubic-bezier(0.78, 0.14, 0.15, 0.86);
-          transition: transform 0.3s cubic-bezier(0.78, 0.14, 0.15, 0.86);
-          transition: transform 0.3s cubic-bezier(0.78, 0.14, 0.15, 0.86),
-            -webkit-transform 0.3s cubic-bezier(0.78, 0.14, 0.15, 0.86);
-          -webkit-font-feature-settings: "tnum";
-          font-feature-settings: "tnum";
+          top: -20%;
+          left: 0;
+          width: 100%;
+          height: 1px;
+          pointer-events: none;
+          background: linear-gradient(
+            90deg,
+            transparent,
+            rgba(76, 141, 255, 0.55),
+            transparent
+          );
+          box-shadow: 0 0 24px 6px rgba(76, 141, 255, 0.16);
+          animation: axv-scan 4.2s ease-in-out infinite;
         }
 
-        .ant-spin-spinning {
-          position: static;
-          display: inline-block;
-          opacity: 1;
-        }
-
-        .ant-spin-dot {
+        .axv-boot__core {
           position: relative;
-          display: inline-block;
-          width: 20px;
-          height: 20px;
-          font-size: 20px;
+          z-index: 1;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          text-align: center;
+          animation: axv-rise 0.55s cubic-bezier(0.22, 0.61, 0.36, 1) both;
         }
 
-        .ant-spin-dot-item {
+        .axv-boot__brand {
+          display: flex;
+          align-items: center;
+          gap: 14px;
+        }
+
+        .axv-boot__mark {
+          width: 46px;
+          height: 46px;
+          border-radius: 12px;
+          box-shadow:
+            0 0 0 1px rgba(76, 141, 255, 0.32),
+            0 12px 32px rgba(37, 99, 235, 0.26);
+        }
+
+        .axv-boot__name {
+          font-size: 22px;
+          font-weight: 600;
+          line-height: 1;
+          letter-spacing: -0.01em;
+        }
+
+        /* letter-spacing 会在末尾留出空隙，text-indent 抵消后保持视觉居中。 */
+        .axv-boot__eyebrow {
+          margin: 16px 0 0;
+          font-size: 10px;
+          font-weight: 600;
+          letter-spacing: 0.32em;
+          text-indent: 0.32em;
+          color: #5b8cff;
+        }
+
+        .axv-boot__track {
+          position: relative;
+          width: 200px;
+          height: 2px;
+          margin-top: 30px;
+          overflow: hidden;
+          border-radius: 999px;
+          background: rgba(11, 22, 51, 0.12);
+        }
+
+        .axv-boot__bar {
           position: absolute;
-          display: block;
-          width: 9px;
-          height: 9px;
-          background-color: #1890ff;
-          border-radius: 100%;
-          -webkit-transform: scale(0.75);
-          -ms-transform: scale(0.75);
-          transform: scale(0.75);
-          -webkit-transform-origin: 50% 50%;
-          -ms-transform-origin: 50% 50%;
-          transform-origin: 50% 50%;
-          opacity: 0.3;
-          -webkit-animation: antspinmove 1s infinite linear alternate;
-          animation: antSpinMove 1s infinite linear alternate;
-        }
-
-        .ant-spin-dot-item:nth-child(1) {
           top: 0;
           left: 0;
+          width: 45%;
+          height: 100%;
+          border-radius: inherit;
+          background: linear-gradient(90deg, rgba(59, 130, 246, 0) 0%, #3b82f6 45%, #2dd4bf 100%);
+          animation: axv-slide 1.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
         }
 
-        .ant-spin-dot-item:nth-child(2) {
-          top: 0;
-          right: 0;
-          -webkit-animation-delay: 0.4s;
-          animation-delay: 0.4s;
+        .axv-boot__status {
+          margin: 14px 0 0;
+          font-size: 12px;
+          letter-spacing: 0.06em;
+          color: #6b7a99;
         }
 
-        .ant-spin-dot-item:nth-child(3) {
-          right: 0;
-          bottom: 0;
-          -webkit-animation-delay: 0.8s;
-          animation-delay: 0.8s;
+        html[data-theme='dark'] .axv-boot {
+          color: #fff;
+          background-color: #0a1226;
+          background-image:
+            radial-gradient(640px 360px at 50% 42%, rgba(76, 141, 255, 0.22), transparent 72%),
+            linear-gradient(rgba(125, 180, 255, 0.07) 1px, transparent 1px),
+            linear-gradient(90deg, rgba(125, 180, 255, 0.07) 1px, transparent 1px);
         }
 
-        .ant-spin-dot-item:nth-child(4) {
-          bottom: 0;
-          left: 0;
-          -webkit-animation-delay: 1.2s;
-          animation-delay: 1.2s;
+        html[data-theme='dark'] .axv-boot__mark {
+          box-shadow:
+            0 0 0 1px rgba(125, 180, 255, 0.35),
+            0 12px 32px rgba(37, 99, 235, 0.4);
         }
 
-        .ant-spin-dot-spin {
-          -webkit-transform: rotate(45deg);
-          -ms-transform: rotate(45deg);
-          transform: rotate(45deg);
-          -webkit-animation: antrotate 1.2s infinite linear;
-          animation: antRotate 1.2s infinite linear;
+        html[data-theme='dark'] .axv-boot__eyebrow {
+          color: #7db4ff;
         }
 
-        .ant-spin-lg .ant-spin-dot {
-          width: 32px;
-          height: 32px;
-          font-size: 32px;
+        html[data-theme='dark'] .axv-boot__track {
+          background: rgba(255, 255, 255, 0.14);
         }
 
-        .ant-spin-lg .ant-spin-dot i {
-          width: 14px;
-          height: 14px;
+        html[data-theme='dark'] .axv-boot__status {
+          color: rgba(255, 255, 255, 0.55);
         }
 
-        @media all and (-ms-high-contrast: none), (-ms-high-contrast: active) {
-          .ant-spin-blur {
-            background: #fff;
-            opacity: 0.5;
+        html[data-theme='dark'] .axv-boot__scan {
+          background: linear-gradient(
+            90deg,
+            transparent,
+            rgba(125, 180, 255, 0.6),
+            transparent
+          );
+          box-shadow: 0 0 24px 6px rgba(125, 180, 255, 0.2);
+        }
+
+        @keyframes axv-rise {
+          from {
+            opacity: 0;
+            transform: translateY(12px);
           }
-        }
-
-        @-webkit-keyframes antSpinMove {
           to {
             opacity: 1;
+            transform: none;
           }
         }
 
-        @keyframes antSpinMove {
-          to {
+        @keyframes axv-scan {
+          from {
+            transform: translateY(0);
+            opacity: 0;
+          }
+          12% {
             opacity: 1;
           }
-        }
-
-        @-webkit-keyframes antRotate {
+          80% {
+            opacity: 1;
+          }
           to {
-            -webkit-transform: rotate(405deg);
-            transform: rotate(405deg);
+            transform: translateY(130vh);
+            opacity: 0;
           }
         }
 
-        @keyframes antRotate {
+        @keyframes axv-slide {
+          from {
+            transform: translateX(-110%);
+          }
           to {
-            -webkit-transform: rotate(405deg);
-            transform: rotate(405deg);
+            transform: translateX(260%);
           }
         }
-      </style>
 
-      <div style="
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        height: 100%;
-        min-height: 362px;
-      ">
-        <div class="page-loading-warp">
-          <div class="ant-spin ant-spin-lg ant-spin-spinning">
-            <span class="ant-spin-dot ant-spin-dot-spin">
-              <i class="ant-spin-dot-item"></i>
-              <i class="ant-spin-dot-item"></i>
-              <i class="ant-spin-dot-item"></i>
-              <i class="ant-spin-dot-item"></i>
-            </span>
+        @media (prefers-reduced-motion: reduce) {
+          .axv-boot__scan {
+            display: none;
+          }
+
+          .axv-boot__core {
+            animation: none;
+          }
+
+          .axv-boot__bar {
+            width: 100%;
+            opacity: 0.45;
+            transform: none;
+            animation: none;
+          }
+        }
+  `;
+
+  const MARKUP = `
+        <div class="axv-boot__scan" aria-hidden="true"></div>
+        <div class="axv-boot__core">
+          <div class="axv-boot__brand">
+            <img
+              class="axv-boot__mark"
+              src="/logo-mark.webp"
+              alt=""
+              width="46"
+              height="46"
+            />
+            <span class="axv-boot__name">Axivow</span>
           </div>
+          <p class="axv-boot__eyebrow">AI AGENT SECURITY</p>
+          <div class="axv-boot__track" aria-hidden="true">
+            <span class="axv-boot__bar"></span>
+          </div>
+          <p class="axv-boot__status">正在加载控制台…</p>
         </div>
-        <div class="loading-title">
-          正在加载资源
-        </div>
-        <div class="loading-sub-title">
-          初次加载资源可能需要较多时间 请耐心等待
-        </div>
-      </div>
-    `;
+  `;
+
+  const mount = () => {
+    if (!document.body) {
+      return 'pending';
+    }
+    if (document.getElementById(BOOT_ID)) {
+      return 'done';
+    }
+    // 应用已经渲染出内容时不再展示占位，避免覆盖可用页面。
+    const root = document.querySelector('#root');
+    if (root && root.innerHTML !== '') {
+      return 'done';
+    }
+
+    if (!document.getElementById(STYLE_ID)) {
+      const style = document.createElement('style');
+      style.id = STYLE_ID;
+      style.textContent = STYLE;
+      document.head.appendChild(style);
+    }
+
+    const boot = document.createElement('div');
+    boot.id = BOOT_ID;
+    boot.className = 'axv-boot';
+    boot.setAttribute('role', 'status');
+    boot.setAttribute('aria-live', 'polite');
+    boot.innerHTML = MARKUP;
+    document.body.appendChild(boot);
+    return 'done';
+  };
+
+  // 异步脚本可能先于 <body> 执行；umi.js 又是同步脚本，会推迟 DOMContentLoaded。
+  // 因此不依赖 DOMContentLoaded，而是等 body 出现后再挂载。
+  if (mount() === 'pending') {
+    const observer = new MutationObserver(() => {
+      if (mount() !== 'pending') {
+        observer.disconnect();
+      }
+    });
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+    });
   }
 })();
