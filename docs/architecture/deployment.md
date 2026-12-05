@@ -92,19 +92,19 @@ Gateway 另有 `gateway-state` 卷保存 Bundle 等运行状态。
 
 ## 沙箱信任边界
 
-Skill、Agent 及其依赖都视为不可信。生产评测运行在专用 Linux KVM 节点上，由 Docker Engine + Kata Containers（QEMU/KVM）创建独立微虚拟机沙箱；每个 Task/Session 拥有独立 Guest 内核，默认无网络、无宿主机敏感挂载、有限资源，结束即销毁。节点 Docker Engine 控制权属于高权限边界，只由该节点的 `axivow-sandbox-worker` 持有；不得把 `/var/run/docker.sock` 暴露给 API、Backend Worker、Manager、Gateway 或一般业务容器。普通 `runc` 容器和 gVisor 不再是执行路径；Kata/KVM 校验失败时 Worker 标记 `unavailable`，不降级运行。需在不同 Linux 内核/发行版上执行兼容性与逃逸测试后，才可对沙箱能力作生产承诺。
+Skill、Agent 及其依赖都视为不可信。不可信工作负载（Skill 评估、Agent Session、用户工作区等）运行在专用 Linux KVM 节点上，由 Docker Engine + Kata Containers（QEMU/KVM）创建独立微虚拟机沙箱；每个 Task/Session 拥有独立 Guest 内核，默认无网络、无宿主机敏感挂载、有限资源，结束即销毁。节点 Docker Engine 控制权属于高权限边界，只由该节点的 `axivow-sandbox-worker` 持有；不得把 `/var/run/docker.sock` 暴露给 API、Backend Worker、Manager、Gateway 或一般业务容器。普通 `runc` 容器和 gVisor 不再是执行路径；Kata/KVM 校验失败时 Worker 标记 `unavailable`，不降级运行。需在不同 Linux 内核/发行版上执行兼容性与逃逸测试后，才可对沙箱能力作生产承诺。
 
-## Skill 沙箱运行时与容量
+## Sandbox Runtime 运行时与容量
 
 - `axivow-sandbox-manager`：`sandbox` schema 唯一写者，负责生命周期状态机、调度、心跳与对账；不执行容器，不访问 Docker。
 - `axivow-sandbox-worker`：部署在已预装 Docker + Kata + `/dev/kvm` 的节点；启动时校验 Docker 版本、`kata` runtime 注册、自检容器 Guest Kernel 与 `/dev/kvm`，任一项失败拒绝启动。Worker 只接受 Manager 的 mTLS 请求。
-- Backend 固定通过 `sandbox.manager` 调用 Manager；不存在 `sandbox.executor`，也没有旧 Runner 回退路径。配置包含 `manager.url`、`ca_file`、`cert_file`、`key_file`、`timeout_seconds` 与 `eval_revision`。
-- 节点准备在交付时完成：`deployments/sandbox-node/` 提供 preflight、Kata 安装、`daemon.json` 样例与 systemd 单元；不在首次任务时安装或切换 runtime。
-- 横向扩容：按同一流程新增 Worker 节点并注册 `task/session/persistent/egress` 能力；Manager 自动纳入调度，Backend 配置不变。容量为所有在线 Worker `max_sandboxes` 之和，Manager 按能力与剩余容量调度。
+- Backend 固定通过 `sandbox.manager` 调用 Manager；不存在 `sandbox.executor`，也没有旧 Runner 回退路径。配置包含 `manager.url`、`ca_file`、`cert_file`、`key_file`、`timeout_seconds` 与 `eval_revision`。Manager/Worker 的内部 mTLS 证书由同一 CA 签发并同时包含 `serverAuth`、`clientAuth` EKU。
+- 节点准备在交付时完成：`deployments/sandbox-node/` 提供 preflight、Kata 安装、`daemon.json` 样例与 systemd 单元；不在首次任务时安装或切换 runtime。Worker 以 root 运行（Docker、XFS quota 与 workspace chown 需要），节点必须专用；容器内仍固定 `--user=1000:1000`。
+- 横向扩容：按同一流程新增 Worker 节点；Worker 启动后向 Manager 自注册并心跳，Manager 自动纳入调度，不需要静态节点清单或修改 Backend 配置。容量为所有在线 Worker `max_sandboxes` 之和，Manager 按能力与剩余容量调度。
 - 单沙箱限制由 Manager 下发、Worker 强制：CPU、内存、PID、执行时长与磁盘配额；Task 使用 tmpfs，Session/Persistent 使用 XFS project quota 工作区。
 - 评估证据仍写 `sandbox_tasks` / `sandbox_runs`；Sandbox 生命周期、执行与网络事件写入 `sandbox` schema，由 Manager 管理。`sandbox_runs` 读取接口与保留策略不变。
 - 镜像必须固定 `@sha256` digest；修改 Harness、场景或采集脚本后递增 `sandbox.eval_revision` 并重建镜像。
-- Runner 运维、故障处理与升级/回滚见 [`docs/operations/sandbox-runner.md`](../operations/sandbox-runner.md)；Manager/Worker 运维手册随 Sandbox Runtime Phase 1 交付。
+- 运维、故障处理、升级/回滚与横向扩容见 [`docs/operations/sandbox-runtime.md`](../operations/sandbox-runtime.md)。
 
 ## 决策依据
 
