@@ -35,7 +35,7 @@
 scripts/vm-bypass-redteam.sh \
   --vm-host 10.211.55.9 \
   --backend-http http://192.168.1.253:8000 \
-  --backend-grpc 192.168.1.253:9443 \
+  --backend-grpc 192.168.1.253:9444 \
   --admin-backend-http http://127.0.0.1:8080 \
   --enroll-code-file /path/to/enroll.json \
   --admin-password-file /path/to/admin-password \

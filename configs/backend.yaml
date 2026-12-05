@@ -2,7 +2,7 @@
 # 管理 API 与 Agent 注册/Skill 上传共用同一 HTTP 监听；Agent 请求由每 Agent
 # 的 Bearer 令牌保护，不再使用 CA 或客户端证书。
 http_addr: "0.0.0.0:8080"
-grpc_addr: "0.0.0.0:9443"
+grpc_addr: "0.0.0.0:9444"
 grpc_tls:
   # 可选：为 Agent 控制流启用服务端 TLS。非回环部署应启用；Agent 侧配置
   # backend.grpc_tls.enabled=true 并信任同一证书。
@@ -59,7 +59,7 @@ agent_rollout:
   advance_interval_seconds: 300
 agent_releases:
   # 部署提供的发布目录，由 scripts/package-agent.sh 或发布流水线生成制品与 release-index.yaml。
-  dir: "agent-releases"
+  dir: "../agent-releases"
   # 控制台上传发布包的可写目录。省略时写入 dir（要求 dir 可写，仅适合本地开发）；
   # 容器部署应配置独立可写卷，与只读的 dir 分开。
   # uploads_dir: "agent-release-uploads"
