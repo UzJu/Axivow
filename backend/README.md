@@ -16,10 +16,11 @@ Backend 治理通用 AI Agent 资产与运行时数据。首批客户端接入 C
 
 ## 当前状态
 
-- REST API 与 Agent gRPC 服务均已实现并由 `cmd/axivow-backend` 启动；gRPC 承载心跳、事件流与 ACK、资产快照、策略分发、控制命令/Kill Switch、远程升级和同步研判。
+- REST API 与 Agent gRPC 服务均已实现并由 `cmd/axivow-backend` 启动；gRPC 承载心跳、事件流与 ACK、资产快照、策略分发、控制命令/Kill Switch、远程升级和同步研判。空库启动时幂等 bootstrap 单组织、内置角色与管理员 `admin/123456`（首次登录强制改密）。
 - PostgreSQL 持久化使用 pgx + 手写参数化查询；Schema 由 `migrations/` 的 goose 迁移在 API/Worker 启动时应用，没有独立 Migrator 服务。
-- 异步任务由 `cmd/axivow-worker` 消费，队列基于 PostgreSQL 租约（`FOR UPDATE SKIP LOCKED`），未引入 River 等外部队列。
+- 异步任务由 `cmd/axivow-worker` 消费，队列基于 PostgreSQL 租约（`FOR UPDATE SKIP LOCKED`），未引入 River 等外部队列。Worker 任务覆盖快速阶段评估、沙箱编排、评估 Sweeper 与回填、保留期清理、控制动作过期、灰度自动推进与 offer 补物化、审计导出/保留、运行时研判和会话记忆摘要。
 - 已实现身份/RBAC、端点与设备组、资产/AI BOM、Skill 内容上传与静态/AI/沙箱评估、Session/Trace、策略签名与分发、Kill Switch、审计，以及 Gateway P0–P3。
+- Gateway 的保留期默认值、trace 分区维护、服务令牌拆分与审计写入路径见 [Gateway Runbook](../docs/operations/gateway-runbook.md)。
 - `deployments/docker/compose.yaml` 编排 postgres、api、worker、web；`compose.gateway.yaml` 以 Compose profile 启动可选 Gateway；沙箱 Runner 部署在独立隔离主机。
 
 ## 快速开始
@@ -40,4 +41,4 @@ docker compose -p axivow -f deployments/docker/compose.yaml -f deployments/docke
 
 `configs/gateway.yaml` 是独立/生产部署示例，要求在 `/etc/axivow` 下预置 TLS 证书、`bundle.pub` 与 secret 文件后才可运行；仓库示例环境不具备这些文件。Compose 使用 `deployments/docker/gateway.yaml`（`controlPlane.baseURL` 指向 `http://api:8080`），启动前置条件见 [`deployments/docker/README.md`](../deployments/docker/README.md)。
 
-配置只经 `--config` 指定的严格校验 YAML 加载，禁止环境变量注入。测试数据库需 `axivow_test`、`axivow_test_app`、`axivow_test_http`。
+配置只经 `--config` 指定的严格校验 YAML 加载，禁止环境变量注入。测试数据库需 `axivow_test`、`axivow_test_app`、`axivow_test_http`、`axivow_test_agentgrpc`。

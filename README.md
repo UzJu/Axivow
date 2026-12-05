@@ -35,4 +35,4 @@ bash scripts/deploy-local.sh --down
 
 Control Plane 的目标容器拓扑、镜像基线、网络边界、Secret、升级与备份流程见[自托管容器部署架构](docs/architecture/deployment.md)。`deployments/docker/` 提供可运行的 Compose 编排，本地一键启动（自动生成缺失 secret）执行 `bash scripts/deploy-local.sh`，细节见 [deployments/docker/README.md](deployments/docker/README.md)。
 
-首阶段目标与实施记录见[范围设计](docs/product/phase-1-development-design.md)、[首阶段开发计划](docs/superpowers/plans/2026-10-31-axivow-phase-1-implementation-plan.md)和[首阶段功能实现细节](docs/architecture/phase-1-implementation-details.md)；当前实际能力以代码和模块 `CLAUDE.md` 为准。
+首阶段目标与实施记录见[范围设计](docs/product/phase-1-development-design.md)、[首阶段开发计划](docs/superpowers/plans/2026-10-31-axivow-phase-1-implementation-plan.md)和[首阶段功能实现细节](docs/architecture/phase-1-implementation-details.md)；当前实际能力以代码和各模块 README 的当前状态段为准。

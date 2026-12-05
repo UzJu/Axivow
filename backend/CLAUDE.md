@@ -75,19 +75,15 @@
 - `agent_rollout_paused{reason}` 的标签有界：只有系统写入的 `failure_threshold_exceeded`、`window_elapsed` 保留原值，管理员自定义备注、空串和其他值一律合并为 `manual`；`pause_reason` 是用户可控文本，绝不能原样写入无认证的指标出口。所有标签值经 Prometheus 文本格式转义（反斜杠、双引号、换行）。
 - 该端点仅供指标抓取，生产必须由 NGINX 等反向代理限制为运维网段可访问；不在应用层新增匿名权限模型。失败率暂停的唯一告警出口仍是 Worker 的 WARN 日志 + `agent.rollout.pause` 审计 + `agent_rollout_paused{reason="failure_threshold_exceeded"}` 指标；仓库不内置 Webhook/邮件发送。
 
-## 当前实现状态
+## 实现与运行约束
 
-- `cmd/axivow-backend` 启动管理 HTTP API 与 Agent gRPC 服务；启动时对 PostgreSQL 执行 goose 迁移（`backend/migrations/`）并在空库上幂等 bootstrap 单组织 + 内置角色 + 管理员 `admin/123456`（首次登录强制改密）。`/healthz` 与 `/api/v1/health` 仅返回进程存活，不得作为数据库可用或 Agent 服务就绪的探针。
-- `cmd/axivow-worker` 已消费异步任务：快速阶段评估、沙箱任务编排、评估 Sweeper 与存量回填、保留期清理、控制动作过期、Agent 灰度自动推进与 offer 补物化、审计导出/保留、运行时研判和会话记忆摘要。Worker 与 API 共用 `backend.yaml`（见“配置与协作约束”）。（审计完整性巡检在 API 进程内运行。）
-- 已实现身份/RBAC（本地账号、bcrypt、会话/CSRF、登录限流、内置角色与组织级自定义角色、按数据库角色权限判定、组织作用域）、端点与设备组清单、资产/AI BOM、Skill 内容版本上传、静态/AI/沙箱评估与 findings、Session/Trace、策略签名与分发、Kill Switch、审计与导出、Agent 发布/升级/灰度，以及 Gateway P0–P3。领域逻辑在 `internal/identity`、`internal/inventory`、`internal/assessment`、`internal/runtime`、`internal/policy`、`internal/audit`、`internal/gateway`，持久化在 `internal/storage/postgres`（pgx + 手写参数化查询 + goose 迁移），HTTP 在 `internal/transport/http`。
-- `internal/transport/agentgrpc/` 已实现 Agent gRPC 双向流并由 `internal/app` 装配：Bearer 鉴权、心跳/注销、事件流与 ACK、资产快照、策略快照下发、控制命令（含 Kill Switch）、远程升级/灰度 offer、出站策略与能力协商、同步研判。异步队列基于 PostgreSQL 租约（`FOR UPDATE SKIP LOCKED`），未引入 River 等外部队列。
-- `api/proto/axivow/agent/v1/` 为协议源，`api/gen/agent/v1/` 为已生成的 Go 代码（不得手工编辑）；`api/openapi/axivow.yaml` 是管理 API 契约源，HTTP handler 手写。
-- Gateway 控制面补充：Key/路由/Provider 变更通过 `/api/v1/gateway/policy/status` 暴露 dirty 状态；Key 创建/禁用自动发布，路由/Provider 需显式发布；`/policy/revisions` 与 `/policy/rollback` 提供历史查询和回滚；Bundle ETag 使用内容哈希，发布版本以组织内 `MAX(version)+1` 为基线。
-- Gateway 保留期：`gateway.request_log_retention_days`（默认 7）、`gateway.audit_retention_days`（90）、`gateway.trace_retention_days`（90）与 `gateway.trace_content_retention_days`（7）；API 启动及每小时清理行级数据，启动及每 24 小时创建未来 7 天 trace 分区、回填 default 分区并 DROP 过期分区。
-- Gateway 敏感数据：请求记录与 trace 正文读取需要 `gateway:body_read`（默认仅 platform_admin），每次读取写唯一审计；Provider 凭证、trace 正文、请求记录使用 v2 AAD 密文（旧密文仍可读，建议离线重加密）；`/api/v1/gateway/audit/ingest` 已移除，审计写入只走服务令牌 ingest。
-- Gateway 服务令牌可按端点拆分：Backend `gateway.bundle_token_file` / `credential_token_file` / `ingest_token_file`，网关 `controlPlane.bundleTokenFile` / `credentialTokenFile` / `ingestTokenFile`；为空回退 `token_file`/`tokenFile`，配置后对应文件缺失或为空启动失败。
-- 部署资产：`deployments/docker/Dockerfile.backend`、`compose.yaml`（postgres/api/worker/web）、`compose.gateway.yaml`（可选 gateway profile）、`Dockerfile.frontend`；沙箱 Runner 是独立入口 `cmd/axivow-sandbox-runner`，部署在隔离主机。
-- 本地命令：`go run ./backend/cmd/axivow-backend --config configs/backend.yaml`（需本地 PostgreSQL 与 `configs/secrets/postgres-password`）；Worker 和 Gateway 分别用 `go run ./backend/cmd/axivow-worker --config configs/backend.yaml`、`go run ./backend/cmd/axivow-gateway --config configs/gateway.yaml`。测试 `go test ./backend/internal/...` 需要测试库 `axivow_test`、`axivow_test_app`、`axivow_test_http`、`axivow_test_agentgrpc`。新增 HTTP 路由时继续放在 transport 层并通过 app 装配。
+- 实现状态、入口清单与配置默认值见 [`README.md`](README.md) 的当前状态段；本节只保留跨实现长期有效的约束。
+- `/healthz` 与 `/api/v1/health` 仅返回进程存活，不得作为数据库可用或 Agent 服务就绪的探针。
+- 异步队列必须基于 PostgreSQL 租约（`FOR UPDATE SKIP LOCKED`），不引入 River 等外部队列。
+- `api/proto/axivow/agent/v1/` 为协议源，`api/gen/agent/v1/` 为生成代码（不得手工编辑）；`api/openapi/axivow.yaml` 是管理 API 契约源，HTTP handler 手写；新增 HTTP 路由必须放在 transport 层并通过 app 装配。
+- Gateway 控制面：Key 创建/禁用自动发布，路由/Provider 必须显式发布；`/policy/revisions` 与 `/policy/rollback` 提供历史查询与回滚；Bundle ETag 必须使用内容哈希，发布版本以组织内 `MAX(version)+1` 为基线。
+- Gateway 敏感数据：请求记录与 trace 正文读取必须要求 `gateway:body_read`（默认仅 platform_admin）并写唯一审计；Provider 凭证、trace 正文、请求记录必须使用 v2 AAD 密文（旧密文仍可读，建议离线重加密）；审计写入只走服务令牌 ingest，不得恢复 `/api/v1/gateway/audit/ingest`。
+- Gateway 服务令牌可按端点拆分：Backend `gateway.bundle_token_file` / `credential_token_file` / `ingest_token_file`，网关 `controlPlane.bundleTokenFile` / `credentialTokenFile` / `ingestTokenFile`；为空回退 `token_file`/`tokenFile`，配置后对应文件缺失或为空必须启动失败。
 
 ## Skill 静态扫描与检测模型配置
 
