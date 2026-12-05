@@ -3,7 +3,6 @@ import {
   ClockCircleOutlined,
   CloseCircleFilled,
   ExclamationCircleFilled,
-  HourglassOutlined,
   ReloadOutlined,
   RollbackOutlined,
   SafetyCertificateOutlined,
@@ -12,7 +11,7 @@ import {
   SyncOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
-import { Link, useModel, useSearchParams } from '@umijs/max';
+import { useModel, useSearchParams } from '@umijs/max';
 import {
   Alert,
   App as AntApp,
@@ -26,7 +25,6 @@ import {
   Select,
   Skeleton,
   Table,
-  Tag,
   Timeline,
   Tooltip,
   Typography,
@@ -90,7 +88,6 @@ function isFormValidationError(error: unknown) {
 /** 状态图标补充语义；颜色之外始终有文字标签。 */
 const stateIcons: Record<string, ReactNode> = {
   requested: <SendOutlined />,
-  pending_approval: <HourglassOutlined />,
   approved: <SafetyCertificateOutlined />,
   dispatched: <SendOutlined />,
   acknowledged: <CheckCircleFilled />,
@@ -104,7 +101,6 @@ const stateIcons: Record<string, ReactNode> = {
   recovering: <SyncOutlined spin />,
   recovered: <CheckCircleFilled />,
   verified: <SafetyCertificateOutlined />,
-  denied: <CloseCircleFilled />,
   cancelled: <StopOutlined />,
 };
 
@@ -222,9 +218,6 @@ export default function ActionsPage() {
   const [targetType, setTargetType] = useState<string | undefined>(
     () => searchParams.get('target_type') ?? undefined,
   );
-  const [approvalRequestId, setApprovalRequestId] = useState<
-    string | undefined
-  >(() => searchParams.get('approval_request_id') ?? undefined);
   const [updatedAt, setUpdatedAt] = useState<dayjs.Dayjs | null>(null);
 
   const [overview, setOverview] = useState<ActionOverview | null>(null);
@@ -254,7 +247,6 @@ export default function ActionsPage() {
           status: statuses.length ? statuses : undefined,
           type: actionType,
           target_type: targetType,
-          approval_request_id: approvalRequestId,
           cursor: append ? (nextCursor ?? undefined) : undefined,
           limit: PAGE_SIZE,
         });
@@ -273,7 +265,7 @@ export default function ActionsPage() {
         }
       }
     },
-    [statuses, actionType, targetType, approvalRequestId, nextCursor],
+    [statuses, actionType, targetType, nextCursor],
   );
 
   const loadOverview = useCallback(async () => {
@@ -314,7 +306,7 @@ export default function ActionsPage() {
     setUpdatedAt(null);
     void loadList(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusKey, actionType, targetType, approvalRequestId]);
+  }, [statusKey, actionType, targetType]);
 
   useEffect(() => {
     void loadOverview();
@@ -342,11 +334,6 @@ export default function ActionsPage() {
     setStatuses([]);
     setActionType(undefined);
     setTargetType(undefined);
-    setApprovalRequestId(undefined);
-  };
-
-  const clearApprovalFilter = () => {
-    setApprovalRequestId(undefined);
   };
 
   useEffect(() => {
@@ -354,15 +341,10 @@ export default function ActionsPage() {
     for (const value of statuses) next.append('status', value);
     if (actionType) next.set('type', actionType);
     if (targetType) next.set('target_type', targetType);
-    if (approvalRequestId) {
-      next.set('approval_request_id', approvalRequestId);
-    }
     setSearchParams(next, { replace: true });
-  }, [statuses, actionType, targetType, approvalRequestId, setSearchParams]);
+  }, [statuses, actionType, targetType, setSearchParams]);
 
-  const hasFilters = Boolean(
-    statuses.length || actionType || targetType || approvalRequestId,
-  );
+  const hasFilters = Boolean(statuses.length || actionType || targetType);
 
   const replaceRow = useCallback((updated: ControlActionIntent) => {
     setRows((prev) =>
@@ -464,24 +446,6 @@ export default function ActionsPage() {
       render: (_, record) => stateTag(actionStateOf(record)),
     },
     {
-      title: '审批请求',
-      key: 'approval_request_id',
-      width: 160,
-      render: (_, record) =>
-        record.approval_request_id ? (
-          <Tooltip title={record.approval_request_id}>
-            <Link
-              to={`/runtime/approvals?request_id=${encodeURIComponent(record.approval_request_id)}`}
-              onClick={(event) => event.stopPropagation()}
-            >
-              {shortId(record.approval_request_id, 12)}
-            </Link>
-          </Tooltip>
-        ) : (
-          <span className={styles.subtle}>—</span>
-        ),
-    },
-    {
       title: '创建时间',
       key: 'created_at',
       width: 140,
@@ -566,7 +530,7 @@ export default function ActionsPage() {
     <SecurityPage
       icon={<ThunderboltOutlined />}
       title="响应动作"
-      subtitle="控制动作的状态、审批关联与 Agent 执行结果；下发不等于已生效"
+      subtitle="控制动作的状态、下发与 Agent 执行结果；下发不等于已生效"
       meta={
         <span>
           <ClockCircleOutlined /> 更新于{' '}
@@ -595,13 +559,6 @@ export default function ActionsPage() {
             note: overviewFooter(
               overview ? `${overview.loaded} 条已加载` : '按动作列表分页统计',
             ),
-          },
-          {
-            key: 'pending',
-            label: '等待审批',
-            value: overview ? overview.awaitingApproval : '—',
-            unit: '条',
-            note: overviewFooter('等待审批 · pending_approval'),
           },
           {
             key: 'executing',
@@ -694,18 +651,6 @@ export default function ActionsPage() {
           </Flex>
         }
       >
-        {approvalRequestId ? (
-          <Flex gap={8} align="center" wrap>
-            <Tag
-              color="blue"
-              closable
-              onClose={clearApprovalFilter}
-              title={approvalRequestId}
-            >
-              审批请求 {shortId(approvalRequestId, 12)}
-            </Tag>
-          </Flex>
-        ) : null}
         <Table<ControlActionIntent>
           rowKey="id"
           size="small"
@@ -815,32 +760,6 @@ export default function ActionsPage() {
                   key: 'reason',
                   label: '原因',
                   children: current.reason || '—',
-                },
-                {
-                  key: 'approval_request_id',
-                  label: '审批请求',
-                  children: current.approval_request_id ? (
-                    <Link
-                      to={`/runtime/approvals?request_id=${encodeURIComponent(current.approval_request_id)}`}
-                    >
-                      {current.approval_request_id}
-                    </Link>
-                  ) : (
-                    '—'
-                  ),
-                },
-                {
-                  key: 'approval_grant_id',
-                  label: 'Grant ID',
-                  children: current.approval_grant_id ? (
-                    <Tooltip title={current.approval_grant_id}>
-                      <span className={styles.mono}>
-                        {shortId(current.approval_grant_id, 24)}
-                      </span>
-                    </Tooltip>
-                  ) : (
-                    '—'
-                  ),
                 },
                 {
                   key: 'command_id',

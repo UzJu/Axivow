@@ -14,7 +14,6 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
-	"github.com/UzJu/Axivow/backend/internal/toolgrant"
 )
 
 // 引用目录只返回选择所需字段，并支持最小权限读取；这些测试同时覆盖
@@ -36,24 +35,6 @@ type fakeReferenceRuntime struct {
 
 func (f *fakeReferenceRuntime) SessionTree(context.Context, string, int) (runtime.SessionTree, error) {
 	return f.tree, nil
-}
-
-type fakeReferenceIdentity struct {
-	identity.Store
-	users []identity.User
-}
-
-func (f *fakeReferenceIdentity) GetUser(_ context.Context, _, userID string) (identity.User, error) {
-	for _, user := range f.users {
-		if user.ID == userID {
-			return user, nil
-		}
-	}
-	return identity.User{}, identity.ErrNotFound
-}
-
-func (f *fakeReferenceIdentity) ListUsers(context.Context, string, string, int) ([]identity.User, string, error) {
-	return f.users, "", nil
 }
 
 func newReferenceModelService(t *testing.T) *modelprovider.Service {
@@ -178,31 +159,6 @@ func TestAgentReferenceValidation(t *testing.T) {
 	}
 }
 
-func TestToolGrantPrincipalValidation(t *testing.T) {
-	s := &server{
-		identity: &fakeReferenceIdentity{users: []identity.User{{ID: "user-1", Username: "alice"}}},
-		inventory: &fakeReferenceInventory{endpoints: []inventory.Endpoint{{
-			ID: "ep-1", Hostname: "host-a", InstallationID: "install-1",
-		}}},
-	}
-	if status, _, _ := s.requireToolGrantPrincipal(context.Background(), "org-1", "user", "user-1"); status != 0 {
-		t.Fatalf("已有用户应通过，status = %d", status)
-	}
-	if status, code, _ := s.requireToolGrantPrincipal(context.Background(), "org-1", "user", "ghost"); status != http.StatusBadRequest || code != "invalid_reference" {
-		t.Fatalf("未知用户应拒绝，status = %d code = %s", status, code)
-	}
-	if status, _, _ := s.requireToolGrantPrincipal(context.Background(), "org-1", "agent", "install-1"); status != 0 {
-		t.Fatalf("已注册安装应通过，status = %d", status)
-	}
-	if status, code, _ := s.requireToolGrantPrincipal(context.Background(), "org-1", "agent", "ghost"); status != http.StatusBadRequest || code != "invalid_reference" {
-		t.Fatalf("未知 Agent 应拒绝，status = %d code = %s", status, code)
-	}
-	// system 是内置标识，不校验。
-	if status, _, _ := s.requireToolGrantPrincipal(context.Background(), "org-1", "system", "system"); status != 0 {
-		t.Fatalf("system principal 不应校验，status = %d", status)
-	}
-}
-
 func TestJudgmentProfileReferenceValidation(t *testing.T) {
 	s := &server{models: newReferenceModelService(t)}
 	item := judgment.DefaultSettings()
@@ -233,32 +189,6 @@ func TestJudgmentProfileReferenceValidation(t *testing.T) {
 	empty := &server{}
 	if status, _, _ := empty.requireJudgmentProfileReferences(item); status != 0 {
 		t.Fatalf("无模型服务时应跳过校验，status = %d", status)
-	}
-}
-
-func TestCreateToolGrantRejectsUnknownReferences(t *testing.T) {
-	svc := &fakeToolGrantHTTP{createFn: func(_ context.Context, _, _ string, in toolgrant.CreateInput) (toolgrant.Grant, error) {
-		grant := sampleToolGrant(time.Now())
-		grant.Principal = in.Principal
-		return grant, nil
-	}}
-	s := &server{
-		toolGrants: svc,
-		identity:   &fakeReferenceIdentity{users: []identity.User{{ID: "user-1", Username: "alice"}}},
-		inventory:  &fakeReferenceInventory{endpoints: []inventory.Endpoint{{ID: "ep-1", Hostname: "host-a", InstallationID: "install-1"}}},
-	}
-	body := `{"principal_type":"user","principal_id":"ghost","product":"claude-code","tool_pattern":"tool","allowed_actions":["execute"]}`
-	rec := httptest.NewRecorder()
-	s.handleCreateToolGrant(rec, toolGrantRequest(http.MethodPost, "/api/v1/tool-grants", body, identity.RoleSecurityAdmin, "user-a"))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("未知用户 status = %d，期望 400: %s", rec.Code, rec.Body.String())
-	}
-
-	body = `{"principal_type":"agent","principal_id":"install-1","product":"claude-code","tool_pattern":"tool","allowed_actions":["execute"]}`
-	rec = httptest.NewRecorder()
-	s.handleCreateToolGrant(rec, toolGrantRequest(http.MethodPost, "/api/v1/tool-grants", body, identity.RoleSecurityAdmin, "user-a"))
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("已注册 Agent status = %d，期望 201: %s", rec.Code, rec.Body.String())
 	}
 }
 

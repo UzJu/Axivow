@@ -136,7 +136,7 @@ func validateParameters(params map[string]string) error {
 }
 
 // IntentHash 是 canonical JSON（固定字段顺序、键排序、无多余空白）的
-// SHA-256 hex。它绑定动作类型、目标与参数，审批 grant 不可复用于其他意图。
+// SHA-256 hex。它绑定动作类型、目标与参数；不同意图不能共用同一个哈希。
 func (i ActionIntent) IntentHash() (string, error) {
 	params, err := normalizedParameters(i.Parameters)
 	if err != nil {
@@ -151,8 +151,7 @@ func (i ActionIntent) IntentHash() (string, error) {
 	return hashCanonical(payload)
 }
 
-// ParamsHash 只绑定参数 JSON 的 SHA-256 hex；approval grant 用它校验执行参数
-// 是否仍是审批时的参数。
+// ParamsHash 只绑定参数 JSON 的 SHA-256 hex，用于比较两次意图的参数是否一致。
 func (i ActionIntent) ParamsHash() (string, error) {
 	params, err := normalizedParameters(i.Parameters)
 	if err != nil {

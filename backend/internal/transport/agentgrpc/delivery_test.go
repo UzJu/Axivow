@@ -13,7 +13,6 @@ import (
 	"time"
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
-	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
@@ -61,20 +60,6 @@ func (f *deliveryRuntimeStore) deliveredIDs() []string {
 	return append([]string(nil), f.delivered...)
 }
 
-// RemainingBatchActions mirrors the production store: siblings still pending in
-// the same batch keep the shared approval grant alive.
-func (f *deliveryRuntimeStore) RemainingBatchActions(_ context.Context, _, batchID, excludeActionID string) (int, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	count := 0
-	for _, a := range f.pending {
-		if a.ParentBatchID == batchID && a.ID != excludeActionID {
-			count++
-		}
-	}
-	return count, nil
-}
-
 func (f *deliveryRuntimeStore) stillPending(actionID string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -107,11 +92,6 @@ func (f *deliveryInventoryStore) GetEndpoint(_ context.Context, orgID, endpointI
 
 func deliveryTestServer(t *testing.T, actions []runtime.Action, caps []inventory.Capability) (*Server, *deliveryRuntimeStore, *fakeStream) {
 	t.Helper()
-	return deliveryTestServerWithApprovals(t, actions, caps, nil)
-}
-
-func deliveryTestServerWithApprovals(t *testing.T, actions []runtime.Action, caps []inventory.Capability, approvals approval.Service) (*Server, *deliveryRuntimeStore, *fakeStream) {
-	t.Helper()
 	actions = append([]runtime.Action(nil), actions...)
 	store := &deliveryRuntimeStore{pending: actions}
 	inv := &deliveryInventoryStore{endpoints: map[string]inventory.Endpoint{
@@ -119,9 +99,6 @@ func deliveryTestServerWithApprovals(t *testing.T, actions []runtime.Action, cap
 	}}
 	signer, _ := newTestSigner(t)
 	opts := []Option{}
-	if approvals != nil {
-		opts = append(opts, WithApprovals(approvals))
-	}
 	srv := NewServer(nil, inv, nil, nil, store, signer, opts...)
 	stream := &fakeStream{ctx: context.Background()}
 	return srv, store, stream
@@ -176,9 +153,6 @@ func TestDeliverPendingSendsWhenCapabilitySupported(t *testing.T) {
 	if cmd.ParamsHash != commandParamsHash(cmd.Parameters) {
 		t.Fatalf("params_hash = %q, want hash of canonical parameters", cmd.ParamsHash)
 	}
-	if cmd.ApprovalId != "" {
-		t.Fatalf("没有审批 grant 时 approval_id 必须为空，got %q", cmd.ApprovalId)
-	}
 	if got := store.deliveredIDs(); len(got) != 1 || got[0] != "cmd-1" {
 		t.Fatalf("delivered = %v, want [cmd-1]", got)
 	}
@@ -208,19 +182,6 @@ func TestDeliverPendingWithholdsExpiredUpgradeAction(t *testing.T) {
 	}
 	if !store.stillPending(action.ID) {
 		t.Fatal("过期 action 应保持 pending，等待过期 Worker 收敛")
-	}
-}
-
-func TestDeliverPendingFillsApprovalIDOnlyWhenGrantExists(t *testing.T) {
-	action := killSwitchAction()
-	action.ApprovalGrantID = "grant-1"
-	srv, _, stream := deliveryTestServer(t, []runtime.Action{action}, supportedProcessCapability())
-	if err := srv.deliverPending(context.Background(), &sendQueue{stream: stream}, endpointInst(), "darwin", "arm64"); err != nil {
-		t.Fatalf("deliverPending: %v", err)
-	}
-	cmd := stream.sentFrames()[0].GetCommand()
-	if cmd == nil || cmd.ApprovalId != "grant-1" {
-		t.Fatalf("approval_id = %+v, want grant-1", cmd)
 	}
 }
 
@@ -608,7 +569,6 @@ func newDeliveryV3Command(keyID string) *agentv1.ControlCommand {
 		Product:            "claude-code",
 		IssuedAtUnixNano:   1_000,
 		Nonce:              "nonce-1",
-		ApprovalId:         "grant-1",
 		ParamsHash:         commandParamsHash(params),
 		RequiredCapability: capabilityAgentScan,
 		KeyId:              keyID,
@@ -617,7 +577,7 @@ func newDeliveryV3Command(keyID string) *agentv1.ControlCommand {
 
 // TestCommandPayloadV3BindsEveryField mutates one bound field at a time and
 // requires the original signature to fail, so target, scope, validity window,
-// approval binding, capability and parameters cannot be swapped independently.
+// capability and parameters cannot be swapped independently.
 func TestCommandPayloadV3BindsEveryField(t *testing.T) {
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -641,7 +601,6 @@ func TestCommandPayloadV3BindsEveryField(t *testing.T) {
 		{"issued_at", func(c *agentv1.ControlCommand) { c.IssuedAtUnixNano++ }},
 		{"expires_at", func(c *agentv1.ControlCommand) { c.ExpiresAtUnixNano++ }},
 		{"nonce", func(c *agentv1.ControlCommand) { c.Nonce = "nonce-2" }},
-		{"approval_id", func(c *agentv1.ControlCommand) { c.ApprovalId = "" }},
 		{"params_hash", func(c *agentv1.ControlCommand) { c.ParamsHash = strings.Repeat("0", 64) }},
 		{"required_capability", func(c *agentv1.ControlCommand) { c.RequiredCapability = capabilityProcessEnumerate }},
 		{"key_id", func(c *agentv1.ControlCommand) { c.KeyId = strings.Repeat("f", 64) }},
@@ -699,236 +658,6 @@ func TestCommandNonceStableForSameCommandAndUniqueAcrossCommands(t *testing.T) {
 	otherIntent.IntentHash = "intent-2"
 	if commandNonce(otherID) == commandNonce(base) || commandNonce(otherIntent) == commandNonce(base) {
 		t.Fatal("不同命令不得共享 nonce")
-	}
-}
-
-// approvalCall records one ValidateGrant/ConsumeGrant invocation.
-type approvalCall struct {
-	orgID      string
-	grantID    string
-	paramsHash string
-}
-
-// fakeApprovalService implements just the grant methods the delivery gate
-// uses. Errors are injected per test to model expired/revoked/mismatched
-// grants without touching a database.
-type fakeApprovalService struct {
-	approval.Service
-	mu           sync.Mutex
-	validateErr  error
-	consumeErr   error
-	validations  []approvalCall
-	consumptions []approvalCall
-}
-
-func (f *fakeApprovalService) ValidateGrant(_ context.Context, orgID, grantID, paramsHash string) (approval.Grant, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.validations = append(f.validations, approvalCall{orgID: orgID, grantID: grantID, paramsHash: paramsHash})
-	if f.validateErr != nil {
-		return approval.Grant{}, f.validateErr
-	}
-	return approval.Grant{ID: grantID, OrganizationID: orgID, ParamsHash: paramsHash}, nil
-}
-
-func (f *fakeApprovalService) ConsumeGrant(_ context.Context, orgID, grantID, paramsHash string) (approval.Grant, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.consumptions = append(f.consumptions, approvalCall{orgID: orgID, grantID: grantID, paramsHash: paramsHash})
-	if f.consumeErr != nil {
-		return approval.Grant{}, f.consumeErr
-	}
-	return approval.Grant{ID: grantID, OrganizationID: orgID, ParamsHash: paramsHash}, nil
-}
-
-func (f *fakeApprovalService) calls() (validations, consumptions []approvalCall) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]approvalCall(nil), f.validations...), append([]approvalCall(nil), f.consumptions...)
-}
-
-func approvalLinkedAction(status runtime.ActionStatus, grantID string) runtime.Action {
-	action := killSwitchAction()
-	action.Status = status
-	action.ApprovalRequestID = "req-1"
-	action.ApprovalGrantID = grantID
-	return action
-}
-
-func TestDeliverPendingWithholdsPendingApprovalAction(t *testing.T) {
-	svc := &fakeApprovalService{}
-	srv, store, stream := deliveryTestServerWithApprovals(t,
-		[]runtime.Action{approvalLinkedAction(runtime.ActionPendingApproval, "grant-1")},
-		supportedProcessCapability(), svc)
-	if err := srv.deliverPending(context.Background(), &sendQueue{stream: stream}, endpointInst(), "darwin", "arm64"); err != nil {
-		t.Fatalf("deliverPending: %v", err)
-	}
-	if frames := stream.sentFrames(); len(frames) != 0 {
-		t.Fatalf("pending_approval 动作不得投递，frames = %+v", frames)
-	}
-	if delivered := store.deliveredIDs(); len(delivered) != 0 {
-		t.Fatalf("pending_approval 动作不得标记已投递，delivered = %v", delivered)
-	}
-	if !store.stillPending("cmd-1") {
-		t.Fatal("pending_approval 动作应保持 pending")
-	}
-	if validations, _ := svc.calls(); len(validations) != 0 {
-		t.Fatalf("状态不是 approved 时不应调用 ValidateGrant，got %v", validations)
-	}
-}
-
-func TestDeliverPendingApprovedGrantDeliversAndConsumes(t *testing.T) {
-	action := approvalLinkedAction(runtime.ActionApproved, "grant-1")
-	wantHash, err := runtime.ParametersHash(action.Parameters)
-	if err != nil {
-		t.Fatalf("ParametersHash: %v", err)
-	}
-	svc := &fakeApprovalService{}
-	srv, store, stream := deliveryTestServerWithApprovals(t, []runtime.Action{action}, supportedProcessCapability(), svc)
-	if err := srv.deliverPending(context.Background(), &sendQueue{stream: stream}, endpointInst(), "darwin", "arm64"); err != nil {
-		t.Fatalf("deliverPending: %v", err)
-	}
-	frames := stream.sentFrames()
-	if len(frames) != 1 || frames[0].GetCommand() == nil {
-		t.Fatalf("approved + 有效 grant 应投递一条命令，frames = %+v", frames)
-	}
-	if got := frames[0].GetCommand().ApprovalId; got != "grant-1" {
-		t.Fatalf("approval_id = %q, want grant-1", got)
-	}
-	if got := store.deliveredIDs(); len(got) != 1 || got[0] != "cmd-1" {
-		t.Fatalf("delivered = %v, want [cmd-1]", got)
-	}
-	validations, consumptions := svc.calls()
-	if len(validations) != 1 || validations[0].grantID != "grant-1" || validations[0].orgID != "org-1" || validations[0].paramsHash != wantHash {
-		t.Fatalf("ValidateGrant 调用 = %+v，期望 grant-1/org-1/%s", validations, wantHash)
-	}
-	if len(consumptions) != 1 || consumptions[0].grantID != "grant-1" || consumptions[0].paramsHash != wantHash {
-		t.Fatalf("ConsumeGrant 调用 = %+v，期望 grant-1/%s", consumptions, wantHash)
-	}
-}
-
-func TestDeliverPendingWithholdsApprovalActionWithoutGrantID(t *testing.T) {
-	svc := &fakeApprovalService{}
-	srv, store, stream := deliveryTestServerWithApprovals(t,
-		[]runtime.Action{approvalLinkedAction(runtime.ActionApproved, "")},
-		supportedProcessCapability(), svc)
-	if err := srv.deliverPending(context.Background(), &sendQueue{stream: stream}, endpointInst(), "darwin", "arm64"); err != nil {
-		t.Fatalf("deliverPending: %v", err)
-	}
-	if frames := stream.sentFrames(); len(frames) != 0 {
-		t.Fatalf("缺少 grant ID 的审批动作不得投递，frames = %+v", frames)
-	}
-	if !store.stillPending("cmd-1") {
-		t.Fatal("缺少 grant ID 的动作应保持 pending")
-	}
-	if validations, _ := svc.calls(); len(validations) != 0 {
-		t.Fatalf("缺少 grant ID 时不应调用 ValidateGrant，got %v", validations)
-	}
-}
-
-func TestDeliverPendingWithholdsInvalidApprovalGrant(t *testing.T) {
-	cases := []struct {
-		name string
-		err  error
-	}{
-		{name: "params mismatch", err: approval.ErrParamsMismatch},
-		{name: "expired", err: approval.ErrGrantExpired},
-		{name: "revoked", err: approval.ErrGrantRevoked},
-		{name: "consumed", err: approval.ErrGrantConsumed},
-		{name: "not found", err: approval.ErrNotFound},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			svc := &fakeApprovalService{validateErr: tc.err}
-			srv, store, stream := deliveryTestServerWithApprovals(t,
-				[]runtime.Action{approvalLinkedAction(runtime.ActionApproved, "grant-1")},
-				supportedProcessCapability(), svc)
-			if err := srv.deliverPending(context.Background(), &sendQueue{stream: stream}, endpointInst(), "darwin", "arm64"); err != nil {
-				t.Fatalf("deliverPending: %v", err)
-			}
-			if frames := stream.sentFrames(); len(frames) != 0 {
-				t.Fatalf("无效 grant 不得投递，frames = %+v", frames)
-			}
-			if delivered := store.deliveredIDs(); len(delivered) != 0 {
-				t.Fatalf("无效 grant 不得标记已投递，delivered = %v", delivered)
-			}
-			if !store.stillPending("cmd-1") {
-				t.Fatal("无效 grant 的动作应保持 pending")
-			}
-			if _, consumptions := svc.calls(); len(consumptions) != 0 {
-				t.Fatalf("校验失败时不得消费 grant，got %v", consumptions)
-			}
-		})
-	}
-}
-
-func TestDeliverPendingConsumeFailureKeepsDeliveredState(t *testing.T) {
-	svc := &fakeApprovalService{consumeErr: approval.ErrGrantConsumed}
-	srv, store, stream := deliveryTestServerWithApprovals(t,
-		[]runtime.Action{approvalLinkedAction(runtime.ActionApproved, "grant-1")},
-		supportedProcessCapability(), svc)
-	err := srv.deliverPending(context.Background(), &sendQueue{stream: stream}, endpointInst(), "darwin", "arm64")
-	if err == nil {
-		t.Fatal("消费失败必须返回错误用于告警")
-	}
-	if frames := stream.sentFrames(); len(frames) != 1 {
-		t.Fatalf("命令已发送，消费失败不得回退为未发送，frames = %+v", frames)
-	}
-	if got := store.deliveredIDs(); len(got) != 1 || got[0] != "cmd-1" {
-		t.Fatalf("已发送命令必须保留 delivered 标记，delivered = %v", got)
-	}
-	if _, consumptions := svc.calls(); len(consumptions) != 1 {
-		t.Fatalf("消费失败前必须尝试过消费一次，got %v", consumptions)
-	}
-}
-
-func TestDeliverPendingNonApprovalActionUnaffectedByApprovalService(t *testing.T) {
-	svc := &fakeApprovalService{}
-	srv, store, stream := deliveryTestServerWithApprovals(t,
-		[]runtime.Action{killSwitchAction()}, supportedProcessCapability(), svc)
-	if err := srv.deliverPending(context.Background(), &sendQueue{stream: stream}, endpointInst(), "darwin", "arm64"); err != nil {
-		t.Fatalf("deliverPending: %v", err)
-	}
-	if frames := stream.sentFrames(); len(frames) != 1 {
-		t.Fatalf("非审批动作不受 grant 校验影响，frames = %+v", frames)
-	}
-	if got := store.deliveredIDs(); len(got) != 1 || got[0] != "cmd-1" {
-		t.Fatalf("delivered = %v, want [cmd-1]", got)
-	}
-	if validations, consumptions := svc.calls(); len(validations) != 0 || len(consumptions) != 0 {
-		t.Fatalf("非审批动作不应触达 approval service，got %v/%v", validations, consumptions)
-	}
-}
-
-// TestDeliverPendingBatchConsumesSharedGrantOnce verifies that child actions of
-// one batch share a single-use grant: earlier siblings only validate it, and
-// the last sibling consumes it exactly once.
-func TestDeliverPendingBatchConsumesSharedGrantOnce(t *testing.T) {
-	first := approvalLinkedAction(runtime.ActionApproved, "grant-batch")
-	first.ID = "batch-child-1"
-	first.ParentBatchID = "batch-1"
-	second := approvalLinkedAction(runtime.ActionApproved, "grant-batch")
-	second.ID = "batch-child-2"
-	second.ParentBatchID = "batch-1"
-
-	svc := &fakeApprovalService{}
-	srv, store, stream := deliveryTestServerWithApprovals(t,
-		[]runtime.Action{first, second}, supportedProcessCapability(), svc)
-	if err := srv.deliverPending(context.Background(), &sendQueue{stream: stream}, endpointInst(), "darwin", "arm64"); err != nil {
-		t.Fatalf("deliverPending: %v", err)
-	}
-	if frames := stream.sentFrames(); len(frames) != 2 {
-		t.Fatalf("批次两个子动作都应投递，frames = %d", len(frames))
-	}
-	if got := store.deliveredIDs(); len(got) != 2 {
-		t.Fatalf("delivered = %v, want 2 个子动作", got)
-	}
-	validations, consumptions := svc.calls()
-	if len(validations) != 2 {
-		t.Fatalf("每个子动作都应校验 grant，validations = %+v", validations)
-	}
-	if len(consumptions) != 1 || consumptions[0].grantID != "grant-batch" {
-		t.Fatalf("共享 grant 只应在最后一个子动作消费一次，consumptions = %+v", consumptions)
 	}
 }
 

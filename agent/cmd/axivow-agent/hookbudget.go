@@ -49,7 +49,7 @@ func clientBudgetMS(cfg *config.Config, id adapter.ProductID) int {
 	return ms
 }
 
-// hookBudget derives the three-layer synchronous budget. runtime.hook.* only
+// hookBudget derives the two-layer synchronous budget. runtime.hook.* only
 // tunes the derivation; it can never make the probe wait longer than the client
 // unless decision_budget_ms explicitly overrides the client budget.
 func hookBudget(cfg *config.Config, id adapter.ProductID) helper.Budget {
@@ -59,7 +59,6 @@ func hookBudget(cfg *config.Config, id adapter.ProductID) helper.Budget {
 		if cfg.Runtime.Hook.DecisionBudgetMS > 0 {
 			clientMS = cfg.Runtime.Hook.DecisionBudgetMS
 		}
-		opts.AuthorizeMaxMS = cfg.Runtime.Hook.AuthorizeMaxMS
 		opts.ObserveMS = cfg.Runtime.Hook.ObserveBudgetMS
 		opts.ReserveMS = cfg.Runtime.Hook.ResponseReserveMS
 	}

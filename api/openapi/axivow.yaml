@@ -63,10 +63,6 @@ tags:
     description: Manageable sensitive data detectors, rules and DLP events.
   - name: actions
     description: Kill switch and recovery control actions.
-  - name: approvals
-    description: 高风险动作审批申请、审批决定与授权撤销。
-  - name: tool-grants
-    description: 工具与数据动作的执行前授权注册表（ToolGrant）。
   - name: agent-delegations
     description: 多 Agent 委派授权（父 Agent -> 子 Agent 权限子集，防止委派链提权）。
   - name: audit
@@ -4150,9 +4146,6 @@ paths:
         - name: target_id
           in: query
           schema: { type: string }
-        - name: approval_request_id
-          in: query
-          schema: { type: string }
         - name: command_id
           in: query
           schema: { type: string }
@@ -4169,12 +4162,11 @@ paths:
       operationId: createActionIntent
       summary: Create an immutable control action intent
       description: |
-        Creates a control action intent. When the action requires approval the
-        server returns `409` with code `approval_required` and the created
-        `request_id` in `details`; the intent stays in `pending_approval` until
-        a grant is issued. Intent parameters and target are immutable; changed
-        parameters require a new intent. An accepted intent being queued is not
-        an execution result.
+        Creates a control action intent. An authorization-approved intent is
+        created in `approved` state and proceeds to capability and delivery
+        gates. Intent parameters and target are immutable; changed parameters
+        require a new intent. An accepted intent being queued is not an
+        execution result.
       tags: [actions]
       x-permission: actions:issue
       parameters:
@@ -4197,354 +4189,9 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '409':
           description: >
-            `approval_required` when a grant is needed, `idempotency_conflict`
-            when the same idempotency key carries different immutable fields,
-            or `capability_unsupported` when the endpoint cannot perform it.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-
-  # ---------------------------------------------------------------- approvals
-  /approval-requests:
-    get:
-      operationId: listApprovalRequests
-      summary: List approval requests (approval inbox)
-      description: |
-        Organization-scoped approval inbox. Requesters see their own requests;
-        approvers see requests they are eligible to decide. Approving your own
-        request is never allowed.
-      tags: [approvals]
-      x-permission: approvals:read
-      parameters:
-        - $ref: '#/components/parameters/CursorParam'
-        - $ref: '#/components/parameters/LimitParam'
-        - name: status
-          in: query
-          schema: { $ref: '#/components/schemas/ApprovalRequestStatus' }
-        - name: action
-          in: query
-          schema: { type: string }
-        - name: target_type
-          in: query
-          schema: { type: string }
-        - name: target_id
-          in: query
-          schema: { type: string }
-        - name: requested_by
-          in: query
-          schema: { type: string }
-      responses:
-        '200':
-          description: Page of approval requests
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApprovalRequestList'
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-    post:
-      operationId: createApprovalRequest
-      summary: Request approval for a high-risk action
-      description: |
-        Creates a pending approval request bound to the action parameters and
-        `params_hash`. Changing the target or parameters invalidates the
-        request and requires a new one. A request is not an execution result.
-      tags: [approvals]
-      x-permission: actions:issue
-      parameters:
-        - $ref: '#/components/parameters/CsrfHeader'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ApprovalRequestCreate'
-      responses:
-        '201':
-          description: Pending approval request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApprovalRequest'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '409':
-          description: A pending request already exists for the same params_hash
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-
-  /approval-requests/metrics:
-    get:
-      operationId: getApprovalRequestMetrics
-      summary: Approval bottleneck and abuse metrics
-      description: |
-        Answers two questions: whether approvals are an availability bottleneck
-        (pending volume, oldest pending age, decision latency p50/p95) and
-        whether approvals are being abused (denied/revoked ratios). Pending
-        counts current unexpired requests regardless of `since`; decided
-        counts, latency and per-role groups are limited to requests created in
-        the window. Approval reason text is never returned. With no data the
-        counters are 0 and ratios/latency are null, never fabricated.
-      tags: [approvals]
-      x-permission: approvals:read
-      parameters:
-        - name: since
-          in: query
-          description: 统计窗口起点（RFC 3339），默认 24 小时前；不能晚于当前时间。
-          schema: { type: string, format: date-time }
-      responses:
-        '200':
-          description: Approval metrics for the authenticated organization
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApprovalMetricsReport'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '503':
-          description: The approval store does not implement metrics
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-
-  /approval-requests/{request_id}/approve:
-    parameters:
-      - name: request_id
-        in: path
-        required: true
-        schema: { type: string }
-    post:
-      operationId: approveApprovalRequest
-      summary: Approve a pending request and issue a single-use grant
-      description: |
-        The requester cannot approve their own request. The resulting grant is
-        bound to `params_hash`, expires after the requested TTL (default 15
-        minutes) and is consumed once. Approval is not execution: the action
-        still passes capability and delivery gates.
-      tags: [approvals]
-      x-permission: approvals:grant
-      parameters:
-        - $ref: '#/components/parameters/CsrfHeader'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ApprovalDecisionRequest'
-      responses:
-        '200':
-          description: Approved request with its grant
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApprovalRequest'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403':
-          description: Self-approval, missing role or organization mismatch
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409':
-          description: Request is no longer pending or has expired
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-
-  /approval-requests/{request_id}/deny:
-    parameters:
-      - name: request_id
-        in: path
-        required: true
-        schema: { type: string }
-    post:
-      operationId: denyApprovalRequest
-      summary: Deny a pending approval request
-      tags: [approvals]
-      x-permission: approvals:grant
-      parameters:
-        - $ref: '#/components/parameters/CsrfHeader'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ApprovalDecisionRequest'
-      responses:
-        '200':
-          description: Denied request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApprovalRequest'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409':
-          description: Request is no longer pending or has expired
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-
-  /approval-grants/{grant_id}/revoke:
-    parameters:
-      - name: grant_id
-        in: path
-        required: true
-        schema: { type: string }
-    post:
-      operationId: revokeApprovalGrant
-      summary: Revoke a grant before it is consumed
-      description: >
-        Revoking prevents future dispatch that depends on this grant. A command
-        already issued with this approval remains in the audit ledger and is
-        not recalled.
-      tags: [approvals]
-      x-permission: approvals:revoke
-      parameters:
-        - $ref: '#/components/parameters/CsrfHeader'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ApprovalRevokeRequest'
-      responses:
-        '200':
-          description: Revoked grant
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApprovalGrant'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409':
-          description: Grant was already consumed, revoked or expired
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-
-  # ---------------------------------------------------------------- tool grants
-  /tool-grants:
-    get:
-      operationId: listToolGrants
-      summary: List tool and data grants
-      description: |
-        Organization-scoped registry of pre-execution tool/data authorizations.
-        Grants bind a principal (agent installation, user or system) and product
-        to a tool pattern, allowed actions, resource scope and constraints.
-        Expired and revoked grants are listed unless `active=true`.
-      tags: [tool-grants]
-      x-permission: tools:read
-      parameters:
-        - $ref: '#/components/parameters/CursorParam'
-        - $ref: '#/components/parameters/LimitParam'
-        - name: principal_type
-          in: query
-          schema: { $ref: '#/components/schemas/ToolGrantPrincipalType' }
-        - name: principal_id
-          in: query
-          schema: { type: string }
-        - name: product
-          in: query
-          schema: { type: string }
-        - name: tool_pattern
-          in: query
-          schema: { type: string }
-        - name: source
-          in: query
-          schema: { $ref: '#/components/schemas/ToolGrantSource' }
-        - name: active
-          in: query
-          description: Only return grants that are neither expired nor revoked.
-          schema: { type: boolean }
-      responses:
-        '200':
-          description: Page of tool grants
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ToolGrantList'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-    post:
-      operationId: createToolGrant
-      summary: Create a tool or data grant
-      description: |
-        Creating an identical active grant is idempotent and returns the
-        existing record. A deny grant (effect=deny) explicitly overrides any
-        matching allow grant. `constraints.max_calls` is not implemented and
-        is rejected when non-zero. Without a matching grant, data:egress and
-        network actions require approval, data:read/read is allowed as
-        low-risk read-only unless data_classes include credential or secret,
-        and read-only MCP tools on the built-in whitelist are allowed with an
-        audit marker. Unknown data_classes are rejected.
-      tags: [tool-grants]
-      x-permission: tools:write
-      parameters:
-        - $ref: '#/components/parameters/CsrfHeader'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ToolGrantCreate'
-      responses:
-        '201':
-          description: Created (or existing identical) grant
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ToolGrant'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-
-  /tool-grants/{grant_id}/revoke:
-    parameters:
-      - name: grant_id
-        in: path
-        required: true
-        schema: { type: string }
-    post:
-      operationId: revokeToolGrant
-      summary: Revoke a tool or data grant
-      description: >
-        Revocation is idempotent: revoking an already revoked grant returns the
-        same record. Revoking an expired grant returns 409. Revocation affects
-        future authorization decisions only; it does not undo an action that
-        already ran.
-      tags: [tool-grants]
-      x-permission: tools:write
-      parameters:
-        - $ref: '#/components/parameters/CsrfHeader'
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ToolGrantRevokeRequest'
-      responses:
-        '200':
-          description: Revoked grant
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ToolGrant'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409':
-          description: Grant is expired
+            `idempotency_conflict` when the same idempotency key carries
+            different immutable fields, or `capability_unsupported` when the
+            endpoint cannot perform it.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -4698,10 +4345,7 @@ paths:
           in: query
           description: 按下发的 Agent 命令 ID 过滤。
           schema: { type: string }
-        - name: approval_id
-          in: query
-          description: 按审批授权 ID 过滤。
-          schema: { type: string }
+        - name: chain_id
         - name: chain_id
           in: query
           description: 按审计链 ID 过滤。
@@ -4786,9 +4430,6 @@ paths:
           in: query
           schema: { type: string }
         - name: command_id
-          in: query
-          schema: { type: string }
-        - name: approval_id
           in: query
           schema: { type: string }
         - name: chain_id
@@ -10539,7 +10180,7 @@ components:
         is the dispatched state in the plan vocabulary; new values are appended
         for states that had no legacy synonym. Terminal states never regress
         because of a late ACK.
-      enum: [requested, authorized, sent, acknowledged, executing, succeeded, failed, unsupported, recovered, pending_approval, partial, expired, recovery_requested, recovering, verified, cancelled]
+      enum: [requested, authorized, sent, acknowledged, executing, succeeded, failed, unsupported, recovered, partial, expired, recovery_requested, recovering, verified, cancelled]
 
     ControlActionState:
       type: string
@@ -10547,7 +10188,7 @@ components:
         Canonical control-action state machine vocabulary (plan 4.3). Independent
         from the legacy `ActionStatus` enum; the API may expose both during
         migration.
-      enum: [requested, pending_approval, approved, dispatched, acknowledged, executing, succeeded, partial, failed, unsupported, expired, recovery_requested, recovering, recovered, verified, denied, cancelled]
+      enum: [requested, approved, dispatched, acknowledged, executing, succeeded, partial, failed, unsupported, expired, recovery_requested, recovering, recovered, verified, cancelled]
 
     Action:
       type: object
@@ -10574,8 +10215,6 @@ components:
         organization_id: { type: string }
         product: { type: string }
         command_id: { type: string }
-        approval_request_id: { type: string }
-        approval_grant_id: { type: string }
         required_capability: { type: string }
         params_hash: { type: string }
         parent_batch_id: { type: string }
@@ -10611,8 +10250,6 @@ components:
         intent_hash: { type: string }
         required_capability: { type: string }
         state: { $ref: '#/components/schemas/ControlActionState' }
-        approval_request_id: { type: string }
-        approval_grant_id: { type: string }
         command_id: { type: string }
         parent_batch_id: { type: string }
         idempotency_key: { type: string }
@@ -10715,7 +10352,6 @@ components:
         reason_code: { type: string }
         reason: { type: string }
         command_id: { type: string }
-        approval_id: { type: string }
         delivered_status: { $ref: '#/components/schemas/DeliveredStatus' }
         effect_status: { $ref: '#/components/schemas/EffectStatus' }
         partial: { type: boolean }
@@ -10768,345 +10404,11 @@ components:
         reason: { type: string }
         idempotency_key: { type: string }
 
-    # ---------------------------------------------------------------- approvals
-    ApprovalRequestStatus:
-      type: string
-      enum: [pending, approved, denied, expired, revoked]
-
-    ApprovalRequest:
-      type: object
-      required: [id, action, target_type, target_id, params_hash, requested_by, required_approvals, status, expires_at, created_at]
-      properties:
-        id: { type: string }
-        organization_id: { type: string }
-        action: { type: string }
-        action_version: { type: string }
-        target_type: { type: string, enum: [endpoint, agent, session] }
-        target_id: { type: string }
-        product: { type: string }
-        parameters:
-          type: object
-          additionalProperties: true
-          description: Scrubbed parameters covered by params_hash.
-        params_hash: { type: string }
-        intent_hash: { type: string }
-        requested_by: { type: string }
-        required_approvals: { type: integer, minimum: 1 }
-        approver_role: { type: string }
-        status: { $ref: '#/components/schemas/ApprovalRequestStatus' }
-        break_glass: { type: boolean }
-        reason: { type: string }
-        tool_context:
-          type: object
-          description: >
-            Tool-action approval context. Present only for approvals created by
-            AuthorizeRuntimeAction; binds principal/product/tool/action/resource
-            and params_hash. It contains identifiers and a parameter hash, never
-            full tool parameters or credentials.
-          properties:
-            principal_type: { type: string, enum: [agent, user, system] }
-            principal_id: { type: string }
-            product: { type: string }
-            tool: { type: string }
-            action: { type: string }
-            resource:
-              type: object
-              additionalProperties: true
-            params_hash: { type: string }
-        decision_reason: { type: string }
-        decided_by:
-          type: array
-          items: { type: string }
-        grants:
-          type: array
-          items: { $ref: '#/components/schemas/ApprovalGrant' }
-        expires_at: { type: string, format: date-time }
-        created_at: { type: string, format: date-time }
-        decided_at: { type: string, format: date-time }
-
-    ApprovalRequestCreate:
-      type: object
-      required: [action, target_type, target_id, params_hash, reason]
-      properties:
-        action: { type: string }
-        action_version: { type: string }
-        target_type: { type: string, enum: [endpoint, agent, session] }
-        target_id: { type: string }
-        product: { type: string }
-        parameters:
-          type: object
-          additionalProperties: true
-        params_hash:
-          type: string
-          description: SHA-256 of canonical JSON parameters; must match the intent.
-        intent_hash: { type: string }
-        required_approvals: { type: integer, minimum: 1, maximum: 5 }
-        approver_role: { type: string }
-        reason: { type: string, maxLength: 2000 }
-        break_glass: { type: boolean }
-        expires_in_seconds:
-          type: integer
-          minimum: 60
-          maximum: 86400
-          description: Request validity window.
-
-    ApprovalRequestList:
-      type: object
-      required: [items]
-      properties:
-        items:
-          type: array
-          items: { $ref: '#/components/schemas/ApprovalRequest' }
-        next_cursor: { type: [string, 'null'] }
-
-    ApprovalDecisionRequest:
-      type: object
-      required: [reason]
-      properties:
-        reason: { type: string, maxLength: 2000 }
-        ttl_seconds:
-          type: integer
-          minimum: 60
-          maximum: 3600
-          default: 900
-          description: Grant time-to-live; the grant is single-use.
-
-    ApprovalRevokeRequest:
-      type: object
-      required: [reason]
-      properties:
-        reason: { type: string, maxLength: 2000 }
-
-    ApprovalGrant:
-      type: object
-      required: [id, request_id, params_hash, granted_at, expires_at]
-      properties:
-        id: { type: string }
-        request_id: { type: string }
-        organization_id: { type: string }
-        action: { type: string }
-        params_hash: { type: string }
-        approved_by: { type: string }
-        granted_at: { type: string, format: date-time }
-        expires_at: { type: string, format: date-time }
-        consumed_at: { type: string, format: date-time }
-        consumed_by_command_id: { type: string }
-        revoked_at: { type: string, format: date-time }
-        revoked_by: { type: string }
-        revoke_reason: { type: string }
-
-    ApprovalMetricsReport:
-      type: object
-      required: [since, generated_at, pending, decided, groups]
-      properties:
-        since:
-          type: string
-          format: date-time
-          description: 统计窗口起点；默认 24 小时前。
-        generated_at: { type: string, format: date-time }
-        pending:
-          type: integer
-          description: 当前未过期 pending 请求数，不受 since 限制。
-        oldest_pending_age_seconds:
-          type: [number, 'null']
-          description: 最老 pending 请求的 created_at 距今秒数；无 pending 时为 null。
-        approved: { type: integer }
-        denied: { type: integer }
-        revoked: { type: integer }
-        expired:
-          type: integer
-          description: 已过期请求数，包含已超过 expires_at 但仍为 pending 的请求。
-        decided: { type: integer }
-        denied_ratio:
-          type: [number, 'null']
-          description: denied / decided；无已决定请求时为 null。
-        revoked_ratio:
-          type: [number, 'null']
-          description: revoked / decided；无已决定请求时为 null。
-        latency_p50_seconds:
-          type: [number, 'null']
-          description: created_at -> decided_at 的中位延迟（秒）；无样本时为 null。
-        latency_p95_seconds:
-          type: [number, 'null']
-          description: created_at -> decided_at 的 p95 延迟（秒）；无样本时为 null。
-        latency_samples: { type: integer }
-        groups:
-          type: array
-          items: { $ref: '#/components/schemas/ApprovalMetricsGroup' }
-        metric_notes:
-          type: array
-          items: { type: string }
-
-    ApprovalMetricsGroup:
-      type: object
-      required: [approver_role, pending, approved, denied, revoked, expired, decided]
-      properties:
-        approver_role:
-          type: string
-          description: 申请要求的审批角色；空字符串表示未限定角色。
-        pending: { type: integer }
-        oldest_pending_age_seconds: { type: [number, 'null'] }
-        approved: { type: integer }
-        denied: { type: integer }
-        revoked: { type: integer }
-        expired: { type: integer }
-        decided: { type: integer }
-        denied_ratio: { type: [number, 'null'] }
-        revoked_ratio: { type: [number, 'null'] }
-        latency_p50_seconds: { type: [number, 'null'] }
-        latency_p95_seconds: { type: [number, 'null'] }
-        latency_samples: { type: integer }
-
-    # ---------------------------------------------------------------- tool grants
-    ToolGrantPrincipalType:
-      type: string
-      enum: [agent, user, system]
-
-    ToolGrantAction:
-      type: string
-      enum: [execute, read, write, network, 'data:read', 'data:egress']
-      description: >
-        Generic action vocabulary. `data:egress` covers outbound URLs, hosts and
-        network requests and is interchangeable with `network`. `data:read` is
-        interchangeable with `read`. A grant listing either member of a pair
-        authorizes the other.
-
-    ToolGrantEffect:
-      type: string
-      enum: [allow, deny]
-
-    ToolGrantSource:
-      type: string
-      enum: [policy, approval, builtin_safe]
-
-    ToolGrantResourceScope:
-      type: object
-      description: >
-        Allowed resource dimensions. A non-empty dimension must match the
-        request; an empty dimension is unrestricted. Paths match exactly or as
-        a directory prefix when the grant value ends with "/". Hosts and data
-        classes match case-insensitively. data_classes are labels supplied by
-        the agent (DLP/tool-parameter classification); they do not encode a
-        detection verdict and the backend never reads detection findings when
-        authorizing.
-      properties:
-        paths:
-          type: array
-          items: { type: string }
-        hosts:
-          type: array
-          items: { type: string }
-        asset_ids:
-          type: array
-          items: { type: string }
-        data_classes:
-          type: array
-          description: >
-            Known labels: credential, secret, personal, source_code, financial,
-            health, pii, confidential, internal, public. Unknown labels are
-            rejected on grant creation.
-          items:
-            type: string
-            enum: [credential, secret, personal, source_code, financial, health, pii, confidential, internal, public]
-
-    ToolGrantConstraints:
-      type: object
-      description: >
-        Execution constraints attached to a grant. 0 means unlimited. max_calls
-        is reserved but not implemented: a non-zero value is rejected rather
-        than silently ignored.
-      properties:
-        max_bytes: { type: integer, format: int64, minimum: 0 }
-        ttl_seconds: { type: integer, minimum: 0 }
-        approval_required: { type: boolean }
-
-    ToolGrant:
-      type: object
-      required: [id, principal_type, principal_id, product, tool_pattern, allowed_actions, effect, source, created_at]
-      properties:
-        id: { type: string }
-        organization_id: { type: string }
-        principal_type: { $ref: '#/components/schemas/ToolGrantPrincipalType' }
-        principal_id: { type: string }
-        product: { type: string }
-        tool_pattern:
-          type: string
-          description: >
-            Exact tool name or a single trailing '*' prefix glob. MCP tools are
-            accepted as mcp__<server>__<tool>, mcp:<server>/<tool> or a bare
-            tool name; matching normalizes both pattern and request to
-            mcp:<server>/<tool>. The stored value keeps the original text.
-        allowed_actions:
-          type: array
-          items: { $ref: '#/components/schemas/ToolGrantAction' }
-        effect: { $ref: '#/components/schemas/ToolGrantEffect' }
-        resource_scope: { $ref: '#/components/schemas/ToolGrantResourceScope' }
-        constraints: { $ref: '#/components/schemas/ToolGrantConstraints' }
-        source: { $ref: '#/components/schemas/ToolGrantSource' }
-        params_hash:
-          type: string
-          description: >
-            When non-empty, the grant only matches authorization requests with
-            this canonical params hash. Grants created from an approval always
-            bind the approved hash; changed parameters require a new approval.
-        approval_request_id:
-          type: string
-          description: Approval request that produced this grant (source=approval only).
-        expires_at: { type: string, format: date-time }
-        revoked_at: { type: string, format: date-time }
-        created_by: { type: string }
-        created_at: { type: string, format: date-time }
-
-    ToolGrantCreate:
-      type: object
-      required: [principal_type, principal_id, product, tool_pattern, allowed_actions]
-      properties:
-        principal_type: { $ref: '#/components/schemas/ToolGrantPrincipalType' }
-        principal_id: { type: string }
-        product: { type: string }
-        tool_pattern:
-          type: string
-          description: >
-            Exact tool name or a single trailing '*' prefix glob. MCP tools are
-            accepted as mcp__<server>__<tool>, mcp:<server>/<tool> or a bare
-            tool name.
-        allowed_actions:
-          type: array
-          items: { $ref: '#/components/schemas/ToolGrantAction' }
-        effect:
-          allOf:
-            - $ref: '#/components/schemas/ToolGrantEffect'
-          default: allow
-        resource_scope: { $ref: '#/components/schemas/ToolGrantResourceScope' }
-        constraints: { $ref: '#/components/schemas/ToolGrantConstraints' }
-        source:
-          allOf:
-            - $ref: '#/components/schemas/ToolGrantSource'
-          default: policy
-        expires_at: { type: string, format: date-time }
-
-    ToolGrantList:
-      type: object
-      required: [items]
-      properties:
-        items:
-          type: array
-          items: { $ref: '#/components/schemas/ToolGrant' }
-        next_cursor: { type: [string, 'null'] }
-
-    ToolGrantRevokeRequest:
-      type: object
-      properties:
-        reason:
-          type: string
-          maxLength: 2000
-          description: Reserved for the audit ledger; not stored on the grant row.
-
     # ------------------------------------------------------- agent delegations
     AgentDelegationAction:
       type: string
       description: >
-        ToolGrant action vocabulary plus registered authorization actions such
+        Tool/data action vocabulary plus registered authorization actions such
         as tool:execute or runtime:kill_session. A child delegation's actions
         must be a subset of its parent delegation.
       examples: ['tool:execute', 'data:egress', 'runtime:kill_session']
@@ -11249,7 +10551,6 @@ components:
         reason: { type: string }
         trace_id: { type: string }
         command_id: { type: string }
-        approval_id: { type: string }
         payload:
           type: object
           additionalProperties: true
@@ -11336,7 +10637,6 @@ components:
         target_id: { type: string }
         request_id: { type: string }
         command_id: { type: string }
-        approval_id: { type: string }
         outcome: { $ref: '#/components/schemas/AuditOutcome' }
 
     AuditExportJob:

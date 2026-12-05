@@ -7,13 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/authorization"
 )
 
 // batchActionStore adds target resolution, batch persistence and session
-// lookups on top of fakeActionStore. It lets batch tests assert child rows and
-// approval links without a database.
+// lookups on top of fakeActionStore. It lets batch tests assert child rows
+// without a database.
 type batchActionStore struct {
 	*fakeActionStore
 	targets  map[string]ActionTarget
@@ -90,10 +89,9 @@ func (s *batchActionStore) CreateActionBatch(_ context.Context, orgID string, ba
 }
 
 type batchTestEnv struct {
-	store     *batchActionStore
-	approvals *fakeApprovalService
-	lookups   *fakeAuthLookups
-	service   *ActionService
+	store   *batchActionStore
+	lookups *fakeAuthLookups
+	service *ActionService
 }
 
 func newBatchTestEnv() *batchTestEnv {
@@ -105,11 +103,10 @@ func newBatchTestEnv() *batchTestEnv {
 	}
 	evaluator := authorization.NewEvaluator(lookups, lookups, lookups)
 	store := newBatchActionStore()
-	approvals := &fakeApprovalService{}
-	service := NewActionService(store, evaluator, approvals)
+	service := NewActionService(store, evaluator)
 	fixed := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
 	service.now = func() time.Time { return fixed }
-	return &batchTestEnv{store: store, approvals: approvals, lookups: lookups, service: service}
+	return &batchTestEnv{store: store, lookups: lookups, service: service}
 }
 
 func (e *batchTestEnv) addEndpoint(endpointID string, caps map[string]string) {
@@ -135,8 +132,8 @@ func TestCreateResolvesSessionTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if !result.PendingApproval || result.ApprovalRequest == nil {
-		t.Fatal("session kill 需要审批")
+	if result.Action.Status != ActionApproved {
+		t.Fatalf("status = %s，期望 approved", result.Action.Status)
 	}
 	action := result.Action
 	if action.TargetType != "session" || action.TargetID != "sess-uuid" {
@@ -147,15 +144,6 @@ func TestCreateResolvesSessionTarget(t *testing.T) {
 	}
 	if action.Parameters["product"] != "claude-code" {
 		t.Fatalf("product = %q", action.Parameters["product"])
-	}
-	if result.ApprovalRequest.TargetType != "session" || result.ApprovalRequest.TargetID != "sess-uuid" {
-		t.Fatalf("审批目标 = %s/%s", result.ApprovalRequest.TargetType, result.ApprovalRequest.TargetID)
-	}
-	wantHash, _ := ActionIntent{
-		Type: "kill_switch", TargetType: "session", TargetID: "sess-uuid", Parameters: action.Parameters,
-	}.ParamsHash()
-	if result.ApprovalRequest.ParamsHash != wantHash {
-		t.Fatalf("审批 params_hash 未绑定解析后的参数")
 	}
 }
 
@@ -190,9 +178,6 @@ func TestCreateResolvesNativeAgentInstanceToInstallation(t *testing.T) {
 	if result.Action.Parameters["agent_installation_id"] != "inst-9" {
 		t.Fatalf("agent_installation_id = %q，期望 inst-9", result.Action.Parameters["agent_installation_id"])
 	}
-	if result.ApprovalRequest == nil || result.ApprovalRequest.TargetType != "agent" {
-		t.Fatalf("审批目标 = %+v", result.ApprovalRequest)
-	}
 }
 
 func TestCreateRejectsUnknownSessionTarget(t *testing.T) {
@@ -205,8 +190,8 @@ func TestCreateRejectsUnknownSessionTarget(t *testing.T) {
 	if !errors.Is(err, ErrInvalidActionTarget) || !errors.Is(err, ErrInvalidIntent) {
 		t.Fatalf("err = %v，期望 invalid target", err)
 	}
-	if len(env.store.created) != 0 || len(env.approvals.created) != 0 {
-		t.Fatal("无法解析的会话目标不得创建 action 或审批")
+	if len(env.store.created) != 0 {
+		t.Fatal("无法解析的会话目标不得创建 action")
 	}
 }
 
@@ -221,7 +206,7 @@ func groupIntent(groupID, key string) ActionIntent {
 	}
 }
 
-func TestCreateBatchExpandsGroupWithSharedApproval(t *testing.T) {
+func TestCreateBatchExpandsGroup(t *testing.T) {
 	env := newBatchTestEnv()
 	env.addEndpoint("ep-1", map[string]string{"os:process:enumerate": "supported"})
 	env.addEndpoint("ep-2", map[string]string{"os:process:enumerate": "supported"})
@@ -233,30 +218,18 @@ func TestCreateBatchExpandsGroupWithSharedApproval(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBatch: %v", err)
 	}
-	if !result.PendingApproval || result.ApprovalRequest == nil {
-		t.Fatal("批量 kill 需要审批")
-	}
 	if result.Batch.TargetType != "endpoint_group" || result.Batch.TargetCount != 2 {
 		t.Fatalf("batch = %+v", result.Batch)
 	}
 	if len(result.Actions) != 2 {
 		t.Fatalf("子 action 数 = %d，期望 2", len(result.Actions))
 	}
-	firstRequest := ""
 	for i, action := range result.Actions {
 		if action.ParentBatchID != result.Batch.ID {
 			t.Fatalf("子 action %d parent_batch_id = %q，期望 %q", i, action.ParentBatchID, result.Batch.ID)
 		}
-		if action.Status != ActionPendingApproval {
-			t.Fatalf("子 action %d status = %s，期望 pending_approval", i, action.Status)
-		}
-		if action.ApprovalRequestID != result.ApprovalRequest.ID {
-			t.Fatalf("子 action %d approval_request_id = %q，期望 %q", i, action.ApprovalRequestID, result.ApprovalRequest.ID)
-		}
-		if firstRequest == "" {
-			firstRequest = action.ApprovalRequestID
-		} else if action.ApprovalRequestID != firstRequest {
-			t.Fatal("批量子 action 必须共享同一个审批请求")
+		if action.Status != ActionApproved {
+			t.Fatalf("子 action %d status = %s，期望 approved", i, action.Status)
 		}
 		if action.Parameters["product"] != "claude-code" {
 			t.Fatalf("子 action %d 参数未继承批次参数", i)
@@ -265,7 +238,7 @@ func TestCreateBatchExpandsGroupWithSharedApproval(t *testing.T) {
 	if len(env.store.batches) != 1 {
 		t.Fatalf("批次数 = %d，期望 1", len(env.store.batches))
 	}
-	if got := env.store.batches[0].Status; got != string(ActionPendingApproval) {
+	if got := env.store.batches[0].Status; got != string(ActionApproved) {
 		t.Fatalf("batch status = %q", got)
 	}
 }
@@ -277,8 +250,8 @@ func TestCreateBatchRejectsEmptyGroup(t *testing.T) {
 	if !errors.Is(err, ErrEmptyActionBatch) {
 		t.Fatalf("err = %v，期望 ErrEmptyActionBatch", err)
 	}
-	if len(env.store.batches) != 0 || len(env.store.created) != 0 || len(env.approvals.created) != 0 {
-		t.Fatal("空组不得创建批次、子动作或审批")
+	if len(env.store.batches) != 0 || len(env.store.created) != 0 {
+		t.Fatal("空组不得创建批次或子动作")
 	}
 }
 
@@ -324,7 +297,7 @@ func TestCreateBatchDeniedTargetCreatesNothing(t *testing.T) {
 	if !errors.As(err, &denied) {
 		t.Fatalf("err = %v，期望 ActionDeniedError", err)
 	}
-	if len(env.store.batches) != 0 || len(env.store.created) != 0 || len(env.approvals.created) != 0 {
+	if len(env.store.batches) != 0 || len(env.store.created) != 0 {
 		t.Fatal("任一目标被拒时整批不得落库")
 	}
 }
@@ -359,5 +332,3 @@ func TestValidateBatchIntentRejectsSingleTarget(t *testing.T) {
 		t.Fatalf("err = %v，期望 ErrInvalidIntent", err)
 	}
 }
-
-var _ approval.Service = (*fakeApprovalService)(nil)

@@ -16,7 +16,7 @@
 - Backend 服务整个 Axivow 支持的 AI Agent 生态。Claude Code 是首批接入对象，后续包含 Hermes、OpenClaw 等；不要把 Claude 专属 Hook/Mods、工具名、Session 假设或字段设计成通用业务模型的必填依赖。
 - 资产、Agent 实例、Skill/MCP/Plugin、运行时 Session/Trace、策略和审计采用通用领域标识。保留 `agent_product`、产品/adapter 版本、运行表面、原生事件名/schema 与原始扩展字段，支持各 adapter 不同的能力和语义。
 - Agent 能力目录按产品、客户端版本、表面、事件和动作记录支持状态；未实现/客户端不支持的能力显式表达，不推断其他 Agent 具备 Claude Code 的 Hooks、Mods 或阻断机制。
-- Backend 是身份、资产/AI BOM、审批注册表、策略、检测结果、审计、DLP 规则、Skill 内容版本和端点控制命令的权威来源。
+- Backend 是身份、资产/AI BOM、策略、检测结果、审计、DLP 规则、Skill 内容版本和端点控制命令的权威来源。
 - HTTP REST API 服务浏览器控制台与平台集成；Agent gRPC 服务处理探针注册、事件流、ACK、策略分发和安全响应控制。
 - API Server 和 Worker 是同一模块化 Backend 的独立运行进程；不得未经架构评审就拆成微服务。
 - 生产目标使用 Docker Engine + Compose v2；API、Worker、可选 Gateway 和一次性 Migrator 从同一 Backend OCI 镜像以不同入口运行。Backend 目录目前尚无可部署 Dockerfile/Compose。
@@ -44,7 +44,7 @@
 - 密钥通过 YAML 中的受控 Secret 文件/凭证存储引用加载；禁止以环境变量作为配置或秘密注入来源，避免密钥进入源代码、日志、任务参数和事件详情。
 - 日志用结构化字段记录请求 ID、调用方、资源 ID、动作、决策和结果；禁止写入未脱敏 Skill 原文、模型凭证或会话正文。
 - Agent gRPC 长连接需有身份轮换、心跳、限流、断线恢复、重复事件去重及慢客户端保护。
-- Kill Switch 记录发起、审批、目标、下发、Agent 确认、实际结果和恢复；不得把下发成功表述为动作已生效。
+- Kill Switch 记录发起、目标、下发、Agent 确认、实际结果和恢复；不得把下发成功表述为动作已生效。
 - PostgreSQL 中元数据、运行时事件和 Skill 原文的保留、删除、备份、加密与恢复流程由平台配置并审计。
 - Agent 安装与注册链路：`publicBase` 只接受 `http`/`https` scheme 与白名单字符组成的 Host（含可选端口，长度受限），非法返回 400 `invalid_host`；插入安装脚本的值再做 shell/PowerShell 单引号转义。一次性注册码不经 URL、命令行参数或环境变量传递，由脚本在终端隐藏回显读取；重装先运行 `axivow-agent verify` 调用无副作用的 `GET /api/v1/agent/auth-check`（Bearer 校验，204/401），令牌失效才备份身份目录并重新注册。`expires_in_seconds` 与 `enrollment.token_ttl` 上限 24h；`device_group_id` 必须存在且属于当前组织（无效时不创建注册码）；注册码创建与设备注册分别写 `agent.enrollment_token.create` / `agent.enroll` 审计，审计不记录注册码或令牌原文。
 - 安装密钥与设备复用：组织级可复用安装密钥保存在 `enrollment_tokens`（`kind='install'`、`max_uses=0` 表示不限台数、`expires_at` 远期），完整值用 AES-GCM 加密（`installer.secret_file`，缺失时自动生成 32 字节 0600 文件）后写入 `secret_ciphertext`，`token_hash` 用于注册查找。`GET /api/v1/install-settings`（`endpoints:enroll`）返回完整密钥供控制台生成部署命令；`POST /api/v1/install-keys/rotate|revoke` 仅 `install_keys:write`（platform_admin）。`POST /api/v1/agent/enroll` 接受客户端稳定 `installation_id`，按 `(organization_id, installation_id)` upsert endpoint：重装复用原设备并换发令牌，不新增设备记录；轮换安装密钥只吊销安装凭据，不影响已注册设备的设备令牌。审计只记录前缀和标识，不记录密钥原文。
@@ -60,6 +60,13 @@
 - 自动推进不修改端点本地行为，也不新增 Agent 拉取逻辑；升级仍只由控制面物化的 upgrade action 经 gRPC 投递。`Start`/`Promote`（自动推进复用 `Promote`）在波次激活后立即物化该波 pending target 的 upgrade action（幂等键 `upgrade-rollout-<rollout_id>-<target_id>`），action 的 `expires_at = now + agent.upgrade_offer_ttl`；物化失败返回错误但不回滚已提交的波次状态，重复调用不重复创建 action。Worker 每轮对所有 `active` 计划（含 `auto_advance=false`）做一次幂等补物化，恢复物化失败后的现场，但绝不自动推进手动计划；补物化失败由 Worker 记录 WARN 并继续扫描其他计划，状态竞争按 no-op 处理。Worker 同轮还收敛 offered target，以 From=offered CAS 迁移（单轮有界，重复/并发扫描幂等）：关联 action 从未投递（`delivered_at` 为空）时，计划已终态或 `offered_at + agent.upgrade_offer_ttl < now` 置 `skipped`；action 已投递且 `COALESCE(delivered_at, offered_at) + agent.upgrade_offer_ttl < now` 仍无回报时置 `failed(error_code=offer_expired)`。过期口径以实际投递时间为准，暂停很久后才投递的 offer 不会立即被判失败。`Abort` 同步把计划中所有仍在 `offered` 的 target（含已投递未执行）置 `skipped` 并写 `error_code=rollout_aborted` 与原因；已进入执行阶段的 target 留给 Agent 回报。装配层在 `agentgrpc.NewServer` 前断言 runtime store 实现 `GetRollout`/`GetRolloutTarget`，防止 wrapper 静默关闭已中止计划的 offer 守卫。
 - 计划级回滚只对源计划中 `verified` 且端点 `capabilities` 声明 `agent:upgrade_offer_v2=supported` 的 target 建反向计划；缺少能力的端点不进入计划，全部被排除时按 `ErrNoVerifiedTargets` 返回 409 `no_verified_targets`。审计 diff 同时记录 `excluded_targets` 总数与 `capability_excluded_targets`。
 - heartbeat/Hello 的版本确认按 `endpoint_id + status='restarted'` 走端点索引读取唯一 target，再校验计划目标版本；不得扫描组织内全部非终态 target。
+
+### 手工升级与端点升级进度
+
+- 手工升级（`POST /api/v1/endpoints/{id}/upgrade-jobs`）把目标版本固化在 `parameters.release_version`：`reason` 列会被后续状态迁移覆盖，投递与列表展示都优先读参数，旧行动回退 `reason`。
+- Agent 每次 `UpgradeResult`（中间阶段与终态）以 `stage`/`outcome`/`reason`/版本与 `reported_at` 合并写入 `control_actions.result_evidence`；`GET /api/v1/endpoints` 返回 `target_agent_version`（灰度计划目标优先，其次最近一次手工升级目标）与 `upgrade` 装饰（action_id、status、stage、outcome、reason、updated_at），控制台据此展示下载中/应用中/失败原因等进度，未回报时明确显示“已下发·等待回报”。阶段是 Agent 自报证据，不等于平台已验证生效。
+- 终态动作不阻挡重试：重复提交先按幂等键回查，终态（succeeded/failed/rolled_back/expired/cancelled/unsupported）时以 `-retry-<纳秒>` 新键新建，进行中的尝试返回 409。已投递但超过 `expires_at` 仍无任何 Agent 回报的 upgrade 动作会被过期 Worker 收敛为 `expired`（`deadline_exceeded`），避免控制流中断后永远停在 dispatched；晚到的终态回报被忽略并记 WARN。
+- 升级结果处理中的投递观察（requested→dispatched）与投递循环并发写同一行属正常竞争：冲突时重新读取 action 继续处理，不向 Agent 流返回错误；`UpdateActionStatus` 对陈旧期望重试一次。
 
 ### Agent 灰度指标出口
 
@@ -109,7 +116,7 @@
 
 - `references:read` 是独立的低敏感读取权限（仅 `platform_admin` 与 `security_admin` 默认拥有），用于渲染“选择已配置资源”的表单控件；不随模型、用户、端点等资源的管理权限授予。
 - 目录端点只返回选择所需字段，不包含 provider、base_url、凭据或 Secret 引用：`GET /api/v1/references/model-profiles?kind=`（`id/name/model/kind/default`）、`/references/users`（`id/username/display_name/role/disabled`，cursor 分页）、`/references/agents`（端点 `installation_id` 与已上报 `agent_instance_id`，以 `type` 区分）、`/references/endpoints`（`id/hostname/status/installation_id`）。
-- 保存路径校验引用存在性并返回 400 `invalid_reference`：研判设置的 `profile_id` 与 `session_memory.summary.profile_id` 必须是 text Profile，`detection_plan.embedding_profile`（含产品级覆盖）必须是 embedding Profile；委派父子 ID 与工具授权的 agent principal 必须存在于端点安装 ID 或已上报实例集合；工具授权的 user principal 必须是本组织用户。`system` principal 与审计法律保留的 `target_type`/`target_id` 仍是自由标识，不校验。
+- 保存路径校验引用存在性并返回 400 `invalid_reference`：研判设置的 `profile_id` 与 `session_memory.summary.profile_id` 必须是 text Profile，`detection_plan.embedding_profile`（含产品级覆盖）必须是 embedding Profile；委派父子 ID 必须存在于端点安装 ID 或已上报实例集合。`system` principal 与审计法律保留的 `target_type`/`target_id` 仍是自由标识，不校验。
 - 存储或模型服务未装配时（测试、旧部署）跳过对应校验；引用目录读取不写入审计。
 
 ## Skill 沙箱与自动评估

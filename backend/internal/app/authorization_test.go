@@ -137,8 +137,8 @@ func TestAuthorizationLookupsInstallationUsesEndpointCapabilities(t *testing.T) 
 	decision := evaluator.Evaluate(context.Background(), testUserPrincipal(), authorization.ActionRuntimeKillAgent, authorization.Resource{
 		Type: authorization.ResourceAgentInstallation, ID: "inst-1", OwnerOrgID: "org-1",
 	})
-	if decision.Effect != authorization.EffectRequireApproval {
-		t.Fatalf("effect = %s (%s)，期望 require_approval", decision.Effect, decision.ReasonCode)
+	if decision.Effect != authorization.EffectAllow {
+		t.Fatalf("effect = %s (%s)，期望 allow", decision.Effect, decision.ReasonCode)
 	}
 }
 
@@ -148,8 +148,8 @@ func TestAuthorizationLookupsSessionResolvesEndpointCapabilities(t *testing.T) {
 	decision := evaluator.Evaluate(context.Background(), testUserPrincipal(), authorization.ActionRuntimeKillSession, authorization.Resource{
 		Type: authorization.ResourceSession, ID: "sess-1", OwnerOrgID: "org-1",
 	})
-	if decision.Effect != authorization.EffectRequireApproval {
-		t.Fatalf("effect = %s (%s)，期望 require_approval", decision.Effect, decision.ReasonCode)
+	if decision.Effect != authorization.EffectAllow {
+		t.Fatalf("effect = %s (%s)，期望 allow", decision.Effect, decision.ReasonCode)
 	}
 }
 
@@ -159,7 +159,7 @@ func TestAuthorizationLookupsActionTargetForRecover(t *testing.T) {
 	decision := evaluator.Evaluate(context.Background(), testUserPrincipal(), authorization.ActionRecover, authorization.Resource{
 		Type: authorization.ResourceControlAction, ID: "act-1", OwnerOrgID: "org-1",
 	})
-	if decision.Effect != authorization.EffectRequireApproval {
-		t.Fatalf("effect = %s (%s)，期望 require_approval", decision.Effect, decision.ReasonCode)
+	if decision.Effect != authorization.EffectAllow {
+		t.Fatalf("effect = %s (%s)，期望 allow", decision.Effect, decision.ReasonCode)
 	}
 }

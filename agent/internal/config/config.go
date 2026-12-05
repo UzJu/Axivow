@@ -346,15 +346,14 @@ type RuntimeConfig struct {
 // HookBudgetConfig bounds the synchronous hook path. One budget root keeps the
 // probe from ever waiting longer than the calling client. decision_budget_ms=0
 // derives the budget from the product's hook timeout; an explicit value must
-// stay within 300..60000 and must exceed the observe and authorize budgets.
+// stay within 300..60000 and must exceed the observe budget and the response
+// reserve.
 type HookBudgetConfig struct {
 	// DecisionBudgetMS overrides the product-derived decision budget. 0 derives
 	// it from the product adapter; otherwise 300..60000.
 	DecisionBudgetMS int `yaml:"decision_budget_ms"`
 	// ObserveBudgetMS bounds observe-mode work inside the decision budget.
 	ObserveBudgetMS int `yaml:"observe_budget_ms"`
-	// AuthorizeMaxMS bounds the tool authorization call.
-	AuthorizeMaxMS int `yaml:"authorize_max_ms"`
 	// ResponseReserveMS is reserved for CLI startup, transport and serialization.
 	ResponseReserveMS int `yaml:"response_reserve_ms"`
 	// DeferPIDResolution moves cold-start PID resolution off the synchronous
@@ -369,16 +368,13 @@ func (c HookBudgetConfig) DeferPIDResolutionEnabled() bool {
 }
 
 // Validate enforces the per-field ranges and the cross-field budget ordering.
-// An explicit decision budget must leave room for both observe work and the
-// authorization call plus the CLI response reserve.
+// An explicit decision budget must leave room for observe work plus the CLI
+// response reserve.
 func (c HookBudgetConfig) Validate() error {
 	if c.DecisionBudgetMS != 0 && (c.DecisionBudgetMS < 300 || c.DecisionBudgetMS > 60000) {
 		return fmt.Errorf("runtime.hook.decision_budget_ms 只允许 0 或 300 到 60000 之间，实际 %d", c.DecisionBudgetMS)
 	}
 	if err := validateRange("runtime.hook.observe_budget_ms", c.ObserveBudgetMS, 50, 5000); err != nil {
-		return err
-	}
-	if err := validateRange("runtime.hook.authorize_max_ms", c.AuthorizeMaxMS, 50, 5000); err != nil {
 		return err
 	}
 	if err := validateRange("runtime.hook.response_reserve_ms", c.ResponseReserveMS, 20, 2000); err != nil {
@@ -388,8 +384,8 @@ func (c HookBudgetConfig) Validate() error {
 		if c.ObserveBudgetMS >= c.DecisionBudgetMS {
 			return fmt.Errorf("runtime.hook.observe_budget_ms 必须小于 runtime.hook.decision_budget_ms，实际 %d >= %d", c.ObserveBudgetMS, c.DecisionBudgetMS)
 		}
-		if c.AuthorizeMaxMS+c.ResponseReserveMS >= c.DecisionBudgetMS {
-			return fmt.Errorf("runtime.hook.authorize_max_ms 加 runtime.hook.response_reserve_ms 必须小于 runtime.hook.decision_budget_ms，实际 %d + %d >= %d", c.AuthorizeMaxMS, c.ResponseReserveMS, c.DecisionBudgetMS)
+		if c.ResponseReserveMS >= c.DecisionBudgetMS {
+			return fmt.Errorf("runtime.hook.response_reserve_ms 必须小于 runtime.hook.decision_budget_ms，实际 %d >= %d", c.ResponseReserveMS, c.DecisionBudgetMS)
 		}
 	}
 	return nil
@@ -675,9 +671,6 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Runtime.Hook.ObserveBudgetMS == 0 {
 		c.Runtime.Hook.ObserveBudgetMS = 200
-	}
-	if c.Runtime.Hook.AuthorizeMaxMS == 0 {
-		c.Runtime.Hook.AuthorizeMaxMS = 500
 	}
 	if c.Runtime.Hook.ResponseReserveMS == 0 {
 		c.Runtime.Hook.ResponseReserveMS = 100

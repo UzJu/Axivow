@@ -122,12 +122,6 @@ export default [
         component: './runtime/observability',
       },
       {
-        path: '/runtime/approvals',
-        name: '审批中心',
-        access: 'canApprovals',
-        component: './approvals',
-      },
-      {
         path: '/runtime/actions',
         name: '响应动作',
         access: 'canActions',
@@ -179,12 +173,6 @@ export default [
         name: '运行时策略',
         access: 'canPolicies',
         component: './protection/runtime',
-      },
-      {
-        path: '/protection/tool-grants',
-        name: '工具与数据授权',
-        access: 'canToolGrants',
-        component: './tool-grants',
       },
       {
         path: '/protection/delegations',

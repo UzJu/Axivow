@@ -9,7 +9,7 @@ const (
 	// PrincipalAgent 是端点 Agent（安装实例），授权依据是显式 token scope。
 	PrincipalAgent PrincipalKind = "agent"
 	// PrincipalSystem 是 Backend 内部受信任进程（Worker、后台任务）。
-	// 它跳过 RBAC/scope 检查，但仍受组织边界、目标归属、能力门禁和审批约束。
+	// 它跳过 RBAC/scope 检查，但仍受组织边界、目标归属和能力门禁约束。
 	PrincipalSystem PrincipalKind = "system"
 )
 

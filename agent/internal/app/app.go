@@ -437,10 +437,9 @@ func (a *App) startJudgeBridge(ctx context.Context) (func(), error) {
 		return nil, err
 	}
 	srv, err := judgebridge.Start(judgebridge.Options{
-		Addr:             "127.0.0.1:0",
-		Capability:       capability,
-		Handler:          a.judgeRemote,
-		AuthorizeHandler: a.authorizeRemote,
+		Addr:       "127.0.0.1:0",
+		Capability: capability,
+		Handler:    a.judgeRemote,
 	})
 	if err != nil {
 		return nil, err
@@ -524,40 +523,6 @@ func (a *App) judgeRemote(ctx context.Context, req judgebridge.Request) (judgebr
 		Enforceable:       resp.Enforceable,
 		Shadow:            resp.Shadow,
 		SemanticsVersion:  resp.SemanticsVersion,
-	}, nil
-}
-
-// authorizeRemote forwards one synchronous tool/data authorization request to
-// the Backend over the daemon's authenticated connection. An RPC failure is
-// returned as an error: the helper applies its fail-closed policy and no
-// decision is fabricated here.
-func (a *App) authorizeRemote(ctx context.Context, req judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
-	if a.client == nil {
-		return judgebridge.AuthorizeResponse{}, errors.New("Backend 连接不可用")
-	}
-	ident := a.identitySnapshot()
-	resp, err := a.client.AuthorizeRuntimeAction(ctx, &agentv1.AuthorizeRuntimeActionRequest{
-		OrganizationId:  strings.TrimSpace(ident.OrganizationID),
-		InstallationId:  ident.InstallationID,
-		Product:         req.Product,
-		NativeSessionId: req.NativeSessionID,
-		ToolName:        req.ToolName,
-		Action:          req.Action,
-		ParamsHash:      req.ParamsHash,
-		ResourceJson:    req.ResourceJSON,
-	})
-	if err != nil {
-		return judgebridge.AuthorizeResponse{}, fmt.Errorf("工具授权请求失败: %w", err)
-	}
-	if resp == nil {
-		return judgebridge.AuthorizeResponse{}, errors.New("工具授权响应为空")
-	}
-	return judgebridge.AuthorizeResponse{
-		Effect:            resp.Effect,
-		ReasonCode:        resp.ReasonCode,
-		GrantID:           resp.GrantId,
-		ConstraintsJSON:   resp.ConstraintsJson,
-		ApprovalRequestID: resp.ApprovalRequestId,
 	}, nil
 }
 

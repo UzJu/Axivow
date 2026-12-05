@@ -54,6 +54,10 @@
 
 Claude Code / Codex 的对照实验：
 
+> 2026-12-05：工具与数据授权（ToolGrant）已从产品维度移除，Agent 不再执行
+> 工具授权判定；`AuthorizeRuntimeAction` RPC 与相关消息已从协议删除。
+> 以下 ToolGrant 实验保留为历史证据，不代表当前产品能力。
+
 | 阶段 | grant | 结果 |
 |---|---|---|
 | 基线 | allow grant（Bash/execute） | 客户端执行 `touch`，sentinel 存在 |
@@ -75,12 +79,12 @@ Hook 输出：
 
 | 能力 | 证据 | 价值 |
 |---|---|---|
-| 审批 | VM Kill Switch 1 人、Recover 2 人；审批前动作 pending，审批后激活 | 防单人破坏性操作 |
+| 审批（已移除） | 历史证据：VM Kill Switch 原需 1 人、Recover 需 2 人审批。2026-12-05 起审批中心已从产品移除，授权通过的动作直接以 approved 创建。 | 历史 |
 | 审计链 | VM 18 条事件 verify 通过；篡改/checkpoint/导出/法律保留 DB 测试通过 | 取证与篡改发现 |
-| ToolGrant | 显式 deny / 原生只读 allow / 未知工具 approval-required 均 VM 实测；MCP 无显式 grant 不再按 basename 默认放行（require_approval，授权不可用时 deny）为单元与领域测试结论，未重跑 VM 端到端 | 直接阻止工具滥用/外发 |
+| ToolGrant（已移除） | 历史证据：显式 deny / 原生只读 allow / 未知工具 approval-required 均 VM 实测。2026-12-05 起工具与数据授权已从产品移除。 | 历史 |
 | 灰度门禁 | control 零告警、shadow 不阻断、canary 稳定桶；precision gate | 防未验证模型造成误阻断/告警洪水 |
 | 灰度演练 | 100/100 断言：四 arm 按 bucket 共存、重叠 409、gate 404、同 arm 回滚、rollout 写哈希链 | 验证 S1–S4 机制可操作 |
-| 审批/审计指标 | 审批延迟/pending 年龄、审计链巡检、canary precision gate | 回答“是否瓶颈/是否被破坏/能否放量” |
+| 审计/指标 | 审计链巡检、canary precision gate | 回答“审计是否被破坏、能否放量” |
 
 ## 5. 未验证
 
@@ -88,7 +92,7 @@ Hook 输出：
 - Cursor/WorkBuddy 的无头真实执行（GUI/keychain 限制）。
 - Qoder/Hermes/Kilo/Cline/DeepSeek Harness 的真实工具调用 deny 对照（当前登录/安装/认证受限）。
 - 生产流量 control/shadow/canary 的 S1–S4 放量与误报/成本/延迟预算。
-- ToolGrant 的 Backend DLP 数据分类接入（当前 Agent 侧为启发式标签）。
+- ToolGrant 的 Backend DLP 数据分类接入：已随工具与数据授权移除，不再计划。
 
 ## 6. 产品阻断能力分级与门禁
 

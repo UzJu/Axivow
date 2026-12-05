@@ -75,11 +75,10 @@ runtime:
   judgment_risk_max_sessions: 512
   # 同步 Hook 预算（毫秒）。decision_budget_ms=0 时按产品 Hook 超时推导；显式值
   # 只允许 300–60000，且必须满足 observe_budget_ms < decision_budget_ms、
-  # authorize_max_ms + response_reserve_ms < decision_budget_ms。
+  # response_reserve_ms < decision_budget_ms。
   hook:
     decision_budget_ms: 0
     observe_budget_ms: 200
-    authorize_max_ms: 500
     response_reserve_ms: 100
     # true 时把冷启动 PID 解析移出同步路径；false 只用于回滚旧行为。
     defer_pid_resolution: true

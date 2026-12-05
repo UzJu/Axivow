@@ -14,15 +14,12 @@ const (
 	MinClientBudgetMS = 200
 	// MaxWaitMS 是探针自设的等待上限。
 	MaxWaitMS = 15000
-	// minWaitMS 必须至少容纳 minAuthorizeMS + minJudgeMS + storeReserveMS，
-	// 否则内部三段预算无法同时成立。
-	minWaitMS      = 170
-	minAuthorizeMS = 50
-	minJudgeMS     = 50
+	// minWaitMS must leave room for minJudgeMS + storeReserveMS.
+	minWaitMS  = 170
+	minJudgeMS = 50
 	// storeReserveMS 为判研结果落盘/序列化预留。
 	storeReserveMS   = 50
 	defaultObserveMS = 200
-	maxAuthorizeMS   = 500
 	minReserveMS     = 20
 	maxReserveMS     = 200
 	// defaultWaitMS 是 helper 在请求未携带预算 header 时的保守等待值。插件
@@ -31,13 +28,12 @@ const (
 	defaultWaitMS = 750
 )
 
-// Budget 是一个同步 Hook 决策的三层时间预算，单位毫秒。
+// Budget 是一个同步 Hook 决策的两层时间预算，单位毫秒。
 // ClientMS 来自产品客户端超时；WaitMS 是 CLI 等待 helper 的上限；
-// AuthMS/JudgeMS 是 helper 内部两段同步调用的上限。
+// JudgeMS 是 helper 内部研判调用的上限。
 type Budget struct {
 	ClientMS  int
 	WaitMS    int
-	AuthMS    int
 	JudgeMS   int
 	ObserveMS int
 	ReserveMS int
@@ -45,20 +41,18 @@ type Budget struct {
 
 // BudgetOptions 是部署配置对推导结果的覆盖项。零值表示按默认规则推导。
 type BudgetOptions struct {
-	// AuthorizeMaxMS 是 AuthMS 的上限（默认 500）。
-	AuthorizeMaxMS int
 	// ObserveMS 是观察事件预算（默认 200）。
 	ObserveMS int
 	// ReserveMS 是 CLI 侧预留（进程启动/传输/序列化）。0 表示按客户端超时推导。
 	ReserveMS int
 }
 
-// DeriveBudget 按客户端 Hook 超时推导三层预算，使用默认覆盖项。
+// DeriveBudget 按客户端 Hook 超时推导两层预算，使用默认覆盖项。
 func DeriveBudget(clientMS int) Budget {
 	return DeriveBudgetFor(clientMS, BudgetOptions{})
 }
 
-// DeriveBudgetFor 按客户端 Hook 超时与部署覆盖项推导三层预算。
+// DeriveBudgetFor 按客户端 Hook 超时与部署覆盖项推导两层预算。
 func DeriveBudgetFor(clientMS int, opt BudgetOptions) Budget {
 	if clientMS < MinClientBudgetMS {
 		clientMS = MinClientBudgetMS
@@ -87,7 +81,7 @@ func DeriveBudgetFor(clientMS int, opt BudgetOptions) Budget {
 	if wait > MaxWaitMS {
 		wait = MaxWaitMS
 	}
-	b := budgetForWait(wait, opt.AuthorizeMaxMS, opt.ObserveMS)
+	b := budgetForWait(wait, opt.ObserveMS)
 	b.ClientMS = clientMS
 	b.ReserveMS = reserve
 	return b
@@ -96,40 +90,20 @@ func DeriveBudgetFor(clientMS int, opt BudgetOptions) Budget {
 // BudgetFromWaitMS 从调用方提供的 WaitMS 构造 helper 内部预算。CLI 已扣除
 // 进程/传输预留，因此不再重复扣除客户端侧 reserve，只保留 storeReserveMS。
 func BudgetFromWaitMS(waitMS int) Budget {
-	return budgetForWait(waitMS, 0, 0)
+	return budgetForWait(waitMS, 0)
 }
 
-func budgetForWait(waitMS, authorizeMaxMS, observeMS int) Budget {
+func budgetForWait(waitMS, observeMS int) Budget {
 	if waitMS < minWaitMS {
 		waitMS = minWaitMS
 	}
 	if waitMS > MaxWaitMS {
 		waitMS = MaxWaitMS
 	}
-	authMax := authorizeMaxMS
-	if authMax <= 0 {
-		authMax = maxAuthorizeMS
-	}
-	if authMax < minAuthorizeMS {
-		authMax = minAuthorizeMS
-	}
-	auth := waitMS * 2 / 5
-	if auth < minAuthorizeMS {
-		auth = minAuthorizeMS
-	}
-	if auth > authMax {
-		auth = authMax
-	}
-	judge := waitMS - auth - storeReserveMS
+	judge := waitMS - storeReserveMS
 	if judge < minJudgeMS {
 		// 极短预算下优先保证内部不超时：压缩 storeReserve，而不是越过 waiting。
 		judge = minJudgeMS
-		if auth+judge+storeReserveMS > waitMS {
-			auth = waitMS - judge - storeReserveMS
-			if auth < minAuthorizeMS {
-				auth = minAuthorizeMS
-			}
-		}
 	}
 	observe := observeMS
 	if observe <= 0 {
@@ -138,11 +112,10 @@ func budgetForWait(waitMS, authorizeMaxMS, observeMS int) Budget {
 	if observe > waitMS {
 		observe = waitMS
 	}
-	return Budget{ClientMS: waitMS, WaitMS: waitMS, AuthMS: auth, JudgeMS: judge, ObserveMS: observe}
+	return Budget{ClientMS: waitMS, WaitMS: waitMS, JudgeMS: judge, ObserveMS: observe}
 }
 
 func (b Budget) WaitDuration() time.Duration  { return time.Duration(b.WaitMS) * time.Millisecond }
-func (b Budget) AuthDuration() time.Duration  { return time.Duration(b.AuthMS) * time.Millisecond }
 func (b Budget) JudgeDuration() time.Duration { return time.Duration(b.JudgeMS) * time.Millisecond }
 
 // parseBudgetHeader 校验 x-axivow-budget-ms 携带的 WaitMS。

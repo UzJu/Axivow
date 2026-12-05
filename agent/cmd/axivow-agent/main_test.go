@@ -699,7 +699,7 @@ func TestHookBudgetDerivedFromClientTimeout(t *testing.T) {
 		if b.WaitMS >= client {
 			t.Fatalf("%s: WaitMS=%d 必须小于客户端预算 %d", product, b.WaitMS, client)
 		}
-		if b.AuthMS+storeReserveForTest+b.JudgeMS > b.WaitMS {
+		if b.JudgeMS+storeReserveForTest > b.WaitMS {
 			t.Fatalf("%s: 内部预算超限 %+v", product, b)
 		}
 	}
@@ -712,27 +712,26 @@ const storeReserveForTest = 50
 func TestHookBudgetHonorsDecisionBudgetOverride(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.Hook.DecisionBudgetMS = 500
-	cfg.Runtime.Hook.AuthorizeMaxMS = 500
 	cfg.Runtime.Hook.ResponseReserveMS = 100
 	b := hookBudget(cfg, "claude-code")
 	if b.WaitMS >= 500 {
 		t.Fatalf("decision_budget_ms=500 时 WaitMS=%d 必须更小", b.WaitMS)
 	}
-	if b.AuthMS > 500-b.ReserveMS {
-		t.Fatalf("AuthMS=%d 超出预算", b.AuthMS)
+	if b.JudgeMS > 500-b.ReserveMS {
+		t.Fatalf("JudgeMS=%d 超出预算", b.JudgeMS)
 	}
 }
 
-// Kilo 默认 1500ms 必须覆盖 300ms 的慢授权后端。
-func TestHookBudgetKilocoverSlowAuthorization(t *testing.T) {
+// Kilo 默认 1500ms 必须给同步研判留出足够时间。
+func TestHookBudgetKilocoverSlowJudgment(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Integrations.Kilocode.HookTimeoutMS = 1500
 	b := hookBudget(cfg, "kilocode")
 	if b.WaitMS >= 1500 {
 		t.Fatalf("WaitMS=%d 必须小于 1500", b.WaitMS)
 	}
-	if b.AuthMS < 350 {
-		t.Fatalf("AuthMS=%d 必须覆盖 300ms 授权后端", b.AuthMS)
+	if b.JudgeMS < 350 {
+		t.Fatalf("JudgeMS=%d 必须覆盖慢研判", b.JudgeMS)
 	}
 }
 

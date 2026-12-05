@@ -70,15 +70,6 @@ func readSpoolRecords(t *testing.T, spoolPath string) []runtime.EventRecord {
 	return recs
 }
 
-func hasGapReason(recs []runtime.EventRecord, reason string) bool {
-	for _, rec := range recs {
-		if rec.NativeEventName == runtime.CoverageGapEventName && rec.Fields["reason"] == reason {
-			return true
-		}
-	}
-	return false
-}
-
 func hasDecision(recs []runtime.EventRecord) bool {
 	for _, rec := range recs {
 		if rec.NativeEventName == "AxivowPolicyDecision" {
@@ -88,61 +79,34 @@ func hasDecision(recs []runtime.EventRecord) bool {
 	return false
 }
 
-func TestFailClosedFallbackObserveModeNeverDenies(t *testing.T) {
-	opts := fallbackOpts(t, `{"version":"v1","mode":"observe"}`, false, false)
-	for _, tool := range []string{"Bash", "Edit", "Write"} {
-		payload := []byte(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"` + tool + `","tool_input":{"command":"echo hi"}}`)
-		out := FailClosedFallback(opts, "claude-code", payload, "inst")
-		if len(out) != 0 {
-			t.Fatalf("observe 模式 helper 离线时 %s 不得输出 block: %s", tool, out)
-		}
+// 工具与数据授权已从产品移除：helper 不可用时，回退路径不得再按授权/失败
+// 策略拒绝工具调用，也不得伪造放行决策；只有持久阻断投影可以拒绝。
+func TestFailClosedFallbackNeverAuthorizesTools(t *testing.T) {
+	cases := []struct {
+		name       string
+		policyJSON string
+		failClosed bool
+		offline    bool
+	}{
+		{"observe", `{"version":"v1","mode":"observe"}`, false, false},
+		{"block", `{"version":"v1","mode":"block"}`, false, false},
+		{"fail_closed", `{"version":"v1","mode":"block"}`, true, false},
+		{"offline", `{"version":"v1","mode":"block"}`, true, true},
 	}
-	if !hasGapReason(readSpoolRecords(t, opts.SpoolPath), "hook_fallback_observe") {
-		t.Fatal("observe 降级必须记录 hook_fallback_observe 缺口")
-	}
-	if hasDecision(readSpoolRecords(t, opts.SpoolPath)) {
-		t.Fatal("observe 降级不得写 AxivowPolicyDecision")
-	}
-}
-
-func TestFailClosedFallbackExplicitFailClosedDenies(t *testing.T) {
-	opts := fallbackOpts(t, `{"version":"v1","mode":"block"}`, true, false)
-	out := FailClosedFallback(opts, "claude-code", bashPayload, "inst")
-	if len(out) == 0 || !containsAll(string(out), "deny", "fail closed") {
-		t.Fatalf("显式 fail_closed 必须拒绝: %s", out)
-	}
-	recs := readSpoolRecords(t, opts.SpoolPath)
-	if !hasDecision(recs) {
-		t.Fatalf("拒绝必须写 AxivowPolicyDecision: %+v", recs)
-	}
-	if hasGapReason(recs, "hook_fallback_observe") {
-		t.Fatalf("拒绝路径不应记录 observe 缺口: %+v", recs)
-	}
-}
-
-func TestFailClosedFallbackBlockWithoutFailClosedAllowsWithGap(t *testing.T) {
-	opts := fallbackOpts(t, `{"version":"v1","mode":"block"}`, false, false)
-	out := FailClosedFallback(opts, "claude-code", bashPayload, "inst")
-	if len(out) != 0 {
-		t.Fatalf("未显式 fail_closed 时 helper 离线不得无条件拒绝: %s", out)
-	}
-	recs := readSpoolRecords(t, opts.SpoolPath)
-	if !hasGapReason(recs, "helper_unavailable_fail_open") {
-		t.Fatalf("降级放行必须记录缺口: %+v", recs)
-	}
-	if hasDecision(recs) {
-		t.Fatalf("放行不得伪造决策: %+v", recs)
-	}
-}
-
-func TestFailClosedFallbackOfflineModeIsExplicit(t *testing.T) {
-	opts := fallbackOpts(t, `{"version":"v1","mode":"block"}`, true, true)
-	out := FailClosedFallback(opts, "claude-code", bashPayload, "inst")
-	if len(out) != 0 {
-		t.Fatalf("backend.offline 下不得把「无控制面」伪装成阻断: %s", out)
-	}
-	if !hasGapReason(readSpoolRecords(t, opts.SpoolPath), "offline_no_control_plane") {
-		t.Fatal("offline 必须记录 offline_no_control_plane 缺口")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := fallbackOpts(t, tc.policyJSON, tc.failClosed, tc.offline)
+			for _, tool := range []string{"Bash", "Edit", "Write"} {
+				payload := []byte(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"` + tool + `","tool_input":{"command":"echo hi"}}`)
+				out := FailClosedFallback(opts, "claude-code", payload, "inst")
+				if len(out) != 0 {
+					t.Fatalf("%s 模式 helper 离线时 %s 不得输出 block: %s", tc.name, tool, out)
+				}
+			}
+			if hasDecision(readSpoolRecords(t, opts.SpoolPath)) {
+				t.Fatal("回退放行不得写 AxivowPolicyDecision")
+			}
+		})
 	}
 }
 
@@ -157,16 +121,7 @@ func TestFailClosedFallbackAllowsReadOnlyTool(t *testing.T) {
 func TestFailClosedFallbackHonorsPersistentBlock(t *testing.T) {
 	out := FailClosedFallback(fallbackOptions(t, "blocked-session"), adapter.ProductID("claude-code"),
 		[]byte(`{"hook_event_name":"PreToolUse","session_id":"blocked-session","tool_name":"Read","tool_input":{"file_path":"/tmp/a"}}`), "inst-1")
-	if len(out) == 0 || !containsAll(string(out), "deny", "persistent_block") {
+	if len(out) == 0 || !strings.Contains(string(out), "deny") || !strings.Contains(string(out), "persistent_block") {
 		t.Fatalf("blocked session must deny even for read-only tools: %s", out)
 	}
-}
-
-func containsAll(value string, parts ...string) bool {
-	for _, part := range parts {
-		if !strings.Contains(value, part) {
-			return false
-		}
-	}
-	return true
 }

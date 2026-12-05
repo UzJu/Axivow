@@ -26,7 +26,6 @@ type ListFilter struct {
 	TargetID   string
 	RequestID  string
 	CommandID  string
-	ApprovalID string
 	ChainID    string
 	Outcome    string
 	Since      *time.Time

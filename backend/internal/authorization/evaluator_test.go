@@ -2,7 +2,6 @@ package authorization
 
 import (
 	"context"
-	"reflect"
 	"testing"
 
 	"github.com/UzJu/Axivow/backend/internal/identity"
@@ -171,15 +170,13 @@ func TestEvaluate(t *testing.T) {
 	orgResource := Resource{OwnerOrgID: testOrg}
 
 	cases := []struct {
-		name          string
-		principal     Principal
-		action        Action
-		resource      Resource
-		wantEffect    Effect
-		wantReason    string
-		wantApprovals int
-		wantApprover  string
-		wantScope     []string
+		name       string
+		principal  Principal
+		action     Action
+		resource   Resource
+		wantEffect Effect
+		wantReason string
+		wantScope  []string
 	}{
 		{
 			name:       "空组织直接拒绝",
@@ -310,56 +307,46 @@ func TestEvaluate(t *testing.T) {
 			wantReason: ReasonCapabilityUnknown,
 		},
 		{
-			name:          "Kill Switch 会话需要 1 人审批",
-			principal:     admin,
-			action:        ActionRuntimeKillSession,
-			resource:      session("sess-1"),
-			wantEffect:    EffectRequireApproval,
-			wantReason:    ReasonApprovalRequired,
-			wantApprovals: 1,
-			wantApprover:  identity.RoleSecurityAdmin,
-			wantScope:     []string{"session:sess-1"},
+			name:       "Kill Switch 会话直接允许",
+			principal:  admin,
+			action:     ActionRuntimeKillSession,
+			resource:   session("sess-1"),
+			wantEffect: EffectAllow,
+			wantReason: ReasonAllowed,
+			wantScope:  []string{"session:sess-1"},
 		},
 		{
-			name:          "Kill Switch Agent 需要 1 人审批",
-			principal:     admin,
-			action:        ActionRuntimeKillAgent,
-			resource:      Resource{Type: ResourceAgentInstallation, ID: "inst-1", OwnerOrgID: testOrg},
-			wantEffect:    EffectRequireApproval,
-			wantReason:    ReasonApprovalRequired,
-			wantApprovals: 1,
-			wantApprover:  identity.RoleSecurityAdmin,
+			name:       "Kill Switch Agent 直接允许",
+			principal:  admin,
+			action:     ActionRuntimeKillAgent,
+			resource:   Resource{Type: ResourceAgentInstallation, ID: "inst-1", OwnerOrgID: testOrg},
+			wantEffect: EffectAllow,
+			wantReason: ReasonAllowed,
 		},
 		{
-			name:          "Kill Switch 端点需要 1 人审批",
-			principal:     admin,
-			action:        ActionRuntimeKillEndpoint,
-			resource:      endpoint("ep-1"),
-			wantEffect:    EffectRequireApproval,
-			wantReason:    ReasonApprovalRequired,
-			wantApprovals: 1,
-			wantApprover:  identity.RoleSecurityAdmin,
-			wantScope:     []string{"endpoint:ep-1"},
+			name:       "Kill Switch 端点直接允许",
+			principal:  admin,
+			action:     ActionRuntimeKillEndpoint,
+			resource:   endpoint("ep-1"),
+			wantEffect: EffectAllow,
+			wantReason: ReasonAllowed,
+			wantScope:  []string{"endpoint:ep-1"},
 		},
 		{
-			name:          "卸载需要 2 人审批",
-			principal:     admin,
-			action:        ActionEndpointUninstall,
-			resource:      endpoint("ep-1"),
-			wantEffect:    EffectRequireApproval,
-			wantReason:    ReasonApprovalRequired,
-			wantApprovals: 2,
-			wantApprover:  identity.RoleSecurityAdmin,
+			name:       "卸载直接允许",
+			principal:  admin,
+			action:     ActionEndpointUninstall,
+			resource:   endpoint("ep-1"),
+			wantEffect: EffectAllow,
+			wantReason: ReasonAllowed,
 		},
 		{
-			name:          "恢复需要 2 人审批",
-			principal:     admin,
-			action:        ActionRecover,
-			resource:      controlAction("act-1"),
-			wantEffect:    EffectRequireApproval,
-			wantReason:    ReasonApprovalRequired,
-			wantApprovals: 2,
-			wantApprover:  identity.RoleSecurityAdmin,
+			name:       "恢复直接允许",
+			principal:  admin,
+			action:     ActionRecover,
+			resource:   controlAction("act-1"),
+			wantEffect: EffectAllow,
+			wantReason: ReasonAllowed,
 		},
 		{
 			name:       "未知动作拒绝",
@@ -394,25 +381,21 @@ func TestEvaluate(t *testing.T) {
 			wantReason: ReasonOrgMismatch,
 		},
 		{
-			name:          "Agent 工具执行需要审批",
-			principal:     agentTool,
-			action:        ActionToolExecute,
-			resource:      Resource{Type: ResourceTool, ID: "tool-1", OwnerOrgID: testOrg},
-			wantEffect:    EffectRequireApproval,
-			wantReason:    ReasonApprovalRequired,
-			wantApprovals: 1,
-			wantApprover:  identity.RoleSecurityAdmin,
-			wantScope:     []string{"tool:tool-1"},
+			name:       "Agent 工具执行允许",
+			principal:  agentTool,
+			action:     ActionToolExecute,
+			resource:   Resource{Type: ResourceTool, ID: "tool-1", OwnerOrgID: testOrg},
+			wantEffect: EffectAllow,
+			wantReason: ReasonAllowed,
+			wantScope:  []string{"tool:tool-1"},
 		},
 		{
-			name:          "Agent 数据外传需要审批",
-			principal:     agentEgress,
-			action:        ActionDataEgress,
-			resource:      orgResource,
-			wantEffect:    EffectRequireApproval,
-			wantReason:    ReasonApprovalRequired,
-			wantApprovals: 1,
-			wantApprover:  identity.RoleSecurityAdmin,
+			name:       "Agent 数据外传允许",
+			principal:  agentEgress,
+			action:     ActionDataEgress,
+			resource:   orgResource,
+			wantEffect: EffectAllow,
+			wantReason: ReasonAllowed,
 		},
 		{
 			name:       "Agent 数据读取允许",
@@ -430,28 +413,6 @@ func TestEvaluate(t *testing.T) {
 			got := evaluator.Evaluate(context.Background(), tc.principal, tc.action, tc.resource)
 			if got.Effect != tc.wantEffect || got.ReasonCode != tc.wantReason {
 				t.Fatalf("判定 = (%s, %s)，期望 (%s, %s)", got.Effect, got.ReasonCode, tc.wantEffect, tc.wantReason)
-			}
-			if tc.wantApprovals == 0 {
-				return
-			}
-			if len(got.Obligations) != 1 {
-				t.Fatalf("Obligations 数量 = %d，期望 1", len(got.Obligations))
-			}
-			ob := got.Obligations[0]
-			if ob.RequiredApprovals != tc.wantApprovals {
-				t.Errorf("RequiredApprovals = %d，期望 %d", ob.RequiredApprovals, tc.wantApprovals)
-			}
-			if ob.ApproverRole != tc.wantApprover {
-				t.Errorf("ApproverRole = %q，期望 %q", ob.ApproverRole, tc.wantApprover)
-			}
-			if ob.MaxTTL != ApprovalGrantTTL {
-				t.Errorf("MaxTTL = %v，期望 %v", ob.MaxTTL, ApprovalGrantTTL)
-			}
-			if !ob.AuditRequired {
-				t.Error("高风险动作必须要求审计")
-			}
-			if tc.wantScope != nil && !reflect.DeepEqual(ob.Scope, tc.wantScope) {
-				t.Errorf("Scope = %v，期望 %v", ob.Scope, tc.wantScope)
 			}
 		})
 	}

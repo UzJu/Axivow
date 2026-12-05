@@ -15,7 +15,7 @@ import (
 // 实例；任何一层委派都不能扩大上一层的动作、资源范围或剩余有效期。
 //
 // 本文件只回答“委派是否覆盖这次动作/资源”，不读取检测结论或风险分数，也
-// 不替代目标归属、端点能力门禁和审批义务。子 principal 仍必须通过组织边界
+// 不替代目标归属和端点能力门禁。子 principal 仍必须通过组织边界
 // 与自身 token scope/RBAC，委派是在此之上追加的收窄检查。
 
 const (
@@ -33,7 +33,7 @@ const (
 	MaxDelegationProductLength = 256
 )
 
-// DelegatedAction 是委派允许的动作。取值与 ToolGrant 动作保持一致，同时
+// DelegatedAction 是委派允许的动作。使用通用的工具/数据动作词汇，同时
 // 接受已注册的通用授权动作（如 runtime:kill_session、tool:execute），这样
 // 一条委派既能约束工具/数据动作，也能约束运行时控制动作。
 type DelegatedAction string
@@ -57,7 +57,7 @@ func (a DelegatedAction) Valid() bool {
 	return KnownAction(Action(a))
 }
 
-// knownDelegationDataClasses 与 ToolGrant 的数据分类标签保持一致；未知标签在
+// knownDelegationDataClasses 是委派可用的数据分类标签；未知标签在
 // 创建时拒绝，避免写入无法解释的分类。请求侧的 data_classes 只作为标签参与
 // 匹配，不做枚举校验。
 var knownDelegationDataClasses = map[string]bool{

@@ -116,21 +116,9 @@ AI BOM 下设五个并列入口：终端、AI Agent、Skill、MCP、AI 模型。
 
 ![可观测性](../ux/screenshots/runtime-observability.jpg)
 
-### 6.5 审批中心
+### 6.5 响应动作
 
-高风险动作的审批收件箱：展示待审批、最老等待时长与审批延迟；详情展示动作、目标、申请人、所需审批、过期时间与 grant。
-
-已过期但后端仍为 pending 的请求会按实际状态显示「已过期」，不再提供审批入口；状态筛选支持「已过期」。
-
-![审批中心](../ux/screenshots/runtime-approvals.jpg)
-
-![过期审批详情](../ux/screenshots/interaction-approval-expired.jpg)
-
-![已过期筛选](../ux/screenshots/interaction-approvals-filter-expired.jpg)
-
-### 6.6 响应动作
-
-控制动作的状态、审批关联与 Agent 执行结果；详情抽屉包含事件时间线与「发起恢复」。
+控制动作的状态、下发与 Agent 执行结果；详情抽屉包含事件时间线与「发起恢复」。
 
 ![响应动作](../ux/screenshots/runtime-actions.jpg)
 
@@ -168,19 +156,13 @@ AI BOM 下设五个并列入口：终端、AI Agent、Skill、MCP、AI 模型。
 
 ![运行时安全](../ux/screenshots/protection-runtime.jpg)
 
-### 8.3 工具与数据授权
-
-按 Principal、产品、工具/MCP 与资源范围管理 allow/deny；deny 优先，列表展示有效授权、即将过期与覆盖产品。
-
-![工具与数据授权](../ux/screenshots/protection-tool-grants.jpg)
-
-### 8.4 Agent 委派
+### 8.3 Agent 委派
 
 管理父 Agent 向子 Agent 的权限子集与有效期；撤销父委派时下游同时失效。
 
 ![Agent 委派](../ux/screenshots/protection-delegations.jpg)
 
-### 8.5 模型访问控制
+### 8.4 模型访问控制
 
 查看已采集的模型地址、分类、访问状态与阻断规则，并把不允许的地址加入阻断规则；策略经签名文档下发、由端点本地执行层拦截。
 

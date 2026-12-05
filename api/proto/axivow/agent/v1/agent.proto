@@ -19,13 +19,6 @@ service AgentControlService {
   // separate from the event stream so a slow model cannot block ACKs. The
   // server authenticates it with the same per-Agent Bearer token.
   rpc JudgeRuntimeEvent(JudgeRuntimeEventRequest) returns (JudgeRuntimeEventResponse);
-  // AuthorizeRuntimeAction is the synchronous pre-execution tool/data
-  // authorization check. The Agent calls it at a blocking control point and
-  // honors the returned effect. It is separate from event ingestion so a slow
-  // or unavailable Backend cannot block ACKs; the Agent applies its configured
-  // fail mode when the RPC fails. Authorization never consumes detection
-  // findings.
-  rpc AuthorizeRuntimeAction(AuthorizeRuntimeActionRequest) returns (AuthorizeRuntimeActionResponse);
 }
 
 // ---------------------------------------------------------------------------
@@ -249,49 +242,6 @@ message JudgeRuntimeEventRequest {
 message JudgeEvidence {
   string event_id = 1;
   string quote = 2;
-}
-
-// AuthorizeRuntimeActionRequest asks whether one tool/data action may run.
-// organization_id and installation_id are optional; when set they MUST match
-// the authenticated installation, otherwise the RPC fails with
-// PERMISSION_DENIED. resource_json is a JSON object with optional arrays
-// paths, hosts, asset_ids and data_classes; it carries classifications and
-// resource identifiers, never full secrets or tool payloads. params_hash is
-// the SHA-256 of canonical action parameters.
-//
-// paths MUST be the targets resolved by the Agent for its own operating
-// system, together with path_style (posix | windows) and path_resolution
-// (resolved | unresolved). A path-scoped grant is never applied to a request
-// that does not carry resolved path evidence, and the Backend never interprets
-// these paths with its own host OS rules.
-message AuthorizeRuntimeActionRequest {
-  string organization_id = 1;
-  string installation_id = 2;
-  string product = 3;
-  string native_session_id = 4;
-  string tool_name = 5;
-  // action: execute | read | write | network
-  string action = 6;
-  string params_hash = 7;
-  string resource_json = 8;
-}
-
-// AuthorizeRuntimeActionResponse carries the authorization decision.
-// effect is allow | deny | require_approval. reason_code is a stable,
-// machine-readable explanation (e.g. grant_matched, explicit_deny,
-// high_risk_no_grant) and is not a detection verdict. grant_id is empty when
-// no grant matched. constraints_json is the matched grant's constraints
-// (max_bytes, ttl_seconds, approval_required) as a JSON object.
-// approval_request_id is set only when effect is require_approval and the
-// Control Plane created (or reused) a real pending ApprovalRequest. The Agent
-// must not treat a local user approval as a grant: execution may continue only
-// after the approval produces a ToolGrant and the action is retried.
-message AuthorizeRuntimeActionResponse {
-  string effect = 1;
-  string reason_code = 2;
-  string grant_id = 3;
-  string constraints_json = 4;
-  string approval_request_id = 5;
 }
 
 message JudgeRuntimeEventResponse {
@@ -598,8 +548,8 @@ message UpgradeOffer {
 //
 // Field numbers 1-8 are frozen. Fields 9-17 are the additive v3 additions; a v3
 // command is authenticated over EVERY field below plus the canonicalized
-// parameters, so target, scope, validity window, approval binding and required
-// capability cannot be swapped independently (see signature).
+// parameters, so target, scope, validity window and required capability cannot
+// be swapped independently (see signature).
 message ControlCommand {
   string command_id = 1;
   ControlAction action = 2;
@@ -618,7 +568,7 @@ message ControlCommand {
   // v3 (used whenever any field 9-17 is set) signs:
   // axivow-command-v3\n<organization_id>\n<installation_id>\n<command_id>\n
   // <action>\n<target_type>\n<target_id>\n<product>\n<issued_at>\n<expires_at>\n
-  // <nonce>\n<approval_id>\n<params_hash>\n<required_capability>\n<key_id>\n
+  // <nonce>\n<params_hash>\n<required_capability>\n<key_id>\n
   // <reason>\n<canonical-json(parameters)>
   // where canonical JSON sorts object keys, uses no insignificant whitespace,
   // and is byte-stable. The Agent MUST reject a command whose params_hash does
@@ -640,10 +590,8 @@ message ControlCommand {
   // Single-use random value bound into the signature; the Agent persists
   // (command_id, nonce) in its command journal and rejects duplicates.
   string nonce = 13;
-  // Approval grant that authorized this command, when the action requires
-  // approval. Empty only for actions that do not require one.
-  string approval_id = 14;
-  // SHA-256 of canonical JSON of parameters. Binds exactly what was approved.
+  // SHA-256 of canonical JSON of parameters. Binds exactly the parameters
+  // executed.
   string params_hash = 15;
   // Capability the Agent must report as supported before executing, e.g.
   // "os:process:kill" or "hook:kill:session".
@@ -651,6 +599,9 @@ message ControlCommand {
   // Identifier of the platform signing key used for signature. The Agent
   // resolves it against its pinned key set; unknown key_id is rejected.
   string key_id = 17;
+
+  reserved 14;
+  reserved "approval_id";
 }
 
 enum ControlAction {

@@ -25,7 +25,7 @@ var ErrAuditSeqProvided = errors.New("audit: caller-supplied seq is not allowed"
 const auditEntryColumns = `id, seq, occurred_at, recorded_at, source, actor_type, actor_id,
 	actor_snapshot, on_behalf_of, action, action_version, target_type, target_id,
 	target_snapshot, outcome, reason_code, reason, request_id, trace_id, command_id,
-	approval_id, payload, redaction_version, prev_hash, hash, signature, key_id, chain_id`
+	payload, redaction_version, prev_hash, hash, signature, key_id, chain_id`
 
 type auditEntryScanner interface {
 	Scan(dest ...any) error
@@ -143,25 +143,21 @@ FOR UPDATE`, orgID).Scan(&nextSeq, &lastHash); err != nil {
 	e.Signature = signature
 	e.KeyID = keyID
 
-	var approvalID any
-	if e.ApprovalID != "" {
-		approvalID = e.ApprovalID
-	}
 	if _, err := tx.Exec(ctx, `
 INSERT INTO audit_events
   (organization_id, id, seq, occurred_at, recorded_at, source, actor_type, actor_id,
    actor_snapshot, on_behalf_of, action, action_version, target_type, target_id,
    target_snapshot, outcome, reason_code, reason, request_id, trace_id, command_id,
-   approval_id, payload, redaction_version, prev_hash, hash, signature, key_id, chain_id)
+   payload, redaction_version, prev_hash, hash, signature, key_id, chain_id)
 VALUES
   ($1, $2, $3, $4, $5, $6, $7, $8,
    $9, $10, $11, $12, $13, $14,
    $15, $16, $17, $18, $19, $20, $21,
-   $22, $23, $24, $25, $26, $27, $28, $29)`,
+   $22, $23, $24, $25, $26, $27, $28)`,
 		e.OrgID, e.ID, e.Seq, e.OccurredAt, e.RecordedAt, e.Source, e.ActorType, e.ActorID,
 		actorSnapshot, e.OnBehalfOf, e.Action, e.ActionVersion, e.TargetType, e.TargetID,
 		targetSnapshot, e.Outcome, e.ReasonCode, e.Reason, e.RequestID, e.TraceID, e.CommandID,
-		approvalID, payload, e.RedactionVersion, e.PrevHash, e.Hash, e.Signature, e.KeyID, e.ChainID); err != nil {
+		payload, e.RedactionVersion, e.PrevHash, e.Hash, e.Signature, e.KeyID, e.ChainID); err != nil {
 		return audit.Entry{}, fmt.Errorf("写入审计事件 seq %d: %w", e.Seq, err)
 	}
 
@@ -323,11 +319,6 @@ func (s *Store) ListAuditEvents(ctx context.Context, orgID string, filter audit.
 			conds = append(conds, fmt.Sprintf("%s = %s", field.column, push(field.value)))
 		}
 	}
-	if filter.ApprovalID != "" {
-		// approval_id is uuid; compare as text so a malformed id is an empty
-		// result instead of a database type error.
-		conds = append(conds, fmt.Sprintf("COALESCE(approval_id::text, '') = %s", push(filter.ApprovalID)))
-	}
 	if filter.Cursor != "" {
 		seq, err := strconv.ParseInt(filter.Cursor, 10, 64)
 		if err != nil || seq < 0 {
@@ -421,19 +412,15 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(),
 func scanAuditEntry(row auditEntryScanner, orgID string) (audit.Entry, error) {
 	var e audit.Entry
 	var actorSnapshot, targetSnapshot, payload []byte
-	var approvalID *string
 	err := row.Scan(&e.ID, &e.Seq, &e.OccurredAt, &e.RecordedAt, &e.Source, &e.ActorType,
 		&e.ActorID, &actorSnapshot, &e.OnBehalfOf, &e.Action, &e.ActionVersion,
 		&e.TargetType, &e.TargetID, &targetSnapshot, &e.Outcome, &e.ReasonCode,
-		&e.Reason, &e.RequestID, &e.TraceID, &e.CommandID, &approvalID, &payload,
+		&e.Reason, &e.RequestID, &e.TraceID, &e.CommandID, &payload,
 		&e.RedactionVersion, &e.PrevHash, &e.Hash, &e.Signature, &e.KeyID, &e.ChainID)
 	if err != nil {
 		return audit.Entry{}, err
 	}
 	e.OrgID = orgID
-	if approvalID != nil {
-		e.ApprovalID = *approvalID
-	}
 	if e.ActorSnapshot, err = decodeAuditObject(actorSnapshot); err != nil {
 		return audit.Entry{}, fmt.Errorf("解析 actor_snapshot: %w", err)
 	}
@@ -479,13 +466,12 @@ func newAuditEntryID() (string, error) {
 
 // 安全动作审计（P3.1）。
 //
-// 动作创建、状态迁移、审批与过期都必须和审计事件在同一事务内提交：审计
+// 动作创建、状态迁移与过期都必须和审计事件在同一事务内提交：审计
 // 写入失败时调用方不得继续提交，业务写入随事务回滚，形成 fail-closed。
 // payload 只接受白名单顶层字段；嵌套对象中的敏感键在写入前替换为
 // "[redacted]"，序列化后超过上限的 payload 直接拒绝。
 const (
 	controlActionAuditVersion = "control-action-1"
-	approvalAuditVersion      = "approval-1"
 	securityAuditRedaction    = "security-action-1"
 
 	maxSecurityAuditPayloadBytes = 32 * 1024
@@ -498,15 +484,10 @@ var sensitiveAuditKeyFragments = []string{
 
 var (
 	actionCreateAuditPayloadKeys = map[string]struct{}{
-		"action_id": {}, "status": {}, "required_capability": {},
-		"intent_hash": {}, "approval_request_id": {},
+		"action_id": {}, "status": {}, "required_capability": {}, "intent_hash": {},
 	}
 	actionTransitionAuditPayloadKeys = map[string]struct{}{
 		"from_status": {}, "to_status": {}, "state_version": {}, "evidence": {},
-	}
-	approvalAuditPayloadKeys = map[string]struct{}{
-		"request_id": {}, "grant_id": {}, "required_approvals": {},
-		"approvals": {}, "final": {}, "request_revoked": {},
 	}
 )
 
@@ -535,8 +516,6 @@ type actionCreateAudit struct {
 	Reason             string
 	RequiredCapability string
 	IntentHash         string
-	ApprovalRequestID  string
-	ApprovalGrantID    string
 	ActorType          string
 	ActorID            string
 }
@@ -552,7 +531,6 @@ func (s *Store) appendActionCreateAuditTx(ctx context.Context, tx pgx.Tx, orgID 
 		"status":              ev.Status,
 		"required_capability": ev.RequiredCapability,
 		"intent_hash":         ev.IntentHash,
-		"approval_request_id": ev.ApprovalRequestID,
 	}
 	return s.appendSecurityAuditTx(ctx, tx, orgID, audit.Entry{
 		Source:        source,
@@ -565,7 +543,6 @@ func (s *Store) appendActionCreateAuditTx(ctx context.Context, tx pgx.Tx, orgID 
 		Outcome:       outcome,
 		Reason:        ev.Reason,
 		CommandID:     ev.ActionID,
-		ApprovalID:    ev.ApprovalGrantID,
 	}, payload, actionCreateAuditPayloadKeys)
 }
 
@@ -574,7 +551,6 @@ type actionTransitionAudit struct {
 	TargetType   string
 	TargetID     string
 	ActionID     string
-	ApprovalID   string
 	Source       string // 为空时按 actor 类型推导；worker 过期显式传 worker
 	ActorType    string
 	ActorID      string
@@ -611,35 +587,7 @@ func (s *Store) appendActionTransitionAuditTx(ctx context.Context, tx pgx.Tx, or
 		Outcome:       ev.ToStatus,
 		Reason:        ev.Reason,
 		CommandID:     ev.ActionID,
-		ApprovalID:    ev.ApprovalID,
 	}, payload, actionTransitionAuditPayloadKeys)
-}
-
-// approvalAuditEvent describes an approval decision recorded on the ledger.
-type approvalAuditEvent struct {
-	Action     string
-	Outcome    string
-	ActorID    string
-	TargetType string
-	TargetID   string
-	ApprovalID string
-	Reason     string
-	Payload    map[string]any
-}
-
-func (s *Store) appendApprovalAuditTx(ctx context.Context, tx pgx.Tx, orgID string, ev approvalAuditEvent) error {
-	return s.appendSecurityAuditTx(ctx, tx, orgID, audit.Entry{
-		Source:        audit.SourceHTTP,
-		ActorType:     "user",
-		ActorID:       ev.ActorID,
-		Action:        ev.Action,
-		ActionVersion: approvalAuditVersion,
-		TargetType:    ev.TargetType,
-		TargetID:      ev.TargetID,
-		Outcome:       ev.Outcome,
-		Reason:        ev.Reason,
-		ApprovalID:    ev.ApprovalID,
-	}, ev.Payload, approvalAuditPayloadKeys)
 }
 
 // appendSecurityAuditTx validates, redacts and appends one security-action

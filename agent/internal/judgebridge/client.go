@@ -22,18 +22,6 @@ func post(ctx context.Context, state State, req Request, timeout time.Duration) 
 	return out, nil
 }
 
-func postAuthorize(ctx context.Context, state State, req AuthorizeRequest, timeout time.Duration) (AuthorizeResponse, error) {
-	body, err := postJSON(ctx, state, authorizePath, req, timeout)
-	if err != nil {
-		return AuthorizeResponse{}, err
-	}
-	var out AuthorizeResponse
-	if err := json.Unmarshal(body, &out); err != nil {
-		return AuthorizeResponse{}, err
-	}
-	return out, nil
-}
-
 // postJSON sends one authenticated request to the loopback bridge and returns
 // the body for a 200 response. Any other status is an error: callers must apply
 // their configured failure mode instead of fabricating a decision.

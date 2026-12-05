@@ -193,7 +193,6 @@ func parseLedgerFilter(r *http.Request) (audit.ListFilter, error) {
 		TargetID:   strings.TrimSpace(q.Get("target_id")),
 		RequestID:  strings.TrimSpace(q.Get("request_id")),
 		CommandID:  strings.TrimSpace(q.Get("command_id")),
-		ApprovalID: strings.TrimSpace(q.Get("approval_id")),
 		ChainID:    strings.TrimSpace(q.Get("chain_id")),
 		Outcome:    strings.TrimSpace(q.Get("outcome")),
 	}
@@ -306,7 +305,6 @@ type auditExportRequest struct {
 	TargetID   string `json:"target_id"`
 	RequestID  string `json:"request_id"`
 	CommandID  string `json:"command_id"`
-	ApprovalID string `json:"approval_id"`
 	Outcome    string `json:"outcome"`
 }
 
@@ -393,7 +391,6 @@ func exportFilterMap(req auditExportRequest) map[string]any {
 		"target_id":   req.TargetID,
 		"request_id":  req.RequestID,
 		"command_id":  req.CommandID,
-		"approval_id": req.ApprovalID,
 		"outcome":     req.Outcome,
 	} {
 		if strings.TrimSpace(value) != "" {

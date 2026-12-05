@@ -68,22 +68,12 @@ export const SCOPE_GROUPS: ScopeGroup[] = [
     ],
   },
   {
-    label: '动作与审批',
+    label: '动作',
     options: [
       { value: 'actions:issue', label: '下发响应动作' },
       { value: 'actions:read', label: '查看响应动作' },
       { value: 'actions:cancel', label: '取消响应动作' },
       { value: 'actions:recover', label: '恢复响应动作' },
-      { value: 'approvals:read', label: '查看审批' },
-      { value: 'approvals:grant', label: '审批通过' },
-      { value: 'approvals:revoke', label: '撤销审批' },
-    ],
-  },
-  {
-    label: '工具与数据授权',
-    options: [
-      { value: 'tools:read', label: '查看工具与数据授权' },
-      { value: 'tools:write', label: '管理工具与数据授权' },
     ],
   },
   {

@@ -15,11 +15,11 @@ var (
 )
 
 // undeliverableActionStatusesSQL 是“命令从未离开控制面”的状态集合。除未下发
-// 状态外还包含 expired/failed/unsupported/denied/cancelled：动作过期 Worker
+// 状态外还包含 expired/failed/unsupported/cancelled：动作过期 Worker
 // 可能先于本 Worker 把未下发 action 置为终态，若不包含这些状态，target 将
 // 永远停留在 offered 并占用端点。
-const undeliverableActionStatusesSQL = `('requested', 'pending_approval', 'approved', 'authorized',
-  'expired', 'failed', 'unsupported', 'denied', 'cancelled')`
+const undeliverableActionStatusesSQL = `('requested', 'approved', 'authorized',
+  'expired', 'failed', 'unsupported', 'cancelled')`
 
 // ListOfferedTargetCandidates 返回需要收敛的 offered target：
 //   - 关联 action 从未投递（delivered_at IS NULL，且仍处于未下发状态），

@@ -53,7 +53,7 @@ gRPC 比单纯周期轮询更适合连续事件、策略推送和紧急控制；
 - **HTTP：Go 标准库 `net/http`。**脚手架与首批健康/API 路由直接使用标准库，减少部署和依赖负担；当路由规模确实需要时再基于架构评审引入 router，handler 不包含领域规则。
 - **API 契约：OpenAPI 3.1 + `oapi-codegen`。**契约作为 Go HTTP API 与前端 API Client 的共同来源；生成类型/接口，业务实现保持手写且可测试。
 - **Agent 协议：Protobuf + gRPC-Go + Buf。**Buf 管理 Protobuf lint、生成和破坏性变更检查。消息定义按版本迭代，避免用任意 JSON map 作为长期协议。
-- **关系/事件元数据：PostgreSQL 18。**承载企业身份、设备和资产关系、版本/哈希、策略与审批、Session/Trace/Span 元数据、审计及任务状态。大体量运行事件按时间范围规划索引/分区；Skill 原文单独放在内容版本表，不与高频事件或普通元数据行混存。
+- **关系/事件元数据：PostgreSQL 18。**承载企业身份、设备和资产关系、版本/哈希、策略与动作、Session/Trace/Span 元数据、审计及任务状态。大体量运行事件按时间范围规划索引/分区；Skill 原文单独放在内容版本表，不与高频事件或普通元数据行混存。
 - **SQL：pgx/v5 + sqlc。**保留显式 SQL，使用代码生成获得编译期类型检查；避免在安全域依赖隐式 ORM 查询行为。`pgx` 同时支持 PostgreSQL 批量写入等原生能力。
 - **迁移：goose + SQL migration。**Schema 变更按顺序提交，可审查、可回滚的迁移策略和备份恢复需配套实现。
 - **异步任务：River + PostgreSQL。**用于 AI Skill 检测、沙箱任务编排和报告生成，利用与业务数据同库的事务性入队、重试和定时能力，首期不增加 Redis/Kafka/NATS 运维依赖。沙箱任务只在隔离 Worker/运行器里执行不可信内容。

@@ -980,7 +980,7 @@ func TestRuntimeHookBudgetDefaults(t *testing.T) {
 	if hook.DecisionBudgetMS != 0 {
 		t.Fatalf("decision_budget_ms 默认值 = %d，期望 0（按产品推导）", hook.DecisionBudgetMS)
 	}
-	if hook.ObserveBudgetMS != 200 || hook.AuthorizeMaxMS != 500 || hook.ResponseReserveMS != 100 {
+	if hook.ObserveBudgetMS != 200 || hook.ResponseReserveMS != 100 {
 		t.Fatalf("hook 预算默认值 = %+v", hook)
 	}
 	if !hook.DeferPIDResolutionEnabled() {
@@ -993,7 +993,6 @@ func TestRuntimeHookBudgetExplicitValues(t *testing.T) {
   hook:
     decision_budget_ms: 1000
     observe_budget_ms: 200
-    authorize_max_ms: 500
     response_reserve_ms: 100
     defer_pid_resolution: false
 `
@@ -1002,7 +1001,7 @@ func TestRuntimeHookBudgetExplicitValues(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	hook := cfg.Runtime.Hook
-	if hook.DecisionBudgetMS != 1000 || hook.AuthorizeMaxMS != 500 {
+	if hook.DecisionBudgetMS != 1000 {
 		t.Fatalf("hook 预算 = %+v", hook)
 	}
 	if hook.DeferPIDResolutionEnabled() {
@@ -1017,11 +1016,10 @@ func TestRuntimeHookBudgetValidation(t *testing.T) {
     decision_budget_ms: 500
     observe_budget_ms: 600
 `,
-		"authorize 加预留不小于 decision": `runtime:
+		"预留不小于 decision": `runtime:
   hook:
     decision_budget_ms: 500
-    authorize_max_ms: 500
-    response_reserve_ms: 100
+    response_reserve_ms: 600
 `,
 	}
 	for name, block := range cases {
@@ -1033,11 +1031,10 @@ func TestRuntimeHookBudgetValidation(t *testing.T) {
 
 func TestRuntimeHookBudgetRejectsOutOfRange(t *testing.T) {
 	cases := map[string]string{
-		"decision 过小":  "    decision_budget_ms: 299\n",
-		"decision 过大":  "    decision_budget_ms: 60001\n",
-		"observe 过小":   "    observe_budget_ms: 49\n",
-		"authorize 过小": "    authorize_max_ms: 49\n",
-		"预留过小":         "    response_reserve_ms: 19\n",
+		"decision 过小": "    decision_budget_ms: 299\n",
+		"decision 过大": "    decision_budget_ms: 60001\n",
+		"observe 过小":  "    observe_budget_ms: 49\n",
+		"预留过小":        "    response_reserve_ms: 19\n",
 	}
 	for name, line := range cases {
 		body := minimalYAML + "runtime:\n  hook:\n" + line
