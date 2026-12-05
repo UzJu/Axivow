@@ -20,6 +20,16 @@ type modelAddressEndpointEvidence struct {
 	InstallationID   string     `json:"installation_id"`
 	AgentVersion     string     `json:"agent_version"`
 	LastSeenAt       *time.Time `json:"last_seen_at,omitempty"`
+	// EndpointPolicyVersion is the policy bundle version the endpoint last
+	// acknowledged. A bundle built without the egress section carries no "-eg-"
+	// segment, which lets the console show that the terminal received policy
+	// but not the egress rules.
+	EndpointPolicyVersion string `json:"endpoint_policy_version,omitempty"`
+	// EgressCapabilityState is the endpoint's reported policy:egress:v1 state.
+	// Empty means the endpoint never reported the capability; the delivery
+	// layer withholds egress in every state except "supported".
+	EgressCapabilityState  string `json:"egress_capability_state,omitempty"`
+	EgressCapabilityReason string `json:"egress_capability_reason,omitempty"`
 }
 
 // modelAddressEvidence is one page of terminals plus whole-authority
@@ -88,6 +98,14 @@ func (s *server) handleListModelAddressEvidence(w http.ResponseWriter, r *http.R
 				item.InstallationID = endpoint.InstallationID
 				item.AgentVersion = endpoint.AgentVersion
 				item.LastSeenAt = endpoint.LastSeenAt
+				item.EndpointPolicyVersion = endpoint.PolicyVersion
+				for _, capability := range endpoint.Capabilities {
+					if strings.EqualFold(capability.Capability, "policy:egress:v1") {
+						item.EgressCapabilityState = capability.State
+						item.EgressCapabilityReason = capability.Reason
+						break
+					}
+				}
 			}
 		}
 		items = append(items, item)

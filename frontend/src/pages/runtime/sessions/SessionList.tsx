@@ -1,3 +1,4 @@
+import { useIntl } from '@umijs/max';
 import { Empty, Skeleton, Tag } from 'antd';
 import type { ReactNode } from 'react';
 import { ProductTag } from '@/components/AIInventory';
@@ -42,6 +43,7 @@ function SessionRow({
   now: Date;
   onSelect: (sessionId: string) => void;
 }) {
+  const intl = useIntl();
   const risk = item.risk_count ?? 0;
   const blocked = item.blocked_count ?? 0;
   const gap = item.coverage_gap_count ?? 0;
@@ -69,13 +71,22 @@ function SessionRow({
           <span className="session-browser-row-fidelity">{item.fidelity}</span>
         ) : null}
         <span>{item.hostname || shortId(item.endpoint_id)}</span>
-        <span>{item.os_user_id || '未知用户'}</span>
+        <span>
+          {item.os_user_id ||
+            intl.formatMessage({
+              id: 'pages.runtime.sessions.list.unknownUser',
+              defaultMessage: '未知用户',
+            })}
+        </span>
       </span>
 
       <span className="session-browser-row-foot">
         <span>{sessionStatusLabel(item.status)}</span>
         <span>
-          时长{' '}
+          {intl.formatMessage({
+            id: 'pages.runtime.sessions.list.duration',
+            defaultMessage: '时长',
+          })}{' '}
           {formatDuration(
             item.started_at,
             item.ended_at ?? item.last_event_at,
@@ -83,9 +94,39 @@ function SessionRow({
           )}
         </span>
         <span className="session-browser-row-risk">
-          {risk > 0 ? <Tag color="orange">风险 {risk}</Tag> : null}
-          {blocked > 0 ? <Tag color="red">阻断 {blocked}</Tag> : null}
-          {gap > 0 ? <Tag color="gold">缺口 {gap}</Tag> : null}
+          {risk > 0 ? (
+            <Tag color="orange">
+              {intl.formatMessage(
+                {
+                  id: 'pages.runtime.sessions.list.riskCount',
+                  defaultMessage: '风险 {count}',
+                },
+                { count: risk },
+              )}
+            </Tag>
+          ) : null}
+          {blocked > 0 ? (
+            <Tag color="red">
+              {intl.formatMessage(
+                {
+                  id: 'pages.runtime.sessions.list.blockedCount',
+                  defaultMessage: '阻断 {count}',
+                },
+                { count: blocked },
+              )}
+            </Tag>
+          ) : null}
+          {gap > 0 ? (
+            <Tag color="gold">
+              {intl.formatMessage(
+                {
+                  id: 'pages.runtime.sessions.list.gapCount',
+                  defaultMessage: '缺口 {count}',
+                },
+                { count: gap },
+              )}
+            </Tag>
+          ) : null}
         </span>
       </span>
     </button>
@@ -131,6 +172,7 @@ export default function SessionList({
   onSelect,
   empty,
 }: Props) {
+  const intl = useIntl();
   if (loading) {
     return (
       <div className="session-browser-list" aria-busy="true">
@@ -146,7 +188,14 @@ export default function SessionList({
   if (!items.length) {
     return (
       <div className="session-browser-list">
-        {empty ?? <Empty description="当前筛选下没有会话" />}
+        {empty ?? (
+          <Empty
+            description={intl.formatMessage({
+              id: 'pages.runtime.sessions.list.empty',
+              defaultMessage: '当前筛选下没有会话',
+            })}
+          />
+        )}
       </div>
     );
   }

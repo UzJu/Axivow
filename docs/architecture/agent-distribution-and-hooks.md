@@ -1,6 +1,6 @@
 # Agent 分发与 Claude Code 首批 adapter 设计
 
-- 状态：技术基线建议，需在实现前按支持版本复核
+- 状态：主链路已实现（安装/升级/卸载/OS 探针/Hooks/Mods），Windows 与 Mods 运行时等项待专用 VM 实机验证；当前状态以代码和 [`agent/CLAUDE.md`](../../agent/CLAUDE.md) 为准，[`phase-1-implementation-status.md`](phase-1-implementation-status.md) 为 2026-10-31 历史快照，仅作参考
 - 调研日期：2026-10-31
 - 范围：Endpoint Agent 的系统兼容、安装/升级/卸载、Skill 内容上传和 Claude Code 扩展事件
 

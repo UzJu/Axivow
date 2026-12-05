@@ -1,3 +1,4 @@
+import { getIntl } from '@umijs/max';
 import { productName } from '@/components/AIInventory/model';
 import type {
   Capability,
@@ -88,7 +89,12 @@ export function buildSessionTree(
     if (!terminal) {
       terminal = {
         endpointId: terminalId,
-        hostname: endpoint?.hostname ?? '未知终端',
+        hostname:
+          endpoint?.hostname ??
+          getIntl().formatMessage({
+            id: 'pages.runtime.sessions.model.unknownTerminal',
+            defaultMessage: '未知终端',
+          }),
         status: endpoint?.status ?? 'unknown',
         users: [],
         sessionCount: 0,
@@ -241,7 +247,10 @@ export function fromApiSessionTree(
     hostname:
       terminal.hostname ||
       endpointById.get(terminal.endpoint_id)?.hostname ||
-      '未知终端',
+      getIntl().formatMessage({
+        id: 'pages.runtime.sessions.model.unknownTerminal',
+        defaultMessage: '未知终端',
+      }),
     status:
       terminal.status ||
       endpointById.get(terminal.endpoint_id)?.status ||
@@ -282,7 +291,12 @@ export function fromApiSessionTree(
     if (seen.has(endpoint.id)) continue;
     terminals.push({
       endpointId: endpoint.id,
-      hostname: endpoint.hostname || '未知终端',
+      hostname:
+        endpoint.hostname ||
+        getIntl().formatMessage({
+          id: 'pages.runtime.sessions.model.unknownTerminal',
+          defaultMessage: '未知终端',
+        }),
       status: endpoint.status || 'unknown',
       sessionCount: 0,
       activeCount: 0,

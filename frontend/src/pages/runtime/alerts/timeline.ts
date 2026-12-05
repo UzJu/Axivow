@@ -1,3 +1,4 @@
+import { getIntl } from '@umijs/max';
 import type { RuntimeAlert } from '@/services/axivow/alerts';
 import type {
   AlertConversationPage,
@@ -56,7 +57,8 @@ function toolCallTitle(observation: TraceEvent | undefined): {
   toolUseId: string;
 } {
   const fields = observation?.normalized_fields ?? {};
-  const tool = textValue(fields.tool_name) || '工具调用';
+  const tool =
+    textValue(fields.tool_name) || msg('timeline.toolCall', '工具调用');
   const input =
     fields.tool_input && typeof fields.tool_input === 'object'
       ? (fields.tool_input as Record<string, unknown>)
@@ -78,8 +80,10 @@ function toolCallTitle(observation: TraceEvent | undefined): {
   return {
     title: `${tool}${payload ? ` · ${clip(payload, 120)}` : ''}`,
     detail: [
-      cwd ? `工作目录：${cwd}` : '',
-      toolUseId ? `tool_use_id：${toolUseId}` : '',
+      cwd ? msg('timeline.cwd', '工作目录：{cwd}', { cwd }) : '',
+      toolUseId
+        ? msg('timeline.toolUseId', 'tool_use_id：{id}', { id: toolUseId })
+        : '',
     ]
       .filter(Boolean)
       .join(' · '),
@@ -122,7 +126,7 @@ export function buildAlertTimeline({
   if (userTask?.text) {
     nodes.push({
       key: 'user-task',
-      label: '用户任务',
+      label: msg('timeline.userTask', '用户任务'),
       title: clip(userTask.text),
       time: userTask.observed_at,
       source: userTask.event_ids?.[0] ?? userTask.id,
@@ -131,27 +135,35 @@ export function buildAlertTimeline({
   } else if (conversation?.body_access === 'permission_denied') {
     nodes.push({
       key: 'user-task',
-      label: '用户任务',
-      title: '会话正文受权限限制，未展示',
-      detail:
+      label: msg('timeline.userTask', '用户任务'),
+      title: msg('timeline.userTaskRestricted', '会话正文受权限限制，未展示'),
+      detail: msg(
+        'timeline.userTaskRestrictedNote',
         '当前账号缺少 runtime:read_sensitive，用户任务正文不会返回；这不代表没有用户任务。',
+      ),
       state: 'missing',
     });
   } else if (conversationLoading) {
     nodes.push({
       key: 'user-task',
-      label: '用户任务',
-      title: '正在读取用户任务…',
+      label: msg('timeline.userTask', '用户任务'),
+      title: msg('timeline.userTaskLoading', '正在读取用户任务…'),
       state: 'pending',
     });
   } else {
     nodes.push({
       key: 'user-task',
-      label: '用户任务',
-      title: '未采集到用户任务正文',
+      label: msg('timeline.userTask', '用户任务'),
+      title: msg('timeline.userTaskMissing', '未采集到用户任务正文'),
       detail: conversationFailed
-        ? '会话对话读取失败；不能据此判断用户没有提交任务。'
-        : '会话窗口没有可展示的用户消息；不等同于用户没有发起任务。',
+        ? msg(
+            'timeline.userTaskFailedNote',
+            '会话对话读取失败；不能据此判断用户没有提交任务。',
+          )
+        : msg(
+            'timeline.userTaskEmptyNote',
+            '会话窗口没有可展示的用户消息；不等同于用户没有发起任务。',
+          ),
       state: 'missing',
     });
   }
@@ -160,7 +172,7 @@ export function buildAlertTimeline({
   if (observation) {
     nodes.push({
       key: 'tool-call',
-      label: 'Agent 工具调用',
+      label: msg('timeline.agentToolCall', 'Agent 工具调用'),
       title: call.title,
       detail: call.detail,
       time: observation.observed_at,
@@ -172,27 +184,40 @@ export function buildAlertTimeline({
   } else if (alert.control_point === 'UserPromptSubmit') {
     nodes.push({
       key: 'tool-call',
-      label: 'Agent 工具调用',
-      title: '用户输入提交阶段，不存在工具调用',
-      detail: '该控制点在工具执行前发生；不能据此判断某个工具已执行。',
+      label: msg('timeline.agentToolCall', 'Agent 工具调用'),
+      title: msg(
+        'timeline.promptNoToolCall',
+        '用户输入提交阶段，不存在工具调用',
+      ),
+      detail: msg(
+        'timeline.promptNoToolCallNote',
+        '该控制点在工具执行前发生；不能据此判断某个工具已执行。',
+      ),
       state: 'observed',
     });
   } else if (eventsLoading) {
     nodes.push({
       key: 'tool-call',
-      label: 'Agent 工具调用',
-      title: '正在读取证据事件…',
+      label: msg('timeline.agentToolCall', 'Agent 工具调用'),
+      title: msg('timeline.eventsLoading', '正在读取证据事件…'),
       state: 'pending',
     });
   } else {
     nodes.push({
       key: 'tool-call',
-      label: 'Agent 工具调用',
-      title: '未采集到工具调用事件',
+      label: msg('timeline.agentToolCall', 'Agent 工具调用'),
+      title: msg('timeline.toolCallMissing', '未采集到工具调用事件'),
       detail:
         eventsFailed > 0
-          ? `${eventsFailed} 条证据事件读取失败，无法还原工具调用。`
-          : '告警没有关联可读取的工具事件；未采集不代表没有执行。',
+          ? msg(
+              'timeline.eventsFailedNote',
+              '{count} 条证据事件读取失败，无法还原工具调用。',
+              { count: eventsFailed },
+            )
+          : msg(
+              'timeline.toolCallMissingNote',
+              '告警没有关联可读取的工具事件；未采集不代表没有执行。',
+            ),
       state: eventsFailed > 0 ? 'warning' : 'missing',
     });
   }
@@ -200,7 +225,7 @@ export function buildAlertTimeline({
   if (evidence?.resultEvent) {
     nodes.push({
       key: 'tool-result',
-      label: '工具返回或命中内容',
+      label: msg('timeline.toolResult', '工具返回或命中内容'),
       title: evidence.label,
       detail: evidence.resultText
         ? clip(evidence.resultText, 220)
@@ -222,15 +247,21 @@ export function buildAlertTimeline({
     const hasHitContent = (alert.evidence?.length ?? 0) > 0;
     nodes.push({
       key: 'tool-result',
-      label: '工具返回或命中内容',
+      label: msg('timeline.toolResult', '工具返回或命中内容'),
       title:
         evidence.kind === 'not_requested'
           ? hasHitContent
-            ? '命中内容已记录，工具返回尚未读取'
-            : '工具返回尚未读取'
+            ? msg(
+                'timeline.hitRecordedResultPending',
+                '命中内容已记录，工具返回尚未读取',
+              )
+            : msg('timeline.resultPending', '工具返回尚未读取')
           : evidence.label,
       detail: hasHitContent
-        ? `命中内容：${clip(alert.evidence?.[0] ?? '', 120)}；${evidence.description}`
+        ? msg('timeline.hitContentDetail', '命中内容：{quote}；{description}', {
+            quote: clip(alert.evidence?.[0] ?? '', 120),
+            description: evidence.description,
+          })
         : evidence.description,
       time: hasHitContent ? alert.last_seen : undefined,
       state: pending
@@ -245,8 +276,8 @@ export function buildAlertTimeline({
   } else {
     nodes.push({
       key: 'tool-result',
-      label: '工具返回或命中内容',
-      title: '尚未读取',
+      label: msg('timeline.toolResult', '工具返回或命中内容'),
+      title: msg('timeline.notReadYet', '尚未读取'),
       state: 'pending',
     });
   }
@@ -254,17 +285,31 @@ export function buildAlertTimeline({
   const judgment = alert.judgment;
   if (canReadJudgment && judgment) {
     const display = judgmentDisplay(judgment);
-    const risk = display.hasVerdict ? ` · 风险 ${judgment.risk_score}` : '';
+    const risk = display.hasVerdict
+      ? msg('timeline.judgmentRisk', ' · 风险 {score}', {
+          score: judgment.risk_score,
+        })
+      : '';
     const details = [
-      display.hasVerdict ? `置信度 ${judgment.confidence.toFixed(2)}` : '',
-      judgment.recommended_action ? `建议 ${judgment.recommended_action}` : '',
+      display.hasVerdict
+        ? msg('timeline.judgmentConfidence', '置信度 {confidence}', {
+            confidence: judgment.confidence.toFixed(2),
+          })
+        : '',
+      judgment.recommended_action
+        ? msg('timeline.judgmentAdvice', '建议 {action}', {
+            action: judgment.recommended_action,
+          })
+        : '',
       judgment.stale
-        ? `最新研判早于最近命中（命中 ${formatAlertTime(alert.last_seen)}）`
+        ? msg('timeline.judgmentStale', '最新研判早于最近命中（命中 {time}）', {
+            time: formatAlertTime(alert.last_seen),
+          })
         : '',
     ].filter(Boolean);
     nodes.push({
       key: 'judgment',
-      label: 'AI 研判',
+      label: msg('timeline.aiJudgment', 'AI 研判'),
       title: `${display.label}${risk}`,
       detail: details.join(' · ') || display.note,
       time: judgment.created_at,
@@ -274,11 +319,19 @@ export function buildAlertTimeline({
   } else {
     nodes.push({
       key: 'judgment',
-      label: 'AI 研判',
-      title: canReadJudgment ? '尚未生成 AI 研判' : '无权限查看 AI 研判',
+      label: msg('timeline.aiJudgment', 'AI 研判'),
+      title: canReadJudgment
+        ? msg('timeline.judgmentMissing', '尚未生成 AI 研判')
+        : msg('timeline.judgmentNoPermission', '无权限查看 AI 研判'),
       detail: canReadJudgment
-        ? '未研判不代表没有风险；可结合证据与会话上下文复核。'
-        : '当前账号缺少 runtime:judgment_read，不能把缺失当作未研判。',
+        ? msg(
+            'timeline.judgmentMissingNote',
+            '未研判不代表没有风险；可结合证据与会话上下文复核。',
+          )
+        : msg(
+            'timeline.judgmentNoPermissionNote',
+            '当前账号缺少 runtime:judgment_read，不能把缺失当作未研判。',
+          ),
       state: 'missing',
     });
   }
@@ -291,15 +344,19 @@ export function buildAlertTimeline({
     alert.effect_status !== 'not_applied';
   nodes.push({
     key: 'response',
-    label: '后续动作与回执',
+    label: msg('timeline.followUp', '后续动作与回执'),
     title: receiptKnown
       ? `${policy.modeLabel} · ${policy.actionLabel}`
-      : '后续动作与回执未上报',
+      : msg('timeline.followUpNotReported', '后续动作与回执未上报'),
     detail: [
-      `策略落地：${effect.label}`,
+      msg('timeline.policyEffect', '策略落地：{effect}', {
+        effect: effect.label,
+      }),
       alert.policy_version
-        ? `策略版本 ${alert.policy_version}`
-        : '策略版本未上报',
+        ? msg('timeline.policyVersion', '策略版本 {version}', {
+            version: alert.policy_version,
+          })
+        : msg('timeline.policyVersionNotReported', '策略版本未上报'),
       policy.note,
     ].join(' · '),
     time: alert.updated_at || alert.last_seen,
@@ -313,4 +370,15 @@ export function buildAlertTimeline({
   });
 
   return nodes;
+}
+
+function msg(
+  key: string,
+  defaultMessage: string,
+  values?: Record<string, string | number>,
+) {
+  return getIntl().formatMessage(
+    { id: `pages.runtime.alerts.${key}`, defaultMessage },
+    values,
+  );
 }

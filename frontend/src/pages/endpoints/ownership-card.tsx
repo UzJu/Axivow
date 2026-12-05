@@ -4,7 +4,7 @@ import {
   UserOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
-import { useModel } from '@umijs/max';
+import { useIntl, useModel } from '@umijs/max';
 import {
   Alert,
   App,
@@ -42,6 +42,7 @@ export function EndpointOwnerCell({
   canUpdate: boolean;
   onEdit: () => void;
 }) {
+  const intl = useIntl();
   if (!endpoint.owner?.name) {
     return canUpdate ? (
       <Button
@@ -52,10 +53,18 @@ export function EndpointOwnerCell({
           onEdit();
         }}
       >
-        未登记
+        {intl.formatMessage({
+          id: 'pages.endpoints.owner.notRegistered',
+          defaultMessage: '未登记',
+        })}
       </Button>
     ) : (
-      <Typography.Text type="secondary">未登记</Typography.Text>
+      <Typography.Text type="secondary">
+        {intl.formatMessage({
+          id: 'pages.endpoints.owner.notRegistered',
+          defaultMessage: '未登记',
+        })}
+      </Typography.Text>
     );
   }
 
@@ -90,6 +99,7 @@ export function EndpointDepartmentCell({
   canUpdate: boolean;
   onAssign: () => void;
 }) {
+  const intl = useIntl();
   const label = departmentPathLabel(endpoint);
   if (label) {
     return (
@@ -101,7 +111,10 @@ export function EndpointDepartmentCell({
   return (
     <Space size={4}>
       <Tag color="orange" icon={<WarningOutlined />}>
-        未归属
+        {intl.formatMessage({
+          id: 'pages.endpoints.department.unassigned',
+          defaultMessage: '未归属',
+        })}
       </Tag>
       {canUpdate ? (
         <Button
@@ -112,7 +125,10 @@ export function EndpointDepartmentCell({
             onAssign();
           }}
         >
-          指派
+          {intl.formatMessage({
+            id: 'pages.endpoints.department.assign',
+            defaultMessage: '指派',
+          })}
         </Button>
       ) : null}
     </Space>
@@ -135,6 +151,7 @@ export default function EndpointOwnershipCard({
   departments: providedDepartments,
   onChanged,
 }: EndpointOwnershipCardProps) {
+  const intl = useIntl();
   const { message } = App.useApp();
   const { initialState } = useModel('@@initialState');
   const permissions = initialState?.currentUser?.permissions ?? [];
@@ -156,7 +173,16 @@ export default function EndpointOwnershipCard({
         if (active) setDepartments(result.items);
       })
       .catch((error) => {
-        if (active) message.error(apiErrorMessage(error, '部门树加载失败'));
+        if (active)
+          message.error(
+            apiErrorMessage(
+              error,
+              intl.formatMessage({
+                id: 'pages.endpoints.owner.departmentsLoadFailed',
+                defaultMessage: '部门树加载失败',
+              }),
+            ),
+          );
       });
     return () => {
       active = false;
@@ -173,8 +199,17 @@ export default function EndpointOwnershipCard({
         title={
           <Space size={6}>
             <UserOutlined />
-            归属信息
-            <Tooltip title="用户名即员工姓名，不是登录账号；归属只用于组织治理与筛选，不改变终端可见范围、策略执行或权限。">
+            {intl.formatMessage({
+              id: 'pages.endpoints.owner.cardTitle',
+              defaultMessage: '归属信息',
+            })}
+            <Tooltip
+              title={intl.formatMessage({
+                id: 'pages.endpoints.owner.cardTooltip',
+                defaultMessage:
+                  '用户名即员工姓名，不是登录账号；归属只用于组织治理与筛选，不改变终端可见范围、策略执行或权限。',
+              })}
+            >
               <QuestionCircleOutlined
                 style={{ color: 'var(--ant-color-text-tertiary)' }}
               />
@@ -184,7 +219,12 @@ export default function EndpointOwnershipCard({
       >
         <Space size={24} wrap>
           <Space size={8}>
-            <Typography.Text type="secondary">用户名</Typography.Text>
+            <Typography.Text type="secondary">
+              {intl.formatMessage({
+                id: 'pages.endpoints.owner.label',
+                defaultMessage: '用户名',
+              })}
+            </Typography.Text>
             {owner ? (
               <span className="ownership-current">
                 <b>{owner.name}</b>
@@ -192,7 +232,10 @@ export default function EndpointOwnershipCard({
               </span>
             ) : (
               <Tag color="orange" icon={<WarningOutlined />}>
-                未登记
+                {intl.formatMessage({
+                  id: 'pages.endpoints.owner.notRegistered',
+                  defaultMessage: '未登记',
+                })}
               </Tag>
             )}
             {canUpdate ? (
@@ -201,19 +244,35 @@ export default function EndpointOwnershipCard({
                 type="link"
                 onClick={() => setOwnerOpen(true)}
               >
-                {owner ? '更改用户名' : '登记用户名'}
+                {owner
+                  ? intl.formatMessage({
+                      id: 'pages.endpoints.owner.changeOwner',
+                      defaultMessage: '更改用户名',
+                    })
+                  : intl.formatMessage({
+                      id: 'pages.endpoints.owner.registerOwner',
+                      defaultMessage: '登记用户名',
+                    })}
               </Button>
             ) : null}
           </Space>
 
           <Space size={8}>
             <ApartmentOutlined />
-            <Typography.Text type="secondary">归属部门</Typography.Text>
+            <Typography.Text type="secondary">
+              {intl.formatMessage({
+                id: 'pages.endpoints.owner.departmentLabel',
+                defaultMessage: '归属部门',
+              })}
+            </Typography.Text>
             {departmentLabel ? (
               <Typography.Text>{departmentLabel}</Typography.Text>
             ) : (
               <Tag color="orange" icon={<WarningOutlined />}>
-                未归属
+                {intl.formatMessage({
+                  id: 'pages.endpoints.department.unassigned',
+                  defaultMessage: '未归属',
+                })}
               </Tag>
             )}
             {canUpdate ? (
@@ -222,7 +281,15 @@ export default function EndpointOwnershipCard({
                 type="link"
                 onClick={() => setDepartmentOpen(true)}
               >
-                {departmentLabel ? '更改部门' : '指派部门'}
+                {departmentLabel
+                  ? intl.formatMessage({
+                      id: 'pages.endpoints.owner.changeDepartment',
+                      defaultMessage: '更改部门',
+                    })
+                  : intl.formatMessage({
+                      id: 'pages.endpoints.owner.assignDepartment',
+                      defaultMessage: '指派部门',
+                    })}
               </Button>
             ) : null}
           </Space>
@@ -247,8 +314,15 @@ export default function EndpointOwnershipCard({
         <Alert
           type="warning"
           showIcon
-          title="没有可选部门"
-          description="请先在「系统管理 → 组织目录」创建部门，再指派终端归属。"
+          title={intl.formatMessage({
+            id: 'pages.endpoints.owner.noDepartmentsTitle',
+            defaultMessage: '没有可选部门',
+          })}
+          description={intl.formatMessage({
+            id: 'pages.endpoints.owner.noDepartmentsDesc',
+            defaultMessage:
+              '请先在「系统管理 → 组织目录」创建部门，再指派终端归属。',
+          })}
         />
       ) : null}
     </Space>

@@ -1,3 +1,4 @@
+import { useIntl } from '@umijs/max';
 import {
   Alert,
   Button,
@@ -11,6 +12,7 @@ import {
   Typography,
 } from 'antd';
 import { useEffect, useMemo } from 'react';
+import HelpTip from '@/components/HelpTip';
 import type {
   SensitiveDetector,
   SensitiveRule,
@@ -66,6 +68,7 @@ export default function RuleDrawer({
   onClose,
   onSubmit,
 }: Props) {
+  const intl = useIntl();
   const [form] = Form.useForm<FormValues>();
   const event = Form.useWatch('event', form);
   const action = Form.useWatch('action', form);
@@ -75,16 +78,30 @@ export default function RuleDrawer({
   const eventOptions = useMemo(() => {
     const options = EVENT_SPECS.map((spec) => ({
       value: spec.value,
-      label: spec.sync ? `${spec.value} · 同步控制点` : spec.value,
+      label: spec.sync
+        ? intl.formatMessage(
+            {
+              id: 'pages.protection.sensitiveData.rule.eventSyncOption',
+              defaultMessage: '{event} · 同步控制点',
+            },
+            { event: spec.value },
+          )
+        : spec.value,
     }));
     if (initial && !EVENT_SPECS.some((spec) => spec.value === initial.event)) {
       options.push({
         value: initial.event,
-        label: `${initial.event} · 目录外事件`,
+        label: intl.formatMessage(
+          {
+            id: 'pages.protection.sensitiveData.rule.eventOutOfCatalog',
+            defaultMessage: '{event} · 目录外事件',
+          },
+          { event: initial.event },
+        ),
       });
     }
     return options;
-  }, [initial]);
+  }, [initial, intl]);
 
   const fieldOptions = useMemo(() => {
     const options = fieldOptionsFor(event ?? '').map((value) => ({
@@ -167,7 +184,12 @@ export default function RuleDrawer({
       form.setFields([
         {
           name: 'field',
-          errors: ['改写只支持 tool_input 及其子字段'],
+          errors: [
+            intl.formatMessage({
+              id: 'pages.protection.sensitiveData.rule.redactFieldError',
+              defaultMessage: '改写只支持 tool_input 及其子字段',
+            }),
+          ],
         },
       ]);
       return;
@@ -190,16 +212,37 @@ export default function RuleDrawer({
   return (
     <Drawer
       open={open}
-      title={editing ? `编辑运行规则 · ${initial?.id}` : '新建运行规则'}
+      title={
+        editing
+          ? intl.formatMessage(
+              {
+                id: 'pages.protection.sensitiveData.rule.editTitle',
+                defaultMessage: '编辑运行规则 · {id}',
+              },
+              { id: initial?.id },
+            )
+          : intl.formatMessage({
+              id: 'pages.protection.sensitiveData.rule.createTitle',
+              defaultMessage: '新建运行规则',
+            })
+      }
       size={620}
       destroyOnHidden
       onClose={onClose}
       footer={
         canDraft ? (
           <Space>
-            <Button onClick={onClose}>取消</Button>
+            <Button onClick={onClose}>
+              {intl.formatMessage({
+                id: 'pages.protection.sensitiveData.cancel',
+                defaultMessage: '取消',
+              })}
+            </Button>
             <Button type="primary" disabled={incompatible} onClick={submit}>
-              保存到草稿
+              {intl.formatMessage({
+                id: 'pages.protection.sensitiveData.rule.saveToDraft',
+                defaultMessage: '保存到草稿',
+              })}
             </Button>
           </Space>
         ) : null
@@ -208,20 +251,67 @@ export default function RuleDrawer({
       <Space size={8} style={{ marginBottom: 16 }} wrap>
         <Tag color={effectiveMode === 'block' ? 'red' : 'blue'}>
           {initial?.mode
-            ? `规则级${effectiveMode === 'block' ? '拦截' : '观察'}`
-            : `继承发布模式：${effectiveMode === 'block' ? '拦截' : '观察'}`}
+            ? intl.formatMessage(
+                effectiveMode === 'block'
+                  ? {
+                      id: 'pages.protection.sensitiveData.rules.ruleLevelBlock',
+                      defaultMessage: '规则级拦截',
+                    }
+                  : {
+                      id: 'pages.protection.sensitiveData.rules.ruleLevelObserve',
+                      defaultMessage: '规则级观察',
+                    },
+              )
+            : intl.formatMessage(
+                {
+                  id: 'pages.protection.sensitiveData.rule.inheritMode',
+                  defaultMessage: '继承发布模式：{mode}',
+                },
+                {
+                  mode: intl.formatMessage(
+                    effectiveMode === 'block'
+                      ? {
+                          id: 'pages.protection.sensitiveData.mode.block',
+                          defaultMessage: '拦截',
+                        }
+                      : {
+                          id: 'pages.protection.sensitiveData.mode.observe',
+                          defaultMessage: '观察',
+                        },
+                  ),
+                },
+              )}
         </Tag>
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          端点只按识别分类检测并脱敏上报，不执行运行规则。
-        </Typography.Text>
+        <HelpTip
+          title={intl.formatMessage({
+            id: 'pages.protection.sensitiveData.rule.endpointOnly',
+            defaultMessage: '端点只按识别分类检测并脱敏上报，不执行运行规则。',
+          })}
+          label={intl.formatMessage({
+            id: 'pages.protection.sensitiveData.rule.endpointHelpLabel',
+            defaultMessage: '端点执行方式',
+          })}
+        />
       </Space>
       <Form form={form} layout="vertical" disabled={!canDraft}>
         <Form.Item
           name="id"
-          label="规则名称"
-          extra="同时作为规则唯一 ID；创建后不可修改。"
+          label={intl.formatMessage({
+            id: 'pages.protection.sensitiveData.rules.name',
+            defaultMessage: '规则名称',
+          })}
+          extra={intl.formatMessage({
+            id: 'pages.protection.sensitiveData.rule.idExtra',
+            defaultMessage: '同时作为规则唯一 ID；创建后不可修改。',
+          })}
           rules={[
-            { required: true, message: '请输入规则名称' },
+            {
+              required: true,
+              message: intl.formatMessage({
+                id: 'pages.protection.sensitiveData.rule.idRequired',
+                defaultMessage: '请输入规则名称',
+              }),
+            },
             {
               validator: async (_, value: string) => {
                 const id = value?.trim();
@@ -231,7 +321,12 @@ export default function RuleDrawer({
                     (rule) => rule.id === id && rule.id !== initial?.id,
                   )
                 ) {
-                  throw new Error('规则名称已存在');
+                  throw new Error(
+                    intl.formatMessage({
+                      id: 'pages.protection.sensitiveData.rule.idExists',
+                      defaultMessage: '规则名称已存在',
+                    }),
+                  );
                 }
               },
             },
@@ -243,25 +338,58 @@ export default function RuleDrawer({
         <Space size="large" style={{ display: 'flex' }} align="start">
           <Form.Item
             name="priority"
-            label="优先级"
+            label={intl.formatMessage({
+              id: 'pages.protection.sensitiveData.rules.priority',
+              defaultMessage: '优先级',
+            })}
             style={{ width: 120 }}
-            extra="用于列表排序与治理；Gateway 对同一字段按动作强度执行。"
+            extra={intl.formatMessage({
+              id: 'pages.protection.sensitiveData.rule.priorityExtra',
+              defaultMessage:
+                '用于列表排序与治理；Gateway 对同一字段按动作强度执行。',
+            })}
           >
             <InputNumber min={0} precision={0} style={{ width: '100%' }} />
           </Form.Item>
           <Form.Item
             name="event"
-            label="事件"
+            label={intl.formatMessage({
+              id: 'pages.protection.sensitiveData.rule.event',
+              defaultMessage: '事件',
+            })}
             style={{ flex: 1 }}
-            rules={[{ required: true, message: '请选择事件' }]}
+            rules={[
+              {
+                required: true,
+                message: intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.rule.eventRequired',
+                  defaultMessage: '请选择事件',
+                }),
+              },
+            ]}
             extra={
               event ? (
                 <Space size={4} wrap style={{ marginTop: 4 }}>
                   <Tag color={sync ? 'blue' : 'default'}>
-                    {sync ? '同步控制点' : '仅观察'}
+                    {intl.formatMessage(
+                      sync
+                        ? {
+                            id: 'pages.protection.sensitiveData.rules.syncPoint',
+                            defaultMessage: '同步控制点',
+                          }
+                        : {
+                            id: 'pages.protection.sensitiveData.rules.observeOnly',
+                            defaultMessage: '仅观察',
+                          },
+                    )}
                   </Tag>
                   {redactable ? (
-                    <Tag color="orange">可改写 tool_input</Tag>
+                    <Tag color="orange">
+                      {intl.formatMessage({
+                        id: 'pages.protection.sensitiveData.rule.redactable',
+                        defaultMessage: '可改写 tool_input',
+                      })}
+                    </Tag>
                   ) : null}
                 </Space>
               ) : null
@@ -273,8 +401,15 @@ export default function RuleDrawer({
 
         <Form.Item
           name="field"
-          label="字段"
-          extra="可留空表示任意可见字段；改写必须使用 tool_input 前缀。"
+          label={intl.formatMessage({
+            id: 'pages.protection.sensitiveData.rule.field',
+            defaultMessage: '字段',
+          })}
+          extra={intl.formatMessage({
+            id: 'pages.protection.sensitiveData.rule.fieldExtra',
+            defaultMessage:
+              '可留空表示任意可见字段；改写必须使用 tool_input 前缀。',
+          })}
         >
           <Select
             mode="tags"
@@ -286,8 +421,19 @@ export default function RuleDrawer({
 
         <Form.Item
           name="detector"
-          label="识别分类"
-          rules={[{ required: true, message: '请选择识别分类' }]}
+          label={intl.formatMessage({
+            id: 'pages.protection.sensitiveData.rules.detector',
+            defaultMessage: '识别分类',
+          })}
+          rules={[
+            {
+              required: true,
+              message: intl.formatMessage({
+                id: 'pages.protection.sensitiveData.rule.detectorRequired',
+                defaultMessage: '请选择识别分类',
+              }),
+            },
+          ]}
         >
           <Select
             showSearch={{ optionFilterProp: 'label' }}
@@ -302,19 +448,36 @@ export default function RuleDrawer({
 
         <Form.Item
           name="action"
-          label="命中动作"
-          rules={[{ required: true, message: '请选择命中动作' }]}
+          label={intl.formatMessage({
+            id: 'pages.protection.sensitiveData.rule.hitAction',
+            defaultMessage: '命中动作',
+          })}
+          rules={[
+            {
+              required: true,
+              message: intl.formatMessage({
+                id: 'pages.protection.sensitiveData.rule.actionRequired',
+                defaultMessage: '请选择命中动作',
+              }),
+            },
+          ]}
         >
           <Select
             options={[
               {
                 value: 'deny',
-                label: '阻断',
+                label: intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.action.block',
+                  defaultMessage: '阻断',
+                }),
                 disabled: effectiveMode === 'block' && Boolean(event) && !sync,
               },
               {
                 value: 'redact',
-                label: '改写',
+                label: intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.action.redact',
+                  defaultMessage: '改写',
+                }),
                 disabled:
                   effectiveMode === 'block' && Boolean(event) && !redactable,
               },
@@ -325,8 +488,19 @@ export default function RuleDrawer({
         {action === 'redact' ? (
           <Form.Item
             name="replacement"
-            label="替换占位符"
-            rules={[{ required: true, message: '改写必须提供占位符' }]}
+            label={intl.formatMessage({
+              id: 'pages.protection.sensitiveData.rule.replacement',
+              defaultMessage: '替换占位符',
+            })}
+            rules={[
+              {
+                required: true,
+                message: intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.rule.replacementRequired',
+                  defaultMessage: '改写必须提供占位符',
+                }),
+              },
+            ]}
           >
             <Input placeholder="[已脱敏]" />
           </Form.Item>
@@ -337,7 +511,10 @@ export default function RuleDrawer({
         <Alert
           type="warning"
           showIcon
-          title="当前有效模式为拦截，该规则不满足执行条件"
+          title={intl.formatMessage({
+            id: 'pages.protection.sensitiveData.rule.incompatible',
+            defaultMessage: '当前有效模式为拦截，该规则不满足执行条件',
+          })}
           description={incompatibleReason ?? ''}
         />
       ) : null}
@@ -346,8 +523,11 @@ export default function RuleDrawer({
         type="secondary"
         style={{ marginTop: 12, marginBottom: 0 }}
       >
-        规则保存后进入草稿；发布后 AI Gateway 按发布模式执行。观察只记录
-        would_block / would_redact，不拦截或改写。
+        {intl.formatMessage({
+          id: 'pages.protection.sensitiveData.rule.footerNote',
+          defaultMessage:
+            '规则保存后进入草稿；发布后 AI Gateway 按发布模式执行。观察只记录 would_block / would_redact，不拦截或改写。',
+        })}
       </Typography.Paragraph>
     </Drawer>
   );

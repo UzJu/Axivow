@@ -1,3 +1,4 @@
+import { useIntl } from '@umijs/max';
 import { Input, Select } from 'antd';
 import { useEffect, useState } from 'react';
 import {
@@ -60,7 +61,7 @@ export function ModelProfileSelect({
   value,
   onChange,
   disabled,
-  placeholder = '系统默认模型',
+  placeholder,
 }: {
   /** embedding 只列出 kind=embedding 的 Profile，text 只列出文本模型。 */
   kind?: 'text' | 'embedding';
@@ -69,7 +70,12 @@ export function ModelProfileSelect({
   disabled?: boolean;
   placeholder?: string;
 }) {
+  const intl = useIntl();
   const { profiles, failed } = useModelProfiles(kind);
+  const defaultLabel = intl.formatMessage({
+    id: 'pages.protection.runtime.modelProfile.defaultModel',
+    defaultMessage: '系统默认模型',
+  });
 
   if (failed) {
     return (
@@ -77,22 +83,35 @@ export function ModelProfileSelect({
         allowClear
         disabled={disabled}
         value={value}
-        placeholder="无法读取模型 Profile 目录，可手动填写 Profile ID"
+        placeholder={intl.formatMessage({
+          id: 'pages.protection.runtime.modelProfile.loadFailedPlaceholder',
+          defaultMessage: '无法读取模型 Profile 目录，可手动填写 Profile ID',
+        })}
         onChange={(event) => onChange?.(event.target.value || undefined)}
       />
     );
   }
 
+  const defaultMark = intl.formatMessage({
+    id: 'pages.protection.runtime.modelProfile.defaultMark',
+    defaultMessage: '（默认）',
+  });
   const options = (profiles ?? []).map((profile) => ({
     value: profile.id,
-    label: `${profile.name || profile.id} · ${profile.model}${profile.default ? '（默认）' : ''}`,
+    label: `${profile.name || profile.id} · ${profile.model}${profile.default ? defaultMark : ''}`,
   }));
 
   // 已保存但已从模型配置中移除的 Profile 仍需可见，否则用户会误以为未设置。
   if (value && !options.some((option) => option.value === value)) {
     options.unshift({
       value,
-      label: `${value}（未在模型配置中）`,
+      label: intl.formatMessage(
+        {
+          id: 'pages.protection.runtime.modelProfile.missingProfile',
+          defaultMessage: '{value}（未在模型配置中）',
+        },
+        { value },
+      ),
     });
   }
 
@@ -103,14 +122,27 @@ export function ModelProfileSelect({
       disabled={disabled}
       loading={!profiles}
       value={value || undefined}
-      placeholder={placeholder}
+      placeholder={placeholder ?? defaultLabel}
       options={options}
       notFoundContent={
         profiles
-          ? kind === 'embedding'
-            ? '暂无 embedding Profile，请先在「系统设置 → 模型配置」添加'
-            : '暂无文本模型 Profile，请先在「系统设置 → 模型配置」添加'
-          : '正在读取模型 Profile 目录'
+          ? intl.formatMessage(
+              kind === 'embedding'
+                ? {
+                    id: 'pages.protection.runtime.modelProfile.noEmbedding',
+                    defaultMessage:
+                      '暂无 embedding Profile，请先在「系统设置 → 模型配置」添加',
+                  }
+                : {
+                    id: 'pages.protection.runtime.modelProfile.noText',
+                    defaultMessage:
+                      '暂无文本模型 Profile，请先在「系统设置 → 模型配置」添加',
+                  },
+            )
+          : intl.formatMessage({
+              id: 'pages.protection.runtime.modelProfile.loading',
+              defaultMessage: '正在读取模型 Profile 目录',
+            })
       }
       onChange={(next) => onChange?.(next)}
     />

@@ -204,6 +204,11 @@ func TestScanMemoReusesIdenticalStrings(t *testing.T) {
 	if !reflect.DeepEqual(fields2.Detections, alone.Detections) {
 		t.Fatalf("memo 检测重放不一致\n got=%+v\nwant=%+v", fields2.Detections, alone.Detections)
 	}
+	// spans 也必须随 memo 重放：相同字符串的命中位置相对原文不变。
+	d := findDetection(t, fields2, "output", "pii.email")
+	if len(d.Spans) != 1 || runeSubstring(t, text, d.Spans[0]) != "alice@example.com" {
+		t.Fatalf("memo 重放的 spans 错误: %+v", d.Spans)
+	}
 }
 
 func TestScanMemoKeyIncludesURLField(t *testing.T) {

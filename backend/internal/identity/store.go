@@ -13,6 +13,11 @@ var (
 	ErrNotFound      = errors.New("identity: not found")
 	ErrUsernameTaken = errors.New("identity: username already taken")
 	ErrAlreadySeeded = errors.New("identity: organization already seeded")
+
+	ErrRoleNameTaken     = errors.New("identity: role name already taken")
+	ErrBuiltinRole       = errors.New("identity: built-in role is immutable")
+	ErrRoleInUse         = errors.New("identity: role still has assigned users")
+	ErrInvalidPermission = errors.New("identity: unknown permission code")
 )
 
 // Store is the persistence port consumed by the identity use cases and the
@@ -31,6 +36,9 @@ type Store interface {
 	GetUserByUsername(ctx context.Context, orgID, username string) (User, error)
 	GetUser(ctx context.Context, orgID, userID string) (User, error)
 	ListUsers(ctx context.Context, orgID, cursor string, limit int) ([]User, string, error)
+	// ListUsersPage returns one filtered, offset-paged slice of users plus the
+	// filtered total and organization-wide summary counts.
+	ListUsersPage(ctx context.Context, orgID string, filter UserListFilter, page, pageSize int) ([]User, int, UserListSummary, error)
 	CreateUser(ctx context.Context, orgID string, input CreateUser) (User, error)
 	UpdateUser(ctx context.Context, orgID, userID string, patch UserPatch) (User, error)
 	SetPassword(ctx context.Context, orgID, userID, passwordHash string, mustChange bool) error
@@ -64,7 +72,16 @@ type Store interface {
 	GetOrganization(ctx context.Context) (Organization, error)
 
 	// Roles
-	ListRoles(ctx context.Context) ([]Role, error)
+	ListRoles(ctx context.Context, orgID string) ([]Role, error)
+	GetRole(ctx context.Context, orgID, roleID string) (Role, error)
+	RoleExists(ctx context.Context, orgID, name string) (bool, error)
+	PermissionsForRole(ctx context.Context, orgID, name string) ([]string, error)
+	CreateRole(ctx context.Context, orgID string, input RoleInput) (Role, error)
+	UpdateRole(ctx context.Context, orgID, roleID string, patch RolePatch) (Role, error)
+	DeleteRole(ctx context.Context, orgID, roleID string) error
+	// SyncBuiltinRoles makes every organization's built-in roles match the
+	// code-defined seed. Custom roles are never touched.
+	SyncBuiltinRoles(ctx context.Context, roles []Role) error
 
 	// Audit. Listing is newest-first; Summary covers the time range only so
 	// the console can present per-operator activity alongside filtered rows.

@@ -29,7 +29,7 @@ func requireRuntimeRead(w http.ResponseWriter, r *http.Request) (principal, bool
 		writeError(w, r, http.StatusUnauthorized, "unauthenticated", "未认证")
 		return principal{}, false
 	}
-	if !identity.HasPermission(p.User.Role, identity.PermRuntimeRead) {
+	if !p.hasPermission(identity.PermRuntimeRead) {
 		writeError(w, r, http.StatusForbidden, "forbidden", "缺少 runtime:read 权限")
 		return principal{}, false
 	}
@@ -193,7 +193,7 @@ func (s *server) handleListSessionPage(w http.ResponseWriter, r *http.Request) {
 	}
 	// Prompt text is only searchable with the same permission that gates the
 	// title projection; otherwise q could reveal prompt contents.
-	query.AllowPromptSearch = identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive)
+	query.AllowPromptSearch = p.hasPermission(identity.PermRuntimeReadSensitive)
 	result, err := store.ListSessionPage(r.Context(), p.User.OrganizationID, query)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询会话页失败")
@@ -206,7 +206,7 @@ func (s *server) handleListSessionPage(w http.ResponseWriter, r *http.Request) {
 	for i := range items {
 		items[i].ProfileID, items[i].Fidelity = runtime.SessionTraceProfile(items[i].AgentProduct)
 	}
-	if identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive) {
+	if p.hasPermission(identity.PermRuntimeReadSensitive) {
 		items = s.attachSessionPageTitles(r.Context(), p.User.OrganizationID, items)
 	}
 	actualPages := 1
@@ -280,7 +280,7 @@ func (s *server) handleSessionSummary(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	query.AllowPromptSearch = identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive)
+	query.AllowPromptSearch = p.hasPermission(identity.PermRuntimeReadSensitive)
 	summary, err := store.SummarizeSessions(r.Context(), p.User.OrganizationID, query)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询会话摘要失败")

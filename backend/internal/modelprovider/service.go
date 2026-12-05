@@ -57,6 +57,9 @@ type ProviderView struct {
 	Protocol             string   `json:"protocol"`
 	BaseURL              string   `json:"base_url"`
 	CredentialConfigured bool     `json:"credential_configured"`
+	// CredentialUpdatedAt is the Secret file modification time. It is metadata
+	// only; the credential value itself is never readable through the API.
+	CredentialUpdatedAt *time.Time `json:"credential_updated_at,omitempty"`
 }
 type ConfigurationView struct {
 	ConfigurationHash   string         `json:"configuration_hash"`

@@ -1,9 +1,19 @@
-import { Alert, App as AntApp, Button, Drawer, Form, Input, Select, Switch } from 'antd';
+import { useIntl } from '@umijs/max';
+import {
+  Alert,
+  App as AntApp,
+  Button,
+  Drawer,
+  Form,
+  Input,
+  Select,
+  Switch,
+} from 'antd';
 import { useEffect, useState } from 'react';
 import { roleBlurb, roleLabel } from '@/components/AccessControl';
 import type { Role } from '@/services/ant-design-pro/api';
-import { updateUser } from '@/services/axivow/identity';
 import type { ManagedUser } from '@/services/axivow/identity';
+import { updateUser } from '@/services/axivow/identity';
 
 type Props = {
   user: ManagedUser | null;
@@ -19,7 +29,14 @@ type EditValues = {
   enabled: boolean;
 };
 
-export default function EditUserDrawer({ user, roles, isSelf, onClose, onSaved }: Props) {
+export default function EditUserDrawer({
+  user,
+  roles,
+  isSelf,
+  onClose,
+  onSaved,
+}: Props) {
+  const intl = useIntl();
   const [form] = Form.useForm<EditValues>();
   const [saving, setSaving] = useState(false);
   const { message } = AntApp.useApp();
@@ -43,7 +60,12 @@ export default function EditUserDrawer({ user, roles, isSelf, onClose, onSaved }
         role: values.role,
         disabled: !values.enabled,
       });
-      message.success('用户信息已保存');
+      message.success(
+        intl.formatMessage({
+          id: 'pages.users.savedMessage',
+          defaultMessage: '用户信息已保存',
+        }),
+      );
       onClose();
       await onSaved();
     } catch {
@@ -55,7 +77,20 @@ export default function EditUserDrawer({ user, roles, isSelf, onClose, onSaved }
 
   return (
     <Drawer
-      title={user ? `编辑 ${user.username}` : '编辑用户'}
+      title={
+        user
+          ? intl.formatMessage(
+              {
+                id: 'pages.users.editTitle',
+                defaultMessage: '编辑 {username}',
+              },
+              { username: user.username },
+            )
+          : intl.formatMessage({
+              id: 'pages.users.editUserFallback',
+              defaultMessage: '编辑用户',
+            })
+      }
       open={!!user}
       onClose={onClose}
       size={420}
@@ -63,10 +98,16 @@ export default function EditUserDrawer({ user, roles, isSelf, onClose, onSaved }
       footer={
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
           <Button onClick={onClose} disabled={saving}>
-            取消
+            {intl.formatMessage({
+              id: 'pages.users.cancel',
+              defaultMessage: '取消',
+            })}
           </Button>
           <Button type="primary" loading={saving} onClick={() => form.submit()}>
-            保存修改
+            {intl.formatMessage({
+              id: 'pages.users.saveChanges',
+              defaultMessage: '保存修改',
+            })}
           </Button>
         </div>
       }
@@ -74,25 +115,78 @@ export default function EditUserDrawer({ user, roles, isSelf, onClose, onSaved }
       {user ? (
         <>
           <div className="access-readonly">
-            <span>用户名</span>
+            <span>
+              {intl.formatMessage({
+                id: 'pages.users.usernameLabel',
+                defaultMessage: '用户名',
+              })}
+            </span>
             <code>{user.username}</code>
-            <small>用户名创建后不可修改。</small>
+            <small>
+              {intl.formatMessage({
+                id: 'pages.users.usernameReadonlyHint',
+                defaultMessage: '用户名创建后不可修改。',
+              })}
+            </small>
           </div>
 
-          <Form form={form} layout="vertical" requiredMark={false} onFinish={handleFinish}>
-            <Form.Item name="display_name" label="显示名" extra="可留空，列表将使用用户名。">
-              <Input autoComplete="off" maxLength={64} placeholder="例如：张明" allowClear />
+          <Form
+            form={form}
+            layout="vertical"
+            requiredMark={false}
+            onFinish={handleFinish}
+          >
+            <Form.Item
+              name="display_name"
+              label={intl.formatMessage({
+                id: 'pages.users.displayNameLabel',
+                defaultMessage: '显示名',
+              })}
+              extra={intl.formatMessage({
+                id: 'pages.users.displayNameExtraEdit',
+                defaultMessage: '可留空，列表将使用用户名。',
+              })}
+            >
+              <Input
+                autoComplete="off"
+                maxLength={64}
+                placeholder={intl.formatMessage({
+                  id: 'pages.users.displayNamePlaceholder',
+                  defaultMessage: '例如：张明',
+                })}
+                allowClear
+              />
             </Form.Item>
             <Form.Item
               name="role"
-              label="角色"
-              rules={[{ required: true, message: '请选择角色' }]}
+              label={intl.formatMessage({
+                id: 'pages.users.roleLabel',
+                defaultMessage: '角色',
+              })}
+              rules={[
+                {
+                  required: true,
+                  message: intl.formatMessage({
+                    id: 'pages.users.roleRequired',
+                    defaultMessage: '请选择角色',
+                  }),
+                },
+              ]}
               extra={roleBlurb(selectedRole ?? user.role) || undefined}
             >
               <Select
                 options={roles.map((role) => ({
                   value: role.name,
-                  label: `${roleLabel(role.name, role.display_name)} · ${role.permissions.length} 项权限`,
+                  label: intl.formatMessage(
+                    {
+                      id: 'pages.users.roleOption',
+                      defaultMessage: '{role} · {count} 项权限',
+                    },
+                    {
+                      role: roleLabel(role.name, role.display_name),
+                      count: role.permissions.length,
+                    },
+                  ),
                 }))}
               />
             </Form.Item>
@@ -100,21 +194,45 @@ export default function EditUserDrawer({ user, roles, isSelf, onClose, onSaved }
               <Alert
                 type="warning"
                 showIcon
-                title="保存后你的当前角色会立即改变，可能失去部分管理入口。"
+                title={intl.formatMessage({
+                  id: 'pages.users.selfRoleWarning',
+                  defaultMessage:
+                    '保存后你的当前角色会立即改变，可能失去部分管理入口。',
+                })}
                 style={{ marginBottom: 16 }}
               />
             ) : null}
             <Form.Item
               name="enabled"
-              label="账号状态"
+              label={intl.formatMessage({
+                id: 'pages.users.accountStatusLabel',
+                defaultMessage: '账号状态',
+              })}
               valuePropName="checked"
               extra={
                 isSelf
-                  ? '不能停用当前登录账号。'
-                  : '启用：允许登录。停用：立即拒绝该账号的后续请求。'
+                  ? intl.formatMessage({
+                      id: 'pages.users.selfCannotDisable',
+                      defaultMessage: '不能停用当前登录账号。',
+                    })
+                  : intl.formatMessage({
+                      id: 'pages.users.enabledExtra',
+                      defaultMessage:
+                        '启用：允许登录。停用：立即拒绝该账号的后续请求。',
+                    })
               }
             >
-              <Switch checkedChildren="启用" unCheckedChildren="已停用" disabled={isSelf} />
+              <Switch
+                checkedChildren={intl.formatMessage({
+                  id: 'pages.users.statusActive',
+                  defaultMessage: '启用',
+                })}
+                unCheckedChildren={intl.formatMessage({
+                  id: 'pages.users.statusDisabled',
+                  defaultMessage: '已停用',
+                })}
+                disabled={isSelf}
+              />
             </Form.Item>
             <button type="submit" hidden aria-hidden="true" tabIndex={-1} />
           </Form>

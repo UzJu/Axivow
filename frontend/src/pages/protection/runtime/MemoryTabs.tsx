@@ -1,3 +1,4 @@
+import { useIntl } from '@umijs/max';
 import {
   Col,
   Descriptions,
@@ -19,14 +20,21 @@ import { useRuntimeStyles } from './shared';
  * 已有数据按源事件保留策略清理。到期时间不在本设置中单独配置。
  */
 export function MemoryTab({ values }: { values: RuntimeJudgmentSettings }) {
+  const intl = useIntl();
   const { styles } = useRuntimeStyles();
   const enabled = values.session_memory.enabled;
 
   return (
     <Flex vertical gap={16}>
       <SectionCard
-        title="会话关联与记忆范围"
-        subtitle="按原生会话聚合历史事件，为研判提供有界上下文"
+        title={intl.formatMessage({
+          id: 'pages.protection.runtime.memory.title',
+          defaultMessage: '会话关联与记忆范围',
+        })}
+        subtitle={intl.formatMessage({
+          id: 'pages.protection.runtime.memory.subtitle',
+          defaultMessage: '按原生会话聚合历史事件，为研判提供有界上下文',
+        })}
         extra={
           <Form.Item
             name={['session_memory', 'enabled']}
@@ -34,9 +42,18 @@ export function MemoryTab({ values }: { values: RuntimeJudgmentSettings }) {
             noStyle
           >
             <Switch
-              checkedChildren="开启"
-              unCheckedChildren="关闭"
-              aria-label="会话记忆"
+              checkedChildren={intl.formatMessage({
+                id: 'pages.protection.runtime.execution.on',
+                defaultMessage: '开启',
+              })}
+              unCheckedChildren={intl.formatMessage({
+                id: 'pages.protection.runtime.execution.off',
+                defaultMessage: '关闭',
+              })}
+              aria-label={intl.formatMessage({
+                id: 'pages.protection.runtime.memory.aria',
+                defaultMessage: '会话记忆',
+              })}
             />
           </Form.Item>
         }
@@ -48,62 +65,126 @@ export function MemoryTab({ values }: { values: RuntimeJudgmentSettings }) {
           items={[
             {
               key: 'key',
-              label: '关联方式',
-              children: '组织 + 端点 + Agent 产品 + 原生会话 ID',
+              label: intl.formatMessage({
+                id: 'pages.protection.runtime.memory.association',
+                defaultMessage: '关联方式',
+              }),
+              children: intl.formatMessage({
+                id: 'pages.protection.runtime.memory.associationValue',
+                defaultMessage: '组织 + 端点 + Agent 产品 + 原生会话 ID',
+              }),
             },
             {
               key: 'merge',
-              label: '片段合并',
-              children: 'Hook 与 Mods 片段按原生会话合并后去重',
+              label: intl.formatMessage({
+                id: 'pages.protection.runtime.memory.merge',
+                defaultMessage: '片段合并',
+              }),
+              children: intl.formatMessage({
+                id: 'pages.protection.runtime.memory.mergeValue',
+                defaultMessage: 'Hook 与 Mods 片段按原生会话合并后去重',
+              }),
             },
             {
               key: 'window',
-              label: '最近窗口',
-              children: `${values.session_memory.recent_window_events} 个事件`,
+              label: intl.formatMessage({
+                id: 'pages.protection.runtime.memory.recentWindow',
+                defaultMessage: '最近窗口',
+              }),
+              children: intl.formatMessage(
+                {
+                  id: 'pages.protection.runtime.memory.eventCount',
+                  defaultMessage: '{count} 个事件',
+                },
+                { count: values.session_memory.recent_window_events },
+              ),
             },
             {
               key: 'relevance',
-              label: '相关性上限',
-              children: `${values.session_memory.relevance_limit} 个事件`,
+              label: intl.formatMessage({
+                id: 'pages.protection.runtime.memory.relevanceLimit',
+                defaultMessage: '相关性上限',
+              }),
+              children: intl.formatMessage(
+                {
+                  id: 'pages.protection.runtime.memory.eventCount',
+                  defaultMessage: '{count} 个事件',
+                },
+                { count: values.session_memory.relevance_limit },
+              ),
             },
             {
               key: 'tokens',
-              label: '记忆上下文上限',
+              label: intl.formatMessage({
+                id: 'pages.protection.runtime.memory.contextLimit',
+                defaultMessage: '记忆上下文上限',
+              }),
               children: `${values.session_memory.max_input_tokens} tokens`,
             },
             {
               key: 'expiry',
-              label: '过期',
-              children: '不晚于源事件保留期限；本页不单独配置留存天数',
+              label: intl.formatMessage({
+                id: 'pages.protection.runtime.memory.expiry',
+                defaultMessage: '过期',
+              }),
+              children: intl.formatMessage({
+                id: 'pages.protection.runtime.memory.expiryValue',
+                defaultMessage: '不晚于源事件保留期限；本页不单独配置留存天数',
+              }),
             },
           ]}
         />
         {!enabled ? (
           <Typography.Text type="secondary" className={styles.helper}>
-            会话记忆当前关闭：不采集新的记忆投影，也不读取记忆快照；已有记忆按数据留存策略清理，研判回退到原事件窗口。
+            {intl.formatMessage({
+              id: 'pages.protection.runtime.memory.disabledNote',
+              defaultMessage:
+                '会话记忆当前关闭：不采集新的记忆投影，也不读取记忆快照；已有记忆按数据留存策略清理，研判回退到原事件窗口。',
+            })}
           </Typography.Text>
         ) : null}
       </SectionCard>
 
       <SectionCard
-        title="记忆读取参数"
-        subtitle="仅在会话记忆开启时影响研判上下文"
+        title={intl.formatMessage({
+          id: 'pages.protection.runtime.memory.paramsTitle',
+          defaultMessage: '记忆读取参数',
+        })}
+        subtitle={intl.formatMessage({
+          id: 'pages.protection.runtime.memory.paramsSubtitle',
+          defaultMessage: '仅在会话记忆开启时影响研判上下文',
+        })}
       >
         <Row gutter={[16, 0]}>
           <Col xs={24} md={8}>
             <Form.Item
               name={['session_memory', 'recent_window_events']}
-              label="最近窗口事件数"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.memory.recentWindowLabel',
+                defaultMessage: '最近窗口事件数',
+              })}
               rules={[
-                { required: true, message: '请输入窗口事件数' },
+                {
+                  required: true,
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.memory.recentWindowRequired',
+                    defaultMessage: '请输入窗口事件数',
+                  }),
+                },
                 {
                   type: 'number',
                   min: 1,
                   max: 200,
-                  message: '需在 1–200 之间',
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.memory.range1to200',
+                    defaultMessage: '需在 1–200 之间',
+                  }),
                 },
               ]}
-              extra="连续研判时读取的最近事件数量。"
+              extra={intl.formatMessage({
+                id: 'pages.protection.runtime.memory.recentWindowExtra',
+                defaultMessage: '连续研判时读取的最近事件数量。',
+              })}
             >
               <InputNumber
                 min={1}
@@ -116,17 +197,33 @@ export function MemoryTab({ values }: { values: RuntimeJudgmentSettings }) {
           <Col xs={24} md={8}>
             <Form.Item
               name={['session_memory', 'relevance_limit']}
-              label="相关性事件上限"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.memory.relevanceLabel',
+                defaultMessage: '相关性事件上限',
+              })}
               rules={[
-                { required: true, message: '请输入相关性上限' },
+                {
+                  required: true,
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.memory.relevanceRequired',
+                    defaultMessage: '请输入相关性上限',
+                  }),
+                },
                 {
                   type: 'number',
                   min: 1,
                   max: 100,
-                  message: '需在 1–100 之间',
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.memory.range1to100',
+                    defaultMessage: '需在 1–100 之间',
+                  }),
                 },
               ]}
-              extra="按工具、路径、URL、命令和全文检索合并后的上限。"
+              extra={intl.formatMessage({
+                id: 'pages.protection.runtime.memory.relevanceExtra',
+                defaultMessage:
+                  '按工具、路径、URL、命令和全文检索合并后的上限。',
+              })}
             >
               <InputNumber
                 min={1}
@@ -139,17 +236,32 @@ export function MemoryTab({ values }: { values: RuntimeJudgmentSettings }) {
           <Col xs={24} md={8}>
             <Form.Item
               name={['session_memory', 'max_input_tokens']}
-              label="记忆上下文上限"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.memory.contextLimitLabel',
+                defaultMessage: '记忆上下文上限',
+              })}
               rules={[
-                { required: true, message: '请输入记忆上下文上限' },
+                {
+                  required: true,
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.memory.contextLimitRequired',
+                    defaultMessage: '请输入记忆上下文上限',
+                  }),
+                },
                 {
                   type: 'number',
                   min: 1000,
                   max: 32000,
-                  message: '需在 1000–32000 tokens 之间',
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.memory.range1000to32000',
+                    defaultMessage: '需在 1000–32000 tokens 之间',
+                  }),
                 },
               ]}
-              extra="固定键和意图不会被裁剪以满足该上限。"
+              extra={intl.formatMessage({
+                id: 'pages.protection.runtime.memory.contextLimitExtra',
+                defaultMessage: '固定键和意图不会被裁剪以满足该上限。',
+              })}
             >
               <InputNumber
                 min={1000}
@@ -164,23 +276,50 @@ export function MemoryTab({ values }: { values: RuntimeJudgmentSettings }) {
         </Row>
         {!enabled ? (
           <Typography.Text type="secondary" className={styles.helper}>
-            参数会保留；重新开启会话记忆后立即生效。
+            {intl.formatMessage({
+              id: 'pages.protection.runtime.memory.paramsKeptNote',
+              defaultMessage: '参数会保留；重新开启会话记忆后立即生效。',
+            })}
           </Typography.Text>
         ) : null}
       </SectionCard>
 
       <SectionCard
-        title="影响的研判路径"
-        subtitle="记忆快照可用时优先使用，不可用时回退原事件窗口"
+        title={intl.formatMessage({
+          id: 'pages.protection.runtime.memory.pathsTitle',
+          defaultMessage: '影响的研判路径',
+        })}
+        subtitle={intl.formatMessage({
+          id: 'pages.protection.runtime.memory.pathsSubtitle',
+          defaultMessage: '记忆快照可用时优先使用，不可用时回退原事件窗口',
+        })}
       >
         <Flex gap={6} wrap align="center">
-          <Tag color="blue">连续会话研判</Tag>
-          <Tag color="blue">告警研判</Tag>
-          <Tag color="blue">同步研判</Tag>
+          <Tag color="blue">
+            {intl.formatMessage({
+              id: 'pages.protection.runtime.memory.pathContinuous',
+              defaultMessage: '连续会话研判',
+            })}
+          </Tag>
+          <Tag color="blue">
+            {intl.formatMessage({
+              id: 'pages.protection.runtime.memory.pathAlert',
+              defaultMessage: '告警研判',
+            })}
+          </Tag>
+          <Tag color="blue">
+            {intl.formatMessage({
+              id: 'pages.protection.runtime.memory.pathSync',
+              defaultMessage: '同步研判',
+            })}
+          </Tag>
         </Flex>
         <Typography.Paragraph type="secondary" style={{ margin: '12px 0 0' }}>
-          记忆只作为有界上下文，不替代原始事件证据。同步研判仍以当前请求事件为
-          证据来源；快照不可用时按原事件窗口构建上下文。
+          {intl.formatMessage({
+            id: 'pages.protection.runtime.memory.pathsNote',
+            defaultMessage:
+              '记忆只作为有界上下文，不替代原始事件证据。同步研判仍以当前请求事件为 证据来源；快照不可用时按原事件窗口构建上下文。',
+          })}
         </Typography.Paragraph>
       </SectionCard>
     </Flex>
@@ -198,6 +337,7 @@ export function SummaryTab({
   values: RuntimeJudgmentSettings;
   summaryAllowed: boolean;
 }) {
+  const intl = useIntl();
   const { styles } = useRuntimeStyles();
   const memoryEnabled = values.session_memory.enabled;
   const metadataOnly = values.data_policy === 'metadata_only';
@@ -206,8 +346,14 @@ export function SummaryTab({
   return (
     <Flex vertical gap={16}>
       <SectionCard
-        title="摘要生成"
-        subtitle="由 Worker 异步生成，作为会话记忆的索引"
+        title={intl.formatMessage({
+          id: 'pages.protection.runtime.summary.title',
+          defaultMessage: '摘要生成',
+        })}
+        subtitle={intl.formatMessage({
+          id: 'pages.protection.runtime.summary.subtitle',
+          defaultMessage: '由 Worker 异步生成，作为会话记忆的索引',
+        })}
         extra={
           <Form.Item
             name={['session_memory', 'summary', 'enabled']}
@@ -215,10 +361,19 @@ export function SummaryTab({
             noStyle
           >
             <Switch
-              checkedChildren="开启"
-              unCheckedChildren="关闭"
+              checkedChildren={intl.formatMessage({
+                id: 'pages.protection.runtime.execution.on',
+                defaultMessage: '开启',
+              })}
+              unCheckedChildren={intl.formatMessage({
+                id: 'pages.protection.runtime.execution.off',
+                defaultMessage: '关闭',
+              })}
               disabled={!summaryAllowed}
-              aria-label="语义摘要"
+              aria-label={intl.formatMessage({
+                id: 'pages.protection.runtime.summary.aria',
+                defaultMessage: '语义摘要',
+              })}
             />
           </Form.Item>
         }
@@ -226,24 +381,41 @@ export function SummaryTab({
         {!summaryAllowed ? (
           <Typography.Text type="warning">
             {metadataOnly
-              ? '内容采集策略为仅元数据，语义摘要不可启用；切换为脱敏摘录后再开启。'
-              : '会话记忆未开启，语义摘要不可启用；开启会话记忆后再开启。'}
+              ? intl.formatMessage({
+                  id: 'pages.protection.runtime.summary.metadataOnlyBlocked',
+                  defaultMessage:
+                    '内容采集策略为仅元数据，语义摘要不可启用；切换为脱敏摘录后再开启。',
+                })
+              : intl.formatMessage({
+                  id: 'pages.protection.runtime.summary.memoryOffBlocked',
+                  defaultMessage:
+                    '会话记忆未开启，语义摘要不可启用；开启会话记忆后再开启。',
+                })}
           </Typography.Text>
         ) : null}
         <Row gutter={[16, 0]}>
           <Col xs={24} md={8}>
             <Form.Item
               name={['session_memory', 'summary', 'segment_events']}
-              label="分段事件数"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.summary.segmentEventsLabel',
+                defaultMessage: '分段事件数',
+              })}
               rules={[
                 {
                   type: 'number',
                   min: 1,
                   max: 200,
-                  message: '需在 1–200 之间',
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.memory.range1to200',
+                    defaultMessage: '需在 1–200 之间',
+                  }),
                 },
               ]}
-              extra="达到该事件数后生成一段摘要。"
+              extra={intl.formatMessage({
+                id: 'pages.protection.runtime.summary.segmentEventsExtra',
+                defaultMessage: '达到该事件数后生成一段摘要。',
+              })}
             >
               <InputNumber
                 min={1}
@@ -256,13 +428,19 @@ export function SummaryTab({
           <Col xs={24} md={8}>
             <Form.Item
               name={['session_memory', 'summary', 'segment_bytes']}
-              label="分段字节上限"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.summary.segmentBytesLabel',
+                defaultMessage: '分段字节上限',
+              })}
               rules={[
                 {
                   type: 'number',
                   min: 4096,
                   max: 262144,
-                  message: '需在 4096–262144 之间',
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.summary.segmentBytesRange',
+                    defaultMessage: '需在 4096–262144 之间',
+                  }),
                 },
               ]}
             >
@@ -279,23 +457,36 @@ export function SummaryTab({
           <Col xs={24} md={8}>
             <Form.Item
               name={['session_memory', 'summary', 'idle_timeout_seconds']}
-              label="空闲触发"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.summary.idleTriggerLabel',
+                defaultMessage: '空闲触发',
+              })}
               rules={[
                 {
                   type: 'number',
                   min: 60,
                   max: 86400,
-                  message: '需在 60–86400 秒之间',
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.summary.idleTriggerRange',
+                    defaultMessage: '需在 60–86400 秒之间',
+                  }),
                 },
               ]}
-              extra="会话停止上报后，超过该时长由 Worker 补一次最终摘要。"
+              extra={intl.formatMessage({
+                id: 'pages.protection.runtime.summary.idleTriggerExtra',
+                defaultMessage:
+                  '会话停止上报后，超过该时长由 Worker 补一次最终摘要。',
+              })}
             >
               <InputNumber
                 min={60}
                 max={86400}
                 step={60}
                 disabled={!summaryAllowed}
-                suffix="秒"
+                suffix={intl.formatMessage({
+                  id: 'pages.protection.runtime.summary.seconds',
+                  defaultMessage: '秒',
+                })}
                 style={{ width: '100%' }}
               />
             </Form.Item>
@@ -303,30 +494,54 @@ export function SummaryTab({
         </Row>
       </SectionCard>
 
-      <SectionCard title="模型与预算" subtitle="摘要模型与单会话调用预算">
+      <SectionCard
+        title={intl.formatMessage({
+          id: 'pages.protection.runtime.summary.modelTitle',
+          defaultMessage: '模型与预算',
+        })}
+        subtitle={intl.formatMessage({
+          id: 'pages.protection.runtime.summary.modelSubtitle',
+          defaultMessage: '摘要模型与单会话调用预算',
+        })}
+      >
         <Row gutter={[16, 0]}>
           <Col xs={24} md={8}>
             <Form.Item
               name={['session_memory', 'summary', 'profile_id']}
-              label="摘要模型 Profile"
-              extra="留空使用系统默认模型或部署配置。"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.summary.profileLabel',
+                defaultMessage: '摘要模型 Profile',
+              })}
+              extra={intl.formatMessage({
+                id: 'pages.protection.runtime.summary.profileExtra',
+                defaultMessage: '留空使用系统默认模型或部署配置。',
+              })}
             >
               <ModelProfileSelect
                 disabled={!summaryAllowed}
-                placeholder="留空使用默认模型"
+                placeholder={intl.formatMessage({
+                  id: 'pages.protection.runtime.summary.profilePlaceholder',
+                  defaultMessage: '留空使用默认模型',
+                })}
               />
             </Form.Item>
           </Col>
           <Col xs={24} md={8}>
             <Form.Item
               name={['session_memory', 'summary', 'max_calls_per_session']}
-              label="每会话调用上限"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.summary.maxCallsLabel',
+                defaultMessage: '每会话调用上限',
+              })}
               rules={[
                 {
                   type: 'number',
                   min: 1,
                   max: 500,
-                  message: '需在 1–500 之间',
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.summary.maxCallsRange',
+                    defaultMessage: '需在 1–500 之间',
+                  }),
                 },
               ]}
             >
@@ -341,13 +556,19 @@ export function SummaryTab({
           <Col xs={24} md={8}>
             <Form.Item
               name={['session_memory', 'summary', 'max_input_tokens']}
-              label="摘要输入上限"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.summary.inputLimitLabel',
+                defaultMessage: '摘要输入上限',
+              })}
               rules={[
                 {
                   type: 'number',
                   min: 1000,
                   max: 32000,
-                  message: '需在 1000–32000 tokens 之间',
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.memory.range1000to32000',
+                    defaultMessage: '需在 1000–32000 tokens 之间',
+                  }),
                 },
               ]}
             >
@@ -365,22 +586,80 @@ export function SummaryTab({
       </SectionCard>
 
       <SectionCard
-        title="使用方与边界"
-        subtitle="摘要只作索引，不替代原始事件证据"
+        title={intl.formatMessage({
+          id: 'pages.protection.runtime.summary.boundaryTitle',
+          defaultMessage: '使用方与边界',
+        })}
+        subtitle={intl.formatMessage({
+          id: 'pages.protection.runtime.summary.boundarySubtitle',
+          defaultMessage: '摘要只作索引，不替代原始事件证据',
+        })}
       >
         <Flex gap={6} wrap align="center">
-          <Tag color="blue">Worker 异步</Tag>
+          <Tag color="blue">
+            {intl.formatMessage({
+              id: 'pages.protection.runtime.execution.workerAsync',
+              defaultMessage: 'Worker 异步',
+            })}
+          </Tag>
           <Tag>memory.summary</Tag>
-          <Tag>仅索引</Tag>
+          <Tag>
+            {intl.formatMessage({
+              id: 'pages.protection.runtime.summary.indexOnly',
+              defaultMessage: '仅索引',
+            })}
+          </Tag>
         </Flex>
         <Typography.Paragraph type="secondary" style={{ margin: '12px 0 0' }}>
-          摘要作为会话记忆的一部分进入研判上下文；claim 必须引用本次段输入内的
-          事件。原文证据仍需回查会话事件，摘要不能作为唯一证据。
+          {intl.formatMessage({
+            id: 'pages.protection.runtime.summary.boundaryNote',
+            defaultMessage:
+              '摘要作为会话记忆的一部分进入研判上下文；claim 必须引用本次段输入内的 事件。原文证据仍需回查会话事件，摘要不能作为唯一证据。',
+          })}
         </Typography.Paragraph>
         <Typography.Text type="secondary" className={styles.helper}>
-          当前依赖：会话记忆{memoryEnabled ? '已开启' : '未开启'}；内容采集策略
-          {metadataOnly ? '为仅元数据' : '为脱敏摘录'}。摘要已
-          {summary.enabled ? '启用' : '关闭'}。
+          {intl.formatMessage(
+            {
+              id: 'pages.protection.runtime.summary.dependency',
+              defaultMessage:
+                '当前依赖：会话记忆{memory}；内容采集策略{policy}。摘要已{summary}。',
+            },
+            {
+              memory: intl.formatMessage(
+                memoryEnabled
+                  ? {
+                      id: 'pages.protection.runtime.summary.memoryOn',
+                      defaultMessage: '已开启',
+                    }
+                  : {
+                      id: 'pages.protection.runtime.summary.memoryOff',
+                      defaultMessage: '未开启',
+                    },
+              ),
+              policy: intl.formatMessage(
+                metadataOnly
+                  ? {
+                      id: 'pages.protection.runtime.summary.policyMetadataOnly',
+                      defaultMessage: '为仅元数据',
+                    }
+                  : {
+                      id: 'pages.protection.runtime.summary.policyDigest',
+                      defaultMessage: '为脱敏摘录',
+                    },
+              ),
+              summary: intl.formatMessage(
+                summary.enabled
+                  ? {
+                      id: 'pages.protection.runtime.summary.enabled',
+                      defaultMessage: '启用',
+                    }
+                  : {
+                      id: 'pages.protection.runtime.summary.disabled',
+                      defaultMessage: '关闭',
+                    },
+              ),
+            },
+          )}
         </Typography.Text>
       </SectionCard>
     </Flex>

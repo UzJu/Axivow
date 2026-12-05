@@ -1,3 +1,4 @@
+import { useIntl } from '@umijs/max';
 import { Input, Select } from 'antd';
 import { useEffect, useState } from 'react';
 import {
@@ -125,8 +126,9 @@ export function EndpointSelect({
   value,
   onChange,
   disabled,
-  placeholder = '选择端点',
+  placeholder,
 }: RefSelectProps) {
+  const intl = useIntl();
   const { data: endpoints, failed } = useResource(loadEndpoints);
   if (failed) {
     return (
@@ -134,7 +136,10 @@ export function EndpointSelect({
         value={value}
         onChange={onChange}
         disabled={disabled}
-        placeholder="无法读取端点引用目录，可手动填写 ID"
+        placeholder={intl.formatMessage({
+          id: 'component.resourceSelect.endpoint.fallbackPlaceholder',
+          defaultMessage: '无法读取端点引用目录，可手动填写 ID',
+        })}
       />
     );
   }
@@ -150,9 +155,32 @@ export function EndpointSelect({
       disabled={disabled}
       loading={!endpoints}
       value={value || undefined}
-      placeholder={placeholder}
-      options={withCurrent(options, value, '（未匹配到端点）')}
-      notFoundContent={endpoints ? '暂无端点' : '正在读取端点引用目录'}
+      placeholder={
+        placeholder ??
+        intl.formatMessage({
+          id: 'component.resourceSelect.endpoint.placeholder',
+          defaultMessage: '选择端点',
+        })
+      }
+      options={withCurrent(
+        options,
+        value,
+        intl.formatMessage({
+          id: 'component.resourceSelect.endpoint.unmatched',
+          defaultMessage: '（未匹配到端点）',
+        }),
+      )}
+      notFoundContent={
+        endpoints
+          ? intl.formatMessage({
+              id: 'component.resourceSelect.endpoint.empty',
+              defaultMessage: '暂无端点',
+            })
+          : intl.formatMessage({
+              id: 'component.resourceSelect.endpoint.loading',
+              defaultMessage: '正在读取端点引用目录',
+            })
+      }
       onChange={(next) => onChange?.(next)}
     />
   );
@@ -166,8 +194,9 @@ export function AgentInstanceSelect({
   value,
   onChange,
   disabled,
-  placeholder = '选择 Agent 实例 / 安装 ID',
+  placeholder,
 }: RefSelectProps) {
+  const intl = useIntl();
   const { data: agents, failed } = useResource(loadAgents);
   if (failed) {
     return (
@@ -175,7 +204,10 @@ export function AgentInstanceSelect({
         value={value}
         onChange={onChange}
         disabled={disabled}
-        placeholder="无法读取 Agent 引用目录，可手动填写 ID"
+        placeholder={intl.formatMessage({
+          id: 'component.resourceSelect.agent.fallbackPlaceholder',
+          defaultMessage: '无法读取 Agent 引用目录，可手动填写 ID',
+        })}
       />
     );
   }
@@ -184,29 +216,55 @@ export function AgentInstanceSelect({
     .filter((agent) => agent.type === 'instance')
     .map((agent) => ({
       value: agent.id,
-      label: `${agent.product || '未知产品'} · ${agent.id}`,
+      label: `${agent.product || intl.formatMessage({ id: 'component.resourceSelect.agent.unknownProduct', defaultMessage: '未知产品' })} · ${agent.id}`,
     }));
   if (instances.length > 0) {
-    list.push({ label: '已观测 Agent 实例', options: instances });
+    list.push({
+      label: intl.formatMessage({
+        id: 'component.resourceSelect.agent.instanceGroup',
+        defaultMessage: '已观测 Agent 实例',
+      }),
+      options: instances,
+    });
   }
   const installations = (agents ?? [])
     .filter((agent) => agent.type === 'installation')
     .map((agent) => ({
       value: agent.id,
       label: agent.hostname
-        ? `${agent.hostname} · 安装 ${agent.id}`
-        : `安装 ${agent.id}`,
+        ? `${agent.hostname} · ${intl.formatMessage({ id: 'component.resourceSelect.agent.installationLabel', defaultMessage: '安装 {id}' }, { id: agent.id })}`
+        : intl.formatMessage(
+            {
+              id: 'component.resourceSelect.agent.installationLabel',
+              defaultMessage: '安装 {id}',
+            },
+            { id: agent.id },
+          ),
     }));
   if (installations.length > 0) {
-    list.push({ label: '端点 Agent 安装 ID', options: installations });
+    list.push({
+      label: intl.formatMessage({
+        id: 'component.resourceSelect.agent.installationGroup',
+        defaultMessage: '端点 Agent 安装 ID',
+      }),
+      options: installations,
+    });
   }
   const known = list.some((group) =>
     group.options.some((option) => option.value === value),
   );
   if (value && !known) {
     list.unshift({
-      label: '当前值',
-      options: [{ value, label: `${value}（未匹配到实例）` }],
+      label: intl.formatMessage({
+        id: 'component.resourceSelect.agent.currentGroup',
+        defaultMessage: '当前值',
+      }),
+      options: [
+        {
+          value,
+          label: `${value}${intl.formatMessage({ id: 'component.resourceSelect.agent.unmatched', defaultMessage: '（未匹配到实例）' })}`,
+        },
+      ],
     });
   }
   return (
@@ -215,10 +273,24 @@ export function AgentInstanceSelect({
       disabled={disabled}
       loading={!agents}
       value={value || undefined}
-      placeholder={placeholder}
+      placeholder={
+        placeholder ??
+        intl.formatMessage({
+          id: 'component.resourceSelect.agent.placeholder',
+          defaultMessage: '选择 Agent 实例 / 安装 ID',
+        })
+      }
       options={list}
       notFoundContent={
-        agents ? '暂无已注册的 Agent' : '正在读取 Agent 引用目录'
+        agents
+          ? intl.formatMessage({
+              id: 'component.resourceSelect.agent.empty',
+              defaultMessage: '暂无已注册的 Agent',
+            })
+          : intl.formatMessage({
+              id: 'component.resourceSelect.agent.loading',
+              defaultMessage: '正在读取 Agent 引用目录',
+            })
       }
       onChange={(next) => onChange?.(next)}
     />
@@ -229,8 +301,9 @@ export function UserSelect({
   value,
   onChange,
   disabled,
-  placeholder = '选择用户',
+  placeholder,
 }: RefSelectProps) {
+  const intl = useIntl();
   const { data: users, failed } = useResource(loadUsers);
   if (failed) {
     return (
@@ -238,13 +311,16 @@ export function UserSelect({
         value={value}
         onChange={onChange}
         disabled={disabled}
-        placeholder="无法读取用户引用目录，可手动填写用户 ID"
+        placeholder={intl.formatMessage({
+          id: 'component.resourceSelect.user.fallbackPlaceholder',
+          defaultMessage: '无法读取用户引用目录，可手动填写用户 ID',
+        })}
       />
     );
   }
   const options = (users ?? []).map((user) => ({
     value: user.id,
-    label: `${user.display_name || user.username} · ${user.username}${user.disabled ? '（已停用）' : ''}`,
+    label: `${user.display_name || user.username} · ${user.username}${user.disabled ? intl.formatMessage({ id: 'component.resourceSelect.user.disabled', defaultMessage: '（已停用）' }) : ''}`,
   }));
   return (
     <Select
@@ -252,9 +328,32 @@ export function UserSelect({
       disabled={disabled}
       loading={!users}
       value={value || undefined}
-      placeholder={placeholder}
-      options={withCurrent(options, value, '（未匹配到用户）')}
-      notFoundContent={users ? '暂无用户' : '正在读取用户引用目录'}
+      placeholder={
+        placeholder ??
+        intl.formatMessage({
+          id: 'component.resourceSelect.user.placeholder',
+          defaultMessage: '选择用户',
+        })
+      }
+      options={withCurrent(
+        options,
+        value,
+        intl.formatMessage({
+          id: 'component.resourceSelect.user.unmatched',
+          defaultMessage: '（未匹配到用户）',
+        }),
+      )}
+      notFoundContent={
+        users
+          ? intl.formatMessage({
+              id: 'component.resourceSelect.user.empty',
+              defaultMessage: '暂无用户',
+            })
+          : intl.formatMessage({
+              id: 'component.resourceSelect.user.loading',
+              defaultMessage: '正在读取用户引用目录',
+            })
+      }
       onChange={(next) => onChange?.(next)}
     />
   );

@@ -1,5 +1,5 @@
 import { PartitionOutlined } from '@ant-design/icons';
-import { Link } from '@umijs/max';
+import { getIntl, Link, useIntl } from '@umijs/max';
 import {
   Button,
   Card,
@@ -21,7 +21,12 @@ function textValue(value: unknown): string {
 }
 
 function clip(value: string, limit = 1200) {
-  return value.length > limit ? `${value.slice(0, limit)}\n…（已截断）` : value;
+  return value.length > limit
+    ? `${value.slice(0, limit)}\n…${getIntl().formatMessage({
+        id: 'pages.runtime.alerts.eventChain.clipped',
+        defaultMessage: '（已截断）',
+      })}`
+    : value;
 }
 
 /**
@@ -42,6 +47,7 @@ export default function AlertEventChain({
   /** 概览内嵌时只渲染事件链，不重复触发动作与推断风险分区。 */
   compact?: boolean;
 }) {
+  const intl = useIntl();
   const {
     observation,
     evidence,
@@ -90,12 +96,19 @@ export default function AlertEventChain({
         size="small"
         title={
           <Space size={6}>
-            <PartitionOutlined /> 事件链
+            <PartitionOutlined />{' '}
+            {intl.formatMessage({
+              id: 'pages.runtime.alerts.eventChain.title',
+              defaultMessage: '事件链',
+            })}
           </Space>
         }
         extra={
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            缺失节点保留位置，不代表已发生或未发生
+            {intl.formatMessage({
+              id: 'pages.runtime.alerts.eventChain.missingNodeNote',
+              defaultMessage: '缺失节点保留位置，不代表已发生或未发生',
+            })}
           </Typography.Text>
         }
       >
@@ -125,8 +138,19 @@ export default function AlertEventChain({
                   ) : null}
                   {node.source ? (
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      关联：{node.source}
-                      {node.toolUseId ? ` · tool_use_id=${node.toolUseId}` : ''}
+                      {intl.formatMessage(
+                        {
+                          id: 'pages.runtime.alerts.eventChain.relation',
+                          defaultMessage: '关联：{source}',
+                        },
+                        {
+                          source: `${node.source}${
+                            node.toolUseId
+                              ? ` · tool_use_id=${node.toolUseId}`
+                              : ''
+                          }`,
+                        },
+                      )}
                     </Typography.Text>
                   ) : null}
                 </Flex>
@@ -136,7 +160,10 @@ export default function AlertEventChain({
           {sessionHref ? (
             <Link to={sessionHref}>
               <Button type="link" size="small">
-                在 Agent 会话中定位关联事件
+                {intl.formatMessage({
+                  id: 'pages.runtime.alerts.eventChain.locateInSession',
+                  defaultMessage: '在 Agent 会话中定位关联事件',
+                })}
               </Button>
             </Link>
           ) : null}
@@ -146,48 +173,100 @@ export default function AlertEventChain({
       {compact ? null : (
         <Row gutter={[16, 16]}>
           <Col xs={24} lg={12}>
-            <Card size="small" title="触发动作（已观测）">
+            <Card
+              size="small"
+              title={intl.formatMessage({
+                id: 'pages.runtime.alerts.eventChain.triggerAction',
+                defaultMessage: '触发动作（已观测）',
+              })}
+            >
               <Descriptions
                 size="small"
                 column={1}
                 items={[
                   {
                     key: 'control',
-                    label: '控制点',
-                    children: alert.control_point || '未上报',
+                    label: intl.formatMessage({
+                      id: 'pages.runtime.alerts.eventChain.controlPoint',
+                      defaultMessage: '控制点',
+                    }),
+                    children:
+                      alert.control_point ||
+                      intl.formatMessage({
+                        id: 'pages.runtime.alerts.common.notReported',
+                        defaultMessage: '未上报',
+                      }),
                   },
                   {
                     key: 'tool',
-                    label: '工具 / 输入',
+                    label: intl.formatMessage({
+                      id: 'pages.runtime.alerts.eventChain.toolInput',
+                      defaultMessage: '工具 / 输入',
+                    }),
                     children:
-                      tool || (isPromptEvent ? '用户输入' : '关联事件未提供'),
+                      tool ||
+                      (isPromptEvent
+                        ? intl.formatMessage({
+                            id: 'pages.runtime.alerts.eventChain.userInput',
+                            defaultMessage: '用户输入',
+                          })
+                        : intl.formatMessage({
+                            id: 'pages.runtime.alerts.eventChain.eventNotProvided',
+                            defaultMessage: '关联事件未提供',
+                          })),
                   },
                   {
                     key: 'payload',
                     label: command
-                      ? '命中命令'
+                      ? intl.formatMessage({
+                          id: 'pages.runtime.alerts.eventChain.hitCommand',
+                          defaultMessage: '命中命令',
+                        })
                       : path
-                        ? '操作目标'
-                        : '操作内容',
+                        ? intl.formatMessage({
+                            id: 'pages.runtime.alerts.eventChain.target',
+                            defaultMessage: '操作目标',
+                          })
+                        : intl.formatMessage({
+                            id: 'pages.runtime.alerts.eventChain.payload',
+                            defaultMessage: '操作内容',
+                          }),
                     children: payload ? (
                       <Typography.Text code style={{ whiteSpace: 'pre-wrap' }}>
                         {clip(payload)}
                       </Typography.Text>
                     ) : (
-                      '关联事件未提供可展示正文'
+                      intl.formatMessage({
+                        id: 'pages.runtime.alerts.eventChain.eventNoPayload',
+                        defaultMessage: '关联事件未提供可展示正文',
+                      })
                     ),
                   },
                   {
                     key: 'cwd',
-                    label: '工作目录',
-                    children: cwd || '关联事件未提供',
+                    label: intl.formatMessage({
+                      id: 'pages.runtime.alerts.eventChain.cwd',
+                      defaultMessage: '工作目录',
+                    }),
+                    children:
+                      cwd ||
+                      intl.formatMessage({
+                        id: 'pages.runtime.alerts.eventChain.eventNotProvided',
+                        defaultMessage: '关联事件未提供',
+                      }),
                   },
                   {
                     key: 'source',
-                    label: '证据来源',
+                    label: intl.formatMessage({
+                      id: 'pages.runtime.alerts.eventChain.evidenceSource',
+                      defaultMessage: '证据来源',
+                    }),
                     children: observation
                       ? `${observation.event_id} · ${formatAlertTime(observation.observed_at)}`
-                      : '尚未读取',
+                      : intl.formatMessage({
+                          id: 'pages.runtime.alerts.eventChain.notReadYet',
+                          defaultMessage: '尚未读取',
+                        }),
                   },
                 ]}
               />
@@ -195,20 +274,39 @@ export default function AlertEventChain({
           </Col>
 
           <Col xs={24} lg={12}>
-            <Card size="small" title="AI 推断风险（模型结论）">
+            <Card
+              size="small"
+              title={intl.formatMessage({
+                id: 'pages.runtime.alerts.eventChain.inferredRisk',
+                defaultMessage: 'AI 推断风险（模型结论）',
+              })}
+            >
               <Flex vertical gap={8}>
                 <Typography.Paragraph style={{ margin: 0 }}>
                   {alert.detection?.explanation?.trim() ||
-                    '后端未提供检测解释；请结合会话与证据核对，不能据此推断已阻断。'}
+                    intl.formatMessage({
+                      id: 'pages.runtime.alerts.eventChain.noExplanation',
+                      defaultMessage:
+                        '后端未提供检测解释；请结合会话与证据核对，不能据此推断已阻断。',
+                    })}
                 </Typography.Paragraph>
                 {alert.reason ? (
                   <Typography.Paragraph type="secondary" style={{ margin: 0 }}>
-                    检测原始判定：{clip(alert.reason, 400)}
+                    {intl.formatMessage(
+                      {
+                        id: 'pages.runtime.alerts.eventChain.rawReason',
+                        defaultMessage: '检测原始判定：{reason}',
+                      },
+                      { reason: clip(alert.reason, 400) },
+                    )}
                   </Typography.Paragraph>
                 ) : null}
                 <Typography.Text type="secondary">
-                  文件内容中的可疑要求、模型推断的风险，与工具是否执行、是否有后续凭据读取或外传
-                  是不同事实；请在「证据与上下文」中逐项核查。
+                  {intl.formatMessage({
+                    id: 'pages.runtime.alerts.eventChain.factNote',
+                    defaultMessage:
+                      '文件内容中的可疑要求、模型推断的风险，与工具是否执行、是否有后续凭据读取或外传是不同事实；请在「证据与上下文」中逐项核查。',
+                  })}
                 </Typography.Text>
               </Flex>
             </Card>

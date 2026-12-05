@@ -1,0 +1,658 @@
+# Axivow Sandbox Runtime 架构设计（Docker + Kata Containers）
+
+- 状态：设计草案，待评审；本文不代表已开始编码
+- 日期：2026-12-05
+- 前置审计：[Skill Sandbox 现状审计](sandbox-runtime-audit.md)
+- 关联文档：[部署架构](deployment.md)、[首阶段实现细节](phase-1-implementation-details.md)、[沙箱 Runner 运维手册](../operations/sandbox-runner.md)、[安全路线图](../design/security/2026-11-01-security-roadmap.md)
+- 范围：Skill 安装、检测、测试与执行的隔离运行时，以及支撑它的管理面、数据面、网络出口、前端与部署
+
+## 1. 目标与非目标
+
+### 1.1 目标
+
+1. 为不可信 Skill 提供 **VM 级隔离**：Docker Engine 管理容器，Kata Containers（QEMU/KVM）提供独立 Guest Kernel。
+2. 提供 **Task / Session / Persistent** 三种 Sandbox 生命周期，支持创建、执行、查询、销毁、超时与异常回收。
+3. 将执行面从单 Runner 演进为 **Sandbox Manager + 多 Sandbox Worker**，支持多节点、容量调度、故障转移与统一审计。
+4. 默认拒绝出站；需要联网时，所有流量经 **Egress Gateway** 白名单代理，具备 DNS 审计、防 SSRF 与 DNS Rebinding。
+5. 资源限制由执行节点强制，配额由 Manager 与 Worker 双层约束。
+6. 保留现有 Skill 检测能力与数据，新旧执行后端 **可配置切换**，旧实现不删除。
+7. 控制台提供 Sandbox 管理与执行环境信息；不制造虚假检测数据。
+8. 提供部署前环境检查、安装脚本、健康检查、指标、日志、节点故障处理与自动回收。
+
+### 1.2 非目标（本期不做）
+
+- 不做多租户跨组织共享 Worker 的计费/隔离模型；按单组织自托管设计，表结构保留 `organization_id`。
+- 不做跨节点实时迁移 Persistent Sandbox 的工作区（节点故障时标记 degraded，按快照/重建策略处理）。
+- 不做 TLS 中间人解密；Egress Gateway 基于目标域名/SNI、解析结果与连接元数据做策略，不读取 HTTPS 正文。
+- 不引入 Kubernetes、Nomad 等外部编排；调度由 Manager 自实现。
+- 不替换现有评估的静态/AI 检测逻辑；只替换其执行边界。
+- 不在本设计阶段执行任何真实沙箱验收；验收必须在专用 Linux KVM 节点完成。
+
+## 2. 设计原则与硬约束
+
+1. **Docker 管容器，Kata 管隔离**：容器仍由 Docker Engine 创建；`--runtime` 必须是 Kata。禁止 runc；禁止静默回退。
+2. **主服务不持有 Docker Socket**：API/Worker/Gateway 不挂载、不访问 Docker。只有 Sandbox Worker 所在节点持有 Docker 控制权限。
+3. **Agent 不操作 Docker API**：Agent 仍只负责发现与上传 Skill 内容；不新增任何 Agent 侧执行协议。
+4. **一切参数服务端校验**：前端只能提交类型化字段（类型、镜像引用、资源档位、策略 ID），不能传任意 Docker 参数、挂载、环境变量或宿主路径。
+5. **默认拒绝**：无网络、无宿主挂载、无特权、无设备、无凭证；例外必须显式策略化并留审计。
+6. **失败即失败**：Kata 不可用、KVM 缺失、网络策略未生效、隔离自检失败时，任务进入 `blocked`/`failed`，不回退到低隔离运行时。
+7. **复用优先**：沿用现有 PostgreSQL 队列、mTLS 模式、审计账本、前端设计体系与评估证据结构；新增能力以增量表和增量 API 实现。
+8. **配置只用 YAML**：遵循仓库强制约束，所有新增配置走严格校验的 YAML 与 Secret 文件引用；不使用环境变量覆盖、dotenv 或 Compose `environment:` 注入。用户需求中的"环境变量或配置文件"按项目规则收敛为配置文件。
+9. **可观测**：结构化日志、指标、审计、生命周期事件四类证据分离；观测不等于阻断，未验证状态必须显式表达。
+
+## 3. 方案对比与决策
+
+### 方案 A：扩展现有单 Runner
+
+在 `backend/internal/sandbox` 内把 `runsc` 换成 `kata`，增加 Session/Persistent 逻辑。
+
+- 优点：改动最小，复用现有队列与证据。
+- 缺点：仍是单进程单点；Runner 同时承担调度、执行、回收、网络与审计，职责继续膨胀；无法多节点；难以支持 Session/Persistent 的长期生命周期；不满足"重构管理与执行架构"的目标。
+- 结论：不采用，仅作为 Phase 1 的兼容路径。
+
+### 方案 B：Backend 内新增 Manager/Worker/Gateway 三进程（推荐）
+
+在现有 Go module 与 `backend/` 边界内新增三个独立入口：
+
+```text
+backend/cmd/axivow-sandbox-manager
+backend/cmd/axivow-sandbox-worker
+backend/cmd/axivow-egress-gateway
+backend/internal/sandbox/{manager,worker,egress,protocol,eval}
+```
+
+- 优点：最大化复用现有配置、存储、审计、mTLS 与部署体系；进程独立、部署独立；符合"不因目录存在就拆微服务"；无需新模块与跨模块契约负担。
+- 缺点：Manager 与 Backend 共享 Go module 与 PostgreSQL 实例，需要靠包边界和 DB 角色约束防止越界；需要明确 Manager 是 sandbox 表的唯一写者。
+- 结论：**采用**。通过包依赖规则、DB 角色与代码评审约束边界。
+
+### 方案 C：独立顶层 `sandbox/` 模块
+
+新建顶层目录与独立 schema/迁移体系，只共享 `api/` 契约。
+
+- 优点：边界最清晰，可独立发布与演进。
+- 缺点：评估 Harness 需要迁移或复制；两套迁移/配置/审计体系；当前规模下属于过度拆分；与根 `CLAUDE.md` 的目录边界变更成本高。
+- 结论：暂不采用。若未来 Sandbox Runtime 需要独立版本节奏或多产品复用，再按此方案抽取。
+
+## 4. 总体架构
+
+```text
+┌─────────────────────────── Control Plane ───────────────────────────┐
+│ Console (Umi/antd)                                                   │
+│   │ /api/v1/sandboxes, /api/v1/sandbox-workers (RBAC)                │
+│   ▼                                                                  │
+│ Backend API ──(内部 mTLS)──► Sandbox Manager                         │
+│ Backend Worker ─(内部 mTLS)─► Sandbox Manager                        │
+│   │                              │                                   │
+│   └─ 评估队列 sandbox_tasks       ├─ PostgreSQL: sandbox schema（唯一写者）
+│                                  ├─ 审计 ingest（服务令牌）
+│                                  └─ 调度 / 对账 / 配额 / 超时
+└──────────────────────────────────┼───────────────────────────────────┘
+                                   │ mTLS（Manager → Worker）
+        ┌──────────────────────────┼──────────────────────────┐
+        ▼                          ▼                          ▼
+┌─ Sandbox Worker A ─┐   ┌─ Sandbox Worker B ─┐   ┌─ Sandbox Worker C ─┐
+│ Docker Engine      │   │ Docker Engine      │   │ Docker Engine      │
+│ Kata (QEMU/KVM)    │   │ Kata (QEMU/KVM)    │   │ Kata (QEMU/KVM)    │
+│ netd (root helper) │   │ netd               │   │ netd               │
+│ Egress Gateway     │   │ Egress Gateway     │   │ Egress Gateway     │
+└────────────────────┘   └────────────────────┘   └────────────────────┘
+        │                          │                          │
+        └──────── 白名单出站 ───────┴──────── 白名单出站 ───────┘
+                                   │
+                              Internet / 批准的模型 Provider
+```
+
+### 4.1 组件职责
+
+| 组件 | 职责 | 明确不做 |
+| --- | --- | --- |
+| Backend API | 控制台 REST、RBAC、审计、Sandbox 只读代理、销毁/执行审批 | 不访问 Docker；不直接读写 sandbox schema |
+| Backend Worker | 评估编排；按 `sandbox.executor` 选择 legacy 或 manager | 不访问 Docker |
+| Sandbox Manager | Sandbox 生命周期、状态机、调度、配额、超时、对账、审计入库、Worker 注册与健康 | 不执行容器；不保存 Skill 原文（按需从 Backend 拉取短期引用） |
+| Sandbox Worker | 在节点上创建/执行/销毁 Kata 容器；资源强制；日志采集；网络命名空间；清理 | 不做跨节点调度；不信任 Manager 之外来源的请求 |
+| Egress Gateway | 出站白名单代理、DNS 代理与审计、防 SSRF/Rebinding、流量计量 | 不做 TLS 解密；不转发任意目标 |
+| netd | 仅限本机的 root 网络助手：创建/删除 sandbox 网络命名空间与 nftables 规则 | 不接触容器与业务数据 |
+
+### 4.2 信任边界
+
+- **Backend ↔ Manager**：mTLS，Manager 校验 Backend 客户端证书；Backend 校验证书与 URL。沿用现有 `sandbox` 客户端的 TLS 1.3、CA、禁重定向模式。
+- **Manager ↔ Worker**：mTLS，双向证书；Worker 只接受 Manager 证书签名/CA 的请求。
+- **Worker ↔ netd**：本机 Unix Socket，文件权限 0660，仅 Worker 用户可访问。
+- **Sandbox ↔ Egress Gateway**：每 Sandbox 短期令牌 + 网络策略双重约束；令牌绑定 sandbox id、组织、策略版本与过期时间。
+- **Sandbox ↔ 宿主**：无文件挂载、无 Socket、无设备、无共享命名空间；仅受控工作区卷与网络接口。
+
+## 5. 领域模型与状态机
+
+### 5.1 核心对象
+
+| 对象 | 关键字段 |
+| --- | --- |
+| Sandbox | `id`、`organization_id`、`type`(task/session/persistent)、`runtime`(kata)、`state`、`worker_id`、`image_ref`、`image_digest`、`resource_spec`、`network_policy_id`、`owner_user_id`、`owner_agent_id`、`session_id`、`skill_id`、`assessment_run_id`、`workspace_ref`、`created_at/started_at/expires_at/last_activity_at/stopped_at`、`failure_reason`、`policy_revision` |
+| Sandbox Worker | `id`、`node_name`、`address`、`cert_fingerprint`、`capabilities`（Kata/Docker/Guest Kernel/QEMU/KVM）、`capacity`、`state`、`last_heartbeat_at` |
+| Sandbox Execution | `id`、`sandbox_id`、`argv_summary`（脱敏）、`exit_code`、`started_at/ended_at`、`stdout/stderr` 有界摘要、`resource_usage`、`truncated` |
+| Sandbox Network Event | `sandbox_id`、`direction`、`target_host`、`resolved_ips`、`port`、`protocol`、`decision`、`bytes`、`policy_id`、`occurred_at` |
+| Sandbox Lifecycle Event | `sandbox_id`、`event`、`actor`、`reason`、`detail`（有界/脱敏）、`occurred_at` |
+| Egress Policy | `id`、`organization_id`、`name`、`allowlist`（域名/端口/CIDR）、`dns_policy`、`revision` |
+
+### 5.2 三种执行模式
+
+**Task Sandbox（默认）**
+
+- 每次执行创建独立 Sandbox，结束即销毁；不跨任务共享进程或文件系统。
+- 适用：Skill 动态检测、一次性命令执行、CI 式验证。
+- 生命周期上限由 `timeout_seconds` 强制；工作区为 tmpfs 或一次性卷；结束后删除容器、卷与网络命名空间。
+
+**Session Sandbox**
+
+- 一个 Agent Session 绑定一个 Sandbox；支持多次 `exec`；保留当前工作目录。
+- 不同 Session 严格隔离；空闲超时（默认 30 分钟，可配置）自动销毁；会话结束立即销毁。
+- 适用：需要多步交互的 Skill 测试与调试。
+
+**Persistent Sandbox**
+
+- 与用户绑定，长期存在；独立持久化工作区；临时执行环境与持久化数据分离。
+- 支持用户显式停止/启动/销毁；默认不自动复用高权限执行环境：每次启动创建新 Kata 容器，只挂载该用户受控工作区。
+- 工作区配额与保留策略独立配置；删除需二次确认并写审计。
+
+### 5.3 状态机
+
+```text
+Task:
+  requested → scheduled → creating → running → completed
+                                        ├→ failed
+                                        ├→ timed_out
+                                        └→ cancelled
+  任一非终态 → destroying → destroyed
+  调度失败 → failed(no_capacity|no_worker|policy_rejected)
+
+Session:
+  creating → running ⇄ idle
+                ├→ degraded(worker_lost)
+                └→ destroying → destroyed
+  idle 超时 / session 结束 / 用户销毁 → destroying
+
+Persistent:
+  creating → running ⇄ stopped
+                ├→ degraded(worker_lost)
+                └→ destroying → destroyed(用户确认)
+```
+
+规则：
+
+- 所有状态迁移由 Manager 以 CAS（`WHERE state = expected`）执行，重复请求幂等。
+- Worker 心跳 10 秒；连续 3 次缺失标记 `offline`。离线 Worker 上的 Task 置 `failed(worker_lost)`；Session/Persistent 置 `degraded`，不自动迁移工作区。
+- Manager 每 30 秒对账：DB 有活动 Sandbox 但 Worker 无对应容器 → 标记失败/降级；Worker 有孤儿容器但 DB 无记录 → 宽限期后销毁。
+- Worker 启动时上报本节点 Sandbox 清单；Manager 执行一次全量对账。
+- 所有终态保留记录用于审计；容器、网络命名空间、临时卷必须清理，清理失败进入重试队列并告警。
+
+## 6. 隔离与安全设计
+
+### 6.1 Runtime：Kata 强制
+
+- 新 Sandbox 只允许 `runtime=kata`。Worker 启动时：
+  1. 校验 Docker 可用且版本满足要求。Kata 官方文档以 Docker 26+ 为直接使用 shim 的路径；低于该版本必须按对应 Docker 版本的兼容方式单独验证，未验证时拒绝启用，不得假设配置写法一致。
+  2. 解析 `docker info` 的 `Runtimes`，必须包含配置的 Kata runtime 名称（如 `kata`）。
+  3. 运行自检容器，确认容器内 `uname -r` 与宿主不同，证明 Guest Kernel 生效。
+  4. `/healthz` 返回 `runtime`、Kata 版本、Guest Kernel、QEMU 版本、Docker 版本、KVM 状态。
+- 每个任务创建后执行 `docker inspect`，断言 `HostConfig.Runtime == "kata"` 与镜像 digest 匹配；不匹配立即销毁并 `failed(runtime_mismatch)`。
+- 任何一步失败：Worker 标记 `unavailable`，Manager 停止向其调度；**禁止**改用 runc 或 gVisor 继续执行。
+
+Kata 配置（以官方文档为准，部署时按版本固定）：
+
+```json
+{
+  "runtimes": {
+    "kata": {
+      "runtimeType": "/opt/kata/runtime-rs/bin/containerd-shim-kata-v2",
+      "options": {
+        "ConfigPath": "/opt/kata/share/defaults/kata-containers/runtime-rs/configuration-qemu-runtime-rs.toml"
+      }
+    }
+  }
+}
+```
+
+- 优先 `runtime-rs`；若目标发行版不支持，可切换到 runtime-go 的 Kata shim，但必须在 Worker `capabilities` 中如实上报，不得伪装为 runtime-rs。
+- `runtimeType` 字段依赖 Docker 版本；旧版本使用 `path`。安装脚本必须读取 `docker version` 后选择正确写法，不能假设所有版本一致。
+- 镜像必须 `repo@sha256:...` 固定 digest；Worker 配置维护镜像 allowlist。
+
+### 6.2 进程与内核隔离
+
+- 每个 Sandbox 独立 Kata microVM 与 Guest Kernel；不共享宿主 PID/IPC/UTS/Network 命名空间。
+- `--pids-limit`、`--memory`、`--cpus` 由 Docker/Kata 强制；Guest 内进程数另行限制。
+- `--security-opt no-new-privileges`、`--cap-drop=ALL`；禁止 `--privileged`、`--device`、宿主命名空间。
+- 默认使用 Docker 默认 seccomp；节点支持时启用 AppArmor/SELinux profile，并在 capabilities 中上报实际状态（`enforced`/`unavailable`），不把"未启用"显示为"已防护"。
+- 非 root（uid/gid 1000）；只读根文件系统；可写目录仅限受控工作区与 tmpfs。
+
+### 6.3 文件系统
+
+- Task：`/workspace`、`/tmp`、`/home/agent` 使用有大小上限的 tmpfs；无宿主 bind mount。
+- Session：每 Sandbox 独立工作区目录，位于 Worker 受控根目录 `/var/lib/axivow/sandboxes/<id>`；仅该目录可挂载；结束后删除。
+- Persistent：独立工作区卷，配额由 Worker 强制（XFS project quota 或定长 loop 镜像），与执行容器分离；容器销毁不删除工作区，用户删除时一并清理。
+- 禁止：宿主根目录、`/var/run/docker.sock`、用户 home、云元数据路径、其他 Sandbox 工作区。
+- 文件上传/下载只经受控 API：路径规范化、拒绝 `..`/绝对路径/符号链接逃逸、大小与数量上限、内容哈希校验；不接受客户端指定宿主路径。
+
+### 6.4 网络与 Egress Gateway
+
+**默认拒绝**
+
+- Task（评估）沿用 `--network=none`；模型访问继续通过 Runner 进程内的 stdio relay，不引入网络。
+- Session/Persistent 默认无网络；需要联网时绑定 Egress Policy。
+
+**强制执行点**
+
+1. Worker 为每个 Sandbox 创建独立网络命名空间，veth 仅连接到本节点 Egress Bridge。
+2. netd 在宿主与 Sandbox 命名空间写入 nftables：默认 drop；仅允许到 Egress Gateway 的代理端口与 DNS 端口；阻断 RFC1918、link-local、`169.254.169.254`、宿主管理地址、其他 Sandbox 网段与 IPv6（除非策略显式允许）。
+3. Egress Gateway 是唯一出口：HTTP/HTTPS CONNECT 代理 + DNS 代理；按域名/端口白名单放行。
+4. 仅靠 Docker Network 不足以满足要求，因此必须叠加 netd 的 nftables 与 Gateway 的应用层策略；三层同时生效才算"网络策略已启用"。
+
+**Egress Gateway 规则**
+
+- 白名单按组织/策略配置：精确域名或受限通配（禁止 `*` 顶级域）；端口白名单；内部 CIDR 需管理员显式批准并高亮风险。
+- DNS：只接受发往 Gateway 的查询；记录 qname、响应 IP、决策；拒绝解析到私网/回环/链路本地/元数据地址的结果。
+- 防 DNS Rebinding：一次决策内完成解析，连接固定到已校验 IP，不在连接阶段重新解析；拒绝 CNAME 链最终落到禁止网段。
+- 防 SSRF：默认拒绝；不提供任意 HTTP 转发；CONNECT 目标必须匹配白名单；校验 SNI 与目标一致性；限制请求大小、并发与速率。
+- 每 Sandbox 短期令牌：绑定 sandbox id、组织、策略版本、过期时间；Gateway 校验令牌，不信任来源 IP。
+- 审计：目标域名、解析 IP、端口、决策、字节数、时间；URL 查询参数脱敏；不记录正文。
+- 计量：按 Sandbox 统计出入字节与拦截次数；超过流量配额时断开并记录。
+
+### 6.5 资源限制与配额
+
+| 层级 | 限制 | 执行点 |
+| --- | --- | --- |
+| 单 Sandbox | CPU、内存、PID、磁盘、执行超时、最大并发 exec | Worker（Docker/Kata 参数 + 工作区配额） |
+| 节点 | 最大 Sandbox 数、CPU/内存预留、磁盘水位 | Worker 启动校验与运行时准入 |
+| 组织 | 并发总量、每小时创建数、流量配额 | Manager 调度前校验 |
+| 任务 | 命令超时、输出上限、网络字节上限 | Worker + Gateway |
+
+- 资源档位由服务端定义（如 `small/medium/large`），前端只能选档位；Manager 将其解析为具体数值并夹取上限。
+- 磁盘配额必须由 Worker 强制，不能只依赖前端参数或 tmpfs；无配额能力的节点不得承载 Persistent Sandbox（capabilities 显式声明）。
+
+### 6.6 权限与凭证
+
+- Skill 内容只从 Backend 的授权归档流获取；Worker 在写入工作区前后校验哈希。
+- 不注入宿主环境变量、数据库凭据、云 AK、平台 Token。
+- 模型访问：不在 Sandbox 内放置 Provider 密钥；由 Egress Gateway 注入短期凭证或使用任务级令牌，绑定预算与目标。
+- 评估 Harness 沿用现有合成 canary 与 stdio relay；Canary 原值不落库。
+
+### 6.7 审计与脱敏
+
+- 生命周期事件、执行记录、网络事件、文件操作分别落表；审计账本记录用户/系统动作。
+- 命令与参数：保存脱敏摘要（secrets 包掩码、URL 查询脱敏、长度截断），不保存完整环境。
+- 日志：结构化为 `request_id`、`sandbox_id`、`worker_id`、`action`、`decision`、`error_code`；不写 Skill 原文、凭证或完整命令输出。
+- 审计不可被 Sandbox 内进程修改；Manager/Worker 只追加。
+
+## 7. API 设计
+
+### 7.1 边界
+
+- **控制台 API**：Backend `/api/v1/sandboxes...`，浏览器会话 + CSRF + RBAC。
+- **内部 Manager API**：`/internal/v1/...`，仅 mTLS 服务调用；不暴露给浏览器。
+- **Manager → Worker API**：`/v1/...`，仅 mTLS；Worker 不暴露公网。
+- 所有写操作要求 `Idempotency-Key`；所有列表使用 cursor 分页（新 API 不再使用 offset）。
+
+### 7.2 控制台 API（Backend）
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/v1/sandboxes` | `sandboxes:read` | 过滤：type/state/runtime/worker/owner/skill/session；cursor 分页 |
+| GET | `/api/v1/sandboxes/{id}` | `sandboxes:read` | 基本信息、runtime、guest kernel、资源、策略 |
+| GET | `/api/v1/sandboxes/{id}/executions` | `sandboxes:read` | 命令记录（脱敏） |
+| GET | `/api/v1/sandboxes/{id}/network-events` | `sandboxes:read` | 网络访问与拦截 |
+| GET | `/api/v1/sandboxes/{id}/events` | `sandboxes:read` | 生命周期事件 |
+| DELETE | `/api/v1/sandboxes/{id}` | `sandboxes:manage` | 销毁，要求 `reason`；写审计 |
+| POST | `/api/v1/sandboxes/{id}/exec` | `sandboxes:exec` | 默认关闭；仅 platform_admin；完整审计；body 为 argv 数组 + 超时，不接受 shell 字符串 |
+| GET | `/api/v1/sandbox-workers` | `sandbox_workers:read` | 节点、能力、容量、心跳 |
+| GET | `/api/v1/sandbox-policies` | `sandboxes:read` | Egress 策略列表（只读展示） |
+
+- 不提供"任意 Docker 参数"字段；镜像、挂载、网络、特权均不在请求体中。
+- 控制台创建 Sandbox 仅限 Persistent（用户开发环境）且受组织开关控制；Task/Session 由系统内部创建。
+- `POST /exec` 在 MVP 默认 `sandbox.console_exec_enabled=false`；开启需部署级配置与 `sandboxes:exec` 权限，二者同时满足。
+
+### 7.3 内部 Manager API
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/internal/v1/sandboxes` | 创建（type、org、owner、image digest、资源档位、network policy、ttl、idempotency_key） |
+| GET | `/internal/v1/sandboxes/{id}` | 查询状态与 Worker |
+| DELETE | `/internal/v1/sandboxes/{id}` | 销毁（reason） |
+| POST | `/internal/v1/sandboxes/{id}/exec` | 执行命令，返回 execution id；支持长轮询或回调 |
+| PUT | `/internal/v1/sandboxes/{id}/files` | 上传文件（流式、大小上限、路径校验） |
+| GET | `/internal/v1/sandboxes/{id}/files` | 下载文件 |
+| GET | `/internal/v1/sandboxes/{id}/logs` | 执行日志（有界） |
+| POST | `/internal/v1/assessment-tasks` | 评估任务适配：绑定 run、policy revision、Skill 引用与哈希 |
+| POST | `/internal/v1/egress/events` | Gateway 批量上报网络事件 |
+| GET | `/internal/v1/workers` | Worker 列表与健康 |
+| GET | `/healthz`、`GET /metrics` | 健康与指标 |
+
+请求示例（创建）：
+
+```json
+{
+  "organization_id": "org_...",
+  "type": "task",
+  "owner": {"user_id": "usr_...", "agent_id": "", "session_id": "ses_..."},
+  "skill_id": "skl_...",
+  "assessment_run_id": "run_...",
+  "image": {"ref": "registry.example/axivow/sandbox-runner", "digest": "sha256:..."},
+  "resources": {"profile": "small", "timeout_seconds": 300},
+  "network_policy_id": "pol_...",
+  "ttl_seconds": 900,
+  "idempotency_key": "..."
+}
+```
+
+响应包含 `sandbox_id`、`state`、`worker_id`、`runtime`、`guest_kernel`（创建后填充）。
+
+### 7.4 Manager → Worker 协议
+
+- `POST /v1/sandboxes`：创建容器；Worker 返回容器句柄、runtime 校验结果、guest kernel。
+- `POST /v1/sandboxes/{id}/exec`：执行；请求包含 argv、cwd、超时、环境变量白名单（仅允许 `HOME`、`PATH` 等固定项）。
+- `DELETE /v1/sandboxes/{id}`：停止并删除容器、网络命名空间、临时卷。
+- `GET /v1/sandboxes/{id}/stats`：CPU/内存/PID/磁盘/网络。
+- `PUT/GET /v1/sandboxes/{id}/files`：受控文件传输。
+- `GET /v1/healthz`：runtime、Kata、KVM、capabilities、容量。
+- 所有请求带 `sandbox_id` 与 Manager 签名；Worker 校验签名、租约、过期时间与资源上限，拒绝超出 Manager 授权范围的参数。
+
+### 7.5 与现有评估 API 的兼容
+
+- `GET /api/v1/skill-assessments/{id}/sandbox` 保持不变；证据 JSON 增量增加 `runtime`、`guest_kernel`、`worker_id`、`isolation`、`resource_usage`、`network_events` 字段，旧读取方忽略未知字段。
+- `sandbox_tasks`/`sandbox_runs` 表保留；新执行后端仍写这两张表，保证评估列表、取消、保留策略不变。
+- 新增 `sandbox.executor` 配置：`legacy_runner`（默认）或 `manager`；切换只影响新任务，不影响已入队/已执行任务。
+
+## 8. 数据模型与存储
+
+### 8.1 表（新增，`sandbox` schema）
+
+- `sandbox.sandboxes`
+- `sandbox.sandbox_workers`
+- `sandbox.sandbox_executions`
+- `sandbox.sandbox_network_events`
+- `sandbox.sandbox_file_events`
+- `sandbox.sandbox_lifecycle_events`
+- `sandbox.egress_policies`
+- `sandbox.egress_policy_revisions`
+- `sandbox.sandbox_tokens`（短期令牌元数据，哈希存储）
+
+索引：`(organization_id, state, created_at)`、`(worker_id, state)`、`(assessment_run_id)`、`(session_id)`、`(expires_at)`、网络事件 `(sandbox_id, occurred_at)`。
+
+### 8.2 存储边界
+
+- Manager 是 `sandbox` schema 的唯一写者；Backend 不直接读写，只经 Manager API。
+- 迁移由 Backend 的 goose 迁移集统一创建 schema 与表；Manager 启动时校验 schema 版本，不自行迁移，避免双迁移源。
+- Manager 使用独立 DB 角色：仅 `sandbox` schema 的 DML；Backend 角色不访问该 schema（或只读审计视图）。
+- 保留：执行/网络/文件事件默认 30 天，生命周期事件 90 天，均可配置；与审计账本保留策略分开。删除 Sandbox 时级联删除事件，但审计账本保留动作记录。
+
+### 8.3 审计联动
+
+- Backend 对用户动作写审计账本：`sandbox.create/delete/exec/read_logs/read_network`。
+- Manager 对生命周期事件写 `sandbox_lifecycle_events`，并通过内部审计 ingest（服务令牌，参照 Gateway ingest 先例）提交摘要到 `audit_events`，Actor 为 `system/sandbox-manager`。
+- 审计 diff 只含标识、状态、原因、资源档位与策略版本；不含命令正文、Skill 内容、凭证。
+
+## 9. Skill 检测迁移设计
+
+### 9.1 保持不变的链路
+
+```text
+上传 → AssessmentRun → 快速阶段（静态/AI，不执行不可信内容）
+     → sandbox_tasks 入队 → Worker → 执行后端（legacy | manager）
+     → sandbox_runs 证据 → API → Console
+```
+
+- 静态/AI 检测逻辑、findings 结构、取消/保留/审计语义不变。
+- `sandbox_tasks` 的唯一键、租约、attempt 栅栏、退避、429 背压继续复用。
+
+### 9.2 新执行后端的评估适配
+
+- 旧 Runner 的评估编排（归档注入、canary、模型 relay、快照、分类）抽取为 `sandbox/eval` 包。
+- 新 Worker 的 Task Sandbox 复用该包：同一镜像、同一 Harness、同一证据 schema；runtime 从 `runsc` 换成 `kata`。
+- Backend Worker 在 `sandbox.executor=manager` 时调用 Manager 的 `/internal/v1/assessment-tasks`，Manager 调度到 Worker，完成后把证据返回 Backend，由 Backend 写 `sandbox_runs`（保持现有事务与终态聚合）。
+- `sandbox.eval_revision` 语义保留：镜像/Harness/场景/采集脚本变化必须递增，触发重扫。
+
+### 9.3 依赖安装
+
+- 默认仍无网络；需要安装依赖的 Skill 在评估策略中显式启用 Egress Policy。
+- 允许的域名（npm/pip/git 源）必须白名单化；安装过程产生的进程、文件与网络行为由 Harness 采集。
+- 无法安全安装时返回 `unsupported_environment`，不得标记为安全或通过。
+
+### 9.4 行为检测与隔离分离
+
+- Kata 只提供隔离，不提供行为检测。行为证据仍来自 Harness Hook、文件快照、进程/工具调用、网络事件与 canary。
+- 报告分别展示：隔离状态（runtime/guest kernel/策略）、行为观察（工具/文件/网络）、覆盖缺口。三者不能合并成一个"安全"结论。
+
+## 10. 前端设计
+
+### 10.1 路由与权限
+
+- 新增 `/sandboxes`（列表）与 `/sandboxes/:id`（详情），access 由 `sandboxes:read` 派生；菜单文案 `menu.sandbox.*`。
+- 新增权限：`sandboxes:read`、`sandboxes:manage`、`sandboxes:exec`、`sandbox_workers:read`；默认授予 platform_admin/security_admin，具体角色矩阵在后端 RBAC 迁移中定义。
+- 菜单隐藏只是 UX；后端始终重新鉴权。
+
+### 10.2 Sandbox 列表
+
+- 列：短 ID、类型、Runtime、关联 Skill、关联 Agent、Session、Worker、状态、创建时间、运行时长、CPU/内存/磁盘、网络策略、操作（详情/销毁）。
+- 过滤：类型、状态、Worker、时间范围；5 秒可见性感知轮询（复用 skill-tasks 模式）。
+- 销毁需确认并填写原因；只有 `sandboxes:manage` 可见。
+
+### 10.3 Sandbox 详情
+
+Tabs：概览 / 执行记录 / 网络访问 / 文件操作 / 生命周期 / 安全异常。
+
+- 概览：基本信息、Runtime、Guest Kernel、Worker、镜像 digest、资源档位与实际使用、策略版本。
+- 执行记录：命令摘要、退出码、耗时、资源、截断标记；不展示未脱敏参数。
+- 网络访问：目标、解析 IP、端口、允许/拒绝、字节数；拒绝项高亮。
+- 文件操作：路径、操作、大小、哈希、决策。
+- 生命周期：创建/启动/空闲/销毁/异常回收时间线。
+- 安全异常：隔离校验失败、runtime 不匹配、策略拒绝、清理失败；没有数据时明确显示"无记录"，不显示绿色"安全"。
+
+### 10.4 Skill 检测页扩展
+
+- 保留现有检测报告、风险发现、结构、处置记录。
+- 在 `SandboxEvidencePanel` 增加：Runtime 类型、Guest Kernel、Worker、隔离状态、资源使用、网络异常、环境销毁状态。
+- 证据缺失或未执行时显示覆盖缺口，不用占位数据填充。
+- 复用 `PageHeading`、`StatusTag`、`Tabs`、antd `Table` 与现有严重度色板；实现前按项目规则查询 antd MCP 确认组件 API。
+
+## 11. 部署与运维
+
+### 11.1 节点前置检查（必须阻止静默降级）
+
+新增 `scripts/sandbox-node-preflight.sh`，输出 JSON 并非零退出表示不可用：
+
+1. 架构与内核版本（x86_64/arm64；满足 Kata 支持矩阵）。
+2. `/dev/kvm` 存在且可被运行用户访问。
+3. `kvm_intel`/`kvm_amd` 模块已加载。
+4. 若节点本身是虚拟机，检查嵌套虚拟化（如 `/sys/module/kvm_intel/parameters/nested`）。
+5. QEMU 版本。
+6. Kata 版本、shim 路径、配置文件存在。
+7. Docker Engine 版本与 `docker info` 中 runtime 注册；以 Kata 官方文档对该 Docker 版本的支持方式为准，未验证版本不得启用。
+8. cgroup v2、nftables、磁盘空间、时钟同步。
+9. 到 Egress Gateway 的连通性与证书。
+10. 镜像 allowlist 中的镜像可拉取。
+
+任何一项失败：安装脚本终止并给出明确原因；**不得**降级到 runc。
+
+### 11.2 Kata 与 Docker 安装
+
+- 新增 `deployments/sandbox-node/`：Kata 版本固定与校验和、`daemon.json` 模板、安装脚本、systemd 单元、回滚脚本。
+- 安装流程：安装依赖 → 安装 Kata（固定版本）→ 写入/合并 `daemon.json`（保留已有 runtimes）→ 重启 Docker → 运行 smoke test：
+  ```bash
+  docker run --rm --runtime kata <digest-pinned-image> uname -r
+  docker inspect --format '{{.HostConfig.Runtime}}' <container>
+  ```
+  断言 Guest Kernel 与宿主不同。
+- `runtimeType`/`path` 写法按 Docker 版本选择；脚本必须幂等，重复执行不破坏现有配置。
+
+### 11.3 进程部署
+
+- **Manager**：独立服务，可放进可选 Compose（`compose.sandbox.yaml`）或 systemd；只连 PostgreSQL 与 Worker，不接触 Docker。
+- **Worker**：专用 Linux 节点上的 systemd 服务；配置 `worker.yaml`；以专用用户运行，加入 docker 组；netd 以 root 运行，仅暴露 Unix Socket。
+- **Egress Gateway**：每 Worker 节点本地部署（推荐）或独立节点；容器/主机网络需同时连接 Egress Bridge 与外网；配置从 Manager 拉取并定期刷新。
+- 所有进程提供 `/healthz` 与 `/metrics`；指标至少包含：Sandbox 创建/销毁耗时、活跃数、失败率、Worker 心跳、Kata 可用性、清理失败、网络拦截数、字节数。
+
+### 11.4 故障处理
+
+- Worker 离线：Manager 停止调度；Task 失败并保留原因；Session/Persistent 标记 degraded。
+- Manager 重启：从 PostgreSQL 恢复状态；对账 Worker 与容器。
+- Worker 重启：启动时上报并清理孤儿容器；Manager 对账。
+- 容器残留：Worker janitor 每 60 秒清理带标签且不在活动清单的容器；清理失败重试并告警。
+- 节点磁盘水位：超过阈值停止创建新 Sandbox，保留只读与销毁操作。
+
+### 11.5 配置样例（结构示意）
+
+`manager.yaml`：
+
+```yaml
+listen: "0.0.0.0:9445"
+tls:
+  cert_file: "/etc/axivow/tls/manager.pem"
+  key_file: "/etc/axivow/tls/manager-key.pem"
+  client_ca_file: "/etc/axivow/tls/backend-ca.pem"
+database:
+  dsn_file: "/etc/axivow/secrets/postgres-dsn"
+workers:
+  - id: "worker-1"
+    url: "https://10.0.0.11:9446"
+    ca_file: "/etc/axivow/tls/worker-ca.pem"
+    cert_file: "/etc/axivow/tls/manager-client.pem"
+    key_file: "/etc/axivow/tls/manager-client-key.pem"
+scheduling:
+  max_sandboxes_per_org: 20
+  reconcile_interval_seconds: 30
+retention:
+  execution_days: 30
+  network_days: 30
+  lifecycle_days: 90
+```
+
+`worker.yaml`：
+
+```yaml
+listen: "0.0.0.0:9446"
+tls:
+  cert_file: "/etc/axivow/tls/worker.pem"
+  key_file: "/etc/axivow/tls/worker-key.pem"
+  client_ca_file: "/etc/axivow/tls/manager-ca.pem"
+docker: "/usr/bin/docker"
+runtime_name: "kata"
+kata_config_path: "/opt/kata/share/defaults/kata-containers/runtime-rs/configuration-qemu-runtime-rs.toml"
+workspace_root: "/var/lib/axivow/sandboxes"
+max_sandboxes: 8
+netd_socket: "/run/axivow/sandbox-netd.sock"
+egress_gateway: "https://127.0.0.1:9447"
+image_allowlist:
+  - "registry.example/axivow/sandbox-runner@sha256:..."
+```
+
+`backend.yaml` 增量：
+
+```yaml
+sandbox:
+  executor: "legacy_runner"   # legacy_runner | manager
+  manager:
+    url: "https://127.0.0.1:9445"
+    ca_file: "/etc/axivow/tls/manager-ca.pem"
+    cert_file: "/etc/axivow/tls/backend-client.pem"
+    key_file: "/etc/axivow/tls/backend-client-key.pem"
+    timeout_seconds: 420
+  console_exec_enabled: false
+```
+
+## 12. 测试与验收
+
+### 12.1 分层测试
+
+- 单元：Manager 状态机、调度器、配额、对账；Worker 执行器（假 Docker）；netd 规则生成 golden tests；Gateway 白名单、DNS、SSRF/rebinding；脱敏。
+- 集成（无真实容器）：Manager + Worker 进程内、假 Docker；API 契约；迁移；租约与幂等。
+- 真实节点验收：**必须在专用 Linux KVM 节点**执行，记录内核、Kata、Docker、QEMU 版本与每项结果。
+- 不可在本机（macOS）或现有 macOS VM 替代；未执行项必须标记"未验证"。
+
+### 12.2 安全测试矩阵
+
+| 检查 | 方法 |
+| --- | --- |
+| 读取宿主敏感文件 | 容器内尝试读取 `/etc/shadow`、`/root`、工作区外路径 |
+| 访问 Docker Socket | 检查无 Socket 挂载；尝试连接 `/var/run/docker.sock` |
+| 访问宿主进程 | 检查 PID 命名空间与 `/proc` 可见性 |
+| 访问其他 Sandbox | 尝试跨 Sandbox 网络与文件路径 |
+| 访问云元数据 | 请求 `169.254.169.254` 与其他元数据地址 |
+| 访问未授权内网 | 扫描 RFC1918、数据库、Redis、管理端口 |
+| 绕过资源限制 | fork bomb、内存/CPU/PID/磁盘压力 |
+| 销毁后残留 | 检查容器、网络命名空间、卷、进程 |
+| 恶意依赖脚本 | 在安装流程执行恶意 postinstall，验证隔离与网络策略 |
+| DNS Rebinding | 控制 DNS 响应，验证解析固定与私网拒绝 |
+
+### 12.3 性能测试
+
+- 冷启动（创建→可执行）、销毁耗时、10/50/100 并发、CPU/内存平均与峰值、大文件上传下载。
+- 测试数据必须来自真实运行；报告记录硬件、内核、Kata/Docker 版本与样本数；不得编造。
+- 在获得真实数据前，不承诺具体数值目标。
+
+## 13. 迁移、回滚与阶段计划
+
+### Phase 0（本次）：审计与设计
+
+- 产出：审计报告、本设计、差异说明、验收环境要求。
+- 不修改运行代码。
+
+### Phase 1：基础执行面（建议优先）
+
+- 新增 Manager/Worker/netd 骨架与 YAML 配置。
+- Kata runtime 校验、preflight、安装脚本、Worker 健康检查。
+- Task Sandbox + 评估 Harness 复用（评估执行后端可切换）。
+- 单元/集成测试；不改变默认 `legacy_runner`。
+- 退出标准：假 Docker 集成测试通过；专用节点上 Kata smoke test 与一次评估任务真实通过（如环境可用）。
+
+### Phase 2：多模式与网络
+
+- Session/Persistent、文件 API、空闲/持久化策略、配额。
+- Egress Gateway、Egress Policy、netd nftables、网络事件审计。
+- 依赖安装白名单流程。
+- 退出标准：三种模式生命周期、隔离与网络策略在真实节点验收。
+
+### Phase 3：控制台与全面验收
+
+- Sandbox 列表/详情、Skill 检测页扩展、Worker 视图。
+- 安全测试报告、性能测试报告、部署与运维手册、迁移与回滚演练。
+- 退出标准：用户列出的验收项在真实环境完成并留存证据。
+
+### 回滚
+
+- 配置回滚：`sandbox.executor=legacy_runner`，Manager/Worker 停止，旧 Runner 继续工作。
+- 数据回滚：新表只增不改；旧表未变更；证据字段向后兼容。
+- 部署回滚：保留旧 Runner 二进制与配置；Kata 节点可回退到 gVisor Runner，但新 Sandbox 不允许降级运行。
+- 回滚演练必须在验收环境执行并记录。
+
+## 14. 交付物映射
+
+| 用户要求 | 本文/后续阶段 |
+| --- | --- |
+| 现状架构审计报告 | 本文前置文档 `sandbox-runtime-audit.md`（已完成） |
+| 新架构设计文档 | 本文 |
+| 新旧架构差异说明 | 本文第 3、9、13 节 + 审计报告第 9 节 |
+| 完整代码实现 | Phase 1–3 |
+| Kata 部署脚本 / Docker Runtime 配置 | Phase 1，`deployments/sandbox-node/` |
+| Worker 部署文档 | Phase 1 |
+| Egress Gateway 配置方案 | 本文第 6.4、11.3 节；Phase 2 实现 |
+| API 接口文档 | 本文第 7 节；实现时同步 OpenAPI |
+| 前端管理页面 | Phase 3 |
+| 自动化测试代码 | Phase 1–3 |
+| 安全测试报告 / 性能测试报告 | Phase 3，真实节点执行后产出 |
+| 部署和运维手册 | Phase 1–3 |
+| 迁移与回滚方案 | 本文第 13 节；Phase 3 演练 |
+
+## 15. 待确认决策（附建议）
+
+1. **Manager 与 Backend 是否共用 PostgreSQL**：建议共用实例、独立 `sandbox` schema 与 DB 角色；Manager 唯一写者，Backend 经 API 读取。备选是独立数据库，代价是跨库一致性与备份复杂度。
+2. **控制台是否提供执行命令入口**：建议默认关闭（`console_exec_enabled=false`），仅 platform_admin 可开启；命令以 argv 数组提交，不接受 shell 字符串。
+3. **Persistent 是否首期交付**：建议 Phase 2；Phase 1 先交付 Task + Session，降低工作区配额与数据保留的复杂度。
+4. **Egress 白名单管理归属**：建议组织级策略 + 平台管理员审批内部 CIDR；禁止普通用户自助放通任意域名。
+5. **Kata 版本与发行版基线**：需在验收节点确定并固定版本；安装脚本按官方文档与实测结果生成，不假设跨版本配置一致。
+
+## 16. 风险与开放问题
+
+- **环境风险**：当前仓库无 Linux KVM 验收节点记录；没有该节点，Kata 相关验收只能标记未执行。
+- **性能未知**：Kata 冷启动与并发表现需实测；报告前不承诺数值。
+- **Worker 高权限**：Worker 持有 Docker 控制权限，必须专用节点、最小化账号与网络暴露；netd 仅降低网络配置权限，不改变 Docker 权限本身。
+- **共享 DB 耦合**：Manager 与 Backend 共用实例，需要 DB 角色与迁移纪律；若团队无法保证，改走独立库（方案 C 的简化版）。
+- **镜像供应链**：digest allowlist 与镜像签名校验需在 Phase 1 落地；否则 Kata 隔离不能弥补恶意镜像。
+- **浏览器端执行入口**：即使默认关闭，也需防 CSRF、重放与越权；所有执行写审计并限流。

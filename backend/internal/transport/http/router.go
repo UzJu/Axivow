@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/assessment"
@@ -24,17 +25,19 @@ type Options struct {
 	SandboxConfigured bool
 	ModelManager      *modelprovider.Manager
 	Models            *modelprovider.Service
-	Logger            *slog.Logger
-	Identity          identity.Store
-	Inventory         inventory.Store
-	Assets            inventory.AssetStore
-	ModelUsage        inventory.ModelUsageStore
-	ModelEgress       inventory.ModelEgressStore
-	Policies          policy.Store
-	Actions           *runtime.ActionService
-	Runtime           runtime.Store
-	Judgments         judgment.Store
-	Assessments       assessment.Store
+	// ModelTests persists the latest reachability result per profile.
+	ModelTests  ModelTestStore
+	Logger      *slog.Logger
+	Identity    identity.Store
+	Inventory   inventory.Store
+	Assets      inventory.AssetStore
+	ModelUsage  inventory.ModelUsageStore
+	ModelEgress inventory.ModelEgressStore
+	Policies    policy.Store
+	Actions     *runtime.ActionService
+	Runtime     runtime.Store
+	Judgments   judgment.Store
+	Assessments assessment.Store
 	// Rollouts is the Agent upgrade rollout service; nil disables the
 	// /api/v1/agent-rollouts routes.
 	Rollouts rolloutAPI
@@ -91,9 +94,14 @@ type Options struct {
 }
 
 type server struct {
-	sandboxConfigured          bool
-	modelManager               *modelprovider.Manager
-	models                     *modelprovider.Service
+	sandboxConfigured bool
+	modelManager      *modelprovider.Manager
+	models            *modelprovider.Service
+	modelTests        ModelTestStore
+	// modelTestCancels maps an in-flight profile test to its cancel function so
+	// the console can stop work that a disconnected client cannot cancel
+	// through a reverse proxy.
+	modelTestCancels           sync.Map
 	logger                     *slog.Logger
 	identity                   identity.Store
 	inventory                  inventory.Store
@@ -137,7 +145,9 @@ type server struct {
 // which is stricter than the gateway:read used by metadata views.
 func gatewayBodyReadPath(path string) bool {
 	if strings.HasPrefix(path, "/api/v1/gateway/request-logs/") {
-		return true
+		// The metadata endpoint reports availability only; it never returns
+		// captured plaintext.
+		return !strings.HasSuffix(path, "/metadata")
 	}
 	return strings.HasPrefix(path, "/api/v1/gateway/traces/") && strings.HasSuffix(path, "/content")
 }
@@ -155,15 +165,26 @@ func gatewayRoutePermission(method, path string) string {
 	return identity.PermGatewayRead
 }
 
-// withGatewayActorHeaders forwards the authenticated console principal to the
-// gateway admin handler through internal actor headers. The headers are
-// rewritten on every request, so a client-supplied value is always replaced,
-// and removed when no principal is present. They exist only between this
-// router and the in-process gateway admin handler; the gateway never forwards
-// them to the data plane or upstream providers.
+// withGatewayActorHeaders forwards the authenticated principal to the gateway
+// admin handler through internal actor headers. The headers are rewritten on
+// every request, so a client-supplied value is always replaced, and removed
+// when no principal is present. Console sessions are attributed as users;
+// OpenAPI keys as api_key actors. They exist only between this router and the
+// in-process gateway admin handler; the gateway never forwards them to the data
+// plane or upstream providers.
 func withGatewayActorHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if p, ok := principalFrom(r.Context()); ok && p.User.ID != "" {
+		p, ok := principalFrom(r.Context())
+		switch {
+		case ok && p.APIKey != nil:
+			r.Header.Set(gatewayadmin.ActorTypeHeader, gatewayadmin.ActorKindAPIKey)
+			r.Header.Set(gatewayadmin.ActorIDHeader, p.APIKey.ID)
+			if p.APIKey.Name != "" {
+				r.Header.Set(gatewayadmin.ActorNameHeader, p.APIKey.Name)
+			} else {
+				r.Header.Del(gatewayadmin.ActorNameHeader)
+			}
+		case ok && p.User.ID != "":
 			r.Header.Set(gatewayadmin.ActorTypeHeader, gatewayadmin.ActorKindUser)
 			r.Header.Set(gatewayadmin.ActorIDHeader, p.User.ID)
 			if p.User.Username != "" {
@@ -171,7 +192,7 @@ func withGatewayActorHeaders(next http.Handler) http.Handler {
 			} else {
 				r.Header.Del(gatewayadmin.ActorNameHeader)
 			}
-		} else {
+		default:
 			r.Header.Del(gatewayadmin.ActorTypeHeader)
 			r.Header.Del(gatewayadmin.ActorIDHeader)
 			r.Header.Del(gatewayadmin.ActorNameHeader)
@@ -190,6 +211,7 @@ func NewRouter(opts Options) http.Handler {
 		sandboxConfigured:          opts.SandboxConfigured,
 		modelManager:               opts.ModelManager,
 		models:                     opts.Models,
+		modelTests:                 opts.ModelTests,
 		logger:                     logger,
 		identity:                   opts.Identity,
 		inventory:                  opts.Inventory,
@@ -246,13 +268,15 @@ func NewRouter(opts Options) http.Handler {
 		mux.Handle("/api/v1/gateway/ingest/events", opts.GatewayAdmin)
 		mux.Handle("/api/v1/gateway/ingest/audit", opts.GatewayAdmin)
 		mux.Handle("/api/v1/gateway/ingest/request-log", opts.GatewayAdmin)
+		mux.Handle("/api/v1/gateway/heartbeat", opts.GatewayAdmin)
 		mux.Handle("/api/v1/gateway/internal/credentials/", opts.GatewayAdmin)
-		mux.Handle("/api/v1/gateway/", s.wrap(func(w http.ResponseWriter, r *http.Request) {
-			perm := gatewayRoutePermission(r.Method, r.URL.Path)
-			s.requirePermission(perm, withGatewayActorHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.Handle("/api/v1/gateway/", s.wrapComputed(func(w http.ResponseWriter, r *http.Request) {
+			withGatewayActorHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				opts.GatewayAdmin.ServeHTTP(w, r)
-			}))).ServeHTTP(w, r)
-		}, ""))
+			})).ServeHTTP(w, r)
+		}, func(r *http.Request) string {
+			return gatewayRoutePermission(r.Method, r.URL.Path)
+		}))
 	}
 
 	// Public.
@@ -269,6 +293,9 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/users/{id}", s.wrap(s.handleGetUser, identity.PermUsersRead))
 	mux.Handle("PATCH /api/v1/users/{id}", s.wrap(s.handleUpdateUser, identity.PermUsersWrite))
 	mux.Handle("GET /api/v1/roles", s.wrap(s.handleListRoles, identity.PermUsersRead))
+	mux.Handle("POST /api/v1/roles", s.wrap(s.handleCreateRole, identity.PermRolesWrite))
+	mux.Handle("PATCH /api/v1/roles/{id}", s.wrap(s.handleUpdateRole, identity.PermRolesWrite))
+	mux.Handle("DELETE /api/v1/roles/{id}", s.wrap(s.handleDeleteRole, identity.PermRolesWrite))
 
 	// Endpoints and groups.
 	mux.Handle("GET /api/v1/endpoints", s.wrap(s.handleListEndpoints, identity.PermEndpointsRead))
@@ -282,6 +309,7 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("POST /api/v1/endpoints/{id}/scan-jobs", s.wrap(s.handleCreateScanJob, identity.PermEndpointsUpdate))
 	mux.Handle("POST /api/v1/endpoints/{id}/uninstall-jobs", s.wrap(s.handleCreateUninstallJob, identity.PermEndpointsUpdate))
 	mux.Handle("POST /api/v1/endpoints/{id}/revoke", s.wrap(s.handleRevokeEndpoint, identity.PermEndpointsRevoke))
+	mux.Handle("DELETE /api/v1/endpoints/{id}", s.wrap(s.handleDeleteEndpoint, identity.PermEndpointsDelete))
 	mux.Handle("GET /api/v1/endpoint-groups", s.wrap(s.handleListEndpointGroups, identity.PermEndpointsRead))
 	mux.Handle("POST /api/v1/endpoint-groups", s.wrap(s.handleCreateEndpointGroup, identity.PermEndpointsUpdate))
 	mux.Handle("PATCH /api/v1/endpoint-groups/{id}", s.wrap(s.handleUpdateEndpointGroup, identity.PermEndpointsUpdate))
@@ -346,16 +374,21 @@ func NewRouter(opts Options) http.Handler {
 
 	mux.Handle("GET /api/v1/system/model-configuration", s.wrap(s.handleModelConfiguration, identity.PermModelsRead))
 	mux.Handle("PUT /api/v1/system/model-configuration", s.wrap(s.handleSaveModelConfiguration, identity.PermModelsWrite))
+	mux.Handle("GET /api/v1/system/model-profile-tests", s.wrap(s.handleListModelProfileTests, identity.PermModelsRead))
 	mux.Handle("POST /api/v1/system/model-profiles/{id}/test", s.wrap(s.handleTestModelProfile, identity.PermModelsTest))
+	mux.Handle("POST /api/v1/system/model-profiles/{id}/test/cancel", s.wrap(s.handleCancelModelTest, identity.PermModelsTest))
 	mux.Handle("PUT /api/v1/model-configuration", s.wrap(s.handleSaveModelConfiguration, identity.PermModelsWrite))
 	mux.Handle("GET /api/v1/model-configuration", s.wrap(s.handleModelConfiguration, identity.PermModelsRead))
+	mux.Handle("GET /api/v1/model-profile-tests", s.wrap(s.handleListModelProfileTests, identity.PermModelsRead))
 	mux.Handle("POST /api/v1/model-profiles/{id}/test", s.wrap(s.handleTestModelProfile, identity.PermModelsTest))
+	mux.Handle("POST /api/v1/model-profiles/{id}/test/cancel", s.wrap(s.handleCancelModelTest, identity.PermModelsTest))
 
 	// Reference catalogs for forms that must reference configured resources.
 	// references:read is intentionally separate from the managing permissions so
 	// policy/tool/audit writers can render pickers without models:read or
 	// users:read.
 	mux.Handle("GET /api/v1/references/model-profiles", s.wrap(s.handleListModelProfileReferences, identity.PermReferencesRead))
+	mux.Handle("GET /api/v1/references/model-profiles/{id}/usages", s.wrap(s.handleModelProfileUsages, identity.PermReferencesRead))
 	mux.Handle("GET /api/v1/references/users", s.wrap(s.handleListUserReferences, identity.PermReferencesRead))
 	mux.Handle("GET /api/v1/references/agents", s.wrap(s.handleListAgentReferences, identity.PermReferencesRead))
 	mux.Handle("GET /api/v1/references/endpoints", s.wrap(s.handleListEndpointReferences, identity.PermReferencesRead))
@@ -502,6 +535,20 @@ func (s *server) wrap(next http.HandlerFunc, perm string) http.Handler {
 		// 无权限码的路由面向控制台会话，OpenAPI 密钥一律拒绝。
 		h = s.rejectAPIKey(h)
 	}
+	h = s.csrfProtect(h)
+	h = s.authenticate(h)
+	h = s.requestID(h)
+	return h
+}
+
+// wrapComputed applies a request-dependent permission code. Routes registered
+// here always enforce a non-empty code, so OpenAPI keys are authenticated and
+// checked against their scopes instead of being rejected by rejectAPIKey.
+func (s *server) wrapComputed(next http.HandlerFunc, perm func(*http.Request) string) http.Handler {
+	checked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.requirePermission(perm(r), next).ServeHTTP(w, r)
+	})
+	var h http.Handler = checked
 	h = s.csrfProtect(h)
 	h = s.authenticate(h)
 	h = s.requestID(h)

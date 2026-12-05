@@ -50,6 +50,15 @@ body,
     sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
 }
 
+/* body 在 antd App 之外，拿不到 --ant-color-*，按主题直接给出布局底色。 */
+html[data-theme='dark'] body {
+  background: #141414;
+}
+
+html[data-theme='light'] body {
+  background: #f5f5f5;
+}
+
 .colorWeak {
   filter: invert(80%);
 }
@@ -85,6 +94,26 @@ body,
   display: none;
 }
 
+// 侧栏底部账号区：账号卡与语言/主题控制保持同一行。
+// ProLayout 默认行内 gap 过大且账号卡 padding 偏宽，加入语言切换后
+// 角色文字会被压成多行；这里收紧 padding/gap，并让账号卡占据剩余宽度。
+.ant-pro-layout-side .ant-pro-sider-actions {
+  align-items: center;
+  gap: 4px;
+}
+
+.ant-pro-layout-side .ant-pro-sider-actions .user-chip {
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 6px;
+  padding-inline: 4px;
+}
+
+// 收起侧栏只有 48px 可用宽度，语言/主题控件无法容纳；展开后操作仍可访问。
+.ant-pro-sider-collapsed .ant-pro-sider-actions-list {
+  display: none;
+}
+
 canvas {
   display: block;
 }
@@ -117,7 +146,7 @@ ol {
   height: 100vh;
   align-items: center;
   justify-content: center;
-  background: #f0f2f5;
+  background: var(--ant-color-bg-layout, #f0f2f5);
 }
 
 /* ── 登录页：边界检查点 ───────────────────────────────────────────── */
@@ -450,8 +479,8 @@ ol {
   font-family: 'SFMono-Regular', Menlo, Consolas, monospace;
   font-size: 12px;
   line-height: 1.6;
-  background: #f7f8fb;
-  border: 1px solid #e6e9f2;
+  background: var(--ant-color-fill-quaternary, #f7f8fb);
+  border: 1px solid var(--ant-color-border-secondary, #e6e9f2);
   border-radius: 8px;
 }
 

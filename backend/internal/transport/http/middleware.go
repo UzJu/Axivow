@@ -85,11 +85,20 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 		// Idle-session touch is best-effort; it must not fail the request.
 		_ = s.identity.TouchSession(r.Context(), tokenHash, time.Now())
 
+		permissions, err := s.identity.PermissionsForRole(r.Context(), sess.OrgID, user.Role)
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "internal_error", "加载角色权限失败")
+			return
+		}
+		if permissions == nil {
+			permissions = []string{}
+		}
+
 		next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal{
 			User:        user,
 			TokenHash:   tokenHash,
 			CSRFHash:    sess.CSRFHash,
-			Permissions: identity.PermissionsFor(user.Role),
+			Permissions: permissions,
 		})))
 	})
 }

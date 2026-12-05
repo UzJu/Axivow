@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -26,6 +27,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/capture"
 	"github.com/UzJu/Axivow/backend/internal/gateway/config"
 	"github.com/UzJu/Axivow/backend/internal/gateway/events"
+	"github.com/UzJu/Axivow/backend/internal/gateway/heartbeat"
 	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
 	"github.com/UzJu/Axivow/backend/internal/gateway/metrics"
 	"github.com/UzJu/Axivow/backend/internal/gateway/pipeline"
@@ -156,6 +158,18 @@ func run() error {
 	}
 	inspector.SetEvents(eventSink)
 	inspector.SetTraceSink(traceSink)
+
+	// Report data-plane liveness to the control plane so the console can tell
+	// "no requests" from "gateway not running". The report uses the ingest
+	// service token and carries no traffic data.
+	if ingestToken != "" {
+		hostname, _ := os.Hostname()
+		instanceID := strings.TrimSpace(hostname + "/" + cfg.Listen.Address)
+		reporter := heartbeat.NewReporter(cfg.ControlPlane.BaseURL, ingestToken, instanceID, buildVersion(), time.Now(), log)
+		go reporter.Run(ctx)
+	} else {
+		log.Warn("gateway heartbeat disabled: no ingest token configured")
+	}
 
 	// Virtual-key auth is mandatory: startup fails when the HMAC secret is
 	// missing, unreadable, world-readable, or does not belong to the bundle
@@ -316,6 +330,15 @@ func run() error {
 
 	log.Info("axivow gateway starting", "address", cfg.Listen.Address)
 	return srv.Run(ctx)
+}
+
+// buildVersion returns the module version stamped by the build, or "" for
+// local `go run` builds where it is "(devel)".
+func buildVersion() string {
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return ""
 }
 
 func probeLivez(cfg config.Config) error {

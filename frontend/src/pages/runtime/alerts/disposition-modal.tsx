@@ -1,3 +1,4 @@
+import { getIntl, useIntl } from '@umijs/max';
 import {
   Alert as AntAlert,
   App,
@@ -36,7 +37,12 @@ function errorMessage(error: unknown) {
   const body = (error as { data?: { message?: string }; message?: string })
     ?.data?.message;
   if (body) return body;
-  return error instanceof Error ? error.message : '处置结论保存失败，请重试';
+  return error instanceof Error
+    ? error.message
+    : getIntl().formatMessage({
+        id: 'pages.runtime.alerts.disposition.saveFailed',
+        defaultMessage: '处置结论保存失败，请重试',
+      });
 }
 
 /**
@@ -59,6 +65,7 @@ export default function AlertDispositionModal({
   onSaved: (updated: RuntimeAlert) => void;
 }) {
   const { message } = App.useApp();
+  const intl = useIntl();
   const [form] = Form.useForm<TriageValues>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -84,7 +91,12 @@ export default function AlertDispositionModal({
         ...(comment ? { comment } : {}),
       });
       onSaved({ ...alert, ...updated });
-      message.success('处置结论已记录');
+      message.success(
+        intl.formatMessage({
+          id: 'pages.runtime.alerts.disposition.recorded',
+          defaultMessage: '处置结论已记录',
+        }),
+      );
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -102,9 +114,18 @@ export default function AlertDispositionModal({
   return (
     <Modal
       open={open}
-      title="记录处置结论"
-      okText="保存处置结论"
-      cancelText="取消"
+      title={intl.formatMessage({
+        id: 'pages.runtime.alerts.disposition.title',
+        defaultMessage: '记录处置结论',
+      })}
+      okText={intl.formatMessage({
+        id: 'pages.runtime.alerts.disposition.save',
+        defaultMessage: '保存处置结论',
+      })}
+      cancelText={intl.formatMessage({
+        id: 'pages.runtime.alerts.disposition.cancel',
+        defaultMessage: '取消',
+      })}
       confirmLoading={saving}
       okButtonProps={{ disabled: !canTriage }}
       onOk={() => form.submit()}
@@ -121,12 +142,18 @@ export default function AlertDispositionModal({
             items={[
               {
                 key: 'alert',
-                label: '告警',
+                label: intl.formatMessage({
+                  id: 'pages.runtime.alerts.disposition.alert',
+                  defaultMessage: '告警',
+                }),
                 children: alert.detection?.display_title || alert.alert_id,
               },
               {
                 key: 'current',
-                label: '当前状态',
+                label: intl.formatMessage({
+                  id: 'pages.runtime.alerts.disposition.currentStatus',
+                  defaultMessage: '当前状态',
+                }),
                 children: (
                   <Tag color={status.color} variant="outlined">
                     {status.label}
@@ -135,25 +162,42 @@ export default function AlertDispositionModal({
               },
               {
                 key: 'judgment',
-                label: 'AI 建议',
+                label: intl.formatMessage({
+                  id: 'pages.runtime.alerts.disposition.aiAdvice',
+                  defaultMessage: 'AI 建议',
+                }),
                 children: canReadJudgment ? (
                   <Space size={4} wrap>
                     <JudgmentTag judgment={alert.judgment} showScore={false} />
                     {alert.judgment ? (
                       <Typography.Text type="secondary">
-                        研判于 {formatAlertTime(alert.judgment.created_at)}
+                        {intl.formatMessage(
+                          {
+                            id: 'pages.runtime.alerts.disposition.judgedAt',
+                            defaultMessage: '研判于 {time}',
+                          },
+                          {
+                            time: formatAlertTime(alert.judgment.created_at),
+                          },
+                        )}
                       </Typography.Text>
                     ) : null}
                   </Space>
                 ) : (
                   <Typography.Text type="secondary">
-                    无权限查看（runtime:judgment_read）
+                    {intl.formatMessage({
+                      id: 'pages.runtime.alerts.disposition.noJudgmentPermission',
+                      defaultMessage: '无权限查看（runtime:judgment_read）',
+                    })}
                   </Typography.Text>
                 ),
               },
               {
                 key: 'response',
-                label: '实际响应',
+                label: intl.formatMessage({
+                  id: 'pages.runtime.alerts.disposition.actualResponse',
+                  defaultMessage: '实际响应',
+                }),
                 children: (
                   <Space size={4} wrap>
                     <Tag variant="outlined">
@@ -177,28 +221,61 @@ export default function AlertDispositionModal({
           >
             <Form.Item
               name="status"
-              label="处置结论"
-              rules={[{ required: true, message: '请选择处置结论' }]}
+              label={intl.formatMessage({
+                id: 'pages.runtime.alerts.disposition.conclusion',
+                defaultMessage: '处置结论',
+              })}
+              rules={[
+                {
+                  required: true,
+                  message: intl.formatMessage({
+                    id: 'pages.runtime.alerts.disposition.conclusionRequired',
+                    defaultMessage: '请选择处置结论',
+                  }),
+                },
+              ]}
             >
               <Select options={triageStatusOptions()} />
             </Form.Item>
             <Typography.Text type="secondary">
-              状态变更：{status.label}
+              {intl.formatMessage(
+                {
+                  id: 'pages.runtime.alerts.disposition.statusChange',
+                  defaultMessage: '状态变更：{current}',
+                },
+                { current: status.label },
+              )}
               {nextLabel && nextLabel !== status.label
                 ? ` → ${nextLabel}`
-                : '（不变）'}
+                : intl.formatMessage({
+                    id: 'pages.runtime.alerts.disposition.unchanged',
+                    defaultMessage: '（不变）',
+                  })}
             </Typography.Text>
-            <Form.Item name="comment" label="备注" style={{ marginTop: 12 }}>
+            <Form.Item
+              name="comment"
+              label={intl.formatMessage({
+                id: 'pages.runtime.alerts.disposition.comment',
+                defaultMessage: '备注',
+              })}
+              style={{ marginTop: 12 }}
+            >
               <TextArea
                 rows={4}
                 maxLength={4000}
                 showCount
-                placeholder="记录判断依据、复核结论或后续动作"
+                placeholder={intl.formatMessage({
+                  id: 'pages.runtime.alerts.disposition.commentPlaceholder',
+                  defaultMessage: '记录判断依据、复核结论或后续动作',
+                })}
               />
             </Form.Item>
             {error ? <AntAlert type="error" showIcon title={error} /> : null}
             <Typography.Text type="secondary">
-              人工结论与实际响应分别留痕，提交后写入审计。
+              {intl.formatMessage({
+                id: 'pages.runtime.alerts.disposition.auditNote',
+                defaultMessage: '人工结论与实际响应分别留痕，提交后写入审计。',
+              })}
             </Typography.Text>
           </Form>
         </Space>

@@ -391,16 +391,19 @@ func (c HookBudgetConfig) Validate() error {
 	return nil
 }
 
-// EgressConfig is the local YAML form of runtime.egress. Disabled by default.
+// EgressConfig is the local YAML form of runtime.egress. Local YAML rules are
+// disabled by default; the platform-delivered egress section is enabled by
+// default on every platform that implements it.
 type EgressConfig struct {
 	Enabled       bool          `yaml:"enabled"`
 	DefaultAction string        `yaml:"default_action"`
 	Rules         []egress.Rule `yaml:"rules"`
-	// Verified asserts that model-endpoint egress enforcement (DNS + IP rules)
-	// has been validated on this platform in a test VM. Until it is true the
-	// Agent reports policy:egress:v1 as pending_review and the control plane
-	// withholds the egress policy block.
-	Verified bool `yaml:"verified"`
+	// Verified is an explicit opt-out from platform egress enforcement. It is
+	// unset (nil) in shipped installs, which means verified: the Agent reports
+	// policy:egress:v1 as supported so the control plane includes the egress
+	// section without any operator edit. Set false only to keep the capability
+	// at pending_review on a deployment that has not been validated yet.
+	Verified *bool `yaml:"verified"`
 	// LocalDNS starts a loopback resolver so wildcard rules can be enforced.
 	// It is opt-in because pointing the system resolver at it changes DNS for
 	// the whole machine.
@@ -411,6 +414,14 @@ type EgressConfig struct {
 	// ConfigAdmission merges blocked hosts into Claude Code's managed settings
 	// as WebFetch deny rules. It is opt-in and only removes entries it added.
 	ConfigAdmission ConfigAdmissionConfig `yaml:"config_admission"`
+}
+
+// VerifiedEnabled reports the effective platform-egress assertion. The zero
+// value is enabled: egress support ships with the Agent and must not depend on
+// a manual config edit after install or upgrade. An explicit false restores the
+// pending_review capability for staged validation.
+func (c EgressConfig) VerifiedEnabled() bool {
+	return c.Verified == nil || *c.Verified
 }
 
 // ConfigAdmissionConfig configures managed-config rewriting.

@@ -8,7 +8,12 @@ const api = vi.hoisted(() => ({
 }));
 
 vi.mock('@/services/ant-design-pro/api', () => api);
-vi.mock('@umijs/max', () => ({ request: vi.fn() }));
+vi.mock('@umijs/max', () => ({
+  request: vi.fn(),
+  getIntl: () => ({
+    formatMessage: ({ defaultMessage }: any) => defaultMessage,
+  }),
+}));
 
 describe('fetchCurrentUser', () => {
   beforeEach(() => {

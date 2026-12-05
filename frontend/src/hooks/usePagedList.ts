@@ -1,3 +1,4 @@
+import { getIntl } from '@umijs/max';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 export type PagedPage<T> = {
@@ -26,9 +27,24 @@ export type PagedListState<T> = {
 
 /** Error copy that keeps a failed refresh distinct from an empty result. */
 export function pagedFailureNote(error: string, lastSuccessAt: number | null) {
-  if (lastSuccessAt == null) return `${error}。尚未成功加载。`;
+  const intl = getIntl();
+  if (lastSuccessAt == null) {
+    return intl.formatMessage(
+      {
+        id: 'hook.paged.notLoaded',
+        defaultMessage: '{error}。尚未成功加载。',
+      },
+      { error },
+    );
+  }
   const time = new Date(lastSuccessAt).toLocaleString();
-  return `${error}。刷新失败，仍显示 ${time} 的结果。`;
+  return intl.formatMessage(
+    {
+      id: 'hook.paged.refreshFailed',
+      defaultMessage: '{error}。刷新失败，仍显示 {time} 的结果。',
+    },
+    { error, time },
+  );
 }
 
 /**
@@ -77,7 +93,14 @@ export function usePagedList<T>(options: {
       return page;
     } catch (caught) {
       if (request !== requestRef.current) return null;
-      setError(caught instanceof Error ? caught.message : '加载失败');
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : getIntl().formatMessage({
+              id: 'hook.paged.loadFailed',
+              defaultMessage: '加载失败',
+            }),
+      );
       return null;
     } finally {
       if (request === requestRef.current) setLoading(false);

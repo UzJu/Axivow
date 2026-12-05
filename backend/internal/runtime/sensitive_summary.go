@@ -21,5 +21,7 @@ type SensitiveEventSummary struct {
 	Categories      []SensitiveFacet         `json:"categories"`
 	EndpointCount   int                      `json:"endpoint_count"`
 	UnassignedCount int                      `json:"unassigned_count"`
+	EndpointLimit   int                      `json:"endpoint_limit"`
+	EndpointOffset  int                      `json:"endpoint_offset"`
 	Endpoints       []SensitiveEndpointGroup `json:"endpoints"`
 }

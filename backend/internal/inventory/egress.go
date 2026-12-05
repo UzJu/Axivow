@@ -31,8 +31,10 @@ type ModelEgressRecord struct {
 
 // ModelEgressStore persists and reads model endpoint egress state.
 type ModelEgressStore interface {
-	// UpsertModelEgress stores rows for one organization. Rows with an older
-	// snapshot_seq than the stored one are ignored.
+	// UpsertModelEgress stores rows for one organization. Rows older than the
+	// stored state are ignored: freshness follows observed_at, with
+	// snapshot_seq only breaking ties at the same timestamp (the agent resets
+	// snapshot_seq when it restarts, so it cannot order reports across runs).
 	UpsertModelEgress(ctx context.Context, orgID string, rows []ModelEgressRecord) error
 	// ListModelEgressByKeys returns the latest state for the given canonical
 	// address keys across every endpoint in the organization.

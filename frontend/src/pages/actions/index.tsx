@@ -11,7 +11,7 @@ import {
   SyncOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
-import { useModel, useSearchParams } from '@umijs/max';
+import { useIntl, useModel, useSearchParams } from '@umijs/max';
 import {
   Alert,
   App as AntApp,
@@ -195,6 +195,7 @@ function RelativeTime({ value }: { value?: string | null }) {
 }
 
 export default function ActionsPage() {
+  const intl = useIntl();
   const { message } = AntApp.useApp();
   const { initialState } = useModel('@@initialState');
   const { styles } = useStyles();
@@ -257,7 +258,15 @@ export default function ActionsPage() {
         setUpdatedAt(dayjs());
       } catch (error) {
         if (seq !== listSeq.current) return;
-        setListError(apiErrorMessage(error, '响应动作加载失败，请稍后重试'));
+        setListError(
+          apiErrorMessage(
+            error,
+            intl.formatMessage({
+              id: 'pages.actions.listLoadFailedRetry',
+              defaultMessage: '响应动作加载失败，请稍后重试',
+            }),
+          ),
+        );
       } finally {
         if (seq === listSeq.current) {
           setLoading(false);
@@ -265,7 +274,7 @@ export default function ActionsPage() {
         }
       }
     },
-    [statuses, actionType, targetType, nextCursor],
+    [statuses, actionType, targetType, nextCursor, intl],
   );
 
   const loadOverview = useCallback(async () => {
@@ -275,27 +284,46 @@ export default function ActionsPage() {
       setOverviewError('');
     } catch (error) {
       setOverview(null);
-      setOverviewError(apiErrorMessage(error, '动作指标不可用'));
+      setOverviewError(
+        apiErrorMessage(
+          error,
+          intl.formatMessage({
+            id: 'pages.actions.overviewUnavailable',
+            defaultMessage: '动作指标不可用',
+          }),
+        ),
+      );
     } finally {
       setOverviewLoading(false);
     }
-  }, []);
+  }, [intl]);
 
-  const loadDetail = useCallback(async (actionId: string) => {
-    const seq = ++detailSeq.current;
-    setDetailLoading(true);
-    try {
-      const action = await getControlAction(actionId);
-      if (seq !== detailSeq.current) return;
-      setDetail(action);
-      setDetailError('');
-    } catch (error) {
-      if (seq !== detailSeq.current) return;
-      setDetailError(apiErrorMessage(error, '动作详情加载失败'));
-    } finally {
-      if (seq === detailSeq.current) setDetailLoading(false);
-    }
-  }, []);
+  const loadDetail = useCallback(
+    async (actionId: string) => {
+      const seq = ++detailSeq.current;
+      setDetailLoading(true);
+      try {
+        const action = await getControlAction(actionId);
+        if (seq !== detailSeq.current) return;
+        setDetail(action);
+        setDetailError('');
+      } catch (error) {
+        if (seq !== detailSeq.current) return;
+        setDetailError(
+          apiErrorMessage(
+            error,
+            intl.formatMessage({
+              id: 'pages.actions.detailLoadFailed',
+              defaultMessage: '动作详情加载失败',
+            }),
+          ),
+        );
+      } finally {
+        if (seq === detailSeq.current) setDetailLoading(false);
+      }
+    },
+    [intl],
+  );
 
   const statusKey = statuses.join(',');
 
@@ -386,14 +414,24 @@ export default function ActionsPage() {
           idempotency_key: `cancel-${current.id}-${Date.now()}`,
         });
         replaceRow(updated);
-        message.success('已取消动作，后续分发不会继续');
+        message.success(
+          intl.formatMessage({
+            id: 'pages.actions.cancelSuccess',
+            defaultMessage: '已取消动作，后续分发不会继续',
+          }),
+        );
         void loadDetail(updated.id);
       } else {
         await recoverControlAction(current.id, {
           reason,
           idempotency_key: `recover-${current.id}-${Date.now()}`,
         });
-        message.success('已提交恢复请求，等待 Agent 确认后才算已恢复');
+        message.success(
+          intl.formatMessage({
+            id: 'pages.actions.recoverSuccess',
+            defaultMessage: '已提交恢复请求，等待 Agent 确认后才算已恢复',
+          }),
+        );
         void loadDetail(current.id);
       }
       setModalMode(null);
@@ -401,7 +439,15 @@ export default function ActionsPage() {
       void loadOverview();
     } catch (error) {
       if (isFormValidationError(error)) return;
-      setModalError(apiErrorMessage(error, '操作失败，请重试'));
+      setModalError(
+        apiErrorMessage(
+          error,
+          intl.formatMessage({
+            id: 'pages.actions.actionFailed',
+            defaultMessage: '操作失败，请重试',
+          }),
+        ),
+      );
     } finally {
       setSubmitting(false);
     }
@@ -409,7 +455,10 @@ export default function ActionsPage() {
 
   const columns: ColumnsType<ControlActionIntent> = [
     {
-      title: '类型',
+      title: intl.formatMessage({
+        id: 'pages.actions.column.type',
+        defaultMessage: '类型',
+      }),
       key: 'type',
       width: 170,
       render: (_, record) => {
@@ -425,7 +474,10 @@ export default function ActionsPage() {
       },
     },
     {
-      title: '目标',
+      title: intl.formatMessage({
+        id: 'pages.actions.column.target',
+        defaultMessage: '目标',
+      }),
       key: 'target',
       width: 200,
       render: (_, record) => (
@@ -440,19 +492,28 @@ export default function ActionsPage() {
       ),
     },
     {
-      title: '状态',
+      title: intl.formatMessage({
+        id: 'pages.actions.column.state',
+        defaultMessage: '状态',
+      }),
       key: 'state',
       width: 140,
       render: (_, record) => stateTag(actionStateOf(record)),
     },
     {
-      title: '创建时间',
+      title: intl.formatMessage({
+        id: 'pages.actions.column.createdAt',
+        defaultMessage: '创建时间',
+      }),
       key: 'created_at',
       width: 140,
       render: (_, record) => <RelativeTime value={record.created_at} />,
     },
     {
-      title: '完成时间',
+      title: intl.formatMessage({
+        id: 'pages.actions.column.completedAt',
+        defaultMessage: '完成时间',
+      }),
       key: 'completed_at',
       width: 140,
       render: (_, record) => <RelativeTime value={record.completed_at} />,
@@ -466,13 +527,22 @@ export default function ActionsPage() {
         <Button
           type="link"
           size="small"
-          aria-label={`查看响应动作 ${record.id} 的详情`}
+          aria-label={intl.formatMessage(
+            {
+              id: 'pages.actions.viewDetailAria',
+              defaultMessage: '查看响应动作 {id} 的详情',
+            },
+            { id: record.id },
+          )}
           onClick={(event) => {
             event.stopPropagation();
             openDetail(record);
           }}
         >
-          详情
+          {intl.formatMessage({
+            id: 'pages.actions.viewDetail',
+            defaultMessage: '详情',
+          })}
         </Button>
       ),
     },
@@ -480,11 +550,24 @@ export default function ActionsPage() {
 
   const emptyText = (
     <EmptyState
-      description={hasFilters ? '没有匹配的响应动作' : '暂无响应动作'}
+      description={intl.formatMessage(
+        hasFilters
+          ? {
+              id: 'pages.actions.emptyFiltered',
+              defaultMessage: '没有匹配的响应动作',
+            }
+          : {
+              id: 'pages.actions.empty',
+              defaultMessage: '暂无响应动作',
+            },
+      )}
       action={
         hasFilters ? (
           <Button size="small" onClick={clearFilters}>
-            清除筛选
+            {intl.formatMessage({
+              id: 'pages.actions.clearFilters',
+              defaultMessage: '清除筛选',
+            })}
           </Button>
         ) : undefined
       }
@@ -494,7 +577,12 @@ export default function ActionsPage() {
   const overviewFooter = (text: string) => (
     <span>
       {text}
-      {overview?.truncated ? ' · 统计已截断' : ''}
+      {overview?.truncated
+        ? intl.formatMessage({
+            id: 'pages.actions.truncatedSuffix',
+            defaultMessage: ' · 统计已截断',
+          })
+        : ''}
     </span>
   );
 
@@ -505,16 +593,28 @@ export default function ActionsPage() {
   const actionNote = (() => {
     if (!current) return null;
     if (canCancelAction(currentState) && !canCancel) {
-      return '当前状态可取消，但需要 actions:cancel 权限。';
+      return intl.formatMessage({
+        id: 'pages.actions.note.needCancelPermission',
+        defaultMessage: '当前状态可取消，但需要 actions:cancel 权限。',
+      });
     }
     if (canRecoverAction(currentState) && !canRecover) {
-      return '当前状态可恢复，但需要 actions:recover 权限。';
+      return intl.formatMessage({
+        id: 'pages.actions.note.needRecoverPermission',
+        defaultMessage: '当前状态可恢复，但需要 actions:recover 权限。',
+      });
     }
     if (currentState === 'executing' || currentState === 'recovering') {
-      return '动作正在执行，不能取消；请等待 Agent 回报结果。';
+      return intl.formatMessage({
+        id: 'pages.actions.note.executing',
+        defaultMessage: '动作正在执行，不能取消；请等待 Agent 回报结果。',
+      });
     }
     if (!canCancelAction(currentState) && !canRecoverAction(currentState)) {
-      return '当前状态不提供取消或恢复操作。';
+      return intl.formatMessage({
+        id: 'pages.actions.note.noActions',
+        defaultMessage: '当前状态不提供取消或恢复操作。',
+      });
     }
     return null;
   })();
@@ -529,12 +629,25 @@ export default function ActionsPage() {
   return (
     <SecurityPage
       icon={<ThunderboltOutlined />}
-      title="响应动作"
-      subtitle="控制动作的状态、下发与 Agent 执行结果；下发不等于已生效"
+      title={intl.formatMessage({
+        id: 'pages.actions.title',
+        defaultMessage: '响应动作',
+      })}
+      subtitle={intl.formatMessage({
+        id: 'pages.actions.subtitle',
+        defaultMessage:
+          '控制动作的状态、下发与 Agent 执行结果；下发不等于已生效',
+      })}
       meta={
         <span>
-          <ClockCircleOutlined /> 更新于{' '}
-          {updatedAt ? updatedAt.format('HH:mm:ss') : '—'}
+          <ClockCircleOutlined />{' '}
+          {intl.formatMessage(
+            {
+              id: 'pages.actions.updatedAt',
+              defaultMessage: '更新于 {time}',
+            },
+            { time: updatedAt ? updatedAt.format('HH:mm:ss') : '—' },
+          )}
         </span>
       }
       actions={
@@ -543,7 +656,10 @@ export default function ActionsPage() {
           loading={loading || overviewLoading}
           onClick={refreshAll}
         >
-          刷新
+          {intl.formatMessage({
+            id: 'pages.actions.refresh',
+            defaultMessage: '刷新',
+          })}
         </Button>
       }
     >
@@ -553,26 +669,65 @@ export default function ActionsPage() {
         items={[
           {
             key: 'total',
-            label: '动作总数',
+            label: intl.formatMessage({
+              id: 'pages.actions.stat.total',
+              defaultMessage: '动作总数',
+            }),
             value: overview ? overview.total : '—',
-            unit: '条',
+            unit: intl.formatMessage({
+              id: 'pages.actions.unitItems',
+              defaultMessage: '条',
+            }),
             note: overviewFooter(
-              overview ? `${overview.loaded} 条已加载` : '按动作列表分页统计',
+              overview
+                ? intl.formatMessage(
+                    {
+                      id: 'pages.actions.stat.loaded',
+                      defaultMessage: '{count} 条已加载',
+                    },
+                    { count: overview.loaded },
+                  )
+                : intl.formatMessage({
+                    id: 'pages.actions.stat.pagedNote',
+                    defaultMessage: '按动作列表分页统计',
+                  }),
             ),
           },
           {
             key: 'executing',
-            label: '执行中',
+            label: intl.formatMessage({
+              id: 'pages.actions.stat.executing',
+              defaultMessage: '执行中',
+            }),
             value: overview ? overview.executing : '—',
-            unit: '条',
-            note: overviewFooter('执行中 · executing'),
+            unit: intl.formatMessage({
+              id: 'pages.actions.unitItems',
+              defaultMessage: '条',
+            }),
+            note: overviewFooter(
+              intl.formatMessage({
+                id: 'pages.actions.stat.executingNote',
+                defaultMessage: '执行中 · executing',
+              }),
+            ),
           },
           {
             key: 'failed',
-            label: '失败',
+            label: intl.formatMessage({
+              id: 'pages.actions.stat.failed',
+              defaultMessage: '失败',
+            }),
             value: overview ? overview.failed : '—',
-            unit: '条',
-            note: overviewFooter('失败 · failed'),
+            unit: intl.formatMessage({
+              id: 'pages.actions.unitItems',
+              defaultMessage: '条',
+            }),
+            note: overviewFooter(
+              intl.formatMessage({
+                id: 'pages.actions.stat.failedNote',
+                defaultMessage: '失败 · failed',
+              }),
+            ),
           },
         ]}
       />
@@ -581,11 +736,17 @@ export default function ActionsPage() {
         <Alert
           type="warning"
           showIcon
-          title="动作指标不可用"
+          title={intl.formatMessage({
+            id: 'pages.actions.overviewUnavailable',
+            defaultMessage: '动作指标不可用',
+          })}
           description={overviewError}
           action={
             <Button size="small" onClick={() => void loadOverview()}>
-              重试
+              {intl.formatMessage({
+                id: 'pages.actions.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
@@ -595,31 +756,68 @@ export default function ActionsPage() {
         <Alert
           type="error"
           showIcon
-          title="响应动作加载失败"
+          title={intl.formatMessage({
+            id: 'pages.actions.listLoadFailed',
+            defaultMessage: '响应动作加载失败',
+          })}
           description={
             rows.length > 0
-              ? `${listError}。刷新失败，仍显示${updatedAt ? ` ${updatedAt.format('HH:mm:ss')} ` : '上一次'}的结果。`
+              ? updatedAt
+                ? intl.formatMessage(
+                    {
+                      id: 'pages.actions.listLoadFailedWithTime',
+                      defaultMessage:
+                        '{error}。刷新失败，仍显示 {time} 的结果。',
+                    },
+                    {
+                      error: listError,
+                      time: updatedAt.format('HH:mm:ss'),
+                    },
+                  )
+                : intl.formatMessage(
+                    {
+                      id: 'pages.actions.listLoadFailedPrevious',
+                      defaultMessage: '{error}。刷新失败，仍显示上一次的结果。',
+                    },
+                    { error: listError },
+                  )
               : listError
           }
           action={
             <Button size="small" onClick={() => void loadList(false)}>
-              重试
+              {intl.formatMessage({
+                id: 'pages.actions.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
       ) : null}
 
       <SectionCard
-        title="控制动作"
-        subtitle="按状态、类型与目标筛选；终态不能取消，可恢复状态由后端判定"
+        title={intl.formatMessage({
+          id: 'pages.actions.sectionTitle',
+          defaultMessage: '控制动作',
+        })}
+        subtitle={intl.formatMessage({
+          id: 'pages.actions.sectionSubtitle',
+          defaultMessage:
+            '按状态、类型与目标筛选；终态不能取消，可恢复状态由后端判定',
+        })}
         extra={
           <Flex gap={8} wrap>
             <Select
               mode="multiple"
               allowClear
               maxTagCount="responsive"
-              placeholder="全部状态"
-              aria-label="按动作状态筛选"
+              placeholder={intl.formatMessage({
+                id: 'pages.actions.filter.allStatuses',
+                defaultMessage: '全部状态',
+              })}
+              aria-label={intl.formatMessage({
+                id: 'pages.actions.filter.statusAria',
+                defaultMessage: '按动作状态筛选',
+              })}
               style={{ minWidth: 180 }}
               value={statuses}
               onChange={(value) => setStatuses(value)}
@@ -627,8 +825,14 @@ export default function ActionsPage() {
             />
             <Select
               allowClear
-              placeholder="全部类型"
-              aria-label="按动作类型筛选"
+              placeholder={intl.formatMessage({
+                id: 'pages.actions.filter.allTypes',
+                defaultMessage: '全部类型',
+              })}
+              aria-label={intl.formatMessage({
+                id: 'pages.actions.filter.typeAria',
+                defaultMessage: '按动作类型筛选',
+              })}
               style={{ width: 150 }}
               value={actionType}
               onChange={(value) => setActionType(value)}
@@ -636,8 +840,14 @@ export default function ActionsPage() {
             />
             <Select
               allowClear
-              placeholder="全部目标类型"
-              aria-label="按目标类型筛选"
+              placeholder={intl.formatMessage({
+                id: 'pages.actions.filter.allTargetTypes',
+                defaultMessage: '全部目标类型',
+              })}
+              aria-label={intl.formatMessage({
+                id: 'pages.actions.filter.targetTypeAria',
+                defaultMessage: '按目标类型筛选',
+              })}
               style={{ width: 150 }}
               value={targetType}
               onChange={(value) => setTargetType(value)}
@@ -645,7 +855,10 @@ export default function ActionsPage() {
             />
             {hasFilters ? (
               <Button type="link" onClick={clearFilters}>
-                清除筛选
+                {intl.formatMessage({
+                  id: 'pages.actions.clearFilters',
+                  defaultMessage: '清除筛选',
+                })}
               </Button>
             ) : null}
           </Flex>
@@ -667,12 +880,29 @@ export default function ActionsPage() {
         />
         <Flex justify="space-between" align="center" gap={12} wrap>
           <span className={styles.subtle}>
-            已加载 {rows.length} 条
-            {nextCursor ? '，还有更早的响应动作' : '，已到最早记录'}
+            {intl.formatMessage(
+              {
+                id: 'pages.actions.loadedCount',
+                defaultMessage: '已加载 {count} 条',
+              },
+              { count: rows.length },
+            )}
+            {nextCursor
+              ? intl.formatMessage({
+                  id: 'pages.actions.moreEarlier',
+                  defaultMessage: '，还有更早的响应动作',
+                })
+              : intl.formatMessage({
+                  id: 'pages.actions.reachedEarliest',
+                  defaultMessage: '，已到最早记录',
+                })}
           </span>
           {nextCursor ? (
             <Button loading={loadingMore} onClick={() => void loadList(true)}>
-              加载更早记录
+              {intl.formatMessage({
+                id: 'pages.actions.loadEarlier',
+                defaultMessage: '加载更早记录',
+              })}
             </Button>
           ) : null}
         </Flex>
@@ -681,7 +911,10 @@ export default function ActionsPage() {
       <Drawer
         open={Boolean(selected)}
         onClose={closeDetail}
-        title="响应动作详情"
+        title={intl.formatMessage({
+          id: 'pages.actions.drawer.title',
+          defaultMessage: '响应动作详情',
+        })}
         size="min(720px, 100vw)"
         destroyOnHidden
         extra={
@@ -699,7 +932,10 @@ export default function ActionsPage() {
             <div className={styles.actionBar}>
               {cancelAllowed ? (
                 <Button danger onClick={() => openActionModal('cancel')}>
-                  取消动作
+                  {intl.formatMessage({
+                    id: 'pages.actions.cancelAction',
+                    defaultMessage: '取消动作',
+                  })}
                 </Button>
               ) : null}
               {recoverAllowed ? (
@@ -707,7 +943,10 @@ export default function ActionsPage() {
                   type="primary"
                   onClick={() => openActionModal('recover')}
                 >
-                  发起恢复
+                  {intl.formatMessage({
+                    id: 'pages.actions.startRecover',
+                    defaultMessage: '发起恢复',
+                  })}
                 </Button>
               ) : null}
               {actionNote ? (
@@ -722,7 +961,10 @@ export default function ActionsPage() {
               items={[
                 {
                   key: 'action',
-                  label: '动作',
+                  label: intl.formatMessage({
+                    id: 'pages.actions.field.action',
+                    defaultMessage: '动作',
+                  }),
                   children: (
                     <span>
                       {actionTypeLabelOf(actionTypeOf(current))}
@@ -738,7 +980,10 @@ export default function ActionsPage() {
                 },
                 {
                   key: 'target',
-                  label: '目标',
+                  label: intl.formatMessage({
+                    id: 'pages.actions.field.target',
+                    defaultMessage: '目标',
+                  }),
                   children: (
                     <div className={styles.cellStack}>
                       <span>
@@ -753,17 +998,26 @@ export default function ActionsPage() {
                 },
                 {
                   key: 'created_by',
-                  label: '发起人',
+                  label: intl.formatMessage({
+                    id: 'pages.actions.field.createdBy',
+                    defaultMessage: '发起人',
+                  }),
                   children: current.created_by || '—',
                 },
                 {
                   key: 'reason',
-                  label: '原因',
+                  label: intl.formatMessage({
+                    id: 'pages.actions.field.reason',
+                    defaultMessage: '原因',
+                  }),
                   children: current.reason || '—',
                 },
                 {
                   key: 'command_id',
-                  label: 'Command ID',
+                  label: intl.formatMessage({
+                    id: 'pages.actions.field.commandId',
+                    defaultMessage: 'Command ID',
+                  }),
                   children: current.command_id ? (
                     <Tooltip title={current.command_id}>
                       <span className={styles.mono}>
@@ -776,12 +1030,18 @@ export default function ActionsPage() {
                 },
                 {
                   key: 'required_capability',
-                  label: '所需能力',
+                  label: intl.formatMessage({
+                    id: 'pages.actions.field.requiredCapability',
+                    defaultMessage: '所需能力',
+                  }),
                   children: current.required_capability || '—',
                 },
                 {
                   key: 'params_hash',
-                  label: 'Params hash',
+                  label: intl.formatMessage({
+                    id: 'pages.actions.field.paramsHash',
+                    defaultMessage: 'Params hash',
+                  }),
                   children: current.params_hash ? (
                     <Tooltip title={current.params_hash}>
                       <span className={styles.mono}>
@@ -794,7 +1054,10 @@ export default function ActionsPage() {
                 },
                 {
                   key: 'intent_hash',
-                  label: 'Intent hash',
+                  label: intl.formatMessage({
+                    id: 'pages.actions.field.intentHash',
+                    defaultMessage: 'Intent hash',
+                  }),
                   children: current.intent_hash ? (
                     <Tooltip title={current.intent_hash}>
                       <span className={styles.mono}>
@@ -807,19 +1070,28 @@ export default function ActionsPage() {
                 },
                 {
                   key: 'created_at',
-                  label: '创建时间',
+                  label: intl.formatMessage({
+                    id: 'pages.actions.column.createdAt',
+                    defaultMessage: '创建时间',
+                  }),
                   children: formatAbsoluteTime(current.created_at),
                 },
                 {
                   key: 'expires_at',
-                  label: '过期时间',
+                  label: intl.formatMessage({
+                    id: 'pages.actions.field.expiresAt',
+                    defaultMessage: '过期时间',
+                  }),
                   children: current.expires_at
                     ? `${formatAbsoluteTime(current.expires_at)} (${formatRelativeTime(current.expires_at)})`
                     : '—',
                 },
                 {
                   key: 'completed_at',
-                  label: '完成时间',
+                  label: intl.formatMessage({
+                    id: 'pages.actions.column.completedAt',
+                    defaultMessage: '完成时间',
+                  }),
                   children: formatAbsoluteTime(current.completed_at),
                 },
               ]}
@@ -832,7 +1104,10 @@ export default function ActionsPage() {
                   id="action-parameters-heading"
                   className={styles.sectionHeading}
                 >
-                  动作参数
+                  {intl.formatMessage({
+                    id: 'pages.actions.parameters',
+                    defaultMessage: '动作参数',
+                  })}
                 </h3>
                 <Descriptions
                   bordered
@@ -855,7 +1130,10 @@ export default function ActionsPage() {
 
             <section aria-labelledby="action-events-heading">
               <h3 id="action-events-heading" className={styles.sectionHeading}>
-                事件时间线
+                {intl.formatMessage({
+                  id: 'pages.actions.timeline',
+                  defaultMessage: '事件时间线',
+                })}
               </h3>
               {detailLoading && !detail?.events?.length ? (
                 <Skeleton active paragraph={{ rows: 4 }} />
@@ -863,19 +1141,30 @@ export default function ActionsPage() {
                 <Alert
                   type="error"
                   showIcon
-                  title="事件时间线加载失败"
+                  title={intl.formatMessage({
+                    id: 'pages.actions.timelineLoadFailed',
+                    defaultMessage: '事件时间线加载失败',
+                  })}
                   description={detailError}
                   action={
                     <Button
                       size="small"
                       onClick={() => void loadDetail(current.id)}
                     >
-                      重试
+                      {intl.formatMessage({
+                        id: 'pages.actions.retry',
+                        defaultMessage: '重试',
+                      })}
                     </Button>
                   }
                 />
               ) : currentEvents.length === 0 ? (
-                <EmptyState description="暂无事件记录；空时间线不代表动作未执行。" />
+                <EmptyState
+                  description={intl.formatMessage({
+                    id: 'pages.actions.noEvents',
+                    defaultMessage: '暂无事件记录；空时间线不代表动作未执行。',
+                  })}
+                />
               ) : (
                 <Timeline
                   items={currentEvents.map((event, index) => {
@@ -898,7 +1187,12 @@ export default function ActionsPage() {
                                 {stateLabel(from)} → {stateLabel(event.state)}
                               </span>
                             ) : (
-                              <span className={styles.subtle}>起始事件</span>
+                              <span className={styles.subtle}>
+                                {intl.formatMessage({
+                                  id: 'pages.actions.initialEvent',
+                                  defaultMessage: '起始事件',
+                                })}
+                              </span>
                             )}
                           </div>
                           {event.outcome ? (
@@ -930,9 +1224,32 @@ export default function ActionsPage() {
 
       <Modal
         open={Boolean(modalMode)}
-        title={modalMode === 'cancel' ? '取消响应动作' : '发起恢复'}
-        okText={modalMode === 'cancel' ? '确认取消' : '发起恢复'}
-        cancelText="返回"
+        title={intl.formatMessage(
+          modalMode === 'cancel'
+            ? {
+                id: 'pages.actions.modal.cancelTitle',
+                defaultMessage: '取消响应动作',
+              }
+            : {
+                id: 'pages.actions.startRecover',
+                defaultMessage: '发起恢复',
+              },
+        )}
+        okText={intl.formatMessage(
+          modalMode === 'cancel'
+            ? {
+                id: 'pages.actions.modal.confirmCancel',
+                defaultMessage: '确认取消',
+              }
+            : {
+                id: 'pages.actions.startRecover',
+                defaultMessage: '发起恢复',
+              },
+        )}
+        cancelText={intl.formatMessage({
+          id: 'pages.actions.modal.back',
+          defaultMessage: '返回',
+        })}
         okButtonProps={{ danger: modalMode === 'cancel' }}
         confirmLoading={submitting}
         onOk={() => void submitActionModal()}
@@ -940,29 +1257,67 @@ export default function ActionsPage() {
         destroyOnHidden
       >
         <Typography.Paragraph type="secondary">
-          {modalMode === 'cancel'
-            ? '取消只阻止后续分发；已被 Agent 确认的命令不会被召回，其最终结果仍会记录。'
-            : '恢复会创建一条新的恢复命令；原动作只进入 recovery_requested，Agent 确认后才算已恢复。'}
+          {intl.formatMessage(
+            modalMode === 'cancel'
+              ? {
+                  id: 'pages.actions.modal.cancelDescription',
+                  defaultMessage:
+                    '取消只阻止后续分发；已被 Agent 确认的命令不会被召回，其最终结果仍会记录。',
+                }
+              : {
+                  id: 'pages.actions.modal.recoverDescription',
+                  defaultMessage:
+                    '恢复会创建一条新的恢复命令；原动作只进入 recovery_requested，Agent 确认后才算已恢复。',
+                },
+          )}
         </Typography.Paragraph>
         <Form<ReasonFormValues> form={reasonForm} layout="vertical">
           <Form.Item
             name="reason"
-            label={modalMode === 'cancel' ? '取消原因' : '恢复原因'}
+            label={intl.formatMessage(
+              modalMode === 'cancel'
+                ? {
+                    id: 'pages.actions.modal.cancelReason',
+                    defaultMessage: '取消原因',
+                  }
+                : {
+                    id: 'pages.actions.modal.recoverReason',
+                    defaultMessage: '恢复原因',
+                  },
+            )}
             rules={[
               {
                 required: true,
                 whitespace: true,
-                message:
-                  modalMode === 'cancel' ? '请填写取消原因' : '请填写恢复原因',
+                message: intl.formatMessage(
+                  modalMode === 'cancel'
+                    ? {
+                        id: 'pages.actions.modal.cancelReasonRequired',
+                        defaultMessage: '请填写取消原因',
+                      }
+                    : {
+                        id: 'pages.actions.modal.recoverReasonRequired',
+                        defaultMessage: '请填写恢复原因',
+                      },
+                ),
               },
-              { max: 2000, message: '原因不能超过 2000 字符' },
+              {
+                max: 2000,
+                message: intl.formatMessage({
+                  id: 'pages.actions.modal.reasonMax',
+                  defaultMessage: '原因不能超过 2000 字符',
+                }),
+              },
             ]}
           >
             <Input.TextArea
               rows={3}
               maxLength={2000}
               showCount
-              placeholder="说明操作依据；原因会写入审计记录"
+              placeholder={intl.formatMessage({
+                id: 'pages.actions.modal.reasonPlaceholder',
+                defaultMessage: '说明操作依据；原因会写入审计记录',
+              })}
             />
           </Form.Item>
         </Form>
@@ -970,7 +1325,10 @@ export default function ActionsPage() {
           <Alert
             type="error"
             showIcon
-            title="操作失败"
+            title={intl.formatMessage({
+              id: 'pages.actions.modal.failed',
+              defaultMessage: '操作失败',
+            })}
             description={modalError}
           />
         ) : null}

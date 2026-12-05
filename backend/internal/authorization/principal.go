@@ -27,6 +27,10 @@ type Principal struct {
 	EndpointID     string
 	Product        string
 	Role           string
+	// Permissions 是人类用户的角色权限集合，认证时从数据库加载。
+	// nil 表示调用方未提供，判定器回退到内置角色矩阵（兼容旧调用与测试）；
+	// 非 nil 空切片表示该角色没有任何权限。
+	Permissions []string
 	// Scopes 是 Agent token 的显式动作授权（例如 "runtime:kill_session"）。
 	// 只做精确匹配，不支持通配符；空切片表示没有动作 scope。
 	Scopes []string
@@ -36,6 +40,16 @@ type Principal struct {
 func (p Principal) hasScope(action Action) bool {
 	for _, scope := range p.Scopes {
 		if scope == string(action) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasPermission 报告显式权限集合是否包含 perm。
+func hasPermission(permissions []string, perm string) bool {
+	for _, granted := range permissions {
+		if granted == perm {
 			return true
 		}
 	}

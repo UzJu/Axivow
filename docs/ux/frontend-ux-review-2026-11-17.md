@@ -19,6 +19,8 @@
 - **复测**：4 条全部显示“已过期”；详情标签为“已过期”，展示“该请求已处理（已过期），不能再次审批”，审批按钮消失；接口 `all=4 / expired=4 / pending=0`，UI 选择“已过期”返回 4 行。
 - **证据**：[审批列表](screenshots/runtime-approvals.jpg)、[过期详情](screenshots/interaction-approval-expired.jpg)、[已过期筛选](screenshots/interaction-approvals-filter-expired.jpg)。
 
+> 注：本文为 2026-11-17 历史审查记录。文中引用的 `frontend/src/pages/approvals/service.ts`、`backend/internal/storage/postgres/approval.go` 等相关文件后续已调整/删除，当前实现以代码为准。
+
 ### P2（中）审批页 `useForm` 未连接 Form 的运行时告警
 
 - **现象**：打开审批中心 console 报 `Warning: Instance created by useForm is not connected to any Form element`；原因是决定表单与撤销表单只在抽屉/弹窗打开时渲染，而 `Form.useForm` 在页面加载即创建。

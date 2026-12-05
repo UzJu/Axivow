@@ -1,5 +1,5 @@
 import { DashboardOutlined, ReloadOutlined } from '@ant-design/icons';
-import { Link } from '@umijs/max';
+import { getLocale, Link, useIntl } from '@umijs/max';
 import {
   Alert,
   Button,
@@ -51,6 +51,7 @@ function displayVersion(value?: string) {
  * 风险/阻断计数和 Agent 上报的覆盖缺口。没有数据的项显示为未知，不推断安全。
  */
 export default function ObservabilityPage() {
+  const intl = useIntl();
   const [tree, setTree] = useState<SessionTreeResponse | null>(null);
   const [endpoints, setEndpoints] = useState<RuntimeEndpoint[]>([]);
   const [loading, setLoading] = useState(true);
@@ -67,7 +68,14 @@ export default function ObservabilityPage() {
       setTree(treePage);
       setEndpoints(endpointPage.items ?? []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '可观测性数据加载失败');
+      setError(
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.runtime.observability.loadFailed',
+              defaultMessage: '可观测性数据加载失败',
+            }),
+      );
     } finally {
       setLoading(false);
     }
@@ -108,15 +116,35 @@ export default function ObservabilityPage() {
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
       <PageHeading
         icon={<DashboardOutlined />}
-        title="可观测性"
-        subtitle="会话、风险和覆盖计数来自 Agent 上报的 Session Tree 与终端心跳；未上报的字段显示为未知，不能据此判定安全。"
+        title={intl.formatMessage({
+          id: 'pages.runtime.observability.title',
+          defaultMessage: '可观测性',
+        })}
+        subtitle={intl.formatMessage({
+          id: 'pages.runtime.observability.subtitle',
+          defaultMessage:
+            '会话、风险和覆盖计数来自 Agent 上报的 Session Tree 与终端心跳；未上报的字段显示为未知，不能据此判定安全。',
+        })}
         actions={
           <>
             <Button icon={<ReloadOutlined />} onClick={() => void load()}>
-              刷新
+              {intl.formatMessage({
+                id: 'pages.runtime.observability.refresh',
+                defaultMessage: '刷新',
+              })}
             </Button>
-            <Link to="/runtime/sessions">查看 Agent 会话</Link>
-            <Link to="/inventory/endpoints">查看终端</Link>
+            <Link to="/runtime/sessions">
+              {intl.formatMessage({
+                id: 'pages.runtime.observability.viewSessions',
+                defaultMessage: '查看 Agent 会话',
+              })}
+            </Link>
+            <Link to="/inventory/endpoints">
+              {intl.formatMessage({
+                id: 'pages.runtime.observability.viewEndpoints',
+                defaultMessage: '查看终端',
+              })}
+            </Link>
           </>
         }
       />
@@ -124,18 +152,58 @@ export default function ObservabilityPage() {
         <Alert
           type="error"
           showIcon
-          title="无法加载可观测性数据"
+          title={intl.formatMessage({
+            id: 'pages.runtime.observability.loadErrorTitle',
+            defaultMessage: '无法加载可观测性数据',
+          })}
           description={error}
-          action={<Button onClick={() => void load()}>重试</Button>}
+          action={
+            <Button onClick={() => void load()}>
+              {intl.formatMessage({
+                id: 'pages.runtime.observability.retry',
+                defaultMessage: '重试',
+              })}
+            </Button>
+          }
         />
       ) : null}
       <Row gutter={[12, 12]}>
         {[
-          ['终端', rows.length],
-          ['会话总数', tree?.total_sessions ?? 0],
-          ['活跃会话', tree?.active_sessions ?? 0],
-          ['风险会话', riskSessions],
-          ['覆盖缺口', coverageGaps],
+          [
+            intl.formatMessage({
+              id: 'pages.runtime.observability.stats.endpoints',
+              defaultMessage: '终端',
+            }),
+            rows.length,
+          ],
+          [
+            intl.formatMessage({
+              id: 'pages.runtime.observability.stats.sessions',
+              defaultMessage: '会话总数',
+            }),
+            tree?.total_sessions ?? 0,
+          ],
+          [
+            intl.formatMessage({
+              id: 'pages.runtime.observability.stats.activeSessions',
+              defaultMessage: '活跃会话',
+            }),
+            tree?.active_sessions ?? 0,
+          ],
+          [
+            intl.formatMessage({
+              id: 'pages.runtime.observability.stats.riskSessions',
+              defaultMessage: '风险会话',
+            }),
+            riskSessions,
+          ],
+          [
+            intl.formatMessage({
+              id: 'pages.runtime.observability.stats.coverageGaps',
+              defaultMessage: '覆盖缺口',
+            }),
+            coverageGaps,
+          ],
         ].map(([label, value]) => (
           <Col xs={12} md={8} xl={4} key={String(label)}>
             <Card size="small">
@@ -152,12 +220,18 @@ export default function ObservabilityPage() {
         pagination={{ pageSize: 10, hideOnSinglePage: true }}
         scroll={{ x: 900 }}
         locale={{
-          emptyText:
-            '尚未收到 Session Tree 数据。没有数据不代表没有 Agent 活动，请检查终端接入与心跳。',
+          emptyText: intl.formatMessage({
+            id: 'pages.runtime.observability.empty',
+            defaultMessage:
+              '尚未收到 Session Tree 数据。没有数据不代表没有 Agent 活动，请检查终端接入与心跳。',
+          }),
         }}
         columns={[
           {
-            title: '终端',
+            title: intl.formatMessage({
+              id: 'pages.runtime.observability.column.endpoint',
+              defaultMessage: '终端',
+            }),
             key: 'hostname',
             render: (_, row) => (
               <Space orientation="vertical" size={0}>
@@ -176,70 +250,142 @@ export default function ObservabilityPage() {
             ),
           },
           {
-            title: '状态',
+            title: intl.formatMessage({
+              id: 'pages.runtime.observability.column.status',
+              defaultMessage: '状态',
+            }),
             dataIndex: 'status',
             width: 90,
             render: (value: string) => (
               <Tag color={value === 'online' ? 'green' : 'default'}>
                 {value === 'online'
-                  ? '在线'
+                  ? intl.formatMessage({
+                      id: 'pages.runtime.observability.status.online',
+                      defaultMessage: '在线',
+                    })
                   : value === 'offline'
-                    ? '离线'
-                    : value || '未知'}
+                    ? intl.formatMessage({
+                        id: 'pages.runtime.observability.status.offline',
+                        defaultMessage: '离线',
+                      })
+                    : value ||
+                      intl.formatMessage({
+                        id: 'pages.runtime.observability.status.unknown',
+                        defaultMessage: '未知',
+                      })}
               </Tag>
             ),
           },
           {
-            title: 'AI Agent',
+            title: intl.formatMessage({
+              id: 'pages.runtime.observability.column.aiAgent',
+              defaultMessage: 'AI Agent',
+            }),
             key: 'products',
             render: (_, row) =>
               row.products.length
                 ? row.products.map((product) => (
                     <ProductTag key={product} product={product} />
                   ))
-                : '未上报',
+                : intl.formatMessage({
+                    id: 'pages.runtime.observability.notReported',
+                    defaultMessage: '未上报',
+                  }),
           },
           {
-            title: '会话 / 活跃',
+            title: intl.formatMessage({
+              id: 'pages.runtime.observability.column.sessions',
+              defaultMessage: '会话 / 活跃',
+            }),
             key: 'sessions',
             width: 120,
             render: (_, row) => `${row.session_count} / ${row.active_count}`,
           },
           {
-            title: '风险 / 阻断',
+            title: intl.formatMessage({
+              id: 'pages.runtime.observability.column.risk',
+              defaultMessage: '风险 / 阻断',
+            }),
             key: 'risk',
             width: 130,
             render: (_, row) => (
               <Space size={4}>
                 <Tag color={(row.risk_count ?? 0) > 0 ? 'red' : 'default'}>
-                  风险 {row.risk_count ?? '未知'}
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.runtime.observability.riskTag',
+                      defaultMessage: '风险 {count}',
+                    },
+                    {
+                      count:
+                        row.risk_count ??
+                        intl.formatMessage({
+                          id: 'pages.runtime.observability.unknown',
+                          defaultMessage: '未知',
+                        }),
+                    },
+                  )}
                 </Tag>
                 <Tag
                   color={(row.blocked_count ?? 0) > 0 ? 'orange' : 'default'}
                 >
-                  阻断 {row.blocked_count ?? '未知'}
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.runtime.observability.blockTag',
+                      defaultMessage: '阻断 {count}',
+                    },
+                    {
+                      count:
+                        row.blocked_count ??
+                        intl.formatMessage({
+                          id: 'pages.runtime.observability.unknown',
+                          defaultMessage: '未知',
+                        }),
+                    },
+                  )}
                 </Tag>
               </Space>
             ),
           },
           {
             title: (
-              <Tooltip title="覆盖缺口是 Agent 明确上报的未观测项，例如权限不足或产品未支持的事件；它表示可观测性不完整，不等于已确认风险。">
-                <span>覆盖缺口</span>
+              <Tooltip
+                title={intl.formatMessage({
+                  id: 'pages.runtime.observability.coverageGapTooltip',
+                  defaultMessage:
+                    '覆盖缺口是 Agent 明确上报的未观测项，例如权限不足或产品未支持的事件；它表示可观测性不完整，不等于已确认风险。',
+                })}
+              >
+                <span>
+                  {intl.formatMessage({
+                    id: 'pages.runtime.observability.column.coverageGap',
+                    defaultMessage: '覆盖缺口',
+                  })}
+                </span>
               </Tooltip>
             ),
             dataIndex: 'coverage_gap_count',
             width: 100,
             render: (value?: number) =>
-              value === undefined ? '未上报' : value,
+              value === undefined
+                ? intl.formatMessage({
+                    id: 'pages.runtime.observability.notReported',
+                    defaultMessage: '未上报',
+                  })
+                : value,
           },
           {
-            title: '最近心跳',
+            title: intl.formatMessage({
+              id: 'pages.runtime.observability.column.lastHeartbeat',
+              defaultMessage: '最近心跳',
+            }),
             dataIndex: 'lastSeenAt',
             width: 180,
             render: (value?: string) =>
               value
-                ? new Date(value).toLocaleString('zh-CN', { hour12: false })
+                ? new Date(value).toLocaleString(getLocale(), {
+                    hour12: false,
+                  })
                 : '—',
           },
         ]}

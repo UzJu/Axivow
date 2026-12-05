@@ -1,6 +1,6 @@
 # AI Security Gateway 技术架构
 
-> 状态：技术调研与架构设计提案，未实现。
+> 状态：2026-11-03 设计提案；Gateway 已实现 P0–P3，当前运行状态见 [`docs/operations/gateway-runbook.md`](../operations/gateway-runbook.md)。
 > 日期：2026-11-03
 > 适用范围：Axivow 可选 AI Security Gateway（`backend/cmd/axivow-gateway`、`backend/internal/gateway/`）。
 > 结论置信度标注约定：**【已确认】** 有源码或官方文档直接依据；**【公开数据】** 有可追溯的公开资料；**【工程推断】** 基于协议/运行时原理的推演；**【待 POC】** 必须实测才能定论。
@@ -2837,6 +2837,8 @@ SIGTERM
 
 ## 22. 部署架构
 
+> 本节为历史部署示例，当前以 [`docs/architecture/deployment.md`](deployment.md) 和 [`deployments/docker/`](../../deployments/docker/) 为准。下文表格与网络描述中的镜像名（`axivow/postgres` 并不存在，PostgreSQL 使用官方镜像）、API 端口 `8000`（现为容器 8080，Agent gRPC 宿主机发布 9443）、Gateway→Backend 的 HTTPS/mTLS（本地 Compose 为内网 HTTP，生产由部署边界终止 TLS）等细节仅作设计记录，不再逐行修订。
+
 ### 22.1 部署形态
 
 沿用 `docs/architecture/deployment.md`：
@@ -3331,5 +3333,5 @@ Go 标准库（HTTP/加密/JSON）、`go.yaml.in/yaml/v3`、`golang.org/x/text`�
 
 ---
 
-> 本文档为技术调研与架构设计，不代表任何能力已实现。所有性能数字除标注来源外均为设计目标，必须通过 POC 校准。
+> 本文为 2026-11-03 设计提案，部分设计已落地；当前实现状态见 [`docs/operations/gateway-runbook.md`](../operations/gateway-runbook.md)。所有性能数字除标注来源外均为设计目标，必须通过 POC 校准。
 

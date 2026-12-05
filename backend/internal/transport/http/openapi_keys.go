@@ -69,12 +69,10 @@ type openAPIKeyCreateResponse struct {
 	Secret string         `json:"secret"`
 }
 
-// callerPermissions 返回调用者自身权限：API key 用 scope 集合，会话用户用角色矩阵。
+// callerPermissions 返回调用者自身权限：API key 用 scope 集合，会话用户用
+// 认证时加载的角色权限。
 func callerPermissions(p principal) []string {
-	if p.APIKey != nil {
-		return p.Permissions
-	}
-	return identity.PermissionsFor(p.User.Role)
+	return effectivePermissions(p)
 }
 
 // validateOpenAPIKeyScopes 校验 scopes 非空、全部已注册，且不超出调用者权限。

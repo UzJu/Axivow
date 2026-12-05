@@ -1,6 +1,6 @@
 # 前端全页面交互测试方案
 
-> 版本：2026-11-17 ｜ 适用：Axivow Web Console（`frontend/apps/console`，Ant Design Pro / Umi Max）
+> 版本：2026-11-17 ｜ 适用：Axivow Web Console（`frontend/`，源码在 `frontend/src`，Ant Design Pro / Umi Max）
 
 ## 1. 目标
 

@@ -5,23 +5,9 @@
   margin-bottom: 12px;
 }
 
-.directory-summary {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 14px;
-
-  .directory-stat {
-    padding: 12px 14px;
-    border-color: #e7e9ec;
-    border-radius: 8px;
-    background: #fff;
-  }
-
-  .directory-stat b {
-    font-size: 24px;
-    line-height: 32px;
-  }
+.directory-summary-line {
+  display: block;
+  margin: -4px 0 14px;
 }
 
 .directory-shell {
@@ -33,8 +19,8 @@
 
 .directory-tree-panel,
 .directory-detail-panel {
-  background: #fff;
-  border: 1px solid #e7e9ec;
+  background: var(--ant-color-bg-container, #fff);
+  border: 1px solid var(--ant-color-border-secondary, #e7e9ec);
   border-radius: 8px;
 }
 
@@ -52,9 +38,14 @@
   align-items: center;
   gap: 8px;
   padding: 12px 12px 8px;
-  border-bottom: 1px solid #e9edf1;
+  border-bottom: 1px solid var(--ant-color-border-secondary, #e9edf1);
   border-radius: 8px 8px 0 0;
-  background: #f6f8fa;
+  background: var(--ant-color-fill-quaternary, #f6f8fa);
+
+  .ant-input-search {
+    flex: 1;
+    min-width: 0;
+  }
 }
 
 .directory-tree-body {
@@ -82,7 +73,7 @@
   bottom: -4px;
   right: 50%;
   width: 1px;
-  background: #e3e8ed;
+  background: var(--ant-color-border-secondary, #e3e8ed);
 }
 
 .directory-tree-loading {
@@ -105,7 +96,7 @@
   min-width: 20px;
   height: 20px;
   padding: 0;
-  color: #7a8794;
+  color: var(--ant-color-text-tertiary, #7a8794);
 }
 
 // 有鼠标的设备上悬停才显示添加按钮，避免每行都出现图标；触屏设备常显。
@@ -131,28 +122,23 @@
   mark {
     padding: 0 1px;
     border-radius: 2px;
-    background: #fde68a;
+    background: var(--ant-color-warning-bg, #fde68a);
     color: inherit;
   }
 }
 
 .directory-tree-count {
   flex: none;
-  min-width: 22px;
-  padding: 0 5px;
-  border: 1px solid #eef1f3;
-  border-radius: 9px;
-  background: #fafbfb;
-  color: #616b76;
-  font-size: 11px;
-  line-height: 16px;
-  text-align: center;
+  color: var(--ant-color-text-tertiary, #7a8794);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
 .directory-tree-foot {
   padding: 8px 12px 12px;
-  border-top: 1px solid #eef1f3;
+  border-top: 1px solid var(--ant-color-border-secondary, #eef1f3);
 }
 
 .directory-unassigned {
@@ -160,22 +146,34 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: 38px;
+  height: 36px;
   padding: 0 10px;
-  border: 1px dashed #fde68a;
-  border-radius: 6px;
-  background: #fffbeb;
-  color: #92400e;
+  color: var(--ant-color-text, #10222a);
+
+  &:hover {
+    background: var(--ant-color-fill-tertiary, #f0f2f5);
+  }
 
   &.is-active {
-    outline: 2px solid #f3c46b;
-    outline-offset: 1px;
+    background: var(--ant-color-fill-secondary, #e9edf1);
+    font-weight: 600;
   }
 }
 
 .directory-unassigned-name {
   flex: 1;
   text-align: left;
+}
+
+.directory-unassigned-count {
+  flex: none;
+  color: var(--ant-color-text-tertiary, #7a8794);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.directory-unassigned.is-active .directory-unassigned-count {
+  color: var(--ant-color-text-secondary, #4a5866);
 }
 
 .directory-detail-panel {
@@ -185,9 +183,9 @@
 
 .directory-detail-head {
   padding: 16px 18px 12px;
-  border-bottom: 1px solid #e9edf1;
+  border-bottom: 1px solid var(--ant-color-border-secondary, #e9edf1);
   border-radius: 8px 8px 0 0;
-  background: #f6f8fa;
+  background: var(--ant-color-fill-quaternary, #f6f8fa);
 }
 
 .directory-detail-title-row {
@@ -210,12 +208,41 @@
     font-size: 18px;
     line-height: 26px;
     font-weight: 650;
-    color: #10222a;
+    color: var(--ant-color-text, #10222a);
   }
 }
 
 .directory-tabs {
   padding: 0 18px 18px;
+}
+
+.directory-detail-body {
+  padding: 16px 18px 18px;
+}
+
+.directory-endpoint-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.directory-dept-link.ant-btn {
+  max-width: 100%;
+  height: auto;
+  padding: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.directory-crumb-link.ant-btn {
+  height: auto;
+  padding: 0;
+  font-size: inherit;
+  vertical-align: baseline;
 }
 
 .directory-stats {
@@ -227,15 +254,15 @@
 
 .directory-stat {
   padding: 9px 12px;
-  border: 1px solid #eef1f3;
+  border: 1px solid var(--ant-color-border-secondary, #eef1f3);
   border-radius: 6px;
-  background: #fafbfb;
+  background: var(--ant-color-fill-quaternary, #fafbfb);
 
   span {
     display: flex;
     align-items: center;
     gap: 6px;
-    color: #7a8794;
+    color: var(--ant-color-text-tertiary, #7a8794);
     font-size: 11.5px;
   }
 
@@ -245,11 +272,11 @@
     line-height: 28px;
     font-weight: 650;
     font-variant-numeric: tabular-nums;
-    color: #10222a;
+    color: var(--ant-color-text, #10222a);
 
     small {
       margin-left: 4px;
-      color: #7a8794;
+      color: var(--ant-color-text-tertiary, #7a8794);
       font-size: 12px;
       font-weight: 500;
     }
@@ -264,12 +291,12 @@
   gap: 10px;
   padding: 48px 20px;
   text-align: center;
-  color: #7a8794;
+  color: var(--ant-color-text-tertiary, #7a8794);
 
   b {
     font-size: 14px;
     font-weight: 600;
-    color: #4a5866;
+    color: var(--ant-color-text-secondary, #4a5866);
   }
 
   span {
@@ -297,7 +324,7 @@
 }
 
 .directory-owner-account {
-  color: #7a8794;
+  color: var(--ant-color-text-tertiary, #7a8794);
   font-size: 11px;
   overflow: hidden;
   white-space: nowrap;
@@ -306,18 +333,12 @@
 
 .directory-path-preview {
   padding: 8px 10px;
-  border: 1px dashed #dfe4e8;
+  border: 1px dashed var(--ant-color-border, #dfe4e8);
   border-radius: 6px;
-  background: #fafbfb;
-  color: #4a5866;
+  background: var(--ant-color-fill-quaternary, #fafbfb);
+  color: var(--ant-color-text-secondary, #4a5866);
   font-size: 12.5px;
   line-height: 19px;
-}
-
-@media (max-width: 1280px) {
-  .directory-summary {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 @media (max-width: 1080px) {

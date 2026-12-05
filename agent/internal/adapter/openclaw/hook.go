@@ -91,6 +91,12 @@ func normalize(event BridgeEvent) adapter.RuntimeEvent {
 		if v, ok := ev["senderIsOwner"].(bool); ok {
 			put("sender_is_owner", v)
 		}
+	// 旧版兼容：2026.4.x 没有 before_agent_run，用户输入只能从这些事件观察。
+	// 它们不参与同步门禁，字段缺失时按未观测处理，不能据此推断已阻断。
+	case "before_agent_start", "before_prompt_build":
+		put("prompt", firstString(ev["prompt"]))
+		put("system_prompt", firstString(ev["systemPrompt"]))
+		put("messages", ev["messages"])
 	case "llm_input":
 		put("system_prompt", firstString(ev["systemPrompt"]))
 		put("prompt", firstString(ev["prompt"]))
@@ -129,14 +135,17 @@ func normalize(event BridgeEvent) adapter.RuntimeEvent {
 		put("duration_ms", ev["durationMs"])
 		put("messages", ev["messages"])
 	case "message_received":
+		// 2026.4.x 把 messageId/senderId 放在 metadata 里，channelId 只在
+		// ctx；4.15 的载荷没有 sessionKey/sessionId，无法绑定会话。
+		metadata, _ := ev["metadata"].(map[string]any)
 		put("from", firstString(ev["from"]))
 		put("content", firstString(ev["content"]))
-		put("channel_id", firstString(ev["channelId"]))
-		put("account_id", firstString(ev["accountId"]))
-		put("message_id", firstString(ev["messageId"]))
-		if metadata, ok := ev["metadata"].(map[string]any); ok {
-			put("sender_id", firstString(metadata["senderId"]))
-		}
+		put("channel_id", firstString(ev["channelId"], ctx["channelId"]))
+		put("account_id", firstString(ev["accountId"], ctx["accountId"]))
+		put("conversation_id", firstString(ctx["conversationId"]))
+		put("message_id", firstString(ev["messageId"], metadata["messageId"]))
+		put("sender_id", firstString(metadata["senderId"], ev["senderId"]))
+		put("sender_name", firstString(metadata["senderName"]))
 	case "message_sent":
 		put("to", firstString(ev["to"]))
 		put("content", firstString(ev["content"]))

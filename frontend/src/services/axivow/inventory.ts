@@ -1,5 +1,6 @@
 import { request } from '@umijs/max';
 import type { Endpoint } from '@/services/ant-design-pro/api';
+import { mutationHeaders } from '@/services/axivow/mutations';
 import type {
   DepartmentPathNode,
   EndpointOwner,
@@ -145,5 +146,18 @@ export async function listUnattributedAssetsPage(params: {
   return request('/api/v1/inventory/unattributed', {
     method: 'GET',
     params: { ...params, cursor: params.cursor ?? undefined },
+  });
+}
+
+/**
+ * 永久删除已撤销或已卸载的终端。仍在线/离线的在册终端会被服务端拒绝
+ * （409 endpoint_not_deletable），必须先撤销或卸载。删除会级联清理该终端的
+ * 资产、会话与运行时事件；审计与响应动作历史保留。
+ */
+export async function deleteEndpoint(id: string, reason?: string) {
+  await request<void>(`/api/v1/endpoints/${id}`, {
+    method: 'DELETE',
+    data: reason ? { reason } : {},
+    headers: await mutationHeaders(),
   });
 }

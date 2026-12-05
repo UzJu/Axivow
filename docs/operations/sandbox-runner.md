@@ -61,15 +61,25 @@ client_ca_file: "/etc/axivow/tls/backend-ca.pem"
 docker: "/usr/bin/docker"
 image: "registry.example/axivow/sandbox-runner@sha256:<digest>"
 models_file: "/etc/axivow/models.yaml"
-model_profile: "<anthropic-profile-id>"
+model_profile: "<models.yaml 中 anthropic Profile 的 id>"
 concurrency: 2                # 1–8；省略或 0 使用默认 2，同一进程可并行执行的容器数
 ```
 
-- `model_profile` 必须指向 `models.yaml` 中 `protocol: anthropic` 的可用 Profile；Runner 用它在容器内启动模型 Relay。
+- `model_profile` 必须填写 `models.yaml` 中真实存在的 Profile ID（`profiles[].id`，例如 `model-1793516759643`），且该 Profile 引用的 Provider 必须是 `protocol: anthropic`；Runner 按 `id` 精确匹配 Profile，再用它在容器内启动模型 Relay。`configs/models.yaml` 样例里没有 `default` Profile，因此 `default` 不是有效示例；Profile 名称（`profiles[].name`）和 `default_profile` 也不能替代 ID。找不到 ID 或 Protocol 不是 `anthropic` 时，任务在启动容器前失败（Claude Harness 需要 Anthropic 协议 Profile）。
 - `concurrency` 决定进程内执行槽位数。启动时 Runner 读取 `docker info` 的 `NCPU`/`MemTotal`，要求至少 `concurrency × 1 CPU` 与 `concurrency × 512 MiB`；容量不足或无法读取时启动失败，不会把未知容量当作可用。
 - Runner 启动时执行一次容器对账：只清理带 `axivow.sandbox=true` 标签的残留容器。该节点必须只运行一个 Axivow Runner。
 - 启动命令：`./bin/axivow-sandbox-runner --config /etc/axivow/sandbox-runner.yaml`。
 - 容器内 `AXIVOW_CANARY` 由 Runner 按任务哈希注入，仅用于合成观测；不是运维配置项，不要尝试通过 YAML 或宿主机环境设置。
+
+### 3.1 准备模型 Profile
+
+Runner 不会自动创建模型 Profile。仓库 `configs/models.yaml` 样例当前只包含一个 `openai_compatible` Provider 且没有 `default` Profile，不能直接把样例中的 `default` 当作 `model_profile`；必须先准备 anthropic Profile。准备步骤：
+
+1. 在控制台“系统管理 → 模型配置”或直接编辑 `models_file` 指向的 `models.yaml`，创建一个 `protocol: anthropic` 的 Provider（填写 `base_url`，`secret_file` 使用相对 `models.yaml` 目录的路径且权限仅限属主），再创建一个引用该 Provider 的 Profile。
+2. 记录该 Profile 的 `id`（不是 `name`），填入 Runner YAML 的 `model_profile`。
+3. 确认 Runner 的 `models_file` 指向包含该 Profile 的同一份 `models.yaml`；Runner 只读取自身配置的文件，不会向 Backend 查询模型目录。
+4. 重启 Runner 以重新执行启动校验并刷新 `/healthz` 回显。此后 Runner 每次执行任务前重新读取 `models.yaml`，文件内容哈希变化后新任务使用新配置；`/healthz` 的 `model_profile` 只回显配置值，不证明 Profile 存在或可用，是否可用以任务能否解析 Profile 并调用模型为准。
+5. 通过控制台保存会生成新的 `revision`；直接编辑文件时保持 `revision` 合法（`[A-Za-z0-9][A-Za-z0-9_-]{0,63}`），内容变化即触发重新加载，无需重启，但正在执行的任务继续使用开始时的配置快照。
 
 ## 4. 健康检查
 

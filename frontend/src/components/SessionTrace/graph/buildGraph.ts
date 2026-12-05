@@ -1,3 +1,4 @@
+import { getIntl } from '@umijs/max';
 import { lookupEvent, primaryProfile, selectProfiles } from '../profiles';
 import type {
   BuildGraphResult,
@@ -133,9 +134,7 @@ export function promptExcerpt(
   const text = compactText(value);
   if (!text) return undefined;
   const chars = Array.from(text);
-  return chars.length > limit
-    ? `${chars.slice(0, limit).join('')}…`
-    : text;
+  return chars.length > limit ? `${chars.slice(0, limit).join('')}…` : text;
 }
 
 function declaredPromptState(value: unknown): TurnPromptState | undefined {
@@ -534,7 +533,12 @@ export function buildGraph(
     reason: UnknownEventGroup['reason'],
   ) => {
     unknownEvents.push(event);
-    const name = event.native_event_name || '(未命名事件)';
+    const name =
+      event.native_event_name ||
+      getIntl().formatMessage({
+        id: 'component.sessionTrace.buildGraph.unnamedEvent',
+        defaultMessage: '(未命名事件)',
+      });
     const key = `${reason}\u0000${name}`;
     const existing = unknownGroups.get(key);
     if (existing) {

@@ -6,15 +6,15 @@ Ant Design Pro — React enterprise boilerplate on Umi Max v4, antd v6, ProCompo
 
 ## Commands
 
-`npm start` (dev+mock), `npm run dev` (no mock), `npm run build` (utoopack), `npm run lint` (Biome+tsc), `npm run test` (Jest), `npx antd lint ./src` (antd-specific checks).
+`npm start` (dev+mock), `npm run dev` (no mock), `npm run build` (utoopack), `npm run lint` (Biome+tsc), `npm run test` (Vitest), `npx antd lint ./src` (antd-specific checks).
 
-Other: `npm run openapi` (regenerate `src/services/`), `npm run simple` (**irreversible** — commit first), `npm run biome` (auto-fix), `npm run tsc` (type-check only).
+Other: `npm run openapi` (regenerate the Pro-generated files in `src/services/ant-design-pro/` from `config/oneapi.json`), `npm run simple` (**irreversible** — commit first), `npm run biome` (auto-fix), `npm run tsc` (type-check only).
 
 ## Critical Rules
 
-- **Never edit `src/services/ant-design-pro/`** — auto-generated, regenerate with `npm run openapi`
+- **Never edit the generated files in `src/services/ant-design-pro/`** (`login.ts`, `index.ts`, ...) — auto-generated from `config/oneapi.json`, regenerate with `npm run openapi`. **Exception: `api.ts` in that directory is the hand-written Axivow API client, not generated — never let `npm run openapi` overwrite it.**
 - **Biome only** — no ESLint, no Prettier. Both `npm run lint` and `npx antd lint ./src` must pass before commit
-- **Always `npx antd info <Component>` before writing antd code** — don't guess APIs from memory
+- **Always `npx antd info <Component>` before writing antd code** — don't guess APIs from memory. When the antd MCP is available in-session, `antd_info`/`antd_doc` are equivalent to `npx antd info`; `npx antd lint ./src` must still pass before commit.
 - **`npm run simple` is irreversible** — always commit/branch first
 - **Conventional commits** required (commitlint enforced)
 - **TypeScript strict** · **Node ≥ 22** · **`package-lock.json`** (not yarn/pnpm)
@@ -50,13 +50,13 @@ Other: `npm run openapi` (regenerate `src/services/`), `npm run simple` (**irrev
 
 **Convention files** (`src/`): `app.tsx` (runtime config + `getInitialState`), `access.ts` (permissions), `global.tsx` (side effects), `loading.tsx`, `typings.d.ts`.
 
-**Auth**: `getInitialState()` → `GET /api/currentUser`; 401 → redirect login. `access.ts`: `canAdmin = currentUser.access === 'admin'`. Mock creds: `admin`/`ant.design` or `user`/`ant.design`.
+**Auth**: `getInitialState()` calls `fetchCurrentUser` → `GET /api/v1/auth/me`; 401 → redirect login. `access.ts` derives capabilities from `currentUser.permissions` (permission strings such as `users:read`, `policies:publish_block`); there is no `currentUser.access === 'admin'`. Login submits to `/api/v1/auth/login`. Write requests carry an in-memory CSRF token (`X-CSRF-Token`, re-fetched from `/auth/me` after a full reload; see `src/services/ant-design-pro/api.ts`). The `admin`/`ant.design` mock credentials belong to the upstream Pro template only and do not apply to Axivow login.
 
-**State**: `useModel('filename')` for global hooks (`src/models/`). `useModel('@@initialState')` for currentUser/settings. ProTable `request` prop for most data loading. `@tanstack/react-query` for complex server state.
+**State**: only `useModel('@@initialState')` is used today (currentUser/settings); there is no `src/models/`. If a `src/models/` directory is added later, document its conventions then. ProTable `request` prop for most data loading. `@tanstack/react-query` for complex server state.
 
 **Styling priority**: Tailwind CSS v4 (layout) → antd-style v4 / `createStyles` (theme tokens) → CSS Modules → Less (legacy only).
 
-**Request**: built-in `request` from `@umijs/max`, configured in `src/requestErrorConfig.ts`. Per-page `service.ts` for non-generated APIs.
+**Request**: built-in `request` from `@umijs/max`, configured in `src/requestErrorConfig.ts`. Cross-page/domain APIs live in `src/services/axivow/`; only one-off requests private to a single page may go in that page's `service.ts`. The boundary between generated files and the hand-written `api.ts` is defined under Critical Rules.
 
 **i18n**: 8 locales in `src/locales/`. `useIntl().formatMessage({ id, defaultMessage })`.
 
@@ -86,6 +86,8 @@ Run `/antd` in Claude Code for any antd-related work. It provides access to `@an
 Each page dir: `index.tsx`, optional `service.ts`, `_mock.ts`, `data.d.ts`, style files. Keep page-specific code with the page.
 
 # CLAUDE.md
+
+> 与用户全局 `~/.claude/CLAUDE.md` 冲突时，以全局沟通规则和项目根 `CLAUDE.md` 为准，本节仅作实现纪律参考。
 
 Behavioral guidelines to reduce common LLM coding mistakes. Merge with project-specific instructions as needed.
 

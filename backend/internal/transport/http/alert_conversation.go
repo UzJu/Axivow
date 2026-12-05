@@ -107,7 +107,7 @@ func (s *server) handleGetAlertConversation(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	sensitive := identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive)
+	sensitive := p.hasPermission(identity.PermRuntimeReadSensitive)
 	result := conversation.Project(conversation.Options{
 		SessionID:  sess.ID,
 		Product:    sess.AgentProduct,

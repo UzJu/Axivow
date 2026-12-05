@@ -1,8 +1,8 @@
-import { useModel } from '@umijs/max';
+import { useIntl, useModel } from '@umijs/max';
 import { Alert, Flex, Tabs, Typography } from 'antd';
 import { useState } from 'react';
-import type { SessionTrace } from '@/services/axivow/runtime';
 import DetectionFindings from '@/pages/runtime/detection-findings';
+import type { SessionTrace } from '@/services/axivow/runtime';
 import type { SessionPageItem } from '../types';
 import SessionMemoryCompact from './SessionMemoryCompact';
 import SessionRiskCompact from './SessionRiskCompact';
@@ -32,6 +32,7 @@ export default function SessionInspector({
   onTabChange,
   onNavigatePolicy,
 }: Props) {
+  const intl = useIntl();
   const [innerTab, setInnerTab] = useState<SessionInspectorTab>('risk');
   const currentTab = activeTab ?? innerTab;
   const { initialState } = useModel('@@initialState');
@@ -51,8 +52,15 @@ export default function SessionInspector({
     <Alert
       type="warning"
       showIcon
-      title="没有查看研判结论的权限"
-      description="需要 runtime:judgment_read。权限不足时不会渲染为空或伪造结论。"
+      title={intl.formatMessage({
+        id: 'pages.runtime.sessions.inspector.permissionTitle',
+        defaultMessage: '没有查看研判结论的权限',
+      })}
+      description={intl.formatMessage({
+        id: 'pages.runtime.sessions.inspector.permissionDescription',
+        defaultMessage:
+          '需要 runtime:judgment_read。权限不足时不会渲染为空或伪造结论。',
+      })}
     />
   );
 
@@ -64,11 +72,18 @@ export default function SessionInspector({
             nativeSessionId,
           )}`}
         >
-          查看相关告警{alertTotal ? ` · ${alertTotal}` : ''}
+          {intl.formatMessage({
+            id: 'pages.runtime.sessions.inspector.relatedAlerts',
+            defaultMessage: '查看相关告警',
+          })}
+          {alertTotal ? ` · ${alertTotal}` : ''}
         </Typography.Link>
       ) : (
         <Typography.Text type="secondary">
-          该会话未上报原生 session ID，无法关联告警。
+          {intl.formatMessage({
+            id: 'pages.runtime.sessions.inspector.noNativeSessionId',
+            defaultMessage: '该会话未上报原生 session ID，无法关联告警。',
+          })}
         </Typography.Text>
       )}
       <SessionRiskCompact
@@ -83,7 +98,10 @@ export default function SessionInspector({
   const detectionTab = canReadJudgment ? (
     <Flex vertical gap={10}>
       <Typography.Title level={5} style={{ margin: 0 }}>
-        AI 语义检测结论
+        {intl.formatMessage({
+          id: 'pages.runtime.sessions.inspector.detectionTitle',
+          defaultMessage: 'AI 语义检测结论',
+        })}
       </Typography.Title>
       <DetectionFindings
         sessionId={trace.session.id}
@@ -110,9 +128,30 @@ export default function SessionInspector({
       activeKey={currentTab}
       onChange={changeTab}
       items={[
-        { key: 'risk', label: '风险', children: riskTab },
-        { key: 'detection', label: '检测', children: detectionTab },
-        { key: 'memory', label: '记忆', children: memoryTab },
+        {
+          key: 'risk',
+          label: intl.formatMessage({
+            id: 'pages.runtime.sessions.inspector.tab.risk',
+            defaultMessage: '风险',
+          }),
+          children: riskTab,
+        },
+        {
+          key: 'detection',
+          label: intl.formatMessage({
+            id: 'pages.runtime.sessions.inspector.tab.detection',
+            defaultMessage: '检测',
+          }),
+          children: detectionTab,
+        },
+        {
+          key: 'memory',
+          label: intl.formatMessage({
+            id: 'pages.runtime.sessions.inspector.tab.memory',
+            defaultMessage: '记忆',
+          }),
+          children: memoryTab,
+        },
       ]}
     />
   );

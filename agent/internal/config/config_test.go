@@ -1191,3 +1191,31 @@ func TestSampleAgentConfigLoads(t *testing.T) {
 		t.Fatalf("示例配置 configs/agent.yaml 校验失败: %v", err)
 	}
 }
+
+// TestEgressVerifiedDefaultsOn 确认出口控制能力随安装/升级默认可用，不需要
+// 用户手动写入 verified；显式 false 仍可回退到 pending_review。
+func TestEgressVerifiedDefaultsOn(t *testing.T) {
+	if !(EgressConfig{}).VerifiedEnabled() {
+		t.Fatal("未配置 runtime.egress.verified 时应默认启用出口控制")
+	}
+	disabled := false
+	if (EgressConfig{Verified: &disabled}).VerifiedEnabled() {
+		t.Fatal("显式 verified: false 应保持 pending_review")
+	}
+	enabled := true
+	if !(EgressConfig{Verified: &enabled}).VerifiedEnabled() {
+		t.Fatal("显式 verified: true 应启用出口控制")
+	}
+}
+
+// TestLoadEgressVerifiedDefault 确认 YAML 省略 verified 时按启用处理。
+func TestLoadEgressVerifiedDefault(t *testing.T) {
+	body := minimalYAML + "runtime:\n  egress:\n    enabled: false\n"
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("加载配置: %v", err)
+	}
+	if !cfg.Runtime.Egress.VerifiedEnabled() {
+		t.Fatal("省略 verified 时能力应为 supported")
+	}
+}

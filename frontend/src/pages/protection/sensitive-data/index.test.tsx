@@ -186,6 +186,7 @@ describe('SensitiveProtectionPage', () => {
       .element(page.getByRole('tab', { name: '运行规则 0' }))
       .toBeVisible();
     await expect.element(page.getByText('暂无运行规则')).toBeVisible();
+    await page.getByRole('img', { name: '空规则说明' }).hover();
     await expect.element(page.getByText(/不会拦截/)).toBeVisible();
     await expect.element(page.getByText('Agent 已同步 2/2')).toBeVisible();
     await expect.element(page.getByText('与已发布版本一致')).toBeVisible();

@@ -1,9 +1,9 @@
 import { AlertOutlined, RadarChartOutlined } from '@ant-design/icons';
+import { getLocale, useIntl } from '@umijs/max';
 import { Button, Drawer, Flex, Space, Tag, Typography } from 'antd';
 import { useState } from 'react';
-import type { PolicyDecision } from '@/services/axivow/runtime';
-import type { SessionTrace } from '@/services/axivow/runtime';
 import SessionAiRisk from '@/pages/runtime/session-detail/ai-risk';
+import type { PolicyDecision, SessionTrace } from '@/services/axivow/runtime';
 import type { SessionPageItem } from '../types';
 
 type Props = {
@@ -17,7 +17,7 @@ function compactTime(value?: string) {
   if (!value) return '—';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString('zh-CN', {
+  return date.toLocaleString(getLocale(), {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
@@ -33,16 +33,25 @@ function actionColor(action: string) {
 }
 
 function PolicyRow({ decision }: { decision: PolicyDecision }) {
+  const intl = useIntl();
   return (
     <div className="session-risk-compact__policy">
       <Tag color={actionColor(decision.action)}>{decision.action}</Tag>
       <div className="session-risk-compact__policy-main">
-        <b>{decision.rule_id || '未上报规则'}</b>
+        <b>
+          {decision.rule_id ||
+            intl.formatMessage({
+              id: 'pages.runtime.sessions.riskCompact.ruleNotReported',
+              defaultMessage: '未上报规则',
+            })}
+        </b>
         <span>
-          {decision.control_point || '控制点未上报'}
-          {decision.execution_status
-            ? ` · ${decision.execution_status}`
-            : ''}
+          {decision.control_point ||
+            intl.formatMessage({
+              id: 'pages.runtime.sessions.riskCompact.controlPointNotReported',
+              defaultMessage: '控制点未上报',
+            })}
+          {decision.execution_status ? ` · ${decision.execution_status}` : ''}
         </span>
       </div>
       <span className="session-risk-compact__time">
@@ -62,6 +71,7 @@ export default function SessionRiskCompact({
   canReadJudgment,
   onNavigatePolicy,
 }: Props) {
+  const intl = useIntl();
   const [aiOpen, setAiOpen] = useState(false);
   const decisions = trace.policy_decisions.slice(0, 5);
   const total = trace.policy_decisions.length;
@@ -70,32 +80,61 @@ export default function SessionRiskCompact({
     <Flex vertical gap={10} className="session-risk-compact">
       <div className="session-risk-compact__stats">
         <div className="session-risk-compact__stat">
-          <span>运行时风险</span>
+          <span>
+            {intl.formatMessage({
+              id: 'pages.runtime.sessions.riskCompact.runtimeRisk',
+              defaultMessage: '运行时风险',
+            })}
+          </span>
           <strong>{session?.risk_count ?? '—'}</strong>
         </div>
         <div className="session-risk-compact__stat">
-          <span>实际阻断</span>
+          <span>
+            {intl.formatMessage({
+              id: 'pages.runtime.sessions.riskCompact.actualBlocked',
+              defaultMessage: '实际阻断',
+            })}
+          </span>
           <strong>{session?.blocked_count ?? '—'}</strong>
         </div>
         <div className="session-risk-compact__stat">
-          <span>覆盖缺口</span>
+          <span>
+            {intl.formatMessage({
+              id: 'pages.runtime.sessions.riskCompact.coverageGaps',
+              defaultMessage: '覆盖缺口',
+            })}
+          </span>
           <strong>{session?.coverage_gap_count ?? '—'}</strong>
         </div>
         <div className="session-risk-compact__stat">
-          <span>策略判定</span>
+          <span>
+            {intl.formatMessage({
+              id: 'pages.runtime.sessions.riskCompact.policyJudgments',
+              defaultMessage: '策略判定',
+            })}
+          </span>
           <strong>{total}</strong>
         </div>
       </div>
 
       <div>
         <div className="session-risk-compact__head">
-          <Typography.Text type="secondary" className="session-risk-compact__label">
-            最近策略判定
+          <Typography.Text
+            type="secondary"
+            className="session-risk-compact__label"
+          >
+            {intl.formatMessage({
+              id: 'pages.runtime.sessions.riskCompact.recentJudgments',
+              defaultMessage: '最近策略判定',
+            })}
           </Typography.Text>
           <Space size={4}>
             {onNavigatePolicy ? (
               <Button size="small" type="link" onClick={onNavigatePolicy}>
-                全部策略
+                {intl.formatMessage({
+                  id: 'pages.runtime.sessions.riskCompact.allPolicies',
+                  defaultMessage: '全部策略',
+                })}
               </Button>
             ) : null}
             {canReadJudgment ? (
@@ -105,7 +144,10 @@ export default function SessionRiskCompact({
                 type="link"
                 onClick={() => setAiOpen(true)}
               >
-                AI 研判
+                {intl.formatMessage({
+                  id: 'pages.runtime.sessions.riskCompact.aiJudgment',
+                  defaultMessage: 'AI 研判',
+                })}
               </Button>
             ) : null}
           </Space>
@@ -121,19 +163,29 @@ export default function SessionRiskCompact({
           </div>
         ) : (
           <Typography.Text type="secondary">
-            该会话没有策略判定记录。
+            {intl.formatMessage({
+              id: 'pages.runtime.sessions.riskCompact.noJudgments',
+              defaultMessage: '该会话没有策略判定记录。',
+            })}
           </Typography.Text>
         )}
       </div>
 
       {!canReadJudgment ? (
         <div className="session-risk-compact__permission">
-          <AlertOutlined /> 没有 AI 研判权限（runtime:judgment_read）
+          <AlertOutlined />{' '}
+          {intl.formatMessage({
+            id: 'pages.runtime.sessions.riskCompact.noJudgmentPermission',
+            defaultMessage: '没有 AI 研判权限（runtime:judgment_read）',
+          })}
         </div>
       ) : null}
 
       <Drawer
-        title="AI 研判"
+        title={intl.formatMessage({
+          id: 'pages.runtime.sessions.riskCompact.aiJudgment',
+          defaultMessage: 'AI 研判',
+        })}
         open={aiOpen}
         onClose={() => setAiOpen(false)}
         size={720}

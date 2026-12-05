@@ -1,3 +1,4 @@
+import { useIntl } from '@umijs/max';
 import { Input, Select, Space, Tag } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { productNames } from '@/components/AIInventory/model';
@@ -14,25 +15,68 @@ type Props = {
   onChange: (patch: Partial<SessionBrowserState>) => void;
 };
 
-const QUICK_FILTERS: Array<{ value: SessionQuickFilter; label: string }> = [
-  { value: 'all', label: '全部' },
-  { value: 'active', label: '进行中' },
-  { value: 'ended', label: '已结束' },
-  { value: 'risk', label: '有风险' },
-  { value: 'gap', label: '有缺口' },
-];
-
-const ORDER_OPTIONS = [
-  { value: 'recent', label: '最近活动' },
-  { value: 'oldest', label: '最早活动' },
-];
-
 /** 搜索输入本地保留，300ms 防抖后才写入服务端查询条件。 */
 export default function SessionFilters({ state, onChange }: Props) {
+  const intl = useIntl();
   const [query, setQuery] = useState(state.q);
   const queryRef = useRef(state.q);
   const timerRef = useRef<number | undefined>(undefined);
   const onChangeRef = useRef(onChange);
+
+  const quickFilters: Array<{ value: SessionQuickFilter; label: string }> = [
+    {
+      value: 'all',
+      label: intl.formatMessage({
+        id: 'pages.runtime.sessions.filters.quick.all',
+        defaultMessage: '全部',
+      }),
+    },
+    {
+      value: 'active',
+      label: intl.formatMessage({
+        id: 'pages.runtime.sessions.filters.quick.active',
+        defaultMessage: '进行中',
+      }),
+    },
+    {
+      value: 'ended',
+      label: intl.formatMessage({
+        id: 'pages.runtime.sessions.filters.quick.ended',
+        defaultMessage: '已结束',
+      }),
+    },
+    {
+      value: 'risk',
+      label: intl.formatMessage({
+        id: 'pages.runtime.sessions.filters.quick.risk',
+        defaultMessage: '有风险',
+      }),
+    },
+    {
+      value: 'gap',
+      label: intl.formatMessage({
+        id: 'pages.runtime.sessions.filters.quick.gap',
+        defaultMessage: '有缺口',
+      }),
+    },
+  ];
+
+  const orderOptions = [
+    {
+      value: 'recent',
+      label: intl.formatMessage({
+        id: 'pages.runtime.sessions.filters.order.recent',
+        defaultMessage: '最近活动',
+      }),
+    },
+    {
+      value: 'oldest',
+      label: intl.formatMessage({
+        id: 'pages.runtime.sessions.filters.order.oldest',
+        defaultMessage: '最早活动',
+      }),
+    },
+  ];
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -83,8 +127,14 @@ export default function SessionFilters({ state, onChange }: Props) {
     <div className="session-browser-filters">
       <Input.Search
         allowClear
-        aria-label="搜索会话"
-        placeholder="搜索标题、会话 ID、终端或用户"
+        aria-label={intl.formatMessage({
+          id: 'pages.runtime.sessions.filters.searchLabel',
+          defaultMessage: '搜索会话',
+        })}
+        placeholder={intl.formatMessage({
+          id: 'pages.runtime.sessions.filters.searchPlaceholder',
+          defaultMessage: '搜索标题、会话 ID、终端或用户',
+        })}
         value={query}
         onChange={(event) => handleQueryChange(event.target.value)}
         onSearch={(value) => commit(value)}
@@ -93,8 +143,14 @@ export default function SessionFilters({ state, onChange }: Props) {
       <div className="session-browser-filters-row">
         <Select
           allowClear
-          aria-label="Agent 产品"
-          placeholder="全部 Agent 产品"
+          aria-label={intl.formatMessage({
+            id: 'pages.runtime.sessions.filters.productLabel',
+            defaultMessage: 'Agent 产品',
+          })}
+          placeholder={intl.formatMessage({
+            id: 'pages.runtime.sessions.filters.productPlaceholder',
+            defaultMessage: '全部 Agent 产品',
+          })}
           showSearch={{ optionFilterProp: 'label' }}
           value={state.product || undefined}
           options={productOptions}
@@ -102,16 +158,19 @@ export default function SessionFilters({ state, onChange }: Props) {
           style={{ flex: 1, minWidth: 150 }}
         />
         <Select
-          aria-label="排序"
+          aria-label={intl.formatMessage({
+            id: 'pages.runtime.sessions.filters.orderLabel',
+            defaultMessage: '排序',
+          })}
           value={state.order}
-          options={ORDER_OPTIONS}
+          options={orderOptions}
           onChange={(value) => onChange({ order: value })}
           style={{ width: 118 }}
         />
       </div>
 
       <Space className="session-browser-chips" size={[4, 6]} wrap>
-        {QUICK_FILTERS.map((filter) => (
+        {quickFilters.map((filter) => (
           <Tag.CheckableTag
             key={filter.value}
             checked={activeChip === filter.value}
@@ -126,7 +185,13 @@ export default function SessionFilters({ state, onChange }: Props) {
             closable
             onClose={() => onChange({ endpoint: '' })}
           >
-            终端 {shortId(state.endpoint)}
+            {intl.formatMessage(
+              {
+                id: 'pages.runtime.sessions.filters.endpointChip',
+                defaultMessage: '终端 {id}',
+              },
+              { id: shortId(state.endpoint) },
+            )}
           </Tag>
         ) : null}
         {state.user ? (
@@ -135,7 +200,13 @@ export default function SessionFilters({ state, onChange }: Props) {
             closable
             onClose={() => onChange({ user: '' })}
           >
-            用户 {state.user}
+            {intl.formatMessage(
+              {
+                id: 'pages.runtime.sessions.filters.userChip',
+                defaultMessage: '用户 {user}',
+              },
+              { user: state.user },
+            )}
           </Tag>
         ) : null}
       </Space>

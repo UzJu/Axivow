@@ -292,7 +292,7 @@ v1.1 在现有 TraceProfile 的 `EventSemantics` 上增加 `MessageRole`，不�
 
 - `frontend/src/services/axivow/runtime.ts` 增加 `getSessionConversation(sessionId, cursor, limit)` 与类型。
 - 会话切换时并行请求 trace 与 conversation；`/stream` 事件到达后重拉当前 turn 页。
-- 不修改 `src/services/ant-design-pro/`（自动生成目录）。
+- `login.ts`、`index.ts` 等生成文件不得手改；`api.ts` 是手写 Axivow 客户端例外，不得被 `npm run openapi` 覆盖。
 
 ### 8.3 列表与图
 

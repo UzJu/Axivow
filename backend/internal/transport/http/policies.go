@@ -117,7 +117,7 @@ func (s *server) handlePublishPolicy(w http.ResponseWriter, r *http.Request) {
 	if mode == policy.ModeBlock {
 		required = identity.PermPoliciesPublishBlock
 	}
-	if !identity.HasPermission(p.User.Role, required) {
+	if !p.hasPermission(required) {
 		writeError(w, r, http.StatusForbidden, "forbidden", "没有发布该模式的权限")
 		return
 	}

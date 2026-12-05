@@ -1,6 +1,6 @@
 import { SafetyCertificateOutlined } from '@ant-design/icons';
 import { ProCard, ProDescriptions } from '@ant-design/pro-components';
-import { useModel, useParams } from '@umijs/max';
+import { useIntl, useModel, useParams } from '@umijs/max';
 import {
   Alert,
   App,
@@ -48,6 +48,7 @@ const statusColor: Record<string, string> = {
 };
 
 export default function PolicyDetailPage() {
+  const intl = useIntl();
   const { id } = useParams<{ id: string }>();
   const { message } = App.useApp();
   const { initialState } = useModel('@@initialState');
@@ -72,9 +73,16 @@ export default function PolicyDetailPage() {
         setRollbackTo(p.current_revision > 0 ? p.current_revision : null);
       })
       .catch((err) =>
-        setError(err instanceof Error ? err.message : '加载策略失败'),
+        setError(
+          err instanceof Error
+            ? err.message
+            : intl.formatMessage({
+                id: 'pages.policies.loadFailed',
+                defaultMessage: '加载策略失败',
+              }),
+        ),
       );
-  }, [id]);
+  }, [id, intl]);
 
   const saveRevision = async () => {
     if (!id || !policy) return;
@@ -84,9 +92,24 @@ export default function PolicyDetailPage() {
       const rev = await putPolicyRevision(id, next, yaml);
       setRevision(rev);
       setPolicy({ ...policy, current_revision: next });
-      message.success(`已保存版本 ${rev.revision}（${rev.hash.slice(0, 8)}）`);
+      message.success(
+        intl.formatMessage(
+          {
+            id: 'pages.policies.savedRevision',
+            defaultMessage: '已保存版本 {revision}（{hash}）',
+          },
+          { revision: rev.revision, hash: rev.hash.slice(0, 8) },
+        ),
+      );
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '保存失败');
+      message.error(
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.policies.saveFailed',
+              defaultMessage: '保存失败',
+            }),
+      );
     } finally {
       setBusy(false);
     }
@@ -94,7 +117,12 @@ export default function PolicyDetailPage() {
 
   const publish = async (mode: 'observe' | 'block') => {
     if (!id || !revision) {
-      message.warning('请先保存一个版本');
+      message.warning(
+        intl.formatMessage({
+          id: 'pages.policies.saveFirst',
+          defaultMessage: '请先保存一个版本',
+        }),
+      );
       return;
     }
     setBusy(true);
@@ -102,10 +130,27 @@ export default function PolicyDetailPage() {
       const updated = await publishPolicy(id, mode, revision.hash);
       setPolicy(updated);
       message.success(
-        mode === 'block' ? '已发布拦截策略' : '已发布观察策略',
+        intl.formatMessage(
+          mode === 'block'
+            ? {
+                id: 'pages.policies.publishedBlock',
+                defaultMessage: '已发布拦截策略',
+              }
+            : {
+                id: 'pages.policies.publishedObserve',
+                defaultMessage: '已发布观察策略',
+              },
+        ),
       );
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '发布失败');
+      message.error(
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.policies.publishFailed',
+              defaultMessage: '发布失败',
+            }),
+      );
     } finally {
       setBusy(false);
     }
@@ -118,9 +163,24 @@ export default function PolicyDetailPage() {
       const rev = await rollbackPolicy(id, rollbackTo);
       setRevision(rev);
       setYaml(rev.policy_yaml);
-      message.success(`已回滚并生成版本 ${rev.revision}`);
+      message.success(
+        intl.formatMessage(
+          {
+            id: 'pages.policies.rolledBack',
+            defaultMessage: '已回滚并生成版本 {revision}',
+          },
+          { revision: rev.revision },
+        ),
+      );
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '回滚失败');
+      message.error(
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.policies.rollbackFailed',
+              defaultMessage: '回滚失败',
+            }),
+      );
     } finally {
       setBusy(false);
     }
@@ -138,7 +198,17 @@ export default function PolicyDetailPage() {
           subtitle={
             <Space size={8}>
               <Tag color={policy.mode === 'block' ? 'red' : 'blue'}>
-                {policy.mode === 'block' ? '拦截' : '观察'}
+                {intl.formatMessage(
+                  policy.mode === 'block'
+                    ? {
+                        id: 'pages.policies.modeBlock',
+                        defaultMessage: '拦截',
+                      }
+                    : {
+                        id: 'pages.policies.modeObserve',
+                        defaultMessage: '观察',
+                      },
+                )}
               </Tag>
               <Tag color={statusColor[policy.status] ?? 'default'}>
                 {policy.status}
@@ -153,39 +223,75 @@ export default function PolicyDetailPage() {
           dataSource={policy}
           columns={[
             {
-              title: '模式',
+              title: intl.formatMessage({
+                id: 'pages.policies.mode',
+                defaultMessage: '模式',
+              }),
               dataIndex: 'mode',
               render: (_, r) => (
                 <Tag color={r.mode === 'block' ? 'red' : 'blue'}>
-                  {r.mode === 'block' ? '拦截' : '观察'}
+                  {intl.formatMessage(
+                    r.mode === 'block'
+                      ? {
+                          id: 'pages.policies.modeBlock',
+                          defaultMessage: '拦截',
+                        }
+                      : {
+                          id: 'pages.policies.modeObserve',
+                          defaultMessage: '观察',
+                        },
+                  )}
                 </Tag>
               ),
             },
             {
-              title: '状态',
+              title: intl.formatMessage({
+                id: 'pages.policies.status',
+                defaultMessage: '状态',
+              }),
               dataIndex: 'status',
               render: (_, r) => (
                 <Tag color={statusColor[r.status] ?? 'default'}>{r.status}</Tag>
               ),
             },
-            { title: '当前版本', dataIndex: 'current_revision' },
+            {
+              title: intl.formatMessage({
+                id: 'pages.policies.currentRevision',
+                defaultMessage: '当前版本',
+              }),
+              dataIndex: 'current_revision',
+            },
           ]}
         />
         <Typography.Paragraph type="secondary" style={{ marginTop: 12 }}>
-          观察只记录、不改变行为；拦截
-          仅在客户端实际支持的同步控制点执行。发布后 Agent
-          需确认并应用，未确认不显示为已生效。
+          {intl.formatMessage({
+            id: 'pages.policies.modeNote',
+            defaultMessage:
+              '观察只记录、不改变行为；拦截 仅在客户端实际支持的同步控制点执行。发布后 Agent 需确认并应用，未确认不显示为已生效。',
+          })}
         </Typography.Paragraph>
       </ProCard>
 
       <ProCard
-        title="策略 YAML"
+        title={intl.formatMessage({
+          id: 'pages.policies.yamlTitle',
+          defaultMessage: '策略 YAML',
+        })}
         variant="outlined"
         style={{ marginTop: 16 }}
         extra={
           revision ? (
             <Typography.Text type="secondary">
-              当前版本 {revision.revision} · {revision.hash.slice(0, 8)}
+              {intl.formatMessage(
+                {
+                  id: 'pages.policies.currentRevisionInfo',
+                  defaultMessage: '当前版本 {revision} · {hash}',
+                },
+                {
+                  revision: revision.revision,
+                  hash: revision.hash.slice(0, 8),
+                },
+              )}
             </Typography.Text>
           ) : null
         }
@@ -205,14 +311,20 @@ export default function PolicyDetailPage() {
             loading={busy}
             disabled={!canDraft}
           >
-            保存为新版本
+            {intl.formatMessage({
+              id: 'pages.policies.saveAsNew',
+              defaultMessage: '保存为新版本',
+            })}
           </Button>
           <Button
             onClick={() => publish('observe')}
             loading={busy}
             disabled={!canPublishObserve}
           >
-            发布观察
+            {intl.formatMessage({
+              id: 'pages.policies.publishObserve',
+              defaultMessage: '发布观察',
+            })}
           </Button>
           <Button
             danger
@@ -220,7 +332,10 @@ export default function PolicyDetailPage() {
             loading={busy}
             disabled={!canPublishBlock}
           >
-            发布拦截
+            {intl.formatMessage({
+              id: 'pages.policies.publishBlock',
+              defaultMessage: '发布拦截',
+            })}
           </Button>
           {canRollback && (
             <>
@@ -228,14 +343,20 @@ export default function PolicyDetailPage() {
                 min={1}
                 value={rollbackTo ?? undefined}
                 onChange={setRollbackTo}
-                placeholder="版本号"
+                placeholder={intl.formatMessage({
+                  id: 'pages.policies.revisionPlaceholder',
+                  defaultMessage: '版本号',
+                })}
               />
               <Button
                 onClick={rollback}
                 loading={busy}
                 disabled={rollbackTo == null}
               >
-                回滚到该版本
+                {intl.formatMessage({
+                  id: 'pages.policies.rollbackTo',
+                  defaultMessage: '回滚到该版本',
+                })}
               </Button>
             </>
           )}

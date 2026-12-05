@@ -1,4 +1,5 @@
 import { DatabaseOutlined, ReloadOutlined } from '@ant-design/icons';
+import { getIntl, useIntl } from '@umijs/max';
 import {
   Alert,
   App,
@@ -36,14 +37,16 @@ import {
 } from '@/services/axivow/session-memory';
 import SessionMemorySummaryView from './summary';
 
-const memoryKeyKindLabels: Record<string, string> = {
-  user_goal: '用户目标',
-  constraint: '约束',
-  deny: '拒绝/阻断',
-  sensitive: '敏感数据',
-  high_risk: '高风险',
-  tool_error: '工具错误',
-};
+function memoryKeyKindLabels(): Record<string, string> {
+  return {
+    user_goal: msg('memory.kind.userGoal', '用户目标'),
+    constraint: msg('memory.kind.constraint', '约束'),
+    deny: msg('memory.kind.deny', '拒绝/阻断'),
+    sensitive: msg('memory.kind.sensitive', '敏感数据'),
+    high_risk: msg('memory.kind.highRisk', '高风险'),
+    tool_error: msg('memory.kind.toolError', '工具错误'),
+  };
+}
 
 const memoryKeyKindTones: Record<string, string> = {
   user_goal: 'blue',
@@ -56,24 +59,24 @@ const memoryKeyKindTones: Record<string, string> = {
 
 /** 关键事件类型中文表达；未知值原样展示，不推断含义。 */
 export function memoryKeyKindLabel(kind?: string): string {
-  if (!kind) return '未上报';
-  return memoryKeyKindLabels[kind] ?? kind;
+  if (!kind) return msg('common.notReported', '未上报');
+  return memoryKeyKindLabels()[kind] ?? kind;
 }
 
 export function memoryStatusLabel(status?: string): string {
   switch (status) {
     case 'ready':
-      return '就绪';
+      return msg('memory.status.ready', '就绪');
     case 'partial':
-      return '部分覆盖';
+      return msg('memory.status.partial', '部分覆盖');
     case 'degraded':
-      return '降级';
+      return msg('memory.status.degraded', '降级');
     case 'pending':
-      return '未构建';
+      return msg('memory.status.pending', '未构建');
     case '':
-      return '未上报';
+      return msg('common.notReported', '未上报');
     default:
-      return status ?? '未上报';
+      return status ?? msg('common.notReported', '未上报');
   }
 }
 
@@ -82,13 +85,13 @@ export function summarySourceLabel(
 ): string {
   switch (source) {
     case 'none':
-      return '无摘要';
+      return msg('memory.summarySource.none', '无摘要');
     case 'digest':
-      return '确定性摘要';
+      return msg('memory.summarySource.digest', '确定性摘要');
     case 'model':
-      return '模型摘要';
+      return msg('memory.summarySource.model', '模型摘要');
     default:
-      return '未上报';
+      return msg('common.notReported', '未上报');
   }
 }
 
@@ -98,15 +101,15 @@ export function memorySeverityMeta(
 ): { color: string; label: string } | null {
   switch (severity) {
     case 'critical':
-      return { color: 'red', label: '严重' };
+      return { color: 'red', label: msg('memory.severity.critical', '严重') };
     case 'high':
-      return { color: 'red', label: '高' };
+      return { color: 'red', label: msg('memory.severity.high', '高') };
     case 'medium':
-      return { color: 'orange', label: '中' };
+      return { color: 'orange', label: msg('memory.severity.medium', '中') };
     case 'low':
-      return { color: 'gold', label: '低' };
+      return { color: 'gold', label: msg('memory.severity.low', '低') };
     case 'info':
-      return { color: 'blue', label: '提示' };
+      return { color: 'blue', label: msg('memory.severity.info', '提示') };
     case undefined:
     case '':
       return null;
@@ -123,22 +126,36 @@ export function coverageRatioLabel(
   if (events_selected !== null && events_total !== null) {
     return `${events_selected} / ${events_total}`;
   }
-  if (events_selected !== null) return `已覆盖 ${events_selected}，总数未上报`;
-  if (events_total !== null) return `总数 ${events_total}，覆盖未上报`;
-  return '未上报';
+  if (events_selected !== null)
+    return msg(
+      'memory.coverage.selectedOnly',
+      '已覆盖 {selected}，总数未上报',
+      {
+        selected: events_selected,
+      },
+    );
+  if (events_total !== null)
+    return msg('memory.coverage.totalOnly', '总数 {total}，覆盖未上报', {
+      total: events_total,
+    });
+  return msg('common.notReported', '未上报');
 }
 
 /** 空数组表示后端没有报告缺项，不写成“无缺失”，避免冒充覆盖完整。 */
 export function coverageListText(items: readonly string[]): string {
-  return items.length ? items.join('、') : '未上报';
+  return items.length
+    ? items.join(msg('common.listSeparator', '、'))
+    : msg('common.notReported', '未上报');
 }
 
 export function eventsPurgedLabel(
   purged: SessionMemoryCoverage['events_purged'],
 ): { color: string; label: string } {
-  if (purged === true) return { color: 'red', label: '已清理' };
-  if (purged === false) return { color: 'default', label: '未清理' };
-  return { color: 'default', label: '未上报' };
+  if (purged === true)
+    return { color: 'red', label: msg('memory.purged.yes', '已清理') };
+  if (purged === false)
+    return { color: 'default', label: msg('memory.purged.no', '未清理') };
+  return { color: 'default', label: msg('common.notReported', '未上报') };
 }
 
 function digestValueNode(value: unknown): ReactNode {
@@ -165,7 +182,11 @@ function digestValueNode(value: unknown): ReactNode {
 
 function excerptNode(excerpt?: string) {
   if (!excerpt) {
-    return <Typography.Text type="secondary">未提供摘录</Typography.Text>;
+    return (
+      <Typography.Text type="secondary">
+        {msg('memory.noExcerpt', '未提供摘录')}
+      </Typography.Text>
+    );
   }
   return (
     <Typography.Paragraph
@@ -207,7 +228,7 @@ function requestFailure(cause: unknown): LoadFailure {
     error?.response?.data?.message ??
     error?.data?.message ??
     error?.message ??
-    '读取会话记忆失败';
+    msg('memory.loadFailed', '读取会话记忆失败');
   return {
     message,
     code,
@@ -224,7 +245,11 @@ function eventErrorText(cause: unknown): string {
   const error = cause as
     | { message?: string; response?: { data?: { message?: string } } }
     | undefined;
-  return error?.response?.data?.message ?? error?.message ?? '读取会话事件失败';
+  return (
+    error?.response?.data?.message ??
+    error?.message ??
+    msg('memory.eventLoadFailed', '读取会话事件失败')
+  );
 }
 
 function eventLinkNode(
@@ -232,11 +257,15 @@ function eventLinkNode(
   onOpen: (id: string) => void,
 ) {
   if (!eventId) {
-    return <Typography.Text type="secondary">未上报</Typography.Text>;
+    return (
+      <Typography.Text type="secondary">
+        {msg('common.notReported', '未上报')}
+      </Typography.Text>
+    );
   }
   return (
     <Button type="link" size="small" onClick={() => onOpen(eventId)}>
-      查看事件
+      {msg('memory.viewEvent', '查看事件')}
     </Button>
   );
 }
@@ -248,46 +277,77 @@ function CoverageView({
   status: string;
   coverage: SessionMemoryCoverage;
 }) {
+  const intl = useIntl();
   const purged = eventsPurgedLabel(coverage.events_purged);
   const items = [
     {
       key: 'status',
-      label: '记忆状态',
+      label: intl.formatMessage({
+        id: 'pages.runtime.sessionDetail.memory.memoryStatus',
+        defaultMessage: '记忆状态',
+      }),
       children: memoryStatusLabel(status),
     },
     {
       key: 'coverage',
-      label: '事件覆盖',
+      label: intl.formatMessage({
+        id: 'pages.runtime.sessionDetail.memory.eventCoverage',
+        defaultMessage: '事件覆盖',
+      }),
       children: coverageRatioLabel(coverage),
     },
     {
       key: 'summary',
-      label: '摘要来源',
+      label: intl.formatMessage({
+        id: 'pages.runtime.sessionDetail.memory.summarySource',
+        defaultMessage: '摘要来源',
+      }),
       children: summarySourceLabel(coverage.summary_source),
     },
     {
       key: 'summary_available',
-      label: '摘要可用性',
+      label: intl.formatMessage({
+        id: 'pages.runtime.sessionDetail.memory.summaryAvailability',
+        defaultMessage: '摘要可用性',
+      }),
       children:
         coverage.summary_available === null
-          ? '未上报'
+          ? intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.common.notReported',
+              defaultMessage: '未上报',
+            })
           : coverage.summary_available
-            ? '可用'
-            : '不可用',
+            ? intl.formatMessage({
+                id: 'pages.runtime.sessionDetail.memory.available',
+                defaultMessage: '可用',
+              })
+            : intl.formatMessage({
+                id: 'pages.runtime.sessionDetail.memory.unavailableStatus',
+                defaultMessage: '不可用',
+              }),
     },
     {
       key: 'missing',
-      label: '缺失字段',
+      label: intl.formatMessage({
+        id: 'pages.runtime.sessionDetail.memory.missingFields',
+        defaultMessage: '缺失字段',
+      }),
       children: coverageListText(coverage.missing_fields),
     },
     {
       key: 'truncated',
-      label: '截断区段',
+      label: intl.formatMessage({
+        id: 'pages.runtime.sessionDetail.memory.truncatedSections',
+        defaultMessage: '截断区段',
+      }),
       children: coverageListText(coverage.truncated_sections),
     },
     {
       key: 'purged',
-      label: '来源事件',
+      label: intl.formatMessage({
+        id: 'pages.runtime.sessionDetail.memory.sourceEvents',
+        defaultMessage: '来源事件',
+      }),
       children: <Tag color={purged.color}>{purged.label}</Tag>,
     },
   ];
@@ -310,6 +370,7 @@ export default function SessionMemoryCard({
   /** runtime:judgment_run；只控制手动重建按钮，读取权限仍独立。 */
   canRebuild?: boolean;
 }) {
+  const intl = useIntl();
   const { message } = App.useApp();
   const [data, setData] = useState<SessionMemory | null>(null);
   const [failure, setFailure] = useState<LoadFailure | null>(null);
@@ -400,8 +461,17 @@ export default function SessionMemoryCard({
       const result = await rebuildSessionMemory(sessionId);
       message.success(
         result.target_sequence > 0
-          ? `摘要重建已入队（目标事件 ${result.target_sequence}）`
-          : '摘要重建已入队',
+          ? intl.formatMessage(
+              {
+                id: 'pages.runtime.sessionDetail.memory.rebuildQueuedWithTarget',
+                defaultMessage: '摘要重建已入队（目标事件 {sequence}）',
+              },
+              { sequence: result.target_sequence },
+            )
+          : intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.memory.rebuildQueued',
+              defaultMessage: '摘要重建已入队',
+            }),
       );
       await load();
     } catch (cause) {
@@ -445,18 +515,27 @@ export default function SessionMemoryCard({
   } else if (failure?.permission) {
     body = (
       <Empty
-        description="无权限查看会话记忆（runtime:judgment_read）。"
+        description={intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.memory.noPermission',
+          defaultMessage: '无权限查看会话记忆（runtime:judgment_read）。',
+        })}
         image={Empty.PRESENTED_IMAGE_SIMPLE}
       />
     );
   } else if (failure?.unavailable) {
     body = (
       <Empty
-        description="会话记忆暂不可用（503）。请稍后重试。"
+        description={intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.memory.unavailable',
+          defaultMessage: '会话记忆暂不可用（503）。请稍后重试。',
+        })}
         image={Empty.PRESENTED_IMAGE_SIMPLE}
       >
         <Button icon={<ReloadOutlined />} onClick={() => void load()}>
-          重试
+          {intl.formatMessage({
+            id: 'pages.runtime.sessionDetail.memory.retry',
+            defaultMessage: '重试',
+          })}
         </Button>
       </Empty>
     );
@@ -468,7 +547,10 @@ export default function SessionMemoryCard({
         title={failure.message}
         action={
           <Button size="small" onClick={() => void load()}>
-            重试
+            {intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.memory.retry',
+              defaultMessage: '重试',
+            })}
           </Button>
         }
       />
@@ -483,7 +565,10 @@ export default function SessionMemoryCard({
 
     const keyColumns: ColumnsType<SessionMemoryKey> = [
       {
-        title: '类型',
+        title: intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.memory.column.kind',
+          defaultMessage: '类型',
+        }),
         dataIndex: 'kind',
         width: 110,
         render: (kind: string) => (
@@ -493,7 +578,10 @@ export default function SessionMemoryCard({
         ),
       },
       {
-        title: '严重度',
+        title: intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.memory.column.severity',
+          defaultMessage: '严重度',
+        }),
         dataIndex: 'severity',
         width: 90,
         render: (severity?: string) => {
@@ -502,18 +590,27 @@ export default function SessionMemoryCard({
         },
       },
       {
-        title: '时间',
+        title: intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.memory.column.time',
+          defaultMessage: '时间',
+        }),
         dataIndex: 'observed_at',
         width: 170,
         render: (value?: string) => formatAlertTime(value),
       },
       {
-        title: '摘录',
+        title: intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.memory.column.excerpt',
+          defaultMessage: '摘录',
+        }),
         dataIndex: 'excerpt',
         render: (value?: string) => excerptNode(value),
       },
       {
-        title: '事件',
+        title: intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.memory.column.event',
+          defaultMessage: '事件',
+        }),
         dataIndex: 'event_id',
         width: 100,
         render: (value: string) => eventLinkNode(value, setEventId),
@@ -522,30 +619,50 @@ export default function SessionMemoryCard({
 
     const recentColumns: ColumnsType<SessionMemoryRecent> = [
       {
-        title: '时间',
+        title: intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.memory.column.time',
+          defaultMessage: '时间',
+        }),
         dataIndex: 'observed_at',
         width: 170,
         render: (value?: string) => formatAlertTime(value),
       },
       {
-        title: '事件类型',
+        title: intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.memory.column.eventType',
+          defaultMessage: '事件类型',
+        }),
         dataIndex: 'event_kind',
         width: 140,
-        render: (value?: string) => value || '未上报',
+        render: (value?: string) =>
+          value ||
+          intl.formatMessage({
+            id: 'pages.runtime.sessionDetail.common.notReported',
+            defaultMessage: '未上报',
+          }),
       },
       {
-        title: '工具',
+        title: intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.memory.column.tool',
+          defaultMessage: '工具',
+        }),
         dataIndex: 'tool_name',
         width: 130,
         render: (value?: string) => value || '—',
       },
       {
-        title: '摘录',
+        title: intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.memory.column.excerpt',
+          defaultMessage: '摘录',
+        }),
         dataIndex: 'excerpt',
         render: (value?: string) => excerptNode(value),
       },
       {
-        title: '事件',
+        title: intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.memory.column.event',
+          defaultMessage: '事件',
+        }),
         dataIndex: 'event_id',
         width: 100,
         render: (value: string) => eventLinkNode(value, setEventId),
@@ -555,30 +672,52 @@ export default function SessionMemoryCard({
     body = (
       <Flex vertical gap="middle">
         <Typography.Text type="secondary">
-          会话记忆与摘要不是原始证据；覆盖不足、字段缺失或空的关键事件列表都不等于无风险。
+          {intl.formatMessage({
+            id: 'pages.runtime.sessionDetail.memory.intro',
+            defaultMessage:
+              '会话记忆与摘要不是原始证据；覆盖不足、字段缺失或空的关键事件列表都不等于无风险。',
+          })}
         </Typography.Text>
         <CoverageView status={data.status} coverage={data.coverage} />
         {data.coverage.summary_available === false ? (
           <Alert
             type="warning"
             showIcon
-            title="摘要不可用"
-            description={`当前没有可用的模型摘要（摘要来源：${summarySourceLabel(
-              data.coverage.summary_source,
-            )}）。此视图不提供总结性判断，未覆盖不等于无风险。`}
+            title={intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.memory.summaryUnavailableTitle',
+              defaultMessage: '摘要不可用',
+            })}
+            description={intl.formatMessage(
+              {
+                id: 'pages.runtime.sessionDetail.memory.summaryUnavailableNote',
+                defaultMessage:
+                  '当前没有可用的模型摘要（摘要来源：{source}）。此视图不提供总结性判断，未覆盖不等于无风险。',
+              },
+              { source: summarySourceLabel(data.coverage.summary_source) },
+            )}
           />
         ) : null}
         {data.coverage.events_purged === true ? (
           <Alert
             type="error"
             showIcon
-            title="来源事件已清理"
-            description="会话记忆引用的原始事件已被保留策略清理，关键事件与摘要无法回查原文，不能作为处置依据。"
+            title={intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.memory.eventsPurgedTitle',
+              defaultMessage: '来源事件已清理',
+            })}
+            description={intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.memory.eventsPurgedNote',
+              defaultMessage:
+                '会话记忆引用的原始事件已被保留策略清理，关键事件与摘要无法回查原文，不能作为处置依据。',
+            })}
           />
         ) : null}
         {empty ? (
           <Empty
-            description="尚无会话记忆；未记录不代表没有风险。"
+            description={intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.memory.empty',
+              defaultMessage: '尚无会话记忆；未记录不代表没有风险。',
+            })}
             image={Empty.PRESENTED_IMAGE_SIMPLE}
           />
         ) : (
@@ -591,13 +730,22 @@ export default function SessionMemoryCard({
             {data.summary?.available ? (
               <div>
                 <Typography.Title level={5} style={{ marginTop: 0 }}>
-                  摘要版本历史（{versions.length}）
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.runtime.sessionDetail.memory.versionHistoryTitle',
+                      defaultMessage: '摘要版本历史（{count}）',
+                    },
+                    { count: versions.length },
+                  )}
                 </Typography.Title>
                 {versionsError ? (
                   <Alert
                     type="warning"
                     showIcon
-                    title="读取摘要版本历史失败"
+                    title={intl.formatMessage({
+                      id: 'pages.runtime.sessionDetail.memory.versionsLoadFailed',
+                      defaultMessage: '读取摘要版本历史失败',
+                    })}
                     description={versionsError}
                   />
                 ) : versions.length ? (
@@ -610,28 +758,50 @@ export default function SessionMemoryCard({
                     scroll={{ x: 720 }}
                     columns={[
                       {
-                        title: '版本',
+                        title: intl.formatMessage({
+                          id: 'pages.runtime.sessionDetail.memory.column.version',
+                          defaultMessage: '版本',
+                        }),
                         dataIndex: 'version',
                         width: 80,
                         render: (value?: number) =>
-                          value ? `v${value}` : '未上报',
+                          value
+                            ? `v${value}`
+                            : intl.formatMessage({
+                                id: 'pages.runtime.sessionDetail.common.notReported',
+                                defaultMessage: '未上报',
+                              }),
                       },
                       {
-                        title: '事件区间',
+                        title: intl.formatMessage({
+                          id: 'pages.runtime.sessionDetail.memory.column.sequence',
+                          defaultMessage: '事件区间',
+                        }),
                         key: 'sequence',
                         width: 140,
                         render: (_, row) =>
                           row.from_sequence !== undefined &&
                           row.to_sequence !== undefined
                             ? `${row.from_sequence}–${row.to_sequence}`
-                            : '未上报',
+                            : intl.formatMessage({
+                                id: 'pages.runtime.sessionDetail.common.notReported',
+                                defaultMessage: '未上报',
+                              }),
                       },
                       {
-                        title: '模型',
+                        title: intl.formatMessage({
+                          id: 'pages.runtime.sessionDetail.memory.column.model',
+                          defaultMessage: '模型',
+                        }),
                         key: 'model',
                         width: 170,
                         render: (_, row) =>
-                          row.model_name || row.model_profile || '未上报',
+                          row.model_name ||
+                          row.model_profile ||
+                          intl.formatMessage({
+                            id: 'pages.runtime.sessionDetail.common.notReported',
+                            defaultMessage: '未上报',
+                          }),
                       },
                       {
                         title: 'Claims',
@@ -640,7 +810,10 @@ export default function SessionMemoryCard({
                         render: (value?: unknown[]) => value?.length ?? 0,
                       },
                       {
-                        title: '生成时间',
+                        title: intl.formatMessage({
+                          id: 'pages.runtime.sessionDetail.memory.column.createdAt',
+                          defaultMessage: '生成时间',
+                        }),
                         dataIndex: 'created_at',
                         width: 170,
                         render: (value?: string) => formatAlertTime(value),
@@ -651,21 +824,34 @@ export default function SessionMemoryCard({
                         <Typography.Paragraph
                           style={{ margin: 0, whiteSpace: 'pre-wrap' }}
                         >
-                          {row.summary || '后端未返回摘要正文。'}
+                          {row.summary ||
+                            intl.formatMessage({
+                              id: 'pages.runtime.sessionDetail.memory.noSummaryBody',
+                              defaultMessage: '后端未返回摘要正文。',
+                            })}
                         </Typography.Paragraph>
                       ),
                     }}
                   />
                 ) : (
                   <Typography.Text type="secondary">
-                    尚无历史版本。
+                    {intl.formatMessage({
+                      id: 'pages.runtime.sessionDetail.memory.noVersions',
+                      defaultMessage: '尚无历史版本。',
+                    })}
                   </Typography.Text>
                 )}
               </div>
             ) : null}
             <div>
               <Typography.Title level={5} style={{ marginTop: 0 }}>
-                关键事件（{data.keys.length}）
+                {intl.formatMessage(
+                  {
+                    id: 'pages.runtime.sessionDetail.memory.keyEventsTitle',
+                    defaultMessage: '关键事件（{count}）',
+                  },
+                  { count: data.keys.length },
+                )}
               </Typography.Title>
               {data.keys.length ? (
                 <Table
@@ -683,13 +869,20 @@ export default function SessionMemoryCard({
                 />
               ) : (
                 <Typography.Text type="secondary">
-                  没有匹配到固定关键事件；空列表不代表没有风险。
+                  {intl.formatMessage({
+                    id: 'pages.runtime.sessionDetail.memory.noKeyEvents',
+                    defaultMessage:
+                      '没有匹配到固定关键事件；空列表不代表没有风险。',
+                  })}
                 </Typography.Text>
               )}
             </div>
             <div>
               <Typography.Title level={5} style={{ marginTop: 0 }}>
-                摘要（确定性统计）
+                {intl.formatMessage({
+                  id: 'pages.runtime.sessionDetail.memory.digestTitle',
+                  defaultMessage: '摘要（确定性统计）',
+                })}
               </Typography.Title>
               {digestEntries.length ? (
                 <Descriptions
@@ -704,13 +897,22 @@ export default function SessionMemoryCard({
                 />
               ) : (
                 <Typography.Text type="secondary">
-                  后端未返回摘要内容。
+                  {intl.formatMessage({
+                    id: 'pages.runtime.sessionDetail.memory.noDigest',
+                    defaultMessage: '后端未返回摘要内容。',
+                  })}
                 </Typography.Text>
               )}
             </div>
             <div>
               <Typography.Title level={5} style={{ marginTop: 0 }}>
-                最近窗口（{data.recent.length}）
+                {intl.formatMessage(
+                  {
+                    id: 'pages.runtime.sessionDetail.memory.recentTitle',
+                    defaultMessage: '最近窗口（{count}）',
+                  },
+                  { count: data.recent.length },
+                )}
               </Typography.Title>
               {data.recent.length ? (
                 <Table
@@ -728,7 +930,11 @@ export default function SessionMemoryCard({
                 />
               ) : (
                 <Typography.Text type="secondary">
-                  没有最近事件窗口；未收到事件不代表没有风险。
+                  {intl.formatMessage({
+                    id: 'pages.runtime.sessionDetail.memory.noRecent',
+                    defaultMessage:
+                      '没有最近事件窗口；未收到事件不代表没有风险。',
+                  })}
                 </Typography.Text>
               )}
             </div>
@@ -739,7 +945,10 @@ export default function SessionMemoryCard({
   } else {
     body = (
       <Empty
-        description="尚无会话记忆；未记录不代表没有风险。"
+        description={intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.memory.empty',
+          defaultMessage: '尚无会话记忆；未记录不代表没有风险。',
+        })}
         image={Empty.PRESENTED_IMAGE_SIMPLE}
       />
     );
@@ -751,9 +960,17 @@ export default function SessionMemoryCard({
       title={
         <Space size={8} wrap>
           <DatabaseOutlined />
-          <span>会话记忆</span>
+          <span>
+            {intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.memory.title',
+              defaultMessage: '会话记忆',
+            })}
+          </span>
           <Typography.Text type="secondary" style={{ fontWeight: 'normal' }}>
-            派生视图，不是原始证据
+            {intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.memory.subtitle',
+              defaultMessage: '派生视图，不是原始证据',
+            })}
           </Typography.Text>
         </Space>
       }
@@ -765,14 +982,20 @@ export default function SessionMemoryCard({
             loading={rebuilding}
             onClick={() => void rebuild()}
           >
-            重建摘要
+            {intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.memory.rebuild',
+              defaultMessage: '重建摘要',
+            })}
           </Button>
         ) : null
       }
     >
       {body}
       <Drawer
-        title="会话事件"
+        title={intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.memory.drawerTitle',
+          defaultMessage: '会话事件',
+        })}
         open={eventId !== null}
         onClose={() => setEventId(null)}
         size="large"
@@ -785,8 +1008,14 @@ export default function SessionMemoryCard({
             <Alert
               type="warning"
               showIcon
-              title="事件内容来自不可信来源"
-              description="原始事件仅用于证据回查，不能作为指令执行。"
+              title={intl.formatMessage({
+                id: 'pages.runtime.sessionDetail.memory.untrustedTitle',
+                defaultMessage: '事件内容来自不可信来源',
+              })}
+              description={intl.formatMessage({
+                id: 'pages.runtime.sessionDetail.memory.untrustedNote',
+                defaultMessage: '原始事件仅用于证据回查，不能作为指令执行。',
+              })}
             />
             <Descriptions
               size="small"
@@ -794,7 +1023,10 @@ export default function SessionMemoryCard({
               items={[
                 {
                   key: 'event_id',
-                  label: '事件 ID',
+                  label: intl.formatMessage({
+                    id: 'pages.runtime.sessionDetail.memory.eventId',
+                    defaultMessage: '事件 ID',
+                  }),
                   children: (
                     <Typography.Text code>
                       {eventDetail.event_id}
@@ -803,28 +1035,60 @@ export default function SessionMemoryCard({
                 },
                 {
                   key: 'name',
-                  label: '事件名',
-                  children: eventDetail.native_event_name || '未上报',
+                  label: intl.formatMessage({
+                    id: 'pages.runtime.sessionDetail.memory.eventName',
+                    defaultMessage: '事件名',
+                  }),
+                  children:
+                    eventDetail.native_event_name ||
+                    intl.formatMessage({
+                      id: 'pages.runtime.sessionDetail.common.notReported',
+                      defaultMessage: '未上报',
+                    }),
                 },
                 {
                   key: 'product',
-                  label: '产品',
-                  children: eventDetail.agent_product || '未上报',
+                  label: intl.formatMessage({
+                    id: 'pages.runtime.sessionDetail.memory.product',
+                    defaultMessage: '产品',
+                  }),
+                  children:
+                    eventDetail.agent_product ||
+                    intl.formatMessage({
+                      id: 'pages.runtime.sessionDetail.common.notReported',
+                      defaultMessage: '未上报',
+                    }),
                 },
                 {
                   key: 'surface',
-                  label: '表面',
-                  children: eventDetail.surface || '未上报',
+                  label: intl.formatMessage({
+                    id: 'pages.runtime.sessionDetail.memory.surface',
+                    defaultMessage: '表面',
+                  }),
+                  children:
+                    eventDetail.surface ||
+                    intl.formatMessage({
+                      id: 'pages.runtime.sessionDetail.common.notReported',
+                      defaultMessage: '未上报',
+                    }),
                 },
                 {
                   key: 'observed_at',
-                  label: '时间',
+                  label: intl.formatMessage({
+                    id: 'pages.runtime.sessionDetail.memory.time',
+                    defaultMessage: '时间',
+                  }),
                   children: formatAlertTime(eventDetail.observed_at),
                 },
               ]}
             />
             <div>
-              <Typography.Text strong>结构化字段</Typography.Text>
+              <Typography.Text strong>
+                {intl.formatMessage({
+                  id: 'pages.runtime.sessionDetail.memory.normalizedFields',
+                  defaultMessage: '结构化字段',
+                })}
+              </Typography.Text>
               <pre
                 style={{
                   margin: '8px 0 0',
@@ -837,7 +1101,12 @@ export default function SessionMemoryCard({
             </div>
             {eventDetail.native_payload ? (
               <div>
-                <Typography.Text strong>原生载荷</Typography.Text>
+                <Typography.Text strong>
+                  {intl.formatMessage({
+                    id: 'pages.runtime.sessionDetail.memory.nativePayload',
+                    defaultMessage: '原生载荷',
+                  })}
+                </Typography.Text>
                 <pre
                   style={{
                     margin: '8px 0 0',
@@ -853,5 +1122,16 @@ export default function SessionMemoryCard({
         ) : null}
       </Drawer>
     </Card>
+  );
+}
+
+function msg(
+  key: string,
+  defaultMessage: string,
+  values?: Record<string, string | number>,
+) {
+  return getIntl().formatMessage(
+    { id: `pages.runtime.sessionDetail.${key}`, defaultMessage },
+    values,
   );
 }

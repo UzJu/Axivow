@@ -17,9 +17,9 @@ import (
 // domain results to the frozen console contract without reimplementing rules.
 type rolloutAPI interface {
 	Create(ctx context.Context, orgID, createdBy string, in rollout.CreateInput) (rollout.CreateResult, error)
-	List(ctx context.Context, orgID, status, cursor string, limit int) ([]inventory.AgentRollout, string, error)
+	List(ctx context.Context, orgID, status, targetVersion, cursor string, limit int) ([]inventory.AgentRollout, string, error)
 	Get(ctx context.Context, orgID, rolloutID string) (rollout.Detail, error)
-	ListTargets(ctx context.Context, orgID, rolloutID, status, osName, cursor string, limit int) ([]inventory.RolloutTarget, string, error)
+	ListTargets(ctx context.Context, orgID, rolloutID, status, osName, waveID, cursor string, limit int) ([]inventory.RolloutTarget, string, error)
 	Start(ctx context.Context, orgID, rolloutID string) (inventory.AgentRollout, error)
 	Promote(ctx context.Context, orgID, rolloutID string) (inventory.AgentRollout, error)
 	Pause(ctx context.Context, orgID, rolloutID, reason string) (inventory.AgentRollout, error)
@@ -317,7 +317,8 @@ func (s *server) handleListAgentRollouts(w http.ResponseWriter, r *http.Request)
 	p, _ := principalFrom(r.Context())
 	q := r.URL.Query()
 	items, next, err := s.rollouts.List(r.Context(), p.User.OrganizationID,
-		strings.TrimSpace(q.Get("status")), strings.TrimSpace(q.Get("cursor")), parseLimit(r))
+		strings.TrimSpace(q.Get("status")), strings.TrimSpace(q.Get("target_version")),
+		strings.TrimSpace(q.Get("cursor")), parseLimit(r))
 	if err != nil {
 		s.writeRolloutError(w, r, err)
 		return
@@ -343,7 +344,7 @@ func (s *server) handleListAgentRolloutTargets(w http.ResponseWriter, r *http.Re
 	q := r.URL.Query()
 	items, next, err := s.rollouts.ListTargets(r.Context(), p.User.OrganizationID, r.PathValue("id"),
 		strings.TrimSpace(q.Get("status")), strings.TrimSpace(q.Get("os")),
-		strings.TrimSpace(q.Get("cursor")), parseLimit(r))
+		strings.TrimSpace(q.Get("wave_id")), strings.TrimSpace(q.Get("cursor")), parseLimit(r))
 	if err != nil {
 		s.writeRolloutError(w, r, err)
 		return

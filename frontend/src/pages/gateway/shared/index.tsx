@@ -1,4 +1,5 @@
 import { AppstoreOutlined } from '@ant-design/icons';
+import { useIntl } from '@umijs/max';
 import { Tag } from 'antd';
 import type { ReactNode } from 'react';
 import { PageHeading } from '@/components/SecurityPage';
@@ -72,8 +73,17 @@ export function DecisionTag(props: { decision?: string }) {
 }
 
 export function StatusTag(props: { status?: string }) {
+  const intl = useIntl();
   const s = props.status || '';
-  if (s === 'blocked') return <Tag color="red">已阻断</Tag>;
+  if (s === 'blocked')
+    return (
+      <Tag color="red">
+        {intl.formatMessage({
+          id: 'pages.gateway.shared.status.blocked',
+          defaultMessage: '已阻断',
+        })}
+      </Tag>
+    );
   if (/^2/.test(s)) return <Tag color="green">{s}</Tag>;
   if (s === '403') return <Tag color="red">{s}</Tag>;
   if (/^4/.test(s)) return <Tag color="orange">{s}</Tag>;

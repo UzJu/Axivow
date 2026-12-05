@@ -1,3 +1,4 @@
+import { getIntl } from '@umijs/max';
 import dayjs from 'dayjs';
 import type {
   AssetRiskLevel,
@@ -43,21 +44,67 @@ export type RiskMeta = {
  * tables already use these antd color tokens; new UI must import this map
  * instead of defining another one.
  */
-export const riskLevelMeta: Record<AssetRiskLevel, RiskMeta> = {
-  critical: { label: '严重', color: 'red', rank: 6 },
-  high: { label: '高危', color: 'volcano', rank: 5 },
-  medium: { label: '中危', color: 'orange', rank: 4 },
-  low: { label: '低危', color: 'blue', rank: 3 },
-  info: { label: '提示', color: 'default', rank: 2 },
-  none: { label: '未发现', color: 'default', rank: 1 },
-  unknown: { label: '未知', color: 'default', rank: 0 },
+const riskLevelColors: Record<AssetRiskLevel, string> = {
+  critical: 'red',
+  high: 'volcano',
+  medium: 'orange',
+  low: 'blue',
+  info: 'default',
+  none: 'default',
+  unknown: 'default',
+};
+
+const riskLevelRanks: Record<AssetRiskLevel, number> = {
+  critical: 6,
+  high: 5,
+  medium: 4,
+  low: 3,
+  info: 2,
+  none: 1,
+  unknown: 0,
+};
+
+const riskLevelMessages: Record<
+  AssetRiskLevel,
+  { id: string; defaultMessage: string }
+> = {
+  critical: {
+    id: 'component.assetRisk.level.critical',
+    defaultMessage: '严重',
+  },
+  high: { id: 'component.assetRisk.level.high', defaultMessage: '高危' },
+  medium: { id: 'component.assetRisk.level.medium', defaultMessage: '中危' },
+  low: { id: 'component.assetRisk.level.low', defaultMessage: '低危' },
+  info: { id: 'component.assetRisk.level.info', defaultMessage: '提示' },
+  none: { id: 'component.assetRisk.level.none', defaultMessage: '未发现' },
+  unknown: { id: 'component.assetRisk.level.unknown', defaultMessage: '未知' },
 };
 
 export function riskLevelMetaOf(level?: string): RiskMeta {
-  if (!level) return riskLevelMeta.unknown;
-  return riskLevelMeta[level as AssetRiskLevel] ?? {
-    ...riskLevelMeta.unknown,
-    label: `${level}（未识别）`,
+  const intl = getIntl();
+  if (!level)
+    return {
+      label: intl.formatMessage(riskLevelMessages.unknown),
+      color: riskLevelColors.unknown,
+      rank: riskLevelRanks.unknown,
+    };
+  const message = riskLevelMessages[level as AssetRiskLevel];
+  if (message)
+    return {
+      label: intl.formatMessage(message),
+      color: riskLevelColors[level as AssetRiskLevel],
+      rank: riskLevelRanks[level as AssetRiskLevel],
+    };
+  return {
+    label: intl.formatMessage(
+      {
+        id: 'component.assetRisk.level.unrecognized',
+        defaultMessage: '{level}（未识别）',
+      },
+      { level },
+    ),
+    color: riskLevelColors.unknown,
+    rank: riskLevelRanks.unknown,
   };
 }
 
@@ -80,85 +127,207 @@ export type RiskStateMeta = {
   description: string;
 };
 
-export const riskStateMeta: Record<AssetRiskState, RiskStateMeta> = {
+const riskStateColors: Record<AssetRiskState, string> = {
+  assessed: 'default',
+  not_assessed: 'default',
+  unknown: 'orange',
+  not_authorized: 'gold',
+};
+
+const riskStateMessages: Record<
+  AssetRiskState,
+  { label: { id: string; defaultMessage: string }; description: { id: string; defaultMessage: string } }
+> = {
   assessed: {
-    label: '已检测',
-    color: 'default',
-    description: '至少一个来源已完成检查',
+    label: { id: 'component.assetRisk.state.assessed', defaultMessage: '已检测' },
+    description: {
+      id: 'component.assetRisk.state.assessedDescription',
+      defaultMessage: '至少一个来源已完成检查',
+    },
   },
   not_assessed: {
-    label: '未检测',
-    color: 'default',
-    description: '来源尚未执行；未检测不等于安全',
+    label: {
+      id: 'component.assetRisk.state.notAssessed',
+      defaultMessage: '未检测',
+    },
+    description: {
+      id: 'component.assetRisk.state.notAssessedDescription',
+      defaultMessage: '来源尚未执行；未检测不等于安全',
+    },
   },
   unknown: {
-    label: '结论未知',
-    color: 'orange',
-    description: '来源执行过，但结论不完整、失败或无可判定数据',
+    label: { id: 'component.assetRisk.state.unknown', defaultMessage: '结论未知' },
+    description: {
+      id: 'component.assetRisk.state.unknownDescription',
+      defaultMessage: '来源执行过，但结论不完整、失败或无可判定数据',
+    },
   },
   not_authorized: {
-    label: '无权查看',
-    color: 'gold',
-    description: '所有请求来源都被权限过滤；无权查看不代表没有风险',
+    label: {
+      id: 'component.assetRisk.state.notAuthorized',
+      defaultMessage: '无权查看',
+    },
+    description: {
+      id: 'component.assetRisk.state.notAuthorizedDescription',
+      defaultMessage:
+        '所有请求来源都被权限过滤；无权查看不代表没有风险',
+    },
   },
 };
 
 export function riskStateMetaOf(state?: string): RiskStateMeta {
-  if (!state) return riskStateMeta.unknown;
-  return (
-    riskStateMeta[state as AssetRiskState] ?? {
-      ...riskStateMeta.unknown,
-      label: `${state}（未识别）`,
-    }
-  );
+  const intl = getIntl();
+  const key = (state || 'unknown') as AssetRiskState;
+  const message = riskStateMessages[key];
+  if (!message) {
+    const fallback = riskStateMessages.unknown;
+    return {
+      label: intl.formatMessage(
+        {
+          id: 'component.assetRisk.state.unrecognized',
+          defaultMessage: '{state}（未识别）',
+        },
+        { state },
+      ),
+      color: riskStateColors.unknown,
+      description: intl.formatMessage(fallback.description),
+    };
+  }
+  return {
+    label: intl.formatMessage(message.label),
+    color: riskStateColors[key],
+    description: intl.formatMessage(message.description),
+  };
 }
 
-export const riskSourceLabels: Record<AssetRiskSource, string> = {
-  skill_findings: '检测',
-  mcp_config: 'MCP 配置',
-  runtime_alerts: '运行时',
-  sensitive_events: '敏感事件',
+const riskSourceMessages: Record<
+  AssetRiskSource,
+  { id: string; defaultMessage: string }
+> = {
+  skill_findings: {
+    id: 'component.assetRisk.source.skillFindings',
+    defaultMessage: '检测',
+  },
+  mcp_config: {
+    id: 'component.assetRisk.source.mcpConfig',
+    defaultMessage: 'MCP 配置',
+  },
+  runtime_alerts: {
+    id: 'component.assetRisk.source.runtimeAlerts',
+    defaultMessage: '运行时',
+  },
+  sensitive_events: {
+    id: 'component.assetRisk.source.sensitiveEvents',
+    defaultMessage: '敏感事件',
+  },
 };
 
 export function riskSourceLabel(source?: string): string {
-  if (!source) return '未知来源';
-  return riskSourceLabels[source as AssetRiskSource] ?? source;
+  const intl = getIntl();
+  if (!source)
+    return intl.formatMessage({
+      id: 'component.assetRisk.source.unknown',
+      defaultMessage: '未知来源',
+    });
+  const message = riskSourceMessages[source as AssetRiskSource];
+  return message ? intl.formatMessage(message) : source;
 }
 
-export const riskLinkBasisLabels: Record<AssetRiskLinkBasis, string> = {
-  asset_id: '资产 ID 直接关联',
-  skill_name_endpoint: '按 Skill 名称与终端推断',
-  session_endpoint: '按会话与终端推断',
-  endpoint: '按终端推断',
-  none: '无关联依据',
+const riskLinkBasisMessages: Record<
+  AssetRiskLinkBasis,
+  { id: string; defaultMessage: string }
+> = {
+  asset_id: {
+    id: 'component.assetRisk.linkBasis.assetId',
+    defaultMessage: '资产 ID 直接关联',
+  },
+  skill_name_endpoint: {
+    id: 'component.assetRisk.linkBasis.skillNameEndpoint',
+    defaultMessage: '按 Skill 名称与终端推断',
+  },
+  session_endpoint: {
+    id: 'component.assetRisk.linkBasis.sessionEndpoint',
+    defaultMessage: '按会话与终端推断',
+  },
+  endpoint: {
+    id: 'component.assetRisk.linkBasis.endpoint',
+    defaultMessage: '按终端推断',
+  },
+  none: {
+    id: 'component.assetRisk.linkBasis.none',
+    defaultMessage: '无关联依据',
+  },
 };
 
 export function riskLinkBasisLabel(basis?: string): string {
-  if (!basis) return '关联依据未上报';
-  return riskLinkBasisLabels[basis as AssetRiskLinkBasis] ?? basis;
+  const intl = getIntl();
+  if (!basis)
+    return intl.formatMessage({
+      id: 'component.assetRisk.linkBasis.missing',
+      defaultMessage: '关联依据未上报',
+    });
+  const message = riskLinkBasisMessages[basis as AssetRiskLinkBasis];
+  return message ? intl.formatMessage(message) : basis;
 }
 
-const assessmentStateLabels: Record<string, string> = {
-  not_run: '未执行',
-  queued: '排队中',
-  running: '检测中',
-  completed: '已完成',
-  failed: '执行失败',
-  inconclusive: '结论不完整',
-  unknown: '状态未知',
+const assessmentStateMessages: Record<
+  string,
+  { id: string; defaultMessage: string }
+> = {
+  not_run: {
+    id: 'component.assetRisk.assessmentState.notRun',
+    defaultMessage: '未执行',
+  },
+  queued: {
+    id: 'component.assetRisk.assessmentState.queued',
+    defaultMessage: '排队中',
+  },
+  running: {
+    id: 'component.assetRisk.assessmentState.running',
+    defaultMessage: '检测中',
+  },
+  completed: {
+    id: 'component.assetRisk.assessmentState.completed',
+    defaultMessage: '已完成',
+  },
+  failed: {
+    id: 'component.assetRisk.assessmentState.failed',
+    defaultMessage: '执行失败',
+  },
+  inconclusive: {
+    id: 'component.assetRisk.assessmentState.inconclusive',
+    defaultMessage: '结论不完整',
+  },
+  unknown: {
+    id: 'component.assetRisk.assessmentState.unknown',
+    defaultMessage: '状态未知',
+  },
 };
 
 export function assessmentStateLabel(state?: string): string {
-  if (!state) return '状态未上报';
-  return assessmentStateLabels[state] ?? state;
+  const intl = getIntl();
+  if (!state)
+    return intl.formatMessage({
+      id: 'component.assetRisk.assessmentState.missing',
+      defaultMessage: '状态未上报',
+    });
+  const message = assessmentStateMessages[state];
+  return message ? intl.formatMessage(message) : state;
 }
 
-const limitationLabels: Record<string, string> = {
-  latest_version_not_assessed: '最新资产版本未检测，当前展示历史版本的检测证据。',
+const limitationMessages: Record<
+  string,
+  { id: string; defaultMessage: string }
+> = {
+  latest_version_not_assessed: {
+    id: 'component.assetRisk.limitation.latestVersionNotAssessed',
+    defaultMessage: '最新资产版本未检测，当前展示历史版本的检测证据。',
+  },
 };
 
 export function limitationLabel(limitation: string): string {
-  return limitationLabels[limitation] ?? limitation;
+  const message = limitationMessages[limitation];
+  return message ? getIntl().formatMessage(message) : limitation;
 }
 
 /** Evidence count that belongs to one source, never summed across sources. */

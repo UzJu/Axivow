@@ -13,6 +13,7 @@ import {
   ReactFlow,
   useReactFlow,
 } from '@xyflow/react';
+import { getIntl, useIntl } from '@umijs/max';
 import {
   Alert,
   Button,
@@ -22,8 +23,9 @@ import {
   Tag,
   Tooltip,
   Tree,
-  Typography,
   type TreeDataNode,
+  Typography,
+  theme,
 } from 'antd';
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -51,18 +53,63 @@ export const astLanguageLabels: Record<string, string> = {
 };
 
 export const astNodeKindLabels: Record<string, string> = {
-  function: '函数',
-  call: '调用',
-  assignment: '赋值',
-  import: '导入',
-  argument: '参数',
-  expression: '表达式',
+  get function() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.astNode.function',
+      defaultMessage: '函数',
+    });
+  },
+  get call() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.astNode.call',
+      defaultMessage: '调用',
+    });
+  },
+  get assignment() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.astNode.assignment',
+      defaultMessage: '赋值',
+    });
+  },
+  get import() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.astNode.import',
+      defaultMessage: '导入',
+    });
+  },
+  get argument() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.astNode.argument',
+      defaultMessage: '参数',
+    });
+  },
+  get expression() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.astNode.expression',
+      defaultMessage: '表达式',
+    });
+  },
 };
 
 export const astEdgeKindLabels: Record<string, string> = {
-  child: '包含',
-  call: '调用',
-  import: '导入',
+  get child() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.astEdge.child',
+      defaultMessage: '包含',
+    });
+  },
+  get call() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.astEdge.call',
+      defaultMessage: '调用',
+    });
+  },
+  get import() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.astEdge.import',
+      defaultMessage: '导入',
+    });
+  },
 };
 
 const NODE_TONES: Record<string, string> = {
@@ -81,15 +128,33 @@ const EDGE_TONES: Record<string, string> = {
 };
 
 export function astNodeKindLabel(kind: string) {
-  return astNodeKindLabels[kind] ?? kind ?? '未知';
+  return (
+    astNodeKindLabels[kind] ??
+    kind ??
+    getIntl().formatMessage({
+      id: 'pages.skills.detail.unknown',
+      defaultMessage: '未知',
+    })
+  );
 }
 
 export function astEdgeKindLabel(kind: string) {
-  return astEdgeKindLabels[kind] ?? (kind || '关系');
+  return (
+    astEdgeKindLabels[kind] ??
+    (kind ||
+      getIntl().formatMessage({
+        id: 'pages.skills.detail.astEdge.fallback',
+        defaultMessage: '关系',
+      }))
+  );
 }
 
 export function astLanguageLabel(language?: string) {
-  if (!language) return '未知语言';
+  if (!language)
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.unknownLanguage',
+      defaultMessage: '未知语言',
+    });
   return astLanguageLabels[language.toLowerCase()] ?? language;
 }
 
@@ -174,7 +239,15 @@ export function normalizeAst(ast?: SkillAst | null): NormalizedAst {
       kind,
       label:
         rawLabel ||
-        `${astNodeKindLabel(kind)}${line ? ` · 第 ${line} 行` : ''}`,
+        (line
+          ? getIntl().formatMessage(
+              {
+                id: 'pages.skills.detail.astNodeWithLine',
+                defaultMessage: '{kind} · 第 {line} 行',
+              },
+              { kind: astNodeKindLabel(kind), line },
+            )
+          : astNodeKindLabel(kind)),
       line,
       column: positiveInteger(raw.column),
     });
@@ -411,7 +484,10 @@ function astErrorMessage(error: unknown) {
   const { message } = errorPayload(error);
   if (message) return message;
   if (error instanceof Error && error.message) return error.message;
-  return 'AST 数据加载失败';
+  return getIntl().formatMessage({
+    id: 'pages.skills.detail.astLoadFailed',
+    defaultMessage: 'AST 数据加载失败',
+  });
 }
 
 type AstStatus =
@@ -435,19 +511,43 @@ export type AstFlowNodeData = {
 type AstFlowNode = Node<AstFlowNodeData, 'astNode'>;
 
 function locationLabel(line?: number, column?: number) {
-  if (!line && !column) return '位置未知';
-  return `${line ? `第 ${line} 行` : ''}${
-    line && column ? ' · ' : ''
-  }${column ? `第 ${column} 列` : ''}`;
+  if (!line && !column)
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.locationUnknown',
+      defaultMessage: '位置未知',
+    });
+  const intl = getIntl();
+  const linePart = line
+    ? intl.formatMessage(
+        { id: 'pages.skills.detail.lineN', defaultMessage: '第 {line} 行' },
+        { line },
+      )
+    : '';
+  const columnPart = column
+    ? intl.formatMessage(
+        {
+          id: 'pages.skills.detail.columnN',
+          defaultMessage: '第 {column} 列',
+        },
+        { column },
+      )
+    : '';
+  return `${linePart}${line && column ? ' · ' : ''}${columnPart}`;
 }
 
 function AstNodeCard({ data, selected }: NodeProps<AstFlowNode>) {
+  const intl = useIntl();
   const tooltip = (
     <div className={styles.traceTooltip}>
       <div className={styles.traceTooltipLabel}>{data.label}</div>
       <div>
         {astNodeKindLabel(data.kind)}
-        {data.isFocus ? ' · 围绕该节点展开' : ''}
+        {data.isFocus
+          ? intl.formatMessage({
+              id: 'pages.skills.detail.aroundFocusNode',
+              defaultMessage: ' · 围绕该节点展开',
+            })
+          : ''}
       </div>
       <div className={styles.traceTooltipPath}>
         {locationLabel(data.line, data.column)}
@@ -471,7 +571,12 @@ function AstNodeCard({ data, selected }: NodeProps<AstFlowNode>) {
             {astNodeKindLabel(data.kind)}
           </span>
           {data.isFocus && (
-            <span className={styles.traceFlowNodeCurrent}>焦点</span>
+            <span className={styles.traceFlowNodeCurrent}>
+              {intl.formatMessage({
+                id: 'pages.skills.detail.focus',
+                defaultMessage: '焦点',
+              })}
+            </span>
           )}
         </div>
         <div className={styles.traceFlowNodeLabel}>{data.label}</div>
@@ -572,6 +677,8 @@ export default function AstExplorer({
   contentHash,
   onClose,
 }: AstExplorerProps) {
+  const intl = useIntl();
+  const { token } = theme.useToken();
   const rootRef = useRef<HTMLDivElement>(null);
   const narrow = useNarrowWidth(rootRef);
   const [ast, setAst] = useState<NormalizedAst>();
@@ -590,7 +697,15 @@ export default function AstExplorer({
     if (!open || !assessmentId || !file) return;
     if (unsupportedByDeclared) {
       setAst(undefined);
-      setError(`${astLanguageLabel(declaredLanguage)} 暂不支持 AST 浏览`);
+      setError(
+        getIntl().formatMessage(
+          {
+            id: 'pages.skills.detail.astUnsupportedLanguage',
+            defaultMessage: '{language} 暂不支持 AST 浏览',
+          },
+          { language: astLanguageLabel(declaredLanguage) },
+        ),
+      );
       setStatus('unsupported');
       return;
     }
@@ -611,8 +726,17 @@ export default function AstExplorer({
         if (!isSupportedAstLanguage(normalized.language)) {
           setError(
             normalized.language
-              ? `${astLanguageLabel(normalized.language)} 暂不支持 AST 浏览`
-              : '无法识别该文件语言，暂不支持 AST 浏览',
+              ? getIntl().formatMessage(
+                  {
+                    id: 'pages.skills.detail.astUnsupportedLanguage',
+                    defaultMessage: '{language} 暂不支持 AST 浏览',
+                  },
+                  { language: astLanguageLabel(normalized.language) },
+                )
+              : getIntl().formatMessage({
+                  id: 'pages.skills.detail.astUnknownLanguage',
+                  defaultMessage: '无法识别该文件语言，暂不支持 AST 浏览',
+                }),
           );
           setStatus('unsupported');
           return;
@@ -712,7 +836,7 @@ export default function AstExplorer({
         labelShowBg: true,
         labelBgPadding: [4, 2] as [number, number],
         labelBgBorderRadius: 4,
-        labelStyle: { fontSize: 10, fill: '#606874' },
+        labelStyle: { fontSize: 10, fill: token.colorTextSecondary },
         labelBgStyle: {
           fill: 'var(--ant-color-bg-container, #fff)',
           fillOpacity: 0.92,
@@ -730,7 +854,7 @@ export default function AstExplorer({
         },
       } satisfies Edge;
     });
-  }, [ast]);
+  }, [ast, token]);
 
   const handleSelect = (id?: string) => {
     if (!id || !nodeById.has(id)) return;
@@ -757,22 +881,62 @@ export default function AstExplorer({
       destroyOnHidden
       title={
         <span className={styles.astDrawerTitle} title={file}>
-          AST 浏览 · {file || '未知文件'}
+          {intl.formatMessage(
+            {
+              id: 'pages.skills.detail.astDrawerTitle',
+              defaultMessage: 'AST 浏览 · {file}',
+            },
+            {
+              file:
+                file ||
+                intl.formatMessage({
+                  id: 'pages.skills.detail.unknownFile',
+                  defaultMessage: '未知文件',
+                }),
+            },
+          )}
         </span>
       }
     >
       <div className={styles.astBody} ref={rootRef}>
         <div className={styles.astMeta}>
           <Tag>{astLanguageLabel(ast?.language || language)}</Tag>
-          {focusLine ? <span>定位第 {focusLine} 行</span> : null}
-          {ast?.truncated && <Tag color="default">已截断</Tag>}
-          {hashMismatch && <Tag color="warning">内容版本不一致</Tag>}
+          {focusLine ? (
+            <span>
+              {intl.formatMessage(
+                {
+                  id: 'pages.skills.detail.locateLine',
+                  defaultMessage: '定位第 {line} 行',
+                },
+                { line: focusLine },
+              )}
+            </span>
+          ) : null}
+          {ast?.truncated && (
+            <Tag color="default">
+              {intl.formatMessage({
+                id: 'pages.skills.detail.truncated',
+                defaultMessage: '已截断',
+              })}
+            </Tag>
+          )}
+          {hashMismatch && (
+            <Tag color="warning">
+              {intl.formatMessage({
+                id: 'pages.skills.detail.hashMismatch',
+                defaultMessage: '内容版本不一致',
+              })}
+            </Tag>
+          )}
           <Button
             size="small"
             onClick={() => setReload((value) => value + 1)}
             disabled={status === 'loading' || unsupportedByDeclared}
           >
-            刷新
+            {intl.formatMessage({
+              id: 'pages.skills.detail.refresh',
+              defaultMessage: '刷新',
+            })}
           </Button>
         </div>
 
@@ -782,38 +946,65 @@ export default function AstExplorer({
           <Alert
             type="warning"
             showIcon
-            title="暂不支持 AST 浏览"
+            title={intl.formatMessage({
+              id: 'pages.skills.detail.astUnsupportedTitle',
+              defaultMessage: '暂不支持 AST 浏览',
+            })}
             description={
               error ||
-              '当前仅支持 Python、JavaScript、TypeScript 与 TSX 的语法结构。'
+              intl.formatMessage({
+                id: 'pages.skills.detail.astSupportedLanguages',
+                defaultMessage:
+                  '当前仅支持 Python、JavaScript、TypeScript 与 TSX 的语法结构。',
+              })
             }
           />
         ) : status === 'notfound' ? (
           <Typography.Paragraph type="secondary">
-            未找到该文件的 AST 数据。文件可能不在归档内、已被截断，或本次检测未执行 AST 分析。
+            {intl.formatMessage({
+              id: 'pages.skills.detail.astNotFound',
+              defaultMessage:
+                '未找到该文件的 AST 数据。文件可能不在归档内、已被截断，或本次检测未执行 AST 分析。',
+            })}
           </Typography.Paragraph>
         ) : status === 'empty' ? (
           <Typography.Paragraph type="secondary">
-            暂无可展示的 AST 节点。该文件没有可用的语法结构数据（可能为空文件，或只有注释/空白）。
+            {intl.formatMessage({
+              id: 'pages.skills.detail.astEmpty',
+              defaultMessage:
+                '暂无可展示的 AST 节点。该文件没有可用的语法结构数据（可能为空文件，或只有注释/空白）。',
+            })}
           </Typography.Paragraph>
         ) : status === 'error' ? (
           <Alert
             type="warning"
             showIcon
-            title="AST 数据加载失败"
+            title={intl.formatMessage({
+              id: 'pages.skills.detail.astLoadFailed',
+              defaultMessage: 'AST 数据加载失败',
+            })}
             description={error}
             action={
               <Button
                 size="small"
                 onClick={() => setReload((value) => value + 1)}
               >
-                重试
+                {intl.formatMessage({
+                  id: 'pages.skills.detail.retry',
+                  defaultMessage: '重试',
+                })}
               </Button>
             }
           />
         ) : status === 'ready' && ast ? (
           <>
-            <ul className={styles.traceLegend} aria-label="AST 节点类型图例">
+            <ul
+              className={styles.traceLegend}
+              aria-label={intl.formatMessage({
+                id: 'pages.skills.detail.astLegendAria',
+                defaultMessage: 'AST 节点类型图例',
+              })}
+            >
               {Object.entries(astNodeKindLabels).map(([kind, label]) => (
                 <li key={kind} className={styles.traceLegendItem}>
                   <span
@@ -828,17 +1019,34 @@ export default function AstExplorer({
               <Alert
                 type="warning"
                 showIcon
-                title="AST 子图已截断，仅展示围绕定位节点的部分结构"
+                title={intl.formatMessage({
+                  id: 'pages.skills.detail.astTruncatedTitle',
+                  defaultMessage:
+                    'AST 子图已截断，仅展示围绕定位节点的部分结构',
+                })}
                 description={
                   ast.trimmed > 0
-                    ? `已忽略 ${ast.trimmed} 个重复、无效或超出展示上限的节点/边。`
-                    : '服务端标记该子图不完整。'
+                    ? intl.formatMessage(
+                        {
+                          id: 'pages.skills.detail.astTrimmed',
+                          defaultMessage:
+                            '已忽略 {count} 个重复、无效或超出展示上限的节点/边。',
+                        },
+                        { count: ast.trimmed },
+                      )
+                    : intl.formatMessage({
+                        id: 'pages.skills.detail.astTruncatedByServer',
+                        defaultMessage: '服务端标记该子图不完整。',
+                      })
                 }
               />
             )}
             {narrow ? (
               <p className={styles.sectionHint}>
-                当前宽度较窄，已降级为结构树展示。
+                {intl.formatMessage({
+                  id: 'pages.skills.detail.narrowAst',
+                  defaultMessage: '当前宽度较窄，已降级为结构树展示。',
+                })}
               </p>
             ) : (
               <div className={styles.structFlow}>
@@ -867,8 +1075,16 @@ export default function AstExplorer({
             )}
             {selected && (
               <p className={styles.traceNotice} role="status">
-                已选中 {astNodeKindLabel(selected.kind)} ·{' '}
-                {locationLabel(selected.line, selected.column)}
+                {intl.formatMessage(
+                  {
+                    id: 'pages.skills.detail.selectedNode',
+                    defaultMessage: '已选中 {kind} · {location}',
+                  },
+                  {
+                    kind: astNodeKindLabel(selected.kind),
+                    location: locationLabel(selected.line, selected.column),
+                  },
+                )}
               </p>
             )}
             <Collapse
@@ -881,7 +1097,13 @@ export default function AstExplorer({
               items={[
                 {
                   key: 'tree',
-                  label: `结构树（${ast.nodes.length} 个节点）`,
+                  label: intl.formatMessage(
+                    {
+                      id: 'pages.skills.detail.astTreeLabel',
+                      defaultMessage: '结构树（{count} 个节点）',
+                    },
+                    { count: ast.nodes.length },
+                  ),
                   children: (
                     <div className={styles.astTree}>
                       <Tree
@@ -893,7 +1115,12 @@ export default function AstExplorer({
                         blockNode
                       />
                       {treeData.length === 0 && (
-                        <p className={styles.sectionHint}>没有可展示的节点。</p>
+                        <p className={styles.sectionHint}>
+                          {intl.formatMessage({
+                            id: 'pages.skills.detail.noNodes',
+                            defaultMessage: '没有可展示的节点。',
+                          })}
+                        </p>
                       )}
                     </div>
                   ),
@@ -901,8 +1128,11 @@ export default function AstExplorer({
               ]}
             />
             <p className={styles.structHint}>
-              仅展示围绕定位节点的有界 AST
-              子图，不加载文件源码；点击节点只高亮并显示行列位置。
+              {intl.formatMessage({
+                id: 'pages.skills.detail.astHint',
+                defaultMessage:
+                  '仅展示围绕定位节点的有界 AST 子图，不加载文件源码；点击节点只高亮并显示行列位置。',
+              })}
             </p>
           </>
         ) : null}

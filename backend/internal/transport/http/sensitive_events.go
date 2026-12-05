@@ -32,15 +32,16 @@ func (s *server) handleListSensitiveEvents(w http.ResponseWriter, r *http.Reques
 	}
 
 	page, err := s.runtime.ListSensitiveEvents(r.Context(), p.User.OrganizationID, runtime.SensitiveEventFilter{
-		EndpointID: query.Get("endpoint_id"),
-		Category:   query.Get("category"),
-		Event:      query.Get("event"),
-		Action:     action,
-		Search:     strings.TrimSpace(query.Get("q")),
-		From:       from,
-		To:         to,
-		Limit:      limit,
-		Offset:     offset,
+		EndpointID:   query.Get("endpoint_id"),
+		AgentProduct: query.Get("agent_product"),
+		Category:     query.Get("category"),
+		Event:        query.Get("event"),
+		Action:       action,
+		Search:       strings.TrimSpace(query.Get("q")),
+		From:         from,
+		To:           to,
+		Limit:        limit,
+		Offset:       offset,
 	})
 	if err != nil {
 		if s.logger != nil {

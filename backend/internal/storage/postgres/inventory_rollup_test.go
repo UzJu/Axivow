@@ -174,6 +174,11 @@ func TestOrgInventoryStatsReadsRollup(t *testing.T) {
 		assetID: "00000000-0000-4000-8000-000000000725", assetType: inventory.AssetTypeAgent,
 		product: "codex", scope: "installations", key: "install", permission: "observed",
 	})
+	// 两个产品都有安装证据；产品统计只认有 agent 资产的桶。
+	seedRollupFixture(t, store, ctx, orgID, hostA, rollupFixture{
+		assetID: "00000000-0000-4000-8000-000000000726", assetType: inventory.AssetTypeAgent,
+		product: "claude-code", scope: "installations", key: "install", permission: "observed",
+	})
 
 	stats := assertOrgStatsMatchOracle(t, store, ctx, orgID)
 	if stats.Components["skill"] != 2 {
@@ -217,6 +222,10 @@ func TestInventoryRollupCrossOrganizationIsolation(t *testing.T) {
 		assetID: "00000000-0000-4000-8000-000000000731", assetType: inventory.AssetTypeSkill, product: "claude-code",
 		scope: "user-settings", key: "skill", permission: "observed",
 	})
+	seedRollupFixture(t, store, ctx, orgA, hostA, rollupFixture{
+		assetID: "00000000-0000-4000-8000-000000000734", assetType: inventory.AssetTypeAgent, product: "claude-code",
+		scope: "installations", key: "install", permission: "observed",
+	})
 	seedRollupFixture(t, store, ctx, orgB, hostB, rollupFixture{
 		assetID: "00000000-0000-4000-8000-000000000733", assetType: inventory.AssetTypeSkill, product: "codex",
 		scope: "user-settings", key: "skill", permission: "observed",
@@ -225,13 +234,17 @@ func TestInventoryRollupCrossOrganizationIsolation(t *testing.T) {
 		assetID: "00000000-0000-4000-8000-000000000732", assetType: inventory.AssetTypeSkill,
 		product: "codex", scope: "user-settings", key: "skill-2", permission: "observed",
 	})
+	seedRollupFixture(t, store, ctx, orgB, hostB, rollupFixture{
+		assetID: "00000000-0000-4000-8000-000000000735", assetType: inventory.AssetTypeAgent, product: "codex",
+		scope: "installations", key: "install", permission: "observed",
+	})
 
 	productsA := assertEndpointProductsMatchOracle(t, store, ctx, orgA, hostA)
-	if len(productsA) != 1 || productsA[0].AgentProduct != "claude-code" || productsA[0].AssetCount != 1 {
+	if len(productsA) != 1 || productsA[0].AgentProduct != "claude-code" || productsA[0].AssetCount != 2 {
 		t.Fatalf("orgA products = %+v", productsA)
 	}
 	productsB := assertEndpointProductsMatchOracle(t, store, ctx, orgB, hostB)
-	if len(productsB) != 1 || productsB[0].AgentProduct != "codex" || productsB[0].AssetCount != 2 {
+	if len(productsB) != 1 || productsB[0].AgentProduct != "codex" || productsB[0].AssetCount != 3 {
 		t.Fatalf("orgB products = %+v", productsB)
 	}
 

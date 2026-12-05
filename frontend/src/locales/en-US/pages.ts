@@ -1,3 +1,12 @@
+import admin from './pages/admin';
+import auth from './pages/auth';
+import gateway from './pages/gateway';
+import inventory from './pages/inventory';
+import overview from './pages/overview';
+import protection from './pages/protection';
+import runtime from './pages/runtime';
+import runtimeAlerts from './pages/runtimeAlerts';
+
 export default {
   'pages.layouts.userLayout.title':
     'Ant Design is the most influential web design specification in Xihu district',
@@ -83,4 +92,12 @@ export default {
   'pages.searchTable.tenThousand': '0000',
   'pages.searchTable.batchDeletion': 'batch deletion',
   'pages.searchTable.batchApproval': 'batch approval',
+  ...overview,
+  ...auth,
+  ...runtime,
+  ...runtimeAlerts,
+  ...protection,
+  ...gateway,
+  ...inventory,
+  ...admin,
 };

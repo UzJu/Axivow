@@ -17,7 +17,7 @@ import (
 // conclusions, so callers without runtime:judgment_read get alerts with the
 // judgment field stripped.
 func canReadJudgments(p principal) bool {
-	return identity.HasPermission(p.User.Role, identity.PermRuntimeJudgmentRead)
+	return p.hasPermission(identity.PermRuntimeJudgmentRead)
 }
 
 // handleListAlerts returns the organization-scoped alert list ordered by

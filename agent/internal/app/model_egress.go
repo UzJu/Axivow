@@ -5,11 +5,13 @@ import (
 	"net/url"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	modelegress "github.com/UzJu/Axivow/agent/internal/egress"
+	"github.com/UzJu/Axivow/agent/internal/modsbridge"
 	platformegress "github.com/UzJu/Axivow/agent/internal/platform/egress"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 	"github.com/UzJu/Axivow/agent/internal/transport"
@@ -17,6 +19,18 @@ import (
 )
 
 const modelEgressApplyTimeout = 20 * time.Second
+
+// explainEgressBlock 让 Mods 插件把一次网络失败归因到当前出口策略。
+// 只有策略要求阻断且至少一个执行层已应用时，插件才会向用户表述为
+// “被 Axivow 拦截”；否则只能说明策略要求阻断但终端未生效。Message 是
+// 策略配置的拦截文案（支持占位符），插件优先使用它。
+func (a *App) explainEgressBlock(req modsbridge.ExplainRequest) modsbridge.ExplainResult {
+	if a.egressManager == nil {
+		return modsbridge.ExplainResult{}
+	}
+	ruleID, blocked, enforced, message := a.egressManager.BlockedBy(req.Host, req.Port, strings.TrimSpace(req.Product))
+	return modsbridge.ExplainResult{Blocked: blocked, Enforced: enforced, RuleID: ruleID, Message: message}
+}
 
 // modelEgressCapability declares whether this Agent can consume
 // spec.runtime.egress. It stays pending_review until the deployment asserts
@@ -33,7 +47,7 @@ func (a *App) modelEgressCapability() adapter.Capability {
 		cap.Reason = "当前平台没有系统出口规则实现"
 	case !a.egressVerified.Load():
 		cap.State = adapter.CapabilityPendingReview
-		cap.Reason = "模型地址出口控制尚未在测试 VM 验证；确认后设置 runtime.egress.verified=true"
+		cap.Reason = "runtime.egress.verified 被显式设为 false；重新置 true 后自动上报 supported"
 	default:
 		cap.State = adapter.CapabilitySupported
 		cap.Reason = "模型地址出口控制已启用：DNS 与 IP 规则层"

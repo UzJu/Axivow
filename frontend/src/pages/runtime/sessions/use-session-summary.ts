@@ -14,6 +14,9 @@ import { describeSessionQueryError } from './use-session-page';
 /** 摘要查询条件；与列表共享筛选语义，但不带页码与快照。 */
 export type SessionSummaryQuery = {
   range: SessionRange;
+  /** 自定义时间窗口（ISO）；提供时优先于 `range` 推导的窗口。 */
+  from?: string;
+  to?: string;
   endpointId?: string;
   agentProduct?: string;
   osUserId?: string;
@@ -32,8 +35,8 @@ export type SessionSummaryState = {
 function toWireParams(params: SessionSummaryQuery): SessionSummaryParams {
   const window = rangeToWindow(params.range);
   return {
-    from: window.from,
-    to: window.to,
+    from: params.from ?? window.from,
+    to: params.to ?? window.to,
     endpoint_id: params.endpointId || undefined,
     os_user_id: params.osUserId || undefined,
     agent_product: params.agentProduct || undefined,
@@ -54,6 +57,8 @@ export function useSessionSummary(
     'runtime',
     'session-summary',
     params.range,
+    params.from ?? '',
+    params.to ?? '',
     params.endpointId ?? '',
     params.agentProduct ?? '',
     params.osUserId ?? '',

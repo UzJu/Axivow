@@ -167,7 +167,7 @@ func waitRolloutTarget(t *testing.T, svc *rollout.Service, rolloutID, endpointID
 	var last inventory.RolloutTarget
 	var seen bool
 	for time.Now().Before(deadline) {
-		targets, _, err := svc.ListTargets(context.Background(), rolloutE2EOrgID, rolloutID, "", "", "", 100)
+		targets, _, err := svc.ListTargets(context.Background(), rolloutE2EOrgID, rolloutID, "", "", "", "", 100)
 		if err != nil {
 			t.Fatalf("ListTargets: %v", err)
 		}

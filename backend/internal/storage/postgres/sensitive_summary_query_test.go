@@ -65,6 +65,9 @@ func TestSummarizeSensitiveEventsGroupsEndpoints(t *testing.T) {
 	if summary.UnassignedCount != 1 {
 		t.Fatalf("UnassignedCount 应为 1，得到 %d", summary.UnassignedCount)
 	}
+	if summary.EndpointLimit != 50 || summary.EndpointOffset != 0 {
+		t.Fatalf("默认终端分页应为 (50,0)，得到 (%d,%d)", summary.EndpointLimit, summary.EndpointOffset)
+	}
 	if len(summary.Endpoints) != 2 {
 		t.Fatalf("应返回 2 个终端分组，得到 %d", len(summary.Endpoints))
 	}
@@ -124,6 +127,96 @@ func TestSummarizeSensitiveEventsRespectsFilters(t *testing.T) {
 	}
 	if byEndpoint.Total != 1 || byEndpoint.Endpoints[0].EndpointID != endpointB {
 		t.Fatalf("终端筛选不符: %#v", byEndpoint)
+	}
+}
+
+func TestSummarizeSensitiveEventsPaginatesEndpoints(t *testing.T) {
+	f := newSensitiveFixture(t)
+	base := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	endpointB, sessionB := newSummarySecondEndpoint(t, f)
+	var endpointC, sessionC string
+	if err := f.store.pool.QueryRow(f.ctx,
+		`INSERT INTO endpoints (organization_id, hostname, os, architecture)
+		 VALUES ($1, 'host-c', 'darwin', 'arm64') RETURNING id`, f.orgID).Scan(&endpointC); err != nil {
+		t.Fatalf("插入第三个 endpoint: %v", err)
+	}
+	if err := f.store.pool.QueryRow(f.ctx,
+		`INSERT INTO agent_sessions
+		   (organization_id, endpoint_id, os_user_id, agent_instance_id, agent_product, native_session_id)
+		 VALUES ($1, $2, '502', 'inst-c', 'claude-code', 'sess-c') RETURNING id`,
+		f.orgID, endpointC).Scan(&sessionC); err != nil {
+		t.Fatalf("插入第三个 session: %v", err)
+	}
+
+	// 命中数 host-a=3、host-b=2、host-c=1，排序应为 a、b、c。
+	f.insert(t, "evt-a1", base.Add(3*time.Second), "claude.tool", `{"_axivow_dlp":{"categories":["pii.email"]}}`)
+	f.insert(t, "evt-a2", base.Add(2*time.Second), "claude.tool", `{"_axivow_dlp":{"categories":["pii.email"]}}`)
+	f.insert(t, "evt-a3", base.Add(time.Second), "claude.tool", `{"_axivow_dlp":{"categories":["pii.email"]}}`)
+	f.insertScoped(t, f.orgID, endpointB, sessionB, "evt-b1", base.Add(2*time.Second), "claude.tool",
+		`{"_axivow_dlp":{"categories":["pii.phone"]}}`)
+	f.insertScoped(t, f.orgID, endpointB, sessionB, "evt-b2", base.Add(time.Second), "claude.tool",
+		`{"_axivow_dlp":{"categories":["pii.phone"]}}`)
+	f.insertScoped(t, f.orgID, endpointC, sessionC, "evt-c1", base, "claude.prompt",
+		`{"_axivow_dlp":{"categories":["secret.api_key"]}}`)
+
+	summary, err := f.store.SummarizeSensitiveEvents(f.ctx, f.orgID, runtime.SensitiveEventFilter{
+		EndpointLimit: 1, EndpointOffset: 1,
+	})
+	if err != nil {
+		t.Fatalf("SummarizeSensitiveEvents: %v", err)
+	}
+	if summary.Total != 6 {
+		t.Fatalf("Total 应为 6，得到 %d", summary.Total)
+	}
+	// EndpointCount 是筛选范围内完整去重终端数，不受分页影响。
+	if summary.EndpointCount != 3 {
+		t.Fatalf("EndpointCount 应为 3，得到 %d", summary.EndpointCount)
+	}
+	if summary.EndpointLimit != 1 || summary.EndpointOffset != 1 {
+		t.Fatalf("分页元数据不符: limit=%d offset=%d", summary.EndpointLimit, summary.EndpointOffset)
+	}
+	if len(summary.Endpoints) != 1 || summary.Endpoints[0].EndpointID != endpointB {
+		t.Fatalf("第二页应只返回 host-b: %#v", summary.Endpoints)
+	}
+	if got := facetCounts(summary.Endpoints[0].Categories); len(got) != 1 || got["pii.phone"] != 2 {
+		t.Fatalf("本页终端的分类构成不符: %#v", summary.Endpoints[0].Categories)
+	}
+	if got := facetCounts(summary.Categories); got["pii.email"] != 3 || got["pii.phone"] != 2 || got["secret.api_key"] != 1 {
+		t.Fatalf("全局分类构成不受分页影响: %#v", summary.Categories)
+	}
+
+	// 超出末页：返回空页且不报错（跳过分类聚合，不构造空 uuid 数组）。
+	beyond, err := f.store.SummarizeSensitiveEvents(f.ctx, f.orgID, runtime.SensitiveEventFilter{
+		EndpointOffset: 10,
+	})
+	if err != nil {
+		t.Fatalf("超出末页不应报错: %v", err)
+	}
+	if len(beyond.Endpoints) != 0 || beyond.EndpointCount != 3 || beyond.Total != 6 {
+		t.Fatalf("超出末页应返回空终端列表: %#v", beyond)
+	}
+	if beyond.EndpointLimit != 50 || beyond.EndpointOffset != 10 {
+		t.Fatalf("默认/回退分页不符: limit=%d offset=%d", beyond.EndpointLimit, beyond.EndpointOffset)
+	}
+	if len(beyond.Categories) == 0 {
+		t.Fatal("全局分类构成不应因子页为空而丢失")
+	}
+	if beyond.Endpoints == nil {
+		t.Fatal("空终端列表应为空数组而不是 nil")
+	}
+
+	// 上限 200，负 offset 归零。
+	capped, err := f.store.SummarizeSensitiveEvents(f.ctx, f.orgID, runtime.SensitiveEventFilter{
+		EndpointLimit: 999, EndpointOffset: -3,
+	})
+	if err != nil {
+		t.Fatalf("SummarizeSensitiveEvents: %v", err)
+	}
+	if capped.EndpointLimit != 200 || capped.EndpointOffset != 0 {
+		t.Fatalf("分页应封顶 200 且 offset 归零: limit=%d offset=%d", capped.EndpointLimit, capped.EndpointOffset)
+	}
+	if len(capped.Endpoints) != 3 {
+		t.Fatalf("上限内应返回全部 3 个终端，得到 %d", len(capped.Endpoints))
 	}
 }
 

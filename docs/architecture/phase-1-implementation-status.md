@@ -1,5 +1,7 @@
 # 首阶段实现状态（代码事实对照）
 
+> **2026-10-31 历史快照，已过时。** 本文保留当时的核对结果，不再作为完成度依据；当前状态以根目录/模块 `CLAUDE.md` 与代码为准。
+
 - 日期：2026-10-31
 - 基准：`phase-1-detailed-plans` 分支当前工作区
 - 判定口径：
@@ -14,19 +16,19 @@
 | 领域 | 状态 | 关键事实与缺口 |
 | --- | --- | --- |
 | Agent 认证（每 Agent Bearer 令牌） | 已贯通 | 注册码换令牌、仅存 SHA-256、HTTP/gRPC Bearer 鉴权、撤销清空令牌；gRPC 可选服务端 TLS |
-| 共享契约 | 部分实现（偏离） | OpenAPI 已改为 Bearer；Protobuf 源与生成代码注释仍写 mTLS/客户端证书 |
+| 共享契约 | 已贯通 | OpenAPI 与 Protobuf/gRPC 均使用 Bearer 令牌；`api/proto` 与生成代码已无 mTLS/客户端证书注释 |
 | 一键安装脚本 | 已贯通（制品签名缺失） | 共享策略缓存 + 每用户 spool、真实用户解析、服务安装、Hook 与 Mods 安装；不验证制品签名 |
-| 远程升级 | 已贯通（Windows 需实机验证） | Offer 签名校验、截止时间、版本单调、暂存/自检/回滚槽位、重启后确认；Windows 由独立 updater 停服务/替换/重启 |
+| 远程升级 | 已贯通（Windows 更新器已实现，待实机验证） | Offer 签名校验、截止时间、版本单调、暂存/自检/回滚槽位、重启后确认；Windows 由独立 updater 停服务/替换/重启 |
 | 远程卸载 | 已贯通（Unix） | 先回报结果，再清理身份/队列/缓存/服务/二进制；Windows 二进制删除尽力而为 |
 | Kill Switch | 已贯通（Windows 需实机验证） | Agent 枚举进程、匹配 `claude`、SIGTERM→SIGKILL 并回报数量；无目标或探针不可用回报失败/不支持 |
 | Claude Code Mods | 已接线（运行时未验证） | 守护进程启动 loopback bridge；`install --mods-state` 安装插件；observe-only |
 | OS 探针 | 已接线（Windows 未实机验证） | 进程 5s、socket 15s、文件对账 30s，证据作为 `AxivowOSProbe` 事件上报 |
 | 资产与 Skill 上报 | 已贯通（覆盖有限） | Agent 安装资产、插件元数据与插件 Skill、Prompt、模型端点、MCP 参数脱敏、去重、50 MiB 上限、manifest、重试 |
-| Kilo Code adapter | 预览（preview；VS Code/Windows 未验证） | 全局 JS 插件；tool before/after + 白名单观察；不支持 permission deny、fail-closed、用户 `!`/PTY/附件阻断 |
+| Agent adapter（多产品） | 部分预览 | Claude Code 为首个完整实现；`agent/internal/adapter/` 另有 Kilo Code、OpenClaw、Hermes、DeepSeek Harness、Codex、Cursor、Cline、Qoder、WorkBuddy 等 adapter，能力覆盖与验证程度不一 |
 | Runtime Session/Trace/策略/DLP | 已贯通（覆盖有限） | 事件入库、Session、派生 Span、策略签名与在线推送、离线巡检、Hook 阻断与 PreToolUse 改写可用；Mods 运行时未实机验证 |
-| Skill 评估 | 部分实现 | Worker 消费队列并写静态 findings；AI 与沙箱未实现 |
+| Skill 评估 | 已实现（覆盖有限） | Worker 消费队列并写静态 findings；AI 语义检测（`backend/internal/assessment/semantic.go`）与 gVisor 沙箱 Runner（`backend/internal/sandbox/runner.go`、`backend/cmd/axivow-sandbox-runner`、迁移 `00074_skill_sandbox_auto.sql`）均已实现；生产准确率与实机验收仍待验证 |
 | 前端控制台 | 部分实现 | 主要页面已接真实 API；工作区无自动化 E2E |
-| Docker 部署 | 部分实现（偏离） | Compose 仅 web/api/postgres；无 worker/migrator 服务；gRPC 支持可选 TLS，默认未启用 |
+| Docker 部署 | 部分实现 | Compose 含 postgres/api/worker/web；Gateway 使用独立 `compose.gateway.yaml`；无独立 migrator，API/Worker 启动时通过 goose 迁移；gRPC 支持可选 TLS，默认未启用 |
 
 ## 逐项事实
 
@@ -37,12 +39,12 @@
 - Agent 把令牌、installation ID、平台公钥写入 0600 身份目录。
 - Agent 核心通过 `agent/internal/integration.Adapter` 接缝调用产品能力；Claude Code 是首个实现，核心不再直接导入产品包。
 - 传输：gRPC 支持 `backend.grpc_tls` / `grpc_tls` 服务端 TLS，默认关闭；非回环明文部署会在 Agent 日志中告警。
-- 限制：撤销对已建立连接最多延迟 30 秒生效；`api/proto` 与生成代码仍保留 mTLS 注释。
+- 限制：撤销对已建立连接最多延迟 30 秒生效；`api/proto` 与生成代码已无 mTLS/客户端证书注释。
 
-### 2. 共享契约 — 部分实现（偏离）
+### 2. 共享契约 — 已贯通
 
 - `api/openapi/axivow.yaml` 已改为 Bearer：注册、Skill 上传、撤销语义不再涉及 CSR/客户端证书。
-- `api/proto/axivow/agent/v1/agent.proto` 与 `api/gen/agent/v1/*` 的注释仍描述 mTLS 客户端证书；字段本身（`PolicySnapshot.signature`、`UpgradeOffer.signature`）已被 Backend 填充、Agent 校验。
+- `api/proto/axivow/agent/v1/agent.proto` 与 `api/gen/agent/v1/*` 的注释已不再描述 mTLS 客户端证书；字段本身（`PolicySnapshot.signature`、`UpgradeOffer.signature`）已被 Backend 填充、Agent 校验。
 - 本次未运行 `buf lint`/`buf breaking`/redocly：仓库无对应配置，按约束不安装新依赖。
 
 ### 3. 一键安装脚本 — 已贯通（制品签名缺失）
@@ -52,7 +54,7 @@
 - 用户 Helper：安装器为真实用户注册登录自启的 `axivow-agent helper`（LaunchAgent / systemd --user / Windows 登录任务）；Helper 读取共享策略、执行同步决策并写用户 spool，不持有设备令牌；Hook 优先走本机 Helper，失败时回退本地策略并写 `AxivowHelperUnavailable` 覆盖缺口。
 - 缺口：只校验 SHA-256，不验证制品签名；`scripts/package-agent.sh` 仍产出 `local-unsigned`；Windows 其他用户需各自执行 `install`。
 
-### 4. 远程升级 — 已贯通（Unix；Windows 未实现）
+### 4. 远程升级 — 已贯通（Windows 更新器已实现，待实机验证）
 
 - Backend 对 `{job_id, version, os, arch, sha256, deadline}` 做 Ed25519 签名并设置 TTL；Agent 用注册时获得的平台公钥验证签名、截止时间、OS/arch、SHA-256 与版本单调性。
 - Agent 写入 `.new` → 执行 `version` 自检 → 备份当前二进制到 `.previous` → 原子替换 → 写 pending 标记 → 主动停止自身，由服务管理器重启新版本。
@@ -97,28 +99,30 @@
 - 离线：Backend 每 30 秒巡检，超过 90 秒无心跳置 `offline`（可由 `agent.*` 配置调整）。
 - Trace：`BuildSpans` 按同 Session 的已知原生事件配对生成 session/turn/tool/subagent/policy span；未闭合的标 `incomplete`，不做跨 Session 或因果推断。
 - DLP：Hook 与 Mods 事件在离开端点前递归脱敏；`PreToolUse` 的 redact 通过 `updatedInput` 执行真实改写，其他控制点只记录 `would_redact`，不伪报。
-- 缺口：无 `session_runs` 表；Span 是由观察事件派生的，不是原始 OTel。
+- 缺口：`session_runs` 表已存在（迁移 `00008_session_runs.sql`）；Span 由 `BuildSpans` 从观察事件派生，不是原始 OTel。
 
-### 10. Skill 评估 — 部分实现
+### 10. Skill 评估 — 已实现（覆盖有限）
 
 - `axivow-worker` 启动评估 Worker，消费 queued 任务并写静态 findings。
-- AI 检测与 gVisor 沙箱未实现；相关状态应为 `inconclusive`/未配置，不能显示“安全通过”。
+- AI 语义检测（`backend/internal/assessment/semantic.go`）、gVisor 沙箱 Runner（`backend/internal/sandbox/runner.go`、`backend/cmd/axivow-sandbox-runner`）与沙箱持久化（迁移 `00074_skill_sandbox_auto.sql`）均已实现；Runner 未配置或不可达时相关状态为 `inconclusive`/未配置，不能显示“安全通过”。
 
 ### 11. 前端控制台 — 部分实现
 
 - 已有总览、端点与安装向导、资产、评估、检测发现、用户、策略、运行时 Session 与详情、响应动作、审计页面，均调用 Backend API。
-- 工作区中的 `frontend/e2e/`、`playwright.config.ts`、`scripts/e2e.sh` 已被删除（未提交删除），当前没有可运行的自动化 E2E。
-- Session 详情页能展示事件与策略决定，但 spans 永远为空。
+- 工作区中的 `frontend/e2e/` 与 `playwright.config.ts` 仍存在；`frontend/e2e/` 目前只有 README，没有可运行的 spec，`npm run e2e` 使用 `--pass-with-no-tests`。
+- Session 详情页能展示事件、策略决定与 `BuildSpans` 派生的 spans。
 
-### 12. Docker 部署 — 部分实现（偏离）
+### 12. Docker 部署 — 部分实现
 
-- `compose.yaml` 当前只有 `postgres`、`api`、`web`：没有 `worker` 与一次性 `migrator` 服务；`axivow-backend` 启动时自行执行迁移。
+- `compose.yaml` 当前包含 `postgres`、`api`、`worker`、`web`；没有独立的一次性 `migrator` 服务，`axivow-backend`/`axivow-worker` 启动时通过 goose 执行迁移。Gateway 使用独立 `compose.gateway.yaml`（服务声明 `profiles: ["gateway"]`）。
 - `api` 发布 9443（Agent gRPC，Bearer；可配置 TLS）；8080 仅内网经 NGINX 反代。
 - `nginx.conf` 同时反代管理 API、安装脚本、Agent 注册与 Skill 上传；`client_max_body_size 64m`。
 - `backend.yaml` 增加 `grpc_tls`、`agent.*` 配置；策略签名密钥需预置。
-- 缺口：镜像未构建验证；PostgreSQL 使用浮动 `postgres:18` 标签；浏览器 TLS 未启用而 `cookies_secure: true` 不一致；无健康就绪探针、`compose.production.yaml`、备份/升级脚本；端到端验收未执行。
+- 缺口：镜像未构建验证；PostgreSQL 使用浮动 `postgres:18` 标签；本地 Compose 为明文 HTTP（`cookies_secure: false`），生产 TLS 未验证；无健康就绪探针、`compose.production.yaml`、备份/升级脚本；端到端验收未执行。
 
 ### 13. Kilo Code adapter — 预览（preview；VS Code/Windows 未验证）
+
+- 说明：本节只覆盖 Kilo Code；仓库另有 Claude Code、OpenClaw、Hermes、DeepSeek Harness、Codex、Cursor、Cline、Qoder、WorkBuddy 等 adapter（`agent/internal/adapter/`）。
 
 - 接入：只安装全局 JS 插件 `~/.config/kilo/plugin/axivow.js`（Windows 路径未验证，可用 `integrations.kilocode.plugin_dir` 覆盖），只写 Axivow 自有插件与状态文件；不修改 `kilo.json(c)`/`opencode.json(c)` 等 Kilo 自身配置。
 - 已支持：`tool.execute.before` 观察/阻断/原地改写；`tool.execute.after` 观察/改写；`chat.message` 观察；`command.execute.before`、`experimental.session.compacting` 已注册但未经 VM 单独实测，能力保持 `unknown`。受控资产发现只记录安装/版本证据、配置路径/大小/SHA-256/符号链接、严格 `kilo.json` 的 MCP 名称，以及项目插件文件风险资产；JSONC 只哈希不解析。
@@ -137,8 +141,8 @@
 
 ## 明确未实现/未验证清单
 
-- 制品签名与 Windows 签名 MSI 分发（当前远程升级由 Agent 自更新器执行，仍需 Windows 实机验证）。
+- 制品签名与 Windows 签名 MSI 分发（当前远程升级由 Agent 自更新器执行，更新器已实现，仍需 Windows 实机验证）。
 - Windows 探针、升级与 Kill Switch 的实机验证。
-- `session_runs` 表；Span 为观察事件派生，不是原始 OTel。
-- AI 评估与 gVisor 沙箱评测。
-- 浏览器/部署 TLS、Worker/Migrator Compose 服务、自动化 E2E 与三平台实机验收。
+- Span 为观察事件派生，不是原始 OTel（`session_runs` 表已存在）。
+- AI 语义检测与 gVisor 沙箱 Runner 的生产验证（实现已存在）。
+- 浏览器/部署 TLS、独立 Migrator Compose 服务（当前 API/Worker 启动时迁移）、自动化 E2E（目录存在但无 spec）与三平台实机验收。

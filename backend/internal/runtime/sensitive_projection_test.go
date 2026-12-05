@@ -12,7 +12,7 @@ func TestProjectEventsStripsCapturedOriginals(t *testing.T) {
 		"_axivow_dlp": {
 			"categories": ["pii.email"],
 			"detections": [
-				{"category": "pii.email", "field": "prompt", "count": 1, "original": "alice@example.com", "truncated": false}
+				{"category": "pii.email", "field": "prompt", "count": 1, "original": "alice@example.com", "truncated": false, "spans": [{"start": 0, "end": 5}]}
 			],
 			"scrubbed": true,
 			"applied": false
@@ -46,6 +46,11 @@ func TestProjectEventsStripsCapturedOriginals(t *testing.T) {
 		}
 		if item["category"] != "pii.email" {
 			t.Fatalf("sensitive=%v 时分类信息应保留: %v", sensitive, item)
+		}
+		// spans 是脱敏元数据，不属于原文样本，不能被一并移除。
+		spans, ok := item["spans"].([]any)
+		if !ok || len(spans) != 1 {
+			t.Fatalf("sensitive=%v 时应保留 spans: %v", sensitive, item["spans"])
 		}
 	}
 }

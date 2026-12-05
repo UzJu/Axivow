@@ -26,8 +26,10 @@ database:
 session:
   idle_timeout: "30m"
   absolute_timeout: "12h"
-  # 浏览器经 NGINX HTTPS 访问，Cookie 设 Secure。
-  cookies_secure: true
+  # 本地 Compose 只提供明文 HTTP（http://localhost:8081），Cookie 不能设 Secure，
+  # 否则浏览器不会回传会话 Cookie，登录后立即掉线。
+  # 生产必须启用 TLS（NGINX 或前端 CLB 终止），并改回 true。
+  cookies_secure: false
 auth:
   login_max_failures: 5
   login_failure_window: "10m"
@@ -56,6 +58,16 @@ installer:
   # 安装密钥加密封装密钥（32 字节，0600）。必须位于可写卷，首次启动自动生成；
   # 丢失后控制台无法解密现有安装密钥，需要轮换生成新的。
   secret_file: "/var/lib/axivow/install-state/secret"
+gateway:
+  # 可选 Gateway 数据面（compose.gateway.yaml）拉取签名 Bundle 的服务令牌。
+  # 启用 Gateway 前需创建 secrets/gateway-control-token（0600，高熵随机串），
+  # 内容与网关配置 controlPlane.tokenFile 指向的文件一致；文件不存在时
+  # Gateway 管理端点禁用，不影响默认 web/api/worker 部署。
+  token_file: "secrets/gateway-control-token"
+  # Provider 凭证与捕获正文的信封加密 KEK（32 字节，0600）。网关不持有 KEK。
+  # 未配置时控制台 Provider 凭证管理不可用、捕获正文不会落库；启用前取消注释
+  # 并放置 secrets/gateway-kek。
+  # kek_file: "secrets/gateway-kek"
 policy_signing:
   # 平台策略快照签名密钥（ed25519 PEM）。secrets/ 为只读挂载，必须在首次启动前预置。
   key_file: "secrets/policy-signing-key.pem"

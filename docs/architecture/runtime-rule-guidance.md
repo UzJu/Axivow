@@ -1,5 +1,7 @@
 # 运行时规则说明元数据
 
+> **历史文档（已废弃）。** 运行时规则目录、规则说明 JSON（`backend/internal/dlp/builtin_rule_guidance.json` 已不存在）、`builtin_rules[].guidance` API 与 Agent 本地规则执行均已删除。运行时策略不再接受 `spec.builtinRules`（`backend/internal/transport/http/policies.go`、`backend/internal/dlp/policy.go` 明确拒绝）；检测主路径是 AI 语义全链路，详见 [`runtime-detection-implementation-status.md`](runtime-detection-implementation-status.md)。以下内容仅保留为历史设计参考。
+
 运行时规则列表使用 `title` 与 `description`，分别显示在「规则名称」与「规则描述」列。
 详细说明由后端 `backend/internal/dlp/builtin_rule_guidance.json` 按稳定规则 ID 统一维护，
 通过运行时防护 GET 与保存响应中的 `builtin_rules[].guidance` 返回：

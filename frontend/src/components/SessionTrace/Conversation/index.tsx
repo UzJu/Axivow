@@ -1,3 +1,4 @@
+import { useIntl } from '@umijs/max';
 import { Alert, Button, Empty, Flex, Space, Spin, Tag, Typography } from 'antd';
 import {
   type UIEvent,
@@ -53,6 +54,7 @@ export default function ConversationView({
   onJumpToGraph,
   onOpenPolicies,
 }: Props) {
+  const intl = useIntl();
   const selfLoad = page === undefined;
   const [selfPage, setSelfPage] = useState<ConversationPage | null>(null);
   const [selfLoading, setSelfLoading] = useState(selfLoad);
@@ -94,7 +96,14 @@ export default function ConversationView({
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setSelfError(err instanceof Error ? err.message : '加载对话失败');
+          setSelfError(
+            err instanceof Error
+              ? err.message
+              : intl.formatMessage({
+                  id: 'component.sessionTrace.conversationView.loadFailed',
+                  defaultMessage: '加载对话失败',
+                }),
+          );
         }
       })
       .finally(() => {
@@ -103,7 +112,7 @@ export default function ConversationView({
     return () => {
       cancelled = true;
     };
-  }, [selfLoad, loadPage]);
+  }, [selfLoad, loadPage, intl]);
 
   useEffect(() => {
     setState(conversationStateFromPage(effectivePage));
@@ -139,13 +148,20 @@ export default function ConversationView({
         }
         setMoreError(null);
       } catch (err: unknown) {
-        setMoreError(err instanceof Error ? err.message : '加载更多对话失败');
+        setMoreError(
+          err instanceof Error
+            ? err.message
+            : intl.formatMessage({
+                id: 'component.sessionTrace.conversationView.loadMoreFailed',
+                defaultMessage: '加载更多对话失败',
+              }),
+        );
       } finally {
         loadingRef.current = false;
         setLoadingMore(false);
       }
     },
-    [loadPage, state.nextCursor],
+    [loadPage, state.nextCursor, intl],
   );
 
   // 内容不足一屏时没有滚动事件，主动续载直到可滚动或没有更多。
@@ -215,7 +231,12 @@ export default function ConversationView({
   return (
     <Flex vertical gap="middle" className="conversation">
       <div className="conversation__coverage">
-        <Typography.Text type="secondary">覆盖：</Typography.Text>
+        <Typography.Text type="secondary">
+          {intl.formatMessage({
+            id: 'component.sessionTrace.conversationView.coverageLabel',
+            defaultMessage: '覆盖：',
+          })}
+        </Typography.Text>
         {entries.length ? (
           <Space size={[8, 6]} wrap>
             {entries.map((entry) => (
@@ -230,7 +251,12 @@ export default function ConversationView({
             ))}
           </Space>
         ) : (
-          <Typography.Text type="secondary">覆盖状态未上报</Typography.Text>
+          <Typography.Text type="secondary">
+            {intl.formatMessage({
+              id: 'component.sessionTrace.conversationView.coverageUnknown',
+              defaultMessage: '覆盖状态未上报',
+            })}
+          </Typography.Text>
         )}
       </div>
 
@@ -238,8 +264,15 @@ export default function ConversationView({
         <Alert
           type="warning"
           showIcon
-          title="结果可能不完整"
-          description="对话覆盖包含部分采集或截断；缺失部分不是“没有发生”，可结合时间线、事件和覆盖页签排查。"
+          title={intl.formatMessage({
+            id: 'component.sessionTrace.conversationView.incompleteTitle',
+            defaultMessage: '结果可能不完整',
+          })}
+          description={intl.formatMessage({
+            id: 'component.sessionTrace.conversationView.incompleteDescription',
+            defaultMessage:
+              '对话覆盖包含部分采集或截断；缺失部分不是“没有发生”，可结合时间线、事件和覆盖页签排查。',
+          })}
         />
       ) : null}
 
@@ -247,12 +280,22 @@ export default function ConversationView({
         <Alert
           type="info"
           showIcon
-          title="部分正文已按权限隐藏"
+          title={intl.formatMessage({
+            id: 'component.sessionTrace.conversationView.permissionTitle',
+            defaultMessage: '部分正文已按权限隐藏',
+          })}
           description={
             <span>
-              当前角色缺少{' '}
+              {intl.formatMessage({
+                id: 'component.sessionTrace.conversationView.permissionMissingPrefix',
+                defaultMessage: '当前角色缺少 ',
+              })}
               <Typography.Text code>runtime:read_sensitive</Typography.Text>
-              ，无法查看用户/助手正文。可在角色管理中申请权限后重新打开会话。
+              {intl.formatMessage({
+                id: 'component.sessionTrace.conversationView.permissionMissingSuffix',
+                defaultMessage:
+                  '，无法查看用户/助手正文。可在角色管理中申请权限后重新打开会话。',
+              })}
             </span>
           }
         />
@@ -262,8 +305,17 @@ export default function ConversationView({
         <Alert
           type="error"
           showIcon
-          title={`对话加载失败：${displayError}`}
-          description="执行图、时间线和事件页签仍可继续排查。"
+          title={intl.formatMessage(
+            {
+              id: 'component.sessionTrace.conversationView.errorTitle',
+              defaultMessage: '对话加载失败：{detail}',
+            },
+            { detail: displayError },
+          )}
+          description={intl.formatMessage({
+            id: 'component.sessionTrace.conversationView.errorDescription',
+            defaultMessage: '执行图、时间线和事件页签仍可继续排查。',
+          })}
         />
       ) : null}
 
@@ -298,17 +350,38 @@ export default function ConversationView({
             <>
               <Typography.Text strong>
                 {unavailable
-                  ? '该产品未采集对话内容'
+                  ? intl.formatMessage({
+                      id: 'component.sessionTrace.conversationView.emptyUnavailableTitle',
+                      defaultMessage: '该产品未采集对话内容',
+                    })
                   : permissionDenied
-                    ? '对话内容已按权限隐藏'
-                    : '尚未采集到可展示的对话'}
+                    ? intl.formatMessage({
+                        id: 'component.sessionTrace.conversationView.emptyPermissionTitle',
+                        defaultMessage: '对话内容已按权限隐藏',
+                      })
+                    : intl.formatMessage({
+                        id: 'component.sessionTrace.conversationView.emptyTitle',
+                        defaultMessage: '尚未采集到可展示的对话',
+                      })}
               </Typography.Text>
               <p style={{ margin: '6px 0 0' }}>
                 {unavailable
-                  ? '该产品可能未声明消息角色，或尚未采集到用户输入；可查看覆盖、时间线和事件页签。'
+                  ? intl.formatMessage({
+                      id: 'component.sessionTrace.conversationView.emptyUnavailableDescription',
+                      defaultMessage:
+                        '该产品可能未声明消息角色，或尚未采集到用户输入；可查看覆盖、时间线和事件页签。',
+                    })
                   : permissionDenied
-                    ? '当前角色缺少 runtime:read_sensitive 权限；可在角色管理中申请后重新打开会话。'
-                    : '事件可能尚未到达，或当前窗口没有可投影的消息；未采集不代表没有发生。'}
+                    ? intl.formatMessage({
+                        id: 'component.sessionTrace.conversationView.emptyPermissionDescription',
+                        defaultMessage:
+                          '当前角色缺少 runtime:read_sensitive 权限；可在角色管理中申请后重新打开会话。',
+                      })
+                    : intl.formatMessage({
+                        id: 'component.sessionTrace.conversationView.emptyDescription',
+                        defaultMessage:
+                          '事件可能尚未到达，或当前窗口没有可投影的消息；未采集不代表没有发生。',
+                      })}
               </p>
             </>
           }
@@ -323,16 +396,27 @@ export default function ConversationView({
               loading={loadingMore}
               onClick={() => void loadMore()}
             >
-              加载更多
+              {intl.formatMessage({
+                id: 'component.sessionTrace.conversationView.loadMore',
+                defaultMessage: '加载更多',
+              })}
             </Button>
           ) : null}
           {loadingMore ? (
             <Typography.Text type="secondary">
-              正在加载更多对话…
+              {intl.formatMessage({
+                id: 'component.sessionTrace.conversationView.loadingMore',
+                defaultMessage: '正在加载更多对话…',
+              })}
             </Typography.Text>
           ) : null}
           {!state.nextCursor && !moreError ? (
-            <Typography.Text type="secondary">没有更多对话</Typography.Text>
+            <Typography.Text type="secondary">
+              {intl.formatMessage({
+                id: 'component.sessionTrace.conversationView.noMore',
+                defaultMessage: '没有更多对话',
+              })}
+            </Typography.Text>
           ) : null}
         </Space>
       ) : null}

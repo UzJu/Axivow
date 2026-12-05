@@ -24,15 +24,15 @@
 | 领域 | 当前代码事实 | 后续设计约束 |
 | --- | --- | --- |
 | 前端 | `frontend/package.json`、`config/routes.ts`：React、TypeScript、Umi Max、antd、ProComponents，npm 脚本；已有 TanStack Query 依赖 | 按当前框架实现；旧技术文档的 Vite/React Router/pnpm 多包结构不能当作已落地事实 |
-| 身份 | 本地账号、Cookie、CSRF、五个内置角色和 permission code | 后端授权；菜单显隐只负责体验。自定义角色、SSO、多租户切换属规划 |
+| 身份 | 本地账号、Cookie、CSRF、五个内置角色、组织级自定义角色和 permission code | 后端按数据库角色权限授权；菜单显隐只负责体验。SSO、多租户切换属规划 |
 | 终端 | 注册、心跳、能力上报、升级、撤销、卸载接口与动作链已有实现 | 在线、安装、资产发现、运行时接入、阻断验证必须分开展示 |
 | AI 资产 | 产品与终端双视角；inventory 返回 `assets/coverage/products/probes`；归属优先顶层产品字段，兼容 metadata；旧安装来源有兼容识别 | 成功资产与覆盖缺口分开计数；产品、安装实例、组件、版本不能混作一种对象 |
 | 清单查询 | 通用列表为 cursor 分页；资产目录仍遍历终端后限并发读取各端点 inventory | 当前聚合是过渡实现，不能扩展为所有运营页面的查询架构 |
-| 评估 | 静态 Worker 与 findings 已有代码；AI、沙箱请求会产生不可判定结果 | 不把“没有发现”或 `completed` 自动解释为安全；检测器分别报告覆盖与结果 |
+| 评估 | 静态 Worker 与 findings 已有代码；AI 检测与 gVisor 沙箱已实现，覆盖与 Runner 就绪状态按能力显示 | 不把“没有发现”或 `completed` 自动解释为安全；检测器分别报告覆盖与结果 |
 | 运行时 | Session、SessionRun、事件、策略决定与派生 Span 有后端实现；前端会话详情主要消费事件与判定 | Runs/Spans 的后端存在与前端完整呈现分别登记。旧状态文档中“无 runs/Span 永远为空”的说法不能沿用 |
 | 策略 | 草稿/版本/Observe/Block 发布/回滚、签名分发与端点缓存已有实现 | 发布、送达、应用、控制点验证是不同事实；分组部署矩阵和模拟需补契约 |
 | 响应 | Kill Switch、恢复、升级/卸载动作及回报已有实现 | 接受任务不代表执行完成；能力和目标范围由服务端确认 |
-| Gateway | 路线图已确定，当前 HTTP 路由未提供完整 Gateway 产品闭环 | 首阶段不能展示成已启用；以后支持无 Endpoint 的应用接入 |
+| Gateway | 控制面与请求记录已实现，部分统计/闭环仍按缺口列出 | 可选接入能力，未配置时不能展示成已启用；支持无 Endpoint 的应用接入 |
 | 图标 | dashboard-icons MCP 检索的品牌 SVG 已放入本地静态资源，保留来源和许可 | 浏览器不依赖外部 CDN；品牌展示不代表已支持该 adapter |
 
 源码依据：[路由](../../frontend/config/routes.ts)、[HTTP 注册](../../backend/internal/transport/http/router.go)、[资产模型](../../frontend/src/components/AIInventory/model.ts)、[端点 inventory](../../backend/internal/transport/http/endpoints.go)、[运行时返回](../../backend/internal/transport/http/runtime.go)、[评估 Worker](../../backend/internal/jobs/assessment_worker.go)、[RBAC](../../backend/internal/identity/rbac.go)。
@@ -184,7 +184,7 @@ AI Gateway
 | 安全防护 → 四类能力页 `/protection/sensitive-data`、`/threat-operations`、`/prompt-injection`、`/model-access` | 敏感信息、威胁操作、提示词攻击、模型访问规则 | 共用现有 `/governance/policies`、`/:id` 策略模型；规则详情包含版本、部署、例外及执行记录 |
 | 运行时安全 → 响应记录 `/runtime/actions` | 一行一个 action | 执行回报、批量父子任务、恢复 |
 | 用户与角色 / 审计日志 `/system/users`、`/system/audit` | 身份、管理证据 | 保留、导出、集成及组织设置 |
-| AI Gateway | 正式一级菜单，专用路由/API 待实现契约 | 页面内说明接入与配置状态，不在菜单名称附加阶段标注 |
+| AI Gateway | 正式一级菜单；控制面与请求记录已实现，部分统计/闭环仍按缺口列出 | 页面内说明接入与配置状态，不在菜单名称附加阶段标注 |
 
 Skill 和 MCP 是 AI BOM 下与终端、AI Agent并列的二级菜单，不仅是 Agent 抽屉中的页签。它们复用统一资产、版本、观测和关系模型及计数规则；从任一入口修改审批或查看风险，其他视角保持一致。MCP 首层以 Server 为单位，Tool 是其下属能力，不能与 Server 混为同一计数。Tool 未采集时显示未检查，不推算数量。Plugin、Prompt、Hook 等仍通过 AI Agent/BOM 关系查看，本次不新增其独立菜单。
 
@@ -343,7 +343,7 @@ Query key 包含组织、对象 ID、版本、筛选、排序、cursor 和权限
 3. 安装命令复制仅表示已复制；平台注册成功后才显示已注册；有心跳才显示在线。
 4. 首次扫描、Skill 上传、Hook 接入、能力检查各自显示进度。电脑上线但没有 AI Agent 是有效状态。
 5. 升级按目标版本/OS 能力创建任务，展示旧版本、目标版本、回滚结果；提交成功不写成升级完成。
-6. 撤销明确表示身份失效，不表示本机程序已删除；卸载需端点回报，部分卸载保留失败项和重试入口，历史资产/审计按留存策略保留。
+6. 撤销明确表示身份失效，不表示本机程序已删除；卸载需端点回报，部分卸载保留失败项和重试入口，历史资产/审计按留存策略保留。已撤销或已卸载的终端可被具备删除权限的操作者永久删除：删除会清理该终端的资产、会话与运行时事件，不可恢复，审计记录保留；在册终端必须先撤销或卸载，界面必须展示清理范围与不可恢复性，不能把删除写成“从列表隐藏”。
 
 终端抽屉：概览 → Agent/BOM → 进程 → 网络 → 覆盖与诊断 → 任务/历史。每个产品内展示安装表面、版本、组件、工作区/用户、覆盖缺口。缺口不能作为“已安装 AI Agent”平铺。
 
@@ -517,7 +517,7 @@ Session
 
 连接归属、Session 归属可不同置信度；无证据保留未关联。配置声明、实际连接、Gateway 路由分三层显示。仅见代理 IP 或 HTTPS 主机不能断言最终模型供应商。
 
-模型端点的聚合、分类和独立目录展示待实现；基础端点声明已有采集。按标准化地址及组织分类目录展示官方、批准企业端点、中转、未知；分类/批准独立，附依据、时效和人工覆盖记录。不得展示 API Key 或原始 Authorization。配置批准不代表实际流量必经 Gateway。
+模型端点已实现基础聚合、地址/egress 摘要与独立目录，输入为已采集的端点声明及 egress 观测；模型实体规范化与历史归并仍待迭代。按标准化地址及组织分类目录展示官方、批准企业端点、中转、未知；分类/批准独立，附依据、时效和人工覆盖记录。不得展示 API Key 或原始 Authorization。配置批准不代表实际流量必经 Gateway。
 
 ### FLOW-07a：AI 模型目录与终端使用分布
 
@@ -578,7 +578,7 @@ AI BOM → AI 模型是独立二级入口，首期复用已有 `model_endpoint` 
 
 #### 实施边界
 
-现有 model_endpoint/metadata 作为输入事实；模型标识采集、服务分类目录、模型/端点规范实体、声明与实际调用关联、聚合排行及专用查询均需对应迭代补契约。不能仅靠前端解析 URL 宣称这些能力已落地。AI 模型归属台账，Gateway 负责经过代理的请求、路由和流量治理，两者关联但不重复造目录。
+现有 model_endpoint/metadata 与 model-endpoint egress 观测作为输入事实；基础聚合、地址/egress 摘要与目录展示已实现。模型标识采集、服务分类目录完善、模型/端点规范实体、历史归并、声明与实际调用关联及部分聚合统计仍需对应迭代补契约。不能仅靠前端解析 URL 宣称超出后端证据的能力已落地。AI 模型归属台账，Gateway 负责经过代理的请求、路由和流量治理，两者关联但不重复造目录。
 
 ### FLOW-08：策略与发布
 
@@ -707,7 +707,7 @@ Finding 现有枚举：`open / triaged / remediation_requested / accepted_risk /
 | 运行时 | `/sessions`、`/sessions/{id}/trace` | session 列表 endpoint/product/status；trace 返回 session/runs/spans/events/decisions；大量事件分页待补 |
 | 策略 | `/policies`、`/policies/{id}`、`/revisions/{revision}`、`/publish`、`/rollback` | 后三项相对 policy 详情路径；部署矩阵/模拟/例外待补 |
 | 响应 | `/actions`、`/actions/kill-switch`、`/actions/{id}/recover` | 目标能力与执行结果需严格对应；批量子任务待补 |
-| 治理 | `/users`、`/roles`、`/endpoint-groups`、`/audit` | 以实际权限和字段为准；报告、外部集成、留存管理属规划 |
+| 治理 | `/users`、`/roles`（含 CRUD）、`/endpoint-groups`、`/audit` | 以实际权限和字段为准；内置角色只读，自定义角色按组织隔离；报告、外部集成、留存管理属规划 |
 
 ### API-02：下一步聚合契约的语义草案
 
@@ -744,9 +744,10 @@ inventory 兼容迁移：顶层 agent_product/product_version/adapter_version �
 | 运行时读/受限正文 | `runtime:read / read_sensitive` |
 | 策略读/草稿/Observe/Block/回滚 | `policies:read / draft / publish_observe / publish_block / rollback` |
 | 响应发起/恢复 | `actions:issue / recover` |
-| 用户读写/审计 | `users:read / write`、`audit:read` |
+| 用户读写/角色管理 | `users:read / write`、`roles:write` |
+| 审计 | `audit:read / verify / export` |
 
-表中简写后缀与前缀组合成实际完整 permission code；角色映射以 `identity/rbac.go` 和 `/roles` 为准。
+表中简写后缀与前缀组合成实际完整 permission code；职责映射以 `identity/rbac.go` 的种子和数据库 `roles/role_permissions` 为准，`/roles` 返回当前组织的完整角色与权限目录。内置角色由启动同步维护、不可修改或删除；自定义角色可按需组合全部已注册权限，但调用方只能授予自己已拥有的权限，分配用户时同样校验，不能借角色提升到自身权限之外。删除角色前必须无用户占用。
 
 跨模块详情分别授权：能看资产不代表能读完整 Skill 或发起评估；总览不能因为有 endpoints:read 就调用所有模块再把 403 伪装为空。inventory 包含资产、覆盖和 OS 证据，当前路由主要由 endpoints:read 保护；应在下次权限迭代明确字段级裁剪或拆分读取权限。Session 正文和原生 payload 同样需服务端过滤，前端隐藏 `<pre>` 不能作为安全边界。
 
@@ -780,7 +781,7 @@ I2/I3 在对象和契约冻结后可独立开发；Gateway 不应阻塞首阶段
 | GAP-05 | 观测成功与覆盖缺口语义需所有页面统一 | I0：覆盖独立显示、历史与当前集合分开、同口径统计 |
 | GAP-06 | OS 事件产品字段可能混淆采集者与被观测者 | I3：事件 schema 定义 observer/subject，证据关联与可信度 |
 | GAP-07 | 后端已有 runs/spans，前端主要显示 events/decisions；旧状态文档落后 | I3：契约客户端、派生标识和会话详情同步 |
-| GAP-08 | AI/沙箱未实现但领域枚举已存在 | I2：检测器能力、未配置态、独立执行证据，禁止假通过 |
+| GAP-08 | AI 检测与 gVisor 沙箱已实现，但检测器覆盖、Runner 就绪与领域枚举仍存在差异 | I2：检测器能力、未配置态、独立执行证据，禁止假通过 |
 | GAP-09 | 多策略列表与组织最近发布版本的执行语义不完整 | I4：明确单有效策略或实现合成/优先级，再设计发布覆盖 |
 | GAP-10 | 任务阶段、动作回报、恢复和超时未知未在所有页面贯通 | I4：详情 API、状态生产者、幂等与实际执行证明 |
 | GAP-11 | 详情跨模块与正文权限缺少一致的字段保护设计 | I0/I3：服务端裁剪、清缓存、授权差异提示与内容审计 |

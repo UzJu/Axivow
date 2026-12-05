@@ -1,3 +1,4 @@
+import { useIntl } from '@umijs/max';
 import { Space, Tag, Tooltip } from 'antd';
 import {
   type AssetRiskAggregate,
@@ -26,19 +27,37 @@ export function AssetRiskBadge({
   /** False when the row contains no asset type that has a risk source. */
   applicable?: boolean;
 }) {
+  const intl = useIntl();
   if (loading && !aggregate) {
-    return <Tag color="processing">风险加载中</Tag>;
+    return (
+      <Tag color="processing">
+        {intl.formatMessage({
+          id: 'component.assetRisk.badge.loading',
+          defaultMessage: '风险加载中',
+        })}
+      </Tag>
+    );
   }
   if (error && !aggregate) {
     return (
       <Tooltip title={error}>
-        <Tag color="red">风险未加载</Tag>
+        <Tag color="red">
+          {intl.formatMessage({
+            id: 'component.assetRisk.badge.unloaded',
+            defaultMessage: '风险未加载',
+          })}
+        </Tag>
       </Tooltip>
     );
   }
   if (!aggregate) {
     return applicable ? (
-      <Tag>未检测</Tag>
+      <Tag>
+        {intl.formatMessage({
+          id: 'component.assetRisk.state.notAssessed',
+          defaultMessage: '未检测',
+        })}
+      </Tag>
     ) : (
       <span className="inventory-muted">—</span>
     );
@@ -58,9 +77,19 @@ export function AssetRiskBadge({
           <Tag
             key={source.source}
             color="gold"
-            title="当前账号无权读取该风险来源；无权查看不等于没有风险"
+            title={intl.formatMessage({
+              id: 'component.assetRisk.badge.unauthorizedTooltip',
+              defaultMessage:
+                '当前账号无权读取该风险来源；无权查看不等于没有风险',
+            })}
           >
-            {label} 无权查看
+            {intl.formatMessage(
+              {
+                id: 'component.assetRisk.badge.unauthorizedSource',
+                defaultMessage: '{label} 无权查看',
+              },
+              { label },
+            )}
           </Tag>
         );
       }
@@ -70,9 +99,22 @@ export function AssetRiskBadge({
         <Tag
           key={source.source}
           color={meta.color}
-          title={`${label}最高等级：${meta.label}${
-            source.inferred ? '；推断关联，非资产级事实' : ''
-          }`}
+          title={intl.formatMessage(
+            {
+              id: 'component.assetRisk.badge.sourceTooltip',
+              defaultMessage: '{label}最高等级：{level}{inferred}',
+            },
+            {
+              label,
+              level: meta.label,
+              inferred: source.inferred
+                ? intl.formatMessage({
+                    id: 'component.assetRisk.inferredSuffix',
+                    defaultMessage: '；推断关联，非资产级事实',
+                  })
+                : '',
+            },
+          )}
         >
           {text}
         </Tag>

@@ -133,6 +133,9 @@ type memoKey struct {
 type memoEntry struct {
 	scrubbed string
 	counts   map[string]int
+	// spans 按 category 保存该字符串的命中位置（相对原文 rune 偏移，
+	// 每类最多 maxDetectionSpans 个），供不同字段路径重放。
+	spans map[string][]Span
 }
 
 // NewScanMemo 创建一个请求级扫描缓存（含独立扫描预算）。
@@ -149,16 +152,26 @@ func (m *ScanMemo) lookup(value string, urlField bool) (memoEntry, bool) {
 }
 
 // store 写入一条扫描结果；超过条目/字节上限时整体清空（只损失复用，不影响正确性）。
-func (m *ScanMemo) store(value string, urlField bool, scrubbed string, counts map[string]int) {
-	if len(m.entries) >= maxScanMemoEntries || m.bytes+len(value)+len(scrubbed) > maxScanMemoBytes {
+func (m *ScanMemo) store(value string, urlField bool, scrubbed string, counts map[string]int, spans map[string][]Span) {
+	cost := memoCost(value, scrubbed, spans)
+	if len(m.entries) >= maxScanMemoEntries || m.bytes+cost > maxScanMemoBytes {
 		m.entries = make(map[memoKey]memoEntry, scanMemoInitialEntries)
 		m.bytes = 0
-		if len(value)+len(scrubbed) > maxScanMemoBytes {
+		if cost > maxScanMemoBytes {
 			return // 单条过大，直接不缓存
 		}
 	}
-	m.entries[memoKey{value: value, urlField: urlField}] = memoEntry{scrubbed: scrubbed, counts: counts}
-	m.bytes += len(value) + len(scrubbed)
+	m.entries[memoKey{value: value, urlField: urlField}] = memoEntry{scrubbed: scrubbed, counts: counts, spans: spans}
+	m.bytes += cost
+}
+
+// memoCost 估算一条 memo 条目占用的字节数；span 按两个 int 计。
+func memoCost(value, scrubbed string, spans map[string][]Span) int {
+	cost := len(value) + len(scrubbed)
+	for _, list := range spans {
+		cost += len(list) * 2 * 8
+	}
+	return cost
 }
 
 // newScanContext 构造一次调用的扫描上下文：memo 非 nil 且未启用
@@ -207,8 +220,9 @@ func (sc *scanContext) coverageItems(skip map[string]bool) []FieldCoverage {
 	return out
 }
 
-// replayDetections 把 memo 中按 category 的命中计数累加到当前字段路径。
-func replayDetections(detections map[string]*Detection, path string, counts map[string]int) {
+// replayDetections 把 memo 中按 category 的命中计数与位置累加到当前字段路径。
+// 同一 (field, category) 的 span 仍受 maxDetectionSpans 上限约束。
+func replayDetections(detections map[string]*Detection, path string, counts map[string]int, spans map[string][]Span) {
 	for category, count := range counts {
 		key := path + "\x00" + category
 		det := detections[key]
@@ -217,5 +231,12 @@ func replayDetections(detections map[string]*Detection, path string, counts map[
 			detections[key] = det
 		}
 		det.Count += count
+		cached := spans[category]
+		if room := maxDetectionSpans - len(det.Spans); room > 0 && len(cached) > 0 {
+			if room > len(cached) {
+				room = len(cached)
+			}
+			det.Spans = append(det.Spans, cached[:room]...)
+		}
 	}
 }

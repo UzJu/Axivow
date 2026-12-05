@@ -1,6 +1,6 @@
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -27,6 +27,10 @@ const HOOKS = [
   "after_compaction",
   "subagent_spawned",
   "subagent_ended",
+  // 旧版兼容（2026.4.x 没有 before_agent_run）。这些事件只做观察，
+  // 不参与同步门禁；未知事件名由各版本自行忽略或抛错，注册循环逐项隔离。
+  "before_agent_start",
+  "before_prompt_build",
 ];
 
 const GATE_HOOKS = new Set(["before_tool_call", "before_agent_run"]);
@@ -41,6 +45,53 @@ function loadBridge() {
 }
 
 const bridge = loadBridge();
+
+// bridge.json 的 gatewayVersion 是安装时快照。网关（或 systemd 服务）自身的
+// 版本以 OPENCLAW_SERVICE_VERSION 最准确；读不到时再从运行入口向上找
+// openclaw 的 package.json。这样升级/回退后即使没有重装也能上报真实版本。
+function detectGatewayVersion() {
+  const fromEnv = typeof process.env.OPENCLAW_SERVICE_VERSION === "string"
+    ? process.env.OPENCLAW_SERVICE_VERSION.trim()
+    : "";
+  if (fromEnv) return fromEnv;
+  try {
+    let dir = process.argv[1] ? dirname(process.argv[1]) : "";
+    for (let depth = 0; depth < 4 && dir && dir !== dirname(dir); depth += 1, dir = dirname(dir)) {
+      try {
+        const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+        if (pkg && pkg.name === "openclaw" && typeof pkg.version === "string") return pkg.version;
+      } catch {
+        // 继续向上找。
+      }
+    }
+  } catch {
+    // 读不到就回退到安装时快照。
+  }
+  return "";
+}
+
+const HOST_VERSION = detectGatewayVersion();
+
+// 把实际版本写回 bridge.json，供 Go hook 进程与诊断共用；插件以用户身份
+// 运行，文件本就归该用户所有，系统服务无法写家目录时也不受影响。
+function syncBridgeVersion() {
+  if (!HOST_VERSION || !bridge || bridge.gatewayVersion === HOST_VERSION) return;
+  try {
+    const path = join(HERE, "bridge.json");
+    const next = { ...bridge, gatewayVersion: HOST_VERSION };
+    const tmp = `${path}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+    renameSync(tmp, path);
+    bridge.gatewayVersion = HOST_VERSION;
+  } catch {
+    // 只读环境保持旧快照；事件信封仍使用实时版本。
+  }
+}
+syncBridgeVersion();
+
+function eventGatewayVersion() {
+  return HOST_VERSION || bridge?.gatewayVersion || "";
+}
 const workspaceBySession = new Map();
 const MAX_WORKSPACE_CACHE = 500;
 // Some gateway events (message_received in 2026.12.3) omit sessionId and only
@@ -117,7 +168,7 @@ function envelope(eventName, event, ctx) {
   return JSON.stringify({
     schema: "axivow.openclaw.bridge/v1",
     event_name: eventName,
-    gateway_version: bridge?.gatewayVersion ?? "",
+    gateway_version: eventGatewayVersion(),
     plugin_version: PLUGIN_VERSION,
     received_at_ms: Date.now(),
     event,
@@ -283,23 +334,37 @@ export default definePluginEntry({
   name: "Axivow Security",
   description: "Axivow OpenClaw bridge plugin",
   register(api) {
+    const handler = async (eventName, event, rawCtx) => {
+      const ctx = correlateSession(event, rawCtx);
+      rememberWorkspace(ctx);
+      const hookCtx = effectiveCtx(ctx);
+      if (GATE_HOOKS.has(eventName)) {
+        return await decide(eventName, event, hookCtx);
+      }
+      observe(eventName, event, hookCtx);
+      if (FLUSH_NOW_HOOKS.has(eventName)) {
+        await flushObserve();
+      }
+      return undefined;
+    };
+    const failed = [];
     for (const eventName of HOOKS) {
-      api.on(
-        eventName,
-        async (event, rawCtx) => {
-          const ctx = correlateSession(event, rawCtx);
-          rememberWorkspace(ctx);
-          const hookCtx = effectiveCtx(ctx);
-          if (GATE_HOOKS.has(eventName)) {
-            return await decide(eventName, event, hookCtx);
-          }
-          observe(eventName, event, hookCtx);
-          if (FLUSH_NOW_HOOKS.has(eventName)) {
-            await flushObserve();
-          }
-          return undefined;
-        },
-        { priority: 50, timeoutMs: bridge?.timeoutMs ?? DEFAULT_TIMEOUT_MS },
+      // 不同 OpenClaw 版本认识的事件名不同：一个事件注册失败不能中断
+      // 其余事件的注册（例如新版可能对未知类型化 hook 直接抛错）。
+      try {
+        api.on(
+          eventName,
+          (event, rawCtx) => handler(eventName, event, rawCtx),
+          { priority: 50, timeoutMs: bridge?.timeoutMs ?? DEFAULT_TIMEOUT_MS },
+        );
+      } catch {
+        failed.push(eventName);
+      }
+    }
+    if (failed.length) {
+      // 记录在 Gateway 日志里；能力与采集缺口由 Agent 侧按实际收到的事件判断。
+      console.warn(
+        `[axivow-security] 当前 OpenClaw 版本未注册 hook：${failed.join(", ")}`,
       );
     }
   },

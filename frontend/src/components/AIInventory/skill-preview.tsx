@@ -7,20 +7,10 @@ import {
   FolderOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
-import { Link, request } from '@umijs/max';
+import { getIntl, request, useIntl } from '@umijs/max';
 import type { TreeDataNode } from 'antd';
-import {
-  Alert,
-  Button,
-  Drawer,
-  Empty,
-  Input,
-  Spin,
-  Tag,
-  Tree,
-  Typography,
-} from 'antd';
-import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { Alert, Drawer, Empty, Input, Spin, Tag, Tree, Typography } from 'antd';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 
 type PreviewFile = {
@@ -195,46 +185,72 @@ function renderTreeNode(node: TreeDataNode): ReactNode {
       <span className="skill-tree-name" title={data.file.path}>
         {data.title}
       </span>
-      {data.entry && <span className="skill-tree-entry">入口</span>}
+      {data.entry && (
+        <span className="skill-tree-entry">
+          {getIntl().formatMessage({
+            id: 'component.aiInventory.skillPreview.entry',
+            defaultMessage: '入口',
+          })}
+        </span>
+      )}
       <span className="skill-tree-size">{formatSize(data.file.size)}</span>
     </span>
   );
 }
 
+export type SkillPreviewHighlight = {
+  file: string;
+  line?: number | null;
+} | null;
+
 /**
- * Read-only preview of the uploaded Skill archive. The backend returns bounded
- * text files; binary entries are listed without content.
+ * Read-only preview of one Skill archive version. The backend returns bounded
+ * UTF-8 text files; binary entries are listed without content. Line numbers
+ * are rendered client-side, and a finding location can be highlighted.
  */
-export function SkillPreviewDrawer({
+export function SkillContentPanel({
   assetId,
-  name,
-  open,
-  onClose,
+  contentHash,
+  highlight,
+  height,
 }: {
   assetId?: string;
-  name: string;
-  open: boolean;
-  onClose: () => void;
+  /** Immutable content hash; omitted means the asset's current version. */
+  contentHash?: string;
+  highlight?: SkillPreviewHighlight;
+  height?: number | string;
 }) {
+  const intl = useIntl();
   const [data, setData] = useState<Preview | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [selectedPath, setSelectedPath] = useState('');
+  const [fileQuery, setFileQuery] = useState('');
+  const hitRef = useRef<HTMLLIElement | null>(null);
 
   useEffect(() => {
-    if (!open || !assetId) return;
+    if (!assetId) return;
     let active = true;
     setLoading(true);
     setError('');
     setData(null);
     setSelectedPath('');
-    request<Preview>(`/api/v1/assets/${assetId}/content?format=preview`)
+    const params = new URLSearchParams({ format: 'preview' });
+    if (contentHash) params.set('content_hash', contentHash);
+    request<Preview>(`/api/v1/assets/${assetId}/content?${params}`)
       .then((resp) => {
         if (active) setData(resp);
       })
       .catch((err) => {
         if (active)
-          setError(err instanceof Error ? err.message : 'Skill 内容加载失败');
+          setError(
+            err instanceof Error
+              ? err.message
+              : intl.formatMessage({
+                  id: 'component.aiInventory.skillPreview.loadFailed',
+                  defaultMessage: 'Skill 内容加载失败',
+                }),
+          );
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -242,10 +258,9 @@ export function SkillPreviewDrawer({
     return () => {
       active = false;
     };
-  }, [open, assetId]);
+  }, [assetId, contentHash]);
 
   const files = useMemo(() => data?.files ?? [], [data]);
-  const [fileQuery, setFileQuery] = useState('');
   const fileSearch = useDebouncedValue(fileQuery, 300).trim().toLowerCase();
   const visibleFiles = useMemo(
     () =>
@@ -260,34 +275,67 @@ export function SkillPreviewDrawer({
     files.find((file) => !file.binary)?.path ??
     files[0]?.path ??
     '';
+  // 发现定位优先：命中文件存在时直接打开它；用户仍可在文件树中切换。
+  const highlightedFile =
+    highlight && files.some((file) => file.path === highlight.file)
+      ? highlight.file
+      : '';
+  useEffect(() => {
+    if (highlightedFile) setSelectedPath(highlightedFile);
+  }, [highlightedFile, data]);
   const activePath =
     selectedPath && files.some((file) => file.path === selectedPath)
       ? selectedPath
-      : defaultPath;
+      : highlightedFile || defaultPath;
   const activeFile = files.find((file) => file.path === activePath) ?? null;
 
+  const hitLine =
+    highlight &&
+    activeFile &&
+    activeFile.path === highlight.file &&
+    typeof highlight.line === 'number'
+      ? highlight.line
+      : undefined;
+  const lines = useMemo(
+    () => (activeFile?.content ?? '').split('\n'),
+    [activeFile],
+  );
+  const hitOutOfRange =
+    typeof hitLine === 'number' && (hitLine < 1 || hitLine > lines.length);
+  const missingFile = highlight?.file
+    ? !files.some((file) => file.path === highlight.file)
+    : false;
+
+  useEffect(() => {
+    if (!hitRef.current) return;
+    const handle = requestAnimationFrame(() => {
+      hitRef.current?.scrollIntoView({ block: 'center' });
+    });
+    return () => cancelAnimationFrame(handle);
+  }, [activePath, hitLine, data]);
+
   return (
-    <Drawer
-      open={open}
-      onClose={onClose}
-      rootClassName="skill-preview-drawer"
-      title={
-        <span className="skill-preview-title">
-          <span>{name}</span>
-          <Tag>Skill</Tag>
-        </span>
-      }
-      size="large"
-      styles={{
-        wrapper: { width: 'min(1080px, 100vw)' },
-        body: {
-          padding: 0,
-          overflow: 'hidden',
-          display: 'flex',
-          flexDirection: 'column',
-        },
-      }}
-    >
+    <div className="skill-preview-layout" style={{ height }}>
+      {(missingFile || hitOutOfRange) && (
+        <div className="skill-preview-meta">
+          {missingFile && (
+            <Tag color="orange">
+              {intl.formatMessage({
+                id: 'component.aiInventory.skillPreview.fileMissing',
+                defaultMessage: '报告中记录的文件不在该版本归档内',
+              })}
+            </Tag>
+          )}
+          {hitOutOfRange && (
+            <Tag color="orange">
+              {intl.formatMessage({
+                id: 'component.aiInventory.skillPreview.lineOutOfRange',
+                defaultMessage: '报告行号超出文件范围',
+              })}
+            </Tag>
+          )}
+        </div>
+      )}
       {loading && (
         <div className="skill-preview-state">
           <Spin />
@@ -295,32 +343,50 @@ export function SkillPreviewDrawer({
       )}
       {!loading && error && <Alert type="error" showIcon title={error} />}
       {!loading && !error && files.length === 0 && (
-        <Empty description="该 Skill 还没有上传内容；Agent 上传后即可在这里查看。" />
+        <Empty
+          description={intl.formatMessage({
+            id: 'component.aiInventory.skillPreview.empty',
+            defaultMessage:
+              '该 Skill 版本还没有可预览内容；Agent 上传后即可查看。',
+          })}
+        />
       )}
       {!loading && !error && files.length > 0 && (
-        <div className="skill-preview-layout">
+        <>
           <div className="skill-preview-meta">
             <Typography.Text type="secondary">
-              {files.length} 个文件
+              {intl.formatMessage(
+                {
+                  id: 'component.aiInventory.skillPreview.fileCount',
+                  defaultMessage: '{count} 个文件',
+                },
+                { count: files.length },
+              )}
             </Typography.Text>
             <Typography.Text type="secondary" className="inventory-mono">
               {data?.sha256.slice(0, 12)}
             </Typography.Text>
-            {data?.truncated && <Tag color="orange">预览已截断</Tag>}
-            {assetId && (
-              <Link to={`/skills/${assetId}`} className="skill-preview-link">
-                <Button size="small" type="link">
-                  查看检测结果
-                </Button>
-              </Link>
+            {data?.truncated && (
+              <Tag color="orange">
+                {intl.formatMessage({
+                  id: 'component.aiInventory.skillPreview.truncated',
+                  defaultMessage: '预览已截断',
+                })}
+              </Tag>
             )}
           </div>
           <div className="skill-preview-body">
             <aside className="skill-preview-side">
               <Input
-                aria-label="搜索文件"
+                aria-label={intl.formatMessage({
+                  id: 'component.aiInventory.skillPreview.searchAria',
+                  defaultMessage: '搜索文件',
+                })}
                 prefix={<SearchOutlined />}
-                placeholder="搜索文件路径"
+                placeholder={intl.formatMessage({
+                  id: 'component.aiInventory.skillPreview.searchPlaceholder',
+                  defaultMessage: '搜索文件路径',
+                })}
                 allowClear
                 value={fileQuery}
                 onChange={(event) => setFileQuery(event.target.value)}
@@ -328,14 +394,17 @@ export function SkillPreviewDrawer({
               />
               {visibleFiles.length === 0 ? (
                 <Typography.Text type="secondary">
-                  没有匹配的文件
+                  {intl.formatMessage({
+                    id: 'component.aiInventory.skillPreview.noMatchingFiles',
+                    defaultMessage: '没有匹配的文件',
+                  })}
                 </Typography.Text>
               ) : (
                 <DirectoryTree
                   showIcon
                   blockNode
                   defaultExpandAll
-                  height={520}
+                  height={height ? undefined : 520}
                   selectedKeys={activePath ? [`file:${activePath}`] : []}
                   onSelect={(_, info) => {
                     const node = info.node as FileTreeNode;
@@ -359,35 +428,133 @@ export function SkillPreviewDrawer({
                     <span className="skill-preview-filesize inventory-mono">
                       {formatSize(activeFile.size)}
                     </span>
-                    {activeFile.binary && <Tag>二进制</Tag>}
-                    {activeFile.truncated && <Tag color="orange">已截断</Tag>}
+                    {activeFile.binary && (
+                      <Tag>
+                        {intl.formatMessage({
+                          id: 'component.aiInventory.skillPreview.binary',
+                          defaultMessage: '二进制',
+                        })}
+                      </Tag>
+                    )}
+                    {activeFile.truncated && (
+                      <Tag color="orange">
+                        {intl.formatMessage({
+                          id: 'component.aiInventory.skillPreview.truncatedTag',
+                          defaultMessage: '已截断',
+                        })}
+                      </Tag>
+                    )}
                   </div>
                   {activeFile.binary ? (
                     <Empty
                       className="skill-preview-binary"
-                      description="二进制文件不支持预览"
+                      description={intl.formatMessage({
+                        id: 'component.aiInventory.skillPreview.binaryNoPreview',
+                        defaultMessage: '二进制文件不支持预览',
+                      })}
                     />
                   ) : (
-                    <div className="skill-preview-scroll" key={activeFile.path}>
-                      <pre className="skill-preview-code">
-                        {activeFile.content ?? ''}
-                        {activeFile.truncated
-                          ? '\n…（文件较大，预览已截断）'
-                          : ''}
-                      </pre>
+                    <div
+                      className="skill-preview-scroll"
+                      key={`${activeFile.path}:${contentHash ?? ''}`}
+                    >
+                      <ol
+                        className="skill-code-lines"
+                        aria-label={intl.formatMessage(
+                          {
+                            id: 'component.aiInventory.skillPreview.fileContentAria',
+                            defaultMessage: '{path} 文件内容',
+                          },
+                          { path: activeFile.path },
+                        )}
+                      >
+                        {lines.map((line, index) => {
+                          const number = index + 1;
+                          const hit = number === hitLine;
+                          return (
+                            <li
+                              key={number}
+                              ref={hit ? hitRef : undefined}
+                              className={`skill-code-line${hit ? ' is-hit' : ''}`}
+                            >
+                              <span className="skill-line-no" aria-hidden>
+                                {number}
+                              </span>
+                              <span className="skill-line-text">
+                                {line || ' '}
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ol>
+                      {activeFile.truncated && (
+                        <Typography.Text type="secondary">
+                          {intl.formatMessage({
+                            id: 'component.aiInventory.skillPreview.fileTruncated',
+                            defaultMessage:
+                              '文件较大，预览已截断；行号只覆盖已返回内容。',
+                          })}
+                        </Typography.Text>
+                      )}
                     </div>
                   )}
                 </>
               ) : (
                 <Empty
                   className="skill-preview-binary"
-                  description="在左侧选择一个文件查看内容"
+                  description={intl.formatMessage({
+                    id: 'component.aiInventory.skillPreview.selectFile',
+                    defaultMessage: '在左侧选择一个文件查看内容',
+                  })}
                 />
               )}
             </section>
           </div>
-        </div>
+        </>
       )}
+    </div>
+  );
+}
+
+/**
+ * Standalone drawer wrapper kept for views that open a Skill preview directly
+ * (endpoint inventory). The asset detail drawer embeds `SkillContentPanel`
+ * inside its 内容 tab instead of nesting another drawer.
+ */
+export function SkillPreviewDrawer({
+  assetId,
+  name,
+  open,
+  onClose,
+}: {
+  assetId?: string;
+  name: string;
+  open: boolean;
+  onClose: () => void;
+}) {
+  return (
+    <Drawer
+      open={open}
+      onClose={onClose}
+      rootClassName="skill-preview-drawer"
+      title={
+        <span className="skill-preview-title">
+          <span>{name}</span>
+          <Tag>Skill</Tag>
+        </span>
+      }
+      size="large"
+      styles={{
+        wrapper: { width: 'min(1080px, 100vw)' },
+        body: {
+          padding: 0,
+          overflow: 'hidden',
+          display: 'flex',
+          flexDirection: 'column',
+        },
+      }}
+    >
+      <SkillContentPanel assetId={assetId} />
     </Drawer>
   );
 }

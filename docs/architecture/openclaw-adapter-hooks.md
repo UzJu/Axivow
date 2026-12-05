@@ -436,3 +436,64 @@ OpenClaw 的 `before_tool_call` 是同步控制点，但内置规则按逐规则
 
 只读边界：Skill 描述与缺失依赖名称属于资产元数据；`SKILL.md` 正文仍走独立的
 授权内容采集流程，不进入运行时事件 DLP。
+
+## 17. 版本回退与 2026.4.x 兼容（2026-12-05）
+
+端点可能先安装新版、再回退到旧版（例如 2026.12.3 → 2026.4.15）。回退后插件
+文件仍在，但两端的 hook 目录和配置 schema 不同，需要按“版本兼容”而不是
+“插件故障”处理。
+
+事实与已实现行为：
+
+1. 2026.4.15 的 typed hook 目录没有 `before_agent_run`（2026.5.12 才加入）；
+   未知事件名在 4.15 被警告并忽略，在部分新版注册器会抛错。插件因此对 16 个
+   事件逐个 `api.on` 并逐项 try/catch，单个事件失败不影响其它事件；注册失败
+   只在 Gateway 日志告警。
+2. 旧版用户输入观察点：新增 `before_agent_start`（4.15–7.1 存在）与
+   `before_prompt_build`（4.15 起存在）作为观察事件。它们只写 spool，不参与
+   同步门禁，TraceProfile 不声明 `message.user`。2026-12-05 在 Ubuntu 24.04
+   ARM64 + OpenClaw 2026.4.15 实测一次 agent 往返，两个事件均携带 prompt 与
+   sessionId；它们仍不作为阻断依据。
+3. `plugins.entries.<id>.hooks.allowConversationAccess` 在 2026.4.24 前不存在；
+   安装器按探测到的版本决定是否写入该键（<4.24 省略，未知版本保持写入），
+   避免回退后配置校验失败。实测 4.15 下条目保持 `{"enabled":true}`。
+4. 用户会话投影：当一个完整的 OpenClaw 窗口里没有任何 `message.user` 事件时，
+   Backend 从 `llm_input.prompt` 派生用户轮次（相同 prompt 折叠，条目标注
+   `derived_from=llm_input_fallback`），并让 `llm_output` 助手回复附着到该轮次。
+   有 `before_agent_run` 的会话不走该回退。实测 4.15 事件入库并产生可读的用户
+   轮次与助手回复。
+5. `bridge.json` 的 `gatewayVersion` 与 `openclaw-integration.json` 的
+   `openclaw_version` 是安装时快照。插件在网关进程内按
+   `OPENCLAW_SERVICE_VERSION`（systemd 服务环境）或运行入口上溯到的
+   `openclaw/package.json` 取得实时版本：事件信封始终使用实时版本作为
+   `gateway_version`，并把新值写回 `bridge.json`（插件以用户身份运行，系统
+   服务无法写家目录时回退为只读旧快照）。Go hook 与诊断因此不再依赖安装时值；
+   `openclaw-integration.json` 的版本字段仍可能滞后，只作展示用途。
+6. 旧版 CLI 差异：2026.4.15 没有 `config patch` 子命令，且未设置路径时把
+   `Config path not found: <path>` 写到 stderr 而不是 JSON 信封。安装器在识别
+   这两类提示后回退到 `config set --batch-file` / `config unset`：把 patch 展开
+   为 dot-path 写入，插件条目整体覆盖以清除旧版不认识的 `hooks` 键；未设置的
+   路径按空值处理，其他失败仍然报错。配置文件是严格 JSON 时，能力探测与安装
+   直接读取文件（4.15 的 `config get` 单次约 6 秒，会超出 4 秒的产品探测预算）；
+   JSON5 注释等无法直接解析的情况仍回退到 CLI。
+7. 4.15 的 `message_received` 载荷没有 `sessionKey`/`sessionId`：`messageId`、
+   `senderId` 在 `metadata`，`channelId` 只在插件 context。事件因此保持
+   `session_id` 为空、不伪造会话绑定；归一化保留 `message_id`、`sender_id`、
+   `sender_name`、`channel_id`、`conversation_id` 作为独立证据。用户轮次仍由
+   `llm_input` 回退投影得到。
+8. OpenClaw 自身的回退门槛安装器无法绕过：4.15 拒绝读取由 2026.12.3 写入的
+   配置（`meta.lastTouchedVersion` 较新），并会因悬空的
+   `plugins.load.paths`（插件目录已删除）判定整份配置无效。此时 `config get`
+   全部失败，安装器只能如实报错；需要先把配置降为旧版可读、移除失效的
+   Axivow 路径/条目，再重新 install。已在 `agent/CLAUDE.md` 的
+   `integrations.openclaw` 条目记录该行为。
+
+能力上报：2026.4.15 作为“旧版兼容基线”上报 supported（版本、bridge、观察事件、
+`before_tool_call` 同步点），但 `before_agent_run` 的 observe/sync 明确
+unsupported，`hook:block:before_tool_call` 仍为 pending_review，不声明阻断。
+2026.4.16–2026.10.8 之间未逐一验证的版本保持 unknown；低于 2026.4.15 仍为
+unsupported；2026.10.9 及以上维持原有基线语义。
+
+未验证/待办：控制台（control-ui）路径下两个旧版观察点的触发次数，以及 4.15
+在既有会话中派发 `session_start` 的时机。4.15 不提供任何会话标识，
+`message_received` 的安全会话绑定不做内容猜测，保持未绑定观察。

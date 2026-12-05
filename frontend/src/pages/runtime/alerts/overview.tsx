@@ -4,6 +4,7 @@ import {
   ThunderboltOutlined,
   ToolOutlined,
 } from '@ant-design/icons';
+import { getIntl, useIntl } from '@umijs/max';
 import { Button, Descriptions, Flex, Space, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import type { RuntimeAlert } from '@/services/axivow/alerts';
@@ -24,15 +25,34 @@ function textValue(value: unknown): string {
 }
 
 function clip(value: string, limit = 4000) {
-  return value.length > limit ? `${value.slice(0, limit)}\n…（已截断）` : value;
+  return value.length > limit
+    ? `${value.slice(0, limit)}\n…${getIntl().formatMessage({
+        id: 'pages.runtime.alerts.overview.clipped',
+        defaultMessage: '（已截断）',
+      })}`
+    : value;
 }
 
-const judgmentStatusLabels: Record<string, string> = {
-  succeeded: '已完成',
-  failed: '失败',
-  undetermined: '不可判定',
-  skipped_budget: '预算跳过',
-};
+function judgmentStatusLabels(): Record<string, string> {
+  return {
+    succeeded: getIntl().formatMessage({
+      id: 'pages.runtime.alerts.overview.judgmentStatus.succeeded',
+      defaultMessage: '已完成',
+    }),
+    failed: getIntl().formatMessage({
+      id: 'pages.runtime.alerts.overview.judgmentStatus.failed',
+      defaultMessage: '失败',
+    }),
+    undetermined: getIntl().formatMessage({
+      id: 'pages.runtime.alerts.overview.judgmentStatus.undetermined',
+      defaultMessage: '不可判定',
+    }),
+    skipped_budget: getIntl().formatMessage({
+      id: 'pages.runtime.alerts.overview.judgmentStatus.skippedBudget',
+      defaultMessage: '预算跳过',
+    }),
+  };
+}
 
 /**
  * 告警详情首屏：发生了什么，以及 AI 研判、策略决策、实际结果三个独立状态。
@@ -59,6 +79,7 @@ export default function AlertOverview({
   onOpenEvidence: () => void;
   onRunJudgment: () => void;
 }) {
+  const intl = useIntl();
   const { observation, evidence, traceLoading, traceFailed } = evidenceState;
 
   const [rationale, setRationale] = useState('');
@@ -107,7 +128,11 @@ export default function AlertOverview({
     prompt ||
     (Object.keys(input).length ? JSON.stringify(input, null, 2) : '');
   const agent =
-    agentProductLabel(scopeValue(alert.scope, 'agent_product')) || '未知 Agent';
+    agentProductLabel(scopeValue(alert.scope, 'agent_product')) ||
+    intl.formatMessage({
+      id: 'pages.runtime.alerts.overview.unknownAgent',
+      defaultMessage: '未知 Agent',
+    });
   const user = scopeValue(alert.scope, 'os_user_id');
   const detection = alert.detection;
   const policy = policyModeMeta(alert);
@@ -115,13 +140,32 @@ export default function AlertOverview({
   const isPromptEvent = alert.control_point === 'UserPromptSubmit';
 
   const actionSummary = tool
-    ? `调用 ${tool}${payload ? `（${clip(payload, 60)}）` : ''}`
+    ? intl.formatMessage(
+        {
+          id: 'pages.runtime.alerts.overview.callTool',
+          defaultMessage: '调用 {tool}',
+        },
+        { tool },
+      ) + (payload ? `（${clip(payload, 60)}）` : '')
     : isPromptEvent
-      ? '提交用户输入'
-      : '产生运行时行为';
+      ? intl.formatMessage({
+          id: 'pages.runtime.alerts.overview.submitPrompt',
+          defaultMessage: '提交用户输入',
+        })
+      : intl.formatMessage({
+          id: 'pages.runtime.alerts.overview.runtimeBehavior',
+          defaultMessage: '产生运行时行为',
+        });
   const narrative = detection?.explanation?.trim()
     ? `${agent} ${actionSummary}，${detection.explanation.trim()}`
-    : `${agent} ${actionSummary}，命中「${title}」。后端未提供检测解释，请结合证据与会话核对。`;
+    : intl.formatMessage(
+        {
+          id: 'pages.runtime.alerts.overview.narrativeFallback',
+          defaultMessage:
+            '{agent} {action}，命中「{title}」。后端未提供检测解释，请结合证据与会话核对。',
+        },
+        { agent, action: actionSummary, title },
+      );
 
   const judgment = alert.judgment;
   const stale = judgment?.stale === true;
@@ -135,7 +179,12 @@ export default function AlertOverview({
             <SafetyCertificateOutlined
               style={{ color: 'var(--ant-color-primary, #1677ff)' }}
             />
-            <Typography.Text strong>告警概览</Typography.Text>
+            <Typography.Text strong>
+              {intl.formatMessage({
+                id: 'pages.runtime.alerts.overview.title',
+                defaultMessage: '告警概览',
+              })}
+            </Typography.Text>
           </Space>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             {formatAlertTime(alert.last_seen)}
@@ -146,15 +195,36 @@ export default function AlertOverview({
         </Typography.Paragraph>
         <Space size={12} wrap>
           <Typography.Text type="secondary">
-            {endpoint || '未识别终端'}
+            {endpoint ||
+              intl.formatMessage({
+                id: 'pages.runtime.alerts.overview.unidentifiedEndpoint',
+                defaultMessage: '未识别终端',
+              })}
           </Typography.Text>
           <Typography.Text type="secondary">
-            {user ? `用户 ${user}` : '用户未上报'}
+            {user
+              ? intl.formatMessage(
+                  {
+                    id: 'pages.runtime.alerts.overview.userLabel',
+                    defaultMessage: '用户 {user}',
+                  },
+                  { user },
+                )
+              : intl.formatMessage({
+                  id: 'pages.runtime.alerts.overview.userNotReported',
+                  defaultMessage: '用户未上报',
+                })}
           </Typography.Text>
           <Typography.Text type="secondary">{agent}</Typography.Text>
           {alert.count > 1 ? (
             <Typography.Text type="secondary">
-              累计命中 {alert.count} 次
+              {intl.formatMessage(
+                {
+                  id: 'pages.runtime.alerts.overview.hitCount',
+                  defaultMessage: '累计命中 {count} 次',
+                },
+                { count: alert.count },
+              )}
             </Typography.Text>
           ) : null}
         </Space>
@@ -170,14 +240,27 @@ export default function AlertOverview({
             key: 'judgment',
             label: (
               <Space size={4}>
-                <SafetyCertificateOutlined /> AI 研判
+                <SafetyCertificateOutlined />{' '}
+                {intl.formatMessage({
+                  id: 'pages.runtime.alerts.overview.aiJudgment',
+                  defaultMessage: 'AI 研判',
+                })}
               </Space>
             ),
             children: !canReadJudgment ? (
               <Flex vertical gap={4}>
-                <Tag>无权限</Tag>
+                <Tag>
+                  {intl.formatMessage({
+                    id: 'pages.runtime.alerts.overview.noPermission',
+                    defaultMessage: '无权限',
+                  })}
+                </Tag>
                 <Typography.Text type="secondary">
-                  当前账号缺少 runtime:judgment_read；不能把缺失当作未研判。
+                  {intl.formatMessage({
+                    id: 'pages.runtime.alerts.overview.noJudgmentPermissionNote',
+                    defaultMessage:
+                      '当前账号缺少 runtime:judgment_read；不能把缺失当作未研判。',
+                  })}
                 </Typography.Text>
               </Flex>
             ) : judgment ? (
@@ -190,24 +273,65 @@ export default function AlertOverview({
                     showErrorCode={false}
                   />
                   <Tag>
-                    {judgmentStatusLabels[judgment.status] ?? judgment.status}
+                    {judgmentStatusLabels()[judgment.status] ?? judgment.status}
                   </Tag>
-                  {judgment.shadow ? <Tag color="purple">影子研判</Tag> : null}
-                  {stale ? <Tag color="gold">最新命中待研判</Tag> : null}
+                  {judgment.shadow ? (
+                    <Tag color="purple">
+                      {intl.formatMessage({
+                        id: 'pages.runtime.alerts.overview.shadowJudgment',
+                        defaultMessage: '影子研判',
+                      })}
+                    </Tag>
+                  ) : null}
+                  {stale ? (
+                    <Tag color="gold">
+                      {intl.formatMessage({
+                        id: 'pages.runtime.alerts.overview.latestHitPending',
+                        defaultMessage: '最新命中待研判',
+                      })}
+                    </Tag>
+                  ) : null}
                 </Space>
                 <Typography.Text type="secondary">
-                  风险 {judgment.risk_score}/100 · 置信度{' '}
-                  {judgment.confidence.toFixed(2)}
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.runtime.alerts.overview.judgmentScore',
+                      defaultMessage: '风险 {score}/100 · 置信度 {confidence}',
+                    },
+                    {
+                      score: judgment.risk_score,
+                      confidence: judgment.confidence.toFixed(2),
+                    },
+                  )}
                 </Typography.Text>
                 <Typography.Text type="secondary">
-                  研判时间：{formatAlertTime(judgment.created_at)} ·
-                  适用范围：本次告警与会话窗口（
-                  {alert.control_point || '控制点未上报'}）
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.runtime.alerts.overview.judgmentScope',
+                      defaultMessage:
+                        '研判时间：{time} · 适用范围：本次告警与会话窗口（{controlPoint}）',
+                    },
+                    {
+                      time: formatAlertTime(judgment.created_at),
+                      controlPoint:
+                        alert.control_point ||
+                        intl.formatMessage({
+                          id: 'pages.runtime.alerts.overview.controlPointNotReported',
+                          defaultMessage: '控制点未上报',
+                        }),
+                    },
+                  )}
                 </Typography.Text>
                 {stale ? (
                   <Typography.Text type="warning">
-                    最新命中 {formatAlertTime(alert.last_seen)}{' '}
-                    晚于该研判；结论可能已过期，请结合最近证据复核。
+                    {intl.formatMessage(
+                      {
+                        id: 'pages.runtime.alerts.overview.staleNote',
+                        defaultMessage:
+                          '最新命中 {time} 晚于该研判；结论可能已过期，请结合最近证据复核。',
+                      },
+                      { time: formatAlertTime(alert.last_seen) },
+                    )}
                   </Typography.Text>
                 ) : null}
                 {rationale ? (
@@ -220,19 +344,34 @@ export default function AlertOverview({
                   </Typography.Paragraph>
                 ) : rationaleLoading ? (
                   <Typography.Text type="secondary">
-                    正在读取 AI 分析理由…
+                    {intl.formatMessage({
+                      id: 'pages.runtime.alerts.overview.rationaleLoading',
+                      defaultMessage: '正在读取 AI 分析理由…',
+                    })}
                   </Typography.Text>
                 ) : rationaleFailed ? (
                   <Typography.Text type="secondary">
-                    AI 分析理由读取失败；可在「证据与上下文」中查看完整记录。
+                    {intl.formatMessage({
+                      id: 'pages.runtime.alerts.overview.rationaleFailed',
+                      defaultMessage:
+                        'AI 分析理由读取失败；可在「证据与上下文」中查看完整记录。',
+                    })}
                   </Typography.Text>
                 ) : null}
               </Flex>
             ) : (
               <Flex vertical gap={4}>
-                <Tag>未研判</Tag>
+                <Tag>
+                  {intl.formatMessage({
+                    id: 'pages.runtime.alerts.overview.noJudgment',
+                    defaultMessage: '未研判',
+                  })}
+                </Tag>
                 <Typography.Text type="secondary">
-                  尚未生成 AI 研判；未研判不代表没有风险。
+                  {intl.formatMessage({
+                    id: 'pages.runtime.alerts.overview.noJudgmentNote',
+                    defaultMessage: '尚未生成 AI 研判；未研判不代表没有风险。',
+                  })}
                 </Typography.Text>
                 {canRunJudgment ? (
                   <Button
@@ -240,7 +379,10 @@ export default function AlertOverview({
                     style={{ alignSelf: 'flex-start' }}
                     onClick={onRunJudgment}
                   >
-                    发起 AI 研判
+                    {intl.formatMessage({
+                      id: 'pages.runtime.alerts.overview.runJudgment',
+                      defaultMessage: '发起 AI 研判',
+                    })}
                   </Button>
                 ) : null}
               </Flex>
@@ -250,7 +392,11 @@ export default function AlertOverview({
             key: 'policy',
             label: (
               <Space size={4}>
-                <ThunderboltOutlined /> 策略决策
+                <ThunderboltOutlined />{' '}
+                {intl.formatMessage({
+                  id: 'pages.runtime.alerts.overview.policyDecision',
+                  defaultMessage: '策略决策',
+                })}
               </Space>
             ),
             children: (
@@ -268,16 +414,39 @@ export default function AlertOverview({
                     {policy.modeLabel}
                   </Tag>
                   <Tag variant="outlined">{policy.actionLabel}</Tag>
-                  {shadow ? <Tag color="purple">影子</Tag> : null}
+                  {shadow ? (
+                    <Tag color="purple">
+                      {intl.formatMessage({
+                        id: 'pages.runtime.alerts.overview.shadow',
+                        defaultMessage: '影子',
+                      })}
+                    </Tag>
+                  ) : null}
                 </Space>
                 <Typography.Text type="secondary">
                   {policy.note}
                 </Typography.Text>
                 <Typography.Text type="secondary">
-                  端点回执：{effect.label}
                   {alert.policy_version
-                    ? ` · 策略版本 ${alert.policy_version}`
-                    : ' · 策略版本未上报'}
+                    ? intl.formatMessage(
+                        {
+                          id: 'pages.runtime.alerts.overview.endpointReceiptWithVersion',
+                          defaultMessage:
+                            '端点回执：{receipt} · 策略版本 {version}',
+                        },
+                        {
+                          receipt: effect.label,
+                          version: alert.policy_version,
+                        },
+                      )
+                    : intl.formatMessage(
+                        {
+                          id: 'pages.runtime.alerts.overview.endpointReceiptNoVersion',
+                          defaultMessage:
+                            '端点回执：{receipt} · 策略版本未上报',
+                        },
+                        { receipt: effect.label },
+                      )}
                 </Typography.Text>
               </Flex>
             ),
@@ -286,26 +455,60 @@ export default function AlertOverview({
             key: 'result',
             label: (
               <Space size={4}>
-                <ToolOutlined /> 实际结果
+                <ToolOutlined />{' '}
+                {intl.formatMessage({
+                  id: 'pages.runtime.alerts.overview.actualResult',
+                  defaultMessage: '实际结果',
+                })}
               </Space>
             ),
             children: (
               <Flex vertical gap={4}>
                 <Space size={4} wrap>
                   <Tag color={evidenceTagColor(evidence?.tone ?? 'default')}>
-                    {evidence?.label ?? '证据尚未读取'}
+                    {evidence?.label ??
+                      intl.formatMessage({
+                        id: 'pages.runtime.alerts.overview.evidenceNotRead',
+                        defaultMessage: '证据尚未读取',
+                      })}
                   </Tag>
-                  {traceLoading ? <Tag color="blue">读取中</Tag> : null}
-                  {traceFailed ? <Tag color="orange">读取失败</Tag> : null}
+                  {traceLoading ? (
+                    <Tag color="blue">
+                      {intl.formatMessage({
+                        id: 'pages.runtime.alerts.overview.reading',
+                        defaultMessage: '读取中',
+                      })}
+                    </Tag>
+                  ) : null}
+                  {traceFailed ? (
+                    <Tag color="orange">
+                      {intl.formatMessage({
+                        id: 'pages.runtime.alerts.overview.readFailed',
+                        defaultMessage: '读取失败',
+                      })}
+                    </Tag>
+                  ) : null}
                 </Space>
                 <Typography.Text type="secondary">
                   {evidence?.description ??
-                    '尚未读取工具返回；无法确认后续风险动作是否执行。'}
+                    intl.formatMessage({
+                      id: 'pages.runtime.alerts.overview.resultUnknownNote',
+                      defaultMessage:
+                        '尚未读取工具返回；无法确认后续风险动作是否执行。',
+                    })}
                 </Typography.Text>
                 {evidence?.resultEvent ? (
                   <Typography.Text type="secondary">
-                    结果来源：{evidence.resultEvent.event_id} ·{' '}
-                    {formatAlertTime(evidence.resultEvent.observed_at)}
+                    {intl.formatMessage(
+                      {
+                        id: 'pages.runtime.alerts.overview.resultSource',
+                        defaultMessage: '结果来源：{eventId} · {time}',
+                      },
+                      {
+                        eventId: evidence.resultEvent.event_id,
+                        time: formatAlertTime(evidence.resultEvent.observed_at),
+                      },
+                    )}
                   </Typography.Text>
                 ) : null}
                 {evidence && evidence.kind !== 'not_applicable' ? (
@@ -319,8 +522,14 @@ export default function AlertOverview({
                     onClick={onReview}
                   >
                     {evidence.kind === 'not_requested'
-                      ? '核查执行结果'
-                      : '重新核查执行结果'}
+                      ? intl.formatMessage({
+                          id: 'pages.runtime.alerts.overview.reviewExecution',
+                          defaultMessage: '核查执行结果',
+                        })
+                      : intl.formatMessage({
+                          id: 'pages.runtime.alerts.overview.reReviewExecution',
+                          defaultMessage: '重新核查执行结果',
+                        })}
                   </Button>
                 ) : null}
               </Flex>
@@ -331,7 +540,10 @@ export default function AlertOverview({
 
       <Space wrap>
         <Button icon={<ArrowRightOutlined />} onClick={onOpenEvidence}>
-          查看证据与上下文
+          {intl.formatMessage({
+            id: 'pages.runtime.alerts.overview.viewEvidence',
+            defaultMessage: '查看证据与上下文',
+          })}
         </Button>
       </Space>
     </Flex>

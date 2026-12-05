@@ -63,6 +63,20 @@ func scanRolloutTarget(row rowScanner) (inventory.RolloutTarget, error) {
 	return t, nil
 }
 
+// scanRolloutTargetWithHostname reads rolloutTargetColumns plus the joined
+// endpoint hostname; only the target list query needs the display name.
+func scanRolloutTargetWithHostname(row rowScanner) (inventory.RolloutTarget, error) {
+	var t inventory.RolloutTarget
+	var status string
+	if err := row.Scan(&t.ID, &t.RolloutID, &t.WaveID, &t.EndpointID, &t.OS, &t.Arch, &t.FromVersion,
+		&status, &t.Stage, &t.ErrorCode, &t.ErrorDetail, &t.ActionID,
+		&t.OfferedAt, &t.RestartedAt, &t.VerifiedAt, &t.UpdatedAt, &t.Hostname); err != nil {
+		return inventory.RolloutTarget{}, err
+	}
+	t.Status = inventory.RolloutTargetStatus(status)
+	return t, nil
+}
+
 func isRolloutConflict(err error) bool {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
@@ -161,6 +175,10 @@ func (s *Store) ListRollouts(ctx context.Context, orgID string, filter inventory
 		args = append(args, filter.Status)
 		q += fmt.Sprintf(` AND status = $%d`, len(args))
 	}
+	if filter.TargetVersion != "" {
+		args = append(args, filter.TargetVersion)
+		q += fmt.Sprintf(` AND target_version = $%d`, len(args))
+	}
 	if filter.Cursor != "" {
 		if !isUUIDText(filter.Cursor) {
 			return nil, "", inventory.ErrInvalidCursor
@@ -199,6 +217,9 @@ func (s *Store) ListRollouts(ctx context.Context, orgID string, filter inventory
 	if len(out) > limit {
 		out = out[:limit]
 		next = out[limit-1].ID
+	}
+	if err := s.enrichRolloutList(ctx, orgID, out); err != nil {
+		return nil, "", err
 	}
 	return out, next, nil
 }
@@ -239,9 +260,10 @@ func (s *Store) ListRolloutTargets(ctx context.Context, orgID, rolloutID string,
 	if limit > 200 {
 		limit = 200
 	}
-	q := `SELECT ` + rolloutTargetColumns + `
+	q := `SELECT ` + rolloutTargetColumns + `, COALESCE(e.hostname, '')
 FROM agent_rollout_targets t
 JOIN agent_rollouts r ON r.id = t.rollout_id
+LEFT JOIN endpoints e ON e.id = t.endpoint_id AND e.organization_id = r.organization_id
 WHERE r.organization_id = $1 AND r.id = $2::uuid`
 	args := []any{orgID, rolloutID}
 	if filter.Status != "" {
@@ -285,7 +307,7 @@ SELECT EXISTS (
 	defer rows.Close()
 	out := []inventory.RolloutTarget{}
 	for rows.Next() {
-		target, err := scanRolloutTarget(rows)
+		target, err := scanRolloutTargetWithHostname(rows)
 		if err != nil {
 			return nil, "", err
 		}

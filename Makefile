@@ -9,22 +9,24 @@ SOAK_ARGS ?=
 
 build: build-agent build-backend build-worker frontend-build
 
+# Go 构建固定使用 go.mod 锁定的工具链，避免本机更新的 Go 抬高平台最低版本。
 build-agent:
 	mkdir -p $(BIN_DIR)
-	go build -o $(BIN_DIR)/axivow-agent ./agent/cmd/axivow-agent
+	GOTOOLCHAIN=go1.26.10 go build -o $(BIN_DIR)/axivow-agent ./agent/cmd/axivow-agent
 
 build-backend:
 	mkdir -p $(BIN_DIR)
-	go build -o $(BIN_DIR)/axivow-backend ./backend/cmd/axivow-backend
+	GOTOOLCHAIN=go1.26.10 go build -o $(BIN_DIR)/axivow-backend ./backend/cmd/axivow-backend
 
 build-worker:
 	mkdir -p $(BIN_DIR)
-	go build -o $(BIN_DIR)/axivow-worker ./backend/cmd/axivow-worker
+	GOTOOLCHAIN=go1.26.10 go build -o $(BIN_DIR)/axivow-worker ./backend/cmd/axivow-worker
 
 frontend-install:
 	cd frontend && npm ci --no-audit --no-fund
 
 frontend-build:
+	@test -d frontend/node_modules || { echo "frontend/node_modules 缺失，请先运行 make frontend-install" >&2; exit 1; }
 	cd frontend && npm run build
 
 test:

@@ -281,6 +281,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	gwStore.SetContentStore(gwTraces)
 	gwRequestLogs := persist.NewRequestLogs(store.Pool())
 	gwStore.SetRequestLogStore(gwRequestLogs)
+	gwStore.SetRequestLogRetention(retentionDuration(cfg.Gateway.RequestLogRetentionDays))
 	gwAuditLogs := persist.NewAuditLogs(store.Pool())
 	gwStore.SetEventWriter(persist.NewEvents(store.Pool()))
 	gwStore.SetCredentialStore(gwPG)
@@ -431,6 +432,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		GatewayAdmin:               gatewayAdmin,
 		SandboxConfigured:          cfg.Sandbox.URL != "",
 		ModelManager:               modelManager,
+		ModelTests:                 store,
 		Logger:                     logger,
 		Identity:                   store,
 		Inventory:                  store,
@@ -1020,36 +1022,46 @@ func ensureBootstrapped(ctx context.Context, store identity.Store, logger *slog.
 	if err != nil {
 		return err
 	}
-	if bootstrapped {
-		return nil
-	}
+	seeds := builtinRoleSeeds()
+	if !bootstrapped {
+		adminHash, err := identity.HashPassword(bootstrapAdminPassword)
+		if err != nil {
+			return err
+		}
 
-	adminHash, err := identity.HashPassword(bootstrapAdminPassword)
-	if err != nil {
-		return err
+		org := identity.Organization{ID: newUUID(), Name: bootstrapOrgName}
+		admin := identity.CreateUser{
+			Username:           bootstrapAdminUsername,
+			DisplayName:        "管理员",
+			Role:               identity.RolePlatformAdmin,
+			PasswordHash:       adminHash,
+			MustChangePassword: true,
+		}
+		if err := store.Bootstrap(ctx, org, seeds, admin); err != nil {
+			return err
+		}
+		logger.Info("已初始化默认组织与管理员账号（首次登录需改密）")
 	}
+	// 每次启动同步内置角色权限：新版本新增的权限码会写入 registry 并授予
+	// platform_admin；自定义角色不受影响。
+	if err := store.SyncBuiltinRoles(ctx, seeds); err != nil {
+		return fmt.Errorf("同步内置角色失败: %w", err)
+	}
+	return nil
+}
 
-	org := identity.Organization{ID: newUUID(), Name: bootstrapOrgName}
+// builtinRoleSeeds materializes the code-defined built-in role matrix.
+func builtinRoleSeeds() []identity.Role {
 	roles := make([]identity.Role, 0, len(identity.BuiltinRoles))
 	for name, perms := range identity.BuiltinRoles {
 		roles = append(roles, identity.Role{
 			Name:        name,
 			DisplayName: identity.RoleDisplayNames[name],
+			IsBuiltin:   true,
 			Permissions: perms,
 		})
 	}
-	admin := identity.CreateUser{
-		Username:           bootstrapAdminUsername,
-		DisplayName:        "管理员",
-		Role:               identity.RolePlatformAdmin,
-		PasswordHash:       adminHash,
-		MustChangePassword: true,
-	}
-	if err := store.Bootstrap(ctx, org, roles, admin); err != nil {
-		return err
-	}
-	logger.Info("已初始化默认组织与管理员账号（首次登录需改密）")
-	return nil
+	return roles
 }
 
 // newUUID returns a random RFC 4122 version 4 UUID string.

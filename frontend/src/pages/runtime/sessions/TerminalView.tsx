@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { getIntl, useIntl } from '@umijs/max';
 import {
   Alert,
   Button,
@@ -69,7 +70,16 @@ function toRows(
       const tree = treeById.get(id);
       return {
         endpointId: id,
-        hostname: endpoint?.hostname || tree?.hostname || `终端 ${shortId(id)}`,
+        hostname:
+          endpoint?.hostname ||
+          tree?.hostname ||
+          getIntl().formatMessage(
+            {
+              id: 'pages.runtime.sessions.terminals.fallbackName',
+              defaultMessage: '终端 {id}',
+            },
+            { id: shortId(id) },
+          ),
         status: endpoint?.status || tree?.status || 'unknown',
         os: endpoint?.os || '—',
         architecture: endpoint?.architecture || '',
@@ -93,14 +103,51 @@ function toRows(
 }
 
 function statusTag(status: string) {
-  if (status === 'online') return <Tag color="green">在线</Tag>;
-  if (status === 'offline') return <Tag>离线</Tag>;
-  if (status === 'degraded') return <Tag color="orange">异常</Tag>;
-  return <Tag>{status || '未知'}</Tag>;
+  const intl = getIntl();
+  if (status === 'online') {
+    return (
+      <Tag color="green">
+        {intl.formatMessage({
+          id: 'pages.runtime.sessions.terminals.status.online',
+          defaultMessage: '在线',
+        })}
+      </Tag>
+    );
+  }
+  if (status === 'offline') {
+    return (
+      <Tag>
+        {intl.formatMessage({
+          id: 'pages.runtime.sessions.terminals.status.offline',
+          defaultMessage: '离线',
+        })}
+      </Tag>
+    );
+  }
+  if (status === 'degraded') {
+    return (
+      <Tag color="orange">
+        {intl.formatMessage({
+          id: 'pages.runtime.sessions.terminals.status.degraded',
+          defaultMessage: '异常',
+        })}
+      </Tag>
+    );
+  }
+  return (
+    <Tag>
+      {status ||
+        intl.formatMessage({
+          id: 'pages.runtime.sessions.terminals.status.unknown',
+          defaultMessage: '未知',
+        })}
+    </Tag>
+  );
 }
 
 /** 终端视图：按终端聚合会话与风险，点击行下钻到该终端的会话列表。 */
 export default function TerminalView({ onSelectEndpoint }: Props) {
+  const intl = useIntl();
   const endpointsQuery = useQuery({
     queryKey: ['runtime', 'session-browser', 'endpoints'],
     queryFn: () => listRuntimeEndpoints(),
@@ -123,7 +170,10 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
 
   const columns: TableProps<TerminalRow>['columns'] = [
     {
-      title: '终端',
+      title: intl.formatMessage({
+        id: 'pages.runtime.sessions.terminals.column.endpoint',
+        defaultMessage: '终端',
+      }),
       key: 'endpoint',
       render: (_, record) => (
         <Space orientation="vertical" size={0}>
@@ -135,13 +185,19 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
       ),
     },
     {
-      title: '状态',
+      title: intl.formatMessage({
+        id: 'pages.runtime.sessions.terminals.column.status',
+        defaultMessage: '状态',
+      }),
       dataIndex: 'status',
       key: 'status',
       render: (value: string) => statusTag(value),
     },
     {
-      title: '系统',
+      title: intl.formatMessage({
+        id: 'pages.runtime.sessions.terminals.column.os',
+        defaultMessage: '系统',
+      }),
       key: 'os',
       render: (_, record) =>
         record.architecture
@@ -149,7 +205,10 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
           : record.os,
     },
     {
-      title: 'Agent 产品',
+      title: intl.formatMessage({
+        id: 'pages.runtime.sessions.terminals.column.products',
+        defaultMessage: 'Agent 产品',
+      }),
       key: 'products',
       render: (_, record) =>
         record.products.length ? (
@@ -160,22 +219,42 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
           </Space>
         ) : (
           <Typography.Text type="secondary">
-            {aggregateAvailable ? '无会话' : '—'}
+            {aggregateAvailable
+              ? intl.formatMessage({
+                  id: 'pages.runtime.sessions.terminals.noSessions',
+                  defaultMessage: '无会话',
+                })
+              : '—'}
           </Typography.Text>
         ),
     },
     {
-      title: '会话数',
+      title: intl.formatMessage({
+        id: 'pages.runtime.sessions.terminals.column.sessions',
+        defaultMessage: '会话数',
+      }),
       key: 'sessions',
       render: (_, record) =>
         record.sessionCount == null ? (
           <Typography.Text type="secondary">—</Typography.Text>
         ) : (
-          `${record.activeCount ?? 0} 进行中 / ${record.sessionCount} 总计`
+          intl.formatMessage(
+            {
+              id: 'pages.runtime.sessions.terminals.sessionCount',
+              defaultMessage: '{active} 进行中 / {total} 总计',
+            },
+            {
+              active: record.activeCount ?? 0,
+              total: record.sessionCount,
+            },
+          )
         ),
     },
     {
-      title: '风险 / 缺口',
+      title: intl.formatMessage({
+        id: 'pages.runtime.sessions.terminals.column.risk',
+        defaultMessage: '风险 / 缺口',
+      }),
       key: 'risk',
       render: (_, record) => {
         if (record.riskCount == null || record.gapCount == null) {
@@ -184,12 +263,24 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
         const tags = [
           record.riskCount > 0 ? (
             <Tag key="risk" color="orange">
-              风险 {record.riskCount}
+              {intl.formatMessage(
+                {
+                  id: 'pages.runtime.sessions.terminals.riskCount',
+                  defaultMessage: '风险 {count}',
+                },
+                { count: record.riskCount },
+              )}
             </Tag>
           ) : null,
           record.gapCount > 0 ? (
             <Tag key="gap" color="gold">
-              缺口 {record.gapCount}
+              {intl.formatMessage(
+                {
+                  id: 'pages.runtime.sessions.terminals.gapCount',
+                  defaultMessage: '缺口 {count}',
+                },
+                { count: record.gapCount },
+              )}
             </Tag>
           ) : null,
         ].filter(Boolean);
@@ -198,12 +289,20 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
             {tags}
           </Space>
         ) : (
-          <Typography.Text type="secondary">无</Typography.Text>
+          <Typography.Text type="secondary">
+            {intl.formatMessage({
+              id: 'pages.runtime.sessions.terminals.none',
+              defaultMessage: '无',
+            })}
+          </Typography.Text>
         );
       },
     },
     {
-      title: '最近活动',
+      title: intl.formatMessage({
+        id: 'pages.runtime.sessions.terminals.column.lastSeen',
+        defaultMessage: '最近活动',
+      }),
       dataIndex: 'lastSeenAt',
       key: 'lastSeenAt',
       render: (value?: string) => formatRelativeTime(value),
@@ -213,7 +312,13 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
   const failed = endpointsQuery.error && treeQuery.error;
 
   return (
-    <section aria-label="终端视图" className="session-browser-terminals">
+    <section
+      aria-label={intl.formatMessage({
+        id: 'pages.runtime.sessions.terminals.viewLabel',
+        defaultMessage: '终端视图',
+      })}
+      className="session-browser-terminals"
+    >
       {failed ? (
         <Alert
           action={
@@ -224,12 +329,21 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
                 void treeQuery.refetch();
               }}
             >
-              重试
+              {intl.formatMessage({
+                id: 'pages.runtime.sessions.terminals.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
-          description="无法读取终端元信息或会话聚合，请稍后重试。"
+          description={intl.formatMessage({
+            id: 'pages.runtime.sessions.terminals.loadFailedDescription',
+            defaultMessage: '无法读取终端元信息或会话聚合，请稍后重试。',
+          })}
           showIcon
-          title="终端数据加载失败"
+          title={intl.formatMessage({
+            id: 'pages.runtime.sessions.terminals.loadFailed',
+            defaultMessage: '终端数据加载失败',
+          })}
           type="error"
         />
       ) : null}
@@ -237,12 +351,22 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
         <Alert
           action={
             <Button size="small" onClick={() => void treeQuery.refetch()}>
-              重试
+              {intl.formatMessage({
+                id: 'pages.runtime.sessions.terminals.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
-          description="终端元信息仍可浏览；会话数与风险/缺口显示为“—”，不代表 0。"
+          description={intl.formatMessage({
+            id: 'pages.runtime.sessions.terminals.aggregateUnavailableDescription',
+            defaultMessage:
+              '终端元信息仍可浏览；会话数与风险/缺口显示为“—”，不代表 0。',
+          })}
           showIcon
-          title="会话聚合暂不可用"
+          title={intl.formatMessage({
+            id: 'pages.runtime.sessions.terminals.aggregateUnavailable',
+            defaultMessage: '会话聚合暂不可用',
+          })}
           type="warning"
         />
       ) : null}
@@ -254,7 +378,14 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
           pageSize: 15,
           pageSizeOptions: [20, 50, 100],
           showSizeChanger: true,
-          showTotal: (total) => `共 ${total} 台终端`,
+          showTotal: (total) =>
+            intl.formatMessage(
+              {
+                id: 'pages.runtime.sessions.terminals.total',
+                defaultMessage: '共 {total} 台终端',
+              },
+              { total },
+            ),
         }}
         rowKey="endpointId"
         scroll={{ x: 960 }}

@@ -6,7 +6,7 @@ import {
   StopOutlined,
   UndoOutlined,
 } from '@ant-design/icons';
-import { Link, useAccess, useParams } from '@umijs/max';
+import { Link, useAccess, useIntl, useParams } from '@umijs/max';
 import { Alert, Button, Popconfirm, Skeleton, Tabs, Tag } from 'antd';
 import { useState } from 'react';
 import { productName } from '@/components/AIInventory/model';
@@ -40,6 +40,7 @@ import StructureView, { type StructureNode } from './structure-view';
 import styles from './style.module.less';
 
 export default function SkillTaskDetail() {
+  const intl = useIntl();
   const { taskId } = useParams<{ taskId: string }>();
   const access = useAccess();
   const data = useTask(taskId);
@@ -64,7 +65,11 @@ export default function SkillTaskDetail() {
   return (
     <div className={styles.page}>
       <Link className={styles.back} to="/detection/skills">
-        <ArrowLeftOutlined /> 返回 Skill 检测
+        <ArrowLeftOutlined />{' '}
+        {intl.formatMessage({
+          id: 'pages.skills.detail.backToSkills',
+          defaultMessage: '返回 Skill 检测',
+        })}
       </Link>
       <header className={styles.header}>
         <div className={styles.identity}>
@@ -72,16 +77,30 @@ export default function SkillTaskDetail() {
             <SafetyCertificateOutlined />
           </div>
           <div>
-            <h1>{task ? skillName(task.asset_name) : '检测任务'}</h1>
+            <h1>
+              {task
+                ? skillName(task.asset_name)
+                : intl.formatMessage({
+                    id: 'pages.skills.detail.taskTitle',
+                    defaultMessage: '检测任务',
+                  })}
+            </h1>
             <p>
               {task
-                ? `${versionName({ version: task.version, content_hash: task.content_hash })} · ${task.detectors.map(detectorName).join(' + ')} · ${new Date(task.created_at).toLocaleString('zh-CN')}`
-                : '正在加载…'}
+                ? `${versionName({ version: task.version, content_hash: task.content_hash })} · ${task.detectors.map(detectorName).join(' + ')} · ${new Date(task.created_at).toLocaleString(intl.locale)}`
+                : intl.formatMessage({
+                    id: 'pages.skills.detail.loading',
+                    defaultMessage: '正在加载…',
+                  })}
             </p>
             {task && (
               <p className={styles.headerSource}>
                 <DesktopOutlined />
-                {task.endpoint_hostname || '来源终端未知'}
+                {task.endpoint_hostname ||
+                  intl.formatMessage({
+                    id: 'pages.skills.detail.sourceEndpointUnknown',
+                    defaultMessage: '来源终端未知',
+                  })}
                 {task.agent_product
                   ? ` · ${productName(task.agent_product)}`
                   : ''}
@@ -108,7 +127,10 @@ export default function SkillTaskDetail() {
             onClick={() => void data.load()}
             loading={data.loading}
           >
-            刷新
+            {intl.formatMessage({
+              id: 'pages.skills.detail.refresh',
+              defaultMessage: '刷新',
+            })}
           </Button>
           {task && disposition !== 'none' && disposition !== 'restored' && (
             <Tag color={dispositionColors[disposition]}>
@@ -126,7 +148,10 @@ export default function SkillTaskDetail() {
                 icon={<StopOutlined />}
                 onClick={() => setDisposeOpen(true)}
               >
-                处置
+                {intl.formatMessage({
+                  id: 'pages.skills.detail.dispose',
+                  defaultMessage: '处置',
+                })}
               </Button>
             )}
           {task &&
@@ -137,12 +162,26 @@ export default function SkillTaskDetail() {
                 icon={<UndoOutlined />}
                 onClick={() => setRestoreOpen(true)}
               >
-                恢复
+                {intl.formatMessage({
+                  id: 'pages.skills.detail.restore',
+                  defaultMessage: '恢复',
+                })}
               </Button>
             )}
           {data.active && access.canRunAssessments ? (
-            <Popconfirm title="取消本次检测？" onConfirm={() => data.cancel()}>
-              <Button loading={data.busy}>取消检测</Button>
+            <Popconfirm
+              title={intl.formatMessage({
+                id: 'pages.skills.detail.cancelConfirm',
+                defaultMessage: '取消本次检测？',
+              })}
+              onConfirm={() => data.cancel()}
+            >
+              <Button loading={data.busy}>
+                {intl.formatMessage({
+                  id: 'pages.skills.detail.cancelAssessment',
+                  defaultMessage: '取消检测',
+                })}
+              </Button>
             </Popconfirm>
           ) : (
             access.canRunAssessments && (
@@ -151,7 +190,10 @@ export default function SkillTaskDetail() {
                 onClick={() => setOpen(true)}
                 disabled={!task}
               >
-                重新检测
+                {intl.formatMessage({
+                  id: 'pages.skills.detail.rescan',
+                  defaultMessage: '重新检测',
+                })}
               </Button>
             )
           )}
@@ -160,10 +202,18 @@ export default function SkillTaskDetail() {
       {created && (
         <Alert
           type="success"
-          title="检测任务已创建"
+          title={intl.formatMessage({
+            id: 'pages.skills.detail.created',
+            defaultMessage: '检测任务已创建',
+          })}
           closable={{ onClose: () => setCreated(undefined) }}
           action={
-            <Link to={`/detection/skills/tasks/${created.id}`}>查看新任务</Link>
+            <Link to={`/detection/skills/tasks/${created.id}`}>
+              {intl.formatMessage({
+                id: 'pages.skills.detail.viewNewTask',
+                defaultMessage: '查看新任务',
+              })}
+            </Link>
           }
           style={{ marginBottom: 16 }}
         />
@@ -172,7 +222,14 @@ export default function SkillTaskDetail() {
         <Alert
           type="error"
           title={data.error}
-          action={<Button onClick={() => void data.load()}>重试</Button>}
+          action={
+            <Button onClick={() => void data.load()}>
+              {intl.formatMessage({
+                id: 'pages.skills.detail.retry',
+                defaultMessage: '重试',
+              })}
+            </Button>
+          }
           style={{ marginBottom: 16 }}
         />
       )}
@@ -189,7 +246,10 @@ export default function SkillTaskDetail() {
             items={[
               {
                 key: 'report',
-                label: '检测报告',
+                label: intl.formatMessage({
+                  id: 'pages.skills.detail.tab.report',
+                  defaultMessage: '检测报告',
+                }),
                 children: (
                   <div className={styles.layout}>
                     <main className={styles.main}>
@@ -219,7 +279,17 @@ export default function SkillTaskDetail() {
               },
               {
                 key: 'findings',
-                label: `风险发现 · ${data.findings.filter((finding) => !isCoverageCategory(finding.category)).length}`,
+                label: intl.formatMessage(
+                  {
+                    id: 'pages.skills.detail.tab.findings',
+                    defaultMessage: '风险发现 · {count}',
+                  },
+                  {
+                    count: data.findings.filter(
+                      (finding) => !isCoverageCategory(finding.category),
+                    ).length,
+                  },
+                ),
                 children: (
                   <FindingsPanel
                     findings={data.findings}
@@ -235,7 +305,10 @@ export default function SkillTaskDetail() {
               },
               {
                 key: 'structure',
-                label: '结构',
+                label: intl.formatMessage({
+                  id: 'pages.skills.detail.tab.structure',
+                  defaultMessage: '结构',
+                }),
                 children: (
                   <section className={styles.panel}>
                     <StructureView
@@ -248,7 +321,10 @@ export default function SkillTaskDetail() {
               },
               {
                 key: 'dispositions',
-                label: '处置记录',
+                label: intl.formatMessage({
+                  id: 'pages.skills.detail.tab.dispositions',
+                  defaultMessage: '处置记录',
+                }),
                 children: (
                   <section className={styles.panel}>
                     <Dispositions items={data.dispositions} />

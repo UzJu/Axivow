@@ -1,3 +1,4 @@
+import { useIntl } from '@umijs/max';
 import type { TableProps } from 'antd';
 import {
   AutoComplete,
@@ -59,6 +60,7 @@ export function SemanticTab({
   values: RuntimeJudgmentSettings;
   canEdit: boolean;
 }) {
+  const intl = useIntl();
   const { styles } = useRuntimeStyles();
   const enabled = values.semantic_detection_enabled;
   const plan = values.detection_plan;
@@ -73,28 +75,49 @@ export function SemanticTab({
     () => [
       {
         key: 'fast',
-        name: 'Fast 语义扫描',
-        purpose: '对当前事实做快速风险识别，决定是否进入 Deep 分析。',
+        name: intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scene.fastName',
+          defaultMessage: 'Fast 语义扫描',
+        }),
+        purpose: intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scene.fastPurpose',
+          defaultMessage: '对当前事实做快速风险识别，决定是否进入 Deep 分析。',
+        }),
         enabled: plan.fast_enabled,
-        summary: `最多 ${plan.fast_max_facts} 条事实`,
+        summary: intl.formatMessage(
+          {
+            id: 'pages.protection.runtime.semantic.scene.maxFacts',
+            defaultMessage: '最多 {count} 条事实',
+          },
+          { count: plan.fast_max_facts },
+        ),
         fields: fieldGrid(
           <>
             <Form.Item
               name={['detection_plan', 'fast_enabled']}
-              label="启用 Fast"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.fastEnabled',
+                defaultMessage: '启用 Fast',
+              })}
               valuePropName="checked"
             >
               <Switch disabled={!enabled} />
             </Form.Item>
             <Form.Item
               name={['detection_plan', 'fast_max_facts']}
-              label="Fast 事实数上限"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.fastMaxFacts',
+                defaultMessage: 'Fast 事实数上限',
+              })}
               rules={[
                 {
                   type: 'number',
                   min: 1,
                   max: 200,
-                  message: '需在 1–200 之间',
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.semantic.range1to200',
+                    defaultMessage: '需在 1–200 之间',
+                  }),
                 },
               ]}
             >
@@ -110,28 +133,49 @@ export function SemanticTab({
       },
       {
         key: 'deep',
-        name: 'Deep 语义分析',
-        purpose: '对高风险或事实充分的会话做完整家族级分析。',
+        name: intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scene.deepName',
+          defaultMessage: 'Deep 语义分析',
+        }),
+        purpose: intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scene.deepPurpose',
+          defaultMessage: '对高风险或事实充分的会话做完整家族级分析。',
+        }),
         enabled: plan.deep_enabled,
-        summary: `最多 ${plan.deep_max_facts} 条事实`,
+        summary: intl.formatMessage(
+          {
+            id: 'pages.protection.runtime.semantic.scene.maxFacts',
+            defaultMessage: '最多 {count} 条事实',
+          },
+          { count: plan.deep_max_facts },
+        ),
         fields: fieldGrid(
           <>
             <Form.Item
               name={['detection_plan', 'deep_enabled']}
-              label="启用 Deep"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.deepEnabled',
+                defaultMessage: '启用 Deep',
+              })}
               valuePropName="checked"
             >
               <Switch disabled={!enabled} />
             </Form.Item>
             <Form.Item
               name={['detection_plan', 'deep_max_facts']}
-              label="Deep 事实数上限"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.deepMaxFacts',
+                defaultMessage: 'Deep 事实数上限',
+              })}
               rules={[
                 {
                   type: 'number',
                   min: 1,
                   max: 500,
-                  message: '需在 1–500 之间',
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.semantic.range1to500',
+                    defaultMessage: '需在 1–500 之间',
+                  }),
                 },
               ]}
             >
@@ -147,16 +191,38 @@ export function SemanticTab({
       },
       {
         key: 'taint',
-        name: '语义污点',
-        purpose: '追踪不可信来源到敏感 sink 的传播关系。',
+        name: intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scene.taintName',
+          defaultMessage: '语义污点',
+        }),
+        purpose: intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scene.taintPurpose',
+          defaultMessage: '追踪不可信来源到敏感 sink 的传播关系。',
+        }),
         enabled: plan.semantic_taint,
-        summary: plan.semantic_taint ? '已启用' : '未启用',
+        summary: intl.formatMessage(
+          plan.semantic_taint
+            ? {
+                id: 'pages.protection.runtime.semantic.enabledShort',
+                defaultMessage: '已启用',
+              }
+            : {
+                id: 'pages.protection.runtime.semantic.disabledShort',
+                defaultMessage: '未启用',
+              },
+        ),
         fields: (
           <Form.Item
             name={['detection_plan', 'semantic_taint']}
-            label="语义污点"
+            label={intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.scene.taintName',
+              defaultMessage: '语义污点',
+            })}
             valuePropName="checked"
-            extra="L0/L1 为确定性分析，不依赖模型。"
+            extra={intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.scene.taintExtra',
+              defaultMessage: 'L0/L1 为确定性分析，不依赖模型。',
+            })}
           >
             <Switch disabled={!enabled} />
           </Form.Item>
@@ -164,31 +230,55 @@ export function SemanticTab({
       },
       {
         key: 'counterfactual',
-        name: '反事实信号',
-        purpose: '对高风险结论验证 source→sink 路径，降低误报。',
+        name: intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scene.counterfactualName',
+          defaultMessage: '反事实信号',
+        }),
+        purpose: intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scene.counterfactualPurpose',
+          defaultMessage: '对高风险结论验证 source→sink 路径，降低误报。',
+        }),
         enabled: plan.counterfactual,
-        summary: `最多 ${plan.counterfactual_max_flows} 条 Flow`,
+        summary: intl.formatMessage(
+          {
+            id: 'pages.protection.runtime.semantic.scene.maxFlows',
+            defaultMessage: '最多 {count} 条 Flow',
+          },
+          { count: plan.counterfactual_max_flows },
+        ),
         fields: fieldGrid(
           <>
             <Form.Item
               name={['detection_plan', 'counterfactual']}
-              label="启用反事实"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.counterfactualEnabled',
+                defaultMessage: '启用反事实',
+              })}
               valuePropName="checked"
             >
               <Switch disabled={!enabled} />
             </Form.Item>
             <Form.Item
               name={['detection_plan', 'counterfactual_max_flows']}
-              label="Flow 上限"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.flowLimit',
+                defaultMessage: 'Flow 上限',
+              })}
               rules={[
                 {
                   type: 'number',
                   min: 0,
                   max: 10,
-                  message: '需在 0–10 之间',
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.semantic.range0to10',
+                    defaultMessage: '需在 0–10 之间',
+                  }),
                 },
               ]}
-              extra="受模型调用预算约束。"
+              extra={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.flowLimitExtra',
+                defaultMessage: '受模型调用预算约束。',
+              })}
             >
               <InputNumber
                 min={0}
@@ -202,14 +292,33 @@ export function SemanticTab({
       },
       {
         key: 'baseline',
-        name: '行为基线',
-        purpose: '对比会话历史行为，识别偏离基线的动作。',
+        name: intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scene.baselineName',
+          defaultMessage: '行为基线',
+        }),
+        purpose: intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scene.baselinePurpose',
+          defaultMessage: '对比会话历史行为，识别偏离基线的动作。',
+        }),
         enabled: plan.behavior_baseline,
-        summary: plan.behavior_baseline ? '已启用' : '未启用',
+        summary: intl.formatMessage(
+          plan.behavior_baseline
+            ? {
+                id: 'pages.protection.runtime.semantic.enabledShort',
+                defaultMessage: '已启用',
+              }
+            : {
+                id: 'pages.protection.runtime.semantic.disabledShort',
+                defaultMessage: '未启用',
+              },
+        ),
         fields: (
           <Form.Item
             name={['detection_plan', 'behavior_baseline']}
-            label="行为基线"
+            label={intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.scene.baselineName',
+              defaultMessage: '行为基线',
+            })}
             valuePropName="checked"
           >
             <Switch disabled={!enabled} />
@@ -218,16 +327,38 @@ export function SemanticTab({
       },
       {
         key: 'critic',
-        name: '元数据 Critic',
-        purpose: '仅凭元数据做第二意见，默认关闭。',
+        name: intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scene.criticName',
+          defaultMessage: '元数据 Critic',
+        }),
+        purpose: intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scene.criticPurpose',
+          defaultMessage: '仅凭元数据做第二意见，默认关闭。',
+        }),
         enabled: plan.metadata_critic,
-        summary: plan.metadata_critic ? '已启用' : '未启用',
+        summary: intl.formatMessage(
+          plan.metadata_critic
+            ? {
+                id: 'pages.protection.runtime.semantic.enabledShort',
+                defaultMessage: '已启用',
+              }
+            : {
+                id: 'pages.protection.runtime.semantic.disabledShort',
+                defaultMessage: '未启用',
+              },
+        ),
         fields: (
           <Form.Item
             name={['detection_plan', 'metadata_critic']}
-            label="元数据 Critic"
+            label={intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.scene.criticName',
+              defaultMessage: '元数据 Critic',
+            })}
             valuePropName="checked"
-            extra="不得成为唯一告警依据。"
+            extra={intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.scene.criticExtra',
+              defaultMessage: '不得成为唯一告警依据。',
+            })}
           >
             <Switch disabled={!enabled} />
           </Form.Item>
@@ -235,41 +366,81 @@ export function SemanticTab({
       },
       {
         key: 'embedding',
-        name: 'Embedding 语义匹配',
-        purpose: '为 L2 语义相似度提供向量模型；留空使用本地 feature-hash。',
+        name: intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scene.embeddingName',
+          defaultMessage: 'Embedding 语义匹配',
+        }),
+        purpose: intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scene.embeddingPurpose',
+          defaultMessage:
+            '为 L2 语义相似度提供向量模型；留空使用本地 feature-hash。',
+        }),
         enabled: Boolean(plan.embedding_profile),
-        summary: plan.embedding_profile || '本地 feature-hash',
+        summary:
+          plan.embedding_profile ||
+          intl.formatMessage({
+            id: 'pages.protection.runtime.semantic.scene.localFeatureHash',
+            defaultMessage: '本地 feature-hash',
+          }),
         fields: (
           <Form.Item
             name={['detection_plan', 'embedding_profile']}
             label="Embedding Profile"
-            extra="选择系统设置中 kind=embedding 的模型 Profile。"
+            extra={intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.scene.embeddingExtra',
+              defaultMessage: '选择系统设置中 kind=embedding 的模型 Profile。',
+            })}
           >
             <ModelProfileSelect
               kind="embedding"
               disabled={!enabled}
-              placeholder="留空使用本地 embedding"
+              placeholder={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.embeddingPlaceholder',
+                defaultMessage: '留空使用本地 embedding',
+              })}
             />
           </Form.Item>
         ),
       },
       {
         key: 'confidence',
-        name: '置信度与结论上限',
-        purpose: '控制结论进入告警/执行链路的最小置信度和单次输出数量。',
+        name: intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scene.confidenceName',
+          defaultMessage: '置信度与结论上限',
+        }),
+        purpose: intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scene.confidencePurpose',
+          defaultMessage:
+            '控制结论进入告警/执行链路的最小置信度和单次输出数量。',
+        }),
         enabled: true,
-        summary: `最低 ${plan.min_confidence} · 单次 ${plan.max_findings} 条`,
+        summary: intl.formatMessage(
+          {
+            id: 'pages.protection.runtime.semantic.scene.confidenceSummary',
+            defaultMessage: '最低 {confidence} · 单次 {findings} 条',
+          },
+          {
+            confidence: plan.min_confidence,
+            findings: plan.max_findings,
+          },
+        ),
         fields: fieldGrid(
           <>
             <Form.Item
               name={['detection_plan', 'min_confidence']}
-              label="最低置信度"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.minConfidence',
+                defaultMessage: '最低置信度',
+              })}
               rules={[
                 {
                   type: 'number',
                   min: 0,
                   max: 1,
-                  message: '需在 0–1 之间',
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.semantic.range0to1',
+                    defaultMessage: '需在 0–1 之间',
+                  }),
                 },
               ]}
             >
@@ -283,16 +454,25 @@ export function SemanticTab({
             </Form.Item>
             <Form.Item
               name={['detection_plan', 'benign_confidence']}
-              label="Benign 置信度"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.benignConfidence',
+                defaultMessage: 'Benign 置信度',
+              })}
               rules={[
                 {
                   type: 'number',
                   min: 0,
                   max: 1,
-                  message: '需在 0–1 之间',
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.semantic.range0to1',
+                    defaultMessage: '需在 0–1 之间',
+                  }),
                 },
               ]}
-              extra="模型未发现风险时的置信度，不代表安全。"
+              extra={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.benignConfidenceExtra',
+                defaultMessage: '模型未发现风险时的置信度，不代表安全。',
+              })}
             >
               <InputNumber
                 min={0}
@@ -304,13 +484,19 @@ export function SemanticTab({
             </Form.Item>
             <Form.Item
               name={['detection_plan', 'max_findings']}
-              label="单次最大结论"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.maxFindingsLabel',
+                defaultMessage: '单次最大结论',
+              })}
               rules={[
                 {
                   type: 'number',
                   min: 1,
                   max: 16,
-                  message: '需在 1–16 之间',
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.semantic.range1to16',
+                    defaultMessage: '需在 1–16 之间',
+                  }),
                 },
               ]}
             >
@@ -326,21 +512,42 @@ export function SemanticTab({
       },
       {
         key: 'budget',
-        name: '预算与采样',
-        purpose: '限制单轮模型调用、会话 token 消耗和检测覆盖率。',
+        name: intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scene.budgetName',
+          defaultMessage: '预算与采样',
+        }),
+        purpose: intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scene.budgetPurpose',
+          defaultMessage: '限制单轮模型调用、会话 token 消耗和检测覆盖率。',
+        }),
         enabled: true,
-        summary: `每轮 ${plan.max_model_calls_per_turn} 次 · 采样 ${plan.sampling_percent}%`,
+        summary: intl.formatMessage(
+          {
+            id: 'pages.protection.runtime.semantic.scene.budgetSummary',
+            defaultMessage: '每轮 {calls} 次 · 采样 {percent}%',
+          },
+          {
+            calls: plan.max_model_calls_per_turn,
+            percent: plan.sampling_percent,
+          },
+        ),
         fields: fieldGrid(
           <>
             <Form.Item
               name={['detection_plan', 'max_model_calls_per_turn']}
-              label="单轮模型调用"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.maxCallsPerTurn',
+                defaultMessage: '单轮模型调用',
+              })}
               rules={[
                 {
                   type: 'number',
                   min: 1,
                   max: 3,
-                  message: '需在 1–3 之间',
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.semantic.range1to3',
+                    defaultMessage: '需在 1–3 之间',
+                  }),
                 },
               ]}
             >
@@ -353,13 +560,19 @@ export function SemanticTab({
             </Form.Item>
             <Form.Item
               name={['detection_plan', 'max_tokens_per_session']}
-              label="会话 Token 预算"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.sessionTokenBudget',
+                defaultMessage: '会话 Token 预算',
+              })}
               rules={[
                 {
                   type: 'number',
                   min: 1000,
                   max: 10000000,
-                  message: '需在 1000–10000000 之间',
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.semantic.range1000to10m',
+                    defaultMessage: '需在 1000–10000000 之间',
+                  }),
                 },
               ]}
             >
@@ -373,16 +586,25 @@ export function SemanticTab({
             </Form.Item>
             <Form.Item
               name={['detection_plan', 'sampling_percent']}
-              label="检测采样比例"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.samplingLabel',
+                defaultMessage: '检测采样比例',
+              })}
               rules={[
                 {
                   type: 'number',
                   min: 0,
                   max: 100,
-                  message: '需在 0–100 之间',
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.semantic.range0to100',
+                    defaultMessage: '需在 0–100 之间',
+                  }),
                 },
               ]}
-              extra="0/100 为全量；高风险事实始终进入分析。"
+              extra={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.samplingExtra',
+                defaultMessage: '0/100 为全量；高风险事实始终进入分析。',
+              })}
             >
               <InputNumber
                 min={0}
@@ -396,12 +618,15 @@ export function SemanticTab({
         ),
       },
     ],
-    [enabled, plan, styles.fieldGrid],
+    [enabled, plan, styles.fieldGrid, intl],
   );
 
   const columns: TableProps<SceneDefinition>['columns'] = [
     {
-      title: '场景',
+      title: intl.formatMessage({
+        id: 'pages.protection.runtime.semantic.sceneColumn',
+        defaultMessage: '场景',
+      }),
       dataIndex: 'name',
       width: 210,
       render: (_: unknown, scene) => (
@@ -414,25 +639,49 @@ export function SemanticTab({
       ),
     },
     {
-      title: '状态',
+      title: intl.formatMessage({
+        id: 'pages.protection.runtime.semantic.statusColumn',
+        defaultMessage: '状态',
+      }),
       key: 'status',
       width: 110,
       render: (_: unknown, scene) =>
         !enabled ? (
-          <Tag>总开关关闭</Tag>
+          <Tag>
+            {intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.masterOff',
+              defaultMessage: '总开关关闭',
+            })}
+          </Tag>
         ) : scene.enabled ? (
-          <Tag color="green">开启</Tag>
+          <Tag color="green">
+            {intl.formatMessage({
+              id: 'pages.protection.runtime.execution.on',
+              defaultMessage: '开启',
+            })}
+          </Tag>
         ) : (
-          <Tag>关闭</Tag>
+          <Tag>
+            {intl.formatMessage({
+              id: 'pages.protection.runtime.execution.off',
+              defaultMessage: '关闭',
+            })}
+          </Tag>
         ),
     },
     {
-      title: '当前参数',
+      title: intl.formatMessage({
+        id: 'pages.protection.runtime.semantic.paramsColumn',
+        defaultMessage: '当前参数',
+      }),
       dataIndex: 'summary',
       width: 210,
     },
     {
-      title: '操作',
+      title: intl.formatMessage({
+        id: 'pages.protection.runtime.semantic.actionsColumn',
+        defaultMessage: '操作',
+      }),
       key: 'action',
       width: 90,
       render: (_: unknown, scene) => (
@@ -441,7 +690,10 @@ export function SemanticTab({
           size="small"
           onClick={() => setActiveScene(scene.key)}
         >
-          配置
+          {intl.formatMessage({
+            id: 'pages.protection.runtime.semantic.configure',
+            defaultMessage: '配置',
+          })}
         </Button>
       ),
     },
@@ -450,8 +702,15 @@ export function SemanticTab({
   return (
     <Flex vertical gap={16}>
       <SectionCard
-        title="语义检测状态"
-        subtitle="AI 语义全链路检测；结论是否进入执行链路由运行模式决定"
+        title={intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.statusTitle',
+          defaultMessage: '语义检测状态',
+        })}
+        subtitle={intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.statusSubtitle',
+          defaultMessage:
+            'AI 语义全链路检测；结论是否进入执行链路由运行模式决定',
+        })}
         extra={
           <Form.Item
             name="semantic_detection_enabled"
@@ -459,9 +718,18 @@ export function SemanticTab({
             noStyle
           >
             <Switch
-              checkedChildren="开启"
-              unCheckedChildren="关闭"
-              aria-label="语义检测"
+              checkedChildren={intl.formatMessage({
+                id: 'pages.protection.runtime.execution.on',
+                defaultMessage: '开启',
+              })}
+              unCheckedChildren={intl.formatMessage({
+                id: 'pages.protection.runtime.execution.off',
+                defaultMessage: '关闭',
+              })}
+              aria-label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.aria',
+                defaultMessage: '语义检测',
+              })}
             />
           </Form.Item>
         }
@@ -469,22 +737,48 @@ export function SemanticTab({
         <div className={styles.fieldGrid} style={{ marginBottom: 16 }}>
           <Form.Item
             name={['detection_plan', 'mode']}
-            label="运行模式"
-            extra="Shadow 只落库；Primary 才进入告警与研判执行链路。"
+            label={intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.modeLabel',
+              defaultMessage: '运行模式',
+            })}
+            extra={intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.modeExtra',
+              defaultMessage:
+                'Shadow 只落库；Primary 才进入告警与研判执行链路。',
+            })}
           >
             <Select
               disabled={!enabled}
               options={[
-                { label: 'Shadow（影子）', value: 'shadow' },
-                { label: 'Primary（主路径）', value: 'primary' },
+                {
+                  label: intl.formatMessage({
+                    id: 'pages.protection.runtime.semantic.modeShadow',
+                    defaultMessage: 'Shadow（影子）',
+                  }),
+                  value: 'shadow',
+                },
+                {
+                  label: intl.formatMessage({
+                    id: 'pages.protection.runtime.semantic.modePrimary',
+                    defaultMessage: 'Primary（主路径）',
+                  }),
+                  value: 'primary',
+                },
               ]}
             />
           </Form.Item>
           <Form.Item
             name={['detection_plan', 'risk_gating']}
-            label="风险门控"
+            label={intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.riskGating',
+              defaultMessage: '风险门控',
+            })}
             valuePropName="checked"
-            extra="跳过低信息事件；工具结果中的指令性内容、敏感来源和外联 sink 必须进入分析。"
+            extra={intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.riskGatingExtra',
+              defaultMessage:
+                '跳过低信息事件；工具结果中的指令性内容、敏感来源和外联 sink 必须进入分析。',
+            })}
           >
             <Switch disabled={!enabled} />
           </Form.Item>
@@ -492,64 +786,134 @@ export function SemanticTab({
 
         {!enabled ? (
           <Typography.Text type="secondary" className={styles.helper}>
-            语义检测当前关闭：不运行语义模型，也不产生家族级 findings；
-            下方场景参数保留，重新开启后生效。
+            {intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.disabledNote',
+              defaultMessage:
+                '语义检测当前关闭：不运行语义模型，也不产生家族级 findings； 下方场景参数保留，重新开启后生效。',
+            })}
           </Typography.Text>
         ) : primary ? (
           <Tag color="blue">
-            Primary：findings 进入告警、会话风险与研判执行链路
+            {intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.primaryTag',
+              defaultMessage:
+                'Primary：findings 进入告警、会话风险与研判执行链路',
+            })}
           </Tag>
         ) : (
           <Tag color="gold">
-            Shadow：findings 只落库展示，不改变告警、风险分或阻断
+            {intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.shadowTag',
+              defaultMessage:
+                'Shadow：findings 只落库展示，不改变告警、风险分或阻断',
+            })}
           </Tag>
         )}
       </SectionCard>
 
       <SectionCard
-        title="检测场景与输入范围"
-        subtitle="场景较多时按行管理，详细参数在抽屉中展开"
+        title={intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scenesTitle',
+          defaultMessage: '检测场景与输入范围',
+        })}
+        subtitle={intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.scenesSubtitle',
+          defaultMessage: '场景较多时按行管理，详细参数在抽屉中展开',
+        })}
       >
         <StatStrip
           items={[
             {
               key: 'fast',
-              label: 'Fast 事实上限',
+              label: intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.stat.fastFacts',
+                defaultMessage: 'Fast 事实上限',
+              }),
               value: plan.fast_max_facts,
-              unit: '条',
-              note: plan.fast_enabled ? '已开启' : '已关闭',
+              unit: intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.unitItems',
+                defaultMessage: '条',
+              }),
+              note: intl.formatMessage(
+                plan.fast_enabled
+                  ? {
+                      id: 'pages.protection.runtime.semantic.stat.enabled',
+                      defaultMessage: '已开启',
+                    }
+                  : {
+                      id: 'pages.protection.runtime.semantic.stat.disabled',
+                      defaultMessage: '已关闭',
+                    },
+              ),
             },
             {
               key: 'deep',
-              label: 'Deep 事实上限',
+              label: intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.stat.deepFacts',
+                defaultMessage: 'Deep 事实上限',
+              }),
               value: plan.deep_max_facts,
-              unit: '条',
-              note: plan.deep_enabled ? '已开启' : '已关闭',
+              unit: intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.unitItems',
+                defaultMessage: '条',
+              }),
+              note: intl.formatMessage(
+                plan.deep_enabled
+                  ? {
+                      id: 'pages.protection.runtime.semantic.stat.enabled',
+                      defaultMessage: '已开启',
+                    }
+                  : {
+                      id: 'pages.protection.runtime.semantic.stat.disabled',
+                      defaultMessage: '已关闭',
+                    },
+              ),
             },
             {
               key: 'findings',
-              label: '单次最大结论',
+              label: intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.stat.maxFindings',
+                defaultMessage: '单次最大结论',
+              }),
               value: plan.max_findings,
-              unit: '条',
+              unit: intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.unitItems',
+                defaultMessage: '条',
+              }),
             },
             {
               key: 'calls',
-              label: '单轮模型调用',
+              label: intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.stat.callsPerTurn',
+                defaultMessage: '单轮模型调用',
+              }),
               value: plan.max_model_calls_per_turn,
-              unit: '次',
+              unit: intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.unitTimes',
+                defaultMessage: '次',
+              }),
             },
             {
               key: 'tokens',
-              label: '会话 Token 预算',
+              label: intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.stat.tokenBudget',
+                defaultMessage: '会话 Token 预算',
+              }),
               value: plan.max_tokens_per_session,
               unit: 'tokens',
             },
             {
               key: 'sampling',
-              label: '检测采样',
+              label: intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.stat.sampling',
+                defaultMessage: '检测采样',
+              }),
               value: plan.sampling_percent,
               unit: '%',
-              note: '0/100 为全量',
+              note: intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.stat.samplingNote',
+                defaultMessage: '0/100 为全量',
+              }),
             },
           ]}
         />
@@ -572,7 +936,13 @@ export function SemanticTab({
       {scenes.map((scene) => (
         <Drawer
           key={scene.key}
-          title={`配置：${scene.name}`}
+          title={intl.formatMessage(
+            {
+              id: 'pages.protection.runtime.semantic.sceneDrawerTitle',
+              defaultMessage: '配置：{name}',
+            },
+            { name: scene.name },
+          )}
           open={activeScene === scene.key}
           onClose={() => setActiveScene(null)}
           size={520}
@@ -582,7 +952,10 @@ export function SemanticTab({
           footer={
             <Flex justify="flex-end">
               <Button type="primary" onClick={() => setActiveScene(null)}>
-                完成
+                {intl.formatMessage({
+                  id: 'pages.protection.runtime.semantic.done',
+                  defaultMessage: '完成',
+                })}
               </Button>
             </Flex>
           }
@@ -593,7 +966,11 @@ export function SemanticTab({
             </Typography.Paragraph>
             {!enabled ? (
               <Typography.Text type="warning">
-                语义检测总开关关闭，以下参数会保留但不参与执行。
+                {intl.formatMessage({
+                  id: 'pages.protection.runtime.semantic.sceneDrawerDisabled',
+                  defaultMessage:
+                    '语义检测总开关关闭，以下参数会保留但不参与执行。',
+                })}
               </Typography.Text>
             ) : null}
             {scene.fields}
@@ -650,6 +1027,7 @@ function ProductDetectionPlansSection({
   semanticEnabled: boolean;
   canEdit: boolean;
 }) {
+  const intl = useIntl();
   const { styles } = useRuntimeStyles();
   const form = Form.useFormInstance<RuntimeJudgmentSettings>();
   const plans = values.detection_product_plans;
@@ -701,7 +1079,19 @@ function ProductDetectionPlansSection({
       planForm.setFields([
         {
           name: 'product',
-          errors: [product ? '该产品已有覆盖' : '产品代码不能为空'],
+          errors: [
+            intl.formatMessage(
+              product
+                ? {
+                    id: 'pages.protection.runtime.semantic.product.exists',
+                    defaultMessage: '该产品已有覆盖',
+                  }
+                : {
+                    id: 'pages.protection.runtime.semantic.product.formEmpty',
+                    defaultMessage: '产品代码不能为空',
+                  },
+            ),
+          ],
         },
       ]);
       return;
@@ -728,7 +1118,10 @@ function ProductDetectionPlansSection({
 
   const columns: TableProps<ProductPlanRow>['columns'] = [
     {
-      title: '产品',
+      title: intl.formatMessage({
+        id: 'pages.protection.runtime.semantic.product.column',
+        defaultMessage: '产品',
+      }),
       dataIndex: 'product',
       render: (product: string) => (
         <Space size={4}>
@@ -738,7 +1131,10 @@ function ProductDetectionPlansSection({
       ),
     },
     {
-      title: '运行模式',
+      title: intl.formatMessage({
+        id: 'pages.protection.runtime.semantic.product.mode',
+        defaultMessage: '运行模式',
+      }),
       key: 'mode',
       render: (_: unknown, row) => (
         <Tag color={row.plan.mode === 'primary' ? 'blue' : 'gold'}>
@@ -747,27 +1143,53 @@ function ProductDetectionPlansSection({
       ),
     },
     {
-      title: '最低置信度',
+      title: intl.formatMessage({
+        id: 'pages.protection.runtime.semantic.product.minConfidence',
+        defaultMessage: '最低置信度',
+      }),
       key: 'min_confidence',
       render: (_: unknown, row) => row.plan.min_confidence,
     },
     {
-      title: '风险门控',
+      title: intl.formatMessage({
+        id: 'pages.protection.runtime.semantic.product.riskGating',
+        defaultMessage: '风险门控',
+      }),
       key: 'risk_gating',
-      render: (_: unknown, row) => (row.plan.risk_gating ? '开启' : '关闭'),
+      render: (_: unknown, row) =>
+        intl.formatMessage(
+          row.plan.risk_gating
+            ? {
+                id: 'pages.protection.runtime.execution.on',
+                defaultMessage: '开启',
+              }
+            : {
+                id: 'pages.protection.runtime.execution.off',
+                defaultMessage: '关闭',
+              },
+        ),
     },
     {
-      title: '采样',
+      title: intl.formatMessage({
+        id: 'pages.protection.runtime.semantic.product.sampling',
+        defaultMessage: '采样',
+      }),
       key: 'sampling',
       render: (_: unknown, row) => `${row.plan.sampling_percent}%`,
     },
     {
-      title: '会话 Token 预算',
+      title: intl.formatMessage({
+        id: 'pages.protection.runtime.semantic.product.tokenBudget',
+        defaultMessage: '会话 Token 预算',
+      }),
       key: 'budget',
       render: (_: unknown, row) => row.plan.max_tokens_per_session,
     },
     {
-      title: '操作',
+      title: intl.formatMessage({
+        id: 'pages.protection.runtime.semantic.actionsColumn',
+        defaultMessage: '操作',
+      }),
       key: 'actions',
       width: 150,
       render: (_: unknown, row) => (
@@ -778,18 +1200,37 @@ function ProductDetectionPlansSection({
             disabled={disabled}
             onClick={() => openEdit(row.product, row.plan)}
           >
-            编辑
+            {intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.product.edit',
+              defaultMessage: '编辑',
+            })}
           </Button>
           <Popconfirm
-            title="删除该产品覆盖？"
-            description="删除后该产品沿用基础检测计划；点击页面“保存配置”后生效。"
-            okText="删除"
-            cancelText="取消"
+            title={intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.product.deleteTitle',
+              defaultMessage: '删除该产品覆盖？',
+            })}
+            description={intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.product.deleteDescription',
+              defaultMessage:
+                '删除后该产品沿用基础检测计划；点击页面“保存配置”后生效。',
+            })}
+            okText={intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.product.delete',
+              defaultMessage: '删除',
+            })}
+            cancelText={intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.cancel',
+              defaultMessage: '取消',
+            })}
             disabled={disabled}
             onConfirm={() => remove(row.product)}
           >
             <Button type="link" size="small" danger disabled={disabled}>
-              删除
+              {intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.product.delete',
+                defaultMessage: '删除',
+              })}
             </Button>
           </Popconfirm>
         </Space>
@@ -799,18 +1240,29 @@ function ProductDetectionPlansSection({
 
   return (
     <SectionCard
-      title="产品级检测计划"
-      subtitle="按 Agent 产品覆盖基础计划；未配置的产品沿用基础计划"
+      title={intl.formatMessage({
+        id: 'pages.protection.runtime.semantic.product.title',
+        defaultMessage: '产品级检测计划',
+      })}
+      subtitle={intl.formatMessage({
+        id: 'pages.protection.runtime.semantic.product.subtitle',
+        defaultMessage: '按 Agent 产品覆盖基础计划；未配置的产品沿用基础计划',
+      })}
       extra={
         <Button size="small" disabled={disabled} onClick={openCreate}>
-          新增产品覆盖
+          {intl.formatMessage({
+            id: 'pages.protection.runtime.semantic.product.add',
+            defaultMessage: '新增产品覆盖',
+          })}
         </Button>
       }
     >
       <p className={styles.tableNote}>
-        产品覆盖是完整计划快照，按 agent_product
-        精确匹配（忽略大小写与首尾空格）。
-        新增、编辑或删除只修改当前表单，点击页面“保存配置”后生效。
+        {intl.formatMessage({
+          id: 'pages.protection.runtime.semantic.product.note',
+          defaultMessage:
+            '产品覆盖是完整计划快照，按 agent_product 精确匹配（忽略大小写与首尾空格）。 新增、编辑或删除只修改当前表单，点击页面“保存配置”后生效。',
+        })}
       </p>
       <Table<ProductPlanRow>
         size="small"
@@ -820,15 +1272,27 @@ function ProductDetectionPlansSection({
         dataSource={rows}
         scroll={{ x: 860 }}
         locale={{
-          emptyText: '尚未配置产品级覆盖，所有产品沿用基础检测计划',
+          emptyText: intl.formatMessage({
+            id: 'pages.protection.runtime.semantic.product.empty',
+            defaultMessage: '尚未配置产品级覆盖，所有产品沿用基础检测计划',
+          }),
         }}
       />
 
       <Drawer
         title={
           editingProduct
-            ? `编辑产品覆盖：${agentProductLabel(editingProduct)}`
-            : '新增产品覆盖'
+            ? intl.formatMessage(
+                {
+                  id: 'pages.protection.runtime.semantic.product.editTitle',
+                  defaultMessage: '编辑产品覆盖：{product}',
+                },
+                { product: agentProductLabel(editingProduct) },
+              )
+            : intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.product.add',
+                defaultMessage: '新增产品覆盖',
+              })
         }
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
@@ -836,13 +1300,21 @@ function ProductDetectionPlansSection({
         destroyOnHidden
         footer={
           <Flex justify="flex-end" gap={8}>
-            <Button onClick={() => setDrawerOpen(false)}>取消</Button>
+            <Button onClick={() => setDrawerOpen(false)}>
+              {intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.cancel',
+                defaultMessage: '取消',
+              })}
+            </Button>
             <Button
               type="primary"
               disabled={disabled}
               onClick={() => void submit()}
             >
-              确定
+              {intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.confirm',
+                defaultMessage: '确定',
+              })}
             </Button>
           </Flex>
         }
@@ -856,21 +1328,39 @@ function ProductDetectionPlansSection({
           <div className={styles.fieldGrid}>
             <Form.Item
               name="product"
-              label="产品代码"
-              tooltip="对应事件中的 agent_product，例如 claude-code"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.product.formLabel',
+                defaultMessage: '产品代码',
+              })}
+              tooltip={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.product.formTooltip',
+                defaultMessage: '对应事件中的 agent_product，例如 claude-code',
+              })}
               rules={[
                 {
                   required: true,
                   whitespace: true,
-                  message: '请输入产品代码',
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.semantic.product.formRequired',
+                    defaultMessage: '请输入产品代码',
+                  }),
                 },
-                { max: 64, message: '产品代码最多 64 个字符' },
+                {
+                  max: 64,
+                  message: intl.formatMessage({
+                    id: 'pages.protection.runtime.semantic.product.formMax',
+                    defaultMessage: '产品代码最多 64 个字符',
+                  }),
+                },
               ]}
             >
               <AutoComplete
                 allowClear
                 options={[...AGENT_PRODUCT_OPTIONS]}
-                placeholder="例如 claude-code"
+                placeholder={intl.formatMessage({
+                  id: 'pages.protection.runtime.semantic.product.formPlaceholder',
+                  defaultMessage: '例如 claude-code',
+                })}
                 showSearch={{
                   filterOption: (input, option) =>
                     String(option?.value ?? '')
@@ -882,15 +1372,39 @@ function ProductDetectionPlansSection({
                 }}
               />
             </Form.Item>
-            <Form.Item name="mode" label="运行模式">
+            <Form.Item
+              name="mode"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.modeLabel',
+                defaultMessage: '运行模式',
+              })}
+            >
               <Select
                 options={[
-                  { label: 'Shadow（影子）', value: 'shadow' },
-                  { label: 'Primary（主路径）', value: 'primary' },
+                  {
+                    label: intl.formatMessage({
+                      id: 'pages.protection.runtime.semantic.modeShadow',
+                      defaultMessage: 'Shadow（影子）',
+                    }),
+                    value: 'shadow',
+                  },
+                  {
+                    label: intl.formatMessage({
+                      id: 'pages.protection.runtime.semantic.modePrimary',
+                      defaultMessage: 'Primary（主路径）',
+                    }),
+                    value: 'primary',
+                  },
                 ]}
               />
             </Form.Item>
-            <Form.Item name="min_confidence" label="最低置信度">
+            <Form.Item
+              name="min_confidence"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.product.minConfidence',
+                defaultMessage: '最低置信度',
+              })}
+            >
               <InputNumber
                 min={0}
                 max={1}
@@ -900,8 +1414,14 @@ function ProductDetectionPlansSection({
             </Form.Item>
             <Form.Item
               name="benign_confidence"
-              label="Benign 置信度"
-              tooltip="模型未发现风险时的置信度，不代表安全"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.benignConfidence',
+                defaultMessage: 'Benign 置信度',
+              })}
+              tooltip={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.product.benignTooltip',
+                defaultMessage: '模型未发现风险时的置信度，不代表安全',
+              })}
             >
               <InputNumber
                 min={0}
@@ -912,15 +1432,24 @@ function ProductDetectionPlansSection({
             </Form.Item>
             <Form.Item
               name="risk_gating"
-              label="风险门控"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.riskGating',
+                defaultMessage: '风险门控',
+              })}
               valuePropName="checked"
             >
               <Switch />
             </Form.Item>
             <Form.Item
               name="sampling_percent"
-              label="采样比例"
-              tooltip="0/100 表示全量；高风险事实始终进入分析"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.product.samplingLabel',
+                defaultMessage: '采样比例',
+              })}
+              tooltip={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.product.samplingTooltip',
+                defaultMessage: '0/100 表示全量；高风险事实始终进入分析',
+              })}
             >
               <InputNumber
                 min={0}
@@ -929,16 +1458,40 @@ function ProductDetectionPlansSection({
                 style={{ width: '100%' }}
               />
             </Form.Item>
-            <Form.Item name="fast_max_facts" label="Fast 事实数">
+            <Form.Item
+              name="fast_max_facts"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.product.fastFacts',
+                defaultMessage: 'Fast 事实数',
+              })}
+            >
               <InputNumber min={1} max={200} style={{ width: '100%' }} />
             </Form.Item>
-            <Form.Item name="deep_max_facts" label="Deep 事实数">
+            <Form.Item
+              name="deep_max_facts"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.product.deepFacts',
+                defaultMessage: 'Deep 事实数',
+              })}
+            >
               <InputNumber min={1} max={500} style={{ width: '100%' }} />
             </Form.Item>
-            <Form.Item name="max_findings" label="单次最大结论">
+            <Form.Item
+              name="max_findings"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.maxFindingsLabel',
+                defaultMessage: '单次最大结论',
+              })}
+            >
               <InputNumber min={1} max={16} style={{ width: '100%' }} />
             </Form.Item>
-            <Form.Item name="max_tokens_per_session" label="会话 Token 预算">
+            <Form.Item
+              name="max_tokens_per_session"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.sessionTokenBudget',
+                defaultMessage: '会话 Token 预算',
+              })}
+            >
               <InputNumber
                 min={1000}
                 max={10000000}

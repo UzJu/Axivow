@@ -1,3 +1,4 @@
+import { getIntl, getLocale, useIntl } from '@umijs/max';
 import { Flex, Pagination, Space, Typography } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import type { SessionTrace, TraceEvent } from '@/services/axivow/runtime';
@@ -15,13 +16,35 @@ type EventGroup = {
 
 const PAGE_SIZE_OPTIONS = [20, 50, 100];
 
-const FAMILY_LABELS: Record<EventFamily, string> = {
-  tool: '工具',
-  policy: '策略',
-  prompt: '提示',
-  lifecycle: '生命周期',
-  other: '其他',
+const FAMILY_MESSAGES: Record<
+  EventFamily,
+  { id: string; defaultMessage: string }
+> = {
+  tool: {
+    id: 'component.sessionTrace.timeline.family.tool',
+    defaultMessage: '工具',
+  },
+  policy: {
+    id: 'component.sessionTrace.timeline.family.policy',
+    defaultMessage: '策略',
+  },
+  prompt: {
+    id: 'component.sessionTrace.timeline.family.prompt',
+    defaultMessage: '提示',
+  },
+  lifecycle: {
+    id: 'component.sessionTrace.timeline.family.lifecycle',
+    defaultMessage: '生命周期',
+  },
+  other: {
+    id: 'component.sessionTrace.timeline.family.other',
+    defaultMessage: '其他',
+  },
 };
+
+function familyLabel(family: EventFamily): string {
+  return getIntl().formatMessage(FAMILY_MESSAGES[family]);
+}
 
 function eventFamily(event: TraceEvent): EventFamily {
   const name = event.native_event_name;
@@ -59,14 +82,25 @@ function eventSummary(event: TraceEvent): string {
     const action = firstField(fields, ['action', 'decision']);
     const rule = firstField(fields, ['rule_id', 'rule']);
     const execution = firstField(fields, ['execution_status']);
-    return [action, rule, execution].filter(Boolean).join(' · ') || '策略决定';
+    return (
+      [action, rule, execution].filter(Boolean).join(' · ') ||
+      getIntl().formatMessage({
+        id: 'component.sessionTrace.timeline.policyDecision',
+        defaultMessage: '策略决定',
+      })
+    );
   }
 
   const tool = firstField(fields, ['tool_name', 'tool', 'command']);
   if (tool) return truncate(tool);
   const prompt = firstField(fields, ['prompt', 'user_prompt']);
   if (prompt) return truncate(prompt);
-  const message = firstField(fields, ['reason', 'status', 'message', 'summary']);
+  const message = firstField(fields, [
+    'reason',
+    'status',
+    'message',
+    'summary',
+  ]);
   return message ? truncate(message) : '—';
 }
 
@@ -74,11 +108,11 @@ function formatTime(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return { date: value, clock: '' };
   return {
-    date: date.toLocaleDateString('zh-CN', {
+    date: date.toLocaleDateString(getLocale(), {
       month: '2-digit',
       day: '2-digit',
     }),
-    clock: date.toLocaleTimeString('zh-CN', {
+    clock: date.toLocaleTimeString(getLocale(), {
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
@@ -105,6 +139,7 @@ function groupByTime(events: TraceEvent[]): EventGroup[] {
  * 这里只展示已收到的事件，未收到不等于没有发生。
  */
 export default function TimelineView({ trace }: Props) {
+  const intl = useIntl();
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
@@ -114,8 +149,7 @@ export default function TimelineView({ trace }: Props) {
 
   const pageCount = Math.max(1, Math.ceil(trace.events.length / pageSize));
   const events = useMemo(
-    () =>
-      trace.events.slice((page - 1) * pageSize, page * pageSize),
+    () => trace.events.slice((page - 1) * pageSize, page * pageSize),
     [trace.events, page, pageSize],
   );
   const groups = useMemo(() => groupByTime(events), [events]);
@@ -123,7 +157,10 @@ export default function TimelineView({ trace }: Props) {
   if (!trace.events.length) {
     return (
       <Typography.Text type="secondary">
-        尚未收到该会话的运行时事件；空列表不代表安全通过。
+        {intl.formatMessage({
+          id: 'component.sessionTrace.timeline.empty',
+          defaultMessage: '尚未收到该会话的运行时事件；空列表不代表安全通过。',
+        })}
       </Typography.Text>
     );
   }
@@ -139,13 +176,23 @@ export default function TimelineView({ trace }: Props) {
       >
         <Space size={12} wrap>
           <Typography.Text type="secondary">
-            共 {trace.events.length} 条事件 · 第 {page}/{pageCount} 页
+            {intl.formatMessage(
+              {
+                id: 'component.sessionTrace.timeline.pageSummary',
+                defaultMessage: '共 {count} 条事件 · 第 {page}/{pageCount} 页',
+              },
+              {
+                count: trace.events.length,
+                page,
+                pageCount,
+              },
+            )}
           </Typography.Text>
           <Space className="trace-timeline__legend" size={10} wrap>
-            {(Object.keys(FAMILY_LABELS) as EventFamily[]).map((family) => (
+            {(Object.keys(FAMILY_MESSAGES) as EventFamily[]).map((family) => (
               <span key={family}>
                 <i className={`trace-event__mark is-${family}`} />
-                {FAMILY_LABELS[family]}
+                {familyLabel(family)}
               </span>
             ))}
           </Space>
@@ -193,7 +240,12 @@ export default function TimelineView({ trace }: Props) {
                             ? ` · ${event.native_tool_id}`
                             : ''}
                         </span>
-                        <span className="trace-event__action">字段</span>
+                        <span className="trace-event__action">
+                          {intl.formatMessage({
+                            id: 'component.sessionTrace.timeline.fields',
+                            defaultMessage: '字段',
+                          })}
+                        </span>
                       </summary>
                       <pre className="trace-fields">
                         {JSON.stringify(event.normalized_fields ?? {}, null, 2)}

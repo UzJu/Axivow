@@ -1,10 +1,29 @@
+import { getIntl } from '@umijs/max';
 import { productName } from '@/components/AIInventory/model';
 import type {
+  EgressDeliveryReadiness,
   EgressPolicyDoc,
   EgressRule,
   ModelAddressEgress,
   ModelAddressEntry,
 } from './service';
+
+type MessageDescriptor = { id: string; defaultMessage: string };
+
+/** 把描述符映射转换为按当前语言惰性求值的标签对象。 */
+function lazyLabels(
+  messages: Record<string, MessageDescriptor>,
+): Record<string, string> {
+  return Object.defineProperties(
+    {},
+    Object.fromEntries(
+      Object.entries(messages).map(([key, descriptor]) => [
+        key,
+        { enumerable: true, get: () => getIntl().formatMessage(descriptor) },
+      ]),
+    ),
+  ) as Record<string, string>;
+}
 
 /** AI Agent products offered as egress-rule scope. Backend accepts any
  * identifier; this list only covers products the console already labels. */
@@ -34,36 +53,159 @@ export function productLabelOf(product: string) {
 }
 
 export const statusMeta: Record<string, { label: string; color: string }> = {
-  draft: { label: '草稿', color: 'default' },
-  validated: { label: '已校验', color: 'blue' },
-  observe_published: { label: '已发布 · 观察', color: 'blue' },
-  block_published: { label: '已发布 · 阻断', color: 'red' },
-  rolled_back: { label: '已回滚', color: 'orange' },
+  draft: {
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.status.draft',
+        defaultMessage: '草稿',
+      });
+    },
+    color: 'default',
+  },
+  validated: {
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.status.validated',
+        defaultMessage: '已校验',
+      });
+    },
+    color: 'blue',
+  },
+  observe_published: {
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.status.observePublished',
+        defaultMessage: '已发布 · 观察',
+      });
+    },
+    color: 'blue',
+  },
+  block_published: {
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.status.blockPublished',
+        defaultMessage: '已发布 · 阻断',
+      });
+    },
+    color: 'red',
+  },
+  rolled_back: {
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.status.rolledBack',
+        defaultMessage: '已回滚',
+      });
+    },
+    color: 'orange',
+  },
 };
 
 export const actionMeta: Record<
   string,
   { label: string; color: string; icon: 'stop' | 'check' | 'eye' }
 > = {
-  block: { label: '阻断', color: 'red', icon: 'stop' },
-  allow: { label: '允许', color: 'green', icon: 'check' },
-  observe: { label: '观察', color: 'blue', icon: 'eye' },
+  block: {
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.action.block',
+        defaultMessage: '阻断',
+      });
+    },
+    color: 'red',
+    icon: 'stop',
+  },
+  allow: {
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.action.allow',
+        defaultMessage: '允许',
+      });
+    },
+    color: 'green',
+    icon: 'check',
+  },
+  observe: {
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.action.observe',
+        defaultMessage: '观察',
+      });
+    },
+    color: 'blue',
+    icon: 'eye',
+  },
 };
 
 export const defaultActionOptions = [
-  { value: 'allow', label: '允许' },
-  { value: 'block', label: '阻断（白名单语义）' },
+  {
+    value: 'allow',
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.action.allow',
+        defaultMessage: '允许',
+      });
+    },
+  },
+  {
+    value: 'block',
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.action.blockAllowlist',
+        defaultMessage: '阻断（白名单语义）',
+      });
+    },
+  },
 ];
 
 export const anyActionOptions = [
-  { value: 'allow', label: '允许' },
-  { value: 'block', label: '阻断' },
-  { value: 'observe', label: '观察' },
+  {
+    value: 'allow',
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.action.allow',
+        defaultMessage: '允许',
+      });
+    },
+  },
+  {
+    value: 'block',
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.action.block',
+        defaultMessage: '阻断',
+      });
+    },
+  },
+  {
+    value: 'observe',
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.action.observe',
+        defaultMessage: '观察',
+      });
+    },
+  },
 ];
 
 export const failModeOptions = [
-  { value: 'hold', label: '保留规则（故障关闭）' },
-  { value: 'revert', label: '撤销规则（故障放行）' },
+  {
+    value: 'hold',
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.failMode.hold',
+        defaultMessage: '保留规则（故障关闭）',
+      });
+    },
+  },
+  {
+    value: 'revert',
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.failMode.revert',
+        defaultMessage: '撤销规则（故障放行）',
+      });
+    },
+  },
 ];
 
 export const layerNames = ['config', 'dns', 'ip_rules', 'proxy'] as const;
@@ -74,54 +216,172 @@ export const layerMeta: Record<
   { label: string; hint: string; limitation: string }
 > = {
   config: {
-    label: '托管配置',
-    hint: '从受控产品的配置中移除地址',
-    limitation: '只对可被托管配置识别的产品生效',
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.layer.config',
+        defaultMessage: '托管配置',
+      });
+    },
+    get hint() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.layer.configHint',
+        defaultMessage: '从受控产品的配置中移除地址',
+      });
+    },
+    get limitation() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.layer.configLimitation',
+        defaultMessage: '只对可被托管配置识别的产品生效',
+      });
+    },
   },
   dns: {
-    label: 'DNS',
-    hint: 'hosts 与本地解析器黑洞',
-    limitation: 'hosts 无法表达通配主机，需要本地解析器接管',
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.layer.dns',
+        defaultMessage: 'DNS',
+      });
+    },
+    get hint() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.layer.dnsHint',
+        defaultMessage: 'hosts 与本地解析器黑洞',
+      });
+    },
+    get limitation() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.layer.dnsLimitation',
+        defaultMessage: 'hosts 无法表达通配主机，需要本地解析器接管',
+      });
+    },
   },
   ip_rules: {
-    label: 'IP 规则',
-    hint: '按解析结果写入防火墙规则',
-    limitation: '通配主机和未解析域名无法展开为 IP 规则',
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.layer.ipRules',
+        defaultMessage: 'IP 规则',
+      });
+    },
+    get hint() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.layer.ipRulesHint',
+        defaultMessage: '按解析结果写入防火墙规则',
+      });
+    },
+    get limitation() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.layer.ipRulesLimitation',
+        defaultMessage: '通配主机和未解析域名无法展开为 IP 规则',
+      });
+    },
   },
   proxy: {
-    label: '本地代理',
-    hint: '按连接与进程拒绝请求',
-    limitation: '只有本地代理能归因到进程，其他层会跳过进程限定规则',
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.layer.proxy',
+        defaultMessage: '本地代理',
+      });
+    },
+    get hint() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.layer.proxyHint',
+        defaultMessage: '按连接与进程拒绝请求',
+      });
+    },
+    get limitation() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.layer.proxyLimitation',
+        defaultMessage: '只有本地代理能归因到进程，其他层会跳过进程限定规则',
+      });
+    },
   },
 };
 
 export const layerModeOptions = [
-  { value: 'enforce', label: '强制执行' },
-  { value: 'off', label: '关闭' },
+  {
+    value: 'enforce',
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.layerMode.enforce',
+        defaultMessage: '强制执行',
+      });
+    },
+  },
+  {
+    value: 'off',
+    get label() {
+      return getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.layerMode.off',
+        defaultMessage: '关闭',
+      });
+    },
+  },
 ];
 
-export const observedLabels: Record<string, string> = {
-  allowed: '探测可访问',
-  blocked_by_resolver: '解析器确认阻断',
-  blocked_by_proxy: '代理确认阻断',
-  removed_from_config: '配置已移除地址',
-  not_enforced_unknown: '未能确认执行结果',
-};
+export const observedLabels = lazyLabels({
+  allowed: {
+    id: 'pages.protection.modelAccess.observed.allowed',
+    defaultMessage: '探测可访问',
+  },
+  blocked_by_resolver: {
+    id: 'pages.protection.modelAccess.observed.blockedByResolver',
+    defaultMessage: '解析器确认阻断',
+  },
+  blocked_by_proxy: {
+    id: 'pages.protection.modelAccess.observed.blockedByProxy',
+    defaultMessage: '代理确认阻断',
+  },
+  removed_from_config: {
+    id: 'pages.protection.modelAccess.observed.removedFromConfig',
+    defaultMessage: '配置已移除地址',
+  },
+  not_enforced_unknown: {
+    id: 'pages.protection.modelAccess.observed.notEnforcedUnknown',
+    defaultMessage: '未能确认执行结果',
+  },
+});
 
-export const deliveryStateLabels: Record<string, string> = {
-  delivered: '已下发',
-  withheld: '未下发',
-  not_applicable: '不适用',
-};
+export const deliveryStateLabels = lazyLabels({
+  delivered: {
+    id: 'pages.protection.modelAccess.deliveryState.delivered',
+    defaultMessage: '已下发',
+  },
+  withheld: {
+    id: 'pages.protection.modelAccess.deliveryState.withheld',
+    defaultMessage: '未下发',
+  },
+  not_applicable: {
+    id: 'pages.protection.modelAccess.deliveryState.notApplicable',
+    defaultMessage: '不适用',
+  },
+});
 
-export const layerStateLabels: Record<string, string> = {
-  applied: '已应用',
-  partial: '部分应用',
-  failed: '应用失败',
-  unsupported: '不支持',
-  off: '未启用',
-  reverted: '已撤销',
-};
+export const layerStateLabels = lazyLabels({
+  applied: {
+    id: 'pages.protection.modelAccess.layerState.applied',
+    defaultMessage: '已应用',
+  },
+  partial: {
+    id: 'pages.protection.modelAccess.layerState.partial',
+    defaultMessage: '部分应用',
+  },
+  failed: {
+    id: 'pages.protection.modelAccess.layerState.failed',
+    defaultMessage: '应用失败',
+  },
+  unsupported: {
+    id: 'pages.protection.modelAccess.layerState.unsupported',
+    defaultMessage: '不支持',
+  },
+  off: {
+    id: 'pages.protection.modelAccess.layerState.off',
+    defaultMessage: '未启用',
+  },
+  reverted: {
+    id: 'pages.protection.modelAccess.layerState.reverted',
+    defaultMessage: '已撤销',
+  },
+});
 
 export function normalizeHost(value: string) {
   return value.trim().toLowerCase().replace(/\.$/, '');
@@ -246,57 +506,203 @@ export type StatusInfo = {
   label: string;
   color: string;
   detail: string;
+  /** Short visible note under the tag; detail stays in the tooltip. */
+  note?: string;
 };
 
-const WITHHELD_HINT =
-  '未下发通常表示终端未声明 policy:egress:v1，或执行层尚未完成验证；以终端回执为准。';
+const WITHHELD_HINT = () =>
+  getIntl().formatMessage({
+    id: 'pages.protection.modelAccess.withheldHint',
+    defaultMessage:
+      '未下发表示投递层没有把出口规则发给这些终端；只有声明 policy:egress:v1=supported 的终端会收到。',
+  });
+
+/** Context the page knows beyond one address's own evidence aggregate. */
+export type DeliveryContext = {
+  /** Publish time of the current published revision. */
+  publishedAt?: string;
+  readiness?: EgressDeliveryReadiness;
+};
+
+/** True when the newest evidence for this address predates the published revision. */
+export function evidencePredatesPublish(
+  egress: ModelAddressEgress | undefined,
+  publishedAt?: string,
+) {
+  if (!egress?.observed_at || !publishedAt) return false;
+  const observed = Date.parse(egress.observed_at);
+  const published = Date.parse(publishedAt);
+  if (Number.isNaN(observed) || Number.isNaN(published)) return false;
+  return observed < published;
+}
+
+function readinessDetail(readiness: EgressDeliveryReadiness) {
+  const intl = getIntl();
+  if (readiness.total === 0) return '';
+  if (readiness.supported === 0) {
+    return intl.formatMessage(
+      {
+        id: 'pages.protection.modelAccess.readiness.none',
+        defaultMessage:
+          '组织内 {total} 台终端均未声明 policy:egress:v1=supported（待验证 {pending} 台、不支持 {unsupported} 台），出口策略会被投递层扣留；终端升级到支持出口控制的 Agent 版本并重新上报能力后会自动下发，不需要手动改配置。',
+      },
+      {
+        total: readiness.total,
+        pending: readiness.pending_review,
+        unsupported: readiness.unsupported,
+      },
+    );
+  }
+  return intl.formatMessage(
+    {
+      id: 'pages.protection.modelAccess.readiness.partial',
+      defaultMessage:
+        '组织内 {total} 台终端中 {supported} 台声明可接收出口策略，其余终端会被扣留。',
+    },
+    { total: readiness.total, supported: readiness.supported },
+  );
+}
+
+function staleDetail(egress: ModelAddressEgress, publishedAt?: string) {
+  if (!evidencePredatesPublish(egress, publishedAt)) return '';
+  return getIntl().formatMessage(
+    {
+      id: 'pages.protection.modelAccess.staleDetail',
+      defaultMessage:
+        '最近证据来自 {time}，早于当前已发布修订；展示的是发布前的终端状态，新回执到达后会更新。',
+    },
+    { time: formatTimestamp(egress.observed_at) },
+  );
+}
 
 /** Delivery is about whether the endpoint received the policy, not whether it blocked. */
-export function deliveryStatus(egress?: ModelAddressEgress): StatusInfo {
+export function deliveryStatus(
+  egress?: ModelAddressEgress,
+  context: DeliveryContext = {},
+): StatusInfo {
+  const intl = getIntl();
   if (!egress || egress.endpoint_count <= 0) {
     return {
       key: 'unreported',
-      label: '状态未上报',
+      label: intl.formatMessage({
+        id: 'pages.protection.modelAccess.delivery.unreported',
+        defaultMessage: '状态未上报',
+      }),
       color: 'default',
-      detail:
-        '端点尚未上报该地址的出口证据。未上报不等于未下发，也不等于可访问。',
+      detail: intl.formatMessage({
+        id: 'pages.protection.modelAccess.delivery.unreportedDetail',
+        defaultMessage:
+          '端点尚未上报该地址的出口证据。未上报不等于未下发，也不等于可访问。',
+      }),
     };
   }
   const total = egress.endpoint_count;
   const withheld = egress.withheld ?? 0;
   const delivered = Math.max(0, total - withheld);
+  const stale = evidencePredatesPublish(egress, context.publishedAt);
+  const staleNote = stale
+    ? intl.formatMessage({
+        id: 'pages.protection.modelAccess.delivery.staleNote',
+        defaultMessage: '证据早于当前发布',
+      })
+    : '';
+  const readinessNote =
+    context.readiness &&
+    context.readiness.total > 0 &&
+    context.readiness.supported === 0
+      ? intl.formatMessage({
+          id: 'pages.protection.modelAccess.delivery.noEgressCapability',
+          defaultMessage: '终端未声明出口能力',
+        })
+      : '';
   if (withheld === total) {
     return {
       key: 'withheld',
-      label: '未下发',
+      label: intl.formatMessage({
+        id: 'pages.protection.modelAccess.deliveryState.withheld',
+        defaultMessage: '未下发',
+      }),
       color: 'default',
-      detail: `${withheld}/${total} 台终端未下发。${WITHHELD_HINT}`,
+      note: readinessNote || staleNote || undefined,
+      detail: [
+        intl.formatMessage(
+          {
+            id: 'pages.protection.modelAccess.delivery.withheldDetail',
+            defaultMessage: '{withheld}/{total} 台终端未下发。{hint}',
+          },
+          { withheld, total, hint: WITHHELD_HINT() },
+        ),
+        context.readiness ? readinessDetail(context.readiness) : '',
+        staleDetail(egress, context.publishedAt),
+      ]
+        .filter(Boolean)
+        .join('\n'),
     };
   }
   if (withheld > 0) {
     return {
       key: 'partial',
-      label: '部分下发',
+      label: intl.formatMessage({
+        id: 'pages.protection.modelAccess.delivery.partial',
+        defaultMessage: '部分下发',
+      }),
       color: 'warning',
-      detail: `已下发 ${delivered}/${total} 台，${withheld} 台未下发。${WITHHELD_HINT}`,
+      note: staleNote || undefined,
+      detail: [
+        intl.formatMessage(
+          {
+            id: 'pages.protection.modelAccess.delivery.partialDetail',
+            defaultMessage:
+              '已下发 {delivered}/{total} 台，{withheld} 台未下发。{hint}',
+          },
+          { delivered, total, withheld, hint: WITHHELD_HINT() },
+        ),
+        context.readiness ? readinessDetail(context.readiness) : '',
+        staleDetail(egress, context.publishedAt),
+      ]
+        .filter(Boolean)
+        .join('\n'),
     };
   }
   return {
     key: 'delivered',
-    label: '已下发',
+    label: intl.formatMessage({
+      id: 'pages.protection.modelAccess.deliveryState.delivered',
+      defaultMessage: '已下发',
+    }),
     color: 'processing',
-    detail: `${delivered}/${total} 台已上报策略下发。已下发不等于已阻断，执行结果见右列。`,
+    note: staleNote || undefined,
+    detail: [
+      intl.formatMessage(
+        {
+          id: 'pages.protection.modelAccess.delivery.deliveredDetail',
+          defaultMessage:
+            '{delivered}/{total} 台已上报策略下发。已下发不等于已阻断，执行结果见右列。',
+        },
+        { delivered, total },
+      ),
+      staleDetail(egress, context.publishedAt),
+    ]
+      .filter(Boolean)
+      .join('\n'),
   };
 }
 
 /** Execution only uses applied/partial layer evidence; a probe alone is not a block. */
 export function executionStatus(egress?: ModelAddressEgress): StatusInfo {
+  const intl = getIntl();
   if (!egress || egress.endpoint_count <= 0) {
     return {
       key: 'none',
-      label: '暂无执行证据',
+      label: intl.formatMessage({
+        id: 'pages.protection.modelAccess.execution.noEvidence',
+        defaultMessage: '暂无执行证据',
+      }),
       color: 'default',
-      detail: '尚未收到终端执行层上报，不能判定为已阻断或已放行。',
+      detail: intl.formatMessage({
+        id: 'pages.protection.modelAccess.execution.noEvidenceDetail',
+        defaultMessage: '尚未收到终端执行层上报，不能判定为已阻断或已放行。',
+      }),
     };
   }
   const total = egress.endpoint_count;
@@ -309,9 +715,26 @@ export function executionStatus(egress?: ModelAddressEgress): StatusInfo {
     const partial = blocked < total;
     return {
       key: partial ? 'partial-block' : 'blocked',
-      label: partial ? '部分终端已阻断' : '已观测到阻断',
+      label: partial
+        ? intl.formatMessage({
+            id: 'pages.protection.modelAccess.execution.partialBlocked',
+            defaultMessage: '部分终端已阻断',
+          })
+        : intl.formatMessage({
+            id: 'pages.protection.modelAccess.execution.blocked',
+            defaultMessage: '已观测到阻断',
+          }),
       color: partial ? 'warning' : 'success',
-      detail: [`${blocked}/${total} 台终端上报已应用阻断层。`, observed]
+      detail: [
+        intl.formatMessage(
+          {
+            id: 'pages.protection.modelAccess.execution.blockedDetail',
+            defaultMessage: '{blocked}/{total} 台终端上报已应用阻断层。',
+          },
+          { blocked, total },
+        ),
+        observed,
+      ]
         .filter(Boolean)
         .join('\n'),
     };
@@ -319,9 +742,21 @@ export function executionStatus(egress?: ModelAddressEgress): StatusInfo {
   if (unenforced > 0) {
     return {
       key: 'unenforced',
-      label: '未生效',
+      label: intl.formatMessage({
+        id: 'pages.protection.modelAccess.execution.unenforced',
+        defaultMessage: '未生效',
+      }),
       color: 'error',
-      detail: [`${unenforced} 台终端要求阻断，但没有上报已应用层。`, observed]
+      detail: [
+        intl.formatMessage(
+          {
+            id: 'pages.protection.modelAccess.execution.unenforcedDetail',
+            defaultMessage: '{count} 台终端要求阻断，但没有上报已应用层。',
+          },
+          { count: unenforced },
+        ),
+        observed,
+      ]
         .filter(Boolean)
         .join('\n'),
     };
@@ -329,9 +764,21 @@ export function executionStatus(egress?: ModelAddressEgress): StatusInfo {
   if (observe > 0) {
     return {
       key: 'observe',
-      label: '仅观察',
+      label: intl.formatMessage({
+        id: 'pages.protection.modelAccess.execution.observeOnly',
+        defaultMessage: '仅观察',
+      }),
       color: 'processing',
-      detail: [`${observe} 台终端处于观察模式，只记录不阻断。`, observed]
+      detail: [
+        intl.formatMessage(
+          {
+            id: 'pages.protection.modelAccess.execution.observeDetail',
+            defaultMessage: '{count} 台终端处于观察模式，只记录不阻断。',
+          },
+          { count: observe },
+        ),
+        observed,
+      ]
         .filter(Boolean)
         .join('\n'),
     };
@@ -339,28 +786,65 @@ export function executionStatus(egress?: ModelAddressEgress): StatusInfo {
   if (allowed > 0 && (egress.withheld ?? 0) < total) {
     return {
       key: 'allowed',
-      label: '已观测到放行',
+      label: intl.formatMessage({
+        id: 'pages.protection.modelAccess.execution.allowed',
+        defaultMessage: '已观测到放行',
+      }),
       color: 'default',
-      detail: [`${allowed} 台终端上报允许访问。`, observed]
+      detail: [
+        intl.formatMessage(
+          {
+            id: 'pages.protection.modelAccess.execution.allowedDetail',
+            defaultMessage: '{count} 台终端上报允许访问。',
+          },
+          { count: allowed },
+        ),
+        observed,
+      ]
         .filter(Boolean)
         .join('\n'),
     };
   }
   return {
     key: 'none',
-    label: '暂无执行证据',
+    label: intl.formatMessage({
+      id: 'pages.protection.modelAccess.execution.noEvidence',
+      defaultMessage: '暂无执行证据',
+    }),
     color: 'default',
-    detail: ['策略尚未下发，或终端未上报执行层结果。', WITHHELD_HINT, observed]
+    detail: [
+      intl.formatMessage({
+        id: 'pages.protection.modelAccess.execution.pendingDetail',
+        defaultMessage: '策略尚未下发，或终端未上报执行层结果。',
+      }),
+      WITHHELD_HINT(),
+      observed,
+    ]
       .filter(Boolean)
       .join('\n'),
   };
 }
 
 export function observedEvidence(egress?: ModelAddressEgress) {
+  const intl = getIntl();
   if (!egress?.observed_state) return '';
   const label = observedLabels[egress.observed_state] ?? egress.observed_state;
   const at = formatTimestamp(egress.observed_at);
-  return at ? `最近观测：${label} · ${at}` : `最近观测：${label}`;
+  return at
+    ? intl.formatMessage(
+        {
+          id: 'pages.protection.modelAccess.observedEvidence.withTime',
+          defaultMessage: '最近观测：{label} · {time}',
+        },
+        { label, time: at },
+      )
+    : intl.formatMessage(
+        {
+          id: 'pages.protection.modelAccess.observedEvidence',
+          defaultMessage: '最近观测：{label}',
+        },
+        { label },
+      );
 }
 
 export function formatTimestamp(value?: string) {
@@ -387,6 +871,7 @@ export function policySignature(policy?: EgressPolicyDoc | null) {
   return JSON.stringify({
     default_action: policy.default_action,
     unknown_class_action: policy.unknown_class_action,
+    notice: { blocked: (policy.notice?.blocked ?? '').trim() },
     enforcement: {
       config: policy.enforcement.config,
       dns: policy.enforcement.dns,
@@ -396,6 +881,27 @@ export function policySignature(policy?: EgressPolicyDoc | null) {
     },
     rules: [...policy.rules].map(ruleSignature).sort(),
   });
+}
+
+/** Built-in endpoint notification; mirrors the Agent's default template. */
+export const DEFAULT_BLOCKED_NOTICE =
+  '请求已被 Axivow 模型访问策略拦截：{address}（{rule}）。如需放行请在 Axivow 控制台调整策略。';
+
+/**
+ * Render a notice template the way the endpoint does. Empty input falls back
+ * to the built-in text; {rule} becomes "规则 <id>" or "默认动作".
+ */
+export function renderNoticeTemplate(
+  template: string | undefined,
+  sample: { host: string; port: number; rule: string },
+) {
+  const text = (template ?? '').trim() || DEFAULT_BLOCKED_NOTICE;
+  const rule = sample.rule.trim() ? `规则 ${sample.rule.trim()}` : '默认动作';
+  return text
+    .replace(/\{address\}/g, `${sample.host}:${sample.port}`)
+    .replace(/\{host\}/g, sample.host)
+    .replace(/\{port\}/g, String(sample.port))
+    .replace(/\{rule\}/g, rule);
 }
 
 /** Legacy layer observe has no behavior difference; fold it to off like the API. */
@@ -444,20 +950,38 @@ export function ruleSource(
 }
 
 export function ruleScopeText(rule: EgressRule) {
+  const intl = getIntl();
   const endpoints =
     rule.endpoints && rule.endpoints.length > 0
-      ? `指定 ${rule.endpoints.length} 台终端`
-      : '全部终端';
+      ? intl.formatMessage(
+          {
+            id: 'pages.protection.modelAccess.scope.endpoints',
+            defaultMessage: '指定 {count} 台终端',
+          },
+          { count: rule.endpoints.length },
+        )
+      : intl.formatMessage({
+          id: 'pages.protection.modelAccess.scope.allEndpoints',
+          defaultMessage: '全部终端',
+        });
   const products =
     rule.products && rule.products.length > 0
       ? rule.products.map(productLabelOf).join('、')
-      : '全部产品';
+      : intl.formatMessage({
+          id: 'pages.protection.modelAccess.scope.allProducts',
+          defaultMessage: '全部产品',
+        });
   return { endpoints, products };
 }
 
 export function rulePortsText(rule: EgressRule) {
   const ports = rule.ports ?? [];
-  return ports.length > 0 ? ports.join(', ') : '80, 443（默认）';
+  return ports.length > 0
+    ? ports.join(', ')
+    : getIntl().formatMessage({
+        id: 'pages.protection.modelAccess.scope.defaultPorts',
+        defaultMessage: '80, 443（默认）',
+      });
 }
 
 /** Overlap of two host patterns under the endpoint's wildcard semantics. */
@@ -540,27 +1064,57 @@ export function looksLikeEnvVar(value: string) {
 
 /** Collection evidence shown under an address: env var or model sample. */
 export function collectionSource(entry: ModelAddressEntry) {
+  const intl = getIntl();
+  const label = intl.formatMessage({
+    id: 'pages.protection.modelAccess.collectionSource',
+    defaultMessage: '采集来源',
+  });
   const envVars = entry.models.filter(looksLikeEnvVar);
   if (envVars.length > 0) {
-    return { label: '采集来源', value: envVars.join('、') };
+    return { label, value: envVars.join('、') };
   }
   if (entry.models.length > 0) {
-    return { label: '采集来源', value: entry.models.join('、') };
+    return { label, value: entry.models.join('、') };
   }
-  return { label: '采集来源', value: entry.address };
+  return { label, value: entry.address };
 }
 
 export function endpointStatusLabel(status?: string) {
+  const intl = getIntl();
   const labels: Record<string, string> = {
-    online: '在线',
-    offline: '离线',
-    revoked: '已吊销',
-    pending: '待注册',
+    online: intl.formatMessage({
+      id: 'pages.protection.modelAccess.endpointStatus.online',
+      defaultMessage: '在线',
+    }),
+    offline: intl.formatMessage({
+      id: 'pages.protection.modelAccess.endpointStatus.offline',
+      defaultMessage: '离线',
+    }),
+    revoked: intl.formatMessage({
+      id: 'pages.protection.modelAccess.endpointStatus.revoked',
+      defaultMessage: '已吊销',
+    }),
+    pending: intl.formatMessage({
+      id: 'pages.protection.modelAccess.endpointStatus.pending',
+      defaultMessage: '待注册',
+    }),
   };
-  return (status && labels[status]) || status || '状态未知';
+  return (
+    (status && labels[status]) ||
+    status ||
+    intl.formatMessage({
+      id: 'pages.protection.modelAccess.endpointStatus.unknown',
+      defaultMessage: '状态未知',
+    })
+  );
 }
 
 export function productNamesText(products?: string[]) {
-  if (!products || products.length === 0) return '未上报';
+  if (!products || products.length === 0) {
+    return getIntl().formatMessage({
+      id: 'pages.protection.modelAccess.notReported',
+      defaultMessage: '未上报',
+    });
+  }
   return products.map(productLabelOf).join('、');
 }

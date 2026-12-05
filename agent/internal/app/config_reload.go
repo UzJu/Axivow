@@ -66,13 +66,13 @@ func (a *App) reloadEgressConfig() {
 		a.logger.Warn("配置文件热加载失败，保持当前运行配置", "path", a.configPath, "error", err)
 		return
 	}
-	verified := cfg.Runtime.Egress.Verified
+	verified := cfg.Runtime.Egress.VerifiedEnabled()
 	if a.egressVerified.Swap(verified) != verified {
 		a.logger.Info("runtime.egress.verified 已热加载，能力状态将重新上报", "verified", verified)
 		a.reportCapabilities(a.client)
 	}
 	current := a.config.Runtime.Egress
-	current.Verified = verified
+	current.Verified = cfg.Runtime.Egress.Verified
 	next := cfg.Runtime.Egress
 	if !reflect.DeepEqual(current, next) {
 		a.logger.Warn("runtime.egress 中除 verified 外的变更需要重启 Agent 后生效")

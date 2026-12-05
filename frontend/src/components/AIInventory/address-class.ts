@@ -1,3 +1,4 @@
+import { getIntl } from '@umijs/max';
 import type { EndpointAsset } from '@/pages/endpoints/service';
 
 /** How the endpoint address behind a model identity is operated. */
@@ -17,18 +18,40 @@ export type EndpointClassCount = {
   count: number;
 };
 
-const addressClassLabels: Record<string, string> = {
-  official: '官方直连',
-  aggregator: '聚合平台',
-  self_hosted: '自建内网模型',
-  relay: '第三方中转',
-  unknown: '未知',
-  mixed: '混合',
+const addressClassLabels: Record<
+  string,
+  { id: string; defaultMessage: string }
+> = {
+  official: {
+    id: 'component.aiInventory.addressClass.official',
+    defaultMessage: '官方直连',
+  },
+  aggregator: {
+    id: 'component.aiInventory.addressClass.aggregator',
+    defaultMessage: '聚合平台',
+  },
+  self_hosted: {
+    id: 'component.aiInventory.addressClass.selfHosted',
+    defaultMessage: '自建内网模型',
+  },
+  relay: {
+    id: 'component.aiInventory.addressClass.relay',
+    defaultMessage: '第三方中转',
+  },
+  unknown: {
+    id: 'component.aiInventory.addressClass.unknown',
+    defaultMessage: '未知',
+  },
+  mixed: {
+    id: 'component.aiInventory.addressClass.mixed',
+    defaultMessage: '混合',
+  },
 };
 
 export function addressClassLabel(value?: string) {
   if (!value) return '';
-  return addressClassLabels[value] ?? value;
+  const message = addressClassLabels[value];
+  return message ? getIntl().formatMessage(message) : value;
 }
 
 export function isEndpointAddressClass(

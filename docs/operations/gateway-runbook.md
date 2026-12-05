@@ -2,24 +2,37 @@
 
 ## 启动
 
-1. 准备 `/etc/axivow/gateway.yaml`（参考 `configs/gateway.yaml`）。
-2. 将控制面令牌、Bundle 公钥、KEK、Key HMAC secret 放入 `/etc/axivow/secrets`，权限 0600。Docker Compose（`compose.gateway.yaml`）默认把仓库根目录的 `configs/secrets` 只读挂载到该路径；TLS 证书目录需按文件内注释挂载 `configs/tls`。
+1. 准备 `/etc/axivow/gateway.yaml`（独立/生产部署参考 `configs/gateway.yaml`；Compose 组合使用仓库内的 `deployments/docker/gateway.yaml`，已把 `controlPlane.baseURL` 指向 Compose 网络内的 `http://api:8080`）。
+2. 将控制面令牌、Bundle 公钥、Key HMAC secret 放入 `/etc/axivow/secrets`，权限 0600。Docker Compose（`compose.gateway.yaml`）把 `deployments/docker/secrets` 只读挂载到该路径，与 api 共用同一份文件：
+   - `gateway-control-token`：与 Backend `gateway.token_file`（Compose 的 `deployments/docker/backend.yaml`）指向的文件内容一致；缺失时 Backend 禁用 Bundle 端点，网关无法获得路由与策略。
+   - `bundle.pub`：Backend `policy_signing.key_file` 对应的公钥，导出命令见下文“控制面接入”。
+   - `policy-signing-key.pem`：同时作为网关 `secrets.keyHMACFile`，必须与 Backend `policy_signing.key_file` 是同一份文件。
+   - 可选 `gateway-kek`（32 字节，0600）：只在 Backend 的 `gateway.kek_file` 使用；网关数据面不持有 KEK，`gateway.yaml` 不配置 `secrets.kekFile`。
+   - TLS 证书与私钥不在默认组合中；本地 Compose 监听明文 HTTP 8443，生产必须由外部 TLS 终止，或取消注释 `gateway.yaml` 的 `listen.tls` 并只读挂载证书目录 `./tls`。
    - `secrets.keyHMACFile` 是必填项。为空、文件不可读、权限宽于 0600（非 Windows），或文件为 PEM ed25519 私钥但其公钥与 `controlPlane.bundlePublicKeyFile` 不一致时，网关启动直接失败，不会以“无虚拟 Key 校验”的状态运行。
    - HMAC 校验必须使用与 Backend `policy_signing.key_file` 完全相同的字节（Backend 从该文件派生虚拟 Key 的哈希），因此推荐直接挂载同一个 PEM 文件。
-3. 启动：
+3. 启动（叠加在 Control Plane 上；`gateway` 服务声明了 profile，需显式启用）：
 
 ```bash
-docker compose -f deployments/docker/compose.yaml -f deployments/docker/compose.gateway.yaml --profile gateway up -d gateway
+docker compose -p axivow -f deployments/docker/compose.yaml -f deployments/docker/compose.gateway.yaml --profile gateway up -d gateway
 ```
 
 ## 健康检查与冒烟
 
-基础探针：
+基础探针（独立/生产 TLS 部署）：
 
 ```bash
 curl -fsS https://gateway.local:8443/livez
 curl -fsS https://gateway.local:8443/readyz
 curl -fsS https://gateway.local:8443/metrics | head
+```
+
+本地 Compose 默认不启用网关 TLS（8443 明文，仅本机/受控内网），探针改用 HTTP：
+
+```bash
+curl -fsS http://127.0.0.1:8443/livez
+curl -fsS http://127.0.0.1:8443/readyz
+curl -fsS http://127.0.0.1:8443/metrics | head
 ```
 
 `/readyz` 返回 503 表示 Bundle 未加载或已超过 `expiresAt + controlPlane.maxStaleness`（默认宽限 10 分钟）；先检查控制面与 `/var/lib/axivow/gateway/bundle.lkg`。`/readyz` 与请求路径使用同一过期边界，避免“探针说就绪但请求被拒”的不一致。
@@ -37,6 +50,9 @@ API_KEY_FILE=/etc/axivow/secrets/gateway-smoke-key \
 
 # 本地自签证书
 BASE_URL=https://127.0.0.1:8443 INSECURE=1 scripts/gateway/smoke.sh
+
+# 本地 Compose（网关明文 HTTP）
+BASE_URL=http://127.0.0.1:8443 scripts/gateway/smoke.sh
 ```
 
 - 脚本依次检查 `/livez`、`/readyz`；两者非 200 时退出非零并给出排查提示。
@@ -241,12 +257,13 @@ grep "response_not_inspectable" /var/log/axivow-gateway.log
 
 ## 控制面接入
 
-1. Backend `configs/backend.yaml` 配置 `gateway.token_file`，写入一个高熵随机串（0600）；未配置或文件缺失时 `/api/v1/gateway/bundles` 禁用。
-2. 网关 `controlPlane.tokenFile` 指向内容相同的 Secret 文件；`controlPlane.baseURL` 指向 Backend。
-3. 网关 `controlPlane.bundlePublicKeyFile` 使用 Backend `policy_signing.key_file` 对应的公钥（与 Agent 策略公钥是同一把），导出方式：
+1. Backend 配置 `gateway.token_file`（Compose 为 `deployments/docker/backend.yaml`，独立部署为 `configs/backend.yaml`），写入一个高熵随机串（0600）；未配置或文件缺失时 `/api/v1/gateway/bundles` 禁用。
+2. 网关 `controlPlane.tokenFile` 指向内容相同的 Secret 文件；`controlPlane.baseURL` 指向 Backend（Compose 内为 `http://api:8080`）。
+3. 网关 `controlPlane.bundlePublicKeyFile` 使用 Backend `policy_signing.key_file` 对应的公钥（与 Agent 策略公钥是同一把），导出方式（Compose 默认写到 `deployments/docker/secrets/bundle.pub`）：
 
 ```bash
-openssl pkey -in configs/secrets/policy-signing-key.pem -pubout -out /etc/axivow/secrets/bundle.pub
+openssl pkey -in deployments/docker/secrets/policy-signing-key.pem -pubout \
+  -out deployments/docker/secrets/bundle.pub
 ```
 
 4. `secrets.keyHMACFile` 必须指向与 Backend `policy_signing.key_file` 内容相同的文件（同一份密钥材料用于虚拟 Key 的 HMAC 校验）；不一致会导致所有虚拟 Key 校验失败。网关启动时校验该文件可读、权限 0600、非空，并在为 PEM ed25519 私钥时校对其公钥与 `bundlePublicKeyFile` 一致；任一项不满足即启动失败。

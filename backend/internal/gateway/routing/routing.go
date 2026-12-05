@@ -2,12 +2,20 @@
 package routing
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net"
+	"sort"
 	"strings"
 )
 
 type Route struct {
+	// ID is the stable route identifier used by the request audit trail and
+	// console filters. It is optional in config: routes saved before IDs were
+	// introduced fall back to EffectiveID, a deterministic hash of the route
+	// definition, so the same route keeps the same identity until it is edited.
+	ID               string   `yaml:"id,omitempty" json:"id,omitempty"`
 	Hosts            []string `yaml:"hosts" json:"hosts"`
 	Paths            []string `yaml:"paths" json:"paths"`
 	Protocol         string   `yaml:"protocol" json:"protocol"`
@@ -62,6 +70,11 @@ func New(routes []Route) (*Router, error) {
 		}
 		if route.AuthMode != "" && route.AuthMode != AuthModeVirtual && route.AuthMode != AuthModePassthrough {
 			return nil, fmt.Errorf("route authMode 必须是 virtual 或 passthrough: %s", route.AuthMode)
+		}
+		if route.ID != "" {
+			if err := validateID(route.ID); err != nil {
+				return nil, err
+			}
 		}
 		cr := &compiledRoute{route: route, order: i}
 		for _, h := range route.Hosts {
@@ -173,4 +186,48 @@ func (r Route) EffectiveAuthMode() string {
 		return AuthModeVirtual
 	}
 	return r.AuthMode
+}
+
+// EffectiveID returns the explicit route ID, or a deterministic identifier
+// derived from the route definition for legacy routes saved without one. The
+// console and the data plane call the same method, so the ID stored on audit
+// records always matches the route listed by GET /api/v1/gateway/routes.
+func (r Route) EffectiveID() string {
+	if r.ID != "" {
+		return r.ID
+	}
+	hosts := make([]string, 0, len(r.Hosts))
+	for _, h := range r.Hosts {
+		hosts = append(hosts, normalizeHost(h))
+	}
+	paths := make([]string, 0, len(r.Paths))
+	for _, p := range r.Paths {
+		paths = append(paths, strings.TrimSuffix(strings.TrimSpace(p), "/"))
+	}
+	sort.Strings(hosts)
+	sort.Strings(paths)
+	parts := []string{
+		"provider=" + r.Provider,
+		"protocol=" + strings.ToLower(strings.TrimSpace(r.Protocol)),
+		"auth=" + r.EffectiveAuthMode(),
+		"streaming=" + r.StreamingProfile,
+		"hosts=" + strings.Join(hosts, ","),
+		"paths=" + strings.Join(paths, ","),
+	}
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return "rt_" + hex.EncodeToString(sum[:])[:16]
+}
+
+func validateID(id string) error {
+	if len(id) > 64 {
+		return fmt.Errorf("route id 不能超过 64 个字符")
+	}
+	for _, c := range id {
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == '-' || c == ':' {
+			continue
+		}
+		return fmt.Errorf("route id 只允许字母、数字和 . _ - :")
+	}
+	return nil
 }

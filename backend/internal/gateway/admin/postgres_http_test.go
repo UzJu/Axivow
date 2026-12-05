@@ -297,8 +297,16 @@ func TestHTTPConfigEndpointsPG(t *testing.T) {
 	if err != nil || len(gotRoutes) != 1 || gotRoutes[0].Provider != "openai" || gotRoutes[0].Hosts[0] != "api.openai.com" {
 		t.Fatalf("routes 未落库: %+v, %v", gotRoutes, err)
 	}
+	// Routes saved without an explicit id get a stable derived id, both in
+	// storage and in the response the console reads.
+	if gotRoutes[0].ID == "" {
+		t.Fatalf("route id 未生成: %+v", gotRoutes[0])
+	}
+	if !jsonContains(rec, `"id":"`+gotRoutes[0].ID+`"`) {
+		t.Fatalf("PUT routes 响应缺少 id: %s", rec.Body.String())
+	}
 	rec = gatewayRequest(t, h, http.MethodGet, "/api/v1/gateway/routes", "", "")
-	if !jsonContains(rec, "api.openai.com") {
+	if !jsonContains(rec, "api.openai.com") || !jsonContains(rec, gotRoutes[0].ID) {
 		t.Fatalf("GET routes = %d %s", rec.Code, rec.Body.String())
 	}
 

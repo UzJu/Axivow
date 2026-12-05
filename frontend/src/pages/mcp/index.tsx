@@ -3,6 +3,7 @@ import {
   ReloadOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
+import { useIntl } from '@umijs/max';
 import {
   Alert,
   App,
@@ -67,6 +68,7 @@ function productOptions(summary: McpSummary) {
 }
 
 export default function MCPPage() {
+  const intl = useIntl();
   const { message } = App.useApp();
   const [items, setItems] = useState<McpServerRow[]>([]);
   const [risks, setRisks] = useState<Record<string, McpServerRisk>>({});
@@ -135,7 +137,10 @@ export default function MCPPage() {
         setError(
           listResult.reason instanceof Error
             ? listResult.reason.message
-            : '加载失败',
+            : intl.formatMessage({
+                id: 'pages.mcp.loadFailed',
+                defaultMessage: '加载失败',
+              }),
         );
       }
       if (riskResult.status === 'fulfilled') {
@@ -150,7 +155,10 @@ export default function MCPPage() {
         setRiskError(
           riskResult.reason instanceof Error
             ? riskResult.reason.message
-            : '风险核对加载失败',
+            : intl.formatMessage({
+                id: 'pages.mcp.riskLoadFailed',
+                defaultMessage: '风险核对加载失败',
+              }),
         );
       }
       setLoading(false);
@@ -170,7 +178,12 @@ export default function MCPPage() {
       .catch((error) => {
         if (active)
           setVersionsError(
-            error instanceof Error ? error.message : '版本加载失败',
+            error instanceof Error
+              ? error.message
+              : intl.formatMessage({
+                  id: 'pages.mcp.versionsLoadFailed',
+                  defaultMessage: '版本加载失败',
+                }),
           );
       });
     return () => {
@@ -195,7 +208,12 @@ export default function MCPPage() {
       .catch((error) => {
         if (active)
           setDetailRiskError(
-            error instanceof Error ? error.message : '风险核对加载失败',
+            error instanceof Error
+              ? error.message
+              : intl.formatMessage({
+                  id: 'pages.mcp.riskLoadFailed',
+                  defaultMessage: '风险核对加载失败',
+                }),
           );
       })
       .finally(() => {
@@ -264,7 +282,15 @@ export default function MCPPage() {
       const inventory = await getEndpointInventory(endpointId);
       if (request === hostRequest.current) setHostInventory(inventory);
     } catch {
-      message.error(`加载终端 ${hostname} 详情失败`);
+      message.error(
+        intl.formatMessage(
+          {
+            id: 'pages.mcp.loadHostFailed',
+            defaultMessage: '加载终端 {hostname} 详情失败',
+          },
+          { hostname },
+        ),
+      );
     } finally {
       if (request === hostRequest.current) setHostLoading(false);
     }
@@ -274,7 +300,11 @@ export default function MCPPage() {
     <SecurityPage
       icon={<ApartmentOutlined />}
       title="MCP Server"
-      subtitle="一行一个 MCP Server；使用规模在服务端聚合，详情里再按终端分页查看。"
+      subtitle={intl.formatMessage({
+        id: 'pages.mcp.subtitle',
+        defaultMessage:
+          '一行一个 MCP Server；使用规模在服务端聚合，详情里再按终端分页查看。',
+      })}
     >
       <StatStrip
         items={[
@@ -282,40 +312,88 @@ export default function MCPPage() {
             key: 'servers',
             label: 'MCP Server',
             value: summary.servers,
-            unit: '个',
+            unit: intl.formatMessage({
+              id: 'pages.mcp.unit.servers',
+              defaultMessage: '个',
+            }),
           },
           {
             key: 'endpoints',
-            label: '使用终端',
+            label: intl.formatMessage({
+              id: 'pages.mcp.stat.endpoints',
+              defaultMessage: '使用终端',
+            }),
             value: summary.endpoints,
-            unit: '台',
+            unit: intl.formatMessage({
+              id: 'pages.mcp.unit.endpoints',
+              defaultMessage: '台',
+            }),
           },
           {
             key: 'products',
-            label: 'AI 产品',
+            label: intl.formatMessage({
+              id: 'pages.mcp.stat.products',
+              defaultMessage: 'AI 产品',
+            }),
             value: summary.products,
-            unit: '个',
+            unit: intl.formatMessage({
+              id: 'pages.mcp.unit.products',
+              defaultMessage: '个',
+            }),
           },
           {
             key: 'coverage',
-            label: '覆盖缺口',
+            label: intl.formatMessage({
+              id: 'pages.mcp.stat.coverage',
+              defaultMessage: '覆盖缺口',
+            }),
             value: summary.coverage,
-            unit: '项',
-            note: summary.coverage > 0 ? '存在未采集的工具清单' : undefined,
+            unit: intl.formatMessage({
+              id: 'pages.mcp.unit.items',
+              defaultMessage: '项',
+            }),
+            note:
+              summary.coverage > 0
+                ? intl.formatMessage({
+                    id: 'pages.mcp.stat.coverageNote',
+                    defaultMessage: '存在未采集的工具清单',
+                  })
+                : undefined,
           },
         ]}
       />
       <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
-        基于配置与清单的风险核对，不含代码级静态检测；未命中规则不代表安全。
-        <Tooltip title="规则只读取已观测的审批状态、传输方式、启动命令、工具定义哈希和工具名；未覆盖工具描述语义、实现代码漏洞、实际调用行为、凭证与数据流和远程服务端实现。">
-          <span style={{ marginInlineStart: 8, cursor: 'help' }}>检测口径</span>
+        {intl.formatMessage({
+          id: 'pages.mcp.intro',
+          defaultMessage:
+            '基于配置与清单的风险核对，不含代码级静态检测；未命中规则不代表安全。',
+        })}
+        <Tooltip
+          title={intl.formatMessage({
+            id: 'pages.mcp.introTooltip',
+            defaultMessage:
+              '规则只读取已观测的审批状态、传输方式、启动命令、工具定义哈希和工具名；未覆盖工具描述语义、实现代码漏洞、实际调用行为、凭证与数据流和远程服务端实现。',
+          })}
+        >
+          <span style={{ marginInlineStart: 8, cursor: 'help' }}>
+            {intl.formatMessage({
+              id: 'pages.mcp.risk.scope',
+              defaultMessage: '检测口径',
+            })}
+          </span>
         </Tooltip>
       </Typography.Paragraph>
       <Space wrap className="inventory-filters">
         <Input
-          aria-label="搜索 MCP Server"
+          aria-label={intl.formatMessage({
+            id: 'pages.mcp.searchServerAria',
+            defaultMessage: '搜索 MCP Server',
+          })}
           prefix={<SearchOutlined />}
-          placeholder="搜索 Server、命令或 URL"
+          placeholder={intl.formatMessage({
+            id: 'pages.mcp.searchServerPlaceholder',
+            defaultMessage: '搜索 Server、命令或 URL',
+          })}
           allowClear
           value={query}
           onChange={(event) => {
@@ -325,8 +403,14 @@ export default function MCPPage() {
           style={{ width: 300 }}
         />
         <Select
-          aria-label="AI 产品"
-          placeholder="全部 AI 产品"
+          aria-label={intl.formatMessage({
+            id: 'pages.mcp.stat.products',
+            defaultMessage: 'AI 产品',
+          })}
+          placeholder={intl.formatMessage({
+            id: 'pages.mcp.allProducts',
+            defaultMessage: '全部 AI 产品',
+          })}
           allowClear
           value={product}
           onChange={(value) => {
@@ -337,9 +421,15 @@ export default function MCPPage() {
           options={productOptions(summary)}
         />
         <Input
-          aria-label="终端主机名"
+          aria-label={intl.formatMessage({
+            id: 'pages.mcp.hostnameAria',
+            defaultMessage: '终端主机名',
+          })}
           prefix={<SearchOutlined />}
-          placeholder="终端主机名"
+          placeholder={intl.formatMessage({
+            id: 'pages.mcp.hostnameAria',
+            defaultMessage: '终端主机名',
+          })}
           allowClear
           value={endpointHost}
           onChange={(event) => {
@@ -353,17 +443,33 @@ export default function MCPPage() {
           onClick={() => setReloadKey((key) => key + 1)}
           loading={loading}
         >
-          刷新
+          {intl.formatMessage({
+            id: 'pages.mcp.refresh',
+            defaultMessage: '刷新',
+          })}
         </Button>
       </Space>
       {error && (
         <Typography.Paragraph type="danger">
-          MCP 加载失败：{error}
+          {intl.formatMessage(
+            {
+              id: 'pages.mcp.loadFailedInline',
+              defaultMessage: 'MCP 加载失败：{error}',
+            },
+            { error },
+          )}
         </Typography.Paragraph>
       )}
       {riskError && !error && (
         <Typography.Paragraph type="warning">
-          风险核对暂不可用：{riskError}（资产清单仍可正常查看）
+          {intl.formatMessage(
+            {
+              id: 'pages.mcp.riskUnavailableInline',
+              defaultMessage:
+                '风险核对暂不可用：{error}（资产清单仍可正常查看）',
+            },
+            { error: riskError },
+          )}
         </Typography.Paragraph>
       )}
       <Table<McpServerRow>
@@ -377,12 +483,22 @@ export default function MCPPage() {
           pageSize: PAGE_SIZE,
           total,
           showSizeChanger: false,
-          showTotal: (count) => `共 ${count} 个 MCP Server`,
+          showTotal: (count) =>
+            intl.formatMessage(
+              {
+                id: 'pages.mcp.totalServers',
+                defaultMessage: '共 {count} 个 MCP Server',
+              },
+              { count },
+            ),
           onChange: setPage,
         }}
         locale={{
-          emptyText:
-            '没有匹配的 MCP Server；在 Claude Code 或 Codex 中配置 MCP 后，使用关系会显示在这里',
+          emptyText: intl.formatMessage({
+            id: 'pages.mcp.emptyServers',
+            defaultMessage:
+              '没有匹配的 MCP Server；在 Claude Code 或 Codex 中配置 MCP 后，使用关系会显示在这里',
+          }),
         }}
         columns={[
           {
@@ -414,14 +530,25 @@ export default function MCPPage() {
             ),
           },
           {
-            title: '使用规模',
+            title: intl.formatMessage({
+              id: 'pages.mcp.col.usageScale',
+              defaultMessage: '使用规模',
+            }),
             width: 250,
             render: (_, row) => (
               <div className="mcp-usage">
                 <span className="mcp-usage-counts">
-                  <b>{row.endpoint_count}</b> 台终端
+                  <b>{row.endpoint_count}</b>
+                  {intl.formatMessage({
+                    id: 'pages.mcp.usageEndpoints',
+                    defaultMessage: ' 台终端',
+                  })}
                   <span className="mcp-usage-sep">·</span>
-                  <b>{row.product_count}</b> 个 AI 产品
+                  <b>{row.product_count}</b>
+                  {intl.formatMessage({
+                    id: 'pages.mcp.usageProducts',
+                    defaultMessage: ' 个 AI 产品',
+                  })}
                 </span>
                 <span className="mcp-usage-products">
                   {row.products.slice(0, 3).map((id) => (
@@ -437,7 +564,10 @@ export default function MCPPage() {
             ),
           },
           {
-            title: '工具清单',
+            title: intl.formatMessage({
+              id: 'pages.mcp.col.toolInventory',
+              defaultMessage: '工具清单',
+            }),
             width: 120,
             render: (_, row) => {
               const risk = risks[row.asset_id];
@@ -445,7 +575,13 @@ export default function MCPPage() {
                 return row.coverage_count > 0 ? (
                   <span className="inventory-signal is-gap">
                     <i />
-                    {row.coverage_count} 个采集缺口
+                    {intl.formatMessage(
+                      {
+                        id: 'pages.mcp.coverageGaps',
+                        defaultMessage: '{count} 个采集缺口',
+                      },
+                      { count: row.coverage_count },
+                    )}
                   </span>
                 ) : (
                   <span className="inventory-muted">—</span>
@@ -455,32 +591,52 @@ export default function MCPPage() {
                 return (
                   <span className="inventory-signal is-gap">
                     <i />
-                    清单未观测
+                    {intl.formatMessage({
+                      id: 'pages.mcp.inventoryNotObserved',
+                      defaultMessage: '清单未观测',
+                    })}
                   </span>
                 );
               }
               return risk.coverage_count > 0 ? (
                 <span className="inventory-signal is-gap">
                   <i />
-                  {risk.coverage_count} 个采集缺口
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.mcp.coverageGaps',
+                      defaultMessage: '{count} 个采集缺口',
+                    },
+                    { count: risk.coverage_count },
+                  )}
                 </span>
               ) : (
                 <span className="inventory-signal is-ok">
                   <i />
-                  清单已采集
+                  {intl.formatMessage({
+                    id: 'pages.mcp.inventoryObserved',
+                    defaultMessage: '清单已采集',
+                  })}
                 </span>
               );
             },
           },
           {
-            title: '风险核对',
+            title: intl.formatMessage({
+              id: 'pages.mcp.col.riskCheck',
+              defaultMessage: '风险核对',
+            }),
             width: 150,
             render: (_, row) => {
               const risk = risks[row.asset_id];
               if (!risk) {
                 return (
                   <span className="inventory-muted">
-                    {riskError ? '暂不可用' : '—'}
+                    {riskError
+                      ? intl.formatMessage({
+                          id: 'pages.mcp.temporarilyUnavailable',
+                          defaultMessage: '暂不可用',
+                        })
+                      : '—'}
                   </span>
                 );
               }
@@ -489,14 +645,23 @@ export default function MCPPage() {
                 <Space size={4} wrap>
                   <Tag color={level.color}>{level.label}</Tag>
                   <span className="inventory-muted">
-                    {risk.finding_count} 项规则
+                    {intl.formatMessage(
+                      {
+                        id: 'pages.mcp.findingRules',
+                        defaultMessage: '{count} 项规则',
+                      },
+                      { count: risk.finding_count },
+                    )}
                   </span>
                 </Space>
               );
             },
           },
           {
-            title: '观测 / 审批',
+            title: intl.formatMessage({
+              id: 'pages.mcp.col.observationApproval',
+              defaultMessage: '观测 / 审批',
+            }),
             width: 150,
             render: (_, row) => (
               <Space size={6} wrap>
@@ -506,20 +671,42 @@ export default function MCPPage() {
                   }`}
                 >
                   <i />
-                  {row.observed ? '观察中' : '已移除'}
+                  {row.observed
+                    ? intl.formatMessage({
+                        id: 'pages.mcp.observed',
+                        defaultMessage: '观察中',
+                      })
+                    : intl.formatMessage({
+                        id: 'pages.mcp.removed',
+                        defaultMessage: '已移除',
+                      })}
                 </span>
                 <Tag color={row.approved ? 'green' : 'default'}>
-                  {row.approved ? '已批准' : '未批准'}
+                  {row.approved
+                    ? intl.formatMessage({
+                        id: 'pages.mcp.approved',
+                        defaultMessage: '已批准',
+                      })
+                    : intl.formatMessage({
+                        id: 'pages.mcp.notApproved',
+                        defaultMessage: '未批准',
+                      })}
                 </Tag>
               </Space>
             ),
           },
           {
-            title: '操作',
+            title: intl.formatMessage({
+              id: 'pages.gateway.apps.col.action',
+              defaultMessage: '操作',
+            }),
             width: 80,
             render: (_, row) => (
               <Button size="small" onClick={() => openDetail(row)}>
-                使用明细
+                {intl.formatMessage({
+                  id: 'pages.mcp.usageDetail',
+                  defaultMessage: '使用明细',
+                })}
               </Button>
             ),
           },
@@ -540,7 +727,10 @@ export default function MCPPage() {
             items={[
               {
                 key: 'overview',
-                label: '资产与使用',
+                label: intl.formatMessage({
+                  id: 'pages.mcp.tab.assetsUsage',
+                  defaultMessage: '资产与使用',
+                }),
                 children: (
                   <Space
                     orientation="vertical"
@@ -552,17 +742,36 @@ export default function MCPPage() {
                       items={[
                         {
                           key: 'usage',
-                          label: '使用规模',
-                          children: `${detail.endpoint_count} 台终端 · ${detail.product_count} 个 AI 产品`,
+                          label: intl.formatMessage({
+                            id: 'pages.mcp.col.usageScale',
+                            defaultMessage: '使用规模',
+                          }),
+                          children: intl.formatMessage(
+                            {
+                              id: 'pages.mcp.usageScaleValue',
+                              defaultMessage:
+                                '{endpoints} 台终端 · {products} 个 AI 产品',
+                            },
+                            {
+                              endpoints: detail.endpoint_count,
+                              products: detail.product_count,
+                            },
+                          ),
                         },
                         {
                           key: 'transport',
-                          label: '传输方式',
+                          label: intl.formatMessage({
+                            id: 'pages.mcp.transport',
+                            defaultMessage: '传输方式',
+                          }),
                           children: detail.transport || '—',
                         },
                         {
                           key: 'target',
-                          label: '启动命令 / 地址',
+                          label: intl.formatMessage({
+                            id: 'pages.mcp.startCommandAddress',
+                            defaultMessage: '启动命令 / 地址',
+                          }),
                           span: 2,
                           children: (
                             <span className="inventory-mono">
@@ -572,7 +781,10 @@ export default function MCPPage() {
                         },
                         {
                           key: 'products',
-                          label: 'AI 产品',
+                          label: intl.formatMessage({
+                            id: 'pages.mcp.stat.products',
+                            defaultMessage: 'AI 产品',
+                          }),
                           span: 2,
                           children: detail.products.length ? (
                             <Space size={4} wrap>
@@ -581,28 +793,58 @@ export default function MCPPage() {
                               ))}
                             </Space>
                           ) : (
-                            <span className="inventory-muted">未归属</span>
+                            <span className="inventory-muted">
+                              {intl.formatMessage({
+                                id: 'pages.mcp.unattributed',
+                                defaultMessage: '未归属',
+                              })}
+                            </span>
                           ),
                         },
                         {
                           key: 'approved',
-                          label: '审批',
-                          children: detail.approved ? '已批准' : '未批准',
+                          label: intl.formatMessage({
+                            id: 'pages.mcp.approval',
+                            defaultMessage: '审批',
+                          }),
+                          children: detail.approved
+                            ? intl.formatMessage({
+                                id: 'pages.mcp.approved',
+                                defaultMessage: '已批准',
+                              })
+                            : intl.formatMessage({
+                                id: 'pages.mcp.notApproved',
+                                defaultMessage: '未批准',
+                              }),
                         },
                         {
                           key: 'updated',
-                          label: '最近更新',
+                          label: intl.formatMessage({
+                            id: 'pages.mcp.lastUpdated',
+                            defaultMessage: '最近更新',
+                          }),
                           children: detail.updated_at,
                         },
                       ]}
                     />
                     <div>
                       <div className="mcp-detail-head">
-                        <Typography.Title level={5}>使用明细</Typography.Title>
+                        <Typography.Title level={5}>
+                          {intl.formatMessage({
+                            id: 'pages.mcp.usageDetail',
+                            defaultMessage: '使用明细',
+                          })}
+                        </Typography.Title>
                         <Input
-                          aria-label="搜索使用明细"
+                          aria-label={intl.formatMessage({
+                            id: 'pages.mcp.searchUsageAria',
+                            defaultMessage: '搜索使用明细',
+                          })}
                           prefix={<SearchOutlined />}
-                          placeholder="搜索终端、AI 产品或来源"
+                          placeholder={intl.formatMessage({
+                            id: 'pages.mcp.searchUsagePlaceholder',
+                            defaultMessage: '搜索终端、AI 产品或来源',
+                          })}
                           allowClear
                           value={usageQuery}
                           onChange={(event) => {
@@ -625,12 +867,22 @@ export default function MCPPage() {
                           pageSize: USAGE_PAGE_SIZE,
                           total: usageTotal,
                           showSizeChanger: false,
-                          showTotal: (count) => `共 ${count} 条`,
+                          showTotal: (count) =>
+                            intl.formatMessage(
+                              {
+                                id: 'pages.gateway.apps.totalItems',
+                                defaultMessage: '共 {total} 条',
+                              },
+                              { total: count },
+                            ),
                           onChange: setUsagePage,
                         }}
                         columns={[
                           {
-                            title: '终端',
+                            title: intl.formatMessage({
+                              id: 'pages.mcp.col.endpoint',
+                              defaultMessage: '终端',
+                            }),
                             render: (_, row) => (
                               <button
                                 type="button"
@@ -644,30 +896,53 @@ export default function MCPPage() {
                             ),
                           },
                           {
-                            title: '状态',
+                            title: intl.formatMessage({
+                              id: 'pages.gateway.apps.col.status',
+                              defaultMessage: '状态',
+                            }),
                             width: 80,
                             render: (_, row) =>
                               row.endpoint_status === 'online'
-                                ? '在线'
-                                : '离线',
+                                ? intl.formatMessage({
+                                    id: 'pages.mcp.online',
+                                    defaultMessage: '在线',
+                                  })
+                                : intl.formatMessage({
+                                    id: 'pages.mcp.offline',
+                                    defaultMessage: '离线',
+                                  }),
                           },
                           {
-                            title: 'AI 产品',
+                            title: intl.formatMessage({
+                              id: 'pages.mcp.stat.products',
+                              defaultMessage: 'AI 产品',
+                            }),
                             width: 130,
                             render: (_, row) =>
                               row.agent_product ? (
                                 <ProductTag product={row.agent_product} />
                               ) : (
-                                <span className="inventory-muted">未归属</span>
+                                <span className="inventory-muted">
+                                  {intl.formatMessage({
+                                    id: 'pages.mcp.unattributed',
+                                    defaultMessage: '未归属',
+                                  })}
+                                </span>
                               ),
                           },
                           {
-                            title: '来源',
+                            title: intl.formatMessage({
+                              id: 'pages.mcp.col.source',
+                              defaultMessage: '来源',
+                            }),
                             width: 110,
                             render: (_, row) => scopeLabel(row.source_scope),
                           },
                           {
-                            title: '路径',
+                            title: intl.formatMessage({
+                              id: 'pages.mcp.col.path',
+                              defaultMessage: '路径',
+                            }),
                             ellipsis: true,
                             render: (_, row) => (
                               <span className="inventory-mono">
@@ -676,7 +951,10 @@ export default function MCPPage() {
                             ),
                           },
                           {
-                            title: '证据',
+                            title: intl.formatMessage({
+                              id: 'pages.mcp.col.evidence',
+                              defaultMessage: '证据',
+                            }),
                             width: 90,
                             render: (_, row) =>
                               permissionLabel(row.permission_state),
@@ -685,7 +963,12 @@ export default function MCPPage() {
                       />
                     </div>
                     <div>
-                      <Typography.Title level={5}>配置版本</Typography.Title>
+                      <Typography.Title level={5}>
+                        {intl.formatMessage({
+                          id: 'pages.mcp.configVersions',
+                          defaultMessage: '配置版本',
+                        })}
+                      </Typography.Title>
                       <AssetVersionPanel
                         assetType="mcp_server"
                         versions={versions?.versions ?? []}
@@ -697,19 +980,34 @@ export default function MCPPage() {
               },
               {
                 key: 'risk',
-                label: '风险核对',
+                label: intl.formatMessage({
+                  id: 'pages.mcp.col.riskCheck',
+                  defaultMessage: '风险核对',
+                }),
                 children: detailRisk ? (
                   <McpRiskPanel risk={detailRisk} />
                 ) : detailRiskLoading ? (
                   <Typography.Text type="secondary">
-                    正在加载风险核对…
+                    {intl.formatMessage({
+                      id: 'pages.mcp.loadingRisk',
+                      defaultMessage: '正在加载风险核对…',
+                    })}
                   </Typography.Text>
                 ) : (
                   <Alert
                     type="warning"
                     showIcon
-                    title="风险核对暂不可用"
-                    description={detailRiskError || '接口未返回风险核对结果。'}
+                    title={intl.formatMessage({
+                      id: 'pages.mcp.riskUnavailable',
+                      defaultMessage: '风险核对暂不可用',
+                    })}
+                    description={
+                      detailRiskError ||
+                      intl.formatMessage({
+                        id: 'pages.mcp.riskUnavailableDescription',
+                        defaultMessage: '接口未返回风险核对结果。',
+                      })
+                    }
                   />
                 ),
               },
@@ -724,7 +1022,13 @@ export default function MCPPage() {
           setHostOpen(false);
         }}
         loading={hostLoading}
-        title={hostInventory?.endpoint.hostname ?? '终端详情'}
+        title={
+          hostInventory?.endpoint.hostname ??
+          intl.formatMessage({
+            id: 'pages.mcp.endpointDetail',
+            defaultMessage: '终端详情',
+          })
+        }
         size="large"
         styles={{ wrapper: { width: 'min(1120px, 100vw)' } }}
       >

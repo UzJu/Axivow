@@ -25,6 +25,7 @@ services:
       retries: 10
 
   api:
+    image: axivow/backend:1.0.0
     build:
       context: ../..
       dockerfile: deployments/docker/Dockerfile.backend
@@ -49,6 +50,7 @@ services:
   # 异步 Worker（评估、审计、动作过期、Agent 升级计划自动推进）。与 api 共用
   # 同一镜像，只切换入口；配置全部来自同一只读 YAML 与 Secret 文件。
   worker:
+    image: axivow/backend:1.0.0
     build:
       context: ../..
       dockerfile: deployments/docker/Dockerfile.backend

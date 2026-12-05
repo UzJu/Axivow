@@ -1,4 +1,5 @@
 import '@xyflow/react/dist/style.css';
+import { getIntl, getLocale, useIntl } from '@umijs/max';
 import {
   Background,
   Controls,
@@ -11,8 +12,9 @@ import {
   useNodesState,
   useReactFlow,
 } from '@xyflow/react';
-import { Alert, Empty, Select, Space, Switch, Typography } from 'antd';
+import { Alert, Empty, Select, Space, Switch, Typography, theme } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
+import { useThemeMode } from '@/theme';
 import type {
   GraphNode,
   GraphNodeData,
@@ -42,10 +44,22 @@ const EDGE_TYPES = {
   aggregate: SmoothStepEdge,
 } satisfies EdgeTypes;
 
-const UNKNOWN_REASON_TEXT: Record<UnknownEventGroup['reason'], string> = {
-  other_family: '非主事件族（同一会话存在多个接入族，主图只渲染主族链路）',
-  unmapped: '当前适配器未声明该事件',
-  unplaced: '事件时间不在任何执行区间内',
+const UNKNOWN_REASON_MESSAGES: Record<
+  UnknownEventGroup['reason'],
+  { id: string; defaultMessage: string }
+> = {
+  other_family: {
+    id: 'component.sessionTrace.canvas.unknown.otherFamily',
+    defaultMessage: '非主事件族（同一会话存在多个接入族，主图只渲染主族链路）',
+  },
+  unmapped: {
+    id: 'component.sessionTrace.canvas.unknown.unmapped',
+    defaultMessage: '当前适配器未声明该事件',
+  },
+  unplaced: {
+    id: 'component.sessionTrace.canvas.unknown.unplaced',
+    defaultMessage: '事件时间不在任何执行区间内',
+  },
 };
 
 const UNKNOWN_REASON_ORDER: UnknownEventGroup['reason'][] = [
@@ -56,6 +70,11 @@ const UNKNOWN_REASON_ORDER: UnknownEventGroup['reason'][] = [
 
 /** 把未纳入主图的事件按原因和原生事件名展开成可核对的说明。 */
 function describeUnknownGroups(groups: UnknownEventGroup[]) {
+  const intl = getIntl();
+  const separator = intl.formatMessage({
+    id: 'component.sessionTrace.canvas.listSeparator',
+    defaultMessage: '、',
+  });
   return UNKNOWN_REASON_ORDER.flatMap((reason) => {
     const items = groups.filter((group) => group.reason === reason);
     if (items.length === 0) {
@@ -65,12 +84,32 @@ function describeUnknownGroups(groups: UnknownEventGroup[]) {
     const names = items
       .slice(0, 4)
       .map((group) => `${group.name} ×${group.count}`)
-      .join('、');
-    const more = items.length > 4 ? ` 等 ${items.length} 种事件` : '';
+      .join(separator);
+    const more =
+      items.length > 4
+        ? intl.formatMessage(
+            {
+              id: 'component.sessionTrace.canvas.unknown.moreKinds',
+              defaultMessage: ' 等 {count} 种事件',
+            },
+            { count: items.length },
+          )
+        : '';
     return [
       {
         key: reason,
-        text: `${UNKNOWN_REASON_TEXT[reason]}：${total} 条 · ${names}${more}`,
+        text: intl.formatMessage(
+          {
+            id: 'component.sessionTrace.canvas.unknown.line',
+            defaultMessage: '{reason}：{total} 条 · {names}{more}',
+          },
+          {
+            reason: intl.formatMessage(UNKNOWN_REASON_MESSAGES[reason]),
+            total,
+            names,
+            more,
+          },
+        ),
       },
     ];
   });
@@ -105,6 +144,9 @@ function FitOnGraphChange({
 }
 
 export default function TraceCanvas({ trace, onSelect, focusRequest }: Props) {
+  const intl = useIntl();
+  const { token } = theme.useToken();
+  const { mode } = useThemeMode();
   // The complete chain is shown by default. Aggregation and point hiding are
   // opt-in controls; they never decide the default view for the operator.
   const [aggregate, setAggregate] = useState(false);
@@ -140,8 +182,12 @@ export default function TraceCanvas({ trace, onSelect, focusRequest }: Props) {
     [layouted],
   );
   const flowEdges = useMemo(
-    () => built.edges as unknown as Edge[],
-    [built.edges],
+    () =>
+      built.edges.map((edge) => ({
+        ...edge,
+        style: { stroke: token.colorBorder },
+      })) as unknown as Edge[],
+    [built.edges, token.colorBorder],
   );
 
   const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>(flowNodes);
@@ -164,7 +210,15 @@ export default function TraceCanvas({ trace, onSelect, focusRequest }: Props) {
   const turnIds = new Set(turns.map((turn) => turn.id));
   const focusRequestOption =
     focusRequest && !turnIds.has(focusRequest)
-      ? [{ value: focusRequest, label: '对话定位节点' }]
+      ? [
+          {
+            value: focusRequest,
+            label: intl.formatMessage({
+              id: 'component.sessionTrace.canvas.focusFromConversation',
+              defaultMessage: '对话定位节点',
+            }),
+          },
+        ]
       : [];
 
   return (
@@ -173,27 +227,55 @@ export default function TraceCanvas({ trace, onSelect, focusRequest }: Props) {
         <Space size="middle" wrap>
           <Select
             size="small"
-            aria-label="执行图层级"
+            aria-label={intl.formatMessage({
+              id: 'component.sessionTrace.canvas.focus',
+              defaultMessage: '执行图层级',
+            })}
             value={focus}
             onChange={setFocus}
             style={{ minWidth: 240 }}
             options={[
               {
                 value: ALL_NODES,
-                label: `完整链路 · ${built.stats.spans} 个区间 · ${built.stats.points} 个点事件`,
+                label: intl.formatMessage(
+                  {
+                    id: 'component.sessionTrace.canvas.fullChainOption',
+                    defaultMessage:
+                      '完整链路 · {spans} 个区间 · {points} 个点事件',
+                  },
+                  {
+                    spans: built.stats.spans,
+                    points: built.stats.points,
+                  },
+                ),
               },
               ...turns.map((turn) => ({
                 value: turn.id,
-                label: `${turn.label} · ${new Date(
-                  turn.startedAt,
-                ).toLocaleTimeString()} · ${turn.spanCount} 个区间`,
+                label: intl.formatMessage(
+                  {
+                    id: 'component.sessionTrace.canvas.turnOption',
+                    defaultMessage: '{label} · {time} · {spans} 个区间',
+                  },
+                  {
+                    label: turn.label,
+                    time: new Date(turn.startedAt).toLocaleTimeString(
+                      getLocale(),
+                    ),
+                    spans: turn.spanCount,
+                  },
+                ),
               })),
               ...focusRequestOption,
             ]}
           />
           <Space size={6}>
             <Switch checked={aggregate} onChange={setAggregate} size="small" />
-            <Typography.Text type="secondary">聚合同名工具调用</Typography.Text>
+            <Typography.Text type="secondary">
+              {intl.formatMessage({
+                id: 'component.sessionTrace.canvas.aggregateTools',
+                defaultMessage: '聚合同名工具调用',
+              })}
+            </Typography.Text>
           </Space>
           <Space size={6}>
             <Switch
@@ -201,29 +283,68 @@ export default function TraceCanvas({ trace, onSelect, focusRequest }: Props) {
               onChange={setShowPoints}
               size="small"
             />
-            <Typography.Text type="secondary">显示原始点事件</Typography.Text>
+            <Typography.Text type="secondary">
+              {intl.formatMessage({
+                id: 'component.sessionTrace.canvas.showPointEvents',
+                defaultMessage: '显示原始点事件',
+              })}
+            </Typography.Text>
           </Space>
           <Typography.Text type="secondary">
             {focus === ALL_NODES
-              ? `完整链路 ${built.stats.spans} 个区间 · ${built.stats.points} 个点事件`
-              : `当前 Turn ${viewSpanCount} 个区间 · ${built.stats.points} 个点事件`}
+              ? intl.formatMessage(
+                  {
+                    id: 'component.sessionTrace.canvas.summaryFull',
+                    defaultMessage:
+                      '完整链路 {spans} 个区间 · {points} 个点事件',
+                  },
+                  {
+                    spans: built.stats.spans,
+                    points: built.stats.points,
+                  },
+                )
+              : intl.formatMessage(
+                  {
+                    id: 'component.sessionTrace.canvas.summaryTurn',
+                    defaultMessage:
+                      '当前 Turn {spans} 个区间 · {points} 个点事件',
+                  },
+                  {
+                    spans: viewSpanCount,
+                    points: built.stats.points,
+                  },
+                )}
             {built.stats.collapsed
-              ? ` · 已聚合 ${built.stats.collapsed} 个工具节点`
+              ? intl.formatMessage(
+                  {
+                    id: 'component.sessionTrace.canvas.collapsedTools',
+                    defaultMessage: ' · 已聚合 {count} 个工具节点',
+                  },
+                  { count: built.stats.collapsed },
+                )
               : ''}
           </Typography.Text>
         </Space>
       </div>
       {built.stats.spans > 0 && built.stats.points === 0 ? (
         <Typography.Text type="secondary">
-          当前会话的事件都用于构成执行区间（如 Pre/Post
-          工具配对），没有单独的点事件； 点事件为 0 不代表没有发生事件。
+          {intl.formatMessage({
+            id: 'component.sessionTrace.canvas.pointsUsedBySpans',
+            defaultMessage:
+              '当前会话的事件都用于构成执行区间（如 Pre/Post 工具配对），没有单独的点事件； 点事件为 0 不代表没有发生事件。',
+          })}
         </Typography.Text>
       ) : null}
       {focus === ALL_NODES && built.nodes.length > 40 ? (
         <Typography.Text type="secondary">
-          完整链路共 {built.nodes.length}{' '}
-          个节点，按父子层级和时间排序；可滚动或缩放查看，选择上方 Turn
-          仅用于聚焦。
+          {intl.formatMessage(
+            {
+              id: 'component.sessionTrace.canvas.largeGraphNote',
+              defaultMessage:
+                '完整链路共 {count} 个节点，按父子层级和时间排序；可滚动或缩放查看，选择上方 Turn 仅用于聚焦。',
+            },
+            { count: built.nodes.length },
+          )}
         </Typography.Text>
       ) : null}
       {built.unknownEvents.length ? (
@@ -231,7 +352,13 @@ export default function TraceCanvas({ trace, onSelect, focusRequest }: Props) {
           type="warning"
           showIcon
           className="trace-canvas__alert"
-          title={`主图未纳入 ${built.unknownEvents.length} 条事件`}
+          title={intl.formatMessage(
+            {
+              id: 'component.sessionTrace.canvas.unknownTitle',
+              defaultMessage: '主图未纳入 {count} 条事件',
+            },
+            { count: built.unknownEvents.length },
+          )}
           description={
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               {describeUnknownGroups(built.unknownGroups).map((line) => (
@@ -240,7 +367,11 @@ export default function TraceCanvas({ trace, onSelect, focusRequest }: Props) {
                 </Typography.Text>
               ))}
               <Typography.Text type="secondary">
-                原始记录可在「事件」页查看；未纳入主图不代表事件没有发生。
+                {intl.formatMessage({
+                  id: 'component.sessionTrace.canvas.unknownFooter',
+                  defaultMessage:
+                    '原始记录可在「事件」页查看；未纳入主图不代表事件没有发生。',
+                })}
               </Typography.Text>
             </div>
           }
@@ -258,9 +389,18 @@ export default function TraceCanvas({ trace, onSelect, focusRequest }: Props) {
           <Empty
             description={
               <>
-                <strong>暂无可展示的执行链路</strong>
+                <strong>
+                  {intl.formatMessage({
+                    id: 'component.sessionTrace.canvas.emptyTitle',
+                    defaultMessage: '暂无可展示的执行链路',
+                  })}
+                </strong>
                 <p>
-                  当前会话尚无可构建节点的事件，可切换「事件」或「覆盖」检查采集情况。
+                  {intl.formatMessage({
+                    id: 'component.sessionTrace.canvas.emptyDescription',
+                    defaultMessage:
+                      '当前会话尚无可构建节点的事件，可切换「事件」或「覆盖」检查采集情况。',
+                  })}
                 </p>
               </>
             }
@@ -277,6 +417,7 @@ export default function TraceCanvas({ trace, onSelect, focusRequest }: Props) {
             edges={edges}
             nodeTypes={traceNodeTypes}
             edgeTypes={EDGE_TYPES}
+            colorMode={mode}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             onNodeClick={(_, node) => onSelect(nodeById.get(node.id) ?? null)}
@@ -289,7 +430,12 @@ export default function TraceCanvas({ trace, onSelect, focusRequest }: Props) {
             zoomOnScroll={false}
             proOptions={{ hideAttribution: true }}
           >
-            <Background gap={18} size={1} />
+            <Background
+              gap={18}
+              size={1}
+              color={token.colorTextQuaternary}
+              bgColor={token.colorFillQuaternary}
+            />
             <Controls showInteractive={false} />
             <FitOnGraphChange
               signature={`${focus}:${aggregate}:${showPoints}:${nodes.length}`}

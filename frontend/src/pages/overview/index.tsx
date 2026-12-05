@@ -30,7 +30,7 @@ import {
   WarningFilled,
   WifiOutlined,
 } from '@ant-design/icons';
-import { Link, useAccess } from '@umijs/max';
+import { getIntl, Link, useAccess, useIntl } from '@umijs/max';
 import {
   Alert,
   Badge,
@@ -94,12 +94,15 @@ const severityIcon: Record<string, ReactNode> = {
   info: <MinusCircleFilled />,
 };
 
-const severityLabel: Record<string, string> = {
-  critical: '严重',
-  high: '高危',
-  medium: '中危',
-  low: '低危',
-  info: '提示',
+const severityMeta: Record<string, { id: string; defaultMessage: string }> = {
+  critical: {
+    id: 'pages.overview.severity.critical',
+    defaultMessage: '严重',
+  },
+  high: { id: 'pages.overview.severity.high', defaultMessage: '高危' },
+  medium: { id: 'pages.overview.severity.medium', defaultMessage: '中危' },
+  low: { id: 'pages.overview.severity.low', defaultMessage: '低危' },
+  info: { id: 'pages.overview.severity.info', defaultMessage: '提示' },
 };
 
 const severityTagColor: Record<string, string> = {
@@ -124,55 +127,127 @@ const assetTypeOrder = [
 
 const assetTypeMeta: Record<
   string,
-  { label: string; icon: ReactNode; color: string }
+  { label: string; labelId?: string; icon: ReactNode; color: string }
 > = {
   agent: { label: 'AI Agent', icon: <RobotOutlined />, color: '#0e7c7b' },
   skill: { label: 'Skill', icon: <FileTextOutlined />, color: '#1677ff' },
   mcp_server: { label: 'MCP Server', icon: <ApiOutlined />, color: '#722ed1' },
-  plugin: { label: '插件', icon: <AppstoreOutlined />, color: '#13c2c2' },
+  plugin: {
+    label: '插件',
+    labelId: 'pages.overview.assetType.plugin',
+    icon: <AppstoreOutlined />,
+    color: '#13c2c2',
+  },
   prompt: { label: 'Prompt', icon: <MessageOutlined />, color: '#eb2f96' },
   model_endpoint: {
     label: '模型端点',
+    labelId: 'pages.overview.assetType.modelEndpoint',
     icon: <CloudOutlined />,
     color: '#fa8c16',
   },
   hook: { label: 'Hook', icon: <LinkOutlined />, color: '#2f54eb' },
-  workspace: { label: '工作区', icon: <FolderOutlined />, color: '#8c8c8c' },
+  workspace: {
+    label: '工作区',
+    labelId: 'pages.overview.assetType.workspace',
+    icon: <FolderOutlined />,
+    color: '#8c8c8c',
+  },
 };
 
 const endpointStatusMeta: Record<
   string,
   {
     label: string;
+    labelId: string;
     badge: 'success' | 'processing' | 'default' | 'error' | 'warning';
   }
 > = {
-  online: { label: '在线', badge: 'success' },
-  degraded: { label: '异常', badge: 'warning' },
-  upgrading: { label: '升级中', badge: 'processing' },
-  upgrade_pending: { label: '待升级', badge: 'warning' },
-  offline: { label: '离线', badge: 'error' },
-  registered: { label: '已注册', badge: 'default' },
-  rollback: { label: '回滚中', badge: 'processing' },
-  revoked: { label: '已吊销', badge: 'default' },
-  uninstalling: { label: '卸载中', badge: 'processing' },
-  uninstalled: { label: '已卸载', badge: 'default' },
-  uninstall_failed: { label: '卸载失败', badge: 'error' },
-  uninstall_partial: { label: '部分卸载', badge: 'warning' },
+  online: {
+    label: '在线',
+    labelId: 'pages.overview.endpointStatus.online',
+    badge: 'success',
+  },
+  degraded: {
+    label: '异常',
+    labelId: 'pages.overview.endpointStatus.degraded',
+    badge: 'warning',
+  },
+  upgrading: {
+    label: '升级中',
+    labelId: 'pages.overview.endpointStatus.upgrading',
+    badge: 'processing',
+  },
+  upgrade_pending: {
+    label: '待升级',
+    labelId: 'pages.overview.endpointStatus.upgradePending',
+    badge: 'warning',
+  },
+  offline: {
+    label: '离线',
+    labelId: 'pages.overview.endpointStatus.offline',
+    badge: 'error',
+  },
+  registered: {
+    label: '已注册',
+    labelId: 'pages.overview.endpointStatus.registered',
+    badge: 'default',
+  },
+  rollback: {
+    label: '回滚中',
+    labelId: 'pages.overview.endpointStatus.rollback',
+    badge: 'processing',
+  },
+  revoked: {
+    label: '已吊销',
+    labelId: 'pages.overview.endpointStatus.revoked',
+    badge: 'default',
+  },
+  uninstalling: {
+    label: '卸载中',
+    labelId: 'pages.overview.endpointStatus.uninstalling',
+    badge: 'processing',
+  },
+  uninstalled: {
+    label: '已卸载',
+    labelId: 'pages.overview.endpointStatus.uninstalled',
+    badge: 'default',
+  },
+  uninstall_failed: {
+    label: '卸载失败',
+    labelId: 'pages.overview.endpointStatus.uninstallFailed',
+    badge: 'error',
+  },
+  uninstall_partial: {
+    label: '部分卸载',
+    labelId: 'pages.overview.endpointStatus.uninstallPartial',
+    badge: 'warning',
+  },
 };
 
-const actionTypeLabel: Record<string, string> = {
-  kill_switch: '终止开关',
-  upgrade: '升级 Agent',
-  scan: '立即扫描',
-  uninstall: '卸载 Agent',
+const actionTypeMeta: Record<string, { id: string; defaultMessage: string }> = {
+  kill_switch: {
+    id: 'pages.overview.actionType.killSwitch',
+    defaultMessage: '终止开关',
+  },
+  upgrade: {
+    id: 'pages.overview.actionType.upgrade',
+    defaultMessage: '升级 Agent',
+  },
+  scan: { id: 'pages.overview.actionType.scan', defaultMessage: '立即扫描' },
+  uninstall: {
+    id: 'pages.overview.actionType.uninstall',
+    defaultMessage: '卸载 Agent',
+  },
 };
 
-const targetTypeLabel: Record<string, string> = {
-  endpoint: '终端',
-  session: '会话',
-  asset: '资产',
-  skill: 'Skill',
+const targetTypeMeta: Record<string, { id: string; defaultMessage: string }> = {
+  endpoint: {
+    id: 'pages.overview.targetType.endpoint',
+    defaultMessage: '终端',
+  },
+  session: { id: 'pages.overview.targetType.session', defaultMessage: '会话' },
+  asset: { id: 'pages.overview.targetType.asset', defaultMessage: '资产' },
+  skill: { id: 'pages.overview.targetType.skill', defaultMessage: 'Skill' },
 };
 
 const runningStates = new Set([
@@ -192,7 +267,12 @@ const pendingActionStates = new Set([
 ]);
 
 function messageOf(error: unknown) {
-  return error instanceof Error ? error.message : '加载失败';
+  return error instanceof Error
+    ? error.message
+    : getIntl().formatMessage({
+        id: 'pages.overview.loadFailed',
+        defaultMessage: '加载失败',
+      });
 }
 
 function timeAgo(value: string) {
@@ -753,6 +833,7 @@ function MetricCard({
   error,
   footer,
 }: MetricCardProps) {
+  const intl = useIntl();
   const { styles } = useStyles();
   const body = (
     <Card
@@ -785,11 +866,19 @@ function MetricCard({
       <div className={styles.metricFoot}>
         {error ? (
           <span className={styles.errorText}>
-            <ExclamationCircleFilled /> 数据不可用
+            <ExclamationCircleFilled />{' '}
+            {intl.formatMessage({
+              id: 'pages.overview.dataUnavailable',
+              defaultMessage: '数据不可用',
+            })}
           </span>
         ) : loading ? (
           <span className={styles.muted}>
-            <SyncOutlined spin /> 正在加载
+            <SyncOutlined spin />{' '}
+            {intl.formatMessage({
+              id: 'pages.overview.loading',
+              defaultMessage: '正在加载',
+            })}
           </span>
         ) : (
           footer
@@ -862,6 +951,7 @@ function FootStat({
 }
 
 export default function OverviewPage() {
+  const intl = useIntl();
   const { token } = theme.useToken();
   const access = useAccess();
   const { styles } = useStyles();
@@ -895,7 +985,7 @@ export default function OverviewPage() {
 
   const severityColors: Record<string, string> = {
     critical: token.colorError,
-    high: '#fa541c',
+    high: token.volcano,
     medium: token.colorWarning,
     low: token.colorInfo,
     info: token.colorTextTertiary,
@@ -904,7 +994,7 @@ export default function OverviewPage() {
     const count = findings.filter((f) => f.severity === key).length;
     return {
       key,
-      label: severityLabel[key],
+      label: intl.formatMessage(severityMeta[key]),
       color: severityColors[key],
       count,
       percent: findings.length
@@ -969,7 +1059,10 @@ export default function OverviewPage() {
       .filter(([key]) => (endpointStatusCounts[key] ?? 0) > 0)
       .map(([key, meta]) => ({
         key,
-        label: meta.label,
+        label: intl.formatMessage({
+          id: meta.labelId,
+          defaultMessage: meta.label,
+        }),
         badge: meta.badge,
         count: endpointStatusCounts[key],
       })),
@@ -1001,6 +1094,7 @@ export default function OverviewPage() {
       count,
       meta: {
         label: key,
+        labelId: undefined,
         icon: <AppstoreOutlined />,
         color: token.colorTextTertiary,
       },
@@ -1011,53 +1105,90 @@ export default function OverviewPage() {
     { label: string; color: string; icon: ReactNode }
   > = {
     requested: {
-      label: '已请求',
+      label: intl.formatMessage({
+        id: 'pages.overview.actionStatus.requested',
+        defaultMessage: '已请求',
+      }),
       color: token.colorInfo,
       icon: <SendOutlined />,
     },
     authorized: {
-      label: '已授权',
+      label: intl.formatMessage({
+        id: 'pages.overview.actionStatus.authorized',
+        defaultMessage: '已授权',
+      }),
       color: token.colorInfo,
       icon: <SafetyCertificateOutlined />,
     },
-    sent: { label: '已下发', color: token.colorInfo, icon: <SendOutlined /> },
+    sent: {
+      label: intl.formatMessage({
+        id: 'pages.overview.actionStatus.sent',
+        defaultMessage: '已下发',
+      }),
+      color: token.colorInfo,
+      icon: <SendOutlined />,
+    },
     acknowledged: {
-      label: '已确认',
+      label: intl.formatMessage({
+        id: 'pages.overview.actionStatus.acknowledged',
+        defaultMessage: '已确认',
+      }),
       color: token.colorSuccess,
       icon: <CheckCircleFilled />,
     },
     executing: {
-      label: '执行中',
+      label: intl.formatMessage({
+        id: 'pages.overview.actionStatus.executing',
+        defaultMessage: '执行中',
+      }),
       color: token.colorPrimary,
       icon: <SyncOutlined />,
     },
     succeeded: {
-      label: '已成功',
+      label: intl.formatMessage({
+        id: 'pages.overview.actionStatus.succeeded',
+        defaultMessage: '已成功',
+      }),
       color: token.colorSuccess,
       icon: <CheckCircleFilled />,
     },
     recovered: {
-      label: '已恢复',
+      label: intl.formatMessage({
+        id: 'pages.overview.actionStatus.recovered',
+        defaultMessage: '已恢复',
+      }),
       color: token.colorSuccess,
       icon: <CheckCircleFilled />,
     },
     failed: {
-      label: '失败',
+      label: intl.formatMessage({
+        id: 'pages.overview.actionStatus.failed',
+        defaultMessage: '失败',
+      }),
       color: token.colorError,
       icon: <CloseCircleFilled />,
     },
     unsupported: {
-      label: '不支持',
+      label: intl.formatMessage({
+        id: 'pages.overview.actionStatus.unsupported',
+        defaultMessage: '不支持',
+      }),
       color: token.colorError,
       icon: <StopOutlined />,
     },
     rolled_back: {
-      label: '已回滚',
+      label: intl.formatMessage({
+        id: 'pages.overview.actionStatus.rolledBack',
+        defaultMessage: '已回滚',
+      }),
       color: token.colorWarning,
       icon: <RollbackOutlined />,
     },
     expired: {
-      label: '已过期',
+      label: intl.formatMessage({
+        id: 'pages.overview.actionStatus.expired',
+        defaultMessage: '已过期',
+      }),
       color: token.colorWarning,
       icon: <ClockCircleOutlined />,
     },
@@ -1067,8 +1198,14 @@ export default function OverviewPage() {
     {
       key: 'approval',
       count: assetPendingApproval,
-      label: '待审批资产',
-      hint: '观察到的 AI 资产尚未完成审批',
+      label: intl.formatMessage({
+        id: 'pages.overview.todo.pendingAssets',
+        defaultMessage: '待审批资产',
+      }),
+      hint: intl.formatMessage({
+        id: 'pages.overview.todo.pendingAssetsHint',
+        defaultMessage: '观察到的 AI 资产尚未完成审批',
+      }),
       icon: <SafetyCertificateOutlined />,
       color: token.colorWarning,
       to: access.canAssets ? '/inventory/assets' : undefined,
@@ -1076,8 +1213,14 @@ export default function OverviewPage() {
     {
       key: 'findings',
       count: openHighFindings,
-      label: '未处理高危发现',
-      hint: '严重或高危且状态为 open 的检测发现',
+      label: intl.formatMessage({
+        id: 'pages.overview.todo.openHighFindings',
+        defaultMessage: '未处理高危发现',
+      }),
+      hint: intl.formatMessage({
+        id: 'pages.overview.todo.openHighFindingsHint',
+        defaultMessage: '严重或高危且状态为 open 的检测发现',
+      }),
       icon: <FireOutlined />,
       color: token.colorError,
       to: access.canFindings ? '/detection/skills' : undefined,
@@ -1085,8 +1228,14 @@ export default function OverviewPage() {
     {
       key: 'actions',
       count: pendingActions,
-      label: '待处理响应',
-      hint: '等待终端确认或执行的控制动作',
+      label: intl.formatMessage({
+        id: 'pages.overview.todo.pendingResponses',
+        defaultMessage: '待处理响应',
+      }),
+      hint: intl.formatMessage({
+        id: 'pages.overview.todo.pendingResponsesHint',
+        defaultMessage: '等待终端确认或执行的控制动作',
+      }),
       icon: <ThunderboltOutlined />,
       color: token.colorInfo,
       to: access.canActions ? '/runtime/actions' : undefined,
@@ -1094,8 +1243,14 @@ export default function OverviewPage() {
     {
       key: 'endpoints',
       count: problemEndpoints,
-      label: '异常终端',
-      hint: '离线、降级或卸载失败的终端',
+      label: intl.formatMessage({
+        id: 'pages.overview.todo.problemEndpoints',
+        defaultMessage: '异常终端',
+      }),
+      hint: intl.formatMessage({
+        id: 'pages.overview.todo.problemEndpointsHint',
+        defaultMessage: '离线、降级或卸载失败的终端',
+      }),
       icon: <DisconnectOutlined />,
       color: token.colorError,
       to: access.canEndpoints ? '/inventory/endpoints' : undefined,
@@ -1103,8 +1258,14 @@ export default function OverviewPage() {
     {
       key: 'assessments',
       count: problematicAssessments,
-      label: '异常评估任务',
-      hint: '失败或无法判定，需要重新评估',
+      label: intl.formatMessage({
+        id: 'pages.overview.todo.problemAssessments',
+        defaultMessage: '异常评估任务',
+      }),
+      hint: intl.formatMessage({
+        id: 'pages.overview.todo.problemAssessmentsHint',
+        defaultMessage: '失败或无法判定，需要重新评估',
+      }),
       icon: <ExperimentOutlined />,
       color: token.colorWarning,
       to: access.canFindings ? '/detection/skills' : undefined,
@@ -1112,13 +1273,55 @@ export default function OverviewPage() {
   ].filter((item) => item.count > 0);
 
   const sourceErrors = [
-    { label: '终端', error: resources.endpoints.error },
-    { label: 'AI 资产', error: resources.assets.error },
-    { label: '模型地址', error: modelAddress.error },
-    { label: '检测发现', error: resources.findings.error },
-    { label: '评估任务', error: resources.assessments.error },
-    { label: 'Agent 会话', error: resources.sessions.error },
-    { label: '响应动作', error: resources.actions.error },
+    {
+      label: intl.formatMessage({
+        id: 'pages.overview.source.endpoints',
+        defaultMessage: '终端',
+      }),
+      error: resources.endpoints.error,
+    },
+    {
+      label: intl.formatMessage({
+        id: 'pages.overview.source.assets',
+        defaultMessage: 'AI 资产',
+      }),
+      error: resources.assets.error,
+    },
+    {
+      label: intl.formatMessage({
+        id: 'pages.overview.source.modelAddress',
+        defaultMessage: '模型地址',
+      }),
+      error: modelAddress.error,
+    },
+    {
+      label: intl.formatMessage({
+        id: 'pages.overview.source.findings',
+        defaultMessage: '检测发现',
+      }),
+      error: resources.findings.error,
+    },
+    {
+      label: intl.formatMessage({
+        id: 'pages.overview.source.assessments',
+        defaultMessage: '评估任务',
+      }),
+      error: resources.assessments.error,
+    },
+    {
+      label: intl.formatMessage({
+        id: 'pages.overview.source.sessions',
+        defaultMessage: 'Agent 会话',
+      }),
+      error: resources.sessions.error,
+    },
+    {
+      label: intl.formatMessage({
+        id: 'pages.overview.source.actions',
+        defaultMessage: '响应动作',
+      }),
+      error: resources.actions.error,
+    },
   ].filter((source) => source.error);
 
   const refreshingAll =
@@ -1173,16 +1376,36 @@ export default function OverviewPage() {
     <div className={styles.page}>
       <PageHeading
         icon={<SafetyCertificateOutlined />}
-        title="安全总览"
-        subtitle={`AI Agent 资产、风险与运行态势 · 自动刷新 ${REFRESH_MS / 1000} 秒`}
+        title={intl.formatMessage({
+          id: 'pages.overview.title',
+          defaultMessage: '安全总览',
+        })}
+        subtitle={intl.formatMessage(
+          {
+            id: 'pages.overview.subtitle',
+            defaultMessage:
+              'AI Agent 资产、风险与运行态势 · 自动刷新 {seconds} 秒',
+          },
+          { seconds: REFRESH_MS / 1000 },
+        )}
         meta={
           <>
             <span className={styles.metaItem}>
-              <SyncOutlined spin={refreshingAll} /> 实时同步
+              <SyncOutlined spin={refreshingAll} />{' '}
+              {intl.formatMessage({
+                id: 'pages.overview.liveSync',
+                defaultMessage: '实时同步',
+              })}
             </span>
             <span className={styles.metaItem}>
               <ClockCircleOutlined />
-              更新于 {updatedAt ? updatedAt.format('HH:mm:ss') : '—'}
+              {intl.formatMessage(
+                {
+                  id: 'pages.overview.updatedAt',
+                  defaultMessage: '更新于 {time}',
+                },
+                { time: updatedAt ? updatedAt.format('HH:mm:ss') : '—' },
+              )}
             </span>
           </>
         }
@@ -1192,7 +1415,10 @@ export default function OverviewPage() {
             loading={refreshingAll}
             onClick={refreshAll}
           >
-            立即刷新
+            {intl.formatMessage({
+              id: 'pages.overview.refresh',
+              defaultMessage: '立即刷新',
+            })}
           </Button>
         }
       />
@@ -1201,13 +1427,19 @@ export default function OverviewPage() {
         <Alert
           type="warning"
           showIcon
-          title="部分数据源加载失败"
+          title={intl.formatMessage({
+            id: 'pages.overview.partialLoadFailed',
+            defaultMessage: '部分数据源加载失败',
+          })}
           description={sourceErrors
             .map((source) => `${source.label}：${source.error}`)
             .join('；')}
           action={
             <Button size="small" onClick={refreshAll}>
-              重试
+              {intl.formatMessage({
+                id: 'common.action.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
@@ -1216,11 +1448,17 @@ export default function OverviewPage() {
       <Row gutter={[16, 16]}>
         <Col xs={24} sm={12} lg={8} xxl={4}>
           <MetricCard
-            title="终端"
+            title={intl.formatMessage({
+              id: 'pages.overview.metric.endpoints',
+              defaultMessage: '终端',
+            })}
             icon={<CloudServerOutlined />}
             color={token.colorPrimary}
             value={endpointTotal}
-            unit="台"
+            unit={intl.formatMessage({
+              id: 'pages.overview.unit.endpoint',
+              defaultMessage: '台',
+            })}
             to={access.canEndpoints ? '/inventory/endpoints' : undefined}
             loading={resources.endpoints.loading}
             error={resources.endpoints.error}
@@ -1229,13 +1467,19 @@ export default function OverviewPage() {
                 <FootStat
                   icon={<WifiOutlined />}
                   color={token.colorSuccess}
-                  label="在线"
+                  label={intl.formatMessage({
+                    id: 'pages.overview.foot.online',
+                    defaultMessage: '在线',
+                  })}
                   value={`${onlineEndpoints} / ${endpointTotal}`}
                 />
                 <FootStat
                   icon={<DisconnectOutlined />}
                   color={token.colorError}
-                  label="异常"
+                  label={intl.formatMessage({
+                    id: 'pages.overview.foot.abnormal',
+                    defaultMessage: '异常',
+                  })}
                   value={problemEndpoints}
                 />
               </>
@@ -1244,11 +1488,17 @@ export default function OverviewPage() {
         </Col>
         <Col xs={24} sm={12} lg={8} xxl={4}>
           <MetricCard
-            title="AI 资产"
+            title={intl.formatMessage({
+              id: 'pages.overview.metric.assets',
+              defaultMessage: 'AI 资产',
+            })}
             icon={<AppstoreOutlined />}
-            color="#3155d9"
+            color={token.colorPrimary}
             value={assetTotal}
-            unit="项"
+            unit={intl.formatMessage({
+              id: 'pages.overview.unit.item',
+              defaultMessage: '项',
+            })}
             to={access.canAssets ? '/inventory/assets' : undefined}
             loading={resources.assets.loading}
             error={resources.assets.error}
@@ -1257,13 +1507,19 @@ export default function OverviewPage() {
                 <FootStat
                   icon={<CheckCircleFilled />}
                   color={token.colorSuccess}
-                  label="已审批"
+                  label={intl.formatMessage({
+                    id: 'pages.overview.foot.approved',
+                    defaultMessage: '已审批',
+                  })}
                   value={assetApproved}
                 />
                 <FootStat
                   icon={<SafetyCertificateOutlined />}
                   color={token.colorWarning}
-                  label="待审批"
+                  label={intl.formatMessage({
+                    id: 'pages.overview.foot.pendingApproval',
+                    defaultMessage: '待审批',
+                  })}
                   value={assetPendingApproval}
                 />
               </>
@@ -1272,11 +1528,17 @@ export default function OverviewPage() {
         </Col>
         <Col xs={24} sm={12} lg={8} xxl={4}>
           <MetricCard
-            title="高风险发现"
+            title={intl.formatMessage({
+              id: 'pages.overview.metric.highRiskFindings',
+              defaultMessage: '高风险发现',
+            })}
             icon={<FireOutlined />}
             color={token.colorError}
             value={highRiskFindings}
-            unit="项"
+            unit={intl.formatMessage({
+              id: 'pages.overview.unit.item',
+              defaultMessage: '项',
+            })}
             to={access.canFindings ? '/detection/skills' : undefined}
             loading={resources.findings.loading}
             error={resources.findings.error}
@@ -1285,13 +1547,19 @@ export default function OverviewPage() {
                 <FootStat
                   icon={<ExclamationCircleFilled />}
                   color={token.colorWarning}
-                  label="未处理"
+                  label={intl.formatMessage({
+                    id: 'pages.overview.foot.open',
+                    defaultMessage: '未处理',
+                  })}
                   value={openHighFindings}
                 />
                 <FootStat
                   icon={<CloseCircleFilled />}
                   color={token.colorError}
-                  label="严重"
+                  label={intl.formatMessage({
+                    id: 'pages.overview.foot.critical',
+                    defaultMessage: '严重',
+                  })}
                   value={criticalFindings}
                 />
               </>
@@ -1300,11 +1568,17 @@ export default function OverviewPage() {
         </Col>
         <Col xs={24} sm={12} lg={8} xxl={4}>
           <MetricCard
-            title="运行中会话"
+            title={intl.formatMessage({
+              id: 'pages.overview.metric.runningSessions',
+              defaultMessage: '运行中会话',
+            })}
             icon={<ThunderboltOutlined />}
-            color="#722ed1"
+            color={token.purple}
             value={runningSessions}
-            unit="个"
+            unit={intl.formatMessage({
+              id: 'pages.overview.unit.count',
+              defaultMessage: '个',
+            })}
             to={access.canRuntime ? '/runtime/sessions' : undefined}
             loading={resources.sessions.loading}
             error={resources.sessions.error}
@@ -1313,13 +1587,19 @@ export default function OverviewPage() {
                 <FootStat
                   icon={<WifiOutlined />}
                   color={token.colorSuccess}
-                  label="活跃"
+                  label={intl.formatMessage({
+                    id: 'pages.overview.foot.active',
+                    defaultMessage: '活跃',
+                  })}
                   value={activeSessions}
                 />
                 <FootStat
                   icon={<SyncOutlined />}
                   color={token.colorInfo}
-                  label="已恢复"
+                  label={intl.formatMessage({
+                    id: 'pages.overview.foot.resumed',
+                    defaultMessage: '已恢复',
+                  })}
                   value={resumedSessions}
                 />
               </>
@@ -1328,11 +1608,17 @@ export default function OverviewPage() {
         </Col>
         <Col xs={24} sm={12} lg={8} xxl={4}>
           <MetricCard
-            title="评估任务"
+            title={intl.formatMessage({
+              id: 'pages.overview.metric.assessments',
+              defaultMessage: '评估任务',
+            })}
             icon={<ExperimentOutlined />}
-            color="#13c2c2"
+            color={token.cyan}
             value={assessments.length}
-            unit="个"
+            unit={intl.formatMessage({
+              id: 'pages.overview.unit.count',
+              defaultMessage: '个',
+            })}
             to={access.canFindings ? '/detection/skills' : undefined}
             loading={resources.assessments.loading}
             error={resources.assessments.error}
@@ -1341,13 +1627,19 @@ export default function OverviewPage() {
                 <FootStat
                   icon={<SyncOutlined />}
                   color={token.colorInfo}
-                  label="进行中"
+                  label={intl.formatMessage({
+                    id: 'pages.overview.foot.running',
+                    defaultMessage: '进行中',
+                  })}
                   value={runningAssessments}
                 />
                 <FootStat
                   icon={<CheckCircleFilled />}
                   color={token.colorSuccess}
-                  label="已完成"
+                  label={intl.formatMessage({
+                    id: 'pages.overview.foot.completed',
+                    defaultMessage: '已完成',
+                  })}
                   value={completedAssessments}
                 />
               </>
@@ -1356,11 +1648,17 @@ export default function OverviewPage() {
         </Col>
         <Col xs={24} sm={12} lg={8} xxl={4}>
           <MetricCard
-            title="待处理响应"
+            title={intl.formatMessage({
+              id: 'pages.overview.metric.pendingActions',
+              defaultMessage: '待处理响应',
+            })}
             icon={<SendOutlined />}
             color={token.colorWarning}
             value={pendingActions}
-            unit="项"
+            unit={intl.formatMessage({
+              id: 'pages.overview.unit.item',
+              defaultMessage: '项',
+            })}
             to={access.canActions ? '/runtime/actions' : undefined}
             loading={resources.actions.loading}
             error={resources.actions.error}
@@ -1369,13 +1667,19 @@ export default function OverviewPage() {
                 <FootStat
                   icon={<ClockCircleOutlined />}
                   color={token.colorWarning}
-                  label="等待处理"
+                  label={intl.formatMessage({
+                    id: 'pages.overview.foot.waiting',
+                    defaultMessage: '等待处理',
+                  })}
                   value={pendingActions}
                 />
                 <FootStat
                   icon={<CheckCircleFilled />}
                   color={token.colorSuccess}
-                  label="已完成"
+                  label={intl.formatMessage({
+                    id: 'pages.overview.foot.completed',
+                    defaultMessage: '已完成',
+                  })}
                   value={succeededActions}
                 />
               </>
@@ -1393,13 +1697,20 @@ export default function OverviewPage() {
                   className={styles.cardTitleIcon}
                   style={{ color: token.colorError }}
                 />
-                风险分布
+                {intl.formatMessage({
+                  id: 'pages.overview.riskDistribution',
+                  defaultMessage: '风险分布',
+                })}
               </span>
             }
             extra={
               access.canFindings ? (
                 <Link to="/risk/findings" className={styles.footLink}>
-                  全部 <ArrowRightOutlined />
+                  {intl.formatMessage({
+                    id: 'common.all',
+                    defaultMessage: '全部',
+                  })}{' '}
+                  <ArrowRightOutlined />
                 </Link>
               ) : undefined
             }
@@ -1410,14 +1721,27 @@ export default function OverviewPage() {
             {resources.findings.loading ? (
               <CardLoading />
             ) : resources.findings.error ? (
-              <CardEmpty description="检测发现加载失败" />
+              <CardEmpty
+                description={intl.formatMessage({
+                  id: 'pages.overview.findingsLoadFailed',
+                  defaultMessage: '检测发现加载失败',
+                })}
+              />
             ) : findings.length === 0 ? (
               <CardEmpty
-                description="暂无检测发现，上传 Skill 并创建评估任务后展示"
+                description={intl.formatMessage({
+                  id: 'pages.overview.findingsEmptyHint',
+                  defaultMessage:
+                    '暂无检测发现，上传 Skill 并创建评估任务后展示',
+                })}
                 action={
                   access.canFindings ? (
                     <Link to="/risk/assessments" className={styles.footLink}>
-                      创建评估任务 <ArrowRightOutlined />
+                      {intl.formatMessage({
+                        id: 'pages.overview.createAssessment',
+                        defaultMessage: '创建评估任务',
+                      })}{' '}
+                      <ArrowRightOutlined />
                     </Link>
                   ) : undefined
                 }
@@ -1443,12 +1767,23 @@ export default function OverviewPage() {
                           <span className={styles.gaugeValue}>
                             {highRiskFindings}
                           </span>
-                          <span className={styles.gaugeLabel}>高危及以上</span>
+                          <span className={styles.gaugeLabel}>
+                            {intl.formatMessage({
+                              id: 'pages.overview.highRiskAndAbove',
+                              defaultMessage: '高危及以上',
+                            })}
+                          </span>
                         </div>
                       )}
                     />
                     <span className={styles.gaugeCaption}>
-                      占全部发现 {highRiskRate}%
+                      {intl.formatMessage(
+                        {
+                          id: 'pages.overview.highRiskShare',
+                          defaultMessage: '占全部发现 {rate}%',
+                        },
+                        { rate: highRiskRate },
+                      )}
                     </span>
                   </div>
                   <div className={styles.riskList}>
@@ -1476,11 +1811,21 @@ export default function OverviewPage() {
                 </div>
                 <div className={styles.cardFoot}>
                   <span>
-                    共 {findings.length} 项发现 · {openFindings} 项未处理
+                    {intl.formatMessage(
+                      {
+                        id: 'pages.overview.findingsSummary',
+                        defaultMessage: '共 {total} 项发现 · {open} 项未处理',
+                      },
+                      { total: findings.length, open: openFindings },
+                    )}
                   </span>
                   {access.canFindings ? (
                     <Link to="/risk/findings" className={styles.footLink}>
-                      查看风险发现 <ArrowRightOutlined />
+                      {intl.formatMessage({
+                        id: 'pages.overview.viewFindings',
+                        defaultMessage: '查看风险发现',
+                      })}{' '}
+                      <ArrowRightOutlined />
                     </Link>
                   ) : null}
                 </div>
@@ -1495,15 +1840,22 @@ export default function OverviewPage() {
               <span className={styles.cardTitle}>
                 <AppstoreOutlined
                   className={styles.cardTitleIcon}
-                  style={{ color: '#3155d9' }}
+                  style={{ color: token.colorPrimary }}
                 />
-                资产构成
+                {intl.formatMessage({
+                  id: 'pages.overview.assetComposition',
+                  defaultMessage: '资产构成',
+                })}
               </span>
             }
             extra={
               access.canAssets ? (
                 <Link to="/inventory/assets" className={styles.footLink}>
-                  全部 <ArrowRightOutlined />
+                  {intl.formatMessage({
+                    id: 'common.all',
+                    defaultMessage: '全部',
+                  })}{' '}
+                  <ArrowRightOutlined />
                 </Link>
               ) : undefined
             }
@@ -1514,14 +1866,26 @@ export default function OverviewPage() {
             {resources.assets.loading ? (
               <CardLoading />
             ) : resources.assets.error ? (
-              <CardEmpty description="资产数据加载失败" />
+              <CardEmpty
+                description={intl.formatMessage({
+                  id: 'pages.overview.assetsLoadFailed',
+                  defaultMessage: '资产数据加载失败',
+                })}
+              />
             ) : assetTotal === 0 ? (
               <CardEmpty
-                description="尚无 AI 资产上报，接入终端后自动发现"
+                description={intl.formatMessage({
+                  id: 'pages.overview.assetsEmptyHint',
+                  defaultMessage: '尚无 AI 资产上报，接入终端后自动发现',
+                })}
                 action={
                   access.canEndpoints ? (
                     <Link to="/inventory/endpoints" className={styles.footLink}>
-                      接入终端 <ArrowRightOutlined />
+                      {intl.formatMessage({
+                        id: 'pages.overview.connectEndpoint',
+                        defaultMessage: '接入终端',
+                      })}{' '}
+                      <ArrowRightOutlined />
                     </Link>
                   ) : undefined
                 }
@@ -1541,7 +1905,14 @@ export default function OverviewPage() {
                         >
                           {meta.icon}
                         </span>
-                        <span className={styles.assetLabel}>{meta.label}</span>
+                        <span className={styles.assetLabel}>
+                          {meta.labelId
+                            ? intl.formatMessage({
+                                id: meta.labelId,
+                                defaultMessage: meta.label,
+                              })
+                            : meta.label}
+                        </span>
                         <Progress
                           className={styles.riskBar}
                           percent={Math.round((count / assetTotal) * 100)}
@@ -1557,11 +1928,24 @@ export default function OverviewPage() {
                 </div>
                 <div className={styles.cardFoot}>
                   <span>
-                    已审批 {assetApproved} · 待审批 {assetPendingApproval}
+                    {intl.formatMessage(
+                      {
+                        id: 'pages.overview.assetsSummary',
+                        defaultMessage: '已审批 {approved} · 待审批 {pending}',
+                      },
+                      {
+                        approved: assetApproved,
+                        pending: assetPendingApproval,
+                      },
+                    )}
                   </span>
                   {access.canAssets ? (
                     <Link to="/inventory/assets" className={styles.footLink}>
-                      资产清单 <ArrowRightOutlined />
+                      {intl.formatMessage({
+                        id: 'pages.overview.assetList',
+                        defaultMessage: '资产清单',
+                      })}{' '}
+                      <ArrowRightOutlined />
                     </Link>
                   ) : null}
                 </div>
@@ -1578,13 +1962,20 @@ export default function OverviewPage() {
                   className={styles.cardTitleIcon}
                   style={{ color: token.colorPrimary }}
                 />
-                终端健康
+                {intl.formatMessage({
+                  id: 'pages.overview.endpointHealth',
+                  defaultMessage: '终端健康',
+                })}
               </span>
             }
             extra={
               access.canEndpoints ? (
                 <Link to="/inventory/endpoints" className={styles.footLink}>
-                  全部 <ArrowRightOutlined />
+                  {intl.formatMessage({
+                    id: 'common.all',
+                    defaultMessage: '全部',
+                  })}{' '}
+                  <ArrowRightOutlined />
                 </Link>
               ) : undefined
             }
@@ -1595,14 +1986,26 @@ export default function OverviewPage() {
             {resources.endpoints.loading ? (
               <CardLoading />
             ) : resources.endpoints.error ? (
-              <CardEmpty description="终端数据加载失败" />
+              <CardEmpty
+                description={intl.formatMessage({
+                  id: 'pages.overview.endpointsLoadFailed',
+                  defaultMessage: '终端数据加载失败',
+                })}
+              />
             ) : endpointTotal === 0 ? (
               <CardEmpty
-                description="尚未接入终端，安装 Agent 后开始上报"
+                description={intl.formatMessage({
+                  id: 'pages.overview.endpointsEmptyHint',
+                  defaultMessage: '尚未接入终端，安装 Agent 后开始上报',
+                })}
                 action={
                   access.canEndpoints ? (
                     <Link to="/inventory/endpoints" className={styles.footLink}>
-                      接入终端 <ArrowRightOutlined />
+                      {intl.formatMessage({
+                        id: 'pages.overview.connectEndpoint',
+                        defaultMessage: '接入终端',
+                      })}{' '}
+                      <ArrowRightOutlined />
                     </Link>
                   ) : undefined
                 }
@@ -1620,7 +2023,12 @@ export default function OverviewPage() {
                     format={() => (
                       <div className={styles.gaugeCenter}>
                         <span className={styles.gaugeValue}>{onlineRate}%</span>
-                        <span className={styles.gaugeLabel}>在线率</span>
+                        <span className={styles.gaugeLabel}>
+                          {intl.formatMessage({
+                            id: 'pages.overview.onlineRate',
+                            defaultMessage: '在线率',
+                          })}
+                        </span>
                       </div>
                     )}
                   />
@@ -1635,11 +2043,21 @@ export default function OverviewPage() {
                 </div>
                 <div className={styles.cardFoot}>
                   <span>
-                    共 {endpointTotal} 台 · 在线 {onlineEndpoints} 台
+                    {intl.formatMessage(
+                      {
+                        id: 'pages.overview.endpointsSummary',
+                        defaultMessage: '共 {total} 台 · 在线 {online} 台',
+                      },
+                      { total: endpointTotal, online: onlineEndpoints },
+                    )}
                   </span>
                   {access.canEndpoints ? (
                     <Link to="/inventory/endpoints" className={styles.footLink}>
-                      终端管理 <ArrowRightOutlined />
+                      {intl.formatMessage({
+                        id: 'pages.overview.endpointManagement',
+                        defaultMessage: '终端管理',
+                      })}{' '}
+                      <ArrowRightOutlined />
                     </Link>
                   ) : null}
                 </div>
@@ -1658,13 +2076,20 @@ export default function OverviewPage() {
                   className={styles.cardTitleIcon}
                   style={{ color: token.colorPrimary }}
                 />
-                模型地址
+                {intl.formatMessage({
+                  id: 'pages.overview.modelAddress',
+                  defaultMessage: '模型地址',
+                })}
               </span>
             }
             extra={
               access.canAssets ? (
                 <Link to="/inventory/models" className={styles.footLink}>
-                  查看 AI 模型 <ArrowRightOutlined />
+                  {intl.formatMessage({
+                    id: 'pages.overview.viewModels',
+                    defaultMessage: '查看 AI 模型',
+                  })}{' '}
+                  <ArrowRightOutlined />
                 </Link>
               ) : undefined
             }
@@ -1674,24 +2099,43 @@ export default function OverviewPage() {
             {modelAddress.loading ? (
               <CardLoading />
             ) : modelAddress.error ? (
-              <CardEmpty description="模型地址加载失败" />
+              <CardEmpty
+                description={intl.formatMessage({
+                  id: 'pages.overview.modelAddressLoadFailed',
+                  defaultMessage: '模型地址加载失败',
+                })}
+              />
             ) : !modelAddress.summary ||
               modelAddress.summary.model_count === 0 ? (
-              <CardEmpty description="暂无模型端点上报" />
+              <CardEmpty
+                description={intl.formatMessage({
+                  id: 'pages.overview.modelAddressEmpty',
+                  defaultMessage: '暂无模型端点上报',
+                })}
+              />
             ) : (
               <Row gutter={[24, 16]} align="middle">
                 <Col xs={24} lg={7}>
                   <Space size={32} wrap>
                     <Statistic
-                      title="模型端点"
+                      title={intl.formatMessage({
+                        id: 'pages.overview.modelCount',
+                        defaultMessage: '模型端点',
+                      })}
                       value={modelAddress.summary.model_count}
                     />
                     <Statistic
-                      title="使用终端"
+                      title={intl.formatMessage({
+                        id: 'pages.overview.usageEndpoints',
+                        defaultMessage: '使用终端',
+                      })}
                       value={modelAddress.summary.endpoint_count}
                     />
                     <Statistic
-                      title="第三方中转模型"
+                      title={intl.formatMessage({
+                        id: 'pages.overview.relayModelCount',
+                        defaultMessage: '第三方中转模型',
+                      })}
                       value={modelAddress.summary.relay_model_count}
                       styles={
                         modelAddress.summary.relay_model_count > 0
@@ -1745,13 +2189,22 @@ export default function OverviewPage() {
                   className={styles.cardTitleIcon}
                   style={{ color: token.colorWarning }}
                 />
-                待处理事项
+                {intl.formatMessage({
+                  id: 'pages.overview.todo',
+                  defaultMessage: '待处理事项',
+                })}
               </span>
             }
             extra={
               todos.length ? (
                 <Tag color="warning" variant="filled">
-                  {todos.length} 项
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.overview.todoCount',
+                      defaultMessage: '{count} 项',
+                    },
+                    { count: todos.length },
+                  )}
                 </Tag>
               ) : undefined
             }
@@ -1765,7 +2218,12 @@ export default function OverviewPage() {
             resources.assessments.loading ? (
               <CardLoading />
             ) : todos.length === 0 ? (
-              <CardEmpty description="当前没有需要处理的待办" />
+              <CardEmpty
+                description={intl.formatMessage({
+                  id: 'pages.overview.todoEmpty',
+                  defaultMessage: '当前没有需要处理的待办',
+                })}
+              />
             ) : (
               <div>
                 {todos.map((item) => {
@@ -1822,13 +2280,20 @@ export default function OverviewPage() {
                   className={styles.cardTitleIcon}
                   style={{ color: token.colorError }}
                 />
-                最近检测发现
+                {intl.formatMessage({
+                  id: 'pages.overview.recentFindings',
+                  defaultMessage: '最近检测发现',
+                })}
               </span>
             }
             extra={
               access.canFindings ? (
                 <Link to="/risk/findings" className={styles.footLink}>
-                  全部 <ArrowRightOutlined />
+                  {intl.formatMessage({
+                    id: 'common.all',
+                    defaultMessage: '全部',
+                  })}{' '}
+                  <ArrowRightOutlined />
                 </Link>
               ) : undefined
             }
@@ -1836,16 +2301,28 @@ export default function OverviewPage() {
             style={{ height: '100%' }}
           >
             {resources.findings.error ? (
-              <CardEmpty description="检测发现加载失败" />
+              <CardEmpty
+                description={intl.formatMessage({
+                  id: 'pages.overview.findingsLoadFailed',
+                  defaultMessage: '检测发现加载失败',
+                })}
+              />
             ) : resources.findings.loading ? (
               <CardLoading />
             ) : recentFindings.length === 0 ? (
               <CardEmpty
-                description="暂无检测发现"
+                description={intl.formatMessage({
+                  id: 'pages.overview.findingsEmpty',
+                  defaultMessage: '暂无检测发现',
+                })}
                 action={
                   access.canFindings ? (
                     <Link to="/risk/assessments" className={styles.footLink}>
-                      创建评估任务 <ArrowRightOutlined />
+                      {intl.formatMessage({
+                        id: 'pages.overview.createAssessment',
+                        defaultMessage: '创建评估任务',
+                      })}{' '}
+                      <ArrowRightOutlined />
                     </Link>
                   ) : undefined
                 }
@@ -1869,7 +2346,9 @@ export default function OverviewPage() {
                             severityTagColor[finding.severity] ?? 'default'
                           }
                         >
-                          {severityLabel[finding.severity] ?? finding.severity}
+                          {severityMeta[finding.severity]
+                            ? intl.formatMessage(severityMeta[finding.severity])
+                            : finding.severity}
                         </Tag>
                         <Typography.Text ellipsis>
                           {finding.category}
@@ -1889,7 +2368,10 @@ export default function OverviewPage() {
                         to={`/skills/${finding.asset_id}`}
                         className={styles.footLink}
                       >
-                        查看
+                        {intl.formatMessage({
+                          id: 'common.action.view',
+                          defaultMessage: '查看',
+                        })}
                       </Link>
                     ) : null}
                   </div>
@@ -1907,13 +2389,20 @@ export default function OverviewPage() {
                   className={styles.cardTitleIcon}
                   style={{ color: token.colorPrimary }}
                 />
-                最近响应操作
+                {intl.formatMessage({
+                  id: 'pages.overview.recentActions',
+                  defaultMessage: '最近响应操作',
+                })}
               </span>
             }
             extra={
               access.canActions ? (
                 <Link to="/runtime/actions" className={styles.footLink}>
-                  全部 <ArrowRightOutlined />
+                  {intl.formatMessage({
+                    id: 'common.all',
+                    defaultMessage: '全部',
+                  })}{' '}
+                  <ArrowRightOutlined />
                 </Link>
               ) : undefined
             }
@@ -1921,9 +2410,19 @@ export default function OverviewPage() {
             style={{ height: '100%' }}
           >
             {resources.actions.error ? (
-              <CardEmpty description="响应动作加载失败" />
+              <CardEmpty
+                description={intl.formatMessage({
+                  id: 'pages.overview.actionsLoadFailed',
+                  defaultMessage: '响应动作加载失败',
+                })}
+              />
             ) : actions.length === 0 && !resources.actions.loading ? (
-              <CardEmpty description="暂无响应操作" />
+              <CardEmpty
+                description={intl.formatMessage({
+                  id: 'pages.overview.actionsEmpty',
+                  defaultMessage: '暂无响应操作',
+                })}
+              />
             ) : resources.actions.loading ? (
               <CardLoading />
             ) : (
@@ -1949,16 +2448,29 @@ export default function OverviewPage() {
                       <div className={styles.timelineContent}>
                         <div className={styles.rowTitle}>
                           <Typography.Text strong>
-                            {actionTypeLabel[action.type] ?? action.type}
+                            {actionTypeMeta[action.type]
+                              ? intl.formatMessage(actionTypeMeta[action.type])
+                              : action.type}
                           </Typography.Text>
                           <Tag color={meta.color}>{meta.label}</Tag>
                         </div>
                         <div className={styles.timelineMeta}>
-                          {targetTypeLabel[action.target_type] ??
-                            action.target_type}{' '}
+                          {targetTypeMeta[action.target_type]
+                            ? intl.formatMessage(
+                                targetTypeMeta[action.target_type],
+                              )
+                            : action.target_type}{' '}
                           ·{' '}
                           {targetName ? (
-                            <Tooltip title={`终端 ID：${action.target_id}`}>
+                            <Tooltip
+                              title={intl.formatMessage(
+                                {
+                                  id: 'pages.overview.targetIdTooltip',
+                                  defaultMessage: '终端 ID：{id}',
+                                },
+                                { id: action.target_id },
+                              )}
+                            >
                               <span>{targetName}</span>
                             </Tooltip>
                           ) : (

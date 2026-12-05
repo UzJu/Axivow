@@ -13,7 +13,8 @@ import {
   type Edge,
   useReactFlow,
 } from '@xyflow/react';
-import { Alert, Collapse, Tooltip } from 'antd';
+import { getIntl, useIntl } from '@umijs/max';
+import { Alert, Collapse, Tooltip, theme } from 'antd';
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   FindingTrace,
@@ -32,26 +33,106 @@ const NODE_HEIGHT = 64;
 const NARROW_WIDTH = 560;
 
 export const traceNodeKindLabels: Record<string, string> = {
-  source: '来源',
-  assignment: '赋值',
-  call: '调用',
-  function: '函数',
-  import: '导入',
-  sink: '危险汇聚点',
+  get source() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.traceNode.source',
+      defaultMessage: '来源',
+    });
+  },
+  get assignment() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.traceNode.assignment',
+      defaultMessage: '赋值',
+    });
+  },
+  get call() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.traceNode.call',
+      defaultMessage: '调用',
+    });
+  },
+  get function() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.traceNode.function',
+      defaultMessage: '函数',
+    });
+  },
+  get import() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.traceNode.import',
+      defaultMessage: '导入',
+    });
+  },
+  get sink() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.traceNode.sink',
+      defaultMessage: '危险汇聚点',
+    });
+  },
   // 证据链路由后端按 finding 字段合成，不是 AST 数据流。
-  evidence: '证据',
-  reasoning: '判定依据',
-  conclusion: '结论',
+  get evidence() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.traceNode.evidence',
+      defaultMessage: '证据',
+    });
+  },
+  get reasoning() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.traceNode.reasoning',
+      defaultMessage: '判定依据',
+    });
+  },
+  get conclusion() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.traceNode.conclusion',
+      defaultMessage: '结论',
+    });
+  },
 };
 
 export const traceEdgeKindLabels: Record<string, string> = {
-  assign: '赋值',
-  call: '调用',
-  return: '返回',
-  import: '导入',
-  flow: '流向',
-  supports: '支撑',
-  concludes: '得出',
+  get assign() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.traceEdge.assign',
+      defaultMessage: '赋值',
+    });
+  },
+  get call() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.traceEdge.call',
+      defaultMessage: '调用',
+    });
+  },
+  get return() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.traceEdge.return',
+      defaultMessage: '返回',
+    });
+  },
+  get import() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.traceEdge.import',
+      defaultMessage: '导入',
+    });
+  },
+  get flow() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.traceEdge.flow',
+      defaultMessage: '流向',
+    });
+  },
+  get supports() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.traceEdge.supports',
+      defaultMessage: '支撑',
+    });
+  },
+  get concludes() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.traceEdge.concludes',
+      defaultMessage: '得出',
+    });
+  },
 };
 
 const NODE_TONES: Record<string, string> = {
@@ -73,11 +154,25 @@ const SINK_TONES: Record<string, string> = {
 };
 
 export function traceNodeKindLabel(kind: string) {
-  return traceNodeKindLabels[kind] ?? kind ?? '未知';
+  return (
+    traceNodeKindLabels[kind] ??
+    kind ??
+    getIntl().formatMessage({
+      id: 'pages.skills.detail.unknown',
+      defaultMessage: '未知',
+    })
+  );
 }
 
 export function traceEdgeLabel(kind: string) {
-  return traceEdgeKindLabels[kind] ?? (kind || '流向');
+  return (
+    traceEdgeKindLabels[kind] ??
+    (kind ||
+      getIntl().formatMessage({
+        id: 'pages.skills.detail.traceEdge.flow',
+        defaultMessage: '流向',
+      }))
+  );
 }
 
 /** 按节点类型着色：sink 与 conclusion 按 severity 取红/橙。 */
@@ -251,6 +346,7 @@ function TraceNodeCard({
   data,
   selected,
 }: NodeProps<FindingTraceFlowNode>) {
+  const intl = useIntl();
   const kindLabel = traceNodeKindLabel(data.kind);
   const severity = data.severity
     ? (severityLabels[data.severity] ?? data.severity)
@@ -264,7 +360,11 @@ function TraceNodeCard({
         {data.language ? ` · ${data.language}` : ''}
       </div>
       <div className={styles.traceTooltipPath}>
-        {data.file || '未知文件'}
+        {data.file ||
+          intl.formatMessage({
+            id: 'pages.skills.detail.unknownFile',
+            defaultMessage: '未知文件',
+          })}
         {data.line ? `:${data.line}` : ''}
       </div>
     </div>
@@ -291,7 +391,12 @@ function TraceNodeCard({
             </span>
           )}
           {data.isTarget && (
-            <span className={styles.traceFlowNodeCurrent}>本文件</span>
+            <span className={styles.traceFlowNodeCurrent}>
+              {intl.formatMessage({
+                id: 'pages.skills.detail.currentFile',
+                defaultMessage: '本文件',
+              })}
+            </span>
           )}
         </div>
         <div className={styles.traceFlowNodeLabel}>{data.label}</div>
@@ -361,6 +466,8 @@ export default function FindingTraceCanvas({
   target,
   onFocusLine,
 }: FindingTraceCanvasProps) {
+  const intl = useIntl();
+  const { token } = theme.useToken();
   const rootRef = useRef<HTMLDivElement>(null);
   const narrow = useNarrowWidth(rootRef);
   const normalized = useMemo(() => normalizeTrace(trace), [trace]);
@@ -419,7 +526,7 @@ export default function FindingTraceCanvas({
         labelShowBg: true,
         labelBgPadding: [4, 2] as [number, number],
         labelBgBorderRadius: 4,
-        labelStyle: { fontSize: 10, fill: '#606874' },
+        labelStyle: { fontSize: 10, fill: token.colorTextSecondary },
         labelBgStyle: {
           fill: 'var(--ant-color-bg-container, #fff)',
           fillOpacity: 0.92,
@@ -432,7 +539,7 @@ export default function FindingTraceCanvas({
         },
         style: { stroke: '#b6bdc7', strokeWidth: 1.2 },
       })),
-    [normalized.edges],
+    [normalized.edges, token],
   );
 
   const handleSelect = (id: string) => {
@@ -440,28 +547,70 @@ export default function FindingTraceCanvas({
     if (!node) return;
     setSelectedId(id);
     if (sameTracePath(node.file, targetFile) && node.line > 0) {
-      setNotice(`已定位到第 ${node.line} 行`);
+      setNotice(
+        intl.formatMessage(
+          {
+            id: 'pages.skills.detail.locatedAtLine',
+            defaultMessage: '已定位到第 {line} 行',
+          },
+          { line: node.line },
+        ),
+      );
       onFocusLine?.(node.line);
       return;
     }
     const location = node.file
       ? `${node.file}${node.line ? `:${node.line}` : ''}`
-      : '未知文件';
+      : intl.formatMessage({
+          id: 'pages.skills.detail.unknownFile',
+          defaultMessage: '未知文件',
+        });
     setNotice(
-      `节点位于 ${location}，当前证据视图仅显示 ${targetFile || '当前文件'}，未切换文件`,
+      intl.formatMessage(
+        {
+          id: 'pages.skills.detail.nodeOutsideEvidence',
+          defaultMessage:
+            '节点位于 {location}，当前证据视图仅显示 {file}，未切换文件',
+        },
+        {
+          location,
+          file:
+            targetFile ||
+            intl.formatMessage({
+              id: 'pages.skills.detail.currentFileForNotice',
+              defaultMessage: '当前文件',
+            }),
+        },
+      ),
     );
   };
 
   const nodeLabel = (id: string) => nodeById.get(id)?.label ?? id;
   const truncatedText = trace.truncated
-    ? '服务端标记该路径已被截断，图谱可能不完整。'
+    ? intl.formatMessage({
+        id: 'pages.skills.detail.traceTruncatedServer',
+        defaultMessage: '服务端标记该路径已被截断，图谱可能不完整。',
+      })
     : normalized.trimmed > 0
-      ? `已忽略 ${normalized.trimmed} 个重复、无效或超出展示上限的节点/边。`
+      ? intl.formatMessage(
+          {
+            id: 'pages.skills.detail.traceTrimmed',
+            defaultMessage:
+              '已忽略 {count} 个重复、无效或超出展示上限的节点/边。',
+          },
+          { count: normalized.trimmed },
+        )
       : '';
 
   return (
     <div className={styles.traceCanvas} ref={rootRef}>
-      <ul className={styles.traceLegend} aria-label="链路节点类型图例">
+      <ul
+        className={styles.traceLegend}
+        aria-label={intl.formatMessage({
+          id: 'pages.skills.detail.traceLegendAria',
+          defaultMessage: '链路节点类型图例',
+        })}
+      >
         {Array.from(new Set(normalized.nodes.map((node) => node.kind)))
           .filter((kind) => traceNodeKindLabels[kind])
           .map((kind) => (
@@ -484,14 +633,20 @@ export default function FindingTraceCanvas({
         <Alert
           type="warning"
           showIcon
-          title="链路已截断，仅展示部分路径"
+          title={intl.formatMessage({
+            id: 'pages.skills.detail.traceTruncatedTitle',
+            defaultMessage: '链路已截断，仅展示部分路径',
+          })}
           description={truncatedText}
         />
       )}
 
       {narrow ? (
         <p className={styles.sectionHint}>
-          当前宽度较窄，已降级为列表展示链路。
+          {intl.formatMessage({
+            id: 'pages.skills.detail.narrowDegraded',
+            defaultMessage: '当前宽度较窄，已降级为列表展示链路。',
+          })}
         </p>
       ) : (
         <div className={styles.traceFlow}>
@@ -535,10 +690,25 @@ export default function FindingTraceCanvas({
         items={[
           {
             key: 'list',
-            label: `节点与边列表（${normalized.nodes.length} 个节点 · ${normalized.edges.length} 条边）`,
+            label: intl.formatMessage(
+              {
+                id: 'pages.skills.detail.traceListLabel',
+                defaultMessage:
+                  '节点与边列表（{nodes} 个节点 · {edges} 条边）',
+              },
+              {
+                nodes: normalized.nodes.length,
+                edges: normalized.edges.length,
+              },
+            ),
             children: (
               <div className={styles.traceList}>
-                <h4>节点</h4>
+                <h4>
+                  {intl.formatMessage({
+                    id: 'pages.skills.detail.nodes',
+                    defaultMessage: '节点',
+                  })}
+                </h4>
                 <ul>
                   {normalized.nodes.map((node) => (
                     <li key={node.id}>
@@ -550,7 +720,24 @@ export default function FindingTraceCanvas({
                             : ''
                         }`}
                         onClick={() => handleSelect(node.id)}
-                        aria-label={`${traceNodeKindLabel(node.kind)} ${node.label}，${node.file || '未知文件'}${node.line ? `:${node.line}` : ''}`}
+                        aria-label={intl.formatMessage(
+                          {
+                            id: 'pages.skills.detail.traceNodeAria',
+                            defaultMessage:
+                              '{kind} {label}，{file}{line}',
+                          },
+                          {
+                            kind: traceNodeKindLabel(node.kind),
+                            label: node.label,
+                            file:
+                              node.file ||
+                              intl.formatMessage({
+                                id: 'pages.skills.detail.unknownFile',
+                                defaultMessage: '未知文件',
+                              }),
+                            line: node.line ? `:${node.line}` : '',
+                          },
+                        )}
                       >
                         <span
                           className={styles.traceLegendDot}
@@ -568,7 +755,12 @@ export default function FindingTraceCanvas({
                     </li>
                   ))}
                 </ul>
-                <h4>边</h4>
+                <h4>
+                  {intl.formatMessage({
+                    id: 'pages.skills.detail.edges',
+                    defaultMessage: '边',
+                  })}
+                </h4>
                 {normalized.edges.length ? (
                   <ul>
                     {normalized.edges.map((edge) => (
@@ -589,7 +781,12 @@ export default function FindingTraceCanvas({
                     ))}
                   </ul>
                 ) : (
-                  <p className={styles.sectionHint}>没有可展示的传播关系。</p>
+                  <p className={styles.sectionHint}>
+                    {intl.formatMessage({
+                      id: 'pages.skills.detail.noPropagation',
+                      defaultMessage: '没有可展示的传播关系。',
+                    })}
+                  </p>
                 )}
               </div>
             ),

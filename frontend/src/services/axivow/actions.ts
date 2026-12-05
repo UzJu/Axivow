@@ -1,4 +1,4 @@
-import { request } from '@umijs/max';
+import { getIntl, request } from '@umijs/max';
 import { mutationHeaders } from './mutations';
 
 /**
@@ -96,7 +96,13 @@ export type ActionRecoverResult = {
   action: ControlActionIntent;
 };
 
-export function apiErrorMessage(error: unknown, fallback = '请求失败') {
+export function apiErrorMessage(
+  error: unknown,
+  fallback = getIntl().formatMessage({
+    id: 'service.requestFailed',
+    defaultMessage: '请求失败',
+  }),
+) {
   const candidate = error as {
     response?: { data?: { message?: string } };
     message?: string;

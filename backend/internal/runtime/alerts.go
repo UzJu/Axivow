@@ -13,6 +13,12 @@ var ErrInvalidAlertPatch = errors.New("runtime: invalid alert triage")
 // for the same dedup key in one organization.
 var ErrAlertConflict = errors.New("runtime: alert conflict")
 
+// SelfProtectionProtectionID marks alerts raised by the endpoint's always-on
+// self-protection interlock. These alerts record a deterministic denial of an
+// attempt to modify or remove Axivow, not an AI judgment; they never carry a
+// judgment summary.
+const SelfProtectionProtectionID = "runtime.self-protection"
+
 // AlertStatus is the triage lifecycle state of a runtime alert. The vocabulary
 // is shared with assessment findings on purpose; alerts do not invent a second
 // lifecycle.

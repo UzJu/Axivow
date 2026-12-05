@@ -3,9 +3,10 @@ import type { SessionTrace } from '@/services/axivow/runtime';
 
 /** Agent 会话重设计原型的数据类型。数据集中在 data.ts，页面只依赖这些类型。 */
 
-export type AgentProduct = 'claude-code' | 'openclaw';
+/** 产品标识沿用后端 `agent_product`，不限定具体 Agent 实现。 */
+export type AgentProduct = string;
 
-export type TerminalStatus = 'online' | 'offline';
+export type TerminalStatus = 'online' | 'offline' | 'degraded';
 
 export type SessionRunStatus = 'active' | 'ended';
 
@@ -153,6 +154,8 @@ export type SessionDetail = {
   coverage: CoverageRow[];
   trace: SessionTrace;
   collectionNote?: string;
+  /** AI 研判读取失败或不可用时的显式说明；空态不能等同于“没有风险”。 */
+  judgmentNote?: string;
   reportDelay?: boolean;
   lastRefreshedAt: string;
 };
@@ -174,7 +177,7 @@ export type TraceMode = 'graph' | 'waterfall' | 'events';
 
 export type BrowserView = 'sessions' | 'terminals';
 
-export type QuickFilter = 'all' | 'active' | 'risky' | 'blocked' | 'anomaly';
+export type QuickFilter = 'all' | 'active' | 'ended' | 'risky' | 'anomaly';
 
 export type EvidenceSelection =
   | { type: 'item'; item: ReplayItem; turnIndex: number; event?: EventSource }

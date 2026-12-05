@@ -1,4 +1,4 @@
-import { Link, useAccess } from '@umijs/max';
+import { getIntl, Link, useAccess, useIntl } from '@umijs/max';
 import { Alert, Button, Space, Table, Tag, Typography } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -21,15 +21,32 @@ function findingSeverity(finding: { severity: string }) {
   return severityMeta(finding.severity);
 }
 
-const assetTypeLabels: Record<string, string> = {
-  skill: 'Skill',
-  agent: 'AI Agent',
-  mcp_server: 'MCP Server',
-  model_endpoint: '模型端点',
-};
+const assetTypeLabels: Record<string, { id: string; defaultMessage: string }> =
+  {
+    skill: {
+      id: 'pages.endpoints.risk.assetType.skill',
+      defaultMessage: 'Skill',
+    },
+    agent: {
+      id: 'pages.endpoints.risk.assetType.agent',
+      defaultMessage: 'AI Agent',
+    },
+    mcp_server: {
+      id: 'pages.endpoints.risk.assetType.mcpServer',
+      defaultMessage: 'MCP Server',
+    },
+    model_endpoint: {
+      id: 'pages.endpoints.risk.assetType.modelEndpoint',
+      defaultMessage: '模型端点',
+    },
+  };
 
 function findingLocation(finding: Finding) {
-  if (!finding.file) return '未提供位置';
+  if (!finding.file)
+    return getIntl().formatMessage({
+      id: 'pages.endpoints.risk.locationMissing',
+      defaultMessage: '未提供位置',
+    });
   return finding.line ? `${finding.file}:${finding.line}` : finding.file;
 }
 
@@ -44,6 +61,7 @@ export default function EndpointRiskPanel({
   endpointId: string;
   assets: EndpointAsset[];
 }) {
+  const intl = useIntl();
   const access = useAccess();
   const canFindings = Boolean(access.canFindings);
   const canRuntime = Boolean(access.canRuntime);
@@ -76,11 +94,23 @@ export default function EndpointRiskPanel({
       if (findingResult.status === 'fulfilled') {
         setFindings(findingResult.value?.items ?? []);
         setFindingsTruncated(Boolean(findingResult.value?.next_cursor));
-      } else if (canFindings) failures.push('风险发现加载失败');
+      } else if (canFindings)
+        failures.push(
+          intl.formatMessage({
+            id: 'pages.endpoints.risk.findingsLoadFailed',
+            defaultMessage: '风险发现加载失败',
+          }),
+        );
       if (alertResult.status === 'fulfilled') {
         setAlerts(alertResult.value?.items ?? []);
         setAlertTotal(alertResult.value?.total ?? 0);
-      } else if (canRuntime) failures.push('运行时告警加载失败');
+      } else if (canRuntime)
+        failures.push(
+          intl.formatMessage({
+            id: 'pages.endpoints.risk.alertsLoadFailed',
+            defaultMessage: '运行时告警加载失败',
+          }),
+        );
       setErrors(failures);
       setLoading(false);
     });
@@ -122,18 +152,33 @@ export default function EndpointRiskPanel({
       <div className="endpoint-risk-summary">
         {canFindings ? (
           <Tag color={uniqueFindings.length ? 'volcano' : 'default'}>
-            关联风险发现 {uniqueFindings.length}
+            {intl.formatMessage(
+              {
+                id: 'pages.endpoints.risk.findingsTag',
+                defaultMessage: '关联风险发现 {count}',
+              },
+              { count: uniqueFindings.length },
+            )}
             {findingsTruncated ? '+' : ''}
           </Tag>
         ) : null}
         {canRuntime ? (
           <Tag color={alertTotal ? 'red' : 'default'}>
-            端点运行时告警 {alertTotal}
+            {intl.formatMessage(
+              {
+                id: 'pages.endpoints.risk.alertsTag',
+                defaultMessage: '端点运行时告警 {count}',
+              },
+              { count: alertTotal },
+            )}
           </Tag>
         ) : null}
         <Typography.Text type="secondary">
-          风险发现按该终端已观测资产关联；告警按端点作用域关联，二者都不代表同一
-          Skill 或同一操作。
+          {intl.formatMessage({
+            id: 'pages.endpoints.risk.summaryNote',
+            defaultMessage:
+              '风险发现按该终端已观测资产关联；告警按端点作用域关联，二者都不代表同一 Skill 或同一操作。',
+          })}
         </Typography.Text>
       </div>
       {errors.length ? (
@@ -143,7 +188,10 @@ export default function EndpointRiskPanel({
           title={errors.join('；')}
           action={
             <Button size="small" onClick={() => setRetry((value) => value + 1)}>
-              重试
+              {intl.formatMessage({
+                id: 'common.action.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
@@ -151,10 +199,18 @@ export default function EndpointRiskPanel({
       {canFindings ? (
         <section className="endpoint-risk-section">
           <div className="endpoint-risk-head">
-            <Typography.Title level={5}>资产风险发现</Typography.Title>
+            <Typography.Title level={5}>
+              {intl.formatMessage({
+                id: 'pages.endpoints.risk.findingsTitle',
+                defaultMessage: '资产风险发现',
+              })}
+            </Typography.Title>
             <Typography.Text type="secondary">
-              来自 Skill
-              静态/沙箱检测；同一资产版本的重复检测结果已按规则与位置合并。
+              {intl.formatMessage({
+                id: 'pages.endpoints.risk.findingsDesc',
+                defaultMessage:
+                  '来自 Skill 静态/沙箱检测；同一资产版本的重复检测结果已按规则与位置合并。',
+              })}
             </Typography.Text>
           </div>
           <Table<Finding>
@@ -165,11 +221,18 @@ export default function EndpointRiskPanel({
             pagination={{ pageSize: 8, hideOnSinglePage: true }}
             scroll={{ x: 760 }}
             locale={{
-              emptyText: '该终端已观测资产暂无风险发现，不能据此判定资产安全。',
+              emptyText: intl.formatMessage({
+                id: 'pages.endpoints.risk.findingsEmpty',
+                defaultMessage:
+                  '该终端已观测资产暂无风险发现，不能据此判定资产安全。',
+              }),
             }}
             columns={[
               {
-                title: '严重度',
+                title: intl.formatMessage({
+                  id: 'pages.endpoints.risk.column.severity',
+                  defaultMessage: '严重度',
+                }),
                 dataIndex: 'severity',
                 width: 90,
                 render: (value: string) => {
@@ -178,14 +241,21 @@ export default function EndpointRiskPanel({
                 },
               },
               {
-                title: '资产',
+                title: intl.formatMessage({
+                  id: 'pages.endpoints.risk.column.asset',
+                  defaultMessage: '资产',
+                }),
                 key: 'asset',
                 render: (_, finding) => {
                   const asset = assetMap.get(finding.asset_id);
                   return asset ? (
                     <span>
                       {asset.name}
-                      <Tag>{assetTypeLabels[asset.type] ?? asset.type}</Tag>
+                      <Tag>
+                        {assetTypeLabels[asset.type]
+                          ? intl.formatMessage(assetTypeLabels[asset.type])
+                          : asset.type}
+                      </Tag>
                     </span>
                   ) : (
                     <Typography.Text type="secondary">
@@ -195,16 +265,30 @@ export default function EndpointRiskPanel({
                 },
               },
               {
-                title: '风险',
+                title: intl.formatMessage({
+                  id: 'pages.endpoints.risk.column.risk',
+                  defaultMessage: '风险',
+                }),
                 dataIndex: 'category',
                 render: (value: string, finding) => (
-                  <span title={`规则 ID：${finding.rule_id}`}>
+                  <span
+                    title={intl.formatMessage(
+                      {
+                        id: 'pages.endpoints.risk.ruleIdTooltip',
+                        defaultMessage: '规则 ID：{ruleId}',
+                      },
+                      { ruleId: finding.rule_id },
+                    )}
+                  >
                     {categoryName(value) || finding.rule_id}
                   </span>
                 ),
               },
               {
-                title: '位置',
+                title: intl.formatMessage({
+                  id: 'pages.endpoints.risk.column.location',
+                  defaultMessage: '位置',
+                }),
                 key: 'location',
                 render: (_, finding) => (
                   <Typography.Text
@@ -216,7 +300,10 @@ export default function EndpointRiskPanel({
                 ),
               },
               {
-                title: '状态',
+                title: intl.formatMessage({
+                  id: 'pages.endpoints.risk.column.status',
+                  defaultMessage: '状态',
+                }),
                 dataIndex: 'state',
                 width: 90,
                 render: (value: string) => (
@@ -226,7 +313,10 @@ export default function EndpointRiskPanel({
                 ),
               },
               {
-                title: '操作',
+                title: intl.formatMessage({
+                  id: 'pages.endpoints.risk.column.actions',
+                  defaultMessage: '操作',
+                }),
                 key: 'action',
                 width: 100,
                 render: (_, finding) => {
@@ -238,7 +328,10 @@ export default function EndpointRiskPanel({
                         finding.assessment_run_id,
                       )}`}
                     >
-                      查看检测
+                      {intl.formatMessage({
+                        id: 'pages.endpoints.risk.action.viewFinding',
+                        defaultMessage: '查看检测',
+                      })}
                     </Link>
                   ) : (
                     <Typography.Text type="secondary">—</Typography.Text>
@@ -252,10 +345,18 @@ export default function EndpointRiskPanel({
       {canRuntime ? (
         <section className="endpoint-risk-section">
           <div className="endpoint-risk-head">
-            <Typography.Title level={5}>运行时告警</Typography.Title>
+            <Typography.Title level={5}>
+              {intl.formatMessage({
+                id: 'pages.endpoints.risk.alertsTitle',
+                defaultMessage: '运行时告警',
+              })}
+            </Typography.Title>
             <Typography.Text type="secondary">
-              这些告警发生在该终端，关联的是 Agent 会话与 Hook
-              事件，不自动等同于 某个已安装组件。
+              {intl.formatMessage({
+                id: 'pages.endpoints.risk.alertsDesc',
+                defaultMessage:
+                  '这些告警发生在该终端，关联的是 Agent 会话与 Hook 事件，不自动等同于 某个已安装组件。',
+              })}
             </Typography.Text>
           </div>
           <Table<RuntimeAlert>
@@ -265,10 +366,18 @@ export default function EndpointRiskPanel({
             dataSource={alerts}
             pagination={false}
             scroll={{ x: 760 }}
-            locale={{ emptyText: '该终端暂无运行时告警。' }}
+            locale={{
+              emptyText: intl.formatMessage({
+                id: 'pages.endpoints.risk.alertsEmpty',
+                defaultMessage: '该终端暂无运行时告警。',
+              }),
+            }}
             columns={[
               {
-                title: '严重度',
+                title: intl.formatMessage({
+                  id: 'pages.endpoints.risk.column.severity',
+                  defaultMessage: '严重度',
+                }),
                 dataIndex: 'severity',
                 width: 90,
                 render: (value: string) => {
@@ -277,12 +386,18 @@ export default function EndpointRiskPanel({
                 },
               },
               {
-                title: '检测依据',
+                title: intl.formatMessage({
+                  id: 'pages.endpoints.risk.column.basis',
+                  defaultMessage: '检测依据',
+                }),
                 key: 'basis',
                 render: (_, alert) => alert.detection?.basis_title || '—',
               },
               {
-                title: '结论',
+                title: intl.formatMessage({
+                  id: 'pages.endpoints.risk.column.result',
+                  defaultMessage: '结论',
+                }),
                 key: 'result',
                 render: (_, alert) => {
                   const meta = resultMeta(alert);
@@ -290,7 +405,10 @@ export default function EndpointRiskPanel({
                 },
               },
               {
-                title: '状态',
+                title: intl.formatMessage({
+                  id: 'pages.endpoints.risk.column.status',
+                  defaultMessage: '状态',
+                }),
                 dataIndex: 'status',
                 width: 90,
                 render: (value: string) => {
@@ -299,20 +417,29 @@ export default function EndpointRiskPanel({
                 },
               },
               {
-                title: '最近出现',
+                title: intl.formatMessage({
+                  id: 'pages.endpoints.risk.column.lastSeen',
+                  defaultMessage: '最近出现',
+                }),
                 dataIndex: 'last_seen',
                 width: 180,
                 render: (value: string) => formatAlertTime(value),
               },
               {
-                title: '操作',
+                title: intl.formatMessage({
+                  id: 'pages.endpoints.risk.column.actions',
+                  defaultMessage: '操作',
+                }),
                 key: 'action',
                 width: 110,
                 render: () => (
                   <Link
                     to={`/runtime/alerts?endpoint_id=${encodeURIComponent(endpointId)}`}
                   >
-                    查看告警
+                    {intl.formatMessage({
+                      id: 'pages.endpoints.risk.action.viewAlerts',
+                      defaultMessage: '查看告警',
+                    })}
                   </Link>
                 ),
               },

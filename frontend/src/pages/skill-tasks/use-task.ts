@@ -1,3 +1,4 @@
+import { getIntl } from '@umijs/max';
 import { useCallback, useEffect, useState } from 'react';
 import type { Finding } from '@/services/ant-design-pro/api';
 import type { Disposition, SkillTask } from '@/services/axivow/assessments';
@@ -28,7 +29,12 @@ export default function useTask(id?: string) {
       setFindings(results);
       setDispositions(records.items);
     } catch {
-      setError('任务详情加载失败，请重试');
+      setError(
+        getIntl().formatMessage({
+          id: 'pages.skillTasks.detailLoadFailed',
+          defaultMessage: '任务详情加载失败，请重试',
+        }),
+      );
     } finally {
       setLoading(false);
     }
@@ -55,7 +61,13 @@ export default function useTask(id?: string) {
           return;
         }
       } catch {
-        if (!disposed) setError('连接暂时中断，正在恢复任务状态');
+        if (!disposed)
+          setError(
+            getIntl().formatMessage({
+              id: 'pages.skillTasks.connectionInterrupted',
+              defaultMessage: '连接暂时中断，正在恢复任务状态',
+            }),
+          );
       }
       if (!disposed) timer = setTimeout(poll, 2500);
     };
@@ -72,7 +84,12 @@ export default function useTask(id?: string) {
       await cancelAssessment(id);
       await load();
     } catch {
-      setError('取消任务失败，请重试');
+      setError(
+        getIntl().formatMessage({
+          id: 'pages.skillTasks.cancelFailed',
+          defaultMessage: '取消任务失败，请重试',
+        }),
+      );
     } finally {
       setBusy(false);
     }

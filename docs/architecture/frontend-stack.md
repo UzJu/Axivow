@@ -3,9 +3,10 @@
 > 现状说明（2026-10-31）：本文保留早期技术选型方案。当前工作区实际为 `frontend/src` + Umi Max/React/TypeScript/antd/ProComponents + npm scripts，未按本文 Vite/React Router/pnpm 多包结构落地。本文后续涉及该方案的“当前基线”“已确认”表述不代表现有代码事实；未单独确认迁移前按实际源码实现。后续交互和前后端逻辑统一参照[全产品规范](../design/interaction-and-data-contracts.md)，本次不执行框架迁移。
 
 
-- 状态：已确认
+- 状态：历史方案（未落地）
 - 日期：2026-10-31
 - 范围：Axivow 企业安全控制台
+- 说明：当前实现以 `frontend/CLAUDE.md` 和 `frontend/src` 为准；本文保留早期选型记录。
 
 ## 决策
 
@@ -18,7 +19,7 @@
 | UI 组件库 | Ant Design（antd） |
 | 路由 | React Router |
 | 服务端数据请求与缓存 | TanStack Query |
-| 工作区/包管理 | pnpm workspace；仓库当前基线 pnpm 12.16.0 |
+| 工作区/包管理 | pnpm workspace；当时计划基线 pnpm 12.16.0（方案未落地，当前实际为 npm + `package-lock.json` 的单应用结构） |
 | API 契约 | `api/openapi/`；前端 API Client 根据契约生成或封装类型 |
 | 渲染与部署 | 登录后的单页管理控制台；构建为静态资源，随自托管 Docker 部署 |
 
@@ -32,7 +33,7 @@ Axivow 控制台服务企业安全团队，核心界面包括 AI 资产和 Agent
 
 React 官方文档提供 TypeScript 使用说明；Vite 官方提供 React/TypeScript 模板和生产构建；Ant Design 官方组件库面向 React。见 [React TypeScript 文档](https://react.dev/learn/typescript)、[Vite 指南](https://vite.dev/guide/) 和 [Ant Design React 文档](https://ant.design/docs/react/introduce/?locale=en)。
 
-Node.js 采用 LTS 线，不采用 Current/Alpha 作为项目基线。决策时 Node.js 26 已于 2026-10-28 转入 LTS，官方标注支持至 2029 年 4 月；截至 2026-10-31 最新补丁为 26.13.0。当前工作区 manifest 设定的依赖基线为 React 19.3.1、Ant Design 6.6.8、Vite 8.3.5 和 pnpm 12.16.0；Node.js 26 满足 Vite 8 和 pnpm 12 的兼容要求。精确依赖树尚未通过 pnpm lockfile 固定，lockfile 提交前这些版本是 manifest 基线，不是可复现的 release bill。版本更新时继续使用 Node 26 LTS 最新安全补丁，并在 CI 验证依赖兼容性。见 [Node.js 26.13.0 LTS 发布说明](https://nodejs.org/en/blog/release/v26.13.0)、[Node.js 下载页](https://nodejs.org/en/download/)、[Vite 8 发布说明](https://v8.vite.dev/blog/announcing-vite8)、[Ant Design npm 版本](https://www.npmjs.com/package/antd)、[React npm 版本](https://www.npmjs.com/package/react) 和 [pnpm npm 版本](https://www.npmjs.com/package/pnpm)。
+Node.js 采用 LTS 线，不采用 Current/Alpha 作为项目基线。决策时 Node.js 26 已于 2026-10-28 转入 LTS，官方标注支持至 2029 年 4 月；截至 2026-10-31 最新补丁为 26.13.0。当时依据的工作区 manifest 设定的依赖基线为 React 19.3.1、Ant Design 6.6.8、Vite 8.3.5 和 pnpm 12.16.0（该方案未落地；当前实际 manifest 为 React 19.3.1、antd 6.6.x、Umi Max 4.7.x，使用 npm 与 `package-lock.json`）；Node.js 26 满足当时拟采用的 Vite 8 和 pnpm 12 的兼容要求。精确依赖树当时尚未通过 pnpm lockfile 固定，lockfile 提交前这些版本是 manifest 基线，不是可复现的 release bill。版本更新时继续使用 Node 26 LTS 最新安全补丁，并在 CI 验证依赖兼容性。见 [Node.js 26.13.0 LTS 发布说明](https://nodejs.org/en/blog/release/v26.13.0)、[Node.js 下载页](https://nodejs.org/en/download/)、[Vite 8 发布说明](https://v8.vite.dev/blog/announcing-vite8)、[Ant Design npm 版本](https://www.npmjs.com/package/antd)、[React npm 版本](https://www.npmjs.com/package/react) 和 [pnpm npm 版本](https://www.npmjs.com/package/pnpm)。
 
 ## 选择理由
 
@@ -41,7 +42,7 @@ Node.js 采用 LTS 线，不采用 Current/Alpha 作为项目基线。决策时 
 - **Node.js 26 LTS**：选用当前最新 LTS 主版本，并跟进该维护线的安全补丁；其已满足当前 Vite 8 要求，pnpm 12 官方也列明支持 Node 26。依赖或构建链升级时在 CI 验证兼容性。
 - **Ant Design**：提供表格、筛选、表单、抽屉、树、日期范围和反馈等后台常用组件，适合资产管理、策略治理和调查工作流。
 - **React Router + TanStack Query**：分别承担页面路由与服务端数据获取、缓存、失效和重取，不将安全决策放到浏览器。
-- **pnpm workspace**：与当前仓库预留的 `frontend/apps/`、`frontend/packages/` 结构一致，支持控制台、API Client 和共享 UI 包共存。
+- **pnpm workspace**：与当时规划的 `frontend/apps/`、`frontend/packages/` 结构一致，支持控制台、API Client 和共享 UI 包共存（方案未落地，当前实际结构为 `frontend/src` 与 `frontend/config` 单应用）。
 - **OpenAPI 驱动的类型化 API Client**：以后端契约作为请求/响应类型来源，避免前后端重复定义协议。
 
 ## 部署与安全边界

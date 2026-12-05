@@ -77,6 +77,7 @@ type Store struct {
 	traces          TraceStore
 	content         ContentStore
 	requestLogs     RequestLogStore
+	requestLogKeep  time.Duration
 	events          EventWriter
 	orgID           string
 	keysPending     bool
@@ -194,8 +195,11 @@ type TraceStore interface {
 	Write(ctx context.Context, t trace.Trace) error
 	Query(ctx context.Context, q trace.Query) (trace.Page, error)
 	Health(ctx context.Context, from time.Time) (persist.Health, error)
+	HealthFiltered(ctx context.Context, from time.Time, f persist.UsageFilter) (persist.Health, error)
 	Series(ctx context.Context, from time.Time) ([]persist.SeriesPoint, error)
+	SeriesFiltered(ctx context.Context, from time.Time, f persist.UsageFilter) ([]persist.SeriesPoint, error)
 	Models(ctx context.Context, from time.Time) ([]persist.ModelUsage, error)
+	ModelsFiltered(ctx context.Context, from time.Time, f persist.UsageFilter) ([]persist.ModelUsage, error)
 }
 
 // EventWriter persists gateway findings into runtime events.
@@ -225,6 +229,27 @@ type RequestLogStore interface {
 func (s *Store) SetRequestLogStore(r RequestLogStore) {
 	s.requestLogs = r
 	s.applyOrganization(r)
+}
+
+// DefaultRequestLogRetention is the request-log retention assumed when the
+// deployment does not configure one, matching gateway.request_log_retention_days.
+const DefaultRequestLogRetention = 7 * 24 * time.Hour
+
+// SetRequestLogRetention records how long sealed request logs are kept. The
+// request-log metadata endpoint uses it to tell an expired capture apart from
+// one that never succeeded.
+func (s *Store) SetRequestLogRetention(d time.Duration) {
+	if d <= 0 {
+		d = DefaultRequestLogRetention
+	}
+	s.requestLogKeep = d
+}
+
+func (s *Store) requestLogRetention() time.Duration {
+	if s.requestLogKeep <= 0 {
+		return DefaultRequestLogRetention
+	}
+	return s.requestLogKeep
 }
 
 // SetTraces enables the observability and usage views.
@@ -659,11 +684,13 @@ const (
 	ActorNameHeader = "X-Axivow-Actor-Name"
 )
 
-// Audit actor kinds. Only ActorKindUser is accepted from the internal headers;
-// requests without headers (service-token endpoints, direct handler calls) keep
-// the system attribution.
+// Audit actor kinds. The Backend router sets the user kind for console
+// sessions and the api_key kind for authenticated OpenAPI keys; requests
+// without headers (service-token endpoints, direct handler calls) keep the
+// system attribution.
 const (
 	ActorKindUser   = "user"
+	ActorKindAPIKey = "api_key"
 	ActorKindSystem = "system"
 )
 

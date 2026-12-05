@@ -1,5 +1,5 @@
-import AssetCatalog from '@/components/AssetCatalog';
+import SkillCatalog from '@/components/AssetCatalog';
 
 export default function SkillsPage() {
-  return <AssetCatalog kind="skills" />;
+  return <SkillCatalog />;
 }

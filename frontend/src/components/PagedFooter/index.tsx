@@ -1,3 +1,4 @@
+import { useIntl } from '@umijs/max';
 import { Pagination } from 'antd';
 import type { CSSProperties } from 'react';
 import type { PagedListState } from '@/hooks/usePagedList';
@@ -19,6 +20,7 @@ export function PagedFooter<T>({
   totalUnit?: string;
   style?: CSSProperties;
 }) {
+  const intl = useIntl();
   const total =
     list.total ??
     (list.page - 1) * pageSize + list.items.length + (list.hasNext ? 1 : 0);
@@ -30,7 +32,14 @@ export function PagedFooter<T>({
       total={total}
       showTotal={
         totalUnit && list.total !== undefined
-          ? (count) => `共 ${count} ${totalUnit}`
+          ? (count) =>
+              intl.formatMessage(
+                {
+                  id: 'component.pagedFooter.total',
+                  defaultMessage: '共 {count} {unit}',
+                },
+                { count, unit: totalUnit },
+              )
           : undefined
       }
       showLessItems

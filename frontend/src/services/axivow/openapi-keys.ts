@@ -1,4 +1,4 @@
-import { request } from '@umijs/max';
+import { getIntl, request } from '@umijs/max';
 
 /** OpenAPI 密钥元数据；secret 只在创建响应中出现一次，后端仅保存其哈希。 */
 export type OpenAPIKey = {
@@ -115,5 +115,13 @@ export function openAPIKeyErrorText(err: unknown, fallback: string): string {
     body?.code ||
     (err instanceof Error ? err.message : '');
   if (!text) return fallback;
-  return body?.request_id ? `${text}（request_id: ${body.request_id}）` : text;
+  return body?.request_id
+    ? getIntl().formatMessage(
+        {
+          id: 'request.withRequestId',
+          defaultMessage: '{reason}（request_id: {requestId}）',
+        },
+        { reason: text, requestId: body.request_id },
+      )
+    : text;
 }

@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
+	"github.com/UzJu/Axivow/backend/internal/rollout"
 )
 
 const endpointFrom = `
@@ -52,7 +54,7 @@ const endpointSelect = `
 SELECT e.id, e.organization_id, e.hostname, e.os, e.architecture, e.group_id, e.status,
        e.policy_version, e.spool_depth, e.last_heartbeat_at, e.last_seen_at, e.created_at, e.capabilities,
        COALESCE(i.installation_id, ''), COALESCE(i.agent_version, ''),
-       COALESCE(tv.target_version, NULLIF(up.target_version, ''), ''),
+       COALESCE(tv.target_version, ''),
        e.owner_name, e.owner_account,
        COALESCE(up.id::text, ''), COALESCE(up.status, ''), up.result_evidence, up.updated_at,
        COALESCE(up.target_version, '')` + endpointFrom
@@ -63,7 +65,7 @@ const endpointSummarySelect = `
 SELECT e.id, e.organization_id, e.hostname, e.os, e.architecture, e.group_id, e.status,
        e.policy_version, e.spool_depth, e.last_heartbeat_at, e.last_seen_at, e.created_at,
        COALESCE(i.installation_id, ''), COALESCE(i.agent_version, ''),
-       COALESCE(tv.target_version, NULLIF(up.target_version, ''), ''),
+       COALESCE(tv.target_version, ''),
        e.owner_name, e.owner_account,
        COALESCE(up.id::text, ''), COALESCE(up.status, ''), up.result_evidence, up.updated_at,
        COALESCE(up.target_version, '')` + endpointFrom
@@ -101,6 +103,40 @@ func endpointUpgradeFromScan(targetVersion, actionID, status string, evidence []
 	}
 }
 
+// upgradeTargetRelevant reports whether target is still ahead of the reported
+// agent version. An action or plan whose target is not above the installed
+// version is history; rendering it as current state produces a row like
+// "Agent v0.8.2 / 目标版本 v0.8.1 升级成功".
+func upgradeTargetRelevant(agentVersion, target string) bool {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return false
+	}
+	agentVersion = strings.TrimSpace(agentVersion)
+	if agentVersion == "" {
+		return true
+	}
+	return rollout.CompareVersions(agentVersion, target) < 0
+}
+
+// resolveUpgradeTarget keeps the rollout target while it is still ahead of the
+// installed version, falls back to the latest upgrade action's target, and
+// drops the action decoration once the endpoint already reached it.
+func resolveUpgradeTarget(e *inventory.Endpoint, actionTarget, actionID, status string, evidence []byte, updatedAt *time.Time) {
+	rolloutTarget := strings.TrimSpace(e.TargetAgentVersion)
+	if upgradeTargetRelevant(e.AgentVersion, actionTarget) {
+		e.Upgrade = endpointUpgradeFromScan(actionTarget, actionID, status, evidence, updatedAt)
+	}
+	switch {
+	case upgradeTargetRelevant(e.AgentVersion, rolloutTarget):
+		e.TargetAgentVersion = rolloutTarget
+	case upgradeTargetRelevant(e.AgentVersion, actionTarget):
+		e.TargetAgentVersion = strings.TrimSpace(actionTarget)
+	default:
+		e.TargetAgentVersion = ""
+	}
+}
+
 func scanEndpoint(row rowScanner) (inventory.Endpoint, error) {
 	var e inventory.Endpoint
 	var caps []byte
@@ -125,7 +161,7 @@ func scanEndpoint(row rowScanner) (inventory.Endpoint, error) {
 		e.Owner = &inventory.EndpointOwner{Name: ownerName, Account: ownerAccount}
 	}
 	if err == nil {
-		e.Upgrade = endpointUpgradeFromScan(upgradeTargetVersion, upgradeActionID, upgradeStatus, upgradeEvidence, upgradeUpdatedAt)
+		resolveUpgradeTarget(&e, upgradeTargetVersion, upgradeActionID, upgradeStatus, upgradeEvidence, upgradeUpdatedAt)
 	}
 	return e, err
 }
@@ -150,7 +186,7 @@ func scanEndpointSummary(row rowScanner) (inventory.Endpoint, error) {
 		e.Owner = &inventory.EndpointOwner{Name: ownerName, Account: ownerAccount}
 	}
 	if err == nil {
-		e.Upgrade = endpointUpgradeFromScan(upgradeTargetVersion, upgradeActionID, upgradeStatus, upgradeEvidence, upgradeUpdatedAt)
+		resolveUpgradeTarget(&e, upgradeTargetVersion, upgradeActionID, upgradeStatus, upgradeEvidence, upgradeUpdatedAt)
 	}
 	return e, err
 }
@@ -444,6 +480,37 @@ WHERE e.organization_id = $1
 	return count, nil
 }
 
+// CountEndpointEgressReadiness groups the organization's live endpoints by
+// whether their reported policy:egress:v1 capability allows the delivery layer
+// to include the egress section. Only an explicit "supported" state delivers;
+// every other state and endpoints without the capability are counted separately
+// so the console can explain a withheld policy instead of guessing.
+func (s *Store) CountEndpointEgressReadiness(ctx context.Context, orgID string) (inventory.EndpointEgressReadiness, error) {
+	var out inventory.EndpointEgressReadiness
+	err := s.pool.QueryRow(ctx, `
+WITH per_endpoint AS (
+  SELECT (
+    SELECT c->>'state'
+    FROM jsonb_array_elements(e.capabilities) c
+    WHERE lower(c->>'capability') = 'policy:egress:v1'
+    LIMIT 1
+  ) AS state
+  FROM endpoints e
+  WHERE e.organization_id = $1
+    AND e.status NOT IN ('revoked', 'uninstalling', 'uninstalled', 'uninstall_failed', 'uninstall_partial')
+)
+SELECT
+  count(*),
+  count(*) FILTER (WHERE lower(state) = 'supported'),
+  count(*) FILTER (WHERE lower(state) IN ('unsupported', 'permission_denied', 'failed', 'managed_override')),
+  count(*) FILTER (WHERE state IS NULL OR lower(state) NOT IN ('supported', 'unsupported', 'permission_denied', 'failed', 'managed_override'))
+FROM per_endpoint`, orgID).Scan(&out.Total, &out.Supported, &out.Unsupported, &out.PendingReview)
+	if err != nil {
+		return inventory.EndpointEgressReadiness{}, fmt.Errorf("统计端点出口能力: %w", err)
+	}
+	return out, nil
+}
+
 // mergeCapabilities replaces entries that share (agent_product, surface) with
 // the incoming report while retaining every other entry. When the incoming
 // report has no agent_product at all it is treated as legacy and returned
@@ -461,13 +528,24 @@ func mergeCapabilities(existing, incoming []inventory.Capability) []inventory.Ca
 	}
 	type surfaceKey struct{ product, surface string }
 	replaced := make(map[surfaceKey]struct{}, len(incoming))
+	reportedProduct := make(map[string]struct{}, len(incoming))
 	for _, c := range incoming {
 		replaced[surfaceKey{c.AgentProduct, c.Surface}] = struct{}{}
+		if c.AgentProduct != "" && c.Surface != "" {
+			reportedProduct[c.AgentProduct] = struct{}{}
+		}
 	}
 	out := make([]inventory.Capability, 0, len(existing)+len(incoming))
 	for _, c := range existing {
 		if _, ok := replaced[surfaceKey{c.AgentProduct, c.Surface}]; ok {
 			continue
+		}
+		// 能力探测超时产生的占位条目没有 surface；同一产品随后成功上报时
+		// 必须丢弃，否则旧占位会与真实结果并存。
+		if c.Surface == "" && c.AgentProduct != "" {
+			if _, ok := reportedProduct[c.AgentProduct]; ok {
+				continue
+			}
 		}
 		out = append(out, c)
 	}

@@ -1,6 +1,16 @@
 # Axivow 自托管部署
 
-本目录提供 Control Plane 的 Docker Compose 自托管骨架：`web`（静态控制台 + NGINX）、`api`（Backend API）、`postgres`（PostgreSQL 18）。首阶段不含 Gateway 服务；Skill 沙箱 runner 是独立 Linux 主机（gVisor `runsc`），不在此 Compose 中。
+本目录提供 Control Plane 的本地 Compose 部署定义：`web`（静态控制台 + NGINX）、`api`（Backend API 与 Agent gRPC）、`worker`（异步评估/审计/保留期等任务，与 api 共用镜像、切换入口）、`postgres`（PostgreSQL 18）。Gateway 是可选能力，通过独立的 `compose.gateway.yaml` 叠加启动；Skill 沙箱 runner 是独立 Linux 主机（gVisor `runsc`），不在此 Compose 中。
+
+## 端口
+
+| 服务 | 宿主机端口 | 说明 |
+| --- | --- | --- |
+| `web` | `8081` → 容器 `8080` | 控制台入口（NGINX）；本地为明文 HTTP，生产由 CLB/NGINX 终止 TLS |
+| `api` | `9443` | Agent gRPC（Bearer 令牌认证）；如直接对端点暴露，须在部署边界终止 TLS |
+| `api` | 不发布 `8080` | 管理 API 与 Agent 注册/Skill 上传只经 `web` 的 NGINX 反代 |
+| `postgres` | 不发布 | 仅 Compose 内部网络 `postgres:5432`，不映射宿主机端口（不存在 `5433` 映射）；本地排查用 `docker compose -p axivow exec postgres psql -U axivow` |
+| `gateway`（可选） | `8443` | 仅启用 `compose.gateway.yaml` 时存在；本地为明文 HTTP，生产须在网关前终止 TLS |
 
 ## 启动
 
@@ -10,6 +20,8 @@
 bash scripts/deploy-local.sh
 ```
 
+脚本使用 Compose 项目名 `axivow`（可用 `--project` 覆盖），因此命名卷为 `axivow_pgdata`、`axivow_release_uploads` 等；手动执行 `docker compose` 时请显式加 `-p axivow`，否则项目名会取目录名 `docker`，卷和容器名都会不同。
+
 如需同时打包全平台 Agent 制品、让控制台的一键安装命令立即可用：
 
 ```bash
@@ -18,6 +30,12 @@ bash scripts/deploy-local.sh --with-agent
 
 `--with-agent` 会构建 darwin/amd64、darwin/arm64、linux/amd64、linux/arm64、
 windows/amd64 并校验 `release-index.yaml` 中每个制品的 SHA-256。
+
+打包/导入 Agent 制品的前置依赖：
+
+- `--with-agent`：Go 1.26.10 工具链、`python3` + PyYAML（读写 `release-index.yaml`）、`zip`（Windows 制品）、`shasum`（或 `sha256sum`，用于摘要校验；`scripts/package-agent.sh` 直接调用 `shasum`，Linux 需要安装 perl 的 `shasum`）。
+- `--agent-bundle`：`tar`、`shasum`/`sha256sum`（存在 `PATH.sha256` 时先校验发布包，再逐个校验制品）。
+- 运行 `deploy-local.sh` 本身：Docker Engine、Compose v2、`openssl`、`curl`（健康检查）。
 
 也可以导入发布流水线产物：
 
@@ -41,10 +59,27 @@ cd deployments/docker
 cp secrets/postgres-password.example secrets/postgres-password
 # 填入自托管数据库密码（与 postgres 容器一致）
 openssl genpkey -algorithm ed25519 -out secrets/policy-signing-key.pem
-docker compose up -d --build
+docker compose -p axivow up -d --build
+# 健康检查走 NGINX 的 /api/ 反代；/healthz 会命中 SPA 回退并返回 200，不能作为探针
+curl -fsS http://localhost:8081/api/v1/health
 ```
 
-启动后首次访问 `http://localhost:8081`，用 `admin / 123456` 登录，首次登录强制改密。
+启动后首次访问 `http://localhost:8081`，用 `admin / 123456` 登录，首次登录强制改密（仅适用于全新数据卷；已有数据卷/本地联调账号见 `CLAUDE.local.md`，不要重置 admin）。
+
+> 本地 Compose 只提供明文 HTTP；`backend.yaml` 的 `session.cookies_secure` 因此为 `false`。生产必须启用 TLS（NGINX 或前端 CLB 终止）并改回 `true`，否则会话 Cookie 会以明文传输。
+
+## secret 权限（macOS / Linux 差异）
+
+API/Worker 容器以 distroless nonroot（uid `65532`）运行，secret 目录以 bind mount 只读挂载：
+
+- **macOS（Docker Desktop）**：bind mount 由虚拟机转发，宿主机属主/权限不会被容器直接套用，无需额外处理。
+- **Linux**：bind mount 保留宿主机属主。`deploy-local.sh` 生成 secret 后只在 Linux 上执行 `chown -R 65532:65532 deployments/docker/secrets`；若非 root 无法 chown，脚本会打印 `sudo chown -R 65532:65532 ...` 提示并继续，实际权限不足会在 API 启动/健康检查阶段暴露。
+- 手动部署或生产环境同样需要：
+
+  ```bash
+  sudo chown -R 65532:65532 deployments/docker/secrets
+  sudo chmod 600 deployments/docker/secrets/postgres-password deployments/docker/secrets/policy-signing-key.pem
+  ```
 
 ## 安装 Agent（一条命令）
 
@@ -119,12 +154,7 @@ irm https://<control-plane>/api/v1/install/agent.ps1 | iex
   证书可以使用与 CLB HTTPS 相同的域名证书（从证书服务下载 PEM 后放到 ECS）。
 - **secret 文件权限**：API/Worker 容器以 distroless nonroot（uid 65532）运行，
   Linux 上 bind mount 的 0600 文件如果属于部署用户，容器会读不到并启动失败。
-  首次部署时调整为容器用户可读：
-
-  ```bash
-  sudo chown -R 65532:65532 deployments/docker/secrets
-  sudo chmod 600 deployments/docker/secrets/*
-  ```
+  处理方式见上文“secret 权限（macOS / Linux 差异）”。
 
 - **健康检查**：HTTPS 监听用 `GET /api/v1/health`；9443 用 TCP 健康检查。
 - **ALB / 边缘终止 gRPC TLS**：当前安装脚本按后端 `grpc_tls.enabled` 决定是否
@@ -152,13 +182,39 @@ curl -fsSL http://<控制台地址>/api/v1/install/agent.sh | sudo sh -s -- --in
 - `secrets/` 以只读方式挂载：`secrets/policy-signing-key.pem`（ed25519 私钥 PEM）必须在首次启动前预置，进程无法在只读目录中自动生成；缺失会导致 API 启动失败。
 - 端口边界：`web` 发布 8081；`api` 的 8080 只在内网由 NGINX 反代（管理 API、Agent 注册与 Skill 上传同源）；`api` 发布 9443 作为 Agent gRPC 入口，使用每 Agent Bearer 令牌认证。如 9443 直接对端点暴露，须由部署边界终止 TLS。
 
+## Gateway（可选，独立 compose 文件）
+
+Gateway 不随默认 `compose.yaml` 启动；需要企业接入模型流量治理时，叠加 `compose.gateway.yaml`：
+
+```bash
+docker compose -p axivow -f deployments/docker/compose.yaml \
+  -f deployments/docker/compose.gateway.yaml --profile gateway up -d gateway
+```
+
+它使用部署专用配置 [`gateway.yaml`](gateway.yaml)（`controlPlane.baseURL` 为 Compose 网络内的 `http://api:8080`），并挂载与 api 相同的 `secrets/`。启动前必需：
+
+| 文件（`deployments/docker/secrets/`） | 用途 |
+| --- | --- |
+| `gateway-control-token` | 0600，高熵随机串；与 `backend.yaml` 的 `gateway.token_file` 一致 |
+| `policy-signing-key.pem` | 已由部署脚本生成；网关 `secrets.keyHMACFile` 与 Backend 共用 |
+| `bundle.pub` | 由 `policy-signing-key.pem` 导出的公钥：`openssl pkey -in secrets/policy-signing-key.pem -pubout -out secrets/bundle.pub` |
+| `gateway-kek`（可选） | 32 字节 KEK；仅在启用 Provider 凭证/捕获正文时，取消 `backend.yaml` 的 `gateway.kek_file` 注释并放置 |
+| 证书/私钥（可选） | 启用 `gateway.yaml` 的 `listen.tls` 时放到 `deployments/docker/tls/` 并挂载 |
+
+- 本地 Compose 的网关监听明文 HTTP `8443`，仅适合本机/受控内网；生产必须在网关前用 TLS 终止，或启用 `listen.tls` 并只读挂载证书。
+- 详细启动、健康检查、Bundle/LKG、凭证与 KEK 运维见 [`docs/operations/gateway-runbook.md`](../../docs/operations/gateway-runbook.md)。
+- 缺少上述 secret 时网关会启动失败或 `readyz` 持续 503（无 Bundle），不要把它当作 Gateway 已可用。
+
 ## 校验
 
 ```bash
-docker compose config --quiet   # 校验 Compose 语法
+docker compose -p axivow -f deployments/docker/compose.yaml config --quiet
+docker compose -p axivow -f deployments/docker/compose.yaml -f deployments/docker/compose.gateway.yaml --profile gateway config --quiet
 ```
 
 ## 说明
 
+- 本地 Compose 只提供明文 HTTP（控制台 `http://localhost:8081`，可选网关 `http://localhost:8443`）；生产必须启用 TLS 并在 `backend.yaml` 中恢复 `session.cookies_secure: true`。
 - 生产部署的 TLS 终止、镜像 digest 锁定、备份/升级/回滚与迁移，按 `docs/architecture/deployment.md` 在发布前完成。
 - 端点 Agent 是原生安装程序（macOS/Windows/Linux），不在容器内运行。
+- Gateway 是可选能力，使用独立的 `compose.gateway.yaml`；默认 Control Plane 不依赖它。

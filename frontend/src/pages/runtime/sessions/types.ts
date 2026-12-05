@@ -1,3 +1,4 @@
+import { getIntl } from '@umijs/max';
 import type { RuntimeSession } from '@/services/axivow/runtime';
 
 /**
@@ -18,11 +19,7 @@ export type SessionViewKey =
 
 export type SessionFidelity = 'L1' | 'L2' | 'L3';
 
-export type SessionTrust =
-  | 'trusted'
-  | 'untrusted'
-  | 'unknown'
-  | 'not-required';
+export type SessionTrust = 'trusted' | 'untrusted' | 'unknown' | 'not-required';
 
 export type SessionRange = '1h' | '24h' | '7d' | '30d';
 
@@ -61,9 +58,19 @@ export type SessionPage = {
   retention?: { from?: string; to?: string };
 };
 
+export type SessionEndpointCount = {
+  endpoint_id: string;
+  approx_total: number;
+  approx_active: number;
+  approx_ended: number;
+  approx_risky: number;
+  approx_coverage_gaps: number;
+};
+
 export type SessionSummary = {
   approx_total: number;
   approx_active: number;
+  approx_ended?: number;
   approx_risky: number;
   approx_coverage_gaps: number;
   online_endpoints: number;
@@ -71,6 +78,8 @@ export type SessionSummary = {
   as_of: string;
   count_precision: 'approx' | 'exact';
   query_id?: string;
+  /** 同一筛选快照按终端分组的计数；旧后端可能不返回。 */
+  endpoint_counts?: SessionEndpointCount[];
 };
 
 export type NewSessionCount = {
@@ -83,6 +92,9 @@ export type SessionQuery = {
   page: number;
   pageSize: SessionPageSize;
   range: SessionRange;
+  /** 自定义时间窗口（ISO）；提供时优先于 `range` 推导的窗口。 */
+  from?: string;
+  to?: string;
   asOf?: string;
   endpointId?: string;
   agentProduct?: string;
@@ -100,12 +112,31 @@ export type SessionWorkspaceProps = {
   initialView?: SessionViewKey;
 };
 
-export const RANGE_LABELS: Record<SessionRange, string> = {
-  '1h': '最近 1 小时',
-  '24h': '最近 24 小时',
-  '7d': '最近 7 天',
-  '30d': '最近 30 天',
+const RANGE_LABEL_MESSAGES: Record<
+  SessionRange,
+  { id: string; defaultMessage: string }
+> = {
+  '1h': {
+    id: 'pages.runtime.sessions.types.range.1h',
+    defaultMessage: '最近 1 小时',
+  },
+  '24h': {
+    id: 'pages.runtime.sessions.types.range.24h',
+    defaultMessage: '最近 24 小时',
+  },
+  '7d': {
+    id: 'pages.runtime.sessions.types.range.7d',
+    defaultMessage: '最近 7 天',
+  },
+  '30d': {
+    id: 'pages.runtime.sessions.types.range.30d',
+    defaultMessage: '最近 30 天',
+  },
 };
+
+export function rangeLabel(range: SessionRange): string {
+  return getIntl().formatMessage(RANGE_LABEL_MESSAGES[range]);
+}
 
 export function rangeToWindow(range: SessionRange, asOf = new Date()) {
   const hours: Record<SessionRange, number> = {

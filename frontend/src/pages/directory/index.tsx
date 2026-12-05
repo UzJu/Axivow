@@ -1,27 +1,29 @@
 import {
   ApartmentOutlined,
-  BranchesOutlined,
-  DesktopOutlined,
+  EllipsisOutlined,
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
-import { useModel } from '@umijs/max';
+import { getIntl, useIntl, useModel } from '@umijs/max';
 import {
   Alert,
   App,
   Breadcrumb,
   Button,
+  Descriptions,
+  Dropdown,
+  Empty,
   Form,
   Input,
   Modal,
   Radio,
+  Segmented,
   Space,
   Spin,
   Table,
   Tabs,
-  Tag,
   Tree,
   TreeSelect,
   Typography,
@@ -39,9 +41,9 @@ import {
   deleteDepartment,
   listDepartments,
   updateDepartment,
-  updateEndpointOwnership,
 } from '@/services/axivow/departments';
 import {
+  type EndpointDepartmentRef,
   type EndpointRow,
   listEndpointsPage,
 } from '@/services/axivow/inventory';
@@ -59,14 +61,26 @@ import './style.less';
 
 const PAGE_SIZE = 10;
 
-const statusLabels: Record<string, string> = {
-  online: '在线',
-  offline: '离线',
-  revoked: '已撤销',
-  uninstalling: '卸载中',
-  upgrading: '升级中',
-  upgrade_failed: '升级失败',
-  rollback: '回滚中',
+const statusLabels: Record<string, { id: string; defaultMessage: string }> = {
+  online: { id: 'pages.directory.status.online', defaultMessage: '在线' },
+  offline: { id: 'pages.directory.status.offline', defaultMessage: '离线' },
+  revoked: { id: 'pages.directory.status.revoked', defaultMessage: '已撤销' },
+  uninstalling: {
+    id: 'pages.directory.status.uninstalling',
+    defaultMessage: '卸载中',
+  },
+  upgrading: {
+    id: 'pages.directory.status.upgrading',
+    defaultMessage: '升级中',
+  },
+  upgrade_failed: {
+    id: 'pages.directory.status.upgradeFailed',
+    defaultMessage: '升级失败',
+  },
+  rollback: {
+    id: 'pages.directory.status.rollback',
+    defaultMessage: '回滚中',
+  },
 };
 
 const osLabels: Record<string, string> = {
@@ -76,7 +90,8 @@ const osLabels: Record<string, string> = {
 };
 
 function statusLabel(status: string) {
-  return statusLabels[status] ?? status;
+  const descriptor = statusLabels[status];
+  return descriptor ? getIntl().formatMessage(descriptor) : status;
 }
 
 function highlight(text: string, query: string) {
@@ -99,12 +114,28 @@ function sortByPath(departments: Department[]) {
   );
 }
 
+function departmentRefLabel(
+  department: EndpointDepartmentRef | null | undefined,
+) {
+  if (!department) {
+    return getIntl().formatMessage({
+      id: 'pages.directory.department.unassigned',
+      defaultMessage: '未归属',
+    });
+  }
+  const path = department.path ?? [];
+  return path.length
+    ? path.map((node) => node.name).join(' / ')
+    : department.name;
+}
+
 function toTreeData(
   nodes: ReturnType<typeof buildTree>,
   visible: Set<string> | null,
   query: string,
   onAddChild: ((departmentId: string) => void) | null,
 ): TreeDataNode[] {
+  const intl = getIntl();
   return filterTree(nodes, visible).map((node) => ({
     key: node.id,
     title: (
@@ -112,8 +143,14 @@ function toTreeData(
         <span className="directory-tree-name">
           {highlight(node.name, query)}
         </span>
-        <span className="directory-tree-count" title="含子部门终端数">
-          {node.total_endpoint_count}
+        <span className="directory-tree-count">
+          {intl.formatMessage(
+            {
+              id: 'pages.directory.tree.count',
+              defaultMessage: '含下级 {count} 台',
+            },
+            { count: node.total_endpoint_count },
+          )}
         </span>
         {onAddChild ? (
           <Button
@@ -121,8 +158,17 @@ function toTreeData(
             size="small"
             className="directory-tree-add"
             icon={<PlusOutlined />}
-            aria-label={`在「${node.name}」下添加子部门`}
-            title="添加子部门"
+            aria-label={intl.formatMessage(
+              {
+                id: 'pages.directory.tree.addChildAria',
+                defaultMessage: '在「{name}」下添加子部门',
+              },
+              { name: node.name },
+            )}
+            title={intl.formatMessage({
+              id: 'pages.directory.tree.addChild',
+              defaultMessage: '添加子部门',
+            })}
             onClick={(event) => {
               event.stopPropagation();
               onAddChild(node.id);
@@ -157,8 +203,16 @@ function toSelectData(
 }
 
 function OwnerText({ endpoint }: { endpoint: EndpointRow }) {
+  const intl = useIntl();
   if (!endpoint.owner?.name) {
-    return <Typography.Text type="secondary">未登记</Typography.Text>;
+    return (
+      <Typography.Text type="secondary">
+        {intl.formatMessage({
+          id: 'pages.directory.owner.notRegistered',
+          defaultMessage: '未登记',
+        })}
+      </Typography.Text>
+    );
   }
   return (
     <div className="directory-owner">
@@ -172,108 +226,188 @@ function OwnerText({ endpoint }: { endpoint: EndpointRow }) {
   );
 }
 
+function DepartmentText({
+  department,
+  onLocate,
+}: {
+  department: EndpointDepartmentRef | null | undefined;
+  onLocate?: (departmentId: string) => void;
+}) {
+  if (!department) {
+    return (
+      <Typography.Text type="secondary">
+        {getIntl().formatMessage({
+          id: 'pages.directory.department.unassigned',
+          defaultMessage: '未归属',
+        })}
+      </Typography.Text>
+    );
+  }
+  const label = departmentRefLabel(department);
+  if (!onLocate) return <span>{label}</span>;
+  return (
+    <Button
+      type="link"
+      size="small"
+      className="directory-dept-link"
+      onClick={() => onLocate(department.id)}
+    >
+      {label}
+    </Button>
+  );
+}
+
 function Pager({ list }: { list: PagedListState<EndpointRow> }) {
   return (
     <PagedFooter list={list} pageSize={PAGE_SIZE} style={{ marginTop: 12 }} />
   );
 }
 
-function DirectEndpointsSection({
-  department,
-  canUpdate,
-  onChanged,
-}: {
-  department: Department;
+function endpointColumns(options: {
+  intl: ReturnType<typeof useIntl>;
   canUpdate: boolean;
-  onChanged: () => void;
-}) {
-  const { message } = App.useApp();
-  const [removing, setRemoving] = useState<string | null>(null);
-  const list = usePagedList<EndpointRow>({
-    key: department.id,
-    fetcher: (cursor) =>
-      listEndpointsPage({
-        cursor,
-        limit: PAGE_SIZE,
-        department_id: department.id,
-        include_descendants: false,
-      }),
-  });
-
-  const removeFromDepartment = async (endpoint: EndpointRow) => {
-    setRemoving(endpoint.id);
-    try {
-      await updateEndpointOwnership(endpoint.id, { department_id: null });
-      message.success(`已将 ${endpoint.hostname} 置为未归属`);
-      list.reload();
-      onChanged();
-    } catch (error) {
-      message.error(apiErrorMessage(error, '移出部门失败'));
-    } finally {
-      setRemoving(null);
-    }
-  };
-
+  showDepartment: boolean;
+  onLocate?: (departmentId: string) => void;
+  onAdjust: (endpoint: EndpointRow) => void;
+}): TableColumnsType<EndpointRow> {
+  const { intl, canUpdate, showDepartment, onLocate, onAdjust } = options;
   const columns: TableColumnsType<EndpointRow> = [
     {
-      title: '终端电脑',
+      title: intl.formatMessage({
+        id: 'pages.directory.column.hostname',
+        defaultMessage: '终端',
+      }),
       dataIndex: 'hostname',
       width: 170,
-      render: (_: unknown, row: EndpointRow) => row.hostname,
+      ellipsis: true,
     },
     {
-      title: '用户名',
+      title: intl.formatMessage({
+        id: 'pages.directory.column.owner',
+        defaultMessage: '用户名',
+      }),
       width: 150,
       render: (_: unknown, row: EndpointRow) => <OwnerText endpoint={row} />,
     },
+  ];
+  if (showDepartment) {
+    columns.push({
+      title: intl.formatMessage({
+        id: 'pages.directory.column.department',
+        defaultMessage: '归属部门',
+      }),
+      width: 200,
+      ellipsis: true,
+      render: (_: unknown, row: EndpointRow) => (
+        <DepartmentText department={row.department} onLocate={onLocate} />
+      ),
+    });
+  }
+  columns.push(
     {
-      title: '系统',
-      width: 140,
+      title: intl.formatMessage({
+        id: 'pages.directory.column.os',
+        defaultMessage: '系统',
+      }),
+      width: 130,
       render: (_: unknown, row: EndpointRow) =>
         `${osLabels[row.os] ?? row.os} ${row.architecture}`,
     },
     {
-      title: '状态',
+      title: intl.formatMessage({
+        id: 'pages.directory.column.status',
+        defaultMessage: '在线状态',
+      }),
       width: 100,
       render: (_: unknown, row: EndpointRow) => statusLabel(row.status),
     },
     {
-      title: 'Agent 版本',
+      title: intl.formatMessage({
+        id: 'pages.directory.column.agentVersion',
+        defaultMessage: 'Agent 版本',
+      }),
       width: 110,
       render: (_: unknown, row: EndpointRow) =>
         row.agent_version ? `v${row.agent_version}` : '—',
     },
-    ...(canUpdate
-      ? [
-          {
-            title: '操作',
-            width: 100,
-            render: (_: unknown, row: EndpointRow) => (
-              <Button
-                type="link"
-                size="small"
-                loading={removing === row.id}
-                onClick={() => void removeFromDepartment(row)}
-              >
-                移出部门
-              </Button>
-            ),
-          },
-        ]
-      : []),
-  ];
+  );
+  if (canUpdate) {
+    columns.push({
+      title: intl.formatMessage({
+        id: 'pages.directory.column.actions',
+        defaultMessage: '操作',
+      }),
+      width: 100,
+      render: (_: unknown, row: EndpointRow) => (
+        <Button type="link" size="small" onClick={() => onAdjust(row)}>
+          {intl.formatMessage({
+            id: 'pages.directory.action.adjust',
+            defaultMessage: '调整归属',
+          })}
+        </Button>
+      ),
+    });
+  }
+  return columns;
+}
+
+type AssignState = {
+  ids: string[];
+  current?: EndpointDepartmentRef | null;
+};
+
+function EndpointTable({
+  list,
+  canUpdate,
+  showDepartment,
+  onLocate,
+  onAdjust,
+  emptyText,
+  selectedIds,
+  onSelectionChange,
+}: {
+  list: PagedListState<EndpointRow>;
+  canUpdate: boolean;
+  showDepartment: boolean;
+  onLocate?: (departmentId: string) => void;
+  onAdjust: (endpoint: EndpointRow) => void;
+  emptyText: string;
+  selectedIds: string[];
+  onSelectionChange: (ids: string[]) => void;
+}) {
+  const intl = useIntl();
+  const columns = endpointColumns({
+    intl,
+    canUpdate,
+    showDepartment,
+    onLocate,
+    onAdjust,
+  });
 
   return (
-    <div>
+    <>
       {list.error ? (
         <Alert
           type="warning"
           showIcon
-          title="直接归属终端加载失败"
-          description={`${list.error}。当前表格不完整，不代表该部门没有终端。`}
+          className="directory-alert"
+          title={intl.formatMessage({
+            id: 'pages.directory.endpoints.loadFailed',
+            defaultMessage: '终端加载失败',
+          })}
+          description={intl.formatMessage(
+            {
+              id: 'pages.directory.endpoints.loadFailedDesc',
+              defaultMessage: '{error}。当前表格不完整，不代表没有终端。',
+            },
+            { error: list.error },
+          )}
           action={
             <Button size="small" onClick={list.reload}>
-              重试
+              {intl.formatMessage({
+                id: 'common.action.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
@@ -285,16 +419,167 @@ function DirectEndpointsSection({
         columns={columns}
         dataSource={list.items}
         pagination={false}
+        rowSelection={
+          canUpdate
+            ? {
+                selectedRowKeys: selectedIds,
+                preserveSelectedRowKeys: true,
+                onChange: (keys) => onSelectionChange(keys.map(String)),
+              }
+            : undefined
+        }
         locale={{
-          emptyText: list.error
-            ? '终端数据未加载'
-            : list.loading
-              ? '加载中'
-              : '该部门还没有直接归属的终端',
+          emptyText: list.error ? (
+            intl.formatMessage({
+              id: 'pages.directory.endpoints.dataNotLoaded',
+              defaultMessage: '终端数据未加载',
+            })
+          ) : list.loading ? (
+            intl.formatMessage({
+              id: 'common.status.loading',
+              defaultMessage: '加载中',
+            })
+          ) : (
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={emptyText}
+            />
+          ),
         }}
-        scroll={{ x: 760 }}
+        scroll={{ x: 900 }}
       />
       <Pager list={list} />
+    </>
+  );
+}
+
+type EndpointScope = 'descendants' | 'direct';
+
+function DepartmentEndpointsSection({
+  department,
+  departments,
+  canUpdate,
+  onChanged,
+  onLocate,
+}: {
+  department: Department;
+  departments: Department[];
+  canUpdate: boolean;
+  onChanged: () => void;
+  onLocate: (departmentId: string) => void;
+}) {
+  const intl = useIntl();
+  const [scope, setScope] = useState<EndpointScope>('descendants');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [assign, setAssign] = useState<AssignState | null>(null);
+
+  const list = usePagedList<EndpointRow>({
+    key: `${department.id}:${scope}`,
+    fetcher: (cursor) =>
+      listEndpointsPage({
+        cursor,
+        limit: PAGE_SIZE,
+        department_id: department.id,
+        include_descendants: scope === 'descendants',
+      }),
+  });
+
+  const changeScope = (value: string | number) => {
+    setScope(value as EndpointScope);
+    setSelectedIds([]);
+  };
+
+  const emptyText =
+    scope === 'descendants'
+      ? intl.formatMessage({
+          id: 'pages.directory.endpoints.emptyTotal',
+          defaultMessage: '该部门及其子部门都没有终端',
+        })
+      : intl.formatMessage({
+          id: 'pages.directory.endpoints.empty',
+          defaultMessage: '该部门没有直接归属的终端',
+        });
+
+  return (
+    <div>
+      <div className="directory-endpoint-toolbar">
+        <Segmented
+          size="small"
+          value={scope}
+          onChange={changeScope}
+          options={[
+            {
+              value: 'descendants',
+              label: intl.formatMessage(
+                {
+                  id: 'pages.directory.scope.descendants',
+                  defaultMessage: '含下级 {count}',
+                },
+                { count: department.total_endpoint_count },
+              ),
+            },
+            {
+              value: 'direct',
+              label: intl.formatMessage(
+                {
+                  id: 'pages.directory.scope.direct',
+                  defaultMessage: '仅本部门 {count}',
+                },
+                { count: department.direct_endpoint_count },
+              ),
+            },
+          ]}
+        />
+        {selectedIds.length > 0 ? (
+          <Space size={8}>
+            <Typography.Text type="secondary">
+              {intl.formatMessage(
+                {
+                  id: 'pages.directory.batch.selected',
+                  defaultMessage: '已选 {count} 台',
+                },
+                { count: selectedIds.length },
+              )}
+            </Typography.Text>
+            <Button
+              size="small"
+              type="primary"
+              onClick={() => setAssign({ ids: selectedIds })}
+            >
+              {intl.formatMessage({
+                id: 'pages.directory.batch.adjust',
+                defaultMessage: '调整归属',
+              })}
+            </Button>
+          </Space>
+        ) : null}
+      </div>
+      <EndpointTable
+        list={list}
+        canUpdate={canUpdate}
+        showDepartment
+        onLocate={onLocate}
+        onAdjust={(endpoint) =>
+          setAssign({
+            ids: [endpoint.id],
+            current: endpoint.department ?? null,
+          })
+        }
+        emptyText={emptyText}
+        selectedIds={selectedIds}
+        onSelectionChange={setSelectedIds}
+      />
+      <AssignDepartmentModal
+        open={assign !== null}
+        endpointIds={assign?.ids ?? []}
+        currentDepartment={assign?.current}
+        departments={departments}
+        onClose={() => setAssign(null)}
+        onAssigned={() => {
+          list.reload();
+          onChanged();
+        }}
+      />
     </div>
   );
 }
@@ -310,135 +595,105 @@ function UnassignedView({
   canUpdate: boolean;
   onChanged: () => void;
 }) {
-  const [assignIds, setAssignIds] = useState<string[] | null>(null);
+  const intl = useIntl();
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [assign, setAssign] = useState<AssignState | null>(null);
   const list = usePagedList<EndpointRow>({
     key: 'unassigned',
     fetcher: (cursor) =>
       listEndpointsPage({ cursor, limit: PAGE_SIZE, unassigned: true }),
   });
 
-  const columns: TableColumnsType<EndpointRow> = [
-    {
-      title: '终端电脑',
-      dataIndex: 'hostname',
-      width: 170,
-    },
-    {
-      title: '用户名',
-      width: 150,
-      render: (_: unknown, row: EndpointRow) => <OwnerText endpoint={row} />,
-    },
-    {
-      title: '系统',
-      width: 140,
-      render: (_: unknown, row: EndpointRow) =>
-        `${osLabels[row.os] ?? row.os} ${row.architecture}`,
-    },
-    {
-      title: '状态',
-      width: 100,
-      render: (_: unknown, row: EndpointRow) => statusLabel(row.status),
-    },
-    {
-      title: 'Agent 版本',
-      width: 110,
-      render: (_: unknown, row: EndpointRow) =>
-        row.agent_version ? `v${row.agent_version}` : '—',
-    },
-    ...(canUpdate
-      ? [
-          {
-            title: '操作',
-            width: 90,
-            render: (_: unknown, row: EndpointRow) => (
-              <Button
-                type="link"
-                size="small"
-                onClick={() => setAssignIds([row.id])}
-              >
-                指派
-              </Button>
-            ),
-          },
-        ]
-      : []),
-  ];
-
   return (
     <div>
       <div className="directory-detail-head">
         <Breadcrumb
-          items={[{ title: '组织目录' }, { title: '未归属终端' }]}
+          items={[
+            {
+              title: intl.formatMessage({
+                id: 'pages.directory.title',
+                defaultMessage: '组织目录',
+              }),
+            },
+            {
+              title: intl.formatMessage({
+                id: 'pages.directory.unassigned.title',
+                defaultMessage: '未归属终端',
+              }),
+            },
+          ]}
         />
         <div className="directory-detail-title-row">
           <div className="directory-detail-title">
             <WarningOutlined />
-            <h2>未归属终端</h2>
-            <Tag color="orange">需要处理</Tag>
+            <h2>
+              {intl.formatMessage({
+                id: 'pages.directory.unassigned.title',
+                defaultMessage: '未归属终端',
+              })}
+            </h2>
           </div>
-          {canUpdate ? (
-            <Button
-              type="primary"
-              disabled={list.items.length === 0}
-              onClick={() => setAssignIds(list.items.map((item) => item.id))}
-            >
-              批量指派当前页
-            </Button>
+          {selectedIds.length > 0 ? (
+            <Space size={8}>
+              <Typography.Text type="secondary">
+                {intl.formatMessage(
+                  {
+                    id: 'pages.directory.batch.selected',
+                    defaultMessage: '已选 {count} 台',
+                  },
+                  { count: selectedIds.length },
+                )}
+              </Typography.Text>
+              <Button
+                size="small"
+                type="primary"
+                onClick={() => setAssign({ ids: selectedIds })}
+              >
+                {intl.formatMessage({
+                  id: 'pages.directory.batch.adjust',
+                  defaultMessage: '调整归属',
+                })}
+              </Button>
+            </Space>
           ) : null}
         </div>
+        <Typography.Text type="secondary">
+          {intl.formatMessage(
+            {
+              id: 'pages.directory.unassigned.countLine',
+              defaultMessage: '共 {count} 台未归属终端',
+            },
+            { count: unassignedCount },
+          )}
+          {intl.formatMessage({
+            id: 'pages.directory.unassigned.hint',
+            defaultMessage:
+              '。未归属终端不出现在部门视图中，指派后即可按部门筛选。',
+          })}
+        </Typography.Text>
       </div>
-      <Alert
-        type="warning"
-        showIcon
-        className="directory-alert"
-        title={`${unassignedCount} 台终端还没有部门归属`}
-        description="未归属终端不会被任何部门视图包含，也不会自动进入发布范围；请显式指派或保持可见。"
-      />
-      <div className="directory-stats">
-        <div className="directory-stat">
-          <span>未归属终端</span>
-          <b>{unassignedCount}</b>
-        </div>
-        <div className="directory-stat">
-          <span>部门数</span>
-          <b>{departments.length}</b>
-        </div>
-      </div>
-      {list.error ? (
-        <Alert
-          type="warning"
-          showIcon
-          title="未归属终端加载失败"
-          description={`${list.error}。当前列表不完整，不代表没有未归属终端。`}
-          action={
-            <Button size="small" onClick={list.reload}>
-              重试
-            </Button>
+      <div className="directory-detail-body">
+        <EndpointTable
+          list={list}
+          canUpdate={canUpdate}
+          showDepartment={false}
+          onAdjust={(endpoint) =>
+            setAssign({ ids: [endpoint.id], current: null })
           }
+          emptyText={intl.formatMessage({
+            id: 'pages.directory.unassigned.empty',
+            defaultMessage: '全部终端都已归属',
+          })}
+          selectedIds={selectedIds}
+          onSelectionChange={setSelectedIds}
         />
-      ) : null}
-      <Table<EndpointRow>
-        rowKey="id"
-        size="small"
-        loading={list.loading}
-        columns={columns}
-        dataSource={list.items}
-        pagination={false}
-        locale={{
-          emptyText: list.error
-            ? '终端数据未加载'
-            : list.loading
-              ? '加载中'
-              : '全部终端都已归属',
-        }}
-        scroll={{ x: 720 }}
-      />
-      <Pager list={list} />
+      </div>
       <AssignDepartmentModal
-        open={assignIds !== null}
-        endpointIds={assignIds ?? []}
+        open={assign !== null}
+        endpointIds={assign?.ids ?? []}
+        currentDepartment={assign?.current}
         departments={departments}
-        onClose={() => setAssignIds(null)}
+        onClose={() => setAssign(null)}
         onAssigned={() => {
           list.reload();
           onChanged();
@@ -467,6 +722,7 @@ function DepartmentFormModal({
   onClose: () => void;
   onSaved: (department: Department) => void;
 }) {
+  const intl = useIntl();
   const { message } = App.useApp();
   const [form] = Form.useForm<{
     name?: string;
@@ -480,12 +736,34 @@ function DepartmentFormModal({
 
   const title =
     mode === 'create'
-      ? '新建部门'
+      ? intl.formatMessage({
+          id: 'pages.directory.form.createTitle',
+          defaultMessage: '新建部门',
+        })
       : mode === 'rename'
-        ? '重命名部门'
-        : '移动部门';
+        ? intl.formatMessage({
+            id: 'pages.directory.form.renameTitle',
+            defaultMessage: '重命名部门',
+          })
+        : intl.formatMessage({
+            id: 'pages.directory.form.moveTitle',
+            defaultMessage: '移动部门',
+          });
   const okText =
-    mode === 'create' ? '创建部门' : mode === 'rename' ? '保存' : '确认移动';
+    mode === 'create'
+      ? intl.formatMessage({
+          id: 'pages.directory.form.createOk',
+          defaultMessage: '创建部门',
+        })
+      : mode === 'rename'
+        ? intl.formatMessage({
+            id: 'common.action.save',
+            defaultMessage: '保存',
+          })
+        : intl.formatMessage({
+            id: 'pages.directory.form.moveOk',
+            defaultMessage: '确认移动',
+          });
 
   const disabledIds = useMemo(() => {
     if (mode !== 'move' || !current) return new Set<string>();
@@ -500,13 +778,36 @@ function DepartmentFormModal({
   const parent = departments.find((item) => item.id === parentId);
   const previewName =
     mode === 'create'
-      ? name || '新部门'
+      ? name ||
+        intl.formatMessage({
+          id: 'pages.directory.form.newDepartment',
+          defaultMessage: '新部门',
+        })
       : mode === 'rename'
-        ? name || current?.name || '部门'
-        : current?.name || '部门';
+        ? name ||
+          current?.name ||
+          intl.formatMessage({
+            id: 'pages.directory.form.department',
+            defaultMessage: '部门',
+          })
+        : current?.name ||
+          intl.formatMessage({
+            id: 'pages.directory.form.department',
+            defaultMessage: '部门',
+          });
   const preview = parent
     ? `${pathLabel(parent)} / ${previewName}`
     : previewName;
+  const moveTarget =
+    mode === 'move' && !parent
+      ? intl.formatMessage(
+          {
+            id: 'pages.directory.form.rootPreview',
+            defaultMessage: '{name}（一级部门）',
+          },
+          { name: previewName },
+        )
+      : preview;
 
   const initialValues =
     mode === 'rename'
@@ -528,23 +829,49 @@ function DepartmentFormModal({
           name: (name ?? '').trim(),
           parent_id: parentId ?? null,
         });
-        message.success(`已创建部门「${pathLabel(created)}」`);
+        message.success(
+          intl.formatMessage(
+            {
+              id: 'pages.directory.form.created',
+              defaultMessage: '已创建部门「{path}」',
+            },
+            { path: pathLabel(created) },
+          ),
+        );
         onSaved(created);
       } else if (mode === 'rename' && current) {
         const updated = await updateDepartment(current.id, {
           name: (name ?? '').trim(),
         });
-        message.success('部门名称已更新');
+        message.success(
+          intl.formatMessage({
+            id: 'pages.directory.form.renamed',
+            defaultMessage: '部门名称已更新',
+          }),
+        );
         onSaved(updated);
       } else if (mode === 'move' && current) {
         const updated = await updateDepartment(current.id, {
           parent_id: parentId ?? null,
         });
-        message.success('部门已移动；终端随部门移动，策略与发布引用不变');
+        message.success(
+          intl.formatMessage({
+            id: 'pages.directory.form.moved',
+            defaultMessage: '部门已移动；终端随部门移动，策略与发布引用不变',
+          }),
+        );
         onSaved(updated);
       }
     } catch (caught) {
-      setError(apiErrorMessage(caught, '保存部门失败'));
+      setError(
+        apiErrorMessage(
+          caught,
+          intl.formatMessage({
+            id: 'pages.directory.form.saveFailed',
+            defaultMessage: '保存部门失败',
+          }),
+        ),
+      );
     } finally {
       setSubmitting(false);
     }
@@ -555,7 +882,10 @@ function DepartmentFormModal({
       open={open}
       title={title}
       okText={okText}
-      cancelText="取消"
+      cancelText={intl.formatMessage({
+        id: 'common.action.cancel',
+        defaultMessage: '取消',
+      })}
       confirmLoading={submitting}
       destroyOnHidden
       onCancel={() => {
@@ -563,12 +893,29 @@ function DepartmentFormModal({
       }}
       onOk={() => void form.submit()}
     >
-      {mode === 'move' ? (
-        <Alert
-          type="info"
-          showIcon
-          className="directory-alert"
-          title="部门内终端会随部门移动；策略、发布计划和注册码引用不变。"
+      {mode === 'move' && current ? (
+        <Descriptions
+          size="small"
+          column={1}
+          style={{ marginBottom: 16 }}
+          items={[
+            {
+              key: 'origin',
+              label: intl.formatMessage({
+                id: 'pages.directory.move.origin',
+                defaultMessage: '原路径',
+              }),
+              children: pathLabel(current),
+            },
+            {
+              key: 'target',
+              label: intl.formatMessage({
+                id: 'pages.directory.move.target',
+                defaultMessage: '目标路径',
+              }),
+              children: moveTarget,
+            },
+          ]}
         />
       ) : null}
       {error ? (
@@ -576,7 +923,10 @@ function DepartmentFormModal({
           type="error"
           showIcon
           className="directory-alert"
-          title="保存失败"
+          title={intl.formatMessage({
+            id: 'pages.directory.form.saveFailedTitle',
+            defaultMessage: '保存失败',
+          })}
           description={error}
         />
       ) : null}
@@ -587,9 +937,27 @@ function DepartmentFormModal({
         onFinish={() => void submit()}
       >
         {mode === 'create' || mode === 'move' ? (
-          <Form.Item label="上级部门" name="parent_id">
+          <Form.Item
+            label={intl.formatMessage({
+              id: 'pages.directory.form.parentLabel',
+              defaultMessage: '上级部门',
+            })}
+            name="parent_id"
+            extra={
+              mode === 'move'
+                ? intl.formatMessage({
+                    id: 'pages.directory.form.moveHint',
+                    defaultMessage:
+                      '部门内终端会随部门移动；策略、发布计划和注册码引用不变。',
+                  })
+                : undefined
+            }
+          >
             <TreeSelect
-              aria-label="上级部门"
+              aria-label={intl.formatMessage({
+                id: 'pages.directory.form.parentLabel',
+                defaultMessage: '上级部门',
+              })}
               allowClear
               showSearch={{
                 filterTreeNode: (inputValue, node) =>
@@ -600,31 +968,67 @@ function DepartmentFormModal({
               treeDefaultExpandAll
               treeData={treeData}
               placeholder={
-                mode === 'create' ? '无（一级部门）' : '移到一级部门'
+                mode === 'create'
+                  ? intl.formatMessage({
+                      id: 'pages.directory.form.rootPlaceholder',
+                      defaultMessage: '无（一级部门）',
+                    })
+                  : intl.formatMessage({
+                      id: 'pages.directory.form.moveToRootPlaceholder',
+                      defaultMessage: '移到一级部门',
+                    })
               }
             />
           </Form.Item>
         ) : null}
         {mode !== 'move' ? (
           <Form.Item
-            label="部门名称"
+            label={intl.formatMessage({
+              id: 'pages.directory.form.nameLabel',
+              defaultMessage: '部门名称',
+            })}
             name="name"
             rules={[
-              { required: true, message: '请输入部门名称' },
-              { max: 64, message: '名称不能超过 64 个字符' },
+              {
+                required: true,
+                message: intl.formatMessage({
+                  id: 'pages.directory.form.nameRequired',
+                  defaultMessage: '请输入部门名称',
+                }),
+              },
+              {
+                max: 64,
+                message: intl.formatMessage({
+                  id: 'pages.directory.form.nameTooLong',
+                  defaultMessage: '名称不能超过 64 个字符',
+                }),
+              },
             ]}
           >
             <Input
-              aria-label="部门名称"
-              placeholder="例如：平台组"
+              aria-label={intl.formatMessage({
+                id: 'pages.directory.form.nameLabel',
+                defaultMessage: '部门名称',
+              })}
+              placeholder={intl.formatMessage({
+                id: 'pages.directory.form.namePlaceholder',
+                defaultMessage: '例如：平台组',
+              })}
               maxLength={64}
               autoComplete="off"
             />
           </Form.Item>
         ) : null}
-        <Form.Item label="路径预览">
-          <div className="directory-path-preview">{preview}</div>
-        </Form.Item>
+        {mode !== 'move' ? (
+          <Form.Item
+            label={intl.formatMessage({
+              id: 'pages.directory.form.pathPreview',
+              defaultMessage: '路径预览',
+            })}
+          >
+            <div className="directory-path-preview">{preview}</div>
+          </Form.Item>
+        ) : null}
       </Form>
     </Modal>
   );
@@ -645,8 +1049,10 @@ function DeleteDepartmentModal({
   onClose: () => void;
   onDeleted: (department: Department) => void;
 }) {
+  const intl = useIntl();
   const { message } = App.useApp();
-  const [strategy, setStrategy] = useState<DepartmentDeleteStrategy>('unassign');
+  const [strategy, setStrategy] =
+    useState<DepartmentDeleteStrategy>('unassign');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -664,10 +1070,26 @@ function DeleteDepartmentModal({
     setError('');
     try {
       await deleteDepartment(department.id, strategy);
-      message.success(`已删除部门「${pathLabel(department)}」`);
+      message.success(
+        intl.formatMessage(
+          {
+            id: 'pages.directory.delete.deleted',
+            defaultMessage: '已删除部门「{path}」',
+          },
+          { path: pathLabel(department) },
+        ),
+      );
       onDeleted(department);
     } catch (caught) {
-      setError(apiErrorMessage(caught, '删除部门失败'));
+      setError(
+        apiErrorMessage(
+          caught,
+          intl.formatMessage({
+            id: 'pages.directory.delete.deleteFailed',
+            defaultMessage: '删除部门失败',
+          }),
+        ),
+      );
     } finally {
       setSubmitting(false);
     }
@@ -676,9 +1098,32 @@ function DeleteDepartmentModal({
   return (
     <Modal
       open={open}
-      title={blocked ? '不能删除部门' : '删除部门'}
-      okText={blocked ? '无法删除' : '删除部门'}
-      cancelText="取消"
+      title={
+        blocked
+          ? intl.formatMessage({
+              id: 'pages.directory.delete.blockedTitle',
+              defaultMessage: '不能删除部门',
+            })
+          : intl.formatMessage({
+              id: 'pages.directory.delete.title',
+              defaultMessage: '删除部门',
+            })
+      }
+      okText={
+        blocked
+          ? intl.formatMessage({
+              id: 'pages.directory.delete.blockedOk',
+              defaultMessage: '无法删除',
+            })
+          : intl.formatMessage({
+              id: 'pages.directory.delete.ok',
+              defaultMessage: '删除部门',
+            })
+      }
+      cancelText={intl.formatMessage({
+        id: 'common.action.cancel',
+        defaultMessage: '取消',
+      })}
       okButtonProps={{ danger: true, disabled: blocked }}
       confirmLoading={submitting}
       destroyOnHidden
@@ -689,29 +1134,52 @@ function DeleteDepartmentModal({
     >
       {department ? (
         <Typography.Paragraph type="secondary">
-          部门路径：{pathLabel(department)}
+          {intl.formatMessage(
+            {
+              id: 'pages.directory.delete.path',
+              defaultMessage: '部门路径：{path}',
+            },
+            { path: pathLabel(department) },
+          )}
         </Typography.Paragraph>
       ) : null}
       {blocked ? (
         <Alert
           type="warning"
           showIcon
-          title={`该部门还有 ${childrenCount} 个子部门`}
-          description="请先移动或删除子部门，再删除当前部门。"
+          title={intl.formatMessage(
+            {
+              id: 'pages.directory.delete.hasChildren',
+              defaultMessage: '该部门还有 {count} 个子部门',
+            },
+            { count: childrenCount },
+          )}
+          description={intl.formatMessage({
+            id: 'pages.directory.delete.hasChildrenDesc',
+            defaultMessage: '请先移动或删除子部门，再删除当前部门。',
+          })}
         />
       ) : (
         <>
-          <Alert
-            type="warning"
-            showIcon
-            className="directory-alert"
-            title="删除后不可恢复"
-            description={
-              directCount > 0
-                ? `当前有 ${directCount} 台终端直接归属该部门，必须选择处理方式。`
-                : '当前部门没有直接归属的终端。'
-            }
-          />
+          <Typography.Paragraph>
+            {intl.formatMessage({
+              id: 'pages.directory.delete.irreversible',
+              defaultMessage: '删除后不可恢复。',
+            })}
+            {directCount > 0
+              ? intl.formatMessage(
+                  {
+                    id: 'pages.directory.delete.directEndpoints',
+                    defaultMessage:
+                      '当前有 {count} 台终端直接归属该部门，请选择处理方式。',
+                  },
+                  { count: directCount },
+                )
+              : intl.formatMessage({
+                  id: 'pages.directory.delete.noDirectEndpoints',
+                  defaultMessage: '当前部门没有直接归属的终端。',
+                })}
+          </Typography.Paragraph>
           {directCount > 0 && department ? (
             <Radio.Group
               value={strategy}
@@ -730,7 +1198,11 @@ function DeleteDepartmentModal({
           type="error"
           showIcon
           className="directory-alert"
-          title="删除失败"
+          style={{ marginTop: 12 }}
+          title={intl.formatMessage({
+            id: 'pages.directory.delete.failedTitle',
+            defaultMessage: '删除失败',
+          })}
           description={error}
         />
       ) : null}
@@ -739,6 +1211,7 @@ function DeleteDepartmentModal({
 }
 
 export default function DirectoryPage() {
+  const intl = useIntl();
   const { initialState } = useModel('@@initialState');
   const permissions = initialState?.currentUser?.permissions ?? [];
   const canUpdate = permissions.includes('endpoints:update');
@@ -766,7 +1239,15 @@ export default function DirectoryPage() {
       setUnassignedCount(result.unassigned_endpoint_count);
       setError('');
     } catch (caught) {
-      setError(apiErrorMessage(caught, '部门树加载失败'));
+      setError(
+        apiErrorMessage(
+          caught,
+          intl.formatMessage({
+            id: 'pages.directory.error.treeLoad',
+            defaultMessage: '部门树加载失败',
+          }),
+        ),
+      );
     } finally {
       setLoading(false);
     }
@@ -815,9 +1296,8 @@ export default function DirectoryPage() {
     () => toTreeData(roots, visible, search, canUpdate ? openCreate : null),
     [roots, visible, search, canUpdate, openCreate],
   );
-  const effectiveExpanded = search.trim() && visible
-    ? [...visible]
-    : expandedKeys;
+  const effectiveExpanded =
+    search.trim() && visible ? [...visible] : expandedKeys;
 
   const selectDepartment = (id: string) => {
     setSelectedId(id);
@@ -860,15 +1340,10 @@ export default function DirectoryPage() {
 
   const openRename = () =>
     setFormState({ mode: 'rename', current: selectedDept });
-  const openMove = () =>
-    setFormState({ mode: 'move', current: selectedDept });
+  const openMove = () => setFormState({ mode: 'move', current: selectedDept });
 
   const assignedCount = departments.reduce(
     (total, item) => total + item.direct_endpoint_count,
-    0,
-  );
-  const maxDepth = departments.reduce(
-    (max, item) => Math.max(max, item.path?.length ?? 1),
     0,
   );
 
@@ -879,15 +1354,69 @@ export default function DirectoryPage() {
             id: item.id,
             name: item.name,
           }))
-      ).map((node) => ({ title: node.name }))
+      ).map((node) => ({
+        title:
+          node.id === selectedDept.id ? (
+            node.name
+          ) : (
+            <Button
+              type="link"
+              size="small"
+              className="directory-crumb-link"
+              onClick={() => selectDepartment(node.id)}
+            >
+              {node.name}
+            </Button>
+          ),
+      }))
     : [];
+
+  const moreMenu = selectedDept
+    ? {
+        items: [
+          {
+            key: 'rename',
+            label: intl.formatMessage({
+              id: 'pages.directory.action.rename',
+              defaultMessage: '重命名',
+            }),
+            onClick: openRename,
+          },
+          {
+            key: 'move',
+            label: intl.formatMessage({
+              id: 'pages.directory.action.move',
+              defaultMessage: '移动',
+            }),
+            onClick: openMove,
+          },
+          { type: 'divider' as const },
+          {
+            key: 'delete',
+            danger: true,
+            label: intl.formatMessage({
+              id: 'common.action.delete',
+              defaultMessage: '删除',
+            }),
+            onClick: () => setDeleteTarget(selectedDept),
+          },
+        ],
+      }
+    : { items: [] };
 
   return (
     <>
       <PageHeading
         icon={<ApartmentOutlined />}
-        title="组织目录"
-        subtitle="维护企业部门树，并把终端归属到部门；归属只用于组织治理与筛选，不改变权限。"
+        title={intl.formatMessage({
+          id: 'pages.directory.title',
+          defaultMessage: '组织目录',
+        })}
+        subtitle={intl.formatMessage({
+          id: 'pages.directory.subtitle',
+          defaultMessage:
+            '维护企业部门树，并把终端归属到部门；归属只用于组织治理与筛选，不改变权限。',
+        })}
         actions={
           canUpdate ? (
             <Button
@@ -895,81 +1424,81 @@ export default function DirectoryPage() {
               icon={<PlusOutlined />}
               onClick={() => openCreate(null)}
             >
-              新建一级部门
+              {intl.formatMessage({
+                id: 'pages.directory.action.createRoot',
+                defaultMessage: '新建一级部门',
+              })}
             </Button>
           ) : null
         }
       />
+
+      {!error && !(loading && departments.length === 0) ? (
+        <Typography.Text type="secondary" className="directory-summary-line">
+          {intl.formatMessage(
+            {
+              id: 'pages.directory.summary.line',
+              defaultMessage:
+                '{departments} 个部门 · {assigned} 台已归属终端 · {unassigned} 台未归属终端',
+            },
+            {
+              departments: departments.length,
+              assigned: assignedCount,
+              unassigned: unassignedCount,
+            },
+          )}
+        </Typography.Text>
+      ) : null}
 
       {error ? (
         <Alert
           type="error"
           showIcon
           className="directory-alert"
-          title="部门树加载失败"
-          description={`${error}。无法确认当前是否有部门，不能把失败展示成空目录。`}
+          title={intl.formatMessage({
+            id: 'pages.directory.error.treeLoad',
+            defaultMessage: '部门树加载失败',
+          })}
+          description={intl.formatMessage(
+            {
+              id: 'pages.directory.error.treeLoadDesc',
+              defaultMessage:
+                '{error}。无法确认当前是否有部门，不能把失败展示成空目录。',
+            },
+            { error },
+          )}
           action={
             <Button size="small" onClick={() => void loadDepartments()}>
-              重试
+              {intl.formatMessage({
+                id: 'common.action.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
       ) : null}
 
-      {!error && (departments.length > 0 || unassignedCount > 0) ? (
-        <div className="directory-summary">
-          <div className="directory-stat">
-            <span>
-              <ApartmentOutlined /> 部门
-            </span>
-            <b>
-              {departments.length}
-              <small>个</small>
-            </b>
-          </div>
-          <div className="directory-stat">
-            <span>
-              <DesktopOutlined /> 已归属终端
-            </span>
-            <b>
-              {assignedCount}
-              <small>台</small>
-            </b>
-          </div>
-          <div className="directory-stat">
-            <span>
-              <WarningOutlined /> 未归属终端
-            </span>
-            <b>
-              {unassignedCount}
-              <small>台</small>
-            </b>
-          </div>
-          <div className="directory-stat">
-            <span>
-              <BranchesOutlined /> 最深层级
-            </span>
-            <b>
-              {maxDepth}
-              <small>层</small>
-            </b>
-          </div>
-        </div>
-      ) : null}
-
       <div className="directory-shell">
         <aside className="directory-tree-panel">
           <div className="directory-tree-toolbar">
-            <Input
-              aria-label="搜索部门"
-              placeholder="搜索部门"
+            <Input.Search
+              aria-label={intl.formatMessage({
+                id: 'pages.directory.tree.searchAria',
+                defaultMessage: '搜索部门',
+              })}
+              placeholder={intl.formatMessage({
+                id: 'pages.directory.tree.searchAria',
+                defaultMessage: '搜索部门',
+              })}
               allowClear
-              prefix={<SearchOutlined />}
               value={search}
               onChange={(event) => setSearch(event.target.value)}
             />
             <Button
-              aria-label="刷新部门树"
+              aria-label={intl.formatMessage({
+                id: 'pages.directory.tree.refreshAria',
+                defaultMessage: '刷新部门树',
+              })}
               icon={<ReloadOutlined />}
               onClick={() => void loadDepartments()}
             />
@@ -983,15 +1512,28 @@ export default function DirectoryPage() {
             {!loading && !error && departments.length === 0 ? (
               <div className="directory-empty">
                 <ApartmentOutlined />
-                <b>还没有部门</b>
-                <span>先创建一级部门，再把终端指派进来。</span>
+                <b>
+                  {intl.formatMessage({
+                    id: 'pages.directory.empty.noDepartments',
+                    defaultMessage: '还没有部门',
+                  })}
+                </b>
+                <span>
+                  {intl.formatMessage({
+                    id: 'pages.directory.empty.noDepartmentsHint',
+                    defaultMessage: '先创建一级部门，再把终端指派进来。',
+                  })}
+                </span>
                 {canUpdate ? (
                   <Button
                     type="primary"
                     size="small"
                     onClick={() => openCreate(null)}
                   >
-                    创建一级部门
+                    {intl.formatMessage({
+                      id: 'pages.directory.action.createFirstRoot',
+                      defaultMessage: '创建一级部门',
+                    })}
                   </Button>
                 ) : null}
               </div>
@@ -1015,10 +1557,23 @@ export default function DirectoryPage() {
               ) : (
                 <div className="directory-empty">
                   <SearchOutlined />
-                  <b>没有匹配的部门</b>
-                  <span>换个关键词试试，或清除搜索。</span>
+                  <b>
+                    {intl.formatMessage({
+                      id: 'pages.directory.tree.noMatch',
+                      defaultMessage: '没有匹配的部门',
+                    })}
+                  </b>
+                  <span>
+                    {intl.formatMessage({
+                      id: 'pages.directory.tree.noMatchHint',
+                      defaultMessage: '换个关键词试试，或清除搜索。',
+                    })}
+                  </span>
                   <Button size="small" onClick={() => setSearch('')}>
-                    清除搜索
+                    {intl.formatMessage({
+                      id: 'pages.directory.tree.clearSearch',
+                      defaultMessage: '清除搜索',
+                    })}
                   </Button>
                 </div>
               )
@@ -1032,16 +1587,26 @@ export default function DirectoryPage() {
                 className={`directory-unassigned ${
                   selectedUnassigned ? 'is-active' : ''
                 }`}
-                icon={<WarningOutlined />}
                 onClick={() => {
                   setSelectedUnassigned(true);
                   setSelectedId(null);
                 }}
               >
-                <span className="directory-unassigned-name">未归属终端</span>
-                <Tag color={unassignedCount > 0 ? 'orange' : 'default'}>
-                  {unassignedCount}
-                </Tag>
+                <span className="directory-unassigned-name">
+                  {intl.formatMessage({
+                    id: 'pages.directory.unassigned.title',
+                    defaultMessage: '未归属终端',
+                  })}
+                </span>
+                <span className="directory-unassigned-count">
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.rollouts.count.endpoints',
+                      defaultMessage: '{count} 台',
+                    },
+                    { count: unassignedCount },
+                  )}
+                </span>
               </Button>
             </div>
           ) : null}
@@ -1051,10 +1616,24 @@ export default function DirectoryPage() {
           {error ? (
             <div className="directory-empty directory-detail-empty">
               <WarningOutlined />
-              <b>组织目录加载失败</b>
-              <span>部门树与统计都不可用；请重试，不能把失败展示成空目录。</span>
+              <b>
+                {intl.formatMessage({
+                  id: 'pages.directory.error.detailLoadFailed',
+                  defaultMessage: '组织目录加载失败',
+                })}
+              </b>
+              <span>
+                {intl.formatMessage({
+                  id: 'pages.directory.error.detailLoadFailedHint',
+                  defaultMessage:
+                    '部门树与统计都不可用；请重试，不能把失败展示成空目录。',
+                })}
+              </span>
               <Button size="small" onClick={() => void loadDepartments()}>
-                重试
+                {intl.formatMessage({
+                  id: 'common.action.retry',
+                  defaultMessage: '重试',
+                })}
               </Button>
             </div>
           ) : loading && departments.length === 0 ? (
@@ -1071,9 +1650,18 @@ export default function DirectoryPage() {
           ) : departments.length === 0 ? (
             <div className="directory-empty directory-detail-empty">
               <ApartmentOutlined />
-              <b>还没有部门</b>
+              <b>
+                {intl.formatMessage({
+                  id: 'pages.directory.empty.noDepartments',
+                  defaultMessage: '还没有部门',
+                })}
+              </b>
               <span>
-                创建一级部门后，可以继续添加子部门，并在终端列表里指派归属。
+                {intl.formatMessage({
+                  id: 'pages.directory.empty.noDepartmentsDetailHint',
+                  defaultMessage:
+                    '创建一级部门后，可以继续添加子部门，并在终端列表里指派归属。',
+                })}
               </span>
             </div>
           ) : selectedDept ? (
@@ -1086,42 +1674,57 @@ export default function DirectoryPage() {
                     <h2>{selectedDept.name}</h2>
                   </div>
                   {canUpdate ? (
-                    <Space wrap>
+                    <Space wrap size={8}>
                       <Button
                         size="small"
                         icon={<PlusOutlined />}
                         onClick={() => openCreate(selectedDept.id)}
                       >
-                        添加子部门
+                        {intl.formatMessage({
+                          id: 'pages.directory.action.addChild',
+                          defaultMessage: '添加子部门',
+                        })}
                       </Button>
-                      <Button size="small" onClick={openRename}>
-                        重命名
-                      </Button>
-                      <Button size="small" onClick={openMove}>
-                        移动
-                      </Button>
-                      <Button
-                        size="small"
-                        danger
-                        onClick={() => setDeleteTarget(selectedDept)}
-                      >
-                        删除
-                      </Button>
+                      <Dropdown trigger={['click']} menu={moreMenu}>
+                        <Button
+                          size="small"
+                          icon={<EllipsisOutlined />}
+                          aria-label={intl.formatMessage({
+                            id: 'pages.directory.action.more',
+                            defaultMessage: '更多操作',
+                          })}
+                        />
+                      </Dropdown>
                     </Space>
                   ) : null}
                 </div>
               </div>
               <div className="directory-stats">
                 <div className="directory-stat">
-                  <span>直接归属终端</span>
+                  <span>
+                    {intl.formatMessage({
+                      id: 'pages.directory.stat.directEndpoints',
+                      defaultMessage: '直接归属终端',
+                    })}
+                  </span>
                   <b>{selectedDept.direct_endpoint_count}</b>
                 </div>
                 <div className="directory-stat">
-                  <span>含子部门终端</span>
+                  <span>
+                    {intl.formatMessage({
+                      id: 'pages.directory.stat.totalEndpoints',
+                      defaultMessage: '含下级终端',
+                    })}
+                  </span>
                   <b>{selectedDept.total_endpoint_count}</b>
                 </div>
                 <div className="directory-stat">
-                  <span>子部门</span>
+                  <span>
+                    {intl.formatMessage({
+                      id: 'pages.directory.stat.children',
+                      defaultMessage: '子部门',
+                    })}
+                  </span>
                   <b>{children.length}</b>
                 </div>
               </div>
@@ -1130,46 +1733,97 @@ export default function DirectoryPage() {
                 items={[
                   {
                     key: 'endpoints',
-                    label: `直接归属终端 (${selectedDept.direct_endpoint_count})`,
+                    label: intl.formatMessage({
+                      id: 'pages.directory.tabs.endpoints',
+                      defaultMessage: '终端',
+                    }),
                     children: (
-                      <DirectEndpointsSection
+                      <DepartmentEndpointsSection
+                        key={selectedDept.id}
                         department={selectedDept}
+                        departments={departments}
                         canUpdate={canUpdate}
                         onChanged={() => void loadDepartments()}
+                        onLocate={selectDepartment}
                       />
                     ),
                   },
                   {
                     key: 'children',
-                    label: `子部门 (${children.length})`,
+                    label: intl.formatMessage({
+                      id: 'pages.directory.tabs.children',
+                      defaultMessage: '子部门',
+                    }),
                     children: (
                       <Table<Department>
                         rowKey="id"
                         size="small"
                         pagination={false}
                         dataSource={children}
-                        locale={{ emptyText: '还没有子部门' }}
+                        locale={{
+                          emptyText: (
+                            <Empty
+                              image={Empty.PRESENTED_IMAGE_SIMPLE}
+                              description={intl.formatMessage({
+                                id: 'pages.directory.children.empty',
+                                defaultMessage: '还没有子部门',
+                              })}
+                            />
+                          ),
+                        }}
                         columns={[
                           {
-                            title: '子部门',
+                            title: intl.formatMessage({
+                              id: 'pages.directory.children.columnName',
+                              defaultMessage: '子部门',
+                            }),
                             dataIndex: 'name',
-                            render: (_: unknown, row: Department) =>
-                              row.name,
+                            render: (_: unknown, row: Department) => (
+                              <Button
+                                type="link"
+                                size="small"
+                                className="directory-dept-link"
+                                onClick={() => selectDepartment(row.id)}
+                              >
+                                {row.name}
+                              </Button>
+                            ),
                           },
                           {
-                            title: '含子部门终端',
+                            title: intl.formatMessage({
+                              id: 'pages.directory.children.total',
+                              defaultMessage: '含下级终端',
+                            }),
                             width: 140,
                             render: (_: unknown, row: Department) =>
-                              `${row.total_endpoint_count} 台`,
+                              intl.formatMessage(
+                                {
+                                  id: 'pages.rollouts.count.endpoints',
+                                  defaultMessage: '{count} 台',
+                                },
+                                { count: row.total_endpoint_count },
+                              ),
                           },
                           {
-                            title: '直接归属',
+                            title: intl.formatMessage({
+                              id: 'pages.directory.children.direct',
+                              defaultMessage: '直接归属',
+                            }),
                             width: 120,
                             render: (_: unknown, row: Department) =>
-                              `${row.direct_endpoint_count} 台`,
+                              intl.formatMessage(
+                                {
+                                  id: 'pages.rollouts.count.endpoints',
+                                  defaultMessage: '{count} 台',
+                                },
+                                { count: row.direct_endpoint_count },
+                              ),
                           },
                           {
-                            title: '操作',
+                            title: intl.formatMessage({
+                              id: 'pages.directory.column.actions',
+                              defaultMessage: '操作',
+                            }),
                             width: 90,
                             render: (_: unknown, row: Department) => (
                               <Button
@@ -1177,7 +1831,10 @@ export default function DirectoryPage() {
                                 size="small"
                                 onClick={() => selectDepartment(row.id)}
                               >
-                                进入
+                                {intl.formatMessage({
+                                  id: 'pages.directory.children.enter',
+                                  defaultMessage: '进入',
+                                })}
                               </Button>
                             ),
                           },
@@ -1191,8 +1848,19 @@ export default function DirectoryPage() {
           ) : (
             <div className="directory-empty directory-detail-empty">
               <ApartmentOutlined />
-              <b>选择一个部门</b>
-              <span>从左侧部门树选择一个部门，查看它的终端、子部门与统计。</span>
+              <b>
+                {intl.formatMessage({
+                  id: 'pages.directory.empty.selectDepartment',
+                  defaultMessage: '选择一个部门',
+                })}
+              </b>
+              <span>
+                {intl.formatMessage({
+                  id: 'pages.directory.empty.selectDepartmentHint',
+                  defaultMessage:
+                    '从左侧部门树选择一个部门，查看它的终端、子部门与统计。',
+                })}
+              </span>
             </div>
           )}
         </section>

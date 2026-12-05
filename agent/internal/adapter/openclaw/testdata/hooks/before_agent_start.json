@@ -1,0 +1,22 @@
+{
+  "schema": "axivow.openclaw.bridge/v1",
+  "event_name": "before_agent_start",
+  "gateway_version": "2026.4.15",
+  "plugin_version": "0.1.0",
+  "received_at_ms": 1761912345101,
+  "event": {
+    "prompt": "please read /tmp/fixture.txt",
+    "systemPrompt": "You are a fixture agent.",
+    "messages": [{ "role": "user", "content": "please read /tmp/fixture.txt" }]
+  },
+  "ctx": {
+    "runId": "33333333-3333-4333-8333-333333333333",
+    "agentId": "main",
+    "sessionKey": "agent:main:fixture",
+    "sessionId": "11111111-1111-4111-8111-111111111111",
+    "workspaceDir": "/home/spike/.openclaw/workspace",
+    "trigger": "user",
+    "modelProviderId": "mock",
+    "modelId": "mock-tool"
+  }
+}

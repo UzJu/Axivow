@@ -1,3 +1,12 @@
+import admin from './pages/admin';
+import auth from './pages/auth';
+import gateway from './pages/gateway';
+import inventory from './pages/inventory';
+import overview from './pages/overview';
+import protection from './pages/protection';
+import runtime from './pages/runtime';
+import runtimeAlerts from './pages/runtimeAlerts';
+
 export default {
   'pages.layouts.userLayout.title':
     'Ant Design 是西湖区最具影响力的 Web 设计规范',
@@ -78,4 +87,12 @@ export default {
   'pages.searchTable.tenThousand': '万',
   'pages.searchTable.batchDeletion': '批量删除',
   'pages.searchTable.batchApproval': '批量审批',
+  ...overview,
+  ...auth,
+  ...runtime,
+  ...runtimeAlerts,
+  ...protection,
+  ...gateway,
+  ...inventory,
+  ...admin,
 };

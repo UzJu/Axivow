@@ -5,13 +5,8 @@ import {
   WindowsFilled,
 } from '@ant-design/icons';
 import type { ProColumns } from '@ant-design/pro-components';
-import {
-  ModalForm,
-  ProFormSelect,
-  ProFormText,
-  ProTable,
-} from '@ant-design/pro-components';
-import { useModel } from '@umijs/max';
+import { ProTable } from '@ant-design/pro-components';
+import { useIntl, useModel } from '@umijs/max';
 import {
   Alert,
   App,
@@ -49,6 +44,7 @@ import {
   endpointCoverageOverview,
   endpointCoverageState,
   groupAgents,
+  groupInstallState,
   isProblemEndpointStatus,
   productGroups,
   productName,
@@ -70,7 +66,6 @@ import type { AgentRelease } from '@/services/ant-design-pro/api';
 import {
   createScanJob,
   createUninstallJob,
-  createUpgradeJob,
   listAgentReleases,
   revokeEndpoint,
 } from '@/services/ant-design-pro/api';
@@ -85,6 +80,7 @@ import type {
   InventoryStats as InventoryStatsData,
 } from '@/services/axivow/inventory';
 import {
+  deleteEndpoint,
   getInventoryStats,
   listEndpointInventorySummaries,
   listEndpointsPage,
@@ -101,6 +97,7 @@ import AssignDepartmentModal, { AssignOwnerModal } from './ownership-modals';
 import RiskPanel from './risk-panel';
 import type { EndpointInventory } from './service';
 import { getEndpointInventory } from './service';
+import EndpointUpgradeModal from './upgrade-modal';
 import { AgentVersion, TargetVersion } from './version-cell';
 import './style.less';
 
@@ -122,14 +119,37 @@ const statusColor: Record<string, string> = {
   rollback: 'purple',
 };
 
-const statusLabels: Record<string, string> = {
-  online: '在线',
-  offline: '离线',
-  revoked: '已撤销',
-  uninstalling: '卸载中',
-  upgrading: '升级中',
-  upgrade_failed: '升级失败',
-  rollback: '回滚中',
+type StatusDescriptor = { id: string; defaultMessage: string };
+
+const statusLabels: Record<string, StatusDescriptor> = {
+  online: {
+    id: 'pages.endpoints.status.online',
+    defaultMessage: '在线',
+  },
+  offline: {
+    id: 'pages.endpoints.status.offline',
+    defaultMessage: '离线',
+  },
+  revoked: {
+    id: 'pages.endpoints.status.revoked',
+    defaultMessage: '已撤销',
+  },
+  uninstalling: {
+    id: 'pages.endpoints.status.uninstalling',
+    defaultMessage: '卸载中',
+  },
+  upgrading: {
+    id: 'pages.endpoints.status.upgrading',
+    defaultMessage: '升级中',
+  },
+  upgrade_failed: {
+    id: 'pages.endpoints.status.upgradeFailed',
+    defaultMessage: '升级失败',
+  },
+  rollback: {
+    id: 'pages.endpoints.status.rollback',
+    defaultMessage: '回滚中',
+  },
 };
 
 const osIcons: Record<string, ReactNode> = {
@@ -155,10 +175,12 @@ function OSBadge({ os, architecture }: { os: string; architecture?: string }) {
 
 /** Filled dot + localised label; the dot carries the state colour. */
 function StatusBadge({ status }: { status: string }) {
+  const intl = useIntl();
+  const descriptor = statusLabels[status];
   return (
     <span className={`endpoint-status is-${status}`}>
       <i aria-hidden />
-      {statusLabels[status] ?? status}
+      {descriptor ? intl.formatMessage(descriptor) : status}
     </span>
   );
 }
@@ -177,12 +199,14 @@ function problemCount(statusCounts?: Record<string, number>) {
 }
 
 export default function EndpointsPage() {
+  const intl = useIntl();
   const { message, modal } = App.useApp();
   const { initialState } = useModel('@@initialState');
   const permissions = initialState?.currentUser?.permissions ?? [];
   // 按钮可见性只是 UX；真正授权由 Backend 每个请求重新校验。
   const canUpdate = permissions.includes('endpoints:update');
   const canRevoke = permissions.includes('endpoints:revoke');
+  const canDelete = permissions.includes('endpoints:delete');
   const canEnroll = permissions.includes('endpoints:enroll');
   const [confirmAction, setConfirmAction] = useState<{
     kind: 'uninstall' | 'revoke';
@@ -191,6 +215,12 @@ export default function EndpointsPage() {
   } | null>(null);
   const [confirmReason, setConfirmReason] = useState('');
   const [confirming, setConfirming] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    id: string;
+    hostname: string;
+  } | null>(null);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleting, setDeleting] = useState(false);
   const inventoryRequest = useRef(0);
   const [query, setQuery] = useState('');
   const search = useDebouncedValue(query, 300);
@@ -304,7 +334,12 @@ export default function EndpointsPage() {
       .catch((error) => {
         if (!active) return;
         setSummaryError(
-          error instanceof Error ? error.message : '端点清单摘要加载失败',
+          error instanceof Error
+            ? error.message
+            : intl.formatMessage({
+                id: 'pages.endpoints.error.summaryLoad',
+                defaultMessage: '端点清单摘要加载失败',
+              }),
         );
       })
       .finally(() => {
@@ -321,7 +356,12 @@ export default function EndpointsPage() {
       setStatsError('');
     } catch (error) {
       setStatsError(
-        error instanceof Error ? error.message : '资产统计加载失败',
+        error instanceof Error
+          ? error.message
+          : intl.formatMessage({
+              id: 'pages.endpoints.error.statsLoad',
+              defaultMessage: '资产统计加载失败',
+            }),
       );
     }
   };
@@ -338,7 +378,12 @@ export default function EndpointsPage() {
       setDepartmentsError('');
     } catch (error) {
       setDepartmentsError(
-        error instanceof Error ? error.message : '部门数据加载失败',
+        error instanceof Error
+          ? error.message
+          : intl.formatMessage({
+              id: 'pages.endpoints.error.departmentsLoad',
+              defaultMessage: '部门数据加载失败',
+            }),
       );
     } finally {
       setDepartmentsLoading(false);
@@ -358,7 +403,12 @@ export default function EndpointsPage() {
       void loadDepartments();
     } catch (error) {
       message.error(
-        error instanceof Error ? error.message : '刷新端点详情失败',
+        error instanceof Error
+          ? error.message
+          : intl.formatMessage({
+              id: 'pages.endpoints.error.refreshInventory',
+              defaultMessage: '刷新端点详情失败',
+            }),
       );
     }
   };
@@ -372,18 +422,43 @@ export default function EndpointsPage() {
 
   const askScan = (endpoint: EndpointRow) => {
     modal.confirm({
-      title: '下发扫描任务',
-      content: `向「${endpoint.hostname}」下发资产扫描。这只创建扫描任务，资产要等端点上报后才会更新。`,
-      okText: '下发扫描',
-      cancelText: '取消',
+      title: intl.formatMessage({
+        id: 'pages.endpoints.scan.confirmTitle',
+        defaultMessage: '下发扫描任务',
+      }),
+      content: intl.formatMessage(
+        {
+          id: 'pages.endpoints.scan.confirmContent',
+          defaultMessage:
+            '向「{hostname}」下发资产扫描。这只创建扫描任务，资产要等端点上报后才会更新。',
+        },
+        { hostname: endpoint.hostname },
+      ),
+      okText: intl.formatMessage({
+        id: 'pages.endpoints.scan.confirmOk',
+        defaultMessage: '下发扫描',
+      }),
+      cancelText: intl.formatMessage({
+        id: 'common.action.cancel',
+        defaultMessage: '取消',
+      }),
       onOk: async () => {
         try {
           await createScanJob(endpoint.id);
-          message.success('扫描命令已下发，资产刷新后可见');
+          message.success(
+            intl.formatMessage({
+              id: 'pages.endpoints.scan.success',
+              defaultMessage: '扫描命令已下发，资产刷新后可见',
+            }),
+          );
           setTimeout(refresh, 5000);
         } catch {
-          message.error('扫描命令下发失败');
-          throw new Error('扫描命令下发失败');
+          const failed = intl.formatMessage({
+            id: 'pages.endpoints.scan.failed',
+            defaultMessage: '扫描命令下发失败',
+          });
+          message.error(failed);
+          throw new Error(failed);
         }
       },
     });
@@ -393,28 +468,77 @@ export default function EndpointsPage() {
     if (!confirmAction) return;
     const reason = confirmReason.trim();
     if (!reason) {
-      message.error('请填写原因');
+      message.error(
+        intl.formatMessage({
+          id: 'pages.endpoints.confirm.reasonRequired',
+          defaultMessage: '请填写原因',
+        }),
+      );
       return;
     }
     setConfirming(true);
     try {
       if (confirmAction.kind === 'uninstall') {
         await createUninstallJob(confirmAction.id, reason);
-        message.success('卸载任务已下发，端点回报前不会变成已卸载');
+        message.success(
+          intl.formatMessage({
+            id: 'pages.endpoints.confirm.uninstallDispatched',
+            defaultMessage: '卸载任务已下发，端点回报前不会变成已卸载',
+          }),
+        );
       } else {
         await revokeEndpoint(confirmAction.id, reason);
-        message.success('撤销请求已下发，端点回报前不会变成已撤销');
+        message.success(
+          intl.formatMessage({
+            id: 'pages.endpoints.confirm.revokeDispatched',
+            defaultMessage: '撤销请求已下发，端点回报前不会变成已撤销',
+          }),
+        );
       }
       setConfirmAction(null);
       refresh();
     } catch {
       message.error(
         confirmAction.kind === 'uninstall'
-          ? '卸载任务下发失败'
-          : '撤销请求下发失败',
+          ? intl.formatMessage({
+              id: 'pages.endpoints.confirm.uninstallFailed',
+              defaultMessage: '卸载任务下发失败',
+            })
+          : intl.formatMessage({
+              id: 'pages.endpoints.confirm.revokeFailed',
+              defaultMessage: '撤销请求下发失败',
+            }),
       );
     } finally {
       setConfirming(false);
+    }
+  };
+
+  const submitDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await deleteEndpoint(deleteTarget.id, deleteReason.trim() || undefined);
+      message.success(
+        intl.formatMessage({
+          id: 'pages.endpoints.delete.success',
+          defaultMessage: '终端已删除',
+        }),
+      );
+      setDeleteTarget(null);
+      setDeleteReason('');
+      refresh();
+    } catch (error) {
+      message.error(
+        error instanceof Error && error.message
+          ? error.message
+          : intl.formatMessage({
+              id: 'pages.endpoints.delete.failed',
+              defaultMessage: '删除失败：仅已撤销或已卸载的终端可以删除',
+            }),
+      );
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -446,7 +570,14 @@ export default function EndpointsPage() {
       const result = await getEndpointInventory(id);
       if (request === inventoryRequest.current) setInventory(result);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '加载端点详情失败');
+      message.error(
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.endpoints.error.inventoryLoad',
+              defaultMessage: '加载端点详情失败',
+            }),
+      );
     } finally {
       if (request === inventoryRequest.current) setInventoryLoading(false);
     }
@@ -461,7 +592,10 @@ export default function EndpointsPage() {
 
   const columns: ProColumns<EndpointRow>[] = [
     {
-      title: '终端电脑',
+      title: intl.formatMessage({
+        id: 'pages.endpoints.column.hostname',
+        defaultMessage: '终端电脑',
+      }),
       dataIndex: 'hostname',
       width: 160,
       ellipsis: true,
@@ -488,7 +622,10 @@ export default function EndpointsPage() {
       ),
     },
     {
-      title: '用户名',
+      title: intl.formatMessage({
+        id: 'pages.endpoints.column.owner',
+        defaultMessage: '用户名',
+      }),
       width: 120,
       search: false,
       render: (_, r) => (
@@ -503,7 +640,10 @@ export default function EndpointsPage() {
       ),
     },
     {
-      title: '部门',
+      title: intl.formatMessage({
+        id: 'pages.endpoints.column.department',
+        defaultMessage: '部门',
+      }),
       width: 180,
       search: false,
       render: (_, r) => (
@@ -515,38 +655,90 @@ export default function EndpointsPage() {
       ),
     },
     {
-      title: '采集覆盖',
+      title: intl.formatMessage({
+        id: 'pages.endpoints.column.coverage',
+        defaultMessage: '采集覆盖',
+      }),
       width: 110,
       render: (_, r) => {
         const host = summaries.get(r.id);
         if (!host && summaryLoading) {
-          return <Typography.Text type="secondary">加载中</Typography.Text>;
+          return (
+            <Typography.Text type="secondary">
+              {intl.formatMessage({
+                id: 'common.status.loading',
+                defaultMessage: '加载中',
+              })}
+            </Typography.Text>
+          );
         }
         const state = endpointCoverageState(host?.scopes);
         if (state === 'unknown')
-          return <Typography.Text type="secondary">未上报</Typography.Text>;
+          return (
+            <Typography.Text type="secondary">
+              {intl.formatMessage({
+                id: 'pages.endpoints.coverage.unknown',
+                defaultMessage: '未上报',
+              })}
+            </Typography.Text>
+          );
         if (state === 'partial') {
           const overview = endpointCoverageOverview(host?.scopes);
           return (
             <Tooltip
-              title={`${overview.incomplete}/${overview.total} 个范围未完成：${overview.firstReason}`}
+              title={intl.formatMessage(
+                {
+                  id: 'pages.endpoints.coverage.partialTooltip',
+                  defaultMessage: '{incomplete}/{total} 个范围未完成：{reason}',
+                },
+                {
+                  incomplete: overview.incomplete,
+                  total: overview.total,
+                  reason: overview.firstReason,
+                },
+              )}
             >
-              <Typography.Text type="warning">部分</Typography.Text>
+              <Typography.Text type="warning">
+                {intl.formatMessage({
+                  id: 'pages.endpoints.coverage.partial',
+                  defaultMessage: '部分',
+                })}
+              </Typography.Text>
             </Tooltip>
           );
         }
-        return <Typography.Text>完整</Typography.Text>;
+        return (
+          <Typography.Text>
+            {intl.formatMessage({
+              id: 'pages.endpoints.coverage.complete',
+              defaultMessage: '完整',
+            })}
+          </Typography.Text>
+        );
       },
     },
     {
-      title: 'AI Agent',
+      title: intl.formatMessage({
+        id: 'pages.endpoints.column.agent',
+        defaultMessage: 'AI Agent',
+      }),
       width: 250,
       render: (_, r) => {
         const host = summaries.get(r.id);
         if (!host && summaryLoading) {
-          return <Typography.Text type="secondary">加载中</Typography.Text>;
+          return (
+            <Typography.Text type="secondary">
+              {intl.formatMessage({
+                id: 'common.status.loading',
+                defaultMessage: '加载中',
+              })}
+            </Typography.Text>
+          );
         }
-        const products = productGroups(groupsForSummary(host));
+        // 仅有配置/指令文件、未检测到安装的产品不算已安装 Agent，不在此列展示。
+        const products = productGroups(groupsForSummary(host)).filter(
+          (group) => groupInstallState(group) !== 'config-only',
+        );
         return products.length ? (
           <Space size={[4, 4]} wrap>
             {products.map((group) => (
@@ -559,20 +751,41 @@ export default function EndpointsPage() {
       },
     },
     {
-      title: '资产总览',
+      title: intl.formatMessage({
+        id: 'pages.endpoints.column.assets',
+        defaultMessage: '资产总览',
+      }),
       width: 160,
       render: (_, r) => {
         const host = summaries.get(r.id);
         if (!host && summaryLoading) {
-          return <Typography.Text type="secondary">加载中</Typography.Text>;
+          return (
+            <Typography.Text type="secondary">
+              {intl.formatMessage({
+                id: 'common.status.loading',
+                defaultMessage: '加载中',
+              })}
+            </Typography.Text>
+          );
         }
         return <AssetCounts assets={host?.assets ?? []} />;
       },
     },
     {
       title: (
-        <Tooltip title="汇总该终端上已观测资产的风险证据，取最高等级并分来源计数；不代表终端本身被执行了检测。">
-          <span>风险</span>
+        <Tooltip
+          title={intl.formatMessage({
+            id: 'pages.endpoints.column.riskTooltip',
+            defaultMessage:
+              '汇总该终端上已观测资产的风险证据，取最高等级并分来源计数；不代表终端本身被执行了检测。',
+          })}
+        >
+          <span>
+            {intl.formatMessage({
+              id: 'pages.endpoints.column.risk',
+              defaultMessage: '风险',
+            })}
+          </span>
         </Tooltip>
       ),
       width: 190,
@@ -601,7 +814,10 @@ export default function EndpointsPage() {
       },
     },
     {
-      title: '模型端点',
+      title: intl.formatMessage({
+        id: 'pages.endpoints.column.model',
+        defaultMessage: '模型端点',
+      }),
       width: 180,
       search: false,
       render: (_, r) => {
@@ -613,7 +829,15 @@ export default function EndpointsPage() {
         }
         return (
           <Space size={[4, 4]} wrap>
-            <span className="endpoint-model-total">{modelStatus.total} 个</span>
+            <span className="endpoint-model-total">
+              {intl.formatMessage(
+                {
+                  id: 'pages.endpoints.model.total',
+                  defaultMessage: '{count} 个',
+                },
+                { count: modelStatus.total },
+              )}
+            </span>
             {modelAddressClassRows(modelStatus).map((row) => (
               <Tag
                 key={row.class}
@@ -626,7 +850,10 @@ export default function EndpointsPage() {
             {modelStatus.relay > 0 && (
               <span className="inventory-signal is-gap">
                 <i />
-                需关注
+                {intl.formatMessage({
+                  id: 'pages.endpoints.model.attention',
+                  defaultMessage: '需关注',
+                })}
               </span>
             )}
           </Space>
@@ -634,26 +861,38 @@ export default function EndpointsPage() {
       },
     },
     {
-      title: '系统',
+      title: intl.formatMessage({
+        id: 'pages.endpoints.column.os',
+        defaultMessage: '系统',
+      }),
       dataIndex: 'os',
       width: 160,
       render: (_, r) => <OSBadge os={r.os} architecture={r.architecture} />,
     },
     {
-      title: '状态',
+      title: intl.formatMessage({
+        id: 'pages.endpoints.column.status',
+        defaultMessage: '状态',
+      }),
       dataIndex: 'status',
       width: 90,
       render: (_, r) => <StatusBadge status={r.status} />,
     },
     {
-      title: 'Agent 版本',
+      title: intl.formatMessage({
+        id: 'pages.endpoints.column.agentVersion',
+        defaultMessage: 'Agent 版本',
+      }),
       dataIndex: 'agent_version',
       width: 100,
       search: false,
       render: (_, r) => <AgentVersion version={r.agent_version} />,
     },
     {
-      title: '目标版本',
+      title: intl.formatMessage({
+        id: 'pages.endpoints.column.targetVersion',
+        defaultMessage: '目标版本',
+      }),
       dataIndex: 'target_agent_version',
       width: 150,
       search: false,
@@ -666,7 +905,10 @@ export default function EndpointsPage() {
       ),
     },
     {
-      title: '最后心跳',
+      title: intl.formatMessage({
+        id: 'pages.endpoints.column.lastHeartbeat',
+        defaultMessage: '最后心跳',
+      }),
       dataIndex: 'last_heartbeat_at',
       valueType: 'dateTime',
       width: 150,
@@ -674,8 +916,19 @@ export default function EndpointsPage() {
     },
     {
       title: (
-        <Tooltip title="端点本地尚未成功上报的事件队列长度；持续增长可能表示与 Backend 连接异常。">
-          <span>待发送队列</span>
+        <Tooltip
+          title={intl.formatMessage({
+            id: 'pages.endpoints.column.spoolTooltip',
+            defaultMessage:
+              '端点本地尚未成功上报的事件队列长度；持续增长可能表示与 Backend 连接异常。',
+          })}
+        >
+          <span>
+            {intl.formatMessage({
+              id: 'pages.endpoints.column.spool',
+              defaultMessage: '待发送队列',
+            })}
+          </span>
         </Tooltip>
       ),
       dataIndex: 'spool_depth',
@@ -683,7 +936,10 @@ export default function EndpointsPage() {
       search: false,
     },
     {
-      title: '操作',
+      title: intl.formatMessage({
+        id: 'pages.endpoints.column.actions',
+        defaultMessage: '操作',
+      }),
       valueType: 'option',
       width: 190,
       render: (_, r) => {
@@ -699,58 +955,31 @@ export default function EndpointsPage() {
                 askScan(r);
               }}
             >
-              立即扫描
+              {intl.formatMessage({
+                id: 'pages.endpoints.action.scan',
+                defaultMessage: '立即扫描',
+              })}
             </Button>,
           );
           actions.push(
-            <ModalForm
+            <EndpointUpgradeModal
               key="upgrade"
-              title="升级端点"
+              endpoint={r}
+              releases={releasesFor(r)}
+              onSuccess={refresh}
               trigger={
                 <Button
                   type="link"
                   size="small"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  升级
+                  {intl.formatMessage({
+                    id: 'pages.endpoints.action.upgrade',
+                    defaultMessage: '升级',
+                  })}
                 </Button>
               }
-              onFinish={async (values) => {
-                try {
-                  await createUpgradeJob(
-                    r.id,
-                    (values as { release_version: string }).release_version,
-                  );
-                  message.success('升级任务已下发（pending）');
-                  refresh();
-                  return true;
-                } catch {
-                  message.error('升级任务下发失败');
-                  return false;
-                }
-              }}
-            >
-              {releasesFor(r).length > 0 ? (
-                <ProFormSelect
-                  name="release_version"
-                  label="目标版本"
-                  rules={[{ required: true }]}
-                  placeholder="选择发布索引中的版本"
-                  options={releasesFor(r).map((release) => ({
-                    label: `${release.version}（${release.os}/${release.arch}）`,
-                    value: release.version,
-                  }))}
-                  fieldProps={{ showSearch: true }}
-                />
-              ) : (
-                <ProFormText
-                  name="release_version"
-                  label="目标版本"
-                  rules={[{ required: true }]}
-                  placeholder="发布索引不可用，请手动输入版本号"
-                />
-              )}
-            </ModalForm>,
+            />,
           );
           actions.push(
             <Button
@@ -764,10 +993,18 @@ export default function EndpointsPage() {
                   id: r.id,
                   hostname: r.hostname,
                 });
-                setConfirmReason('管理员下发卸载');
+                setConfirmReason(
+                  intl.formatMessage({
+                    id: 'pages.endpoints.confirm.defaultReasonUninstall',
+                    defaultMessage: '管理员下发卸载',
+                  }),
+                );
               }}
             >
-              卸载
+              {intl.formatMessage({
+                id: 'pages.endpoints.action.uninstall',
+                defaultMessage: '卸载',
+              })}
             </Button>,
           );
         }
@@ -785,10 +1022,41 @@ export default function EndpointsPage() {
                   id: r.id,
                   hostname: r.hostname,
                 });
-                setConfirmReason('管理员撤销');
+                setConfirmReason(
+                  intl.formatMessage({
+                    id: 'pages.endpoints.confirm.defaultReasonRevoke',
+                    defaultMessage: '管理员撤销',
+                  }),
+                );
               }}
             >
-              撤销
+              {intl.formatMessage({
+                id: 'pages.endpoints.action.revoke',
+                defaultMessage: '撤销',
+              })}
+            </Button>,
+          );
+        }
+        if (
+          canDelete &&
+          (r.status === 'revoked' || r.status === 'uninstalled')
+        ) {
+          actions.push(
+            <Button
+              key="delete"
+              type="link"
+              size="small"
+              danger
+              onClick={(e) => {
+                e.stopPropagation();
+                setDeleteTarget({ id: r.id, hostname: r.hostname });
+                setDeleteReason('');
+              }}
+            >
+              {intl.formatMessage({
+                id: 'pages.endpoints.action.delete',
+                defaultMessage: '删除',
+              })}
             </Button>,
           );
         }
@@ -802,10 +1070,18 @@ export default function EndpointsPage() {
     (department) => department.id === ownershipFilter.department_id,
   );
   const ownershipFilterSummary = ownershipFilter.unassigned
-    ? '未归属终端'
+    ? intl.formatMessage({
+        id: 'pages.endpoints.departmentFilter.unassigned',
+        defaultMessage: '未归属终端',
+      })
     : selectedDepartment
       ? `${pathLabel(selectedDepartment)}${
-          ownershipFilter.include_descendants ? '（含子部门）' : ''
+          ownershipFilter.include_descendants
+            ? intl.formatMessage({
+                id: 'pages.endpoints.filter.includeChildrenSuffix',
+                defaultMessage: '（含子部门）',
+              })
+            : ''
         }`
       : '';
 
@@ -813,8 +1089,15 @@ export default function EndpointsPage() {
     <>
       <PageHeading
         icon={<DesktopOutlined />}
-        title="终端资产"
-        subtitle="从终端电脑追踪 AI Agent、扩展组件与运行证据；用户名与部门归属在这里维护。"
+        title={intl.formatMessage({
+          id: 'pages.endpoints.title',
+          defaultMessage: '终端资产',
+        })}
+        subtitle={intl.formatMessage({
+          id: 'pages.endpoints.subtitle',
+          defaultMessage:
+            '从终端电脑追踪 AI Agent、扩展组件与运行证据；用户名与部门归属在这里维护。',
+        })}
       />
       <InventoryStats
         endpoints={list.total ?? stats?.endpoints ?? 0}
@@ -835,16 +1118,28 @@ export default function EndpointsPage() {
       />
       <Space wrap className="inventory-filters">
         <Input
-          aria-label="搜索终端及资产"
-          placeholder="搜索终端、用户名、Agent 或路径"
+          aria-label={intl.formatMessage({
+            id: 'pages.endpoints.filter.searchAria',
+            defaultMessage: '搜索终端及资产',
+          })}
+          placeholder={intl.formatMessage({
+            id: 'pages.endpoints.filter.searchPlaceholder',
+            defaultMessage: '搜索终端、用户名、Agent 或路径',
+          })}
           allowClear
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           style={{ width: 280 }}
         />
         <Select
-          aria-label="操作系统"
-          placeholder="全部系统"
+          aria-label={intl.formatMessage({
+            id: 'pages.endpoints.filter.osAria',
+            defaultMessage: '操作系统',
+          })}
+          placeholder={intl.formatMessage({
+            id: 'pages.endpoints.filter.osPlaceholder',
+            defaultMessage: '全部系统',
+          })}
           allowClear
           value={os}
           onChange={setOS}
@@ -855,20 +1150,34 @@ export default function EndpointsPage() {
           style={{ width: 130 }}
         />
         <Select
-          aria-label="终端状态"
-          placeholder="全部状态"
+          aria-label={intl.formatMessage({
+            id: 'pages.endpoints.filter.statusAria',
+            defaultMessage: '终端状态',
+          })}
+          placeholder={intl.formatMessage({
+            id: 'pages.endpoints.filter.statusPlaceholder',
+            defaultMessage: '全部状态',
+          })}
           allowClear
           value={status}
           onChange={setStatus}
           options={Object.keys(statusColor).map((value) => ({
             value,
-            label: statusLabels[value] ?? value,
+            label: statusLabels[value]
+              ? intl.formatMessage(statusLabels[value])
+              : value,
           }))}
           style={{ width: 130 }}
         />
         <Select
-          aria-label="筛选 AI Agent"
-          placeholder="全部 AI Agent"
+          aria-label={intl.formatMessage({
+            id: 'pages.endpoints.filter.productAria',
+            defaultMessage: '筛选 AI Agent',
+          })}
+          placeholder={intl.formatMessage({
+            id: 'pages.endpoints.filter.productPlaceholder',
+            defaultMessage: '全部 AI Agent',
+          })}
           allowClear
           value={product}
           onChange={setProduct}
@@ -887,7 +1196,13 @@ export default function EndpointsPage() {
         />
         {ownershipFilterSummary ? (
           <Typography.Text type="secondary">
-            当前筛选：{ownershipFilterSummary}
+            {intl.formatMessage(
+              {
+                id: 'pages.endpoints.filter.current',
+                defaultMessage: '当前筛选：{summary}',
+              },
+              { summary: ownershipFilterSummary },
+            )}
           </Typography.Text>
         ) : null}
       </Space>
@@ -895,11 +1210,24 @@ export default function EndpointsPage() {
         <Alert
           type="warning"
           showIcon
-          title="部门数据加载失败"
-          description={`${departmentsError}。暂时无法按部门筛选或批量指派，终端列表不受影响。`}
+          title={intl.formatMessage({
+            id: 'pages.endpoints.alert.departmentsTitle',
+            defaultMessage: '部门数据加载失败',
+          })}
+          description={intl.formatMessage(
+            {
+              id: 'pages.endpoints.alert.departmentsDesc',
+              defaultMessage:
+                '{error}。暂时无法按部门筛选或批量指派，终端列表不受影响。',
+            },
+            { error: departmentsError },
+          )}
           action={
             <Button size="small" onClick={() => void loadDepartments()}>
-              重试
+              {intl.formatMessage({
+                id: 'common.action.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
@@ -908,11 +1236,23 @@ export default function EndpointsPage() {
         <Alert
           type="warning"
           showIcon
-          title="资产统计加载失败"
-          description={`${statsError}。顶部统计可能不完整，列表数据不受影响。`}
+          title={intl.formatMessage({
+            id: 'pages.endpoints.alert.statsTitle',
+            defaultMessage: '资产统计加载失败',
+          })}
+          description={intl.formatMessage(
+            {
+              id: 'pages.endpoints.alert.statsDesc',
+              defaultMessage: '{error}。顶部统计可能不完整，列表数据不受影响。',
+            },
+            { error: statsError },
+          )}
           action={
             <Button size="small" onClick={() => void loadStats()}>
-              重试
+              {intl.formatMessage({
+                id: 'common.action.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
@@ -921,14 +1261,27 @@ export default function EndpointsPage() {
         <Alert
           type="warning"
           showIcon
-          title="端点清单摘要加载失败"
-          description={`${summaryError}。覆盖、组件与模型列可能为空，不代表终端没有资产。`}
+          title={intl.formatMessage({
+            id: 'pages.endpoints.alert.summaryTitle',
+            defaultMessage: '端点清单摘要加载失败',
+          })}
+          description={intl.formatMessage(
+            {
+              id: 'pages.endpoints.alert.summaryDesc',
+              defaultMessage:
+                '{error}。覆盖、组件与模型列可能为空，不代表终端没有资产。',
+            },
+            { error: summaryError },
+          )}
           action={
             <Button
               size="small"
               onClick={() => setSummaryRevision((value) => value + 1)}
             >
-              重试
+              {intl.formatMessage({
+                id: 'common.action.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
@@ -937,11 +1290,23 @@ export default function EndpointsPage() {
         <Alert
           type="error"
           showIcon
-          title="端点列表加载失败"
-          description={`${pagedFailureNote(list.error, list.lastSuccessAt)}当前列表不完整，不代表没有更多端点。`}
+          title={intl.formatMessage({
+            id: 'pages.endpoints.alert.listTitle',
+            defaultMessage: '端点列表加载失败',
+          })}
+          description={intl.formatMessage(
+            {
+              id: 'pages.endpoints.alert.listDesc',
+              defaultMessage: '{note}当前列表不完整，不代表没有更多端点。',
+            },
+            { note: pagedFailureNote(list.error, list.lastSuccessAt) },
+          )}
           action={
             <Button size="small" onClick={list.reload}>
-              重试
+              {intl.formatMessage({
+                id: 'common.action.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
@@ -950,11 +1315,24 @@ export default function EndpointsPage() {
         <Alert
           type="warning"
           showIcon
-          title="风险摘要加载失败"
-          description={`${riskError}。风险列显示“风险未加载”，不代表终端无风险。`}
+          title={intl.formatMessage({
+            id: 'pages.endpoints.alert.riskTitle',
+            defaultMessage: '风险摘要加载失败',
+          })}
+          description={intl.formatMessage(
+            {
+              id: 'pages.endpoints.alert.riskDesc',
+              defaultMessage:
+                '{error}。风险列显示“风险未加载”，不代表终端无风险。',
+            },
+            { error: riskError },
+          )}
           action={
             <Button size="small" onClick={reloadRisks}>
-              重试
+              {intl.formatMessage({
+                id: 'common.action.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
@@ -962,7 +1340,15 @@ export default function EndpointsPage() {
       {canUpdate && selectedRowKeys.length > 0 ? (
         <div className="endpoint-selection-bar">
           <span>
-            已选 <b>{selectedRowKeys.length}</b> 台终端
+            {intl.formatMessage({
+              id: 'pages.endpoints.selection.selectedPrefix',
+              defaultMessage: '已选',
+            })}{' '}
+            <b>{selectedRowKeys.length}</b>{' '}
+            {intl.formatMessage({
+              id: 'pages.endpoints.selection.selectedSuffix',
+              defaultMessage: '台终端',
+            })}
           </span>
           <Space wrap>
             <Button
@@ -970,7 +1356,10 @@ export default function EndpointsPage() {
               type="primary"
               onClick={() => setAssignDeptIds(selectedRowKeys.map(String))}
             >
-              指派部门
+              {intl.formatMessage({
+                id: 'pages.endpoints.action.assignDepartment',
+                defaultMessage: '指派部门',
+              })}
             </Button>
             <Button
               size="small"
@@ -979,21 +1368,30 @@ export default function EndpointsPage() {
                 setAssignOwnerIds(selectedRowKeys.map(String));
               }}
             >
-              指派用户名
+              {intl.formatMessage({
+                id: 'pages.endpoints.action.assignOwner',
+                defaultMessage: '指派用户名',
+              })}
             </Button>
             <Button
               size="small"
               type="text"
               onClick={() => setSelectedRowKeys([])}
             >
-              取消选择
+              {intl.formatMessage({
+                id: 'pages.endpoints.action.clearSelection',
+                defaultMessage: '取消选择',
+              })}
             </Button>
           </Space>
         </div>
       ) : null}
       <ProTable<EndpointRow>
         className="endpoint-table"
-        headerTitle="端点"
+        headerTitle={intl.formatMessage({
+          id: 'pages.endpoints.table.title',
+          defaultMessage: '端点',
+        })}
         rowKey="id"
         search={false}
         pagination={false}
@@ -1033,7 +1431,10 @@ export default function EndpointsPage() {
         })}
         toolBarRender={() => [
           <Button key="refresh" onClick={refresh}>
-            刷新资产
+            {intl.formatMessage({
+              id: 'pages.endpoints.action.refresh',
+              defaultMessage: '刷新资产',
+            })}
           </Button>,
           canEnroll ? (
             <Button
@@ -1041,7 +1442,10 @@ export default function EndpointsPage() {
               type="primary"
               onClick={() => setInstallOpen(true)}
             >
-              注册并安装 Agent
+              {intl.formatMessage({
+                id: 'pages.endpoints.action.installAgent',
+                defaultMessage: '注册并安装 Agent',
+              })}
             </Button>
           ) : null,
         ]}
@@ -1049,54 +1453,111 @@ export default function EndpointsPage() {
       <PagedFooter
         list={list}
         pageSize={PAGE_SIZE}
-        totalUnit="台终端"
+        totalUnit={intl.formatMessage({
+          id: 'pages.endpoints.footer.unitEndpoints',
+          defaultMessage: '台终端',
+        })}
         style={{ marginTop: 12 }}
       />
       <Modal
         open={Boolean(confirmAction)}
         title={
           confirmAction?.kind === 'uninstall'
-            ? '确认下发远程卸载'
-            : '确认撤销设备令牌'
+            ? intl.formatMessage({
+                id: 'pages.endpoints.modal.confirmTitleUninstall',
+                defaultMessage: '确认下发远程卸载',
+              })
+            : intl.formatMessage({
+                id: 'pages.endpoints.modal.confirmTitleRevoke',
+                defaultMessage: '确认撤销设备令牌',
+              })
         }
-        okText={confirmAction?.kind === 'uninstall' ? '下发卸载' : '撤销'}
+        okText={
+          confirmAction?.kind === 'uninstall'
+            ? intl.formatMessage({
+                id: 'pages.endpoints.modal.okUninstall',
+                defaultMessage: '下发卸载',
+              })
+            : intl.formatMessage({
+                id: 'pages.endpoints.action.revoke',
+                defaultMessage: '撤销',
+              })
+        }
         okButtonProps={{ danger: true }}
         onCancel={() => setConfirmAction(null)}
         onOk={async () => {
           if (!confirmAction) return;
           const reason = confirmReason.trim();
           if (!reason) {
-            message.error('请填写原因');
+            message.error(
+              intl.formatMessage({
+                id: 'pages.endpoints.confirm.reasonRequired',
+                defaultMessage: '请填写原因',
+              }),
+            );
             return;
           }
           try {
             if (confirmAction.kind === 'uninstall') {
               await createUninstallJob(confirmAction.id, reason);
-              message.success('卸载任务已下发（pending）');
+              message.success(
+                intl.formatMessage({
+                  id: 'pages.endpoints.modal.uninstallPending',
+                  defaultMessage: '卸载任务已下发（pending）',
+                }),
+              );
             } else {
               await revokeEndpoint(confirmAction.id, reason);
-              message.success('已撤销设备令牌');
+              message.success(
+                intl.formatMessage({
+                  id: 'pages.endpoints.modal.revokeSuccess',
+                  defaultMessage: '已撤销设备令牌',
+                }),
+              );
             }
             setConfirmAction(null);
             refresh();
           } catch {
             message.error(
               confirmAction.kind === 'uninstall'
-                ? '卸载任务下发失败'
-                : '撤销失败',
+                ? intl.formatMessage({
+                    id: 'pages.endpoints.confirm.uninstallFailed',
+                    defaultMessage: '卸载任务下发失败',
+                  })
+                : intl.formatMessage({
+                    id: 'pages.endpoints.modal.revokeFailed',
+                    defaultMessage: '撤销失败',
+                  }),
             );
           }
         }}
       >
         <Typography.Paragraph type="secondary">
           {confirmAction?.kind === 'uninstall'
-            ? `将向 ${confirmAction?.hostname ?? ''} 下发远程卸载。端点清理完成后 Agent 会删除自身，最终结果以端点状态为准。`
-            : `将撤销 ${confirmAction?.hostname ?? ''} 的设备令牌，该端点需要重新注册才能继续上报。`}
+            ? intl.formatMessage(
+                {
+                  id: 'pages.endpoints.modal.uninstallBody',
+                  defaultMessage:
+                    '将向 {hostname} 下发远程卸载。端点清理完成后 Agent 会删除自身，最终结果以端点状态为准。',
+                },
+                { hostname: confirmAction?.hostname ?? '' },
+              )
+            : intl.formatMessage(
+                {
+                  id: 'pages.endpoints.modal.revokeBody',
+                  defaultMessage:
+                    '将撤销 {hostname} 的设备令牌，该端点需要重新注册才能继续上报。',
+                },
+                { hostname: confirmAction?.hostname ?? '' },
+              )}
         </Typography.Paragraph>
         <Input
           value={confirmReason}
           onChange={(e) => setConfirmReason(e.target.value)}
-          placeholder="操作原因（写入审计）"
+          placeholder={intl.formatMessage({
+            id: 'pages.endpoints.dialog.reasonPlaceholder',
+            defaultMessage: '操作原因（写入审计）',
+          })}
           maxLength={200}
         />
       </Modal>
@@ -1106,9 +1567,32 @@ export default function EndpointsPage() {
       />
       <Modal
         open={confirmAction !== null}
-        title={confirmAction?.kind === 'revoke' ? '下发撤销' : '下发卸载任务'}
-        okText={confirmAction?.kind === 'revoke' ? '下发撤销' : '下发卸载'}
-        cancelText="取消"
+        title={
+          confirmAction?.kind === 'revoke'
+            ? intl.formatMessage({
+                id: 'pages.endpoints.modal.dispatchRevokeTitle',
+                defaultMessage: '下发撤销',
+              })
+            : intl.formatMessage({
+                id: 'pages.endpoints.modal.dispatchUninstallTitle',
+                defaultMessage: '下发卸载任务',
+              })
+        }
+        okText={
+          confirmAction?.kind === 'revoke'
+            ? intl.formatMessage({
+                id: 'pages.endpoints.modal.okDispatchRevoke',
+                defaultMessage: '下发撤销',
+              })
+            : intl.formatMessage({
+                id: 'pages.endpoints.modal.okUninstall',
+                defaultMessage: '下发卸载',
+              })
+        }
+        cancelText={intl.formatMessage({
+          id: 'common.action.cancel',
+          defaultMessage: '取消',
+        })}
         okButtonProps={{
           danger: confirmAction?.kind === 'revoke',
         }}
@@ -1121,16 +1605,72 @@ export default function EndpointsPage() {
       >
         <Typography.Paragraph>
           {confirmAction?.kind === 'revoke'
-            ? `撤销「${confirmAction.hostname}」的端点身份。请求下发不等于端点已经撤销，要等端点回报后状态才会变化。`
-            : `向「${confirmAction?.hostname ?? ''}」下发卸载。任务下发不等于端点已经卸载，要等端点回报后状态才会变化。`}
+            ? intl.formatMessage(
+                {
+                  id: 'pages.endpoints.modal.revokeConfirmBody',
+                  defaultMessage:
+                    '撤销「{hostname}」的端点身份。请求下发不等于端点已经撤销，要等端点回报后状态才会变化。',
+                },
+                { hostname: confirmAction.hostname },
+              )
+            : intl.formatMessage(
+                {
+                  id: 'pages.endpoints.modal.uninstallConfirmBody',
+                  defaultMessage:
+                    '向「{hostname}」下发卸载。任务下发不等于端点已经卸载，要等端点回报后状态才会变化。',
+                },
+                { hostname: confirmAction?.hostname ?? '' },
+              )}
         </Typography.Paragraph>
-        <label htmlFor="endpoint-action-reason">原因</label>
+        <label htmlFor="endpoint-action-reason">
+          {intl.formatMessage({
+            id: 'pages.endpoints.dialog.reasonLabel',
+            defaultMessage: '原因',
+          })}
+        </label>
         <Input.TextArea
           id="endpoint-action-reason"
           value={confirmReason}
           onChange={(event) => setConfirmReason(event.target.value)}
           rows={3}
           style={{ marginTop: 8 }}
+        />
+      </Modal>
+      <Modal
+        open={deleteTarget !== null}
+        title={intl.formatMessage({
+          id: 'pages.endpoints.delete.title',
+          defaultMessage: '删除终端',
+        })}
+        okText={intl.formatMessage({
+          id: 'pages.endpoints.action.delete',
+          defaultMessage: '删除',
+        })}
+        okButtonProps={{ danger: true }}
+        confirmLoading={deleting}
+        onCancel={() => {
+          if (!deleting) setDeleteTarget(null);
+        }}
+        onOk={() => void submitDelete()}
+      >
+        <Typography.Paragraph>
+          {intl.formatMessage(
+            {
+              id: 'pages.endpoints.delete.body',
+              defaultMessage:
+                '将永久删除「{hostname}」及其观测到的资产、会话和运行时事件，无法恢复；审计与操作历史会保留。',
+            },
+            { hostname: deleteTarget?.hostname ?? '' },
+          )}
+        </Typography.Paragraph>
+        <Input
+          value={deleteReason}
+          onChange={(e) => setDeleteReason(e.target.value)}
+          placeholder={intl.formatMessage({
+            id: 'pages.endpoints.delete.reasonPlaceholder',
+            defaultMessage: '删除原因（写入审计）',
+          })}
+          maxLength={200}
         />
       </Modal>
       <AssignDepartmentModal
@@ -1157,7 +1697,13 @@ export default function EndpointsPage() {
           setInventoryOpen(false);
           setEndpointParam(undefined);
         }}
-        title={inventory?.endpoint.hostname ?? '端点详情'}
+        title={
+          inventory?.endpoint.hostname ??
+          intl.formatMessage({
+            id: 'pages.endpoints.drawer.detailTitle',
+            defaultMessage: '端点详情',
+          })
+        }
         size="large"
         styles={{ wrapper: { width: 'min(1120px, 100vw)' } }}
         loading={inventoryLoading}

@@ -1,4 +1,4 @@
-import { request } from '@umijs/max';
+import { getIntl, request } from '@umijs/max';
 import { mutationHeaders } from './mutations';
 
 /**
@@ -43,11 +43,16 @@ export type RolloutWave = {
   status: WaveStatus;
   started_at?: string | null;
   completed_at?: string | null;
+  /** 该批实际终端数，由服务端按完整 target 集合统计。 */
+  target_count: number;
+  /** 该批已验证终端数；只有 Agent 确认回执计入。 */
+  verified_count: number;
+  failed_count: number;
 };
 
 /**
- * 计划本体。列表项就是这个形状：后端不在列表项里返回波次或计数，
- * 进度只能通过详情信封的 `target_counts` 计算。
+ * 计划本体。列表项额外携带 target_counts、waves、group_names，
+ * 由列表接口直接返回，不再逐行请求详情。
  */
 export type AgentRollout = {
   id: string;
@@ -64,6 +69,12 @@ export type AgentRollout = {
   created_at: string;
   started_at?: string | null;
   completed_at?: string | null;
+  /** 仅列表项返回：按 status 汇总的完整 target 计数。 */
+  target_counts?: Partial<Record<TargetStatus, number>>;
+  /** 仅列表项返回：批次及每批计数。 */
+  waves?: RolloutWave[];
+  /** 仅列表项返回：仍存在的设备组名称。 */
+  group_names?: string[];
 };
 
 /** GET /{id} 与动作端点共用的详情信封。 */
@@ -79,6 +90,8 @@ export type RolloutTarget = {
   rollout_id: string;
   wave_id: string;
   endpoint_id: string;
+  /** 端点主机名，由服务端随 target 返回。 */
+  hostname?: string;
   os: string;
   arch: string;
   from_version: string;
@@ -126,6 +139,8 @@ export type RolloutPreview = {
   by_arch: Record<string, number>;
   by_version: Record<string, number>;
   waves: RolloutPreviewWave[];
+  /** 因当前版本已不低于目标版本而被排除的终端数（dry-run 与创建同口径）。 */
+  excluded_already_on_version?: number;
 };
 
 export type RolloutPreflightResult = {
@@ -147,6 +162,7 @@ export type RolloutAction =
 
 export type RolloutListParams = {
   status?: string;
+  target_version?: string;
   cursor?: string | null;
   limit?: number;
 };
@@ -154,17 +170,48 @@ export type RolloutListParams = {
 export type RolloutTargetParams = {
   status?: string;
   os?: string;
+  wave_id?: string;
   cursor?: string | null;
   limit?: number;
 };
 
 export const ROLLOUT_ISSUE_LABELS: Record<string, string> = {
-  artifact_missing: '缺少目标版本制品',
-  below_min_source_version: '当前版本低于最低升级来源版本',
-  already_on_version: '端点已在目标版本',
-  conflicting_rollout: '端点已参与其他进行中的升级计划',
-  release_index_invalid: '发布索引无效',
-  rollback_version_missing: '回滚版本缺少制品',
+  get artifact_missing() {
+    return getIntl().formatMessage({
+      id: 'service.rollout.issue.artifactMissing',
+      defaultMessage: '缺少目标版本制品',
+    });
+  },
+  get below_min_source_version() {
+    return getIntl().formatMessage({
+      id: 'service.rollout.issue.belowMinSourceVersion',
+      defaultMessage: '当前版本低于最低升级来源版本',
+    });
+  },
+  get already_on_version() {
+    return getIntl().formatMessage({
+      id: 'service.rollout.issue.alreadyOnVersion',
+      defaultMessage: '端点已在目标版本',
+    });
+  },
+  get conflicting_rollout() {
+    return getIntl().formatMessage({
+      id: 'service.rollout.issue.conflictingRollout',
+      defaultMessage: '端点已参与其他进行中的升级计划',
+    });
+  },
+  get release_index_invalid() {
+    return getIntl().formatMessage({
+      id: 'service.rollout.issue.releaseIndexInvalid',
+      defaultMessage: '发布索引无效',
+    });
+  },
+  get rollback_version_missing() {
+    return getIntl().formatMessage({
+      id: 'service.rollout.issue.rollbackVersionMissing',
+      defaultMessage: '回滚版本缺少制品',
+    });
+  },
 };
 
 export function rolloutIssueLabel(code: string) {
@@ -182,7 +229,7 @@ export async function createRollout(
   });
 }
 
-/** GET /api/v1/agent-rollouts：cursor 分页，可按 status 过滤；列表项无波次统计。 */
+/** GET /api/v1/agent-rollouts：cursor 分页，可按 status 与目标版本过滤。 */
 export async function listRollouts(params: RolloutListParams = {}) {
   return request<{
     items: AgentRollout[];
@@ -192,6 +239,7 @@ export async function listRollouts(params: RolloutListParams = {}) {
     method: 'GET',
     params: {
       status: params.status,
+      target_version: params.target_version,
       cursor: params.cursor ?? undefined,
       limit: params.limit,
     },
@@ -220,6 +268,7 @@ export async function listRolloutTargets(
     params: {
       status: params.status,
       os: params.os,
+      wave_id: params.wave_id,
       cursor: params.cursor ?? undefined,
       limit: params.limit,
     },

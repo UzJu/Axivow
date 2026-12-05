@@ -39,6 +39,19 @@ const judgmentApi = vi.hoisted(() => ({
 
 vi.mock('@umijs/max', async () => {
   const React = await import('react');
+  const formatMessage = (
+    descriptor: { id: string; defaultMessage?: string },
+    values?: Record<string, string | number>,
+  ) => {
+    let text = descriptor.defaultMessage ?? descriptor.id;
+    if (values) {
+      for (const [key, value] of Object.entries(values)) {
+        text = text.replaceAll(`{${key}}`, String(value));
+      }
+    }
+    return text;
+  };
+  const intl = { formatMessage };
   return {
     useModel: () => ({
       initialState: { currentUser: { permissions: state.permissions } },
@@ -55,6 +68,9 @@ vi.mock('@umijs/max', async () => {
     Link: ({ to, children }: { to: string; children: ReactNode }) => (
       <a href={to}>{children}</a>
     ),
+    useIntl: () => intl,
+    getIntl: () => intl,
+    getLocale: () => 'zh-CN',
     request: () => {
       throw new Error('request 应在服务边界被 mock');
     },
@@ -256,6 +272,40 @@ async function renderPage() {
   );
 }
 
+/** 悬停目标后，断言 Tooltip 箭头中心落在触发元素中心附近。 */
+async function expectTooltipAnchoredTo(
+  target: ReturnType<typeof page.getByText>,
+  tooltipText: string,
+) {
+  await expect.element(target).toBeVisible();
+  await target.hover();
+
+  const tooltip = await vi.waitFor(() => {
+    const el = Array.from(document.querySelectorAll('.ant-tooltip')).find(
+      (node) =>
+        node.textContent?.includes(tooltipText) &&
+        getComputedStyle(node).display !== 'none',
+    );
+    if (!el) throw new Error(`Tooltip「${tooltipText}」未显示`);
+    return el as HTMLElement;
+  });
+
+  const element = target.element() as HTMLElement;
+  // Tooltip 锚定在触发元素上（可能比文本所在节点更外层，如带图标的 Tag）。
+  const trigger = (element.closest('.ant-tooltip-open') ??
+    element) as HTMLElement;
+  // 用 Range 测量内容实际渲染区域：触发元素可能被容器拉伸到整格宽。
+  const range = document.createRange();
+  range.selectNodeContents(trigger);
+  const contentRect = range.getBoundingClientRect();
+  const arrowRect = (
+    tooltip.querySelector('.ant-tooltip-arrow') as HTMLElement
+  ).getBoundingClientRect();
+  const arrowCenter = arrowRect.x + arrowRect.width / 2;
+  const contentCenter = contentRect.x + contentRect.width / 2;
+  expect(Math.abs(arrowCenter - contentCenter)).toBeLessThanOrEqual(8);
+}
+
 beforeEach(async () => {
   await page.viewport(1440, 1000);
   vi.clearAllMocks();
@@ -338,6 +388,47 @@ describe('告警队列', () => {
     await page.screenshot({
       path: '.vitest/axivow-runtime-alert-detail.png',
     });
+  });
+
+  it('AI 研判 Tooltip 锚定在标签本身，不随整格拉伸而偏移', async () => {
+    api.listRuntimeAlerts.mockResolvedValue({
+      items: [
+        alert({
+          judgment: judgment({
+            status: 'undetermined',
+            verdict: undefined,
+            stale: false,
+          }),
+        }),
+      ],
+      total: 1,
+      limit: 20,
+      offset: 0,
+    });
+    await renderPage();
+
+    await expectTooltipAnchoredTo(
+      page.getByText('不可判定', { exact: true }).first(),
+      '建议处置',
+    );
+  });
+
+  it('执行结果 Tooltip 锚定在状态文案本身，不随整格拉伸而偏移', async () => {
+    await renderPage();
+
+    await expectTooltipAnchoredTo(
+      page.getByText('工具执行结果待核查', { exact: true }).first(),
+      '尚未读取工具返回',
+    );
+  });
+
+  it('「最新命中待研判」Tooltip 锚定在标签本身，不随整格拉伸而偏移', async () => {
+    await renderPage();
+
+    await expectTooltipAnchoredTo(
+      page.getByText('最新命中待研判', { exact: true }).first(),
+      '结论可能已过期',
+    );
   });
 
   it('核查执行结果后展示已采集的工具返回', async () => {

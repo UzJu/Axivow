@@ -1,0 +1,86 @@
+package modelprovider
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+// TestRecord is the persisted outcome of the most recent reachability test for
+// one profile. It never contains prompts, responses, credentials or provider
+// response bodies.
+type TestRecord struct {
+	ProfileID    string    `json:"profile_id"`
+	Status       string    `json:"status"`
+	LatencyMS    int64     `json:"latency_ms"`
+	InputTokens  int       `json:"input_tokens"`
+	OutputTokens int       `json:"output_tokens"`
+	ErrorCode    string    `json:"error_code,omitempty"`
+	ErrorMessage string    `json:"error_message,omitempty"`
+	Fingerprint  string    `json:"fingerprint"`
+	TestedAt     time.Time `json:"tested_at"`
+}
+
+const (
+	TestStatusPassed = "passed"
+	TestStatusFailed = "failed"
+)
+
+// fingerprintInput captures every configuration value that shapes the upstream
+// request. A change to any of them invalidates a stored test result.
+type fingerprintInput struct {
+	ProviderID      string `json:"provider_id"`
+	Protocol        string `json:"protocol"`
+	BaseURL         string `json:"base_url"`
+	SecretFile      string `json:"secret_file"`
+	MaxTokensField  string `json:"max_tokens_field"`
+	Model           string `json:"model"`
+	Kind            string `json:"kind"`
+	TimeoutSeconds  int    `json:"timeout_seconds"`
+	MaxOutputTokens int    `json:"max_output_tokens"`
+}
+
+// Fingerprint returns the request-shaping identity of a configured profile.
+// The second result is false when the profile is not currently configured.
+func (s *Service) Fingerprint(id string) (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	p := s.profiles[id]
+	if p == nil {
+		return "", false
+	}
+	kind := p.profile.Kind
+	if kind == "" {
+		kind = "text"
+	}
+	encoded, err := json.Marshal(fingerprintInput{
+		ProviderID:      p.provider.ID,
+		Protocol:        p.provider.Protocol,
+		BaseURL:         p.provider.BaseURL,
+		SecretFile:      p.provider.SecretFile,
+		MaxTokensField:  p.provider.MaxTokensField,
+		Model:           p.profile.Model,
+		Kind:            kind,
+		TimeoutSeconds:  p.profile.TimeoutSeconds,
+		MaxOutputTokens: p.profile.MaxOutputTokens,
+	})
+	if err != nil {
+		return "", false
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:]), true
+}
+
+// UpstreamHTTPStatus exposes the provider HTTP status recorded by Generate so
+// callers can classify rate limiting, credential rejection and upstream
+// failures without reading the response body.
+func UpstreamHTTPStatus(err error) int {
+	var target *upstreamStatusError
+	if errors.As(err, &target) {
+		return target.status
+	}
+	return 0
+}

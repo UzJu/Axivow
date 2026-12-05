@@ -3,6 +3,7 @@ import {
   DesktopOutlined,
   ExclamationCircleOutlined,
 } from '@ant-design/icons';
+import { useIntl } from '@umijs/max';
 import {
   Button,
   Descriptions,
@@ -39,6 +40,7 @@ import {
   formatDuration,
   formatRelative,
   SEVERITY_META,
+  severityLabel,
   statusLabel,
   terminalStatusLabel,
 } from './utils';
@@ -126,6 +128,7 @@ export default function SessionDetailPanel({
   onJumpToItem,
   onOpenCoverage,
 }: Props) {
+  const intl = useIntl();
   const { styles } = useWorkbenchStyles();
   const data = detail?.session ?? session;
   const trace = detail?.trace;
@@ -168,7 +171,10 @@ export default function SessionDetailPanel({
       key: 'replay',
       label: (
         <TabLabel
-          label="会话回放"
+          label={intl.formatMessage({
+            id: 'pages.runtime.sessions.detail.tab.replay',
+            defaultMessage: '会话回放',
+          })}
           count={detail?.turns.reduce(
             (sum, turn) => sum + turn.items.length,
             0,
@@ -188,7 +194,15 @@ export default function SessionDetailPanel({
     },
     {
       key: 'trace',
-      label: <TabLabel label="执行链路" count={detail?.trace.spans.length} />,
+      label: (
+        <TabLabel
+          label={intl.formatMessage({
+            id: 'pages.runtime.sessions.detail.tab.trace',
+            defaultMessage: '执行链路',
+          })}
+          count={detail?.trace.spans.length}
+        />
+      ),
       children:
         detail && !loading ? (
           <TraceView
@@ -203,7 +217,10 @@ export default function SessionDetailPanel({
       key: 'judgment',
       label: (
         <TabLabel
-          label="安全研判"
+          label={intl.formatMessage({
+            id: 'pages.runtime.sessions.detail.tab.judgment',
+            defaultMessage: '安全研判',
+          })}
           count={detail?.judgments.length}
           risk={(detail?.judgments.length ?? 0) > 0}
         />
@@ -223,7 +240,10 @@ export default function SessionDetailPanel({
       key: 'coverage',
       label: (
         <TabLabel
-          label="采集详情"
+          label={intl.formatMessage({
+            id: 'pages.runtime.sessions.detail.tab.coverage',
+            defaultMessage: '采集详情',
+          })}
           count={
             detail?.coverage.filter((row) => row.state !== 'reported').length
           }
@@ -252,19 +272,44 @@ export default function SessionDetailPanel({
               </Tag>
               {data.highestRisk ? (
                 <Tag color={SEVERITY_META[data.highestRisk].color}>
-                  最高 {SEVERITY_META[data.highestRisk].label}
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.runtime.sessions.detail.highestRisk',
+                      defaultMessage: '最高 {level}',
+                    },
+                    { level: severityLabel(data.highestRisk) },
+                  )}
                 </Tag>
               ) : null}
               {data.blockedCount > 0 ? (
-                <Tag color="red">{data.blockedCount} 次阻断</Tag>
+                <Tag color="red">
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.runtime.sessions.detail.blockedTimes',
+                      defaultMessage: '{count} 次阻断',
+                    },
+                    { count: data.blockedCount },
+                  )}
+                </Tag>
               ) : null}
               {data.anomalyCount > 0 ? (
                 <Tag color="orange" icon={<ExclamationCircleOutlined />}>
-                  采集异常
+                  {intl.formatMessage({
+                    id: 'pages.runtime.sessions.detail.collectionAnomaly',
+                    defaultMessage: '采集异常',
+                  })}
                 </Tag>
               ) : null}
-              {data.terminalStatus === 'offline' ? (
-                <Tag color="orange">终端离线</Tag>
+              {data.terminalStatus !== 'online' ? (
+                <Tag color="orange">
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.runtime.sessions.detail.terminalWithStatus',
+                      defaultMessage: '终端{status}',
+                    },
+                    { status: terminalStatusLabel(data.terminalStatus) },
+                  )}
+                </Tag>
               ) : null}
             </div>
             <div className={styles.headerMeta}>
@@ -277,29 +322,59 @@ export default function SessionDetailPanel({
               />
               <span>{data.terminalName}</span>
               <span>·</span>
-              <span>终端{terminalStatusLabel(data.terminalStatus)}</span>
-              <span className={styles.metaSep}>|</span>
-              <span>用户 {data.osUser}</span>
+              <span>
+                {intl.formatMessage(
+                  {
+                    id: 'pages.runtime.sessions.detail.terminalWithStatus',
+                    defaultMessage: '终端{status}',
+                  },
+                  { status: terminalStatusLabel(data.terminalStatus) },
+                )}
+              </span>
               <span className={styles.metaSep}>|</span>
               <span>
-                {formatDateTime(data.startedAt)} 开始 ·{' '}
-                {formatDuration(
-                  data.startedAt,
-                  data.endedAt ?? data.lastEventAt,
+                {intl.formatMessage(
+                  {
+                    id: 'pages.runtime.sessions.detail.user',
+                    defaultMessage: '用户 {user}',
+                  },
+                  { user: data.osUser },
+                )}
+              </span>
+              <span className={styles.metaSep}>|</span>
+              <span>
+                {intl.formatMessage(
+                  {
+                    id: 'pages.runtime.sessions.detail.startedWithDuration',
+                    defaultMessage: '{started} 开始 · {duration}',
+                  },
+                  {
+                    started: formatDateTime(data.startedAt),
+                    duration: formatDuration(
+                      data.startedAt,
+                      data.endedAt ?? data.lastEventAt,
+                    ),
+                  },
                 )}
               </span>
             </div>
           </div>
           <Space size={8} className={styles.headerActions} wrap>
             <Button size="small" icon={<CopyOutlined />} onClick={onCopyLink}>
-              复制链接
+              {intl.formatMessage({
+                id: 'pages.runtime.sessions.detail.copyLink',
+                defaultMessage: '复制链接',
+              })}
             </Button>
             <Button
               size="small"
               icon={<DesktopOutlined />}
               onClick={onViewTerminal}
             >
-              查看终端
+              {intl.formatMessage({
+                id: 'pages.runtime.sessions.detail.viewTerminal',
+                defaultMessage: '查看终端',
+              })}
             </Button>
           </Space>
         </div>
@@ -311,12 +386,18 @@ export default function SessionDetailPanel({
           items={[
             {
               key: 'id',
-              label: '会话 ID',
+              label: intl.formatMessage({
+                id: 'pages.runtime.sessions.detail.sessionId',
+                defaultMessage: '会话 ID',
+              }),
               children: <span className={styles.mono}>{data.id}</span>,
             },
             {
               key: 'last',
-              label: '最后上报',
+              label: intl.formatMessage({
+                id: 'pages.runtime.sessions.detail.lastReport',
+                defaultMessage: '最后上报',
+              }),
               children: (
                 <span title={formatDateTime(data.lastEventAt)}>
                   {formatRelative(data.lastEventAt)}
@@ -325,24 +406,45 @@ export default function SessionDetailPanel({
             },
             {
               key: 'source',
-              label: '来源',
+              label: intl.formatMessage({
+                id: 'pages.runtime.sessions.detail.source',
+                defaultMessage: '来源',
+              }),
               children: `${data.product} · ${data.productVersion}`,
             },
             {
               key: 'risk',
-              label: '风险 / 阻断',
+              label: intl.formatMessage({
+                id: 'pages.runtime.sessions.detail.riskBlocked',
+                defaultMessage: '风险 / 阻断',
+              }),
               children: `${data.riskCount} / ${data.blockedCount}`,
             },
             {
               key: 'events',
-              label: '原始事件',
-              children: `${data.rawEventCount} 条 · ${data.unrecognizedCount} 未识别`,
+              label: intl.formatMessage({
+                id: 'pages.runtime.sessions.detail.rawEvents',
+                defaultMessage: '原始事件',
+              }),
+              children: intl.formatMessage(
+                {
+                  id: 'pages.runtime.sessions.detail.eventCounts',
+                  defaultMessage: '{count} 条 · {unknown} 未识别',
+                },
+                {
+                  count: data.rawEventCount,
+                  unknown: data.unrecognizedCount,
+                },
+              ),
             },
             {
               key: 'summary',
-              label: '会话摘要',
+              label: intl.formatMessage({
+                id: 'pages.runtime.sessions.detail.summary',
+                defaultMessage: '会话摘要',
+              }),
               children: data.summary,
-              span: { xs: 2, md: 3, xl: 3 },
+              span: 'filled',
             },
           ]}
         />

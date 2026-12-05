@@ -1,4 +1,5 @@
 import { AuditOutlined, EditOutlined } from '@ant-design/icons';
+import { useIntl } from '@umijs/max';
 import {
   Alert,
   Button,
@@ -33,6 +34,7 @@ export default function AlertDispositionRecord({
   canReadJudgment: boolean;
   onRecord: () => void;
 }) {
+  const intl = useIntl();
   const status = statusMeta(alert.status);
   const policy = policyModeMeta(alert);
   const effect = effectMeta(alert.effect_status);
@@ -40,7 +42,10 @@ export default function AlertDispositionRecord({
 
   const aiAdvice = !canReadJudgment ? (
     <Typography.Text type="secondary">
-      无权限查看 AI 研判（runtime:judgment_read）。
+      {intl.formatMessage({
+        id: 'pages.runtime.alerts.dispositionRecord.noJudgmentPermission',
+        defaultMessage: '无权限查看 AI 研判（runtime:judgment_read）。',
+      })}
     </Typography.Text>
   ) : judgment ? (
     <Flex vertical gap={4}>
@@ -51,16 +56,32 @@ export default function AlertDispositionRecord({
             {recommendedActionLabel(judgment.recommended_action)}
           </Tag>
         ) : null}
-        {judgment.shadow ? <Tag color="purple">影子</Tag> : null}
+        {judgment.shadow ? (
+          <Tag color="purple">
+            {intl.formatMessage({
+              id: 'pages.runtime.alerts.dispositionRecord.shadow',
+              defaultMessage: '影子',
+            })}
+          </Tag>
+        ) : null}
       </Space>
       <Typography.Text type="secondary">
-        研判时间 {formatAlertTime(judgment.created_at)}
-        ；模型建议不替代策略决定与人工结论。
+        {intl.formatMessage(
+          {
+            id: 'pages.runtime.alerts.dispositionRecord.judgedAtNote',
+            defaultMessage:
+              '研判时间 {time}；模型建议不替代策略决定与人工结论。',
+          },
+          { time: formatAlertTime(judgment.created_at) },
+        )}
       </Typography.Text>
     </Flex>
   ) : (
     <Typography.Text type="secondary">
-      尚未生成 AI 研判；未研判不代表没有风险。
+      {intl.formatMessage({
+        id: 'pages.runtime.alerts.dispositionRecord.noJudgment',
+        defaultMessage: '尚未生成 AI 研判；未研判不代表没有风险。',
+      })}
     </Typography.Text>
   );
 
@@ -68,7 +89,10 @@ export default function AlertDispositionRecord({
     <Flex vertical gap={16}>
       <Card
         size="small"
-        title="当前处置状态"
+        title={intl.formatMessage({
+          id: 'pages.runtime.alerts.dispositionRecord.currentStatus',
+          defaultMessage: '当前处置状态',
+        })}
         extra={
           <Tag color={status.color} variant="outlined">
             {status.label}
@@ -82,19 +106,38 @@ export default function AlertDispositionRecord({
             items={[
               {
                 key: 'assignee',
-                label: '负责人',
-                children: alert.assignee_id || '未分配',
+                label: intl.formatMessage({
+                  id: 'pages.runtime.alerts.dispositionRecord.assignee',
+                  defaultMessage: '负责人',
+                }),
+                children:
+                  alert.assignee_id ||
+                  intl.formatMessage({
+                    id: 'pages.runtime.alerts.dispositionRecord.unassigned',
+                    defaultMessage: '未分配',
+                  }),
               },
               {
                 key: 'updated',
-                label: '告警最近更新',
+                label: intl.formatMessage({
+                  id: 'pages.runtime.alerts.dispositionRecord.updatedAt',
+                  defaultMessage: '告警最近更新',
+                }),
                 children: formatAlertTime(alert.updated_at),
               },
               {
                 key: 'comment',
-                label: '最近人工备注',
+                label: intl.formatMessage({
+                  id: 'pages.runtime.alerts.dispositionRecord.latestComment',
+                  defaultMessage: '最近人工备注',
+                }),
                 span: 2,
-                children: alert.comment || '暂无处置备注',
+                children:
+                  alert.comment ||
+                  intl.formatMessage({
+                    id: 'pages.runtime.alerts.dispositionRecord.noComment',
+                    defaultMessage: '暂无处置备注',
+                  }),
               },
             ]}
           />
@@ -102,8 +145,14 @@ export default function AlertDispositionRecord({
             <Alert
               type="warning"
               showIcon
-              title="当前账号缺少 runtime:triage 权限"
-              description="仅可查看告警与证据，不能记录处置结论。"
+              title={intl.formatMessage({
+                id: 'pages.runtime.alerts.dispositionRecord.missingTriagePermission',
+                defaultMessage: '当前账号缺少 runtime:triage 权限',
+              })}
+              description={intl.formatMessage({
+                id: 'pages.runtime.alerts.dispositionRecord.triagePermissionNote',
+                defaultMessage: '仅可查看告警与证据，不能记录处置结论。',
+              })}
             />
           ) : (
             <Button
@@ -112,7 +161,10 @@ export default function AlertDispositionRecord({
               style={{ alignSelf: 'flex-start' }}
               onClick={onRecord}
             >
-              记录处置结论
+              {intl.formatMessage({
+                id: 'pages.runtime.alerts.dispositionRecord.record',
+                defaultMessage: '记录处置结论',
+              })}
             </Button>
           )}
         </Flex>
@@ -120,10 +172,16 @@ export default function AlertDispositionRecord({
 
       <Card
         size="small"
-        title="三方留痕"
+        title={intl.formatMessage({
+          id: 'pages.runtime.alerts.dispositionRecord.trailTitle',
+          defaultMessage: '三方留痕',
+        })}
         extra={
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            建议、结论与实际响应分别记录
+            {intl.formatMessage({
+              id: 'pages.runtime.alerts.dispositionRecord.trailNote',
+              defaultMessage: '建议、结论与实际响应分别记录',
+            })}
           </Typography.Text>
         }
       >
@@ -137,7 +195,11 @@ export default function AlertDispositionRecord({
                 key: 'ai',
                 label: (
                   <Space size={4}>
-                    <AuditOutlined /> AI 建议
+                    <AuditOutlined />{' '}
+                    {intl.formatMessage({
+                      id: 'pages.runtime.alerts.dispositionRecord.aiAdvice',
+                      defaultMessage: 'AI 建议',
+                    })}
                   </Space>
                 ),
                 children: aiAdvice,
@@ -146,7 +208,11 @@ export default function AlertDispositionRecord({
                 key: 'human',
                 label: (
                   <Space size={4}>
-                    <EditOutlined /> 人工结论
+                    <EditOutlined />{' '}
+                    {intl.formatMessage({
+                      id: 'pages.runtime.alerts.dispositionRecord.humanConclusion',
+                      defaultMessage: '人工结论',
+                    })}
                   </Space>
                 ),
                 children: (
@@ -157,12 +223,22 @@ export default function AlertDispositionRecord({
                       </Tag>
                       {alert.assignee_id ? (
                         <Typography.Text type="secondary">
-                          负责人 {alert.assignee_id}
+                          {intl.formatMessage(
+                            {
+                              id: 'pages.runtime.alerts.dispositionRecord.assigneeLabel',
+                              defaultMessage: '负责人 {assignee}',
+                            },
+                            { assignee: alert.assignee_id },
+                          )}
                         </Typography.Text>
                       ) : null}
                     </Space>
                     <Typography.Text type="secondary">
-                      {alert.comment || '尚未记录人工备注。'}
+                      {alert.comment ||
+                        intl.formatMessage({
+                          id: 'pages.runtime.alerts.dispositionRecord.noHumanComment',
+                          defaultMessage: '尚未记录人工备注。',
+                        })}
                     </Typography.Text>
                   </Flex>
                 ),
@@ -171,7 +247,11 @@ export default function AlertDispositionRecord({
                 key: 'effect',
                 label: (
                   <Space size={4}>
-                    <AuditOutlined /> 实际响应动作与回执
+                    <AuditOutlined />{' '}
+                    {intl.formatMessage({
+                      id: 'pages.runtime.alerts.dispositionRecord.actualEffect',
+                      defaultMessage: '实际响应动作与回执',
+                    })}
                   </Space>
                 ),
                 children: (
@@ -195,9 +275,28 @@ export default function AlertDispositionRecord({
                       {policy.note}
                     </Typography.Text>
                     <Typography.Text type="secondary">
-                      控制点 {alert.control_point || '未上报'} · 策略版本{' '}
-                      {alert.policy_version || '未上报'} · 端点回执{' '}
-                      {effect.label}
+                      {intl.formatMessage(
+                        {
+                          id: 'pages.runtime.alerts.dispositionRecord.effectDetail',
+                          defaultMessage:
+                            '控制点 {controlPoint} · 策略版本 {policyVersion} · 端点回执 {receipt}',
+                        },
+                        {
+                          controlPoint:
+                            alert.control_point ||
+                            intl.formatMessage({
+                              id: 'pages.runtime.alerts.common.notReported',
+                              defaultMessage: '未上报',
+                            }),
+                          policyVersion:
+                            alert.policy_version ||
+                            intl.formatMessage({
+                              id: 'pages.runtime.alerts.common.notReported',
+                              defaultMessage: '未上报',
+                            }),
+                          receipt: effect.label,
+                        },
+                      )}
                     </Typography.Text>
                   </Flex>
                 ),
@@ -205,8 +304,11 @@ export default function AlertDispositionRecord({
             ]}
           />
           <Typography.Text type="secondary">
-            提交人工结论后，状态与备注写入告警并进入审计；AI
-            建议、实际执行结果不会被人工结论覆盖。后端当前只保留最近一次人工备注。
+            {intl.formatMessage({
+              id: 'pages.runtime.alerts.dispositionRecord.auditNote',
+              defaultMessage:
+                '提交人工结论后，状态与备注写入告警并进入审计；AI 建议、实际执行结果不会被人工结论覆盖。后端当前只保留最近一次人工备注。',
+            })}
           </Typography.Text>
         </Flex>
       </Card>

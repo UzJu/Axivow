@@ -1,3 +1,4 @@
+import { getIntl, useIntl } from '@umijs/max';
 import {
   Alert,
   Button,
@@ -26,8 +27,8 @@ import {
   ruleFieldLabel,
 } from './catalog';
 import {
-  changeKindLabel,
   type ChangeKind,
+  changeKindLabel,
   type DetectorChange,
   diffDetectors,
   diffRules,
@@ -56,7 +57,17 @@ type Props = {
 };
 
 function modeLabel(mode: 'observe' | 'block'): string {
-  return mode === 'block' ? '拦截 · 执行动作' : '观察 · 仅记录';
+  return getIntl().formatMessage(
+    mode === 'block'
+      ? {
+          id: 'pages.protection.sensitiveData.mode.blockAction',
+          defaultMessage: '拦截 · 执行动作',
+        }
+      : {
+          id: 'pages.protection.sensitiveData.mode.observeOnly',
+          defaultMessage: '观察 · 仅记录',
+        },
+  );
 }
 
 function changeColor(kind: ChangeKind): string {
@@ -76,13 +87,53 @@ function counts(changes: { kind: ChangeKind }[]) {
 }
 
 function ChangeTags({ changes }: { changes: { kind: ChangeKind }[] }) {
+  const intl = useIntl();
   const stats = counts(changes);
-  if (!changes.length) return <Tag>无变化</Tag>;
+  if (!changes.length) {
+    return (
+      <Tag>
+        {intl.formatMessage({
+          id: 'pages.protection.sensitiveData.change.none',
+          defaultMessage: '无变化',
+        })}
+      </Tag>
+    );
+  }
   return (
     <Space size={4} wrap>
-      {stats.added ? <Tag color="green">新增 {stats.added}</Tag> : null}
-      {stats.modified ? <Tag color="blue">修改 {stats.modified}</Tag> : null}
-      {stats.stopped ? <Tag color="red">停用 {stats.stopped}</Tag> : null}
+      {stats.added ? (
+        <Tag color="green">
+          {intl.formatMessage(
+            {
+              id: 'pages.protection.sensitiveData.change.addedCount',
+              defaultMessage: '新增 {count}',
+            },
+            { count: stats.added },
+          )}
+        </Tag>
+      ) : null}
+      {stats.modified ? (
+        <Tag color="blue">
+          {intl.formatMessage(
+            {
+              id: 'pages.protection.sensitiveData.change.modifiedCount',
+              defaultMessage: '修改 {count}',
+            },
+            { count: stats.modified },
+          )}
+        </Tag>
+      ) : null}
+      {stats.stopped ? (
+        <Tag color="red">
+          {intl.formatMessage(
+            {
+              id: 'pages.protection.sensitiveData.change.stoppedCount',
+              defaultMessage: '停用 {count}',
+            },
+            { count: stats.stopped },
+          )}
+        </Tag>
+      ) : null}
     </Space>
   );
 }
@@ -92,20 +143,30 @@ type ChangeGroup<T> = { key: string; label: string; items: T[] };
 function groupChanges<T extends { kind: ChangeKind }>(
   changes: T[],
 ): ChangeGroup<T>[] {
+  const intl = getIntl();
   const groups: ChangeGroup<T>[] = [
     {
       key: 'added',
-      label: '新增',
+      label: intl.formatMessage({
+        id: 'pages.protection.sensitiveData.change.added',
+        defaultMessage: '新增',
+      }),
       items: changes.filter((change) => change.kind === 'added'),
     },
     {
       key: 'modified',
-      label: '修改',
+      label: intl.formatMessage({
+        id: 'pages.protection.sensitiveData.change.modified',
+        defaultMessage: '修改',
+      }),
       items: changes.filter((change) => change.kind === 'modified'),
     },
     {
       key: 'stopped',
-      label: '停用',
+      label: intl.formatMessage({
+        id: 'pages.protection.sensitiveData.change.disabled',
+        defaultMessage: '停用',
+      }),
       items: changes.filter(
         (change) => change.kind === 'removed' || change.kind === 'disabled',
       ),
@@ -116,29 +177,68 @@ function groupChanges<T extends { kind: ChangeKind }>(
 
 type FieldDiff = { label: string; before: string; after: string };
 
-const RULE_FIELD_LABELS: Record<string, string> = {
-  priority: '优先级',
-  event: '事件',
-  field: '字段',
-  detector: '识别分类',
-  action: '配置动作',
-  replacement: '替换占位符',
-  mode: '规则级模式',
+const RULE_FIELD_LABELS: Record<
+  string,
+  { id: string; defaultMessage: string }
+> = {
+  priority: {
+    id: 'pages.protection.sensitiveData.rules.priority',
+    defaultMessage: '优先级',
+  },
+  event: {
+    id: 'pages.protection.sensitiveData.rule.event',
+    defaultMessage: '事件',
+  },
+  field: {
+    id: 'pages.protection.sensitiveData.rule.field',
+    defaultMessage: '字段',
+  },
+  detector: {
+    id: 'pages.protection.sensitiveData.rules.detector',
+    defaultMessage: '识别分类',
+  },
+  action: {
+    id: 'pages.protection.sensitiveData.rules.action',
+    defaultMessage: '配置动作',
+  },
+  replacement: {
+    id: 'pages.protection.sensitiveData.rule.replacement',
+    defaultMessage: '替换占位符',
+  },
+  mode: {
+    id: 'pages.protection.sensitiveData.preview.ruleMode',
+    defaultMessage: '规则级模式',
+  },
 };
 
 function ruleFieldValues(rule: SensitiveRule): Record<string, string> {
+  const intl = getIntl();
   return {
     priority: `P${rule.priority}`,
     event: rule.event,
     field: ruleFieldLabel(rule),
     detector: rule.detector,
     action: ruleActionLabel(rule.action),
-    replacement: rule.replacement?.trim() ? rule.replacement : '未设置',
+    replacement: rule.replacement?.trim()
+      ? rule.replacement
+      : intl.formatMessage({
+          id: 'pages.protection.sensitiveData.preview.notSet',
+          defaultMessage: '未设置',
+        }),
     mode: rule.mode
       ? rule.mode === 'block'
-        ? '规则级拦截'
-        : '规则级观察'
-      : '继承发布模式',
+        ? intl.formatMessage({
+            id: 'pages.protection.sensitiveData.rules.ruleLevelBlock',
+            defaultMessage: '规则级拦截',
+          })
+        : intl.formatMessage({
+            id: 'pages.protection.sensitiveData.rules.ruleLevelObserve',
+            defaultMessage: '规则级观察',
+          })
+      : intl.formatMessage({
+          id: 'pages.protection.sensitiveData.rule.inheritModeShort',
+          defaultMessage: '继承发布模式',
+        }),
   };
 }
 
@@ -146,38 +246,88 @@ function diffRuleFields(
   before: SensitiveRule,
   after: SensitiveRule,
 ): FieldDiff[] {
+  const intl = getIntl();
   const oldValues = ruleFieldValues(before);
   const newValues = ruleFieldValues(after);
   return Object.keys(RULE_FIELD_LABELS)
     .filter((key) => oldValues[key] !== newValues[key])
     .map((key) => ({
-      label: RULE_FIELD_LABELS[key],
+      label: intl.formatMessage(RULE_FIELD_LABELS[key]),
       before: oldValues[key],
       after: newValues[key],
     }));
 }
 
-const DETECTOR_FIELD_LABELS: Record<string, string> = {
-  name: '名称',
-  description: '说明',
-  pattern: '匹配模式',
-  validator: '校验器',
-  enabled: '启用状态',
-  sample: '正例',
-  counter_example: '反例',
+const DETECTOR_FIELD_LABELS: Record<
+  string,
+  { id: string; defaultMessage: string }
+> = {
+  name: {
+    id: 'pages.protection.sensitiveData.detectors.name',
+    defaultMessage: '名称',
+  },
+  description: {
+    id: 'pages.protection.sensitiveData.preview.description',
+    defaultMessage: '说明',
+  },
+  pattern: {
+    id: 'pages.protection.sensitiveData.preview.pattern',
+    defaultMessage: '匹配模式',
+  },
+  validator: {
+    id: 'pages.protection.sensitiveData.preview.validator',
+    defaultMessage: '校验器',
+  },
+  enabled: {
+    id: 'pages.protection.sensitiveData.preview.enabledState',
+    defaultMessage: '启用状态',
+  },
+  sample: {
+    id: 'pages.protection.sensitiveData.preview.sample',
+    defaultMessage: '正例',
+  },
+  counter_example: {
+    id: 'pages.protection.sensitiveData.preview.counterExample',
+    defaultMessage: '反例',
+  },
 };
 
 function detectorFieldValues(
   detector: SensitiveDetector,
 ): Record<string, string> {
+  const intl = getIntl();
+  const notSet = intl.formatMessage({
+    id: 'pages.protection.sensitiveData.preview.notSet',
+    defaultMessage: '未设置',
+  });
   return {
-    name: detector.name?.trim() || '未命名',
-    description: detector.description?.trim() || '未填写',
-    pattern: detector.pattern || '未设置',
+    name:
+      detector.name?.trim() ||
+      intl.formatMessage({
+        id: 'pages.protection.sensitiveData.preview.unnamed',
+        defaultMessage: '未命名',
+      }),
+    description:
+      detector.description?.trim() ||
+      intl.formatMessage({
+        id: 'pages.protection.sensitiveData.preview.noDescription',
+        defaultMessage: '未填写',
+      }),
+    pattern: detector.pattern || notSet,
     validator: detector.validator || 'none',
-    enabled: detector.enabled ? '启用' : '停用',
-    sample: detector.sample?.trim() || '未设置',
-    counter_example: detector.counter_example?.trim() || '未设置',
+    enabled: intl.formatMessage(
+      detector.enabled
+        ? {
+            id: 'pages.protection.sensitiveData.preview.enabled',
+            defaultMessage: '启用',
+          }
+        : {
+            id: 'pages.protection.sensitiveData.change.disabled',
+            defaultMessage: '停用',
+          },
+    ),
+    sample: detector.sample?.trim() || notSet,
+    counter_example: detector.counter_example?.trim() || notSet,
   };
 }
 
@@ -185,12 +335,13 @@ function diffDetectorFields(
   before: SensitiveDetector,
   after: SensitiveDetector,
 ): FieldDiff[] {
+  const intl = getIntl();
   const oldValues = detectorFieldValues(before);
   const newValues = detectorFieldValues(after);
   return Object.keys(DETECTOR_FIELD_LABELS)
     .filter((key) => oldValues[key] !== newValues[key])
     .map((key) => ({
-      label: DETECTOR_FIELD_LABELS[key],
+      label: intl.formatMessage(DETECTOR_FIELD_LABELS[key]),
       before: oldValues[key],
       after: newValues[key],
     }));
@@ -221,33 +372,61 @@ function FieldDiffs({ diffs }: { diffs: FieldDiff[] }) {
 }
 
 function ruleExecution(rule: SensitiveRule, draftMode: 'observe' | 'block') {
+  const intl = getIntl();
+  const recordOnly = intl.formatMessage({
+    id: 'pages.protection.sensitiveData.preview.recordOnly',
+    defaultMessage: '仅记录（would_*）',
+  });
   // Gateway 的实际语义：发布模式观察时一律只告警；规则级观察
   // 在拦截策略下也只告警。规则级拦截不会提升观察策略的执行强度。
   if (draftMode === 'observe') {
     return {
-      label: '仅记录（would_*）',
+      label: recordOnly,
       color: 'blue',
-      note: '发布模式观察',
+      note: intl.formatMessage({
+        id: 'pages.protection.sensitiveData.preview.policyObserve',
+        defaultMessage: '发布模式观察',
+      }),
     };
   }
   if (rule.mode === 'observe') {
     return {
-      label: '仅记录（would_*）',
+      label: recordOnly,
       color: 'blue',
-      note: '规则级观察',
+      note: intl.formatMessage({
+        id: 'pages.protection.sensitiveData.preview.ruleLevelObserve',
+        defaultMessage: '规则级观察',
+      }),
     };
   }
+  const note = intl.formatMessage(
+    rule.mode === 'block'
+      ? {
+          id: 'pages.protection.sensitiveData.preview.ruleLevelBlock',
+          defaultMessage: '规则级拦截',
+        }
+      : {
+          id: 'pages.protection.sensitiveData.rule.inheritModeShort',
+          defaultMessage: '继承发布模式',
+        },
+  );
   if (rule.action === 'deny') {
     return {
-      label: 'AI Gateway 拦截',
+      label: intl.formatMessage({
+        id: 'pages.protection.sensitiveData.preview.gatewayBlock',
+        defaultMessage: 'AI Gateway 拦截',
+      }),
       color: 'red',
-      note: rule.mode === 'block' ? '规则级拦截' : '继承发布模式',
+      note,
     };
   }
   return {
-    label: 'AI Gateway 脱敏',
+    label: intl.formatMessage({
+      id: 'pages.protection.sensitiveData.preview.gatewayRedact',
+      defaultMessage: 'AI Gateway 脱敏',
+    }),
     color: 'orange',
-    note: rule.mode === 'block' ? '规则级拦截' : '继承发布模式',
+    note,
   };
 }
 
@@ -258,9 +437,11 @@ function RuleListItem({
   change: RuleChange;
   draftMode: 'observe' | 'block';
 }) {
+  const intl = useIntl();
   const rule = change.draft ?? change.published;
   if (!rule) return null;
-  const issue = change.kind === 'removed' ? null : blockIssueOf(rule, draftMode);
+  const issue =
+    change.kind === 'removed' ? null : blockIssueOf(rule, draftMode);
   const execution =
     change.kind === 'removed' || issue ? null : ruleExecution(rule, draftMode);
   const fieldDiffs =
@@ -280,11 +461,31 @@ function RuleListItem({
             {ruleActionLabel(rule.action)}
           </Tag>
           <Tag color={isSyncEvent(rule.event) ? 'blue' : 'default'}>
-            {isSyncEvent(rule.event) ? '同步控制点' : '仅观察'}
+            {intl.formatMessage(
+              isSyncEvent(rule.event)
+                ? {
+                    id: 'pages.protection.sensitiveData.rules.syncPoint',
+                    defaultMessage: '同步控制点',
+                  }
+                : {
+                    id: 'pages.protection.sensitiveData.rules.observeOnly',
+                    defaultMessage: '仅观察',
+                  },
+            )}
           </Tag>
           {rule.action === 'redact' ? (
             <Tag color={isRedactableEvent(rule.event) ? 'orange' : 'default'}>
-              {isRedactableEvent(rule.event) ? '可改写' : '不可改写'}
+              {intl.formatMessage(
+                isRedactableEvent(rule.event)
+                  ? {
+                      id: 'pages.protection.sensitiveData.preview.redactable',
+                      defaultMessage: '可改写',
+                    }
+                  : {
+                      id: 'pages.protection.sensitiveData.preview.notRedactable',
+                      defaultMessage: '不可改写',
+                    },
+              )}
             </Tag>
           ) : null}
         </Space>
@@ -295,20 +496,40 @@ function RuleListItem({
         <FieldDiffs diffs={fieldDiffs} />
         {change.kind === 'removed' ? (
           <Typography.Text type="secondary">
-            发布后不再生效；端点仍按分类检测。
+            {intl.formatMessage({
+              id: 'pages.protection.sensitiveData.preview.removedNote',
+              defaultMessage: '发布后不再生效；端点仍按分类检测。',
+            })}
           </Typography.Text>
         ) : issue ? (
           <Space size={6} wrap>
-            <Tag color="warning">拦截模式下不可执行</Tag>
+            <Tag color="warning">
+              {intl.formatMessage({
+                id: 'pages.protection.sensitiveData.behavior.blockNotExecutable',
+                defaultMessage: '拦截模式下不可执行',
+              })}
+            </Tag>
             <Typography.Text type="secondary">
-              {issue}；保存拦截策略会被后端拒绝。
+              {intl.formatMessage(
+                {
+                  id: 'pages.protection.sensitiveData.preview.issueBlocked',
+                  defaultMessage: '{issue}；保存拦截策略会被后端拒绝。',
+                },
+                { issue },
+              )}
             </Typography.Text>
           </Space>
         ) : execution ? (
           <Space size={6} wrap>
             <Tag color={execution.color}>{execution.label}</Tag>
             <Typography.Text type="secondary">
-              {execution.note}；端点只检测并脱敏上报。
+              {intl.formatMessage(
+                {
+                  id: 'pages.protection.sensitiveData.preview.executionNote',
+                  defaultMessage: '{note}；端点只检测并脱敏上报。',
+                },
+                { note: execution.note },
+              )}
             </Typography.Text>
           </Space>
         ) : null}
@@ -318,17 +539,42 @@ function RuleListItem({
 }
 
 function detectorEffect(change: DetectorChange): string {
+  const intl = getIntl();
   const detector = change.draft ?? change.published;
   if (!detector) return '';
-  if (change.kind === 'added') return '新增并参与匹配。';
-  if (change.kind === 'removed') return '移除，不再参与匹配。';
-  if (change.kind === 'disabled') {
-    return '停止参与匹配；引用它的规则必须同步删除。';
+  if (change.kind === 'added') {
+    return intl.formatMessage({
+      id: 'pages.protection.sensitiveData.preview.detectorAdded',
+      defaultMessage: '新增并参与匹配。',
+    });
   }
-  return detector.enabled ? '配置更新，继续参与匹配。' : '配置更新，但当前停用。';
+  if (change.kind === 'removed') {
+    return intl.formatMessage({
+      id: 'pages.protection.sensitiveData.preview.detectorRemoved',
+      defaultMessage: '移除，不再参与匹配。',
+    });
+  }
+  if (change.kind === 'disabled') {
+    return intl.formatMessage({
+      id: 'pages.protection.sensitiveData.preview.detectorDisabled',
+      defaultMessage: '停止参与匹配；引用它的规则必须同步删除。',
+    });
+  }
+  return intl.formatMessage(
+    detector.enabled
+      ? {
+          id: 'pages.protection.sensitiveData.preview.detectorUpdated',
+          defaultMessage: '配置更新，继续参与匹配。',
+        }
+      : {
+          id: 'pages.protection.sensitiveData.preview.detectorUpdatedDisabled',
+          defaultMessage: '配置更新，但当前停用。',
+        },
+  );
 }
 
 function DetectorListItem({ change }: { change: DetectorChange }) {
+  const intl = useIntl();
   const detector = change.draft ?? change.published;
   if (!detector) return null;
   const fieldDiffs =
@@ -348,10 +594,30 @@ function DetectorListItem({ change }: { change: DetectorChange }) {
           </Typography.Text>
           <Typography.Text code>{detector.category}</Typography.Text>
           <Tag color={detector.builtin ? 'default' : 'purple'}>
-            {detector.builtin ? '内置' : '自定义'}
+            {intl.formatMessage(
+              detector.builtin
+                ? {
+                    id: 'pages.protection.sensitiveData.detectors.builtin',
+                    defaultMessage: '内置',
+                  }
+                : {
+                    id: 'pages.protection.sensitiveData.detectors.custom',
+                    defaultMessage: '自定义',
+                  },
+            )}
           </Tag>
           <Tag color={detector.enabled ? 'green' : 'default'}>
-            {detector.enabled ? '启用' : '停用'}
+            {intl.formatMessage(
+              detector.enabled
+                ? {
+                    id: 'pages.protection.sensitiveData.preview.enabled',
+                    defaultMessage: '启用',
+                  }
+                : {
+                    id: 'pages.protection.sensitiveData.change.disabled',
+                    defaultMessage: '停用',
+                  },
+            )}
           </Tag>
         </Space>
         <Typography.Text type="secondary">
@@ -388,6 +654,7 @@ export default function PublishPreview({
   onClose,
   onPublish,
 }: Props) {
+  const intl = useIntl();
   const ruleChanges = useMemo(
     () => diffRules(published?.rules ?? [], draftRules),
     [published, draftRules],
@@ -419,7 +686,13 @@ export default function PublishPreview({
   return (
     <Modal
       open={open}
-      title={`检查并发布 · ${modeLabel(draftMode)}`}
+      title={intl.formatMessage(
+        {
+          id: 'pages.protection.sensitiveData.preview.title',
+          defaultMessage: '检查并发布 · {mode}',
+        },
+        { mode: modeLabel(draftMode) },
+      )}
       width={980}
       destroyOnHidden
       styles={{ body: { maxHeight: '64vh', overflowY: 'auto' } }}
@@ -427,7 +700,10 @@ export default function PublishPreview({
       footer={
         <Space>
           <Button onClick={onClose} disabled={publishing}>
-            取消
+            {intl.formatMessage({
+              id: 'pages.protection.sensitiveData.cancel',
+              defaultMessage: '取消',
+            })}
           </Button>
           <Button
             type="primary"
@@ -436,7 +712,17 @@ export default function PublishPreview({
             disabled={!canPublish || blockIssues.length > 0}
             onClick={onPublish}
           >
-            保存并发布为{draftMode === 'block' ? '拦截' : '观察'}
+            {intl.formatMessage(
+              draftMode === 'block'
+                ? {
+                    id: 'pages.protection.sensitiveData.preview.publishBlock',
+                    defaultMessage: '保存并发布为拦截',
+                  }
+                : {
+                    id: 'pages.protection.sensitiveData.preview.publishObserve',
+                    defaultMessage: '保存并发布为观察',
+                  },
+            )}
           </Button>
         </Space>
       }
@@ -449,7 +735,10 @@ export default function PublishPreview({
           items={[
             {
               key: 'published',
-              label: '已发布',
+              label: intl.formatMessage({
+                id: 'pages.protection.sensitiveData.preview.published',
+                defaultMessage: '已发布',
+              }),
               children: published ? (
                 <Space size={4} wrap>
                   <Typography.Text strong>
@@ -461,28 +750,75 @@ export default function PublishPreview({
                   <Tag
                     color={published.capture_original ? 'orange' : 'default'}
                   >
-                    原文采集 {published.capture_original ? '开启' : '关闭'}
+                    {intl.formatMessage(
+                      {
+                        id: 'pages.protection.sensitiveData.preview.captureState',
+                        defaultMessage: '原文采集 {state}',
+                      },
+                      {
+                        state: intl.formatMessage(
+                          published.capture_original
+                            ? {
+                                id: 'pages.protection.sensitiveData.capture.on',
+                                defaultMessage: '开启',
+                              }
+                            : {
+                                id: 'pages.protection.sensitiveData.capture.off',
+                                defaultMessage: '关闭',
+                              },
+                        ),
+                      },
+                    )}
                   </Tag>
                 </Space>
               ) : (
-                <Tag>未发布</Tag>
+                <Tag>
+                  {intl.formatMessage({
+                    id: 'pages.protection.sensitiveData.unpublished',
+                    defaultMessage: '未发布',
+                  })}
+                </Tag>
               ),
             },
             {
               key: 'next',
-              label: '本次发布',
+              label: intl.formatMessage({
+                id: 'pages.protection.sensitiveData.preview.nextPublish',
+                defaultMessage: '本次发布',
+              }),
               children: (
                 <Space size={4} wrap>
                   <Typography.Text strong>
                     {currentRevision > 0
                       ? `v${currentRevision}`
-                      : '保存时生成'}
+                      : intl.formatMessage({
+                          id: 'pages.protection.sensitiveData.preview.generatedOnSave',
+                          defaultMessage: '保存时生成',
+                        })}
                   </Typography.Text>
                   <Tag color={draftMode === 'block' ? 'red' : 'blue'}>
                     {modeLabel(draftMode)}
                   </Tag>
                   <Tag color={draftCapture ? 'orange' : 'default'}>
-                    原文采集 {draftCapture ? '开启' : '关闭'}
+                    {intl.formatMessage(
+                      {
+                        id: 'pages.protection.sensitiveData.preview.captureState',
+                        defaultMessage: '原文采集 {state}',
+                      },
+                      {
+                        state: intl.formatMessage(
+                          draftCapture
+                            ? {
+                                id: 'pages.protection.sensitiveData.capture.on',
+                                defaultMessage: '开启',
+                              }
+                            : {
+                                id: 'pages.protection.sensitiveData.capture.off',
+                                defaultMessage: '关闭',
+                              },
+                        ),
+                      },
+                    )}
                   </Tag>
                 </Space>
               ),
@@ -492,7 +828,10 @@ export default function PublishPreview({
 
         {!hasChanges ? (
           <Typography.Text type="secondary">
-            本次无配置变更。继续发布会重新发布当前修订。
+            {intl.formatMessage({
+              id: 'pages.protection.sensitiveData.preview.noChanges',
+              defaultMessage: '本次无配置变更。继续发布会重新发布当前修订。',
+            })}
           </Typography.Text>
         ) : null}
 
@@ -500,12 +839,19 @@ export default function PublishPreview({
           <Alert
             type="error"
             showIcon
-            title="发布失败"
+            title={intl.formatMessage({
+              id: 'pages.protection.sensitiveData.publishFailed',
+              defaultMessage: '发布失败',
+            })}
             description={
               <Space orientation="vertical" size={2}>
                 <Typography.Text>{publishError}</Typography.Text>
                 <Typography.Text type="secondary">
-                  草稿已保留；已发布版本与终端当前配置未被修改。
+                  {intl.formatMessage({
+                    id: 'pages.protection.sensitiveData.preview.publishFailedNote',
+                    defaultMessage:
+                      '草稿已保留；已发布版本与终端当前配置未被修改。',
+                  })}
                 </Typography.Text>
               </Space>
             }
@@ -516,7 +862,17 @@ export default function PublishPreview({
           <Alert
             type="warning"
             showIcon
-            title={`没有发布${draftMode === 'block' ? '拦截' : '观察'}的权限`}
+            title={intl.formatMessage(
+              draftMode === 'block'
+                ? {
+                    id: 'pages.protection.sensitiveData.preview.noPublishBlockPermission',
+                    defaultMessage: '没有发布拦截的权限',
+                  }
+                : {
+                    id: 'pages.protection.sensitiveData.preview.noPublishObservePermission',
+                    defaultMessage: '没有发布观察的权限',
+                  },
+            )}
             description={permissionHint}
           />
         ) : null}
@@ -525,10 +881,20 @@ export default function PublishPreview({
           size="small"
           title={
             <Space size={4}>
-              运行规则
+              {intl.formatMessage({
+                id: 'pages.protection.sensitiveData.tab.rulesTitle',
+                defaultMessage: '运行规则',
+              })}
               <HelpTip
-                title="AI Gateway 执行运行规则；端点检测后脱敏上报。"
-                label="运行规则执行方式"
+                title={intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.boundary',
+                  defaultMessage:
+                    'AI Gateway 执行运行规则；端点检测后脱敏上报。',
+                })}
+                label={intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.preview.rulesHelpLabel',
+                  defaultMessage: '运行规则执行方式',
+                })}
               />
             </Space>
           }
@@ -539,14 +905,32 @@ export default function PublishPreview({
               <Alert
                 type="warning"
                 showIcon
-                title={`${blockIssues.length} 条规则在拦截模式下不满足同步控制条件`}
+                title={intl.formatMessage(
+                  {
+                    id: 'pages.protection.sensitiveData.preview.blockIssues',
+                    defaultMessage:
+                      '{count} 条规则在拦截模式下不满足同步控制条件',
+                  },
+                  { count: blockIssues.length },
+                )}
                 description={
                   <Space orientation="vertical" size={2}>
                     <Typography.Text>
-                      {blockIssues.map((entry) => entry.rule.id).join('、')}
+                      {blockIssues
+                        .map((entry) => entry.rule.id)
+                        .join(
+                          intl.formatMessage({
+                            id: 'pages.protection.sensitiveData.enumSeparator',
+                            defaultMessage: '、',
+                          }),
+                        )}
                     </Typography.Text>
                     <Typography.Text type="secondary">
-                      后端会拒绝保存包含这些规则的拦截策略。请修改事件/动作，或把发布模式切回观察。
+                      {intl.formatMessage({
+                        id: 'pages.protection.sensitiveData.preview.blockIssuesNote',
+                        defaultMessage:
+                          '后端会拒绝保存包含这些规则的拦截策略。请修改事件/动作，或把发布模式切回观察。',
+                      })}
                     </Typography.Text>
                   </Space>
                 }
@@ -573,7 +957,13 @@ export default function PublishPreview({
               </Flex>
             ) : (
               <Typography.Text type="secondary">
-                无变化，沿用已发布的 {published?.rules.length ?? 0} 条运行规则。
+                {intl.formatMessage(
+                  {
+                    id: 'pages.protection.sensitiveData.preview.rulesNoChange',
+                    defaultMessage: '无变化，沿用已发布的 {count} 条运行规则。',
+                  },
+                  { count: published?.rules.length ?? 0 },
+                )}
               </Typography.Text>
             )}
           </Flex>
@@ -583,10 +973,20 @@ export default function PublishPreview({
           size="small"
           title={
             <Space size={4}>
-              识别分类
+              {intl.formatMessage({
+                id: 'pages.protection.sensitiveData.preview.detectorsTitle',
+                defaultMessage: '识别分类',
+              })}
               <HelpTip
-                title="分类决定什么算敏感；端点按分类检测并脱敏上报。"
-                label="识别分类执行方式"
+                title={intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.preview.detectorsHelp',
+                  defaultMessage:
+                    '分类决定什么算敏感；端点按分类检测并脱敏上报。',
+                })}
+                label={intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.preview.detectorsHelpLabel',
+                  defaultMessage: '识别分类执行方式',
+                })}
               />
             </Space>
           }
@@ -613,8 +1013,13 @@ export default function PublishPreview({
               </Flex>
             ) : (
               <Typography.Text type="secondary">
-                无变化，沿用已发布的 {published?.detectors.length ?? 0}{' '}
-                个识别分类。
+                {intl.formatMessage(
+                  {
+                    id: 'pages.protection.sensitiveData.preview.detectorsNoChange',
+                    defaultMessage: '无变化，沿用已发布的 {count} 个识别分类。',
+                  },
+                  { count: published?.detectors.length ?? 0 },
+                )}
               </Typography.Text>
             )}
           </Flex>
@@ -624,16 +1029,36 @@ export default function PublishPreview({
           size="small"
           title={
             <Space size={4}>
-              原文采集
+              {intl.formatMessage({
+                id: 'pages.protection.sensitiveData.preview.captureTitle',
+                defaultMessage: '原文采集',
+              })}
               <HelpTip
-                title="原文采集开关属于发布内容；保存草稿不会改变已发布版本，发布后端点才按新设置采集。"
-                label="原文采集说明"
+                title={intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.preview.captureHelp',
+                  defaultMessage:
+                    '原文采集开关属于发布内容；保存草稿不会改变已发布版本，发布后端点才按新设置采集。',
+                })}
+                label={intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.preview.captureHelpLabel',
+                  defaultMessage: '原文采集说明',
+                })}
               />
             </Space>
           }
           extra={
             <Tag color={captureChanged ? 'orange' : 'default'}>
-              {captureChanged ? '有变更' : '无变化'}
+              {intl.formatMessage(
+                captureChanged
+                  ? {
+                      id: 'pages.protection.sensitiveData.preview.changed',
+                      defaultMessage: '有变更',
+                    }
+                  : {
+                      id: 'pages.protection.sensitiveData.change.none',
+                      defaultMessage: '无变化',
+                    },
+              )}
             </Tag>
           }
         >
@@ -645,27 +1070,52 @@ export default function PublishPreview({
               items={[
                 {
                   key: 'published',
-                  label: '已发布',
+                  label: intl.formatMessage({
+                    id: 'pages.protection.sensitiveData.preview.published',
+                    defaultMessage: '已发布',
+                  }),
                   children: (
                     <Tag
-                      color={
-                        published?.capture_original ? 'orange' : 'default'
-                      }
+                      color={published?.capture_original ? 'orange' : 'default'}
                     >
-                      {published
-                        ? published.capture_original
-                          ? '开启'
-                          : '关闭'
-                        : '未发布'}
+                      {intl.formatMessage(
+                        published
+                          ? published.capture_original
+                            ? {
+                                id: 'pages.protection.sensitiveData.capture.on',
+                                defaultMessage: '开启',
+                              }
+                            : {
+                                id: 'pages.protection.sensitiveData.capture.off',
+                                defaultMessage: '关闭',
+                              }
+                          : {
+                              id: 'pages.protection.sensitiveData.unpublished',
+                              defaultMessage: '未发布',
+                            },
+                      )}
                     </Tag>
                   ),
                 },
                 {
                   key: 'next',
-                  label: '本次',
+                  label: intl.formatMessage({
+                    id: 'pages.protection.sensitiveData.preview.thisTime',
+                    defaultMessage: '本次',
+                  }),
                   children: (
                     <Tag color={draftCapture ? 'orange' : 'default'}>
-                      {draftCapture ? '开启' : '关闭'}
+                      {intl.formatMessage(
+                        draftCapture
+                          ? {
+                              id: 'pages.protection.sensitiveData.capture.on',
+                              defaultMessage: '开启',
+                            }
+                          : {
+                              id: 'pages.protection.sensitiveData.capture.off',
+                              defaultMessage: '关闭',
+                            },
+                      )}
                     </Tag>
                   ),
                 },
@@ -674,13 +1124,44 @@ export default function PublishPreview({
             <Typography.Text type="secondary">
               {captureChanged
                 ? draftCapture
-                  ? '发布后端点对命中敏感字段最多采集 512 字节原文，并以明文写入事件存储；仅具备 dlp:reveal 权限的用户可查看，查看会写审计。历史事件无法补采。'
-                  : '发布后端点停止上报新的命中原文样本；历史样本仍按事件存储的保留期限存在。'
-                : `原文采集开关无变化（当前草稿：${draftCapture ? '开启' : '关闭'}）。`}
+                  ? intl.formatMessage({
+                      id: 'pages.protection.sensitiveData.preview.captureEnabled',
+                      defaultMessage:
+                        '发布后端点对命中敏感字段最多采集 512 字节原文，并以明文写入事件存储；仅具备 dlp:reveal 权限的用户可查看，查看会写审计。历史事件无法补采。',
+                    })
+                  : intl.formatMessage({
+                      id: 'pages.protection.sensitiveData.preview.captureDisabled',
+                      defaultMessage:
+                        '发布后端点停止上报新的命中原文样本；历史样本仍按事件存储的保留期限存在。',
+                    })
+                : intl.formatMessage(
+                    {
+                      id: 'pages.protection.sensitiveData.preview.captureUnchanged',
+                      defaultMessage:
+                        '原文采集开关无变化（当前草稿：{state}）。',
+                    },
+                    {
+                      state: intl.formatMessage(
+                        draftCapture
+                          ? {
+                              id: 'pages.protection.sensitiveData.capture.on',
+                              defaultMessage: '开启',
+                            }
+                          : {
+                              id: 'pages.protection.sensitiveData.capture.off',
+                              defaultMessage: '关闭',
+                            },
+                      ),
+                    },
+                  )}
             </Typography.Text>
             {captureChanged && draftCapture ? (
               <Typography.Text type="warning">
-                开启原文采集会将命中内容的明文写入事件存储，请确认权限与保留策略。
+                {intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.preview.captureWarning',
+                  defaultMessage:
+                    '开启原文采集会将命中内容的明文写入事件存储，请确认权限与保留策略。',
+                })}
               </Typography.Text>
             ) : null}
           </Flex>
@@ -690,10 +1171,20 @@ export default function PublishPreview({
           size="small"
           title={
             <Space size={4}>
-              下发范围与生效时机
+              {intl.formatMessage({
+                id: 'pages.protection.sensitiveData.preview.scopeTitle',
+                defaultMessage: '下发范围与生效时机',
+              })}
               <HelpTip
-                title="控制台发布成功、终端下发成功和实际执行是三种不同状态。"
-                label="下发与生效说明"
+                title={intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.preview.scopeHelp',
+                  defaultMessage:
+                    '控制台发布成功、终端下发成功和实际执行是三种不同状态。',
+                })}
+                label={intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.preview.scopeHelpLabel',
+                  defaultMessage: '下发与生效说明',
+                })}
               />
             </Space>
           }
@@ -706,19 +1197,34 @@ export default function PublishPreview({
               items={[
                 {
                   key: 'gateway',
-                  label: 'Gateway 生效',
-                  children:
-                    '发布后 Gateway 重新加载已发布策略；运行规则只作用于经过 Gateway 的模型请求/响应。',
+                  label: intl.formatMessage({
+                    id: 'pages.protection.sensitiveData.preview.gatewayEffective',
+                    defaultMessage: 'Gateway 生效',
+                  }),
+                  children: intl.formatMessage({
+                    id: 'pages.protection.sensitiveData.preview.gatewayEffectiveNote',
+                    defaultMessage:
+                      '发布后 Gateway 重新加载已发布策略；运行规则只作用于经过 Gateway 的模型请求/响应。',
+                  }),
                 },
                 {
                   key: 'agent',
-                  label: 'Agent 同步',
-                  children:
-                    '组织内所有 Agent 在下次策略同步（连接建立或 bundle 版本变化）时接收新的签名快照。',
+                  label: intl.formatMessage({
+                    id: 'pages.protection.sensitiveData.sync.label',
+                    defaultMessage: 'Agent 同步',
+                  }),
+                  children: intl.formatMessage({
+                    id: 'pages.protection.sensitiveData.preview.agentSyncNote',
+                    defaultMessage:
+                      '组织内所有 Agent 在下次策略同步（连接建立或 bundle 版本变化）时接收新的签名快照。',
+                  }),
                 },
                 {
                   key: 'receipt',
-                  label: '终端回执',
+                  label: intl.formatMessage({
+                    id: 'pages.protection.sensitiveData.preview.receipt',
+                    defaultMessage: '终端回执',
+                  }),
                   children: (
                     <Space size={8} wrap>
                       <SyncStatus
@@ -731,7 +1237,11 @@ export default function PublishPreview({
                         type="secondary"
                         style={{ fontSize: 12 }}
                       >
-                        发布成功不等于终端已确认应用；回执只根据终端心跳展示。
+                        {intl.formatMessage({
+                          id: 'pages.protection.sensitiveData.preview.receiptNote',
+                          defaultMessage:
+                            '发布成功不等于终端已确认应用；回执只根据终端心跳展示。',
+                        })}
                       </Typography.Text>
                     </Space>
                   ),
