@@ -63,8 +63,6 @@ tags:
     description: Manageable sensitive data detectors, rules and DLP events.
   - name: actions
     description: Kill switch and recovery control actions.
-  - name: agent-delegations
-    description: 多 Agent 委派授权（父 Agent -> 子 Agent 权限子集，防止委派链提权）。
   - name: audit
     description: Audit records across the control plane.
   - name: gateway
@@ -4196,121 +4194,6 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
-  # --------------------------------------------------------- agent delegations
-  /agent-delegations:
-    get:
-      operationId: listAgentDelegations
-      summary: List agent delegations
-      description: |
-        Organization-scoped parent -> child agent delegations. A delegated
-        principal is only authorized while an active delegation still covers
-        the requested action and resource scope; revoked or expired delegations
-        deny.
-      tags: [agent-delegations]
-      x-permission: agents:read
-      parameters:
-        - $ref: '#/components/parameters/CursorParam'
-        - $ref: '#/components/parameters/LimitParam'
-        - name: parent_agent_id
-          in: query
-          schema: { type: string }
-        - name: child_agent_id
-          in: query
-          schema: { type: string }
-        - name: product
-          in: query
-          schema: { type: string }
-        - name: active
-          in: query
-          description: Only return delegations that are neither expired nor revoked.
-          schema: { type: boolean }
-      responses:
-        '200':
-          description: Page of agent delegations
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AgentDelegationList'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-    post:
-      operationId: createAgentDelegation
-      summary: Create a parent -> child agent delegation
-      description: |
-        The child delegation must be a subset of the parent: allowed_actions,
-        resource_scope and the remaining TTL may not exceed the parent
-        delegation. Chained delegations reference parent_delegation_id and are
-        rejected when the parent is expired, revoked, or narrower. Root
-        delegations require agents:delegate. Creating an identical active
-        delegation is idempotent.
-      tags: [agent-delegations]
-      x-permission: agents:delegate
-      parameters:
-        - $ref: '#/components/parameters/CsrfHeader'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/AgentDelegationCreate'
-      responses:
-        '201':
-          description: Created (or existing identical) delegation
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AgentDelegation'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '409':
-          description: Parent delegation is expired or revoked
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-
-  /agent-delegations/{delegation_id}/revoke:
-    parameters:
-      - name: delegation_id
-        in: path
-        required: true
-        schema: { type: string }
-    post:
-      operationId: revokeAgentDelegation
-      summary: Revoke an agent delegation
-      description: >
-        Revocation is idempotent: revoking an already revoked delegation returns
-        the same record. Revoking an expired delegation returns 409. Revocation
-        affects future authorization decisions only and does not undo actions
-        that already ran.
-      tags: [agent-delegations]
-      x-permission: agents:delegate
-      parameters:
-        - $ref: '#/components/parameters/CsrfHeader'
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/AgentDelegationRevokeRequest'
-      responses:
-        '200':
-          description: Revoked delegation
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AgentDelegation'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409':
-          description: Delegation is expired
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-
   # -------------------------------------------------------------------- audit
   /audit:
     get:
@@ -4815,8 +4698,7 @@ paths:
       description: |
         Forms that must reference a configured model profile read this catalog
         instead of the admin model configuration. Requires references:read,
-        which is granted to roles that write judgment, delegation, tool grant
-        or legal hold settings.
+        which is granted to roles that write judgment or legal hold settings.
       tags: [references]
       x-permission: references:read
       parameters:
@@ -4859,8 +4741,8 @@ paths:
       operationId: listAgentReferences
       summary: 列出可引用的 Agent 标识（端点安装 ID 与已上报实例）
       description: |
-        Delegations and tool grants accept either an endpoint installation ID
-        or an observed agent instance ID; this catalog returns both with a type.
+        Returns endpoint installation IDs and observed agent instance IDs with
+        a type discriminator.
       tags: [references]
       x-permission: references:read
       responses:
@@ -10403,100 +10285,6 @@ components:
       properties:
         reason: { type: string }
         idempotency_key: { type: string }
-
-    # ------------------------------------------------------- agent delegations
-    AgentDelegationAction:
-      type: string
-      description: >
-        Tool/data action vocabulary plus registered authorization actions such
-        as tool:execute or runtime:kill_session. A child delegation's actions
-        must be a subset of its parent delegation.
-      examples: ['tool:execute', 'data:egress', 'runtime:kill_session']
-
-    AgentDelegationScope:
-      type: object
-      description: >
-        Resource dimensions the child may use. A non-empty dimension narrows the
-        delegation; an empty dimension is unrestricted. Paths match exactly or
-        as a directory prefix when the value ends with "/"; hosts and data
-        classes match case-insensitively. A request that omits a value for a
-        restricted dimension is not covered (fail closed).
-      properties:
-        paths:
-          type: array
-          items: { type: string }
-        hosts:
-          type: array
-          items: { type: string }
-        data_classes:
-          type: array
-          items:
-            type: string
-            enum: [credential, secret, personal, source_code, financial, health, pii, confidential, internal, public]
-
-    AgentDelegation:
-      type: object
-      required: [id, parent_agent_id, child_agent_id, allowed_actions, resource_scope, max_ttl_seconds, created_at, expires_at]
-      properties:
-        id: { type: string }
-        organization_id: { type: string }
-        parent_agent_id: { type: string }
-        child_agent_id: { type: string }
-        product: { type: string }
-        allowed_actions:
-          type: array
-          items: { $ref: '#/components/schemas/AgentDelegationAction' }
-        resource_scope: { $ref: '#/components/schemas/AgentDelegationScope' }
-        max_ttl_seconds: { type: integer, minimum: 1 }
-        parent_delegation_id:
-          type: string
-          description: Parent delegation when this record continues a delegation chain.
-        created_by: { type: string }
-        created_at: { type: string, format: date-time }
-        expires_at: { type: string, format: date-time }
-        revoked_at: { type: string, format: date-time }
-
-    AgentDelegationCreate:
-      type: object
-      required: [parent_agent_id, child_agent_id, allowed_actions]
-      properties:
-        parent_agent_id: { type: string }
-        child_agent_id: { type: string }
-        product: { type: string }
-        allowed_actions:
-          type: array
-          minItems: 1
-          maxItems: 32
-          items: { $ref: '#/components/schemas/AgentDelegationAction' }
-        resource_scope: { $ref: '#/components/schemas/AgentDelegationScope' }
-        ttl_seconds:
-          type: integer
-          minimum: 1
-          maximum: 2592000
-          description: Delegation lifetime. When expires_at is also set, the earlier time wins.
-        expires_at: { type: string, format: date-time }
-        parent_delegation_id:
-          type: string
-          description: >
-            Set for chained delegations. The parent agent must be the child of
-            this delegation and the new delegation must be a subset of it.
-
-    AgentDelegationList:
-      type: object
-      required: [items]
-      properties:
-        items:
-          type: array
-          items: { $ref: '#/components/schemas/AgentDelegation' }
-        next_cursor: { type: [string, 'null'] }
-
-    AgentDelegationRevokeRequest:
-      type: object
-      properties:
-        reason:
-          type: string
-          maxLength: 2000
-          description: Reserved for the audit ledger; not stored on the delegation row.
 
     # -------------------------------------------------------------------- audit
     AuditOutcome:

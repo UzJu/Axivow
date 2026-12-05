@@ -175,12 +175,6 @@ export default [
         component: './protection/runtime',
       },
       {
-        path: '/protection/delegations',
-        name: 'Agent 委派',
-        access: 'canDelegations',
-        component: './delegations',
-      },
-      {
         path: '/protection/model-access',
         name: '模型访问控制',
         access: 'canPolicies',

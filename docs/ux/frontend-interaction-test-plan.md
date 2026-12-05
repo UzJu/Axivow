@@ -8,7 +8,7 @@
 
 ## 2. 范围
 
-- **30 个菜单页面**：安全概览、AI BOM（终端/AI Agent/Skill/MCP/AI 模型）、运行时（告警/会话/敏感数据事件/可观测/响应动作）、安全检测（Skill/MCP）、安全防护（敏感信息/运行时/委派/模型访问）、AI Gateway（应用/路由/请求/可观测/用量）、系统管理（用户/角色/配置/留存/审计）。
+- **29 个菜单页面**：安全概览、AI BOM（终端/AI Agent/Skill/MCP/AI 模型）、运行时（告警/会话/敏感数据事件/可观测/响应动作）、安全检测（Skill/MCP）、安全防护（敏感信息/运行时/模型访问）、AI Gateway（应用/路由/请求/可观测/用量）、系统管理（用户/角色/配置/留存/审计）。
 - **5 类详情路由**：`/runtime/sessions/:id`、`/runtime/sessions/terminals/:endpointId`、`/detection/skills/tasks/:taskId`、`/skills/:id`、`/governance/policies/:id`。
 - **关键弹窗/抽屉**：审批详情与决定、端点详情与升级、资产详情、告警详情、Skill/MCP 详情、新建用户、新增 DLP 类别。
 - 不计入页面：`/governance/*` 的旧别名重定向（`hideInMenu`，按设计跳到对应防护页）。
@@ -61,23 +61,22 @@
 | 13 | `/detection/mcp` | MCP 检测 | 搜索 | `detection-mcp.jpg` |
 | 14 | `/protection/sensitive-data` | 敏感信息防护 | 搜索、新增类别弹窗 | `protection-sensitive-data.jpg`、`interaction-dlp-category.jpg` |
 | 15 | `/protection/runtime` | 运行时安全 | 4 个 Tab | `protection-runtime.jpg` |
-| 16 | `/protection/delegations` | Agent 委派 | 搜索、空态 | `protection-delegations.jpg` |
-| 17 | `/protection/model-access` | 模型访问控制 | 搜索、配置策略抽屉 | `protection-model-access.jpg` |
-| 18 | `/gateway/apps` | 应用与接入 | Tab（虚拟 Key / 透传接入） | `gateway-apps.jpg` |
-| 19 | `/gateway/routes` | 模型与路由 | 编辑弹窗 | `gateway-routes.jpg` |
-| 20 | `/gateway/requests` | 请求记录 | 搜索、空态 | `gateway-requests.jpg` |
-| 21 | `/gateway/observability` | 可观测 | 搜索、空态 | `gateway-observability.jpg` |
-| 22 | `/gateway/usage` | 用量与健康 | 空态 | `gateway-usage.jpg` |
-| 23 | `/governance/policies` | （别名） | 重定向到敏感信息防护 | `governance-policies.jpg` |
-| 24 | `/governance/deployments` | （别名） | 重定向 | `governance-deployments.jpg` |
-| 25 | `/governance/exceptions` | （别名） | 重定向 | `governance-exceptions.jpg` |
-| 26 | `/system/users` | 用户与角色 | 搜索、新建用户弹窗 | `system-users.jpg`、`interaction-user-create.jpg` |
-| 27 | `/system/roles` | 角色管理 | 加载、角色卡片选择、权限矩阵 | `system-roles.jpg` |
-| 28 | `/system/settings` | 系统配置 | Tab（AI 模型/技能评估） | `system-settings.jpg` |
-| 29 | `/system/retention` | 数据与留存 | 规划中占位 | `system-retention.jpg` |
-| 30 | `/system/audit` | 审计日志 | 搜索、详情抽屉 | `system-audit.jpg` |
-| 31 | `/user/login` | 登录 | 无会话上下文加载 | `login.jpg` |
-| 32 | `/user/force-change-password` | 首次登录改密 | 已登录加载（未提交） | `force-change-password.jpg` |
+| 16 | `/protection/model-access` | 模型访问控制 | 搜索、配置策略抽屉 | `protection-model-access.jpg` |
+| 17 | `/gateway/apps` | 应用与接入 | Tab（虚拟 Key / 透传接入） | `gateway-apps.jpg` |
+| 18 | `/gateway/routes` | 模型与路由 | 编辑弹窗 | `gateway-routes.jpg` |
+| 19 | `/gateway/requests` | 请求记录 | 搜索、空态 | `gateway-requests.jpg` |
+| 20 | `/gateway/observability` | 可观测 | 搜索、空态 | `gateway-observability.jpg` |
+| 21 | `/gateway/usage` | 用量与健康 | 空态 | `gateway-usage.jpg` |
+| 22 | `/governance/policies` | （别名） | 重定向到敏感信息防护 | `governance-policies.jpg` |
+| 23 | `/governance/deployments` | （别名） | 重定向 | `governance-deployments.jpg` |
+| 24 | `/governance/exceptions` | （别名） | 重定向 | `governance-exceptions.jpg` |
+| 25 | `/system/users` | 用户与角色 | 搜索、新建用户弹窗 | `system-users.jpg`、`interaction-user-create.jpg` |
+| 26 | `/system/roles` | 角色管理 | 加载、角色卡片选择、权限矩阵 | `system-roles.jpg` |
+| 27 | `/system/settings` | 系统配置 | Tab（AI 模型/技能评估） | `system-settings.jpg` |
+| 28 | `/system/retention` | 数据与留存 | 规划中占位 | `system-retention.jpg` |
+| 29 | `/system/audit` | 审计日志 | 搜索、详情抽屉 | `system-audit.jpg` |
+| 30 | `/user/login` | 登录 | 无会话上下文加载 | `login.jpg` |
+| 31 | `/user/force-change-password` | 首次登录改密 | 已登录加载（未提交） | `force-change-password.jpg` |
 
 详情路由：`/runtime/sessions/:id`（会话详情 7 个 Tab）、`/runtime/sessions/terminals/:endpointId`（终端会话 7 个 Tab）、`/detection/skills/tasks/:taskId`（检测报告/风险发现/结构/处置记录）、`/skills/:id`（重定向到对应检测任务）、`/governance/policies/:id`（策略 YAML、发布/回滚按钮）均已实际打开并截图：`session-detail.jpg`、`terminal-detail.jpg`（7 Tab）、`detection-task-detail.jpg`（4 Tab）、`policy-detail.jpg`；Skill 详情重定向到对应检测任务，另有 `skills-detail.jpg`、`mcp-detail.jpg`。
 

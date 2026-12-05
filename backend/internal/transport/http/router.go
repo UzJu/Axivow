@@ -9,7 +9,6 @@ import (
 
 	"github.com/UzJu/Axivow/backend/internal/assessment"
 	"github.com/UzJu/Axivow/backend/internal/audit"
-	"github.com/UzJu/Axivow/backend/internal/authorization"
 	gatewayadmin "github.com/UzJu/Axivow/backend/internal/gateway/admin"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
@@ -32,12 +31,10 @@ type Options struct {
 	ModelUsage        inventory.ModelUsageStore
 	ModelEgress       inventory.ModelEgressStore
 	Policies          policy.Store
-	// Delegations 是多 Agent 委派授权注册表；nil 时不注册委派路由。
-	Delegations authorization.DelegationService
-	Actions     *runtime.ActionService
-	Runtime     runtime.Store
-	Judgments   judgment.Store
-	Assessments assessment.Store
+	Actions           *runtime.ActionService
+	Runtime           runtime.Store
+	Judgments         judgment.Store
+	Assessments       assessment.Store
 	// Rollouts is the Agent upgrade rollout service; nil disables the
 	// /api/v1/agent-rollouts routes.
 	Rollouts rolloutAPI
@@ -104,7 +101,6 @@ type server struct {
 	modelUsage                 inventory.ModelUsageStore
 	modelEgress                inventory.ModelEgressStore
 	policies                   policy.Store
-	delegations                authorization.DelegationService
 	actions                    *runtime.ActionService
 	runtime                    runtime.Store
 	judgments                  judgment.Store
@@ -201,7 +197,6 @@ func NewRouter(opts Options) http.Handler {
 		modelUsage:                 opts.ModelUsage,
 		modelEgress:                opts.ModelEgress,
 		policies:                   opts.Policies,
-		delegations:                opts.Delegations,
 		actions:                    opts.Actions,
 		runtime:                    opts.Runtime,
 		judgments:                  opts.Judgments,
@@ -464,14 +459,6 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("POST /api/v1/audit/export-jobs", s.wrap(s.handleCreateAuditExportJob, identity.PermAuditExport))
 	mux.Handle("GET /api/v1/audit/export-jobs/{id}", s.wrap(s.handleGetAuditExportJob, identity.PermAuditRead))
 	mux.Handle("GET /api/v1/audit/export-jobs/{id}/download", s.wrap(s.handleDownloadAuditExportJob, identity.PermAuditRead))
-
-	// Multi-agent delegations: a child agent only gets a subset of its parent's
-	// permissions. Runtime checks reject expired/revoked/over-broad delegations.
-	if opts.Delegations != nil {
-		mux.Handle("GET /api/v1/agent-delegations", s.wrap(s.handleListAgentDelegations, identity.PermAgentsRead))
-		mux.Handle("POST /api/v1/agent-delegations", s.wrap(s.handleCreateAgentDelegation, identity.PermAgentsDelegate))
-		mux.Handle("POST /api/v1/agent-delegations/{id}/revoke", s.wrap(s.handleRevokeAgentDelegation, identity.PermAgentsDelegate))
-	}
 
 	// 系统管理 → OpenAPI 密钥。只有 platform_admin 持有对应权限码。
 	mux.Handle("GET /api/v1/openapi-keys", s.wrap(s.handleListOpenAPIKeys, identity.PermOpenAPIKeysRead))

@@ -6,9 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
-	"github.com/UzJu/Axivow/backend/internal/authorization"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
@@ -189,35 +187,5 @@ func TestJudgmentProfileReferenceValidation(t *testing.T) {
 	empty := &server{}
 	if status, _, _ := empty.requireJudgmentProfileReferences(item); status != 0 {
 		t.Fatalf("无模型服务时应跳过校验，status = %d", status)
-	}
-}
-
-func TestCreateDelegationRejectsUnknownReferences(t *testing.T) {
-	svc := &fakeDelegationHTTP{createFn: func(_ context.Context, _, _, _ string, in authorization.CreateDelegationInput) (authorization.Delegation, error) {
-		delegation := sampleDelegation(time.Now())
-		delegation.ParentAgentID = in.ParentAgentID
-		delegation.ChildAgentID = in.ChildAgentID
-		return delegation, nil
-	}}
-	s := &server{
-		delegations: svc,
-		inventory:   &fakeReferenceInventory{endpoints: []inventory.Endpoint{{ID: "ep-1", Hostname: "host-a", InstallationID: "install-1"}}},
-	}
-	body := `{"parent_agent_id":"install-1","child_agent_id":"ghost","allowed_actions":["tool:execute"]}`
-	rec := httptest.NewRecorder()
-	s.handleCreateAgentDelegation(rec, delegationRequest(http.MethodPost, "/api/v1/agent-delegations", body, identity.RoleSecurityAdmin, "user-a"))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("未知子 Agent status = %d，期望 400: %s", rec.Code, rec.Body.String())
-	}
-
-	body = `{"parent_agent_id":"install-1","child_agent_id":"install-1","allowed_actions":["tool:execute"]}`
-	rec = httptest.NewRecorder()
-	s.handleCreateAgentDelegation(rec, delegationRequest(http.MethodPost, "/api/v1/agent-delegations", body, identity.RoleSecurityAdmin, "user-a"))
-	// 已注册但父子相同由领域层拒绝，这里只确认引用校验没有误判。
-	if rec.Code == http.StatusBadRequest {
-		var failure errorBody
-		if err := json.Unmarshal(rec.Body.Bytes(), &failure); err != nil || failure.Code == "invalid_reference" {
-			t.Fatalf("相同的已注册 ID 不应被引用校验拒绝: %s", rec.Body.String())
-		}
 	}
 }

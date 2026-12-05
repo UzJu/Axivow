@@ -27,7 +27,7 @@ const (
 	ActionAuditVerify Action = "audit:verify"
 	ActionAuditExport Action = "audit:export"
 
-	// 工具/数据动作词汇（委派与资源授权使用）。
+	// 工具/数据动作词汇。
 	ActionToolExecute Action = "tool:execute"
 	ActionDataRead    Action = "data:read"
 	ActionDataEgress  Action = "data:egress"

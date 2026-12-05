@@ -116,7 +116,7 @@
 
 - `references:read` 是独立的低敏感读取权限（仅 `platform_admin` 与 `security_admin` 默认拥有），用于渲染“选择已配置资源”的表单控件；不随模型、用户、端点等资源的管理权限授予。
 - 目录端点只返回选择所需字段，不包含 provider、base_url、凭据或 Secret 引用：`GET /api/v1/references/model-profiles?kind=`（`id/name/model/kind/default`）、`/references/users`（`id/username/display_name/role/disabled`，cursor 分页）、`/references/agents`（端点 `installation_id` 与已上报 `agent_instance_id`，以 `type` 区分）、`/references/endpoints`（`id/hostname/status/installation_id`）。
-- 保存路径校验引用存在性并返回 400 `invalid_reference`：研判设置的 `profile_id` 与 `session_memory.summary.profile_id` 必须是 text Profile，`detection_plan.embedding_profile`（含产品级覆盖）必须是 embedding Profile；委派父子 ID 必须存在于端点安装 ID 或已上报实例集合。`system` principal 与审计法律保留的 `target_type`/`target_id` 仍是自由标识，不校验。
+- 保存路径校验引用存在性并返回 400 `invalid_reference`：研判设置的 `profile_id` 与 `session_memory.summary.profile_id` 必须是 text Profile，`detection_plan.embedding_profile`（含产品级覆盖）必须是 embedding Profile。`system` principal 与审计法律保留的 `target_type`/`target_id` 仍是自由标识，不校验。
 - 存储或模型服务未装配时（测试、旧部署）跳过对应校验；引用目录读取不写入审计。
 
 ## Skill 沙箱与自动评估
