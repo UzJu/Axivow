@@ -143,11 +143,9 @@ Axivow/
 - 多人/多 Agent 开发必须遵守 [`docs/architecture/development-workflow.md`](docs/architecture/development-workflow.md)：先声明任务和文件所有权，不并发写同一文件，跨模块先定版本化契约，不修改未分配文件；根级文件、`go.mod`、共享 API/配置由指定负责人单写。
 - 每个任务阅读根和模块 `CLAUDE.md`，只在分配的范围内修改；完成时逐项报告变更文件、接口/配置影响、验证结果及未完成项。
 
-## 当前实现状态与常用命令
+## 常用命令与运行约束
 
-- Agent 入口为 `agent/cmd/axivow-agent`；已实现通用 adapter 注册与多个产品 adapter（claudecode、codex、cline、cursor、kilocode、openclaw、qoder、workbuddy、hermes、deepseekharness 等），以及发现、事件上报、策略执行、升级/卸载和 OS 探针主链路。Claude Code Mods 运行时等实机验证项以 `agent/CLAUDE.md` 和实际实机验证结果为准。
-- Backend 已提供 `/healthz`、`/api/v1/health` 之外的 `/api/v1` 业务路由（认证、用户/RBAC、端点、部门、资产、Skill 评估、策略、运行时、审计、Gateway 等）；Agent gRPC 服务（`backend/internal/transport/agentgrpc`）、PostgreSQL 存储（`backend/internal/storage/postgres`）与异步 jobs（`backend/internal/jobs`，基于 PostgreSQL 队列，未引入 River）已实现；数据库迁移由 API/Worker 启动时通过 goose 应用（`backend/migrations`）。AI Gateway（`backend/internal/gateway`、`backend/cmd/axivow-gateway`）已实现 P0–P3。具体能力以代码和 `backend/CLAUDE.md` 为准。
-- Frontend 已有完整页面（`frontend/src/pages`，路由在 `frontend/config/routes.ts`）与手写业务服务层（`frontend/src/services/axivow/`），主要页面已接真实 Backend API；开发态 `/api/` 经 `frontend/config/proxy.ts` 代理到 `http://localhost:8080`。前端浏览器 E2E（`frontend/e2e/`）目前无实际用例；Go 级端到端与集成测试见 `test/e2e/`、`test/integration/`。
+- 实现状态与能力清单以各模块 README 和代码为准：Agent 见 [`agent/README.md`](agent/README.md)，Backend 见 [`backend/README.md`](backend/README.md)，Console 见 [`frontend/README.md`](frontend/README.md)；本文件不维护逐项实现状态。
 - 本地命令：`make build-agent`、`make build-backend`、`make build-worker`；前端依赖安装用 `make frontend-install`（即 `cd frontend && npm ci`），开发运行 `cd frontend && npm run dev` 与 `npm run build`；`npm start` 会启用 Pro mock，联调真实 Backend 用 `npm run dev`。`make build` 会构建上述 Go 程序及前端（前端构建前需先运行 `make frontend-install`）。
 - 本地固定端口：Backend HTTP `8080`、Agent gRPC `9444`、控制台 `8000`。所有本地配置和启动命令必须使用这三个端口；端口被占用时先停止旧进程，不要改端口另起实例（端点探针按固定地址连接，改端口会直接掉线）。例外：`make deploy-local` 启动的 Docker Compose 使用 web `8081`、api HTTP `8080`（容器内，经 NGINX 反代）、api gRPC `9443`，见 `deployments/docker/compose.yaml` 与 `deployments/docker/README.md`。
 - 安装前端依赖需 Node.js ≥ 22 与 npm；在 `frontend/` 使用 `npm ci` 按已提交的 `package-lock.json` 安装；不提交构建产物或 `node_modules`。
