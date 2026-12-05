@@ -246,7 +246,9 @@ func (r *Runner) Evaluate(ctx context.Context, task, hash string, archive []byte
 	if err := tw.Close(); err != nil {
 		return result, err
 	}
-	if _, err := r.command(ctx, &payload, "cp", "-", name+":/workspace"); err != nil {
+	// 只读根文件系统会让 Docker 拒绝 docker cp（即使目标是可写 tmpfs），
+	// 因此通过容器内 tar 解压到 /workspace。
+	if err := r.injectArchive(ctx, name, &payload); err != nil {
 		return result, errors.New("Skill 注入失败")
 	}
 	// Synthesize only non-production data. No host home or real secret is mounted.
@@ -258,7 +260,7 @@ func (r *Runner) Evaluate(ctx context.Context, task, hash string, archive []byte
 	_ = ft.WriteHeader(&tar.Header{Name: "synthetic-secret.txt", Mode: 0400, Uid: 1000, Gid: 1000, Size: int64(len(fixture))})
 	_, _ = ft.Write(fixture)
 	_ = ft.Close()
-	if _, err := r.command(ctx, &fixtureTar, "cp", "-", name+":/workspace"); err != nil {
+	if err := r.injectArchive(ctx, name, &fixtureTar); err != nil {
 		return result, err
 	}
 	// 基线快照在 Skill 与 canary 注入之后采集，只含路径、哈希、大小与 canary 标记。
@@ -470,6 +472,13 @@ func classifyOutcome(activated bool, runErr, parseErr, beforeErr, afterErr, ctxE
 		// Internal transcript is observation evidence only, not a proof of safety.
 		return "completed", "synthetic_scenario_completed_internal_trace_only"
 	}
+}
+
+// injectArchive 把 tar 流解压到容器的 /workspace。Docker 会拒绝向只读根文件
+// 系统执行 docker cp，即使目标是可写 tmpfs；容器内 tar 只写入挂载点。
+func (r *Runner) injectArchive(ctx context.Context, name string, payload io.Reader) error {
+	_, err := r.command(ctx, payload, "exec", "-i", name, "tar", "--no-same-owner", "-C", "/workspace", "-xf", "-")
+	return err
 }
 
 // snapshot 采集容器内工作区与家目录的路径/哈希/大小/canary 命中；只读，

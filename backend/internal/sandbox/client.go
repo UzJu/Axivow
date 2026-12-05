@@ -49,10 +49,24 @@ type Client struct {
 	http *http.Client
 }
 
-func NewClient(c ClientConfig) (*Client, error) {
-	u, err := url.Parse(c.URL)
+// runnerEndpoint 校验并归一化 Runner 地址。配置通常只给基址
+// （https://host:9443），Runner 的评估接口固定在 /evaluate；已显式给出
+// 路径的配置保持不变，便于经反向代理部署。
+func runnerEndpoint(raw string) (string, error) {
+	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, errors.New("沙箱 Runner URL 无效")
+		return "", errors.New("沙箱 Runner URL 无效")
+	}
+	if u.Path == "" || u.Path == "/" {
+		u.Path = "/evaluate"
+	}
+	return u.String(), nil
+}
+
+func NewClient(c ClientConfig) (*Client, error) {
+	endpoint, err := runnerEndpoint(c.URL)
+	if err != nil {
+		return nil, err
 	}
 	ca, err := os.ReadFile(c.CAFile)
 	if err != nil {
@@ -67,7 +81,7 @@ func NewClient(c ClientConfig) (*Client, error) {
 		return nil, errors.New("沙箱客户端证书不可读取")
 	}
 	transport := &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool, Certificates: []tls.Certificate{cert}}}
-	return &Client{c.URL, &http.Client{Transport: transport, Timeout: 7 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("Runner 禁止重定向") }}}, nil
+	return &Client{endpoint, &http.Client{Transport: transport, Timeout: 7 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("Runner 禁止重定向") }}}, nil
 }
 func (c *Client) Evaluate(ctx context.Context, task, hash string, archive []byte) (Observation, error) {
 	body, err := json.Marshal(Request{task, hash, archive})
