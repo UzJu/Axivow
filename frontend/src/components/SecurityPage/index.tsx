@@ -198,6 +198,7 @@ const useStyles = createStyles(({ token, css }) => {
     `,
     sectionTitle: css`
       display: flex;
+      white-space: normal;
       flex-direction: column;
       gap: 2px;
       min-width: 0;
@@ -211,7 +212,9 @@ const useStyles = createStyles(({ token, css }) => {
     sectionSubtitle: css`
       font-size: 12px;
       font-weight: 400;
+      line-height: 1.5;
       color: ${token.colorTextSecondary};
+      white-space: normal;
     `,
     sectionBody: css`
       display: flex;
