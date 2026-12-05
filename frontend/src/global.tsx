@@ -9,10 +9,22 @@ function removeBootPlaceholder() {
   if (!root || !document.getElementById('axivow-boot')) return;
 
   // React 会先提交一层空壳容器，再渲染加载态/页面；仅凭子节点会提前移除占位。
-  // 以可见文本作为“已有内容”的判断，保证占位与加载画面之间没有空白帧。
+  // 以可见文本作为“已有内容”的判断，保证占位与页面之间没有空白帧。
   const hasContent = () => (root.textContent?.trim().length ?? 0) > 0;
 
-  const remove = () => document.getElementById('axivow-boot')?.remove();
+  const remove = () => {
+    const boot = document.getElementById('axivow-boot');
+    if (!boot) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
+      boot.remove();
+      return;
+    }
+    // 占位与页面短暂交叉淡出，避免加载画面直接消失造成的跳变。
+    boot.style.pointerEvents = 'none';
+    boot.style.transition = 'opacity 180ms ease-out';
+    boot.style.opacity = '0';
+    window.setTimeout(() => boot.remove(), 200);
+  };
 
   if (hasContent()) {
     remove();
