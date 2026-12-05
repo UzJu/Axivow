@@ -14,6 +14,7 @@ import (
 // 需要人工排查的累计积压，而不是当前一次检测的结果。
 func (s *Store) SandboxQueueStats(ctx context.Context) (assessment.SandboxQueueStats, error) {
 	var stats assessment.SandboxQueueStats
+	// 只扫描需要计数的四种状态：完成的终态行不参与统计，旧实现全表扫描。
 	if err := s.pool.QueryRow(ctx, `
 SELECT
   COUNT(*) FILTER (WHERE state='queued'),
@@ -21,7 +22,8 @@ SELECT
   COUNT(*) FILTER (WHERE state='retry_wait'),
   COUNT(*) FILTER (WHERE state='failed'),
   COALESCE(EXTRACT(EPOCH FROM now() - MIN(created_at) FILTER (WHERE state='queued')), 0)::bigint
-FROM sandbox_tasks`).Scan(
+FROM sandbox_tasks
+WHERE state IN ('queued','running','retry_wait','failed')`).Scan(
 		&stats.Queued, &stats.Running, &stats.RetryWait, &stats.Failed, &stats.OldestQueuedSeconds,
 	); err != nil {
 		return assessment.SandboxQueueStats{}, err

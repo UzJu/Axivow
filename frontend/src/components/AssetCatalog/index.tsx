@@ -25,6 +25,7 @@ import {
 import { SkillPreviewDrawer } from '@/components/AIInventory/skill-preview';
 import AssetObservationTable from '@/components/AssetObservations';
 import AssessmentCreateDrawer from '@/components/AssessmentCreateDrawer';
+import { PagedFooter } from '@/components/PagedFooter';
 import { AssetRiskBadge } from '@/components/AssetRisk/AssetRiskBadge';
 import AssetRiskPanel from '@/components/AssetRisk/AssetRiskPanel';
 import {
@@ -417,23 +418,11 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
           },
         ]}
       />
-      <Space style={{ marginTop: 12 }}>
-        <Button
-          size="small"
-          disabled={!list.hasPrev}
-          onClick={list.prev}
-        >
-          上一页
-        </Button>
-        <Button
-          size="small"
-          disabled={!list.hasNext}
-          onClick={list.next}
-        >
-          下一页
-        </Button>
-        <Typography.Text type="secondary">第 {list.page} 页</Typography.Text>
-      </Space>
+      <PagedFooter
+        list={list}
+        pageSize={PAGE_SIZE}
+        style={{ marginTop: 12 }}
+      />
       <Drawer
         open={detailOpen}
         onClose={() => {

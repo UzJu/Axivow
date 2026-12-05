@@ -19,6 +19,8 @@ export type PagedListState<T> = {
   lastSuccessAt: number | null;
   next: () => void;
   prev: () => void;
+  /** Jump to a 1-based page. Later pages load in order because the API only returns a next cursor. */
+  goTo: (page: number) => Promise<void>;
   reload: () => void;
 };
 
@@ -59,21 +61,24 @@ export function usePagedList<T>(options: {
     setError('');
     try {
       const result = await fetcherRef.current(cursor);
-      if (request !== requestRef.current) return;
+      if (request !== requestRef.current) return null;
+      const page: PagedPage<T> = {
+        items: result.items ?? [],
+        next_cursor: result.next_cursor ?? null,
+        total: result.total,
+      };
       setPages((previous) => {
         const next = previous.slice(0, target);
-        next[target] = {
-          items: result.items ?? [],
-          next_cursor: result.next_cursor ?? null,
-          total: result.total,
-        };
+        next[target] = page;
         return next;
       });
       setIndex(target);
       setLastSuccessAt(Date.now());
+      return page;
     } catch (caught) {
-      if (request !== requestRef.current) return;
+      if (request !== requestRef.current) return null;
       setError(caught instanceof Error ? caught.message : '加载失败');
+      return null;
     } finally {
       if (request === requestRef.current) setLoading(false);
     }
@@ -121,6 +126,26 @@ export function usePagedList<T>(options: {
     setIndex(index - 1);
   }, [index, loading]);
 
+  const goTo = useCallback(
+    async (targetPage: number) => {
+      const target = targetPage - 1;
+      if (target < 0 || loading) return;
+      if (pages[target]) {
+        setIndex(target);
+        return;
+      }
+      let last = pages.length - 1;
+      let cursor = pages[last]?.next_cursor ?? null;
+      while (cursor && last < target) {
+        const loaded = await load(last + 1, cursor);
+        if (!loaded) return;
+        last += 1;
+        cursor = loaded.next_cursor;
+      }
+    },
+    [pages, loading, load],
+  );
+
   const reload = useCallback(() => setRevision((value) => value + 1), []);
 
   return {
@@ -134,6 +159,7 @@ export function usePagedList<T>(options: {
     lastSuccessAt,
     next,
     prev,
+    goTo,
     reload,
   };
 }

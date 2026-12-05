@@ -16,23 +16,34 @@ MIN_SOURCE_VERSION="${AXIVOW_MIN_SOURCE_VERSION:-}"
 mkdir -p "$OUT_DIR"
 TARGETS="${AXIVOW_TARGETS:-darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64}"
 
+# bsdtar (macOS) stores Apple xattrs (com.apple.provenance, AppleDouble) in the
+# archive and GNU tar warns about them on Linux. Probe support instead of
+# parsing --help, which does not list these options on older bsdtar.
+TAR_OPTS=""
+probe="$OUT_DIR/.axivow-tar-probe"
+: > "$probe" 2>/dev/null || true
+if tar --no-mac-metadata --no-xattrs -cf /dev/null "$probe" >/dev/null 2>&1; then
+  TAR_OPTS="--no-mac-metadata --no-xattrs"
+fi
+rm -f "$probe"
+
 for target in $TARGETS; do
   os="${target%%/*}"
   arch="${target##*/}"
   ext=""
   [ "$os" = "windows" ] && ext=".exe"
   name="axivow-agent-${VERSION}-${os}-${arch}"
-  echo "==> 构建 ${os}/${arch}"
+  echo "==> Building ${os}/${arch}"
   CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
     -ldflags "-s -w -X main.version=${VERSION}" \
     -o "$OUT_DIR/${name}${ext}" "$ROOT/agent/cmd/axivow-agent"
 
   if [ "$os" = "windows" ]; then
     artifact="${name}.zip"
-    (cd "$OUT_DIR" && zip -q -j "$artifact" "${name}${ext}")
+    (cd "$OUT_DIR" && zip -q -X -j "$artifact" "${name}${ext}")
   else
     artifact="${name}.tar.gz"
-    (cd "$OUT_DIR" && tar -czf "$artifact" "${name}${ext}")
+    (cd "$OUT_DIR" && COPYFILE_DISABLE=1 tar $TAR_OPTS -czf "$artifact" "${name}${ext}")
   fi
 
   # manifest 必须绑定归档本身的摘要（下载端以 ETag=归档 SHA-256 校验）。
@@ -41,7 +52,7 @@ for target in $TARGETS; do
   # 可选：用部署固定的发布私钥做 detached 签名；安装脚本用内嵌公钥验证。
   sig=""
   if [ -n "${AXIVOW_RELEASE_SIGNING_KEY:-}" ]; then
-    command -v openssl >/dev/null 2>&1 || { echo "需要 openssl 进行发布签名" >&2; exit 1; }
+    command -v openssl >/dev/null 2>&1 || { echo "openssl is required for release signing" >&2; exit 1; }
     openssl dgst -sha256 -sign "$AXIVOW_RELEASE_SIGNING_KEY" \
       -out "$OUT_DIR/${artifact}.sig" "$OUT_DIR/${artifact}"
     sig="$(base64 < "$OUT_DIR/${artifact}.sig" | tr -d '\n')"
@@ -87,5 +98,5 @@ print(f"  indexed {artifact} ({sha[:12]})")
 PY
 done
 
-echo "==> 完成：$OUT_DIR/release-index.yaml"
-echo "提示：$SIGNING_IDENTITY 不是生产签名身份，生产发布须签名后再分发。"
+echo "==> Done: $OUT_DIR/release-index.yaml"
+echo "Note: $SIGNING_IDENTITY is not a production signing identity; sign releases before distribution."

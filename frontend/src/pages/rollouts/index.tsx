@@ -2,6 +2,7 @@ import { PlusOutlined, RocketOutlined } from '@ant-design/icons';
 import { useModel, useNavigate } from '@umijs/max';
 import { Alert, Button, Select, Space, Table, Typography } from 'antd';
 import { useState } from 'react';
+import { PagedFooter } from '@/components/PagedFooter';
 import { PageHeading } from '@/components/SecurityPage';
 import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
 import { type AgentRollout, listRollouts } from '@/services/axivow/rollouts';
@@ -146,18 +147,12 @@ export default function RolloutsPage() {
           },
         ]}
       />
-      <Space style={{ marginTop: 12 }}>
-        <Button size="small" disabled={!list.hasPrev} onClick={list.prev}>
-          上一页
-        </Button>
-        <Button size="small" disabled={!list.hasNext} onClick={list.next}>
-          下一页
-        </Button>
-        <Typography.Text type="secondary">
-          第 {list.page} 页
-          {list.total === undefined ? '' : ` · 共 ${list.total} 个计划`}
-        </Typography.Text>
-      </Space>
+      <PagedFooter
+        list={list}
+        pageSize={PAGE_SIZE}
+        totalUnit="个计划"
+        style={{ marginTop: 12 }}
+      />
       <CreateWizard
         open={wizardOpen}
         onClose={() => setWizardOpen(false)}

@@ -1,6 +1,6 @@
 import { App as AntApp } from 'antd';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 
 vi.mock('antd-style', () => ({
   createStyles: () => () => ({
@@ -192,15 +192,17 @@ describe('GatewayRequestsPage', () => {
     );
     await vi.waitFor(() => expect(api.listAudit).toHaveBeenCalledTimes(1));
 
-    await page.getByRole('spinbutton', { name: '跳转页码' }).fill('3');
-    await page.getByRole('button', { name: /跳\s*转/ }).click();
+    await page.getByRole('textbox', { name: /Page|页/ }).fill('3');
+    await userEvent.keyboard('{Enter}');
 
     await vi.waitFor(() =>
       expect(api.listAudit).toHaveBeenLastCalledWith(
         expect.objectContaining({ offset: 100, limit: 50 }),
       ),
     );
-    await expect.element(page.getByText('第 3 页')).toBeVisible();
+    await expect
+      .element(page.getByRole('button', { name: /Previous Page|上一页/ }))
+      .toBeEnabled();
   });
 
   it('renders the deny decision as 拒绝', async () => {

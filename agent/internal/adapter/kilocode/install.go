@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/adapter/installfile"
 	modsasset "github.com/UzJu/Axivow/agent/mods/kilocode"
 )
@@ -44,7 +45,7 @@ const (
 
 var (
 	// ErrUnsupportedVersion 表示当前 Kilo 版本或证据不足，安装器拒绝写插件。
-	ErrUnsupportedVersion = errors.New("kilocode: 当前 Kilo 版本不支持插件安装（unsupported）")
+	ErrUnsupportedVersion = fmt.Errorf("%w: kilocode 当前版本不支持插件安装（unsupported）", adapter.ErrProductUnsupported)
 	// ErrForeignPluginFile 表示目标文件存在但不是 Axivow 自有文件。
 	ErrForeignPluginFile = errors.New("kilocode: 拒绝覆盖非 Axivow 自有插件文件")
 	// ErrInvalidInstallOptions 表示安装选项缺少必填路径、路径非绝对或包含保留 token。

@@ -10,10 +10,22 @@
 bash scripts/deploy-local.sh
 ```
 
-如需同时打包当前平台的 Agent 制品、让控制台的一键安装命令立即可用：
+如需同时打包全平台 Agent 制品、让控制台的一键安装命令立即可用：
 
 ```bash
 bash scripts/deploy-local.sh --with-agent
+```
+
+`--with-agent` 会构建 darwin/amd64、darwin/arm64、linux/amd64、linux/arm64、
+windows/amd64 并校验 `release-index.yaml` 中每个制品的 SHA-256。
+
+也可以导入发布流水线产物：
+
+```bash
+# 在发布环境构建发布包（含 release-index.yaml、全部制品与 .sha256）
+bash scripts/package-agent-bundle.sh <version>
+# 部署时导入并校验
+bash scripts/deploy-local.sh --agent-bundle configs/agent-releases/axivow-agent-releases-<version>.tar.gz
 ```
 
 停止：
@@ -53,18 +65,84 @@ irm https://<control-plane>/api/v1/install/agent.ps1 | iex
 不进入 URL、环境变量或命令行参数。注册成功后平台为该 Agent 生成独立令牌，
 由 Agent 保存在端点本机身份目录（0600），控制台不回显。
 
-发布制品由发布流水线生成并放入 `deployments/docker/agent-releases/`：
+### 发布 Agent 制品
 
-```bash
-AXIVOW_RELEASE_DIR=deployments/docker/agent-releases \
-AXIVOW_TARGETS="darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64" \
-  bash scripts/package-agent.sh <version>
+一键部署只负责控制面；安装 Agent 需要部署已经发布该平台的制品。三种方式任选：
+
+1. **随部署构建**（需要 Go 工具链）：`deploy-local.sh --with-agent` 构建全部五个目标平台。
+2. **导入发布包**：`scripts/package-agent-bundle.sh <version>` 生成
+   `axivow-agent-releases-<version>.tar.gz`（`release-index.yaml` + 全部制品）与
+   `.sha256`；部署时用 `--agent-bundle` 导入，脚本会校验包完整性和每个制品的哈希。
+3. **控制台上传**：platform_admin 在「资产与端点 → 端点 → 注册并安装 Agent」点击
+   “上传发布包”。服务端校验包结构、每个制品的 SHA-256（部署配置发布公钥时还验签），
+   全部通过后才原子写入可写卷 `release_uploads`；同一 version/os/arch 覆盖只读目录
+   中的条目，无需重启。上传上限 512 MiB。
+
+只读制品目录是 `deployments/docker/agent-releases/`（compose 以 `:ro` 挂载）；
+控制台上传写入命名卷 `axivow_release_uploads`（容器内 `/var/lib/axivow/agent-releases`，
+对应 `backend.yaml` 的 `agent_releases.uploads_dir`）。
+
+> 生产发布应设置 `AXIVOW_RELEASE_SIGNING_KEY` 与 `AXIVOW_SIGNING_IDENTITY` 生成
+> `file_signature`，并在 `backend.yaml` 配置 `agent_releases.public_key_file`；
+> 安装脚本与控制台上传都会强制验签（支持 RSA/ECDSA）。当前本地打包默认产出
+> `local-unsigned` 身份，只做 SHA-256 校验。
+> Agent 安装、系统权限、升级/卸载与三平台探针行为需按 `docs/operations/agent-manual-test.md` 人工验收。
+
+## 域名 → CLB → ECS 部署
+
+生产推荐拓扑：
+
+```text
+浏览器 / Agent
+  ├─ 443  → CLB HTTPS 监听（证书在 CLB）→ ECS:8081（web）
+  ├─ 80   → CLB 重定向到 443（或用于证书签发验证）
+  └─ 9443 → CLB TCP 监听（透传）        → ECS:9443（api gRPC，TLS 由后端终止）
 ```
 
-> 当前 `scripts/package-agent.sh` 默认产出 `local-unsigned` 身份；生产发布应设置
-> `AXIVOW_RELEASE_SIGNING_KEY` 与 `AXIVOW_SIGNING_IDENTITY` 生成 `file_signature`，
-> 并在 `backend.yaml` 配置 `agent_releases.public_key_file`，安装脚本才会强制验签。
-> Agent 安装、系统权限、升级/卸载与三平台探针行为需按 `docs/operations/agent-manual-test.md` 人工验收。
+关键配置：
+
+- **安全组**：ECS 只允许 CLB 访问 `8081` 和 `9443`，不要直接对公网暴露。
+- **协议透传**：web 的 NGINX 会把 CLB 带来的 `X-Forwarded-Proto` 透传给后端；
+  后端据此生成 `https://<域名>` 的安装命令。不要把 ECS 的 8081 直接开放给公网，
+  否则客户端可以伪造该头。
+- **gRPC**：首版建议 CLB 用 TCP 监听透传 9443，后端启用：
+
+  ```yaml
+  grpc_tls:
+    enabled: true
+    cert_file: "secrets/grpc-tls-cert.pem"
+    key_file: "secrets/grpc-tls-key.pem"
+  ```
+
+  安装脚本用控制台的 Host 作为 gRPC 地址，所以证书 SAN 必须包含控制台域名，
+  端点默认用系统根证书校验；私有 CA 需要在端点 `agent.yaml` 配置 `ca_file`。
+  证书可以使用与 CLB HTTPS 相同的域名证书（从证书服务下载 PEM 后放到 ECS）。
+- **secret 文件权限**：API/Worker 容器以 distroless nonroot（uid 65532）运行，
+  Linux 上 bind mount 的 0600 文件如果属于部署用户，容器会读不到并启动失败。
+  首次部署时调整为容器用户可读：
+
+  ```bash
+  sudo chown -R 65532:65532 deployments/docker/secrets
+  sudo chmod 600 deployments/docker/secrets/*
+  ```
+
+- **健康检查**：HTTPS 监听用 `GET /api/v1/health`；9443 用 TCP 健康检查。
+- **ALB / 边缘终止 gRPC TLS**：当前安装脚本按后端 `grpc_tls.enabled` 决定是否
+  写入 TLS 配置。如果在负载均衡上终止 gRPC TLS、后端保持明文，Agent 会被要求
+  `allow_insecure`。首版请使用 TCP 透传 + 后端 TLS，或为该场景补充配置项。
+
+### 安装密钥（批量安装）
+
+控制台打开「注册并安装 Agent」时会自动读取组织安装密钥并生成内嵌密钥的部署命令，不需要生成或输入注册码：
+
+```bash
+curl -fsSL http://<控制台地址>/api/v1/install/agent.sh | sudo sh -s -- --install-key <KEY>
+```
+
+- 密钥不限设备台数，可随时在抽屉中轮换；轮换只影响新安装，已注册设备保持在线。
+- 安装密钥用 AES-GCM 加密存储在数据库；封装密钥位于 `install_state` 卷的 `secret` 文件（首次启动自动生成，0600）。备份该卷；丢失后需要在控制台轮换安装密钥。
+- 重装/升级复用设备本地的 `installation.id`，控制台不会新增设备记录。
+- 一次性注册码仍可通过 API 使用，作为高安全场景的替代。
 
 ## 配置与 secret
 

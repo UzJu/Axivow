@@ -65,6 +65,8 @@ type Config struct {
 	Assets        Assets        `yaml:"assets"`
 	Agent         Agent         `yaml:"agent"`
 	AgentReleases AgentReleases `yaml:"agent_releases"`
+	// Installer controls the reusable install key and generated install commands.
+	Installer InstallerConfig `yaml:"installer"`
 	// AgentRollout controls the automatic wave-advancement worker.
 	AgentRollout  AgentRolloutConfig `yaml:"agent_rollout"`
 	PolicySigning PolicySigning      `yaml:"policy_signing"`
@@ -139,11 +141,11 @@ type SessionMemorySummaryConfig struct {
 	IdleTimeoutSeconds int    `yaml:"idle_timeout_seconds"`
 }
 
-// DLPConfig controls optional endpoint DLP behavior. CaptureOriginal makes the
-// Agent keep a truncated plaintext sample of each hit and upload it with the
-// event; the console can show it only through the permission-gated reveal
-// endpoint. Off by default because it changes the "originals never leave the
-// endpoint" guarantee.
+// DLPConfig controls endpoint DLP sample capture. CaptureOriginal is the
+// deployment default used by the console toggle and by newly rendered
+// sensitive policies; Agents also capture truncated samples by default when no
+// platform sensitive policy has been delivered. Samples are only readable
+// through the permission-gated reveal endpoint.
 type DLPConfig struct {
 	CaptureOriginal bool `yaml:"capture_original"`
 }
@@ -200,6 +202,15 @@ type PolicySigning struct {
 	KeyPath string `yaml:"-"`
 }
 
+// InstallerConfig controls the reusable install key.
+type InstallerConfig struct {
+	// SecretFile is the 32-byte AES key used to encrypt the displayable
+	// install key. A missing file is created with 0600; the path must be on a
+	// writable volume. Empty defaults to <config dir>/install-key-secret.
+	SecretFile string `yaml:"secret_file"`
+	SecretPath string `yaml:"-"`
+}
+
 // AgentReleases points at the read-only directory holding release-index.yaml
 // and signed agent artifacts, mounted by the deployment.
 type AgentReleases struct {
@@ -207,8 +218,13 @@ type AgentReleases struct {
 	// PublicKeyFile is the PEM public key used by the one-command installer to
 	// verify detached artifact signatures. Empty means SHA-256 only.
 	PublicKeyFile string `yaml:"public_key_file"`
-	DirPath       string `yaml:"-"`
-	PublicKeyPath string `yaml:"-"`
+	// UploadsDir receives release bundles published from the console. Empty
+	// means publishing writes into Dir, which requires a writable directory
+	// (local development). Container deployments mount a separate volume.
+	UploadsDir     string `yaml:"uploads_dir"`
+	DirPath        string `yaml:"-"`
+	PublicKeyPath  string `yaml:"-"`
+	UploadsDirPath string `yaml:"-"`
 }
 
 // TLS optionally serves the HTTP listener over TLS with a server certificate.
@@ -476,12 +492,28 @@ func Load(path string) (Config, error) {
 		}
 		cfg.AgentReleases.DirPath = filepath.Clean(relDir)
 	}
+	if cfg.AgentReleases.UploadsDir != "" {
+		upDir := cfg.AgentReleases.UploadsDir
+		if !filepath.IsAbs(upDir) {
+			upDir = filepath.Join(filepath.Dir(path), upDir)
+		}
+		cfg.AgentReleases.UploadsDirPath = filepath.Clean(upDir)
+	}
 	if cfg.AgentReleases.PublicKeyFile != "" {
 		keyPath := resolvePath(filepath.Dir(path), cfg.AgentReleases.PublicKeyFile)
 		if _, err := os.Stat(keyPath); err != nil {
 			return Config{}, fmt.Errorf("读取 agent_releases.public_key_file: %w", err)
 		}
 		cfg.AgentReleases.PublicKeyPath = keyPath
+	}
+	if cfg.Installer.SecretFile != "" {
+		secretPath := cfg.Installer.SecretFile
+		if !filepath.IsAbs(secretPath) {
+			secretPath = filepath.Join(filepath.Dir(path), secretPath)
+		}
+		cfg.Installer.SecretPath = filepath.Clean(secretPath)
+	} else {
+		cfg.Installer.SecretPath = filepath.Join(filepath.Dir(path), "install-key-secret")
 	}
 	if cfg.Audit.ExportDir != "" {
 		cfg.Audit.ExportDirPath = filepath.Clean(cfg.Audit.ExportDir)

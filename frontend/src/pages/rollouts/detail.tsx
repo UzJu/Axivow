@@ -16,6 +16,7 @@ import {
   Typography,
 } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
+import { PagedFooter } from '@/components/PagedFooter';
 import { PageHeading } from '@/components/SecurityPage';
 import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
 import { apiErrorMessage } from '@/services/axivow/actions';
@@ -502,25 +503,11 @@ export default function RolloutDetailPage() {
                 },
               ]}
             />
-            <Space style={{ marginTop: 12 }}>
-              <Button
-                size="small"
-                disabled={!targets.hasPrev}
-                onClick={targets.prev}
-              >
-                上一页
-              </Button>
-              <Button
-                size="small"
-                disabled={!targets.hasNext}
-                onClick={targets.next}
-              >
-                下一页
-              </Button>
-              <Typography.Text type="secondary">
-                第 {targets.page} 页
-              </Typography.Text>
-            </Space>
+            <PagedFooter
+              list={targets}
+              pageSize={PAGE_SIZE}
+              style={{ marginTop: 12 }}
+            />
           </div>
         </>
       ) : null}

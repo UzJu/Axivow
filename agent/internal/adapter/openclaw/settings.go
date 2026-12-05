@@ -57,7 +57,10 @@ func defaultRunOpenClawCLI(ctx context.Context, exe, home, configPath string, ar
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("openclaw %s: %w (%s)", strings.Join(args, " "), err, truncateCLI(stderr.String(), 160))
+		// Return stdout as well: `config get --json` writes its failure envelope
+		// there and exits 1 for an absent optional path.
+		return stdout.Bytes(), fmt.Errorf("openclaw %s: %w (stderr=%s stdout=%s)", strings.Join(args, " "), err,
+			truncateCLI(stderr.String(), 160), truncateCLI(stdout.String(), 160))
 	}
 	return stdout.Bytes(), nil
 }
@@ -87,9 +90,15 @@ func configErrorEnvelope(data []byte) bool {
 func configGetStrings(ctx context.Context, exe, home, configPath, path string) ([]string, error) {
 	out, err := runOpenClawCLI(ctx, exe, home, configPath, "config", "get", path, "--json")
 	if err != nil {
+		if configPathUnset(out, path) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	if configErrorEnvelope(out) {
+		return nil, nil
+	}
+	if len(bytes.TrimSpace(out)) == 0 || bytes.Equal(bytes.TrimSpace(out), []byte("null")) {
 		return nil, nil
 	}
 	var values []string
@@ -103,9 +112,15 @@ func configGetStrings(ctx context.Context, exe, home, configPath, path string) (
 func configGetObject(ctx context.Context, exe, home, configPath, path string) (map[string]any, error) {
 	out, err := runOpenClawCLI(ctx, exe, home, configPath, "config", "get", path, "--json")
 	if err != nil {
+		if configPathUnset(out, path) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	if configErrorEnvelope(out) {
+		return nil, nil
+	}
+	if len(bytes.TrimSpace(out)) == 0 || bytes.Equal(bytes.TrimSpace(out), []byte("null")) {
 		return nil, nil
 	}
 	var value map[string]any
@@ -113,6 +128,54 @@ func configGetObject(ctx context.Context, exe, home, configPath, path string) (m
 		return nil, fmt.Errorf("解析 OpenClaw 配置 %s: %w", path, err)
 	}
 	return value, nil
+}
+
+// configPathUnset recognizes OpenClaw's structured "config path not found or
+// unset" response. `config get --json` writes the error envelope to stdout and
+// exits 1; the requested path must be named (or a known unset error code used)
+// so usage errors, permission failures and invalid-config envelopes stay errors.
+func configPathUnset(data []byte, path string) bool {
+	if len(data) == 0 {
+		return false
+	}
+	var envelope struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil || len(envelope.Error) == 0 {
+		return false
+	}
+	var message string
+	if err := json.Unmarshal(envelope.Error, &message); err == nil {
+		return pathUnsetMessage(message, path)
+	}
+	var object struct {
+		Message string `json:"message"`
+		Code    string `json:"code"`
+	}
+	if err := json.Unmarshal(envelope.Error, &object); err == nil {
+		if pathUnsetMessage(object.Message, path) {
+			return true
+		}
+		switch object.Code {
+		case "config_path_not_found", "config_path_unset", "config_path_missing":
+			return true
+		}
+	}
+	return pathUnsetMessage(string(envelope.Error), path)
+}
+
+func pathUnsetMessage(message, path string) bool {
+	if strings.Contains(message, path) {
+		return true
+	}
+	lower := strings.ToLower(message)
+	if !strings.Contains(lower, "config path") {
+		return false
+	}
+	return strings.Contains(lower, "not found") ||
+		strings.Contains(lower, "not set") ||
+		strings.Contains(lower, "unset") ||
+		strings.Contains(lower, "missing")
 }
 
 func applyConfigPatch(ctx context.Context, exe, home, configPath, stateDir string, patch map[string]any, dryRun bool) error {
@@ -146,31 +209,37 @@ func applyConfigPatch(ctx context.Context, exe, home, configPath, stateDir strin
 }
 
 func buildInstallPatch(allow, loadPaths []string, pluginDir string) map[string]any {
-	return map[string]any{
-		"plugins": map[string]any{
-			"enabled": true,
-			"allow":   mergeUnique(allow, AxivowPluginID),
-			"load":    map[string]any{"paths": mergeUnique(loadPaths, pluginDir)},
-			"entries": map[string]any{
-				AxivowPluginID: map[string]any{
-					"enabled": true,
-					"hooks":   map[string]any{"allowConversationAccess": true},
-				},
+	plugins := map[string]any{
+		"enabled": true,
+		"load":    map[string]any{"paths": mergeUnique(loadPaths, pluginDir)},
+		"entries": map[string]any{
+			AxivowPluginID: map[string]any{
+				"enabled": true,
+				"hooks":   map[string]any{"allowConversationAccess": true},
 			},
 		},
 	}
+	// An absent allowlist means "no allowlist restriction". Creating one that
+	// contains only Axivow would silently disable every other plugin, so only
+	// extend an allowlist the user already configured.
+	if allow != nil {
+		plugins["allow"] = mergeUnique(allow, AxivowPluginID)
+	}
+	return map[string]any{"plugins": plugins}
 }
 
 func buildUninstallPatch(allow, loadPaths []string, pluginDir string) map[string]any {
-	return map[string]any{
-		"plugins": map[string]any{
-			"allow": removeValue(allow, AxivowPluginID),
-			"load":  map[string]any{"paths": removeValue(loadPaths, pluginDir)},
-			"entries": map[string]any{
-				AxivowPluginID: nil,
-			},
+	plugins := map[string]any{
+		"load": map[string]any{"paths": removeValue(loadPaths, pluginDir)},
+		"entries": map[string]any{
+			AxivowPluginID: nil,
 		},
 	}
+	// Do not turn an absent allowlist into an empty (block-everything) one.
+	if allow != nil {
+		plugins["allow"] = removeValue(allow, AxivowPluginID)
+	}
+	return map[string]any{"plugins": plugins}
 }
 
 func mergeUnique(values []string, extra ...string) []string {

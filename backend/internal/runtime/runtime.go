@@ -311,6 +311,8 @@ type Store interface {
 	SessionDecisions(ctx context.Context, orgID, sessionID string) ([]Decision, error)
 	// ListSensitiveEvents 返回带 `_axivow_dlp` 元数据的运行时事件（最新在前）。
 	ListSensitiveEvents(ctx context.Context, orgID string, filter SensitiveEventFilter) (SensitiveEventPage, error)
+	// SummarizeSensitiveEvents 按终端聚合敏感事件命中，口径与列表筛选一致。
+	SummarizeSensitiveEvents(ctx context.Context, orgID string, filter SensitiveEventFilter) (SensitiveEventSummary, error)
 	// GetSensitiveEvent 返回单个敏感事件，用于权限受控的原文揭示。
 	GetSensitiveEvent(ctx context.Context, orgID, eventID string) (SensitiveEvent, error)
 

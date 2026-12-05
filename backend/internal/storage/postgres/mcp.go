@@ -81,39 +81,46 @@ LIMIT $%[4]d OFFSET $%[5]d`,
 	return out, total, rows.Err()
 }
 
+// MCPSummary 用一次分组扫描同时给出全局汇总和按产品分布：GROUPING SETS 的
+// () 分组即原独立汇总查询，按 agent_product 的分组即原产品分布查询，空
+// agent_product 分组不进入分布（与旧实现一致）。
 func (s *Store) MCPSummary(ctx context.Context, orgID string) (inventory.MCPSummaryTotals, error) {
-	var totals inventory.MCPSummaryTotals
-	err := s.pool.QueryRow(ctx, fmt.Sprintf(`
-SELECT
-  count(DISTINCT o.asset_id) FILTER (WHERE %[1]s) AS servers,
+	totals := inventory.MCPSummaryTotals{ProductBreakdown: []inventory.MCPProductFacet{}}
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
+SELECT o.agent_product,
+  (count(DISTINCT o.asset_id) FILTER (WHERE %[1]s))::bigint AS assets,
   count(DISTINCT o.endpoint_id) FILTER (WHERE %[1]s) AS endpoints,
   count(DISTINCT o.agent_product) FILTER (WHERE %[1]s AND o.agent_product <> '') AS products,
   count(*) FILTER (WHERE o.state = 'observed' AND NOT (%[1]s)) AS coverage
 FROM endpoint_asset_observations o
 JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
-WHERE o.organization_id = $1 AND a.asset_type = 'mcp_server'`, mcpObservedPredicate), orgID).
-		Scan(&totals.Servers, &totals.Endpoints, &totals.Products, &totals.Coverage)
-	if err != nil {
-		return totals, err
-	}
-	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
-SELECT o.agent_product, count(DISTINCT o.asset_id)
-FROM endpoint_asset_observations o
-JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
 WHERE o.organization_id = $1 AND a.asset_type = 'mcp_server'
-  AND %[1]s AND o.agent_product <> ''
-GROUP BY o.agent_product
+GROUP BY GROUPING SETS ((o.agent_product), ())
 ORDER BY 2 DESC, 1 ASC`, mcpObservedPredicate), orgID)
 	if err != nil {
 		return totals, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var facet inventory.MCPProductFacet
-		if err := rows.Scan(&facet.AgentProduct, &facet.Count); err != nil {
+		var product *string
+		var assets, endpoints, products, coverage int64
+		if err := rows.Scan(&product, &assets, &endpoints, &products, &coverage); err != nil {
 			return totals, err
 		}
-		totals.ProductBreakdown = append(totals.ProductBreakdown, facet)
+		if product == nil {
+			totals.Servers = assets
+			totals.Endpoints = endpoints
+			totals.Products = products
+			totals.Coverage = coverage
+			continue
+		}
+		if *product == "" {
+			continue
+		}
+		totals.ProductBreakdown = append(totals.ProductBreakdown, inventory.MCPProductFacet{
+			AgentProduct: *product,
+			Count:        assets,
+		})
 	}
 	return totals, rows.Err()
 }

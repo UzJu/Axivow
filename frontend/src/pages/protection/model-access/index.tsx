@@ -429,6 +429,9 @@ export default function ModelAccessPage() {
       action: 'block',
       hosts: [entry.host],
       ports: [entry.port],
+      // 从已采集地址建规则时带上该地址实际归属的产品，避免默认落到
+      // “全部产品”而与列表显示的产品不一致。
+      products: entry.products.length > 0 ? entry.products : undefined,
       reason: '从已采集地址添加',
     });
     setRuleModalOpen(true);

@@ -17,11 +17,16 @@ COPY . .
 RUN CGO_ENABLED=1 go build -trimpath -o /out/axivow-backend ./backend/cmd/axivow-backend \
  && CGO_ENABLED=1 go build -trimpath -o /out/axivow-worker ./backend/cmd/axivow-worker \
  && CGO_ENABLED=0 go build -trimpath -o /out/axivow-gateway ./backend/cmd/axivow-gateway
+# 控制台上传的 Agent 发布包写入可写卷；镜像内先建好挂载点，命名卷首次挂载
+# 会继承该目录的 nonroot 属主，否则 distroless 非 root 进程无法写入。
+# 安装密钥封装密钥也放在可写卷，首次启动生成。
+RUN mkdir -p /out/state/agent-releases /out/state/install-state
 
 FROM gcr.io/distroless/base-debian12:nonroot
 COPY --from=build /out/axivow-backend /usr/local/bin/axivow-backend
 COPY --from=build /out/axivow-worker /usr/local/bin/axivow-worker
 COPY --from=build /out/axivow-gateway /usr/local/bin/axivow-gateway
+COPY --chown=nonroot:nonroot --from=build /out/state /var/lib/axivow
 COPY backend/migrations /app/backend/migrations
 WORKDIR /app
 # 配置经只读挂载提供（--config /etc/axivow/backend.yaml）。

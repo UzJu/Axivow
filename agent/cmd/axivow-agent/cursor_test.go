@@ -41,22 +41,22 @@ func TestPrintInstallOutcome(t *testing.T) {
 		{
 			name:    "installed",
 			outcome: integration.InstallOutcome{Status: integration.InstallStatusInstalled, Paths: []string{"/home/u/.cursor/hooks.json", "/repo/.cursor/hooks.json"}},
-			want:    []string{"已安装 Cursor 集成", "/home/u/.cursor/hooks.json", "/repo/.cursor/hooks.json"},
+			want:    []string{"  ok    Cursor", "/home/u/.cursor/hooks.json", "/repo/.cursor/hooks.json"},
 		},
 		{
 			name:    "installed-without-paths",
 			outcome: integration.InstallOutcome{Status: integration.InstallStatusInstalled},
-			want:    []string{"已安装 Cursor 集成"},
+			want:    []string{"  ok    Cursor"},
 		},
 		{
 			name:    "skipped",
-			outcome: integration.InstallOutcome{Status: integration.InstallStatusSkipped, Reason: "Cursor 版本低于 3.0.0"},
-			want:    []string{"已跳过 Cursor 集成", "Cursor 版本低于 3.0.0"},
+			outcome: integration.InstallOutcome{Status: integration.InstallStatusSkipped, Reason: "Cursor version is below 3.0.0"},
+			want:    []string{"  skip  Cursor", "Cursor version is below 3.0.0"},
 		},
 		{
 			name:    "partial",
 			outcome: integration.InstallOutcome{Status: integration.InstallStatusPartial, Paths: []string{"/repo/.cursor/hooks.json"}, Reason: "/bad: permission denied"},
-			want:    []string{"已部分安装 Cursor 集成", "/repo/.cursor/hooks.json", "permission denied"},
+			want:    []string{"  warn  Cursor", "/repo/.cursor/hooks.json", "permission denied"},
 		},
 	}
 	for _, tc := range cases {
@@ -67,7 +67,7 @@ func TestPrintInstallOutcome(t *testing.T) {
 					t.Fatalf("输出 %q 缺少 %q", out, want)
 				}
 			}
-			if tc.outcome.Status == integration.InstallStatusSkipped && strings.Contains(out, "已安装") {
+			if tc.outcome.Status == integration.InstallStatusSkipped && strings.Contains(out, "  ok") {
 				t.Fatalf("skipped 不得打印已安装: %q", out)
 			}
 		})

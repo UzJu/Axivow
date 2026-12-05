@@ -31,6 +31,12 @@ func LoadReleaseIndex(dir string) ([]AgentRelease, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ParseReleaseIndex(data)
+}
+
+// ParseReleaseIndex validates a release-index.yaml payload. The upload path
+// uses it on bundle contents before anything is written to disk.
+func ParseReleaseIndex(data []byte) ([]AgentRelease, error) {
 	var idx ReleaseIndex
 	decoder := yaml.NewDecoder(strings.NewReader(string(data)))
 	decoder.KnownFields(true)
@@ -100,8 +106,71 @@ func FindRelease(releases []AgentRelease, version, osName, arch string) (AgentRe
 	return AgentRelease{}, false
 }
 
+// LoadMergedReleases combines the deployment-provided index with releases
+// published through the console. Entries published to uploadsDir override the
+// base entry for the same version/os/arch; everything else keeps base order.
+// An empty uploadsDir (or the same directory) reads only the base index.
+func LoadMergedReleases(baseDir, uploadsDir string) ([]AgentRelease, error) {
+	base, err := LoadReleaseIndex(baseDir)
+	if err != nil {
+		return nil, err
+	}
+	if uploadsDir == "" || samePath(baseDir, uploadsDir) {
+		return base, nil
+	}
+	uploads, err := LoadReleaseIndex(uploadsDir)
+	if err != nil {
+		return nil, err
+	}
+	if len(uploads) == 0 {
+		return base, nil
+	}
+	overrides := make(map[string]AgentRelease, len(uploads))
+	for _, r := range uploads {
+		overrides[releaseKey(r)] = r
+	}
+	merged := make([]AgentRelease, 0, len(base)+len(uploads))
+	for _, r := range base {
+		if override, ok := overrides[releaseKey(r)]; ok {
+			merged = append(merged, override)
+			delete(overrides, releaseKey(r))
+			continue
+		}
+		merged = append(merged, r)
+	}
+	for _, r := range uploads {
+		if _, ok := overrides[releaseKey(r)]; ok {
+			merged = append(merged, r)
+		}
+	}
+	return merged, nil
+}
+
+func releaseKey(r AgentRelease) string {
+	return r.Version + "\x00" + r.OS + "\x00" + r.Arch
+}
+
+func samePath(a, b string) bool {
+	if a == "" || b == "" {
+		return a == b
+	}
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return a == b
+	}
+	return absA == absB
+}
+
 // ReleasePath resolves an artifact path inside dir, refusing traversal.
 func ReleasePath(dir string, r AgentRelease) (string, error) {
+	return artifactPathInDir(dir, r)
+}
+
+func artifactPathInDir(dir string, r AgentRelease) (string, error) {
+	if dir == "" {
+		return "", fmt.Errorf("未配置发布目录")
+	}
 	path := filepath.Join(dir, r.Artifact)
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
@@ -115,4 +184,25 @@ func ReleasePath(dir string, r AgentRelease) (string, error) {
 		return "", errors.New("artifact 路径越界")
 	}
 	return absPath, nil
+}
+
+// ArtifactPath returns the artifact path in the first directory that contains
+// it. The console upload directory is passed first so an uploaded release
+// overrides a deployment-provided file with the same name.
+func ArtifactPath(r AgentRelease, dirs ...string) (string, error) {
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		path, err := artifactPathInDir(dir, r)
+		if err != nil {
+			return "", err
+		}
+		if _, err := os.Stat(path); err == nil {
+			return path, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+	return "", os.ErrNotExist
 }

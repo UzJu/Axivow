@@ -43,6 +43,12 @@ function loadBridge() {
 const bridge = loadBridge();
 const workspaceBySession = new Map();
 const MAX_WORKSPACE_CACHE = 500;
+// Some gateway events (message_received in 2026.12.3) omit sessionId and only
+// carry the stable sessionKey. Cache sessionKey -> sessionId from events that
+// do carry it so inbound messages join the native session instead of creating
+// a synthetic one.
+const sessionIdBySessionKey = new Map();
+const MAX_SESSION_CACHE = 500;
 let observeInflight = 0;
 const observeQueue = [];
 let flushTimer = null;
@@ -63,6 +69,26 @@ function loadHelper() {
 
 function sessionKeys(ctx) {
   return [ctx?.sessionKey, ctx?.sessionId, ctx?.runId].filter(Boolean);
+}
+
+// correlateSession fills a missing ctx.sessionId from the sessionKey observed
+// on earlier events. The Go adapter uses sessionId for the native session
+// identity; without this, message_received would land in a synthetic session.
+function correlateSession(event, ctx) {
+  const sessionKey = ctx?.sessionKey;
+  const sessionId = event?.sessionId ?? ctx?.sessionId;
+  if (sessionKey && sessionId) {
+    sessionIdBySessionKey.delete(sessionKey);
+    sessionIdBySessionKey.set(sessionKey, sessionId);
+    while (sessionIdBySessionKey.size > MAX_SESSION_CACHE) {
+      sessionIdBySessionKey.delete(sessionIdBySessionKey.keys().next().value);
+    }
+  }
+  if (sessionId || !sessionKey) {
+    return ctx;
+  }
+  const known = sessionIdBySessionKey.get(sessionKey);
+  return known ? { ...ctx, sessionId: known } : ctx;
 }
 
 // before_tool_call 的 ctx 不携带 workspaceDir；从同一会话的
@@ -260,7 +286,8 @@ export default definePluginEntry({
     for (const eventName of HOOKS) {
       api.on(
         eventName,
-        async (event, ctx) => {
+        async (event, rawCtx) => {
+          const ctx = correlateSession(event, rawCtx);
           rememberWorkspace(ctx);
           const hookCtx = effectiveCtx(ctx);
           if (GATE_HOOKS.has(eventName)) {

@@ -58,6 +58,15 @@ type Options struct {
 	SkillUploadMaxBytes        int64
 	AgentReleasesDir           string
 	AgentReleasesPublicKeyPath string
+	// AgentUploadsDir receives release bundles published from the console.
+	// Empty writes into AgentReleasesDir when that directory is writable.
+	AgentUploadsDir string
+	// InstallKeys persists the organization's reusable install key.
+	InstallKeys InstallKeyStore
+	// InstallKeySecretPath is the 32-byte AES key file used to encrypt the
+	// displayable install key. A missing file is created; empty disables the
+	// install-settings endpoint.
+	InstallKeySecretPath string
 	// AgentCommandTTL 是人工升级 action 的 expires_at 偏移，与 Agent gRPC
 	// 下发控制命令共用 agent.command_ttl；零值按 1h 处理。
 	AgentCommandTTL    time.Duration
@@ -115,7 +124,10 @@ type server struct {
 	enrollmentTTL              time.Duration
 	skillUploadMax             int64
 	agentReleasesDir           string
+	agentUploadsDir            string
 	agentReleasesPublicKeyPath string
+	installKeys                InstallKeyStore
+	installKeySecret           []byte
 	agentCommandTTL            time.Duration
 	policySigner               *identity.PolicySigner
 	installerAgentPort         int
@@ -211,7 +223,9 @@ func NewRouter(opts Options) http.Handler {
 		enrollmentTTL:              opts.EnrollmentTTL,
 		skillUploadMax:             opts.SkillUploadMaxBytes,
 		agentReleasesDir:           opts.AgentReleasesDir,
+		agentUploadsDir:            opts.AgentUploadsDir,
 		agentReleasesPublicKeyPath: opts.AgentReleasesPublicKeyPath,
+		installKeys:                opts.InstallKeys,
 		agentCommandTTL:            opts.AgentCommandTTL,
 		policySigner:               opts.PolicySigner,
 		installerAgentPort:         opts.InstallerAgentPort,
@@ -224,6 +238,14 @@ func NewRouter(opts Options) http.Handler {
 		autoDetectors:              append([]string(nil), opts.AutoDetectors...),
 		autoModelProfile:           opts.AutoModelProfile,
 		limiter:                    newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
+	}
+	if opts.InstallKeySecretPath != "" {
+		secret, err := identity.LoadOrCreateInstallKeySecret(opts.InstallKeySecretPath)
+		if err != nil {
+			logger.Error("安装密钥封装密钥不可用，安装配置接口将返回 503", "error", err)
+		} else {
+			s.installKeySecret = secret
+		}
 	}
 
 	mux := http.NewServeMux()
@@ -286,12 +308,16 @@ func NewRouter(opts Options) http.Handler {
 
 	// Enrollment and agent releases.
 	mux.Handle("POST /api/v1/enrollment-tokens", s.wrap(s.handleCreateEnrollmentToken, identity.PermEndpointsEnroll))
+	mux.Handle("GET /api/v1/install-settings", s.wrap(s.handleGetInstallSettings, identity.PermEndpointsEnroll))
+	mux.Handle("POST /api/v1/install-keys/rotate", s.wrap(s.handleRotateInstallKey, identity.PermInstallKeysWrite))
+	mux.Handle("POST /api/v1/install-keys/revoke", s.wrap(s.handleRevokeInstallKey, identity.PermInstallKeysWrite))
 	// 安装器与制品为公开只读资源（签名产物），使一条命令安装不需要先登录；
 	// 注册码仍是唯一秘密且只交互输入。
 	mux.Handle("GET /api/v1/install/agent.sh", s.requestID(http.HandlerFunc(s.handleInstallScript)))
 	mux.Handle("GET /api/v1/install/agent.ps1", s.requestID(http.HandlerFunc(s.handleInstallScriptPS1)))
 	mux.Handle("GET /api/v1/install/uninstall-agent.ps1", s.requestID(http.HandlerFunc(s.handleUninstallScriptPS1)))
 	mux.Handle("GET /api/v1/agent-releases", s.requestID(http.HandlerFunc(s.handleListAgentReleases)))
+	mux.Handle("POST /api/v1/agent-releases", s.wrap(s.handlePublishAgentReleases, identity.PermAgentReleasesWrite))
 	mux.Handle("GET /api/v1/agent-releases/{version}/{os}/{arch}", s.requestID(http.HandlerFunc(s.handleGetAgentRelease)))
 	// Agent-facing endpoints: enrollment is authenticated by the one-time code
 	// header; Skill upload is authenticated by the per-Agent Bearer token. No
@@ -360,6 +386,7 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("POST /api/v1/sensitive-protection/publish", s.wrap(s.handlePublishSensitiveProtection, ""))
 	mux.Handle("POST /api/v1/sensitive-protection/validate", s.wrap(s.handleValidateSensitivePattern, identity.PermPoliciesRead))
 	mux.Handle("GET /api/v1/sensitive-events", s.wrap(s.handleListSensitiveEvents, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/sensitive-events/summary", s.wrap(s.handleSensitiveEventSummary, identity.PermRuntimeRead))
 	mux.Handle("POST /api/v1/sensitive-events/{eventID}/reveal", s.wrap(s.handleRevealSensitiveOriginal, identity.PermDlpReveal))
 
 	// Model endpoint egress policy (blocked/allowed model URLs per product).
@@ -472,6 +499,13 @@ func NewRouter(opts Options) http.Handler {
 		mux.Handle("POST /api/v1/agent-delegations/{id}/revoke", s.wrap(s.handleRevokeAgentDelegation, identity.PermAgentsDelegate))
 	}
 
+	// 系统管理 → OpenAPI 密钥。只有 platform_admin 持有对应权限码。
+	mux.Handle("GET /api/v1/openapi-keys", s.wrap(s.handleListOpenAPIKeys, identity.PermOpenAPIKeysRead))
+	mux.Handle("POST /api/v1/openapi-keys", s.wrap(s.handleCreateOpenAPIKey, identity.PermOpenAPIKeysWrite))
+	mux.Handle("GET /api/v1/openapi-keys/{id}", s.wrap(s.handleGetOpenAPIKey, identity.PermOpenAPIKeysRead))
+	mux.Handle("PATCH /api/v1/openapi-keys/{id}", s.wrap(s.handleUpdateOpenAPIKey, identity.PermOpenAPIKeysWrite))
+	mux.Handle("DELETE /api/v1/openapi-keys/{id}", s.wrap(s.handleDeleteOpenAPIKey, identity.PermOpenAPIKeysWrite))
+
 	// Assessments and findings.
 	mux.Handle("GET /api/v1/skill-assessments", s.wrap(s.handleSkillTasks, identity.PermFindingsRead))
 	mux.Handle("GET /api/v1/skill-assessments/{id}", s.wrap(s.handleSkillTask, identity.PermFindingsRead))
@@ -496,12 +530,15 @@ func NewRouter(opts Options) http.Handler {
 	return mux
 }
 
-// wrap applies, from the inside out: permission check, CSRF, authentication,
-// and request ID.
+// wrap applies, from the inside out: permission check（无权限码时拒绝 API key）,
+// CSRF, authentication, and request ID.
 func (s *server) wrap(next http.HandlerFunc, perm string) http.Handler {
 	var h http.Handler = next
 	if perm != "" {
 		h = s.requirePermission(perm, h)
+	} else {
+		// 无权限码的路由面向控制台会话，OpenAPI 密钥一律拒绝。
+		h = s.rejectAPIKey(h)
 	}
 	h = s.csrfProtect(h)
 	h = s.authenticate(h)

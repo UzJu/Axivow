@@ -18,6 +18,7 @@ import type {
   GraphNodeData,
   SessionTrace,
   TraceNodeKind,
+  UnknownEventGroup,
 } from '../types';
 import { buildGraph, turnOptions } from './buildGraph';
 import { layoutGraph } from './layout';
@@ -40,6 +41,40 @@ const EDGE_TYPES = {
   derived: SmoothStepEdge,
   aggregate: SmoothStepEdge,
 } satisfies EdgeTypes;
+
+const UNKNOWN_REASON_TEXT: Record<UnknownEventGroup['reason'], string> = {
+  other_family: '非主事件族（同一会话存在多个接入族，主图只渲染主族链路）',
+  unmapped: '当前适配器未声明该事件',
+  unplaced: '事件时间不在任何执行区间内',
+};
+
+const UNKNOWN_REASON_ORDER: UnknownEventGroup['reason'][] = [
+  'other_family',
+  'unmapped',
+  'unplaced',
+];
+
+/** 把未纳入主图的事件按原因和原生事件名展开成可核对的说明。 */
+function describeUnknownGroups(groups: UnknownEventGroup[]) {
+  return UNKNOWN_REASON_ORDER.flatMap((reason) => {
+    const items = groups.filter((group) => group.reason === reason);
+    if (items.length === 0) {
+      return [];
+    }
+    const total = items.reduce((sum, group) => sum + group.count, 0);
+    const names = items
+      .slice(0, 4)
+      .map((group) => `${group.name} ×${group.count}`)
+      .join('、');
+    const more = items.length > 4 ? ` 等 ${items.length} 种事件` : '';
+    return [
+      {
+        key: reason,
+        text: `${UNKNOWN_REASON_TEXT[reason]}：${total} 条 · ${names}${more}`,
+      },
+    ];
+  });
+}
 
 function FitOnGraphChange({
   signature,
@@ -196,8 +231,19 @@ export default function TraceCanvas({ trace, onSelect, focusRequest }: Props) {
           type="warning"
           showIcon
           className="trace-canvas__alert"
-          title={`${built.unknownEvents.length} 条事件属于其他事件族或无法归入执行区间，未进入主图`}
-          description="可在「事件」页查看原始记录；这不代表事件未发生。"
+          title={`主图未纳入 ${built.unknownEvents.length} 条事件`}
+          description={
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {describeUnknownGroups(built.unknownGroups).map((line) => (
+                <Typography.Text key={line.key} type="secondary">
+                  {line.text}
+                </Typography.Text>
+              ))}
+              <Typography.Text type="secondary">
+                原始记录可在「事件」页查看；未纳入主图不代表事件没有发生。
+              </Typography.Text>
+            </div>
+          }
         />
       ) : null}
       {built.nodes.length === 0 ? (

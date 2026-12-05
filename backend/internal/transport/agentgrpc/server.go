@@ -104,6 +104,16 @@ func WithAgentReleasesDir(dir string) Option {
 	}
 }
 
+// WithAgentReleaseLoader overrides how the release index is loaded. Production
+// uses it to merge the deployment directory with console uploads.
+func WithAgentReleaseLoader(loader func() ([]inventory.AgentRelease, error)) Option {
+	return func(s *Server) {
+		if loader != nil {
+			s.releaseLoader = loader
+		}
+	}
+}
+
 // WithCommandTTL overrides how long a pushed ControlCommand stays executable.
 func WithCommandTTL(ttl time.Duration) Option {
 	return func(s *Server) {

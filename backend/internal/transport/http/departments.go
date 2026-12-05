@@ -34,8 +34,6 @@ func writeDepartmentError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, r, http.StatusConflict, "department_name_conflict", "同级已存在同名部门")
 	case errors.Is(err, inventory.ErrDepartmentCycle):
 		writeError(w, r, http.StatusBadRequest, "department_cycle", "不能把部门移动到自身或其后代")
-	case errors.Is(err, inventory.ErrDepartmentDepthExceeded):
-		writeError(w, r, http.StatusBadRequest, "department_depth_exceeded", "部门层级不能超过 8 层")
 	case errors.Is(err, inventory.ErrDepartmentHasChildren):
 		writeError(w, r, http.StatusConflict, "department_has_children", "请先移动或删除子部门")
 	case errors.Is(err, inventory.ErrDepartmentNoParent):
@@ -62,7 +60,7 @@ func (s *server) handleListDepartments(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	items, unassigned, err := store.ListDepartments(r.Context(), p.User.OrganizationID, r.URL.Query().Get("q"))
 	if err != nil {
-		if errors.Is(err, inventory.ErrDepartmentCycle) || errors.Is(err, inventory.ErrDepartmentDepthExceeded) {
+		if errors.Is(err, inventory.ErrDepartmentCycle) {
 			writeDepartmentError(w, r, err)
 			return
 		}

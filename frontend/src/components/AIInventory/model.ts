@@ -68,6 +68,7 @@ export const kindNames: Record<string, string> = {
   hook: 'Hook',
   workspace: '工作区',
   model_endpoint: '模型端点',
+  unknown: '未知类型',
 };
 export const productName = (id: string) => productNames[id] ?? id;
 

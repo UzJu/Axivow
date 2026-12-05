@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"os"
 	"testing"
 )
 
@@ -10,11 +11,20 @@ import (
 // a local-only development value, not a production secret.
 const testDBPassword = "axivow_local_dev"
 
+// testDatabaseName 默认 axivow_test；并行测试进程可通过 AXIVOW_TEST_DB
+// 指向独立测试库，避免多个进程同时 DROP SCHEMA 互相干扰。
+func testDatabaseName() string {
+	if name := os.Getenv("AXIVOW_TEST_DB"); name != "" {
+		return name
+	}
+	return "axivow_test"
+}
+
 func testConfig() Config {
 	return Config{
 		Host:     "127.0.0.1",
 		Port:     5432,
-		Database: "axivow_test",
+		Database: testDatabaseName(),
 		User:     "axivow",
 		Password: testDBPassword,
 		SSLMode:  "disable",
@@ -22,7 +32,7 @@ func testConfig() Config {
 }
 
 func testDSN() string {
-	return "postgres://axivow:" + testDBPassword + "@127.0.0.1:5432/axivow_test?sslmode=disable"
+	return "postgres://axivow:" + testDBPassword + "@127.0.0.1:5432/" + testDatabaseName() + "?sslmode=disable"
 }
 
 // resetTestSchema drops and recreates the public schema, then applies

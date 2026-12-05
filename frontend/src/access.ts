@@ -14,6 +14,7 @@ export default function access(initialState?: {
     canTriageFindings: has('findings:triage'),
     canOverview: has('endpoints:read'),
     canUsers: has('users:read'),
+    canOpenAPIKeys: has('openapi_keys:read'),
     canEndpoints: has('endpoints:read'),
     canAssets: has('assets:read'),
     canFindings: has('findings:read'),

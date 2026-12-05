@@ -214,7 +214,7 @@ bundle 名必须是合法的 npm 包名（`name` 或 `@scope/name`），patch �
 |---|---|---|
 | Skill | `<cwd>/.dsh/skills`、`<cwd>/.agents/skills`、`<DSH_HOME>/skills`、`<DSH_AGENTS_HOME 或 ~/.agents>/skills`，以及配置中明确的 custom/bundled 根 | 目录包读 `SKILL.md`，flat 包读根目录 `.md`；只解析 frontmatter 的 name/description 与整文件哈希，保留同名多来源 |
 | MCP server | 配置行 `@deepseek-ai/dsh-mcp-client` | 只读 transport/command/url 与 env/header **键名**；不执行命令、不连接 server、不读取值 |
-| 指令 | `<DSH_HOME>/AGENTS.md`、`<DSH_AGENTS_HOME>/AGENTS.md`，工作目录及上级的 `AGENTS.md`/`CLAUDE.md` 与 local 变体 | 静态存在只记 `candidate=true, loaded=false` |
+| 指令 | `<DSH_HOME>/AGENTS.md`、`<DSH_AGENTS_HOME>/AGENTS.md`，工作目录及上级的 `AGENTS.md`/`CLAUDE.md` 与 local 变体 | 静态存在只记 `candidate=true, loaded=false`；仅当解析到 CLI、显式配置 `binary_path`，或存在 DSH home / 项目 `.dsh` 目录时才采集——工作区 `CLAUDE.md` 本身不是产品安装证据 |
 | 模型端点 | `@deepseek-ai/dsh-llm*` 与 default-model 行的非秘密字段 | 不读凭据文件；无法解析时不计为资产 |
 
 文件缺失是成功的空发现；读取或解析失败才把快照标为 `incomplete`，并且不删除其他根已发现的资产。

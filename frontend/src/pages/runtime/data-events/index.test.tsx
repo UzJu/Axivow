@@ -1,75 +1,72 @@
-import { App } from 'antd';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
 import SensitiveEventsPage from './index';
 
-const api = vi.hoisted(() => ({ listSensitiveEvents: vi.fn() }));
-vi.mock('@/services/ant-design-pro/api', () => api);
-vi.mock('./detail-drawer', () => ({ default: () => null }));
+const summaryApi = vi.hoisted(() => ({
+  getSensitiveEventSummary: vi.fn(),
+}));
+
+vi.mock('@umijs/max', () => ({
+  useModel: () => ({
+    initialState: { currentUser: { permissions: [] } },
+  }),
+  request: () => {
+    throw new Error('request 应在服务边界被 mock');
+  },
+}));
+vi.mock('@/services/axivow/sensitive-events', () => summaryApi);
+vi.mock('./endpoint-drawer', () => ({ default: () => null }));
+
 beforeEach(() => {
-  api.listSensitiveEvents.mockReset();
-  api.listSensitiveEvents.mockResolvedValue({
-    items: [
+  summaryApi.getSensitiveEventSummary.mockReset();
+  summaryApi.getSensitiveEventSummary.mockResolvedValue({
+    total: 3,
+    endpoint_count: 2,
+    unassigned_count: 1,
+    categories: [{ value: 'pii.email', count: 3 }],
+    endpoints: [
       {
-        event_id: 'e1',
         endpoint_id: 'ep1',
         hostname: 'test-host',
-        agent_product: 'claude-code',
-        session_id: 's1',
-        native_event_name: 'UserPromptSubmit',
-        categories: ['pii.email'],
-        detections: [{ field: 'prompt', category: 'pii.email', count: 1 }],
-        excerpts: [{ field: 'prompt', text: 'Contact [已脱敏:pii.email]' }],
-        scrubbed: true,
-        applied: false,
-        observed_at: '2026-11-01T11:11:47Z',
+        agent_products: ['claude-code'],
+        event_count: 2,
+        categories: [{ value: 'pii.email', count: 2 }],
+        first_seen: '2026-11-01T11:00:00Z',
+        last_seen: '2026-11-01T11:11:47Z',
       },
       {
-        event_id: 'e2',
-        endpoint_id: 'ep1',
-        hostname: 'test-host',
-        agent_product: 'claude-code',
-        session_id: 's1',
-        native_event_name: 'prompt.attachment',
-        categories: ['pii.email'],
-        detections: [],
-        excerpts: [],
-        scrubbed: true,
-        applied: true,
-        observed_at: '2026-11-01T11:01:47Z',
+        endpoint_id: 'ep2',
+        hostname: 'gateway-host',
+        agent_products: [],
+        event_count: 1,
+        categories: [{ value: 'pii.email', count: 1 }],
+        first_seen: '2026-11-01T10:00:00Z',
+        last_seen: '2026-11-01T10:01:00Z',
       },
     ],
-    total: 2,
-    limit: 20,
-    offset: 0,
-    facets: {
-      categories: [{ value: 'pii.email', count: 2 }],
-      actions: [{ value: 'applied', count: 1 }],
-    },
   });
 });
-it('shows actual disposition separately and groups only the current page', async () => {
-  await render(
-    <App>
-      <SensitiveEventsPage />
-    </App>,
-  );
+
+it('aggregates by endpoint and explains unassigned hits', async () => {
+  await render(<SensitiveEventsPage />);
   await expect
-    .element(page.getByRole('button', { name: '用户提交提示词', exact: true }))
+    .element(page.getByText('test-host', { exact: true }))
     .toBeVisible();
   await expect
-    .element(page.getByText('仅检测', { exact: true }).last())
+    .element(page.getByText('邮箱 ×2', { exact: true }))
     .toBeVisible();
-  await page.getByText('按会话聚合（本页）', { exact: true }).click();
+  await expect.element(page.getByText(/另有 1 条命中未归属终端/)).toBeVisible();
+  await expect.element(page.getByText('涉及终端')).toBeVisible();
+});
+
+it('reloads the summary when a category is picked', async () => {
+  await render(<SensitiveEventsPage />);
+  await page.getByRole('checkbox', { name: /邮箱/ }).click();
   await expect
-    .element(
-      page.getByText(
-        '仅聚合当前分页的事件；翻页可查看其他结果。不同终端的会话分别展示。',
-      ),
+    .poll(
+      () =>
+        summaryApi.getSensitiveEventSummary.mock.calls.at(-1)?.[0]?.category,
     )
-    .toBeVisible();
-  await expect
-    .element(page.getByRole('cell', { name: 's1', exact: true }))
-    .toBeVisible();
+    .toBe('pii.email');
 });

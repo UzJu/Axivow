@@ -101,7 +101,10 @@ WITH current_obs AS (
   FROM endpoint_asset_observations o
   JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
   LEFT JOIN asset_versions v ON v.id = o.asset_version_id AND v.organization_id = o.organization_id
-  WHERE o.organization_id = $1 AND a.asset_type = 'mcp_tool'%[1]s
+  WHERE o.organization_id = $1 AND a.asset_type = 'mcp_tool'
+    -- 历史版本哈希只来自 asset_versions；没有版本引用的观测永远不产生 hash，
+    -- 这里提前排除，避免历史 CTE 扫描全部观测行。
+    AND o.asset_version_id IS NOT NULL%[1]s
 )
 SELECT g.asset_id, g.server, g.tool, g.scope, g.source_key,
        g.hash, g.content_hash, g.source_hash, g.hash_version,

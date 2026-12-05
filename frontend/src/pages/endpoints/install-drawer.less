@@ -19,7 +19,7 @@
   gap: 16px;
 }
 .install-block {
-  padding: 20px;
+  padding: 22px;
   background: #fff;
   border: 1px solid #e7e9ec;
   border-radius: 14px;
@@ -30,13 +30,34 @@
 .install-block-head {
   margin-bottom: 16px;
 }
-.install-eyebrow {
+.install-step-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
   font-size: 11px;
+  font-weight: 600;
   letter-spacing: 0.08em;
   color: #8a929c;
 }
+.install-step-label > span {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #f1f4f7;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: #4a5a6b;
+}
+.install-step-gap {
+  margin-top: 20px;
+  margin-bottom: 8px;
+}
 .install-block-head h2 {
-  margin: 2px 0 0;
+  margin: 4px 0 0;
   font-size: 18px;
   font-weight: 600;
   line-height: 1.35;
@@ -49,14 +70,11 @@
   color: #616b76;
 }
 
-.install-toolbar {
+.install-platform-row {
   display: flex;
   align-items: flex-end;
-  gap: 20px;
+  gap: 24px;
   flex-wrap: wrap;
-  padding-bottom: 16px;
-  margin-bottom: 16px;
-  border-bottom: 1px solid #eceef1;
 }
 .install-field {
   display: flex;
@@ -68,18 +86,47 @@
   letter-spacing: 0.06em;
   color: #8a929c;
 }
-.install-release {
+.install-platform-control .ant-segmented-item-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding-inline: 14px;
+}
+.install-platform-control .anticon {
+  font-size: 15px;
+}
+
+.install-releasebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px dashed #e7e9ec;
+}
+.install-release-state {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-left: auto;
   font-size: 13px;
+  color: #616b76;
 }
-.install-release b {
+.install-release-state b {
   font-family: var(--inv-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-weight: 600;
   color: #1f2329;
   font-variant-numeric: tabular-nums;
+}
+.install-release-target {
+  font-family: var(--inv-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  color: #9aa2ac;
+}
+.install-release-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .install-command {
@@ -108,6 +155,33 @@
   word-break: break-all;
 }
 
+.install-enroll {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding: 12px 14px;
+  background: #f8fafc;
+  border: 1px solid #e7e9ec;
+  border-radius: 10px;
+}
+.install-enroll-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.install-enroll-title {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: #8a929c;
+}
+.install-enroll-hint {
+  font-size: 12px;
+  color: #9aa2ac;
+}
+
 .install-status {
   display: flex;
   align-items: center;
@@ -127,32 +201,51 @@
   box-shadow: 0 0 0 3px rgba(31, 122, 77, 0.14);
 }
 
-.install-checklist {
+.install-steps {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin: 0 0 12px;
+  gap: 14px;
+  margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 13px;
-  line-height: 1.6;
-  color: #49525c;
 }
-.install-checklist li {
+.install-steps li {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  gap: 12px;
 }
-.install-checklist li .anticon {
-  margin-top: 4px;
-  color: #1f7a4d;
+.install-step-index {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: #eef2f7;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #4a5a6b;
 }
-.install-checklist li:last-child .anticon {
+.install-steps li.is-warning .install-step-index {
+  background: #fff4e5;
   color: #b26a00;
+}
+.install-steps b {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1f2329;
+}
+.install-steps p {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #616b76;
 }
 
 .install-verify {
-  margin-top: 4px;
+  margin-top: 12px;
 }
 .install-verify .ant-collapse-header {
   padding-left: 0;
@@ -163,11 +256,11 @@
 }
 
 @media (max-width: 760px) {
-  .install-toolbar {
-    align-items: flex-start;
+  .install-platform-row {
+    gap: 16px;
   }
-  .install-release {
-    width: 100%;
-    margin-left: 0;
+  .install-releasebar {
+    flex-wrap: wrap;
+    align-items: flex-start;
   }
 }

@@ -25,6 +25,22 @@ func TestCompileDetectorSetUsesBuiltinDefaults(t *testing.T) {
 	}
 }
 
+// 未收到平台策略时默认采集命中原文样本，控制台“查看原文”不依赖先发布策略。
+func TestDefaultPolicyDetectorSetCapturesOriginal(t *testing.T) {
+	result := ScrubFieldsWith(defaultPolicyDetectorSet(), map[string]any{
+		"prompt": "token sk-ant-abcdefghijklmnop",
+	})
+	for _, detection := range result.Detections {
+		if detection.Category == "secret.api_key" {
+			if detection.Original == "" {
+				t.Fatalf("默认策略规则集应上报命中原文样本: %+v", detection)
+			}
+			return
+		}
+	}
+	t.Fatalf("内置规则未命中 API 密钥: %+v", result.Detections)
+}
+
 func TestCompileDetectorSetAddsCustomCategory(t *testing.T) {
 	spec := DetectorSpec{Category: "custom.employee_id", Name: "员工号", Pattern: `EMP-[0-9]{6}`}
 	set, err := CompileDetectorSet([]DetectorSpec{spec})

@@ -11,6 +11,39 @@ import (
 
 const exePath = "/usr/local/bin/axivow-agent"
 
+func TestWindowsHookCommandIsShellAgnostic(t *testing.T) {
+	command := windowsHookCommand(
+		`C:\Program Files\Axivow\axivow-agent.exe`,
+		`C:\ProgramData\Axivow\agent.yaml`,
+		"SessionStart",
+	)
+	// Claude Code 在没有 Git Bash 的 Windows 上用 PowerShell 执行 shell 形式
+	// Hook；`set ... && ...` 会在 PowerShell 5.1 直接解析失败。
+	if strings.Contains(command, "&&") || strings.Contains(command, "set ") {
+		t.Fatalf("Windows Hook 不应使用 cmd.exe 语法: %s", command)
+	}
+	want := `"C:\Program Files\Axivow\axivow-agent.exe" hook --config "C:\ProgramData\Axivow\agent.yaml" --agent claude-code --event SessionStart --managed-by axivow`
+	if command != want {
+		t.Fatalf("Windows Hook 命令 = %q，期望 %q", command, want)
+	}
+}
+
+func TestIsAxivowHookCommandRecognizesBothMarkers(t *testing.T) {
+	cases := []struct {
+		command string
+		want    bool
+	}{
+		{`AXIVOW_MANAGED_HOOK=1 '/usr/local/bin/axivow-agent' hook --agent claude-code --event Stop`, true},
+		{`"C:\Axivow\axivow-agent.exe" hook --config "C:\Axivow\agent.yaml" --agent claude-code --event Stop --managed-by axivow`, true},
+		{`"C:\tools\other.exe" hook --agent claude-code --event Stop`, false},
+	}
+	for _, tc := range cases {
+		if got := isAxivowHookCommand(tc.command); got != tc.want {
+			t.Fatalf("isAxivowHookCommand(%q) = %v，期望 %v", tc.command, got, tc.want)
+		}
+	}
+}
+
 func readHooks(t *testing.T, path string) map[string][]map[string]any {
 	t.Helper()
 	data, err := os.ReadFile(path)

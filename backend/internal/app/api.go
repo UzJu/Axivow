@@ -469,10 +469,13 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	}, logger).WithAudit(store)
 
 	// Agent 升级计划服务由管理 API 与 Agent gRPC 结果回写共用。发布索引按
-	// 请求读取 release-index.yaml，更新制品后无需重启。
-	rolloutService := rollout.NewService(store, func() ([]inventory.AgentRelease, error) {
-		return inventory.LoadReleaseIndex(cfg.AgentReleases.DirPath)
-	}, rollout.WithUpgradeOfferTTL(cfg.Agent.UpgradeOfferTTL.D()))
+	// 请求读取 release-index.yaml；控制台上传的制品存放在 uploads_dir，按
+	// 同一版本/平台覆盖部署自带条目，更新后无需重启。
+	releaseLoader := func() ([]inventory.AgentRelease, error) {
+		return inventory.LoadMergedReleases(cfg.AgentReleases.DirPath, cfg.AgentReleases.UploadsDirPath)
+	}
+	rolloutService := rollout.NewService(store, releaseLoader,
+		rollout.WithUpgradeOfferTTL(cfg.Agent.UpgradeOfferTTL.D()))
 
 	handler := httptransport.NewRouter(httptransport.Options{
 		GatewayAdmin:               gatewayAdmin,
@@ -502,7 +505,10 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		EnrollmentTTL:              cfg.Enrollment.TokenTTL.D(),
 		SkillUploadMaxBytes:        cfg.Assets.SkillUploadMaxBytes,
 		AgentReleasesDir:           cfg.AgentReleases.DirPath,
+		AgentUploadsDir:            cfg.AgentReleases.UploadsDirPath,
 		AgentReleasesPublicKeyPath: cfg.AgentReleases.PublicKeyPath,
+		InstallKeys:                store,
+		InstallKeySecretPath:       cfg.Installer.SecretPath,
 		AgentCommandTTL:            cfg.Agent.CommandTTL.D(),
 		PolicySigner:               signer,
 		// 管理与 Agent API 共用同一监听，安装器不再需要独立的 Agent 端口。
@@ -538,7 +544,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		return err
 	}
 	control := agentgrpc.NewServer(logger, store, store, store, store, signer,
-		agentgrpc.WithAgentReleasesDir(cfg.AgentReleases.DirPath),
+		agentgrpc.WithAgentReleaseLoader(releaseLoader),
 		agentgrpc.WithCommandTTL(cfg.Agent.CommandTTL.D()),
 		agentgrpc.WithUpgradeOfferTTL(cfg.Agent.UpgradeOfferTTL.D()),
 		agentgrpc.WithJudgmentRunner(judgeRunner),
@@ -980,7 +986,7 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 	// ApplyRolloutTransition（From 状态 CAS），多个 Worker 并发扫描时只有一个
 	// 生效，no-op 结果不写审计。端点仍只按控制面物化的 upgrade action 升级。
 	rolloutService := rollout.NewService(store, func() ([]inventory.AgentRelease, error) {
-		return inventory.LoadReleaseIndex(cfg.AgentReleases.DirPath)
+		return inventory.LoadMergedReleases(cfg.AgentReleases.DirPath, cfg.AgentReleases.UploadsDirPath)
 	}, rollout.WithAutoAdvanceInterval(time.Duration(cfg.AgentRollout.AdvanceIntervalSeconds)*time.Second),
 		rollout.WithUpgradeOfferTTL(cfg.Agent.UpgradeOfferTTL.D()))
 	go func() {

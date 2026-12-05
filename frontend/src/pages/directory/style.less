@@ -13,6 +13,8 @@
 
   .directory-stat {
     padding: 12px 14px;
+    border-color: #e7e9ec;
+    border-radius: 8px;
     background: #fff;
   }
 
@@ -50,12 +52,37 @@
   align-items: center;
   gap: 8px;
   padding: 12px 12px 8px;
+  border-bottom: 1px solid #e9edf1;
+  border-radius: 8px 8px 0 0;
+  background: #f6f8fa;
 }
 
 .directory-tree-body {
   flex: 1;
   overflow: auto;
   padding: 2px 8px 10px;
+}
+
+// 层级导引线：缩进区每一级画一条竖线，撑满行高让相邻行连成一条
+// 连续的层级线，让部门树在白色面板上也能一眼看出层级。
+.directory-tree-body .ant-tree-indent {
+  display: inline-flex;
+  align-self: stretch;
+}
+
+.directory-tree-body .ant-tree-indent-unit {
+  position: relative;
+  height: 100%;
+}
+
+.directory-tree-body .ant-tree-indent-unit::before {
+  content: '';
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  right: 50%;
+  width: 1px;
+  background: #e3e8ed;
 }
 
 .directory-tree-loading {
@@ -70,6 +97,28 @@
   gap: 8px;
   width: 100%;
   min-width: 0;
+}
+
+.directory-tree-node .directory-tree-add.ant-btn {
+  flex: none;
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0;
+  color: #7a8794;
+}
+
+// 有鼠标的设备上悬停才显示添加按钮，避免每行都出现图标；触屏设备常显。
+@media (hover: hover) {
+  .directory-tree-node .directory-tree-add.ant-btn {
+    opacity: 0;
+    transition: opacity 0.12s ease;
+  }
+
+  .directory-tree-node:hover .directory-tree-add.ant-btn,
+  .directory-tree-node .directory-tree-add.ant-btn:focus-visible {
+    opacity: 1;
+  }
 }
 
 .directory-tree-name {
@@ -136,7 +185,9 @@
 
 .directory-detail-head {
   padding: 16px 18px 12px;
-  border-bottom: 1px solid #eef1f3;
+  border-bottom: 1px solid #e9edf1;
+  border-radius: 8px 8px 0 0;
+  background: #f6f8fa;
 }
 
 .directory-detail-title-row {
@@ -161,6 +212,10 @@
     font-weight: 650;
     color: #10222a;
   }
+}
+
+.directory-tabs {
+  padding: 0 18px 18px;
 }
 
 .directory-stats {

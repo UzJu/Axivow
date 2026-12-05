@@ -29,20 +29,39 @@ func (s *Store) ListEndpointSessionRisks(ctx context.Context, orgID, endpointID 
 	if limit <= 0 || limit > 200 {
 		limit = 200
 	}
+	// 两个会话键（内部 UUID / 原生 ID + 端点）分别用部分索引
+	// (organization_id, session_id, risk_score DESC, created_at DESC) 取各自
+	// 最高分再合并。原来的 OR 谓词迫使 PostgreSQL 为每个会话扫描/排序该
+	// session_id 的全部研判，且无法利用 risk_score 排序。
 	rows, err := s.pool.Query(ctx, `
 SELECT s.native_session_id, best.risk_score, COALESCE(best.verdict, ''),
        COALESCE(best.control_point, ''), COALESCE(best.rule_id, ''),
        COALESCE(best.alert_id::text, ''), best.created_at
 FROM agent_sessions s
 JOIN LATERAL (
-    SELECT j.risk_score, j.verdict, j.control_point, j.rule_id, j.alert_id, j.created_at
-    FROM runtime_judgments j
-    WHERE j.organization_id = s.organization_id
-      AND j.verdict IN ('malicious', 'suspicious')
-      AND j.shadow = false
-      AND (j.session_id = s.id::text
-           OR (j.session_id = s.native_session_id AND j.endpoint_id = s.endpoint_id))
-    ORDER BY j.risk_score DESC, j.created_at DESC
+    SELECT branch.risk_score, branch.verdict, branch.control_point, branch.rule_id,
+           branch.alert_id, branch.created_at
+    FROM (
+        (SELECT j.risk_score, j.verdict, j.control_point, j.rule_id, j.alert_id, j.created_at
+         FROM runtime_judgments j
+         WHERE j.organization_id = s.organization_id
+           AND j.verdict IN ('malicious', 'suspicious')
+           AND j.shadow = false
+           AND j.session_id = s.id::text
+         ORDER BY j.risk_score DESC, j.created_at DESC
+         LIMIT 1)
+        UNION ALL
+        (SELECT j.risk_score, j.verdict, j.control_point, j.rule_id, j.alert_id, j.created_at
+         FROM runtime_judgments j
+         WHERE j.organization_id = s.organization_id
+           AND j.verdict IN ('malicious', 'suspicious')
+           AND j.shadow = false
+           AND j.session_id = s.native_session_id
+           AND j.endpoint_id = s.endpoint_id
+         ORDER BY j.risk_score DESC, j.created_at DESC
+         LIMIT 1)
+    ) branch
+    ORDER BY branch.risk_score DESC, branch.created_at DESC
     LIMIT 1
 ) best ON true
 WHERE s.organization_id = $1 AND s.endpoint_id = $2 AND s.last_event_at >= $3

@@ -551,6 +551,11 @@ func (a *App) runDiscovery(ctx context.Context, client *transport.Client, opts .
 	}
 	// 每轮发现后比较能力指纹，变化才中途重报（首次上报由 app.Run 负责）。
 	a.reportCapabilities(client)
+	// 出口策略在连接建立时下发，早于第一轮发现；只在上报策略应用时发送
+	// EgressReport 会让控制台在每次 Agent 重启后长期停留在"未上报"。发现完成
+	// 后补发一次，让新发现的地址立即带上执行与探测证据（离线模式由
+	// sendEgressReport 自行跳过）。
+	a.sendEgressReport()
 }
 
 // updateAssetIndex replaces one product's Skill-name index from a completed

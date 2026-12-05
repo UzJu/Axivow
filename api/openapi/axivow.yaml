@@ -17,6 +17,11 @@ info:
     - Gateway service traffic (`/gateway/bundles`, `/gateway/internal/credentials/*`
       and `/gateway/ingest/*`) authenticates with the gateway service Bearer
       token, never a web session.
+    - OpenAPI keys created in System Management authenticate with
+      `Authorization: Bearer axo_<key_id>_<secret>` on the management API. The
+      secret is returned exactly once; the server stores only its SHA-256 and
+      the key's permission-code scopes. API-key requests do not send a session
+      cookie or `X-CSRF-Token`.
     - Permissions are server-enforced and scoped to the deployment
       Organization; `x-permission` records the code a route requires.
 
@@ -38,6 +43,8 @@ tags:
     description: User and built-in role management.
   - name: roles
     description: Read-only built-in RBAC roles and permissions.
+  - name: openapi-keys
+    description: 系统管理中的 OpenAPI 密钥及其权限范围配置。
   - name: endpoints
     description: Endpoint inventory, groups, enrollment and lifecycle.
   - name: agent
@@ -275,6 +282,106 @@ paths:
                 $ref: '#/components/schemas/RoleList'
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  # ------------------------------------------------------------- openapi-keys
+  /openapi-keys:
+    get:
+      operationId: listOpenAPIKeys
+      summary: List OpenAPI keys
+      tags: [openapi-keys]
+      x-permission: openapi_keys:read
+      responses:
+        '200':
+          description: OpenAPI keys; secrets are never returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAPIKeyList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createOpenAPIKey
+      summary: Create an OpenAPI key and return its secret exactly once
+      tags: [openapi-keys]
+      x-permission: openapi_keys:write
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenAPIKeyCreate'
+      responses:
+        '201':
+          description: Key created; secret returned exactly once
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAPIKeyCreateResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: A key with the same name already exists
+
+  /openapi-keys/{keyID}:
+    parameters:
+      - $ref: '#/components/parameters/OpenAPIKeyID'
+    get:
+      operationId: getOpenAPIKey
+      summary: Get an OpenAPI key
+      tags: [openapi-keys]
+      x-permission: openapi_keys:read
+      responses:
+        '200':
+          description: OpenAPI key metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAPIKey'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      operationId: updateOpenAPIKey
+      summary: Update name, description, scopes, expiry or enabled state
+      tags: [openapi-keys]
+      x-permission: openapi_keys:write
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenAPIKeyPatch'
+      responses:
+        '200':
+          description: Updated key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAPIKey'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: A key with the same name already exists
+    delete:
+      operationId: deleteOpenAPIKey
+      summary: Permanently delete an OpenAPI key
+      tags: [openapi-keys]
+      x-permission: openapi_keys:write
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '204':
+          description: Key deleted; requests using it are rejected immediately
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   # --------------------------------------------------------------- endpoints
   /endpoints:
     get:
@@ -316,6 +423,13 @@ paths:
           in: query
           schema: { type: string }
           description: Only endpoints with at least one observation from this product.
+        - name: include_capabilities
+          in: query
+          schema: { type: boolean, default: false }
+          description: >-
+            Include each endpoint's reported capability matrix. The matrix is
+            large (hundreds of entries per endpoint), so list rows omit it by
+            default; views that render capability state must opt in.
       responses:
         '200':
           description: Page of endpoints with the unpaged match count
@@ -461,7 +575,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Endpoint'
+                $ref: '#/components/schemas/EndpointDetail'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -484,7 +598,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Endpoint'
+                $ref: '#/components/schemas/EndpointDetail'
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -567,7 +681,7 @@ paths:
                 type: object
                 required: [endpoint, assets, coverage, products, probes, discovery_scopes]
                 properties:
-                  endpoint: { $ref: '#/components/schemas/Endpoint' }
+                  endpoint: { $ref: '#/components/schemas/EndpointDetail' }
                   assets:
                     type: array
                     items:
@@ -978,6 +1092,77 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /install-settings:
+    get:
+      operationId: getInstallSettings
+      summary: Get the organization's reusable install key
+      description: >-
+        返回组织安装密钥（完整值）、前缀和元数据。安装密钥不限设备台数，内嵌在
+        控制台生成的部署命令中；有 endpoints:enroll 权限的管理员可读取。
+      tags: [endpoints]
+      x-permission: endpoints:enroll
+      responses:
+        '200':
+          description: Install key and metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InstallSettingsResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503':
+          description: Install-key encryption secret is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /install-keys/rotate:
+    post:
+      operationId: rotateInstallKey
+      summary: Rotate the reusable install key
+      description: 生成新安装密钥并立即吊销旧密钥；已注册设备的设备令牌不受影响。
+      tags: [endpoints]
+      x-permission: install_keys:write
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: New install key and metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InstallSettingsResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503':
+          description: Install-key encryption secret is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /install-keys/revoke:
+    post:
+      operationId: revokeInstallKey
+      summary: Revoke the reusable install key
+      description: 停用当前安装密钥；之后的新注册和重装会失败，直到管理员轮换出新密钥。
+      tags: [endpoints]
+      x-permission: install_keys:write
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '204':
+          description: Install key revoked
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: No active install key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
   # ------------------------------------------------------- agent (Bearer token)
   /agent/enroll:
     post:
@@ -1078,6 +1263,49 @@ paths:
                 $ref: '#/components/schemas/AgentReleaseList'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: publishAgentReleases
+      summary: Publish a signed agent release bundle
+      description: >-
+        上传 tar.gz 发布包（根目录包含 release-index.yaml 与制品）。服务端校验包结构、
+        文件 SHA-256；部署配置 agent_releases.public_key_file 时还要求每个制品带
+        可验证的 file_signature。全部通过后才原子写入，同一 version/os/arch 覆盖
+        既有条目，失败不会改变已发布集合。
+      tags: [agent]
+      x-permission: agent_releases:write
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [bundle]
+              properties:
+                bundle:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: Bundle published
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentReleasePublishResult'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413':
+          description: Bundle exceeds the 512 MiB limit
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Bundle failed validation (structure, SHA-256 or signature)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /agent-releases/{version}/{os}/{arch}:
     parameters:
@@ -3693,6 +3921,48 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /sensitive-events/summary:
+    get:
+      operationId: summarizeSensitiveEvents
+      summary: Aggregate sensitive events by endpoint
+      description: >
+        Endpoint-dimension summary used by the sensitive events workbench.
+        Uses the same filter semantics as the list endpoint and deliberately
+        exposes no agent disposition (applied/detected) data.
+      tags: [sensitive-protection]
+      x-permission: runtime:read
+      parameters:
+        - name: endpoint_id
+          in: query
+          schema: { type: string }
+        - name: category
+          in: query
+          description: Match a detector category in `_axivow_dlp.categories`.
+          schema: { type: string }
+        - name: event
+          in: query
+          description: Exact native event name, for example `UserPromptSubmit`.
+          schema: { type: string }
+        - name: q
+          in: query
+          description: Search hostname, session ID or native event name.
+          schema: { type: string }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: Endpoint-dimension aggregates within the current filter
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SensitiveEventSummary'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /sensitive-events/{event_id}/reveal:
     post:
       operationId: revealSensitiveOriginal
@@ -6190,6 +6460,14 @@ components:
         Gateway service token from Backend `gateway.token_file`, sent as
         `Authorization: Bearer <token>`. Used only for Bundle download, Provider
         credential retrieval and ingest endpoints.
+    openapiBearer:
+      type: http
+      scheme: bearer
+      description: >-
+        OpenAPI key created in System Management, sent as
+        `Authorization: Bearer axo_<key_id>_<secret>`. The server stores only
+        the SHA-256 of the secret and enforces the key's permission-code
+        scopes. Mutating requests with a key do not send `X-CSRF-Token`.
 
   parameters:
     CursorParam:
@@ -6236,6 +6514,11 @@ components:
       schema: { type: string }
     UserID:
       name: userID
+      in: path
+      required: true
+      schema: { type: string }
+    OpenAPIKeyID:
+      name: keyID
       in: path
       required: true
       schema: { type: string }
@@ -6750,6 +7033,90 @@ components:
           items: { $ref: '#/components/schemas/Role' }
         next_cursor: { type: [string, 'null'] }
 
+    # ------------------------------------------------------------- openapi-keys
+    OpenAPIKey:
+      type: object
+      required: [id, name, key_id, prefix, scopes, disabled, created_at, updated_at]
+      properties:
+        id: { type: string, description: 控制台内部标识，用于修改和删除 }
+        name: { type: string, maxLength: 100 }
+        description: { type: string, maxLength: 500 }
+        key_id: { type: string, description: 密钥标识部分（16 位十六进制），可用于审计检索 }
+        prefix:
+          type: string
+          readOnly: true
+          description: 展示用前缀 `axo_<key_id>_`；secret 永不在列表返回
+        scopes:
+          type: array
+          description: 该密钥可调用的 permission code 集合；请求必须命中其中一个
+          items: { type: string }
+          uniqueItems: true
+        disabled: { type: boolean }
+        expires_at: { type: [string, 'null'], format: date-time }
+        last_used_at: { type: [string, 'null'], format: date-time }
+        created_by_id: { type: string }
+        created_by_name: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    OpenAPIKeyList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/OpenAPIKey' }
+        next_cursor: { type: [string, 'null'] }
+
+    OpenAPIKeyCreate:
+      type: object
+      required: [name, scopes]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        description: { type: string, maxLength: 500 }
+        scopes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          description: >-
+            必须是已注册的 permission code，且不能超出调用者自身权限；
+            未知或越权 scope 返回 400 `invalid_scope`。
+          items: { type: string }
+        expires_at:
+          type: [string, 'null']
+          format: date-time
+          description: 省略或 null 表示永不过期；必须是未来时间。
+
+    OpenAPIKeyCreateResponse:
+      type: object
+      required: [key, secret]
+      properties:
+        key: { $ref: '#/components/schemas/OpenAPIKey' }
+        secret:
+          type: string
+          writeOnly: true
+          description: >-
+            完整密钥 `axo_<key_id>_<secret>`，只在此响应中出现一次；
+            服务端仅保存 secret 的 SHA-256。
+
+    OpenAPIKeyPatch:
+      type: object
+      description: >-
+        省略字段保持不变；`expires_at: null` 显式清除过期时间。
+        禁用状态通过 `disabled` 切换，删除使用 DELETE。
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        description: { type: string, maxLength: 500 }
+        scopes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { type: string }
+        disabled: { type: boolean }
+        expires_at:
+          type: [string, 'null']
+          format: date-time
+
     # --------------------------------------------------------------- endpoints
     OS:
       type: string
@@ -6810,9 +7177,6 @@ components:
         last_heartbeat_at: { type: string, format: date-time }
         last_seen_at: { type: string, format: date-time }
         spool_depth: { type: integer }
-        capabilities:
-          type: array
-          items: { $ref: '#/components/schemas/Capability' }
         department:
           type: [object, 'null']
           description: 部门归属；未归属时为 null。group_id 与 department.id 相同。
@@ -6829,6 +7193,18 @@ components:
             name: { type: string }
             account: { type: string }
         created_at: { type: string, format: date-time }
+
+    EndpointDetail:
+      description: >-
+        Full endpoint record returned by detail endpoints. List rows use the
+        leaner Endpoint schema and omit capabilities by default.
+      allOf:
+        - $ref: '#/components/schemas/Endpoint'
+        - type: object
+          properties:
+            capabilities:
+              type: array
+              items: { $ref: '#/components/schemas/Capability' }
 
     EndpointList:
       type: object
@@ -7182,6 +7558,20 @@ components:
         os: { $ref: '#/components/schemas/OS' }
         device_group_id: { type: [string, 'null'] }
 
+    InstallSettingsResponse:
+      type: object
+      required: [key, prefix, name, created_at]
+      properties:
+        key:
+          type: string
+          description: 完整安装密钥；仅返回给有 endpoints:enroll 的调用方。
+        prefix:
+          type: string
+          description: 可展示的密钥前缀。
+        name: { type: string }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time }
+
     EnrollmentRequest:
       type: object
       description: >-
@@ -7193,6 +7583,12 @@ components:
         architecture: { $ref: '#/components/schemas/Arch' }
         agent_version: { type: string }
         hostname: { type: string }
+        installation_id:
+          type: string
+          maxLength: 128
+          description: >-
+            设备本地持久化的稳定身份；重装时沿用，服务端据此复用 endpoint，
+            不会新增设备记录。省略时由服务端生成。
 
     EnrollmentResponse:
       type: object
@@ -7232,6 +7628,20 @@ components:
           type: array
           items: { $ref: '#/components/schemas/AgentRelease' }
         next_cursor: { type: [string, 'null'] }
+
+    AgentReleasePublishResult:
+      type: object
+      required: [published]
+      properties:
+        published:
+          type: array
+          items:
+            type: object
+            required: [version, os, arch]
+            properties:
+              version: { type: string }
+              os: { $ref: '#/components/schemas/OS' }
+              arch: { $ref: '#/components/schemas/Arch' }
 
     # --------------------------------------------------------- agent rollouts
     AgentRolloutStatus:
@@ -10045,6 +10455,49 @@ components:
           type: string
           description: Truncated plaintext sample captured at the endpoint.
         truncated: { type: boolean }
+
+    SensitiveFacet:
+      type: object
+      required: [value, count]
+      properties:
+        value: { type: string }
+        count: { type: integer }
+
+    SensitiveEndpointGroup:
+      type: object
+      required: [endpoint_id, hostname, agent_products, event_count, categories, first_seen, last_seen]
+      properties:
+        endpoint_id: { type: string }
+        hostname: { type: string }
+        agent_products:
+          type: array
+          items: { type: string }
+        event_count: { type: integer }
+        categories:
+          type: array
+          description: Category composition inside this filter; repeated categories count multiple times.
+          items: { $ref: '#/components/schemas/SensitiveFacet' }
+        first_seen: { type: string, format: date-time }
+        last_seen: { type: string, format: date-time }
+
+    SensitiveEventSummary:
+      type: object
+      required: [total, categories, endpoint_count, unassigned_count, endpoints]
+      properties:
+        total: { type: integer }
+        categories:
+          type: array
+          items: { $ref: '#/components/schemas/SensitiveFacet' }
+        endpoint_count:
+          type: integer
+          description: Distinct endpoints inside the filter; events without an endpoint are excluded.
+        unassigned_count:
+          type: integer
+          description: Matching events without an endpoint (gateway or legacy agents).
+        endpoints:
+          type: array
+          description: Endpoint groups sorted by event count, then most recent hit. Capped at 500 rows.
+          items: { $ref: '#/components/schemas/SensitiveEndpointGroup' }
 
     SensitiveEventList:
       type: object

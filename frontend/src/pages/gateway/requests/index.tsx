@@ -12,7 +12,7 @@ import {
   Descriptions,
   Drawer,
   Input,
-  InputNumber,
+  Pagination,
   Select,
   Table,
   Tag,
@@ -167,7 +167,6 @@ export default function GatewayRequestsPage() {
   const [range, setRange] = useState<AppliedRange>(() => presetRange('24h'));
   const [searchDraft, setSearchDraft] = useState('');
   const [search, setSearch] = useState('');
-  const [jumpPage, setJumpPage] = useState<number | null>(1);
   const [detail, setDetail] = useState<AuditRow | null>(null);
   const [rawLog, setRawLog] = useState<GatewayRequestLog | null>(null);
   const [rawLogLoading, setRawLogLoading] = useState(false);
@@ -240,7 +239,6 @@ export default function GatewayRequestsPage() {
         setHasMore(Boolean(res.has_more));
         setPage(nextPage);
         setPageSize(nextPageSize);
-        setJumpPage(nextPage);
         setRange(nextRange);
         setSearch(nextSearch);
       } catch (err) {
@@ -308,12 +306,6 @@ export default function GatewayRequestsPage() {
     }
     if (nextPage < 1) return;
     void runQuery(nextPage, nextPageSize, range, decision, search);
-  };
-
-  const jumpToPage = () => {
-    if (jumpPage == null) return;
-    const target = Math.min(MAX_PAGE, Math.max(1, Math.trunc(jumpPage)));
-    changePage(target, pageSize);
   };
 
   const exportJSON = () => {
@@ -568,47 +560,17 @@ export default function GatewayRequestsPage() {
           <span className={styles.pagerTotal}>
             已加载 {rows.length} 条 · 点击一行查看检测详情
           </span>
-          <Select
+          <Pagination
+            disabled={loading}
+            current={page}
+            pageSize={pageSize}
+            pageSizeOptions={[50, 100, 200]}
+            showQuickJumper
+            showSizeChanger
             size="small"
-            value={pageSize}
-            onChange={(value) => changePage(1, value)}
-            style={{ width: 104 }}
-            options={[50, 100, 200].map((size) => ({
-              value: size,
-              label: `${size} / 页`,
-            }))}
+            total={MAX_PAGE * pageSize}
+            onChange={(nextPage, nextSize) => changePage(nextPage, nextSize)}
           />
-          <Button
-            size="small"
-            disabled={page <= 1 || loading}
-            onClick={() => changePage(page - 1, pageSize)}
-          >
-            上一页
-          </Button>
-          <span className={styles.muted}>第 {page} 页</span>
-          <Button
-            size="small"
-            disabled={!hasMore || loading || page >= MAX_PAGE}
-            onClick={() => changePage(page + 1, pageSize)}
-          >
-            下一页
-          </Button>
-          <InputNumber
-            size="small"
-            min={1}
-            max={MAX_PAGE}
-            precision={0}
-            value={jumpPage}
-            onChange={(value) =>
-              setJumpPage(typeof value === 'number' ? value : null)
-            }
-            onPressEnter={jumpToPage}
-            style={{ width: 76 }}
-            aria-label="跳转页码"
-          />
-          <Button size="small" onClick={jumpToPage} disabled={loading}>
-            跳转
-          </Button>
         </div>
         <div className={styles.pagerNote}>
           总数未知，分页按 offset 直接请求；最多浏览前 200

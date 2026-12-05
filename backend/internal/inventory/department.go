@@ -8,16 +8,11 @@ import (
 	"time"
 )
 
-// MaxDepartmentDepth bounds the number of levels in the organization tree.
-// A root department has depth 1.
-const MaxDepartmentDepth = 8
-
 // Department domain errors. HTTP handlers map these to the stable API error
 // codes; storage adapters translate database constraint violations into them.
 var (
 	ErrDepartmentNameConflict           = errors.New("inventory: department name conflict")
 	ErrDepartmentCycle                  = errors.New("inventory: department cycle")
-	ErrDepartmentDepthExceeded          = errors.New("inventory: department depth exceeded")
 	ErrDepartmentHasChildren            = errors.New("inventory: department has children")
 	ErrDepartmentNoParent               = errors.New("inventory: department has no parent")
 	ErrDepartmentDeleteStrategyRequired = errors.New("inventory: department delete strategy required")

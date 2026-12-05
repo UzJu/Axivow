@@ -55,7 +55,7 @@
 
 ```text
 组织（Organization）
-└─ 部门树（Department，多根、最多 8 层）
+└─ 部门树（Department，多根、不限层级）
    ├─ 研发部
    │  ├─ 平台组
    │  └─ 应用组
@@ -296,7 +296,7 @@ POST /api/v1/departments
 
 - `201 Created`，返回部门对象。
 - `parent_id` 为 `null` 表示一级部门。
-- 错误：`department_name_conflict`（409）、`department_depth_exceeded`（400）、`department_not_found`（404）。
+- 错误：`department_name_conflict`（409）、`department_not_found`（404）。
 
 ```http
 GET /api/v1/departments/{id}
@@ -313,8 +313,8 @@ PATCH /api/v1/departments/{id}
 ```
 
 - 至少提供一个字段；`name` 与 `parent_id` 可同时修改。
-- 移动校验：目标不能是自身或后代；目标必须同组织；层级不超过 8。
-- 错误：`department_cycle`（400）、`department_depth_exceeded`（400）、`department_name_conflict`（409）、`department_conflict`（409，并发修改）。
+- 移动校验：目标不能是自身或后代；目标必须同组织；层级不限。
+- 错误：`department_cycle`（400）、`department_name_conflict`（409）、`department_conflict`（409，并发修改）。
 
 ```http
 DELETE /api/v1/departments/{id}

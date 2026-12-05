@@ -12,19 +12,22 @@ import (
 )
 
 const taskJoin = ` FROM assessment_runs r JOIN asset_versions v ON v.id=r.asset_version_id AND v.organization_id=r.organization_id JOIN assets a ON a.id=v.asset_id AND a.organization_id=r.organization_id `
-const taskSelect = `SELECT r.id,r.organization_id,r.asset_version_id,r.request_hash,r.state,r.detectors,r.provider,r.model,r.created_at,r.completed_at,r.attempt,r.execution_details,r.request_config,r.origin,r.policy_revision,a.id,a.name,v.version,v.content_hash,COALESCE(risks.counts,'{}'),COALESCE(obs.endpoint_id::text,''),COALESCE(e.hostname,''),COALESCE(e.os,''),COALESCE(e.status,''),e.last_seen_at,COALESCE(obs.agent_product,''),COALESCE(obs.source_path,''),COALESCE((SELECT COUNT(DISTINCT o2.endpoint_id) FROM endpoint_asset_observations o2 WHERE o2.organization_id=r.organization_id AND o2.asset_version_id=r.asset_version_id),0),COALESCE(top_risks.items,'[]'),COALESCE(disp.id::text,''),COALESCE(disp.type,''),COALESCE(disp.status,''),disp.created_at ` + taskJoin + ` LEFT JOIN LATERAL (SELECT o.endpoint_id,o.agent_product,o.source_path FROM endpoint_asset_observations o WHERE o.organization_id=r.organization_id AND o.asset_version_id=r.asset_version_id ORDER BY o.last_seen_at DESC,o.endpoint_id LIMIT 1) obs ON true LEFT JOIN endpoints e ON e.id=obs.endpoint_id AND e.organization_id=r.organization_id LEFT JOIN LATERAL (
-  SELECT COALESCE(jsonb_agg(jsonb_build_object('category', category, 'severity', severity, 'count', count) ORDER BY rank, count DESC), '[]'::jsonb) AS items
-  FROM (
-    SELECT category, COUNT(*)::int AS count,
-           MIN(CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END) AS rank,
-           (ARRAY['critical','high','medium','low','info'])[MIN(CASE severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 WHEN 'low' THEN 4 ELSE 5 END)] AS severity
-    FROM findings f
-    WHERE f.assessment_run_id=r.id AND f.organization_id=r.organization_id
-    GROUP BY category
-    ORDER BY rank, count DESC
-    LIMIT 3
-  ) top
-) top_risks ON true LEFT JOIN LATERAL (
+
+// taskSelect 每个 run 只做一次观测聚合和一次 findings 聚合：观测 lateral 同时
+// 给出最近一次观测与不同端点数（替代原先的 LATERAL + 相关 COUNT 子查询），
+// findings lateral 在一次扫描里同时构建分类 top-3 与严重度计数（替代原先两个
+// 独立聚合）。列顺序必须与 scanTask 保持一致。
+const taskSelect = `SELECT r.id,r.organization_id,r.asset_version_id,r.request_hash,r.state,r.detectors,r.provider,r.model,r.created_at,r.completed_at,r.attempt,r.execution_details,r.request_config,r.origin,r.policy_revision,a.id,a.name,v.version,v.content_hash,COALESCE(risks.counts,'{}'),COALESCE(obs.endpoint_id::text,''),COALESCE(e.hostname,''),COALESCE(e.os,''),COALESCE(e.status,''),e.last_seen_at,COALESCE(obs.agent_product,''),COALESCE(obs.source_path,''),COALESCE(obs.observation_count,0),COALESCE(risks.items,'[]'),COALESCE(disp.id::text,''),COALESCE(disp.type,''),COALESCE(disp.status,''),disp.created_at ` + taskJoin + `
+LEFT JOIN LATERAL (
+  SELECT COUNT(DISTINCT o.endpoint_id) AS observation_count,
+         (array_agg(o.endpoint_id ORDER BY o.last_seen_at DESC,o.endpoint_id))[1] AS endpoint_id,
+         (array_agg(o.agent_product ORDER BY o.last_seen_at DESC,o.endpoint_id))[1] AS agent_product,
+         (array_agg(o.source_path ORDER BY o.last_seen_at DESC,o.endpoint_id))[1] AS source_path
+  FROM endpoint_asset_observations o
+  WHERE o.organization_id=r.organization_id AND o.asset_version_id=r.asset_version_id
+) obs ON true
+LEFT JOIN endpoints e ON e.id=obs.endpoint_id AND e.organization_id=r.organization_id
+LEFT JOIN LATERAL (
   SELECT ca.id, ca.type, ca.status, ca.created_at
   FROM control_actions ca
   WHERE ca.organization_id=r.organization_id AND ca.target_type='endpoint'
@@ -33,7 +36,34 @@ const taskSelect = `SELECT r.id,r.organization_id,r.asset_version_id,r.request_h
     AND ca.type IN ('skill_quarantine','skill_delete','skill_restore')
   ORDER BY ca.created_at DESC
   LIMIT 1
-) disp ON true LEFT JOIN LATERAL (SELECT jsonb_build_object('critical',COUNT(*) FILTER(WHERE severity='critical'),'high',COUNT(*) FILTER(WHERE severity='high'),'medium',COUNT(*) FILTER(WHERE severity='medium'),'low',COUNT(*) FILTER(WHERE severity='low'),'info',COUNT(*) FILTER(WHERE severity='info')) AS counts FROM findings f WHERE f.assessment_run_id=r.id AND f.organization_id=r.organization_id) risks ON true `
+) disp ON true
+LEFT JOIN LATERAL (
+  WITH per_category AS (
+    SELECT category, severity, COUNT(*)::int AS n
+    FROM findings f
+    WHERE f.assessment_run_id=r.id AND f.organization_id=r.organization_id
+    GROUP BY category, severity
+  ), top AS (
+    SELECT category,
+           sum(n)::int AS cnt,
+           MIN(CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END) AS rank,
+           (ARRAY['critical','high','medium','low','info'])[MIN(CASE severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 WHEN 'low' THEN 4 ELSE 5 END)] AS severity
+    FROM per_category
+    GROUP BY category
+    ORDER BY rank, cnt DESC
+    LIMIT 3
+  )
+  SELECT
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('category', category, 'severity', severity, 'count', cnt) ORDER BY rank, cnt DESC) FROM top), '[]'::jsonb) AS items,
+    jsonb_build_object(
+      'critical', COALESCE(sum(n) FILTER (WHERE severity='critical'), 0),
+      'high', COALESCE(sum(n) FILTER (WHERE severity='high'), 0),
+      'medium', COALESCE(sum(n) FILTER (WHERE severity='medium'), 0),
+      'low', COALESCE(sum(n) FILTER (WHERE severity='low'), 0),
+      'info', COALESCE(sum(n) FILTER (WHERE severity='info'), 0)
+    ) AS counts
+  FROM per_category
+) risks ON true `
 
 func scanTask(row rowScanner) (assessment.Task, error) {
 	var task assessment.Task

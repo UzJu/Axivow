@@ -6,6 +6,7 @@ import {
   ProductTag,
 } from '@/components/AIInventory';
 import { scopeLabel } from '@/components/AIInventory/model';
+import { PagedFooter } from '@/components/PagedFooter';
 import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
 import type { AssetObservation } from '@/services/axivow/assets';
 import { listAssetObservations } from '@/services/axivow/assets';
@@ -178,17 +179,7 @@ export default function AssetObservationTable({
           },
         ]}
       />
-      <Space>
-        <Button size="small" disabled={!list.hasPrev} onClick={list.prev}>
-          上一页
-        </Button>
-        <Button size="small" disabled={!list.hasNext} onClick={list.next}>
-          下一页
-        </Button>
-        <Typography.Text type="secondary">
-          第 {list.page} 页
-        </Typography.Text>
-      </Space>
+      <PagedFooter list={list} pageSize={pageSize} />
     </Space>
   );
 }

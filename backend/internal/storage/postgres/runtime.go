@@ -25,37 +25,37 @@ func (s *Store) ListSessions(ctx context.Context, orgID, cursor string, limit in
 	if limit <= 0 {
 		limit = 50
 	}
-	q := `SELECT id, organization_id, endpoint_id, os_user_id, agent_instance_id, agent_product,
-       native_session_id, session_id_source, status, cwd, transcript_path, parent_session_id,
-       started_at, ended_at, last_event_at,
-       COALESCE((SELECT MAX(j.risk_score) FROM runtime_judgments j
-                 WHERE j.session_id = agent_sessions.id::text
-                   AND j.verdict IN ('malicious','suspicious')), 0)
-FROM agent_sessions WHERE organization_id = $1`
+	// 风险分在研判写入时固化到 agent_sessions.risk_score（恶意/可疑取最高），
+	// 列表直接读列，不再逐个会话探测 runtime_judgments。
+	q := `SELECT s.id, s.organization_id, s.endpoint_id, s.os_user_id, s.agent_instance_id, s.agent_product,
+       s.native_session_id, s.session_id_source, s.status, s.cwd, s.transcript_path, s.parent_session_id,
+       s.started_at, s.ended_at, s.last_event_at, s.risk_score
+FROM agent_sessions s
+WHERE s.organization_id = $1`
 	args := []any{orgID}
 	if filter.EndpointID != "" {
 		args = append(args, filter.EndpointID)
-		q += fmt.Sprintf(` AND endpoint_id = $%d`, len(args))
+		q += fmt.Sprintf(` AND s.endpoint_id = $%d`, len(args))
 	}
 	if filter.OSUserID != "" {
 		args = append(args, filter.OSUserID)
-		q += fmt.Sprintf(` AND os_user_id = $%d`, len(args))
+		q += fmt.Sprintf(` AND s.os_user_id = $%d`, len(args))
 	}
 	if filter.AgentProduct != "" {
 		args = append(args, filter.AgentProduct)
-		q += fmt.Sprintf(` AND agent_product = $%d`, len(args))
+		q += fmt.Sprintf(` AND s.agent_product = $%d`, len(args))
 	}
 	if filter.AgentInstanceID != "" {
 		args = append(args, filter.AgentInstanceID)
-		q += fmt.Sprintf(` AND agent_instance_id = $%d`, len(args))
+		q += fmt.Sprintf(` AND s.agent_instance_id = $%d`, len(args))
 	}
 	if filter.Status != "" {
 		args = append(args, string(filter.Status))
 		if filter.Status == runtime.SessionActive {
 			// resumed 表示恢复后仍在进行，筛选“进行中”必须包含它。
-			q += fmt.Sprintf(` AND status IN ($%d, 'resumed')`, len(args))
+			q += fmt.Sprintf(` AND s.status IN ($%d, 'resumed')`, len(args))
 		} else {
-			q += fmt.Sprintf(` AND status = $%d`, len(args))
+			q += fmt.Sprintf(` AND s.status = $%d`, len(args))
 		}
 	}
 	if filter.OrderRecent {
@@ -66,17 +66,17 @@ FROM agent_sessions WHERE organization_id = $1`
 			}
 			args = append(args, sortAt, cursor)
 			// keyset：返回严格早于游标 (ts, id) 的行，避免 offset 漂移。
-			q += fmt.Sprintf(` AND (COALESCE(last_event_at, started_at), id) < ($%d, $%d)`, len(args)-1, len(args))
+			q += fmt.Sprintf(` AND (COALESCE(s.last_event_at, s.started_at), s.id) < ($%d, $%d)`, len(args)-1, len(args))
 		}
 		args = append(args, limit+1)
-		q += fmt.Sprintf(` ORDER BY COALESCE(last_event_at, started_at) DESC, id DESC LIMIT $%d`, len(args))
+		q += fmt.Sprintf(` ORDER BY COALESCE(s.last_event_at, s.started_at) DESC, s.id DESC LIMIT $%d`, len(args))
 	} else {
 		if cursor != "" {
 			args = append(args, cursor)
-			q += fmt.Sprintf(` AND id > $%d`, len(args))
+			q += fmt.Sprintf(` AND s.id > $%d`, len(args))
 		}
 		args = append(args, limit+1)
-		q += fmt.Sprintf(` ORDER BY id ASC LIMIT $%d`, len(args))
+		q += fmt.Sprintf(` ORDER BY s.id ASC LIMIT $%d`, len(args))
 	}
 
 	rows, err := s.pool.Query(ctx, q, args...)
@@ -105,13 +105,11 @@ FROM agent_sessions WHERE organization_id = $1`
 
 func (s *Store) GetAgentSession(ctx context.Context, orgID, sessionID string) (runtime.Session, error) {
 	sess, err := scanSession(s.pool.QueryRow(ctx, `
-SELECT id, organization_id, endpoint_id, os_user_id, agent_instance_id, agent_product,
-       native_session_id, session_id_source, status, cwd, transcript_path, parent_session_id,
-       started_at, ended_at, last_event_at,
-       COALESCE((SELECT MAX(j.risk_score) FROM runtime_judgments j
-                 WHERE j.session_id = agent_sessions.id::text
-                   AND j.verdict IN ('malicious','suspicious')), 0)
-FROM agent_sessions WHERE organization_id = $1 AND id = $2`, orgID, sessionID))
+SELECT s.id, s.organization_id, s.endpoint_id, s.os_user_id, s.agent_instance_id, s.agent_product,
+       s.native_session_id, s.session_id_source, s.status, s.cwd, s.transcript_path, s.parent_session_id,
+       s.started_at, s.ended_at, s.last_event_at, s.risk_score
+FROM agent_sessions s
+WHERE s.organization_id = $1 AND s.id = $2`, orgID, sessionID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return runtime.Session{}, runtime.ErrNotFound
 	}
@@ -136,29 +134,40 @@ func (s *Store) SessionTree(ctx context.Context, orgID string, perInstanceLimit 
 	if err != nil {
 		return runtime.SessionTree{}, err
 	}
+	// 实例计数用 GROUP BY（覆盖索引 index-only scan）一次算出，实例内会话
+	// 用 LATERAL + LIMIT 走 (实例键, 活动时间 DESC) 索引取 Top-N。不要再用三个
+	// 窗口函数对全组织会话排序后丢弃 rn > limit 的行。
 	rows, err := s.pool.Query(ctx, `
-WITH ordered AS (
-  SELECT s.*,
-    COUNT(*) OVER (PARTITION BY s.endpoint_id, s.os_user_id, s.agent_product, s.agent_instance_id) AS instance_total,
-    COUNT(*) FILTER (WHERE s.status = 'active') OVER (
-      PARTITION BY s.endpoint_id, s.os_user_id, s.agent_product, s.agent_instance_id
-    ) AS instance_active,
-    ROW_NUMBER() OVER (
-      PARTITION BY s.endpoint_id, s.os_user_id, s.agent_product, s.agent_instance_id
-      ORDER BY COALESCE(s.last_event_at, s.started_at) DESC, s.id DESC
-    ) AS rn
+WITH instances AS (
+  SELECT s.endpoint_id, s.os_user_id, s.agent_product, s.agent_instance_id,
+         COUNT(*) AS instance_total,
+         COUNT(*) FILTER (WHERE s.status = 'active') AS instance_active
   FROM agent_sessions s
   WHERE s.organization_id = $1
+  GROUP BY s.endpoint_id, s.os_user_id, s.agent_product, s.agent_instance_id
 )
 SELECT o.id, o.endpoint_id, COALESCE(e.hostname, ''), COALESCE(e.status::text, 'unknown'),
        o.os_user_id, o.agent_instance_id, o.agent_product, COALESCE(o.native_session_id, ''),
        o.session_id_source, o.status, COALESCE(o.cwd, ''), COALESCE(o.transcript_path, ''),
-       o.parent_session_id, o.started_at, o.ended_at, o.last_event_at,
-       o.instance_total, o.instance_active
-FROM ordered o
+       o.parent_session_id, o.started_at, o.ended_at, o.last_event_at, o.risk_score,
+       i.instance_total, i.instance_active
+FROM instances i
+CROSS JOIN LATERAL (
+  SELECT s.id, s.endpoint_id, s.os_user_id, s.agent_instance_id, s.agent_product,
+         s.native_session_id, s.session_id_source, s.status, s.cwd, s.transcript_path,
+         s.parent_session_id, s.started_at, s.ended_at, s.last_event_at, s.risk_score
+  FROM agent_sessions s
+  WHERE s.organization_id = $1
+    AND s.endpoint_id = i.endpoint_id
+    AND s.os_user_id = i.os_user_id
+    AND s.agent_product = i.agent_product
+    AND s.agent_instance_id = i.agent_instance_id
+  ORDER BY COALESCE(s.last_event_at, s.started_at) DESC, s.id DESC
+  LIMIT $2
+) o
 LEFT JOIN endpoints e ON e.id = o.endpoint_id
-WHERE o.rn <= $2
-ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id, o.rn`, orgID, perInstanceLimit)
+ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id,
+         COALESCE(o.last_event_at, o.started_at) DESC, o.id DESC`, orgID, perInstanceLimit)
 	if err != nil {
 		return runtime.SessionTree{}, err
 	}
@@ -191,7 +200,7 @@ ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id, o.rn
 			&sess.ID, &sess.EndpointID, &hostname, &endpointStatus,
 			&sess.OSUserID, &sess.AgentInstanceID, &sess.AgentProduct, &sess.NativeSessionID,
 			&sess.SessionIDSource, &sess.Status, &sess.Cwd, &sess.TranscriptPath,
-			&sess.ParentSessionID, &sess.StartedAt, &sess.EndedAt, &sess.LastEventAt,
+			&sess.ParentSessionID, &sess.StartedAt, &sess.EndedAt, &sess.LastEventAt, &sess.RiskScore,
 			&instanceTotal, &instanceActive,
 		); err != nil {
 			return runtime.SessionTree{}, err
@@ -341,10 +350,15 @@ ORDER BY started_at, run_id`, orgID, sessionID)
 
 // EndpointEvents returns the most recent events for one endpoint, optionally
 // filtered by native event name. Used by the endpoint detail view for OS probe
-// evidence (process/socket/file) and other runtime observations.
+// evidence (process/socket/file) and other runtime observations. Probe evidence
+// lives in the bounded endpoint_probe_events table, so the hot runtime_events
+// table is only scanned for non-probe event names.
 func (s *Store) EndpointEvents(ctx context.Context, orgID, endpointID, nativeEventName string, limit int) ([]runtime.StoredEvent, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
+	}
+	if nativeEventName == probeEventName {
+		return s.endpointProbeEvents(ctx, orgID, endpointID, limit)
 	}
 	rows, err := s.pool.Query(ctx, `
 SELECT id, event_id, sequence, agent_product, product_version, adapter_version, surface,

@@ -1,19 +1,21 @@
 package httptransport
 
 const installScript = `#!/bin/sh
-# Axivow Agent 一键安装（macOS / Linux）
-# 用法：curl -fsSL %[1]s/api/v1/install/agent.sh | sudo sh
-# 采用“机器级 Service + 用户级集成”两层结构：
-#   - 机器级服务持有设备令牌，写入共享策略缓存，并按 glob 汇总各用户事件 spool；
-#   - 发起 sudo 的真实用户安装 Claude Code Hook，Hook 只读取共享策略缓存，
-#     并把事件写入该用户自己的 spool；不为 root 安装 Hook。
-# 说明：一次性注册码不经命令行参数、URL 或环境变量传入；脚本在终端以隐藏回显
-#       方式读取（15 分钟、单次、单设备）。重装时先校验既有身份令牌，只有控制面
-#       拒绝该令牌时才提示重新输入注册码并备份旧身份目录。注册码不写入 YAML 或
-#       Agent 自身日志，安装成功后立即失效。
-#       第一个位置参数是可选的受控用户安装配置（完整 agent.yaml）；非交互安装在
-#       没有该文件时不会开启任何可选产品集成。
-#       部署配置了发布公钥时校验签名，否则仅做 SHA-256 校验并在输出中明确说明。
+# Axivow Agent installer (macOS / Linux)
+# Usage: curl -fsSL %[1]s/api/v1/install/agent.sh | sudo sh
+# Two layers: a machine-level service holds the device token and shared policy cache and
+# aggregates per-user event spools; the invoking sudo user gets the Claude Code Hook, which
+# only reads the shared cache and writes events to that user's own spool. Hooks are never
+# installed for root.
+# Credentials: the reusable install key is passed with --install-key. A one-time enrollment
+# code can be read from a 0400/0600 file with --enrollment-code-file; interactive installs
+# prompt with a hidden echo. Codes never enter URLs, environment variables or argv, and are
+# piped to "enroll" on stdin only. Reinstalls verify the existing token first and re-enroll
+# only when the control plane rejects it.
+# The optional positional argument is a controlled per-user install config (full agent.yaml);
+# non-interactive installs without it enable no optional product integrations.
+# When the deployment has a release public key, signatures are verified; otherwise only
+# SHA-256 is checked and the output says so explicitly.
 set -eu
 
 BASE_URL='%[1]s'
@@ -22,15 +24,67 @@ GRPC_ADDR='%[3]s'
 RELEASE_PUBLIC_KEY='%[4]s'
 GRPC_TLS_MODE='%[5]s'
 INSTALL_DIR="${AXIVOW_INSTALL_DIR:-/opt/axivow}"
-# 第 1 个位置参数：受控用户安装配置路径（可选）。
-PRODUCT_CONFIG="${1:-}"
 
 say() { printf '%%s\n' "$*"; }
-die() { printf '错误：%%s\n' "$*" >&2; exit 1; }
+die() { printf 'Error: %%s\n' "$*" >&2; exit 1; }
+
+# Credential sources, highest priority first:
+#   --install-key KEY            reusable install key embedded in the deployment command
+#   --enrollment-code-file PATH  one-time enrollment code file (0400/0600)
+#   --non-interactive            never read the terminal; fail when no credential is given
+#   default                      hidden interactive prompt on a terminal
+CODE_FILE=''
+INSTALL_KEY=''
+NON_INTERACTIVE=0
+PRODUCT_CONFIG=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --install-key)
+      [ $# -ge 2 ] || die "--install-key requires a key"
+      INSTALL_KEY="$2"
+      shift 2
+      ;;
+    --install-key=*)
+      INSTALL_KEY="${1#*=}"
+      shift
+      ;;
+    --enrollment-code-file)
+      [ $# -ge 2 ] || die "--enrollment-code-file requires a path"
+      CODE_FILE="$2"
+      shift 2
+      ;;
+    --enrollment-code-file=*)
+      CODE_FILE="${1#*=}"
+      shift
+      ;;
+    --non-interactive)
+      NON_INTERACTIVE=1
+      shift
+      ;;
+    --)
+      shift
+      [ $# -gt 0 ] && PRODUCT_CONFIG="$1"
+      break
+      ;;
+    -*)
+      die "Unknown option: $1"
+      ;;
+    *)
+      PRODUCT_CONFIG="$1"
+      shift
+      ;;
+  esac
+done
+if [ -n "$CODE_FILE" ]; then
+  case "$CODE_FILE" in
+    /*) ;;
+    *) die "--enrollment-code-file must be an absolute path" ;;
+  esac
+fi
 
 need_root() {
   if [ "$(id -u)" -ne 0 ]; then
-    die "请以 root 运行（curl -fsSL $BASE_URL/api/v1/install/agent.sh | sudo sh）"
+    die "Run as root (curl -fsSL $BASE_URL/api/v1/install/agent.sh | sudo sh)"
   fi
 }
 
@@ -40,14 +94,14 @@ download() {
   elif command -v wget >/dev/null 2>&1; then
     wget -qO "$2" "$1"
   else
-    die "需要 curl 或 wget"
+    die "curl or wget is required"
   fi
 }
 
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}';
   elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}';
-  else die "缺少 sha256sum/shasum"; fi
+  else die "sha256sum or shasum is required"; fi
 }
 
 need_root
@@ -55,18 +109,18 @@ need_root
 os="$(uname -s | tr 'A-Z' 'a-z')"
 case "$os" in
   darwin|linux) ;;
-  *) die "暂不支持该操作系统：${os}（Windows 请使用 install.ps1）" ;;
+  *) die "Unsupported operating system: ${os} (use install.ps1 on Windows)" ;;
 esac
 arch="$(uname -m)"
 case "$arch" in
   x86_64|amd64) arch=amd64 ;;
   arm64|aarch64) arch=arm64 ;;
-  *) die "暂不支持该架构：$arch" ;;
+  *) die "Unsupported architecture: $arch" ;;
 esac
 
-# 共享状态目录与用户级路径约定（与 Agent app/config 保持一致）：
-#   共享策略缓存由机器级服务写入，权限 0644，用户 Hook 只读；
-#   用户事件 spool 由该用户 Hook 写入，权限 0600，服务按 glob 汇总。
+# Shared state and per-user paths (must match the Agent's config):
+#   the machine service writes the shared policy cache (0644); user Hooks only read it;
+#   each user Hook writes its own event spool (0600); the service aggregates by glob.
 if [ "$os" = "darwin" ]; then
   state_dir='/Library/Application Support/Axivow'
   state_owner='root:wheel'
@@ -83,28 +137,29 @@ policy_cache="$state_dir/policy-cache.json"
 fallback_spool="$state_dir/agent-events.jsonl"
 mods_state="$state_dir/mods-bridge.json"
 
-say "==> 解析 Axivow Agent 最新发布（${os}/${arch}）"
+say "==> Resolving the latest Axivow Agent release (${os}/${arch})"
 meta="$(mktemp)"
-# 按平台解析最新版本：不能用全局最高版本过滤，否则某平台先发布时，
-# 其余平台的一键安装会因该版本没有对应制品而失败。
+# Resolve per platform: filtering by the global highest version would break other
+# platforms when their artifact is not published for that version yet.
 download "$BASE_URL/api/v1/agent-releases?os=$os&arch=$arch" "$meta"
 expected="$(grep -o '"file_sha256":"[0-9a-f]*"' "$meta" | head -n1 | cut -d'"' -f4)"
 artifact="$(grep -o '"artifact":"[^"]*"' "$meta" | head -n1 | cut -d'"' -f4)"
 version="$(grep -o '"version":"[^"]*"' "$meta" | head -n1 | cut -d'"' -f4)"
 sig="$(grep -o '"file_signature":"[^"]*"' "$meta" | head -n1 | cut -d'"' -f4)"
-[ -n "$expected" ] && [ -n "$artifact" ] || die "该部署尚未发布 ${os}/${arch} 的 Agent 制品，请先在控制台或发布流水线发布"
+[ -n "$expected" ] && [ -n "$artifact" ] || die "This deployment has no published ${os}/${arch} Agent artifact; publish it in the console or release pipeline first"
 rm -f "$meta"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-say "==> 下载制品 $artifact"
+say "==> Latest release: ${version} (${os}/${arch})"
+say "==> Downloading $artifact"
 download "$BASE_URL/api/v1/agent-releases/$version/$os/$arch" "$tmp/artifact"
 actual="$(sha256_of "$tmp/artifact")"
-[ "$actual" = "$expected" ] || die "SHA-256 校验失败：期望 ${expected}，实际 ${actual}"
+[ "$actual" = "$expected" ] || die "SHA-256 verification failed: expected ${expected}, got ${actual}"
 
 if [ -n "$RELEASE_PUBLIC_KEY" ]; then
-  [ -n "$sig" ] || die "发布索引缺少 file_signature；该部署要求签名校验，拒绝安装"
-  command -v openssl >/dev/null 2>&1 || die "需要 openssl 校验发布签名"
+  [ -n "$sig" ] || die "The release index is missing file_signature; this deployment requires signature verification"
+  command -v openssl >/dev/null 2>&1 || die "openssl is required to verify the release signature"
   printf '%%s' "$RELEASE_PUBLIC_KEY" > "$tmp/release.pem"
   if printf '' | base64 --decode >/dev/null 2>&1; then
     printf '%%s' "$sig" | base64 --decode > "$tmp/artifact.sig"
@@ -112,26 +167,29 @@ if [ -n "$RELEASE_PUBLIC_KEY" ]; then
     printf '%%s' "$sig" | base64 -D > "$tmp/artifact.sig"
   fi
   openssl dgst -sha256 -verify "$tmp/release.pem" -signature "$tmp/artifact.sig" "$tmp/artifact" >/dev/null \
-    || die "发布制品签名校验失败"
-  say "==> 发布签名校验通过"
+    || die "Release artifact signature verification failed"
+  say "==> Release signature verified"
 else
-  say "警告：部署未配置发布公钥，仅校验 SHA-256；生产环境应配置 agent_releases.public_key_file"
+  say "Note: verifying SHA-256 only; production deployments should add release signature verification (agent_releases.public_key_file)."
 fi
 
-say "==> 校验通过，安装到 $INSTALL_DIR"
+say "==> Installing to $INSTALL_DIR"
 mkdir -p "$INSTALL_DIR" /etc/axivow
+# The installer may run with a restrictive umask; the target user must be able
+# to traverse this directory to run per-user integrations and helpers.
+chmod 0755 "$INSTALL_DIR"
 case "$artifact" in
   *.tar.gz) tar -xzf "$tmp/artifact" -C "$tmp"; bin="$tmp/axivow-agent-$version-$os-$arch" ;;
   *.zip) unzip -q -o "$tmp/artifact" -d "$tmp"; bin="$tmp/axivow-agent-$version-$os-$arch.exe" ;;
-  *) die "未知制品格式：$artifact" ;;
+  *) die "Unknown artifact format: $artifact" ;;
 esac
-[ -f "$bin" ] || die "制品 $artifact 中未找到二进制 $(basename "$bin")"
-# 原子替换：直接覆盖运行中的二进制在 Linux 上会 ETXTBSY；同目录 rename 只替换 inode，
-# 运行中的服务继续使用旧文件直到重启，升级时不会中断或失败。
+[ -f "$bin" ] || die "No binary $(basename "$bin") found in artifact $artifact"
+# Atomic replace: overwriting a running binary fails with ETXTBSY on Linux; renaming in the
+# same directory swaps the inode and the running service keeps the old file until restart.
 install -m 0755 "$bin" "$INSTALL_DIR/.axivow-agent.new"
 mv -f "$INSTALL_DIR/.axivow-agent.new" "$INSTALL_DIR/axivow-agent"
 
-say "==> 准备共享状态目录 $state_dir"
+say "==> Preparing shared state directory $state_dir"
 mkdir -p "$state_dir"
 chown "$state_owner" "$state_dir"
 chmod 0755 "$state_dir"
@@ -141,14 +199,14 @@ case "$AGENT_BASE" in
   http://127.0.0.1*|http://localhost*|http://\[::1\]*) ;;
   http://*)
     allow_plaintext='  allow_plaintext: true'
-    say "警告：控制平面为明文 HTTP（${AGENT_BASE}）；安装配置将允许明文传输注册码与设备令牌，仅限实验环境。"
+    say "Note: the control plane uses plaintext HTTP (${AGENT_BASE}); enrollment codes and device tokens are not transport-encrypted. Lab use only."
     ;;
 esac
 
-# gRPC 控制流模式由 Backend 按实际 backend.grpc_tls.enabled 决定：
-#   loopback：回环地址，省略 grpc_tls，由 Agent 缺省推导为明文；
-#   tls：后端 gRPC 已启用服务端 TLS；
-#   insecure：后端仍是明文 gRPC 或控制平面为明文 HTTP，必须显式 allow_insecure。
+# The gRPC mode is decided by the backend's actual grpc_tls setting:
+#   loopback: omit grpc_tls; the Agent derives plaintext from the loopback address.
+#   tls: the backend serves gRPC with server TLS.
+#   insecure: plaintext gRPC or plaintext HTTP control plane; allow_insecure is explicit.
 grpc_tls_block=''
 case "$GRPC_TLS_MODE" in
   loopback) ;;
@@ -156,19 +214,42 @@ case "$GRPC_TLS_MODE" in
     grpc_tls_block='  grpc_tls:
     enabled: false
     allow_insecure: true'
-    printf '错误：本次安装的 gRPC 控制流不加密（已写入 allow_insecure: true），设备令牌会明文传输。仅限实验环境。\n' >&2
+    say "Note: the gRPC control stream is not encrypted (allow_insecure: true); device tokens travel in plaintext. Lab use only."
     ;;
   *)
     grpc_tls_block='  grpc_tls:
     enabled: true
-    # ca_file: "/etc/axivow/grpc-ca.pem" # 如后端使用私有 CA；为空时使用系统根证书'
+    # ca_file: "/etc/axivow/grpc-ca.pem" # Set this for a private CA; otherwise system roots are used'
     ;;
 esac
 
+# Existing configs keep their settings, but the control-plane address follows the console
+# this installer came from: update endpoint/grpc_addr (with a backup) so verify/enroll and
+# the service actually talk to the current control plane.
+reconcile_agent_config() {
+  cfg="$1"
+  [ -f "$cfg" ] || return 0
+  tmpcfg="$(mktemp)"
+  awk -v ep="  endpoint: \"$AGENT_BASE\"" -v grpc="  grpc_addr: \"$GRPC_ADDR\"" '
+    /^  endpoint:/ { print ep; next }
+    /^  grpc_addr:/ { print grpc; next }
+    { print }
+  ' "$cfg" > "$tmpcfg"
+  if cmp -s "$cfg" "$tmpcfg"; then
+    rm -f "$tmpcfg"
+    say "==> Keeping the existing config $cfg"
+    return 0
+  fi
+  cp -p "$cfg" "$cfg.bak.$(date +%%Y%%m%%d%%H%%M%%S)"
+  cat "$tmpcfg" > "$cfg"
+  rm -f "$tmpcfg"
+  say "==> Updated backend endpoint in existing config $cfg"
+}
+
 if [ -f /etc/axivow/agent.yaml ]; then
-  say "==> 保留既有守护进程配置 /etc/axivow/agent.yaml"
+  reconcile_agent_config /etc/axivow/agent.yaml
 else
-  say "==> 写入守护进程配置 /etc/axivow/agent.yaml"
+  say "==> Writing the daemon config /etc/axivow/agent.yaml"
   cat > /etc/axivow/agent.yaml <<YAML
 backend:
   endpoint: "$AGENT_BASE"
@@ -178,8 +259,8 @@ $grpc_tls_block
 state:
   identity_dir: "$identity_dir"
   policy_cache_file: "$policy_cache"
-  event_spool_file: "$fallback_spool" # 服务自身兜底 spool
-  event_spool_glob: "$spool_glob"     # 汇总各用户的 Hook spool
+  event_spool_file: "$fallback_spool" # service fallback spool
+  event_spool_glob: "$spool_glob"     # aggregate per-user Hook spools
 discovery:
   user_homes_glob: "$homes_glob"
 YAML
@@ -187,17 +268,33 @@ fi
 chmod 0755 /etc/axivow
 chmod 0600 /etc/axivow/agent.yaml
 
-# 以隐藏回显方式读取一次性注册码。注册码只经 stdin 管道交给 enroll，
-# 绝不进入命令行参数、环境变量或 URL（避免出现在进程列表与 shell 历史）。
+# Read the credential. Automation uses --install-key or a 0400/0600 file; interactive
+# installs read the terminal. The value is only piped to "enroll" on stdin.
 prompt_enrollment_code() {
   CODE=''
-  printf '\n请粘贴一次性注册码（控制台「端点 → 注册并安装 Agent」生成），输入不回显：\n'
-  # [ -r /dev/tty ] 只检查节点权限；无控制终端时 open 仍会失败，因此在子 shell
-  # 里实际打开一次，失败则回退到 stdin（支持通过管道传入注册码）。
+  if [ -n "$INSTALL_KEY" ]; then
+    CODE="$INSTALL_KEY"
+    return
+  fi
+  if [ -n "$CODE_FILE" ]; then
+    [ -f "$CODE_FILE" ] || die "Enrollment code file not found: $CODE_FILE"
+    mode=$(stat -c %%a "$CODE_FILE" 2>/dev/null || stat -f %%Lp "$CODE_FILE" 2>/dev/null || true)
+    case "$mode" in
+      400|600) ;;
+      *) die "Enrollment code file permissions must be 0400 or 0600 (currently ${mode:-unknown})" ;;
+    esac
+    CODE=$(head -n 1 "$CODE_FILE" | tr -d '\r')
+    [ -n "$CODE" ] || die "Enrollment code file is empty: $CODE_FILE"
+    return
+  fi
+  [ "$NON_INTERACTIVE" = 1 ] && die "Non-interactive install requires --install-key or --enrollment-code-file"
+  printf '\nPaste a one-time enrollment code (Console > Endpoints > Register and install Agent); input is hidden:\n'
+  # [ -r /dev/tty ] only checks node permissions; opening it can still fail. Probe by
+  # opening once; never fall back to stdin because with "curl | sh" stdin is the script.
   if ( : < /dev/tty ) 2>/dev/null; then
     stty_saved=$(stty -g 2>/dev/null || true)
     if [ -n "$stty_saved" ]; then
-      # 读取失败、EOF 或中断时也恢复终端回显；同时保留临时目录清理。
+      # Restore echo on read failure, EOF or interruption; keep temp cleanup.
       trap 'stty "$stty_saved" 2>/dev/null || true; rm -rf "$tmp"' EXIT
       trap 'stty "$stty_saved" 2>/dev/null || true; exit 130' INT TERM HUP
       stty -echo 2>/dev/null || true
@@ -210,42 +307,59 @@ prompt_enrollment_code() {
     fi
     printf '\n'
   else
-    read -r CODE || CODE=''
+    die "No enrollment code provided: use --install-key or --enrollment-code-file without an interactive terminal"
   fi
-  [ -n "$CODE" ] || die "未提供注册码（请在终端交互执行安装脚本）"
+  [ -n "$CODE" ] || die "No enrollment code provided (run the installer in an interactive terminal)"
+}
+
+# Only remove the code file after a successful enrollment; keep it for retry on failure.
+remove_enrollment_code_file() {
+  if [ -n "$CODE_FILE" ]; then
+    rm -f "$CODE_FILE"
+    say "Removed enrollment code file $CODE_FILE"
+  fi
 }
 
 identity_registered() {
   [ -s "$identity_dir/agent_token" ] && [ -s "$identity_dir/installation.id" ]
 }
 
-# 已注册的端点重跑安装脚本只做升级：先校验既有令牌，失效才备份旧身份并重新注册。
+# Reinstalling a registered endpoint only upgrades it: verify the existing token first and
+# back up/re-enroll only when the control plane rejects it.
 if identity_registered; then
-  say "==> 检测到已注册的设备身份，校验既有令牌"
+  say "==> Existing device identity found; verifying its token"
   if "$INSTALL_DIR/axivow-agent" verify --config /etc/axivow/agent.yaml; then
-    say "==> 令牌有效，跳过注册（仅升级）"
+    say "==> Token is valid; skipping enrollment (upgrade only)"
   else
-    say "警告：既有设备身份令牌已被控制面拒绝（过期、撤销或端点已删除）。"
+    say "Warning: the existing device identity token was rejected by the control plane (expired, revoked, or endpoint deleted)."
     prompt_enrollment_code
     backup="$identity_dir.bak.$(date +%%Y%%m%%d%%H%%M%%S)"
-    mv "$identity_dir" "$backup" || die "无法备份旧身份目录 $identity_dir"
+    mv "$identity_dir" "$backup" || die "Failed to back up the previous identity directory $identity_dir"
     mkdir -p "$identity_dir"
-    say "==> 重新注册设备"
+    # Reinstalls reuse the original device identity: carry installation.id into the new
+    # identity directory so the backend updates the existing endpoint instead of adding one.
+    if [ -f "$backup/installation.id" ]; then
+      cp "$backup/installation.id" "$identity_dir/installation.id"
+      chmod 0600 "$identity_dir/installation.id" 2>/dev/null || true
+    fi
+    say "==> Re-enrolling the device"
     if printf '%%s' "$CODE" | "$INSTALL_DIR/axivow-agent" enroll --config /etc/axivow/agent.yaml; then
-      say "旧身份已备份到 $backup；令牌仅保存在端点本机（身份目录，权限 0600），控制台不回显。"
+      remove_enrollment_code_file
+      say "Previous identity backed up to $backup; the token is stored only on this endpoint (identity directory, 0600) and never shown in the console."
     else
       rm -rf "$identity_dir"
       mv "$backup" "$identity_dir" 2>/dev/null || true
-      die "重新注册失败，已恢复旧身份目录"
+      die "Re-enrollment failed; the previous identity directory was restored"
     fi
   fi
 else
   prompt_enrollment_code
-  say "==> 注册设备"
+  say "==> Enrolling the device"
   if ! printf '%%s' "$CODE" | "$INSTALL_DIR/axivow-agent" enroll --config /etc/axivow/agent.yaml; then
-    die "注册失败"
+    die "Enrollment failed"
   fi
-  say "令牌仅保存在端点本机（身份目录，权限 0600），控制台不回显。"
+  remove_enrollment_code_file
+  say "The token is stored only on this endpoint (identity directory, 0600) and never shown in the console."
 fi
 
 # Keep startup recovery independent of the binary being tested. Each pending
@@ -275,8 +389,9 @@ STARTUP
 chmod 0755 "$INSTALL_DIR/.axivow-launch.new"
 mv -f "$INSTALL_DIR/.axivow-launch.new" "$INSTALL_DIR/axivow-launch"
 
-say "==> 安装系统服务"
-# 服务未注册/未 active 是安装失败，不能只告警后打印“安装完成”。
+say "==> Installing the system service"
+# An unregistered or inactive service is an installation failure; do not print
+# "installation complete" after only a warning.
 service_ok=1
 if [ "$os" = "darwin" ]; then
   plist=/Library/LaunchDaemons/com.axivow.agent.plist
@@ -297,7 +412,8 @@ if [ "$os" = "darwin" ]; then
 PLIST
   chown root:wheel "$plist"; chmod 0644 "$plist"
   agent_log=/var/log/axivow-agent.log
-  # 首次安装时 launchd 尚未创建日志文件；先确保可读，避免重定向错误打断输出。
+  # launchd has not created the log file on first install; create it so redirection does
+  # not abort the script.
   [ -e "$agent_log" ] || : >> "$agent_log" 2>/dev/null || true
   log_before=$(wc -l < "$agent_log" 2>/dev/null || echo 0)
   launchctl bootout system/com.axivow.agent 2>/dev/null || true
@@ -308,17 +424,17 @@ PLIST
   until launchctl bootstrap system "$plist" 2>/dev/null; do
     tries=$((tries+1))
     if [ "$tries" -ge 5 ]; then
-      launchctl load -w "$plist" 2>/dev/null || say "警告：无法注册 com.axivow.agent，请检查 $plist 后手动 load。"
+      launchctl load -w "$plist" 2>/dev/null || say "Warning: could not register com.axivow.agent; inspect $plist and load it manually."
       break
     fi
     sleep 1
   done
   if launchctl print system/com.axivow.agent >/dev/null 2>&1; then
-    # 重装/升级兜底：已注册时强制重启，确保运行的是刚替换的二进制。
-    launchctl kickstart -k system/com.axivow.agent 2>/dev/null || say "警告：launchctl kickstart 失败，请手动重启 com.axivow.agent。"
+    # Reinstall/upgrade fallback: force a restart so the new binary is running.
+    launchctl kickstart -k system/com.axivow.agent 2>/dev/null || say "Warning: launchctl kickstart failed; restart com.axivow.agent manually."
   else
     service_ok=0
-    say "错误：com.axivow.agent 未处于已注册状态，Agent 不会自动启动。请检查 $plist 后重新运行安装脚本。"
+    say "Error: com.axivow.agent is not registered; the Agent will not start automatically. Inspect $plist and re-run the installer."
   fi
 else
   unit=/etc/systemd/system/axivow-agent.service
@@ -341,9 +457,9 @@ ProtectHome=read-only
 PrivateTmp=true
 RuntimeDirectory=axivow
 RuntimeDirectoryMode=0755
-# 可选/可能不存在的路径必须加 "-" 前缀：systemd 会忽略缺失项，而不会以
-# 226/NAMESPACE 拒绝启动。安装器会创建 /var/lib/axivow、/etc/axivow 与
-# $INSTALL_DIR；/etc/hosts 由系统保证存在。
+# Optional or possibly missing paths must use the "-" prefix: systemd ignores missing
+# entries instead of refusing to start with 226/NAMESPACE. The installer creates
+# /var/lib/axivow, /etc/axivow and $INSTALL_DIR; /etc/hosts is provided by the system.
 ReadWritePaths=/var/lib/axivow /etc/axivow /etc/hosts -/etc/resolv.conf -/etc/systemd/resolved.conf.d $INSTALL_DIR
 MemoryMax=1G
 
@@ -353,18 +469,19 @@ UNIT
   chmod 0644 "$unit"
   systemctl daemon-reload
   systemctl enable axivow-agent.service
-  # 旧单元可能已因连续启动失败触发 StartLimit 而处于 failed；先清除失败
-  # 状态，否则 restart 会被拒绝，升级后仍跑旧二进制。
+  # A previously failed unit may be start-limited; clear it, otherwise restart is refused
+  # and the old binary keeps running after an upgrade.
   systemctl reset-failed axivow-agent.service || true
-  # restart 对未运行单元等价启动，对已运行单元真正重启（升级后不再跑旧二进制）。
+  # restart starts a stopped unit and truly restarts a running one (new binary takes effect).
   systemctl restart axivow-agent.service
   if ! systemctl is-active --quiet axivow-agent.service; then
     service_ok=0
-    say "错误：axivow-agent.service 未处于 active 状态，请执行 systemctl status axivow-agent 查看原因。"
+    say "Error: axivow-agent.service is not active; run systemctl status axivow-agent for details."
   fi
 fi
 
-# 解析发起 sudo 的真实用户。sudo 下 $HOME 是 root 的，不能用于定位用户 home。
+# Resolve the real user who invoked sudo. Under sudo, $HOME belongs to root and cannot
+# locate the user's home.
 resolve_user_home() {
   case "$os" in
     darwin)
@@ -380,52 +497,39 @@ resolve_user_home() {
   esac
 }
 
-# 逐产品核对安装结果。设备注册、服务启动与各产品集成分开报告：没有任何支持
-# 产品也代表端点注册成功，不能用 Claude 的 settings.json 充当全局成功条件。
-product_status_for_user() {
-  user_home="$1"
-  claude_state='未安装或未写入'
-  if grep -q 'AXIVOW_MANAGED_HOOK=1' "$user_home/.claude/settings.json" 2>/dev/null; then
-    claude_state='已写入 Hook'
-  fi
-  dsh_state='未启用或未安装'
-  # 每个 (home, profile) 一份状态文件；只有 mode=bundle 才是真正注册完成。
-  for state_file in "$user_home"/.axivow/deepseek-harness-*.json; do
-    [ -f "$state_file" ] || continue
-    if grep -q '"mode"[[:space:]]*:[[:space:]]*"bundle"' "$state_file" 2>/dev/null; then
-      dsh_state='已注册 bundle'
-    else
-      dsh_state='已写入但未完成注册'
-    fi
-    break
-  done
-  say "  - Claude Code：$claude_state"
-  say "  - DeepSeek Harness：$dsh_state"
-}
-
+# The Agent CLI prints one authoritative status line per product. The installer
+# only reports whether the CLI itself could run; it never guesses product state
+# from files on disk.
 install_hook_for_user() {
-  # 插件以普通用户运行，必须读取该用户自己的 bridge 状态副本（0600），
-  # 不能读取机器级共享目录中的 root-only state。
+  # The plugin runs as the user and must read that user's own bridge state copy (0600),
+  # never the root-only machine-level state.
+  # Repair a root-only install directory left by an earlier run so the target
+  # user can execute the binary (otherwise exec fails with "Permission denied").
+  chmod 0755 "$INSTALL_DIR" "$INSTALL_DIR/axivow-agent" 2>/dev/null || true
   user_home=$(resolve_user_home "$target_user")
   user_mods_state="$user_home/.axivow/mods-bridge.json"
+  say "==> Configuring AI Agent integrations for $target_user"
   install_rc=0
-  # Go flag 的帮助输出使用单横线（-mods-state）；这里同时接受单/双横线。
+  # Go flag help uses a single dash (-mods-state); accept both forms here.
   if "$INSTALL_DIR/axivow-agent" install --help 2>&1 | grep -q -e 'mods-state'; then
-    # sudo -u 在部分环境会保留调用者的 HOME（root 可能是 /）。显式交给目标用户，
-    # 避免 axivow-agent install 把 Hook 写到 /.claude。
+    # sudo -u may keep the caller's HOME in some environments (root's HOME can be /).
+    # Pass the target user's environment explicitly so Hooks are not written to /.claude.
     sudo -u "$target_user" env HOME="$user_home" USER="$target_user" LOGNAME="$target_user" "$INSTALL_DIR/axivow-agent" install --config "$user_cfg" --mods-state "$user_mods_state" || install_rc=$?
   else
-    say "当前 CLI 未提供 --mods-state，使用默认的用户状态路径安装。"
+    say "Note: this CLI does not support --mods-state; using the default user state path."
     sudo -u "$target_user" env HOME="$user_home" USER="$target_user" LOGNAME="$target_user" "$INSTALL_DIR/axivow-agent" install --config "$user_cfg" || install_rc=$?
   fi
-  # 未安装的可选产品会让 install 返回非 0（逐产品错误已打印）。这不是设备
-  # 注册失败，也不是其他产品失败；逐产品结论由 product_status_for_user 给出。
-  product_status_for_user "$user_home"
+  # 126/127 mean the user could not execute the binary at all, which is a real
+  # installer problem (root-only directory or a noexec mount), not a missing product.
+  if [ "$install_rc" -eq 126 ] || [ "$install_rc" -eq 127 ]; then
+    say "Warning: cannot execute $INSTALL_DIR/axivow-agent as $target_user (exit $install_rc)."
+    say "         Expected directory mode 0755 and an executable binary; check mount options (noexec) and re-run."
+  fi
   return 0
 }
 
-# 解析 DeepSeek Harness profile：优先 desktop（桌面版实际使用），否则第一个
-# 已初始化的 profile。找不到返回空，表示维持未启用。
+# Resolve the DeepSeek Harness profile: prefer desktop (used by the desktop app), otherwise
+# the first initialized profile. Empty means not enabled.
 detect_dsh_profile() {
   profiles_root="$1/.dsh/profiles"
   [ -d "$profiles_root" ] || return 0
@@ -472,7 +576,7 @@ PLIST
       chmod 0644 "$plist"
       sudo -u "$target_user" launchctl bootout "gui/$uid/com.axivow.agent.helper" 2>/dev/null || true
       sudo -u "$target_user" launchctl bootstrap "gui/$uid" "$plist" 2>/dev/null || \
-        say "警告：LaunchAgent 注册失败；该用户登录后可在图形会话执行 launchctl bootstrap gui/$uid $plist"
+        say "Warning: LaunchAgent registration failed; after login the user can run launchctl bootstrap gui/$uid $plist"
       ;;
     linux)
       unit_dir="$user_home/.config/systemd/user"
@@ -494,25 +598,25 @@ UNIT
       chown -R "$target_user" "$unit_dir"
       sudo -u "$target_user" env XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user daemon-reload 2>/dev/null || true
       sudo -u "$target_user" env XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user enable --now axivow-agent-helper.service 2>/dev/null || \
-        say "警告：用户级 systemd 注册失败；该用户登录后可执行 systemctl --user enable --now axivow-agent-helper.service"
+        say "Warning: per-user systemd registration failed; after login the user can run systemctl --user enable --now axivow-agent-helper.service"
       ;;
   esac
 }
 
-say "==> 为用户级 AI Agent 集成做准备（逐产品结果独立）"
+say "==> Preparing per-user AI Agent integrations (results are per product)"
 target_user="${SUDO_USER:-}"
 if [ -z "$target_user" ]; then
-  say "未检测到 SUDO_USER，无法确定发起安装的真实用户。"
-  say "请以 sudo 运行本脚本，或手动为目标用户执行："
+  say "SUDO_USER is not set; cannot determine the real user who invoked the installer."
+  say "Run this script with sudo, or run this as the target user:"
   say "  $INSTALL_DIR/axivow-agent install --config ~/.axivow/agent.yaml"
-  say "（不会为 root 安装 Hook；根配置仅供机器级服务使用。）"
+  say "(Hooks are never installed for root; the root config is only for the machine service.)"
 elif [ "$target_user" = "root" ]; then
-  say "SUDO_USER 为 root，跳过用户级 Hook（不把 Hook 安装到 root 名下）。"
-  say "请以 sudo 由目标用户运行本脚本，或手动为目标用户执行 install。"
+  say "SUDO_USER is root; skipping per-user Hooks (Hooks are not installed under root)."
+  say "Run this script via sudo as the target user, or run install manually as that user."
 else
   user_home="$(resolve_user_home "$target_user")"
   if [ -z "$user_home" ] || [ ! -d "$user_home" ]; then
-    die "无法解析用户 $target_user 的 home 目录（不使用 sudo 下的 HOME 环境变量）"
+    die "Cannot resolve the home directory of user $target_user (do not use the HOME environment under sudo)"
   fi
   user_dir="$user_home/.axivow"
   user_cfg="$user_dir/agent.yaml"
@@ -525,35 +629,36 @@ else
       dsh_enabled=true
     fi
   fi
-  # 受控安装配置优先：非交互场景必须显式提供完整用户 YAML，不能用环境变量
-  # 或管道 stdin 偷偷开启集成。
+  # A controlled install config takes precedence: non-interactive installs must provide a
+  # complete user YAML; environments or piped stdin cannot silently enable integrations.
   if [ -n "$PRODUCT_CONFIG" ]; then
-    [ -r "$PRODUCT_CONFIG" ] || die "安装配置不可读：$PRODUCT_CONFIG"
+    [ -r "$PRODUCT_CONFIG" ] || die "Install config is not readable: $PRODUCT_CONFIG"
     cp "$PRODUCT_CONFIG" "$user_cfg"
     if grep -q 'deepseek_harness' "$user_cfg" && grep -Eq 'enabled[[:space:]]*:[[:space:]]*true' "$user_cfg"; then
       dsh_enabled=true
     fi
   elif [ -f "$user_cfg" ]; then
-    # 重装/升级保留用户既有集成配置，绝不覆盖。
-    say "==> 保留既有用户配置 $user_cfg"
+    # Reinstall/upgrade keeps the user's existing integration config but follows the
+    # current control-plane address.
+    reconcile_agent_config "$user_cfg"
   else
     dsh_enabled=false
     if [ -n "$dsh_profile" ]; then
       if ( : < /dev/tty ) 2>/dev/null; then
-        printf '\n检测到 DeepSeek Harness profile「%%s」。是否为本用户接入 Axivow（显式 opt-in，默认否）？[y/N] ' "$dsh_profile" > /dev/tty
+        printf '\nDetected DeepSeek Harness profile "%%s". Enable Axivow for this user (explicit opt-in, default no)? [y/N] ' "$dsh_profile" > /dev/tty
         answer=''
         read -r answer < /dev/tty || answer=''
         case "$answer" in
           y|Y|yes|YES) dsh_enabled=true ;;
         esac
       else
-        say "非交互安装：DeepSeek Harness 保持未启用。需要时提供受控安装配置作为第一个参数。"
+        say "Non-interactive install: DeepSeek Harness stays disabled. Provide a controlled install config as the first argument to enable it."
       fi
     fi
     cat > "$user_cfg" <<YAML
 backend:
   endpoint: "$AGENT_BASE"
-  grpc_addr: "$GRPC_ADDR" # Hook 不建立 gRPC 连接，只读共享策略缓存
+  grpc_addr: "$GRPC_ADDR" # Hooks do not open gRPC; they only read the shared policy cache
 $allow_plaintext
 $grpc_tls_block
 state:
@@ -568,7 +673,7 @@ integrations:
     enabled: true
     profile: "$dsh_profile"
 YAML
-      say "==> 已写入 DeepSeek Harness 接入（profile=$dsh_profile）；HOME/CLI 由 Agent 按真实用户解析"
+      say "==> Wrote DeepSeek Harness integration (profile=$dsh_profile); HOME/CLI resolve to the real user in the Agent"
     fi
   fi
   if [ ! -e "$user_spool" ]; then : > "$user_spool"; fi
@@ -576,11 +681,11 @@ YAML
   chmod 0600 "$user_cfg" "$user_spool"
   chown -R "$target_user" "$user_dir"
   if command -v sudo >/dev/null 2>&1; then
-    install_hook_for_user || say "警告：为用户 $target_user 安装产品集成失败，请手动执行 install"
-    install_helper_for_user || say "警告：为用户 $target_user 注册登录 Helper 失败，请手动启动 helper"
+    install_hook_for_user || say "Warning: failed to install product integrations for $target_user; run install manually"
+    install_helper_for_user || say "Warning: failed to register the logon helper for $target_user; start the helper manually"
   else
-    say "警告：未找到 sudo，无法以 $target_user 身份安装 Hook。"
-    say "请该用户手动执行：$INSTALL_DIR/axivow-agent install --config ~/.axivow/agent.yaml"
+    say "Warning: sudo not found; cannot install Hooks as $target_user."
+    say "The user must run: $INSTALL_DIR/axivow-agent install --config ~/.axivow/agent.yaml"
   fi
 fi
 
@@ -596,9 +701,9 @@ if [ "$os" = darwin ]; then
   done
   if [ "$fda_state" = denied ]; then
     say ""
-    say "⚠️ macOS 未授予 Axivow Agent 完全磁盘访问权限。"
-    say "   受影响：Desktop、Documents、Downloads 下的项目 CLAUDE.md / Skill / MCP 无法读取，会显示为部分扫描与当前缺口。"
-    say "   修复：系统设置 → 隐私与安全性 → 完全磁盘访问权限 → + → 选择 $INSTALL_DIR/axivow-agent，然后重启服务。"
+    say "WARNING: macOS has not granted Full Disk Access to the Axivow Agent."
+    say "   Impact: project CLAUDE.md / Skill / MCP files under Desktop, Documents or Downloads cannot be read and will show up as partial coverage gaps."
+    say "   Fix: System Settings > Privacy & Security > Full Disk Access > + > select $INSTALL_DIR/axivow-agent, then restart the service."
     if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
       sudo -u "$SUDO_USER" open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles" 2>/dev/null || true
     else
@@ -609,20 +714,30 @@ fi
 
 if [ "$service_ok" -ne 1 ]; then
   say ""
-  say "安装未完成：Axivow Agent 服务未注册或未处于 active 状态（退出码 1）。"
+  say "Installation incomplete: the Axivow Agent service is not registered or not active (exit code 1)."
   exit 1
 fi
 
 say ""
-say "安装完成。"
-say "  - 服务状态：$( [ "$os" = darwin ] && echo 'launchctl print system/com.axivow.agent' || echo 'systemctl status axivow-agent' )"
-say "  - 策略缓存由机器级服务写入：${policy_cache}（0644）；用户 Hook 只读取这份共享缓存。"
-say "  - 事件由各用户 Hook 写入 \$HOME/.axivow/events.jsonl（0600），服务按 $spool_glob 汇总。"
-say "  - 设备信息：控制台「资产与端点 → 端点」应出现本机，状态为 online"
-say "  - 可选产品（Claude Code / DeepSeek Harness 等）由 integrations.<product>.enabled 显式开启；未开启时只做只读发现。"
-say "  - DeepSeek Harness 需要先由 dsh 初始化 profile，再设置 integrations.deepseek_harness.enabled=true 与 profile。"
-say "  - 其他用户登录后需各自执行：$INSTALL_DIR/axivow-agent install --config ~/.axivow/agent.yaml"
-say "  - 卸载：sudo $INSTALL_DIR/axivow-agent purge --config /etc/axivow/agent.yaml；各用户另需执行 uninstall --config ~/.axivow/agent.yaml"
-say "注意：当前制品仅做 SHA-256 校验，生产环境需补充发布签名验证。"
-say "注意：系统权限、Hook 生效与阻断效果需按 docs/operations/agent-manual-test.md 人工验证。"
+if [ "$os" = darwin ]; then
+  service_hint='launchctl print system/com.axivow.agent'
+  logs_hint='/var/log/axivow-agent.log'
+else
+  service_hint='systemctl status axivow-agent'
+  logs_hint='journalctl -u axivow-agent'
+fi
+say "Axivow Agent ${version} installed successfully."
+say "  Version    ${version} (${os}/${arch})"
+say "  Endpoint   ${AGENT_BASE} (gRPC ${GRPC_ADDR})"
+say "  Service    ${service_hint}"
+say "  Config     /etc/axivow/agent.yaml"
+say "  Logs       ${logs_hint}"
+say "  Spool      ~/.axivow/events.jsonl per user (0600), aggregated from ${spool_glob}"
+say "  Cache      ${policy_cache} (0644, machine-wide, read-only for user Hooks)"
+say "  Uninstall  sudo ${INSTALL_DIR}/axivow-agent purge --config /etc/axivow/agent.yaml"
+say "             each user also runs: ${INSTALL_DIR}/axivow-agent uninstall --config ~/.axivow/agent.yaml"
+say "  Verify     docs/operations/agent-manual-test.md"
+say ""
+say "The endpoint should appear in Console > Assets & Endpoints > Endpoints with status online."
+say "Other users can enable their integrations after login: ${INSTALL_DIR}/axivow-agent install --config ~/.axivow/agent.yaml"
 `

@@ -45,6 +45,7 @@ import { AssetRiskBadge } from '@/components/AssetRisk/AssetRiskBadge';
 import AssetRiskPanel from '@/components/AssetRisk/AssetRiskPanel';
 import { aggregateAssetRisks } from '@/components/AssetRisk/model';
 import { useAssetRiskSummaries } from '@/components/AssetRisk/useAssetRiskSummaries';
+import { PagedFooter } from '@/components/PagedFooter';
 import { PageHeading } from '@/components/SecurityPage';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useDrawerParam } from '@/hooks/useDrawerParam';
@@ -374,28 +375,12 @@ function ProductDetailDrawer({
                 },
               ]}
             />
-            <Space style={{ marginTop: 8 }}>
-              <Button
-                size="small"
-                disabled={!endpoints.hasPrev}
-                onClick={endpoints.prev}
-              >
-                上一页
-              </Button>
-              <Button
-                size="small"
-                disabled={!endpoints.hasNext}
-                onClick={endpoints.next}
-              >
-                下一页
-              </Button>
-              <Typography.Text type="secondary">
-                第 {endpoints.page} 页
-                {endpoints.total === undefined
-                  ? ''
-                  : ` · 共 ${endpoints.total} 台`}
-              </Typography.Text>
-            </Space>
+            <PagedFooter
+              list={endpoints}
+              pageSize={ENDPOINT_PAGE_SIZE}
+              totalUnit="台"
+              style={{ marginTop: 8 }}
+            />
           </div>
           {host && (
             <Space orientation="vertical" size="large" style={{ width: '100%' }}>
@@ -445,15 +430,7 @@ function UnattributedPanel({ count }: { count: number }) {
           />
         )}
         <ComponentTable assets={list.items} paginate={false} />
-        <Space>
-          <Button size="small" disabled={!list.hasPrev} onClick={list.prev}>
-            上一页
-          </Button>
-          <Button size="small" disabled={!list.hasNext} onClick={list.next}>
-            下一页
-          </Button>
-          <Typography.Text type="secondary">第 {list.page} 页</Typography.Text>
-        </Space>
+        <PagedFooter list={list} pageSize={20} />
       </Space>
     </Card>
   );
@@ -845,18 +822,12 @@ export default function AssetsPage() {
           },
         ]}
       />
-      <Space style={{ marginTop: 12 }}>
-        <Button size="small" disabled={!list.hasPrev} onClick={list.prev}>
-          上一页
-        </Button>
-        <Button size="small" disabled={!list.hasNext} onClick={list.next}>
-          下一页
-        </Button>
-        <Typography.Text type="secondary">
-          第 {list.page} 页
-          {list.total === undefined ? '' : ` · 共 ${list.total} 个产品`}
-        </Typography.Text>
-      </Space>
+      <PagedFooter
+        list={list}
+        pageSize={PRODUCT_PAGE_SIZE}
+        totalUnit="个产品"
+        style={{ marginTop: 12 }}
+      />
       <UnattributedPanel count={stats?.unattributed ?? 0} />
       <ProductDetailDrawer
         product={selected}

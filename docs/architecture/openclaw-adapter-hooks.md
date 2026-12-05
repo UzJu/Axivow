@@ -156,6 +156,12 @@ OpenClaw 只有两套 hook 系统：
 
 `usage` 的 token 字段在不同 provider 下可能不同；adapter 按存在字段映射，缺失标 `not_observed`。
 
+字段形态随网关版本变化：较早版本把 `lastAssistant` 作为纯文本字符串；2026.12.3
+发送 OpenAI 风格消息对象，正文在 `content` 分片的 `text` 中（`thinking` /
+`tool_use` 分片不属于助手正文），且 `assistantTexts` 可能为空数组。适配器先按
+消息对象提取可见文本分片，再回退到字符串形态与 `assistantTexts`，把结果写入
+规范化字段 `output`；否则会话页只能看到用户输入，助手正文显示“未采集”。
+
 ### 4.6 `before_tool_call`
 
 ```json
@@ -401,3 +407,32 @@ OpenClaw 的 `before_tool_call` 是同步控制点，但内置规则按逐规则
 | `rt.command.download_exec` | `before_tool_call` | `denied` / `emitted_block`，工具调用失败，agent 收到品牌化 `Axivow Security blocked` 原因 |
 
 白名单实现位于 `agent/internal/adapter/openclaw/hook.go` 的 `VerifiedBlockRules`。新增规则前必须在真实 OpenClaw 版本完成同样的端到端阻断验证。`before_tool_call` 目前不携带 cwd/workspace 事实；依赖工作区边界的规则（如 `rt.command.recursive_delete`）不得据此声明确认检查或阻断。
+
+## 16. Skill 资产发现（2026-12-05，OpenClaw 2026.12.3）
+
+`openclaw skills list --json` 是 Skill 清单的权威来源。2026.12.3 的输出包含
+`workspaceDir`、`managedSkillsDir` 和 `skills[]`；每项含 `name`、`description`、
+`eligible`、`disabled`、`source`（如 `openclaw-bundled`、`openclaw-custodian`、
+`openclaw-extra`）、`bundled`、可见性标志、`missing`（bins/anyBins/env/config/os
+名称，不含取值）与可选 `homepage`。bundled、custodian、plugin-skills 与本地
+安装的 Skill 都通过该命令枚举。
+
+发现规则：
+
+1. 清单读取成功时，每个 Skill 生成一个资产，`SourceKey=openclaw:skill:<name>`，
+   `metadata.name` 写入显示名；`eligible/disabled/source/bundled/missing_*` 原样
+   记录，用于解释未生效原因。
+2. `openclaw config get skills` 的 `entries` 只补充清单缺失项与启用状态，不重复
+   上报同名 Skill。
+3. 目录扫描（`skills.load.extraDirs`、`<workspace>/skills`、`managedSkillsDir`、
+   `<openclaw-home>/plugin-skills`，以及安装包内的 `skills/`、`custodian-skills/`
+   与 `dist/extensions/*/skills`）记录 `SKILL.md` 路径、大小与 mtime；与清单同名
+   时合并到同一资产。安装包目录由 CLI 入口（符号链接解析后的 package.json）
+   或全局 node_modules 定位，`skills list --json` 本身不提供路径。合并后的
+   `SourcePath` 是授权内容采集（归档上传）定位 Skill 目录的依据，因此包内
+   bundled/custodian/扩展 Skill 也必须补齐路径，否则资产没有可上传内容。
+4. 清单命令失败或超时标记来源不完整（`Complete=false`），不能当作空清单让
+   Backend 退役既有资产；config entries 与目录证据仍会上报。
+
+只读边界：Skill 描述与缺失依赖名称属于资产元数据；`SKILL.md` 正文仍走独立的
+授权内容采集流程，不进入运行时事件 DLP。

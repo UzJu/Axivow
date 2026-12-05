@@ -96,7 +96,7 @@ func normalize(event BridgeEvent) adapter.RuntimeEvent {
 		put("prompt", firstString(ev["prompt"]))
 		put("history", ev["historyMessages"])
 	case "llm_output":
-		put("output", firstString(ev["lastAssistant"]))
+		put("output", assistantOutput(ev["lastAssistant"], ev["assistantTexts"]))
 		put("messages", ev["assistantTexts"])
 		put("usage", ev["usage"])
 	case "before_tool_call", "after_tool_call":
@@ -211,6 +211,46 @@ func firstString(values ...any) string {
 	for _, value := range values {
 		if s, ok := value.(string); ok && strings.TrimSpace(s) != "" {
 			return s
+		}
+	}
+	return ""
+}
+
+// assistantOutput extracts the assistant body from an llm_output payload.
+// OpenClaw 2026.12.3 sends lastAssistant as an OpenAI-style message whose
+// content is a parts array (thinking/tool_use/text); older gateways sent a
+// plain string. assistantTexts is the fallback for providers that stream
+// separately.
+func assistantOutput(lastAssistant, assistantTexts any) string {
+	if text := messageText(lastAssistant); text != "" {
+		return text
+	}
+	return messageText(assistantTexts)
+}
+
+// messageText collects visible text from a message, a content-parts array or a
+// single part. Thinking and tool parts are not assistant body text.
+func messageText(value any) string {
+	switch v := value.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case []any:
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			if text := messageText(item); text != "" {
+				parts = append(parts, text)
+			}
+		}
+		return strings.Join(parts, "\n")
+	case map[string]any:
+		if kind := firstString(v["type"]); kind != "" && kind != "text" {
+			return ""
+		}
+		if text := firstString(v["text"]); text != "" {
+			return text
+		}
+		if content, ok := v["content"]; ok {
+			return messageText(content)
 		}
 	}
 	return ""

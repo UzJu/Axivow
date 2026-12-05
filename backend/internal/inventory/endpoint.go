@@ -79,12 +79,15 @@ type Endpoint struct {
 	// TargetAgentVersion is the target version of this endpoint's current
 	// non-terminal upgrade plan target. Empty when no plan is in progress; it
 	// is never inferred from the running version.
-	TargetAgentVersion string       `json:"target_agent_version"`
-	PolicyVersion      string       `json:"policy_version"`
-	LastHeartbeatAt    *time.Time   `json:"last_heartbeat_at"`
-	LastSeenAt         *time.Time   `json:"last_seen_at"`
-	SpoolDepth         int64        `json:"spool_depth"`
-	Capabilities       []Capability `json:"capabilities"`
+	TargetAgentVersion string     `json:"target_agent_version"`
+	PolicyVersion      string     `json:"policy_version"`
+	LastHeartbeatAt    *time.Time `json:"last_heartbeat_at"`
+	LastSeenAt         *time.Time `json:"last_seen_at"`
+	SpoolDepth         int64      `json:"spool_depth"`
+	// Capabilities is the endpoint-reported capability matrix. It is omitted
+	// from list rows unless the caller explicitly requests it; detail responses
+	// carry it when the endpoint has reported any capability.
+	Capabilities []Capability `json:"capabilities,omitempty"`
 	// Department is filled by the HTTP layer from group_id; nil means the
 	// endpoint is unassigned (group_id is null) or the referenced department is
 	// not visible in the current organization.
@@ -240,4 +243,13 @@ type Store interface {
 	ApplyRolloutTransition(ctx context.Context, orgID string, t RolloutTransition) error
 	ListGroupEndpoints(ctx context.Context, orgID string, groupIDs []string) ([]Endpoint, error)
 	ActiveRolloutEndpointIDs(ctx context.Context, orgID string) (map[string]string, error)
+}
+
+// EndpointSummaryStore is optionally implemented by stores that can list
+// console endpoint rows without loading the capability matrix. The HTTP list
+// handler uses it to keep the list response small; stores that do not
+// implement it fall back to ListEndpoints and drop the matrix before
+// serialization.
+type EndpointSummaryStore interface {
+	ListEndpointSummaries(ctx context.Context, orgID, cursor string, limit int, filter EndpointFilter) ([]Endpoint, string, error)
 }

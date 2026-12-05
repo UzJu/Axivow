@@ -13,6 +13,7 @@ RELEASES_DIR="$COMPOSE_DIR/agent-releases"
 
 PROJECT="axivow"
 WITH_AGENT=0
+AGENT_BUNDLE=""
 AGENT_VERSION="$(date +%Y.%m.%d)"
 ACTION="up"
 
@@ -21,7 +22,9 @@ usage() {
 用法: scripts/deploy-local.sh [选项]
 
   --project NAME        Compose 项目名（默认 axivow）
-  --with-agent          同时打包当前平台的 Agent 制品到 agent-releases/
+  --with-agent          构建全平台 Agent 制品到 agent-releases/（需要 Go 工具链）
+  --agent-bundle PATH   导入已构建的发布包（tar.gz 或目录，含 release-index.yaml
+                        与制品）；存在 PATH.sha256 时先校验发布包完整性
   --agent-version VER   配合 --with-agent 指定制品版本（默认当天日期）
   --down                停止并移除本次部署的容器与网络（保留数据卷）
   -h, --help            显示帮助
@@ -47,6 +50,10 @@ while [ $# -gt 0 ]; do
     --with-agent)
       WITH_AGENT=1
       shift
+      ;;
+    --agent-bundle)
+      AGENT_BUNDLE="${2:?--agent-bundle 缺少发布包路径}"
+      shift 2
       ;;
     --agent-version)
       AGENT_VERSION="${2:?--agent-version 缺少版本号}"
@@ -127,23 +134,112 @@ check_port() {
   fi
 }
 
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    die "缺少 sha256sum/shasum，无法校验发布包"
+  fi
+}
+
+# validate_releases_dir 校验 release-index.yaml 引用的每个制品都存在且
+# SHA-256 一致。索引同时兼容 package-agent.sh（pyyaml）与 Backend 上传后
+# 重写的格式（序列缩进不同），因此只按键名解析。
+validate_releases_dir() {
+  local dir="$1"
+  local entry
+  [ -s "$dir/release-index.yaml" ] || die "发布目录缺少 release-index.yaml：$dir"
+  local bad=0 artifact sha actual
+  while IFS='|' read -r artifact sha; do
+    [ -n "$artifact" ] || { printf '发布索引存在缺少 artifact 的条目\n' >&2; bad=1; continue; }
+    [ -n "$sha" ] || { printf '发布索引条目缺少 file_sha256：%s\n' "$artifact" >&2; bad=1; continue; }
+    if [ ! -f "$dir/$artifact" ]; then
+      printf '缺少制品文件：%s\n' "$artifact" >&2
+      bad=1
+      continue
+    fi
+    actual="$(sha256_file "$dir/$artifact")"
+    if [ "$actual" != "$sha" ]; then
+      printf 'SHA-256 不匹配：%s\n' "$artifact" >&2
+      bad=1
+    fi
+  done < <(awk '
+    function trim(v) {
+      gsub(/^[[:space:]]+/, "", v)
+      gsub(/[[:space:]]+$/, "", v)
+      gsub(/^["'"'"']|["'"'"']$/, "", v)
+      return v
+    }
+    /^[[:space:]]*-[[:space:]]*version:/ {
+      if (artifact != "") print artifact "|" sha
+      artifact = ""; sha = ""
+      next
+    }
+    $0 ~ /^[[:space:]]+artifact:/ {
+      line = $0
+      sub(/^[[:space:]]+artifact:[[:space:]]*/, "", line)
+      artifact = trim(line)
+      next
+    }
+    $0 ~ /^[[:space:]]+file_sha256:/ {
+      line = $0
+      sub(/^[[:space:]]+file_sha256:[[:space:]]*/, "", line)
+      sha = trim(line)
+      next
+    }
+    END { if (artifact != "") print artifact "|" sha }
+  ' "$dir/release-index.yaml")
+  [ "$bad" = 0 ] || die "发布目录校验失败：$dir"
+  say "发布索引校验通过：$dir"
+}
+
 package_agent() {
   need_cmd go
-  local os arch
-  os="$(uname -s | tr '[:upper:]' '[:lower:]')"
-  arch="$(uname -m)"
-  case "$arch" in
-    x86_64 | amd64) arch=amd64 ;;
-    arm64 | aarch64) arch=arm64 ;;
-    *) die "未知架构：$arch" ;;
-  esac
-  case "$os" in
-    darwin | linux) ;;
-    *) die "Agent 制品打包请在 macOS 或 Linux 上运行" ;;
-  esac
-  say "打包 $os/$arch Agent 制品（版本 $AGENT_VERSION）"
-  AXIVOW_RELEASE_DIR="$RELEASES_DIR" AXIVOW_TARGETS="$os/$arch" \
+  need_cmd python3
+  say "构建全平台 Agent 制品（版本 $AGENT_VERSION）"
+  AXIVOW_RELEASE_DIR="$RELEASES_DIR" \
     bash "$ROOT/scripts/package-agent.sh" "$AGENT_VERSION"
+  validate_releases_dir "$RELEASES_DIR"
+}
+
+import_agent_bundle() {
+  local src="$1"
+  local dir="" tmp="" clean entry
+  if [ -d "$src" ]; then
+    dir="$src"
+  elif [ -f "$src" ]; then
+    if [ -s "$src.sha256" ]; then
+      local expected actual
+      expected="$(awk '{print $1}' "$src.sha256")"
+      actual="$(sha256_file "$src")"
+      [ "$expected" = "$actual" ] || die "发布包 SHA-256 校验失败：$src"
+      say "发布包完整性校验通过"
+    fi
+    tmp="$(mktemp -d)"
+    trap "rm -rf '$tmp'" EXIT
+    while IFS= read -r entry; do
+      clean="${entry#./}"
+      # 跳过 macOS tar 的 AppleDouble 与 Finder 元数据条目。
+      case "$clean" in
+        ._* | .DS_Store) continue ;;
+      esac
+      case "$clean" in
+        "" | */* | *..*)
+          die "发布包包含非法路径：$entry（只允许扁平文件名）"
+          ;;
+      esac
+    done < <(tar -tzf "$src")
+    tar -xzf "$src" -C "$tmp" --exclude='._*' --exclude='.DS_Store'
+    dir="$tmp"
+  else
+    die "发布包不存在：$src"
+  fi
+  validate_releases_dir "$dir"
+  mkdir -p "$RELEASES_DIR"
+  cp -f "$dir"/* "$RELEASES_DIR"/
+  say "已导入 Agent 发布制品到 $RELEASES_DIR"
 }
 
 wait_for_health() {
@@ -171,10 +267,16 @@ prepare_signing_key
 check_port 8081
 check_port 9443
 
+if [ "$WITH_AGENT" = 1 ] && [ -n "$AGENT_BUNDLE" ]; then
+  die "--with-agent 与 --agent-bundle 只能选择一个"
+fi
 if [ "$WITH_AGENT" = 1 ]; then
   package_agent
+elif [ -n "$AGENT_BUNDLE" ]; then
+  import_agent_bundle "$AGENT_BUNDLE"
 elif [ ! -s "$RELEASES_DIR/release-index.yaml" ]; then
-  say "提示：agent-releases 为空，控制台的 Agent 一键安装会提示“尚未发布制品”；可加 --with-agent 重新运行"
+  say "提示：agent-releases 为空，控制台的 Agent 安装会提示“尚未发布制品”；"
+  say "      可加 --with-agent 构建全平台制品，或用 --agent-bundle 导入发布包（也可在控制台上传）"
 fi
 
 say "构建并启动 Control Plane（首次构建需要数分钟）"

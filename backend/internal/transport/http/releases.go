@@ -12,7 +12,7 @@ import (
 
 // handleListAgentReleases returns the deployment's release index.
 func (s *server) handleListAgentReleases(w http.ResponseWriter, r *http.Request) {
-	releases, err := inventory.LoadReleaseIndex(s.agentReleasesDir)
+	releases, err := inventory.LoadMergedReleases(s.agentReleasesDir, s.agentUploadsDir)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "release_index_invalid", "release-index 无效: "+err.Error())
 		return
@@ -43,7 +43,7 @@ func (s *server) handleListAgentReleases(w http.ResponseWriter, r *http.Request)
 
 // handleGetAgentRelease serves a signed artifact with ETag=SHA-256.
 func (s *server) handleGetAgentRelease(w http.ResponseWriter, r *http.Request) {
-	releases, err := inventory.LoadReleaseIndex(s.agentReleasesDir)
+	releases, err := inventory.LoadMergedReleases(s.agentReleasesDir, s.agentUploadsDir)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "release_index_invalid", "release-index 无效")
 		return
@@ -57,7 +57,11 @@ func (s *server) handleGetAgentRelease(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	path, err := inventory.ReleasePath(s.agentReleasesDir, rel)
+	path, err := inventory.ArtifactPath(rel, s.agentUploadsDir, s.agentReleasesDir)
+	if errors.Is(err, os.ErrNotExist) {
+		writeError(w, r, http.StatusNotFound, "artifact_missing", "制品文件缺失")
+		return
+	}
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_release", err.Error())
 		return

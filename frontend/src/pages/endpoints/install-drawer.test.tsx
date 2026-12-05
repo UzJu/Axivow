@@ -5,7 +5,6 @@ import { render } from 'vitest-browser-react';
 
 const api = vi.hoisted(() => ({
   listAgentReleases: vi.fn(),
-  createEnrollmentToken: vi.fn(),
 }));
 
 vi.mock('@/services/ant-design-pro/api', async (importOriginal) => {
@@ -14,11 +13,20 @@ vi.mock('@/services/ant-design-pro/api', async (importOriginal) => {
   return {
     ...actual,
     listAgentReleases: api.listAgentReleases,
-    createEnrollmentToken: api.createEnrollmentToken,
   };
 });
 
+const service = vi.hoisted(() => ({
+  getInstallSettings: vi.fn(),
+  rotateInstallKey: vi.fn(),
+  publishAgentReleaseBundle: vi.fn(),
+}));
+
+vi.mock('./service', () => service);
+
 import InstallAgentDrawer from './install-drawer';
+
+const INSTALL_KEY = 'axik_testprefix_secretvalue';
 
 function drawer() {
   return (
@@ -45,34 +53,37 @@ beforeEach(async () => {
       },
     ],
   });
-  api.createEnrollmentToken.mockResolvedValue({
-    code: 'ONCE-CODE-123',
-    expires_at: '2026-12-04T00:15:00Z',
+  service.getInstallSettings.mockResolvedValue({
+    key: INSTALL_KEY,
+    prefix: 'testprefix',
+    name: '默认安装密钥',
+    created_at: '2026-12-05T00:00:00Z',
+  });
+  service.rotateInstallKey.mockResolvedValue({
+    key: 'axik_rotated_secretvalue',
+    prefix: 'rotated',
+    name: '默认安装密钥',
+    created_at: '2026-12-05T00:00:00Z',
   });
 });
 
 describe('InstallAgentDrawer', () => {
-  it('keeps the one-line command free of the enrollment code', async () => {
+  it('shows the deployment command with the reusable install key and no generate step', async () => {
     await render(drawer());
-    await expect
-      .element(page.getByText(/curl -fsSL .*install\/agent\.sh/))
-      .toBeVisible();
+    await expect.element(page.getByText(/--install-key axik_/)).toBeVisible();
 
     const command = document.querySelector('.install-command pre');
     expect(command?.textContent).toBe(
-      `curl -fsSL ${window.location.origin}/api/v1/install/agent.sh | sudo sh`,
+      `curl -fsSL ${window.location.origin}/api/v1/install/agent.sh | sudo sh -s -- --install-key ${INSTALL_KEY}`,
     );
-
-    await page.getByRole('button', { name: '生成注册码' }).click();
-    await expect.element(page.getByText('ONCE-CODE-123')).toBeVisible();
-
-    // 注册码单独展示供用户粘贴，但不写入命令（避免 shell 历史/进程列表泄露）。
-    const generated = document.querySelector('.install-command pre');
-    expect(generated?.textContent).not.toContain('ONCE-CODE-123');
-    expect(generated?.textContent).not.toContain('sh -s --');
+    const buttons = Array.from(document.querySelectorAll('button')).map(
+      (button) => button.textContent,
+    );
+    expect(buttons).not.toContain('生成注册码');
+    expect(buttons).not.toContain('批量生成');
   });
 
-  it('does not pass the code through Windows environment variables', async () => {
+  it('passes the install key as a parameter without environment variables on Windows', async () => {
     api.listAgentReleases.mockResolvedValue({
       items: [
         {
@@ -89,15 +100,12 @@ describe('InstallAgentDrawer', () => {
     });
     await render(drawer());
     await page.getByText('Windows', { exact: true }).click();
-    await expect
-      .element(page.getByText(/irm .*install\/agent\.ps1/))
-      .toBeVisible();
+    await expect.element(page.getByText(/-InstallKey axik_/)).toBeVisible();
 
     const command = document.querySelector('.install-command pre');
-    expect(command?.textContent).toBe(
-      `irm ${window.location.origin}/api/v1/install/agent.ps1 | iex`,
-    );
+    expect(command?.textContent).toContain(`-InstallKey ${INSTALL_KEY}`);
+    expect(command?.textContent).toContain('?download=1');
     expect(command?.textContent).not.toContain('$env:');
-    expect(command?.textContent).not.toContain('AXIVOW_ENROLLMENT_CODE');
+    expect(command?.textContent).not.toContain('Read-Host');
   });
 });

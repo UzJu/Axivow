@@ -79,7 +79,7 @@ func (s *server) handleCreateUpgradeJob(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, http.StatusNotFound, "not_found", "端点不存在")
 		return
 	}
-	releases, err := inventory.LoadReleaseIndex(s.agentReleasesDir)
+	releases, err := inventory.LoadMergedReleases(s.agentReleasesDir, s.agentUploadsDir)
 	if err != nil {
 		s.logger.Error("读取发布索引失败", "error", err)
 		writeError(w, r, http.StatusInternalServerError, "release_index_unavailable", "读取发布索引失败")

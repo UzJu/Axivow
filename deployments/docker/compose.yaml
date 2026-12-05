@@ -37,6 +37,10 @@ services:
       - ./backend.yaml:/etc/axivow/backend.yaml:ro
       - ./secrets:/etc/axivow/secrets:ro
       - ./agent-releases:/etc/axivow/agent-releases:ro
+      # 控制台上传的发布包；可写卷与只读制品目录分开，避免容器进程改写部署制品。
+      - release_uploads:/var/lib/axivow/agent-releases
+      # 安装密钥封装密钥；API 首次启动自动生成 32 字节 0600 文件。
+      - install_state:/var/lib/axivow/install-state
     ports:
       # Agent gRPC 控制流：Bearer 令牌认证；不使用 CA 或客户端证书。
       # 如直接对端点暴露，须在部署边界终止 TLS。
@@ -58,6 +62,8 @@ services:
       - ./backend.yaml:/etc/axivow/backend.yaml:ro
       - ./secrets:/etc/axivow/secrets:ro
       - ./agent-releases:/etc/axivow/agent-releases:ro
+      # Worker 只读取上传目录以解析升级 offer，不写入。
+      - release_uploads:/var/lib/axivow/agent-releases:ro
 
   web:
     build:
@@ -75,3 +81,7 @@ secrets:
 
 volumes:
   pgdata:
+  # 控制台上传的 Agent 发布包（release-index.yaml 与制品）。
+  release_uploads:
+  # 安装密钥封装密钥（首次启动生成）。
+  install_state:
