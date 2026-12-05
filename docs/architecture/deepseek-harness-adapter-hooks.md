@@ -204,6 +204,8 @@ Hook 门控只读文件，不执行 CLI：`enabled=false`、状态缺失、`mode
 
 发现覆盖 CLI 安装、Harness home、profile、profile 选中的 bundle，以及 bundle patch 中 `insert` 的行（`id`、模块名、`inject`、`config` 键名、是否含 `!!js`）。静态解析**不执行** `!!js` 表达式，含动态配置的行标为 `dynamic_config: true`。
 
+CLI 安装只在解析到 `dsh` 时产生资产；未解析到且未显式配置 `binary_path` 时不产生安装资产——产品未安装是正常状态，不是覆盖缺口。`not_found` 只用于声明存在但缺失的来源：显式配置的 `binary_path` 不存在，或 profile 选中的 bundle 在磁盘上缺失。
+
 bundle 名必须是合法的 npm 包名（`name` 或 `@scope/name`），patch 路径必须是不可越出 bundle 目录的相对路径；不满足时报告 `invalid_bundle_name` / 不完整快照，不拼接路径。
 
 上层 surface 按固定根和静态配置发现，profile 资产用 `surface_coverage` 逐项说明结论（`observed` / `not_found` / 具体缺口），不再使用永久的 `unresolved_surfaces`：

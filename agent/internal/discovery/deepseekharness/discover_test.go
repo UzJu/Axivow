@@ -116,6 +116,66 @@ func TestDiscoverMissingHarnessHomeIsEmptySuccess(t *testing.T) {
 	}
 }
 
+// 产品未安装是正常状态，不是可观测性缺口：缺少 CLI 且没有任何 Harness
+// 数据时，快照必须是成功空扫描，不能合成 not_found 安装占位。
+func TestDiscoverMissingCLIProducesNoAssets(t *testing.T) {
+	root := t.TempDir()
+	opts := options(root)
+	opts.ResolveDSH = func(string, string) (string, string) {
+		return "", "未在 PATH 或用户目录中发现 dsh CLI"
+	}
+	snap := Discover(context.Background(), opts)
+	if !snap.Complete {
+		t.Fatal("missing CLI with no profiles must be a successful empty scan")
+	}
+	if len(snap.Assets) != 0 {
+		t.Fatalf("assets = %d, want none: an absent product must not be reported as an asset", len(snap.Assets))
+	}
+}
+
+// 显式配置的 CLI 路径不存在属于“声明存在但缺失”，仍要上报为缺口。
+func TestDiscoverConfiguredMissingCLIIsCoverageGap(t *testing.T) {
+	root := t.TempDir()
+	opts := options(root)
+	opts.BinaryPath = filepath.Join(root, "missing", "dsh")
+	opts.ResolveDSH = func(string, string) (string, string) {
+		return "", "配置的 integrations.deepseek_harness.binary_path 不存在或不是文件"
+	}
+	snap := Discover(context.Background(), opts)
+	install, ok := assetByKey(snap.Assets, "deepseek-harness:install:cli")
+	if !ok {
+		t.Fatal("configured but missing CLI must be reported as coverage evidence")
+	}
+	if install.PermissionState != inventory.PermissionNotFound {
+		t.Fatalf("permission_state = %q, want %q", install.PermissionState, inventory.PermissionNotFound)
+	}
+}
+
+// 缺少 CLI 不应抹掉真实缺口：profile 明确声明了 bundle 但磁盘缺失时，
+// 该 bundle 的 not_found 仍要上报，供平台展示“声明存在但读不到”。
+func TestDiscoverMissingCLIKeepsDeclaredBundleGap(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root)
+	if err := os.RemoveAll(filepath.Join(root, ".dsh", "profiles", "web", "node_modules")); err != nil {
+		t.Fatal(err)
+	}
+	opts := options(root)
+	opts.ResolveDSH = func(string, string) (string, string) {
+		return "", "未在 PATH 或用户目录中发现 dsh CLI"
+	}
+	snap := Discover(context.Background(), opts)
+	if _, ok := assetByKey(snap.Assets, "deepseek-harness:install:cli"); ok {
+		t.Fatal("absent CLI must not produce an install asset")
+	}
+	bundle, ok := assetByKey(snap.Assets, "deepseek-harness:bundle:"+bundleName)
+	if !ok {
+		t.Fatal("declared but missing bundle must still be reported")
+	}
+	if bundle.PermissionState != inventory.PermissionNotFound {
+		t.Fatalf("bundle permission_state = %q, want %q", bundle.PermissionState, inventory.PermissionNotFound)
+	}
+}
+
 func TestDiscoverMalformedBundlePatchIsIncomplete(t *testing.T) {
 	root := t.TempDir()
 	writeFixture(t, root)

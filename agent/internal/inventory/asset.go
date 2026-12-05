@@ -18,6 +18,11 @@ const (
 )
 
 // PermissionState 描述采集时对该来源的访问权限状态。
+//
+// 资产条目只表达“存在证据”：产品未安装、来源不存在时不产生条目，也不计为
+// 覆盖缺口。PermissionNotFound 仅用于产品配置/清单明确声明存在、但磁盘上
+// 缺失的来源（例如 profile 选中的 bundle、显式配置的 CLI 路径），不得用于
+// 表达“产品未安装”。
 type PermissionState string
 
 const (
