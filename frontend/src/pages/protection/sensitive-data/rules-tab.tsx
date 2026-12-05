@@ -4,6 +4,7 @@ import {
   PlusOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
+import { getIntl, useIntl } from '@umijs/max';
 import {
   Button,
   Empty,
@@ -19,6 +20,7 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { useMemo, useState } from 'react';
+import HelpTip from '@/components/HelpTip';
 import type {
   SensitiveDetector,
   SensitiveProtectionSnapshot,
@@ -58,11 +60,18 @@ function currentBehavior(
   rule: SensitiveRule,
   published: SensitiveProtectionSnapshot | null,
 ): Behavior {
+  const intl = getIntl();
   if (!published) {
     return {
-      label: '未发布',
+      label: intl.formatMessage({
+        id: 'pages.protection.sensitiveData.behavior.unpublished',
+        defaultMessage: '未发布',
+      }),
       color: 'default',
-      note: '策略尚未发布，规则不会生效。',
+      note: intl.formatMessage({
+        id: 'pages.protection.sensitiveData.behavior.unpublishedNote',
+        defaultMessage: '策略尚未发布，规则不会生效。',
+      }),
     };
   }
   const active = published.rules.find((candidate) => candidate.id === rule.id);
@@ -70,38 +79,100 @@ function currentBehavior(
   const issue = blockIssueOf(rule, published.mode);
   if (issue) {
     return {
-      label: '拦截模式下不可执行',
+      label: intl.formatMessage({
+        id: 'pages.protection.sensitiveData.behavior.blockNotExecutable',
+        defaultMessage: '拦截模式下不可执行',
+      }),
       color: 'warning',
-      note: `${issue}；${draftOnly ? '发布前需修改。' : ''}`,
+      note: draftOnly
+        ? intl.formatMessage(
+            {
+              id: 'pages.protection.sensitiveData.behavior.issueWithDraft',
+              defaultMessage: '{issue}；发布前需修改。',
+            },
+            { issue },
+          )
+        : intl.formatMessage(
+            {
+              id: 'pages.protection.sensitiveData.behavior.issueSuffix',
+              defaultMessage: '{issue}；',
+            },
+            { issue },
+          ),
     };
   }
   const changed = active ? diffRules([active], [rule]).length > 0 : false;
-  const suffix = changed ? '（按已发布版本）' : '';
+  const suffix = changed
+    ? intl.formatMessage({
+        id: 'pages.protection.sensitiveData.behavior.publishedSuffix',
+        defaultMessage: '（按已发布版本）',
+      })
+    : '';
   const effectiveMode =
     published.mode === 'observe'
       ? 'observe'
       : active?.mode || rule.mode || 'block';
   if (effectiveMode === 'observe') {
     return {
-      label: '仅记录',
+      label: intl.formatMessage({
+        id: 'pages.protection.sensitiveData.behavior.recordOnly',
+        defaultMessage: '仅记录',
+      }),
       color: 'blue',
       note: draftOnly
-        ? '草稿规则，发布后只记录。'
-        : `仅记录，不拦截${suffix}。`,
+        ? intl.formatMessage({
+            id: 'pages.protection.sensitiveData.behavior.draftRecordOnly',
+            defaultMessage: '草稿规则，发布后只记录。',
+          })
+        : intl.formatMessage(
+            {
+              id: 'pages.protection.sensitiveData.behavior.recordOnlyNote',
+              defaultMessage: '仅记录，不拦截{suffix}。',
+            },
+            { suffix },
+          ),
     };
   }
   const action = active?.action ?? rule.action;
   if (action === 'deny') {
     return {
-      label: 'Gateway 拦截',
+      label: intl.formatMessage({
+        id: 'pages.protection.sensitiveData.behavior.gatewayBlock',
+        defaultMessage: 'Gateway 拦截',
+      }),
       color: 'red',
-      note: draftOnly ? '草稿规则，发布后拦截。' : `命中即拒绝${suffix}。`,
+      note: draftOnly
+        ? intl.formatMessage({
+            id: 'pages.protection.sensitiveData.behavior.draftBlock',
+            defaultMessage: '草稿规则，发布后拦截。',
+          })
+        : intl.formatMessage(
+            {
+              id: 'pages.protection.sensitiveData.behavior.blockNote',
+              defaultMessage: '命中即拒绝{suffix}。',
+            },
+            { suffix },
+          ),
     };
   }
   return {
-    label: 'Gateway 脱敏',
+    label: intl.formatMessage({
+      id: 'pages.protection.sensitiveData.behavior.gatewayRedact',
+      defaultMessage: 'Gateway 脱敏',
+    }),
     color: 'orange',
-    note: draftOnly ? '草稿规则，发布后脱敏。' : `命中后替换转发${suffix}。`,
+    note: draftOnly
+      ? intl.formatMessage({
+          id: 'pages.protection.sensitiveData.behavior.draftRedact',
+          defaultMessage: '草稿规则，发布后脱敏。',
+        })
+      : intl.formatMessage(
+          {
+            id: 'pages.protection.sensitiveData.behavior.redactNote',
+            defaultMessage: '命中后替换转发{suffix}。',
+          },
+          { suffix },
+        ),
   };
 }
 
@@ -121,6 +192,7 @@ export default function RulesTab({
   onRemove,
   onOpenDetectors,
 }: Props) {
+  const intl = useIntl();
   const [keyword, setKeyword] = useState('');
   const [eventFilter, setEventFilter] = useState<string | undefined>();
   const [actionFilter, setActionFilter] = useState<string | undefined>();
@@ -176,23 +248,38 @@ export default function RulesTab({
 
   const columns: ColumnsType<SensitiveRule> = [
     {
-      title: '优先级',
+      title: intl.formatMessage({
+        id: 'pages.protection.sensitiveData.rules.priority',
+        defaultMessage: '优先级',
+      }),
       dataIndex: 'priority',
       width: 78,
       render: (priority: number) => (
-        <Tooltip title="用于列表排序与治理；Gateway 对同一字段按动作强度（阻断 > 改写 > 记录）执行。">
+        <Tooltip
+          title={intl.formatMessage({
+            id: 'pages.protection.sensitiveData.rules.priorityHint',
+            defaultMessage:
+              '用于列表排序与治理；Gateway 对同一字段按动作强度（阻断 > 改写 > 记录）执行。',
+          })}
+        >
           <Tag style={{ fontVariantNumeric: 'tabular-nums' }}>P{priority}</Tag>
         </Tooltip>
       ),
     },
     {
-      title: '规则名称',
+      title: intl.formatMessage({
+        id: 'pages.protection.sensitiveData.rules.name',
+        defaultMessage: '规则名称',
+      }),
       dataIndex: 'id',
       width: 180,
       render: (id: string) => <Typography.Text strong>{id}</Typography.Text>,
     },
     {
-      title: '事件与字段',
+      title: intl.formatMessage({
+        id: 'pages.protection.sensitiveData.rules.eventAndField',
+        defaultMessage: '事件与字段',
+      }),
       key: 'event',
       width: 230,
       render: (_, rule) => (
@@ -203,13 +290,26 @@ export default function RulesTab({
             <Typography.Text code>{ruleFieldLabel(rule)}</Typography.Text>
           </span>
           <Tag color={isSyncEvent(rule.event) ? 'blue' : 'default'}>
-            {isSyncEvent(rule.event) ? '同步控制点' : '仅观察'}
+            {intl.formatMessage(
+              isSyncEvent(rule.event)
+                ? {
+                    id: 'pages.protection.sensitiveData.rules.syncPoint',
+                    defaultMessage: '同步控制点',
+                  }
+                : {
+                    id: 'pages.protection.sensitiveData.rules.observeOnly',
+                    defaultMessage: '仅观察',
+                  },
+            )}
           </Tag>
         </Space>
       ),
     },
     {
-      title: '识别分类',
+      title: intl.formatMessage({
+        id: 'pages.protection.sensitiveData.rules.detector',
+        defaultMessage: '识别分类',
+      }),
       key: 'detector',
       width: 200,
       render: (_, rule) => (
@@ -224,7 +324,10 @@ export default function RulesTab({
       ),
     },
     {
-      title: '配置动作',
+      title: intl.formatMessage({
+        id: 'pages.protection.sensitiveData.rules.action',
+        defaultMessage: '配置动作',
+      }),
       dataIndex: 'action',
       width: 116,
       render: (action: SensitiveRule['action'], rule) => (
@@ -232,14 +335,27 @@ export default function RulesTab({
           <Tag color={ruleActionTone(action)}>{ruleActionLabel(action)}</Tag>
           {rule.mode ? (
             <Tag color={rule.mode === 'block' ? 'red' : 'blue'}>
-              规则级{rule.mode === 'block' ? '拦截' : '观察'}
+              {intl.formatMessage(
+                rule.mode === 'block'
+                  ? {
+                      id: 'pages.protection.sensitiveData.rules.ruleLevelBlock',
+                      defaultMessage: '规则级拦截',
+                    }
+                  : {
+                      id: 'pages.protection.sensitiveData.rules.ruleLevelObserve',
+                      defaultMessage: '规则级观察',
+                    },
+              )}
             </Tag>
           ) : null}
         </Space>
       ),
     },
     {
-      title: '当前行为',
+      title: intl.formatMessage({
+        id: 'pages.protection.sensitiveData.rules.currentBehavior',
+        defaultMessage: '当前行为',
+      }),
       key: 'behavior',
       width: 220,
       render: (_, rule) => {
@@ -255,44 +371,90 @@ export default function RulesTab({
       },
     },
     {
-      title: '启用状态',
+      title: intl.formatMessage({
+        id: 'pages.protection.sensitiveData.rules.enabled',
+        defaultMessage: '启用状态',
+      }),
       key: 'enabled',
       width: 96,
       render: () => (
-        <Tooltip title="运行规则没有独立启停字段；删除规则即停止在后续发布中生效。">
-          <Tag color="green">启用</Tag>
+        <Tooltip
+          title={intl.formatMessage({
+            id: 'pages.protection.sensitiveData.rules.enabledHint',
+            defaultMessage:
+              '运行规则没有独立启停字段；删除规则即停止在后续发布中生效。',
+          })}
+        >
+          <Tag color="green">
+            {intl.formatMessage({
+              id: 'pages.protection.sensitiveData.rules.enabledTag',
+              defaultMessage: '启用',
+            })}
+          </Tag>
         </Tooltip>
       ),
     },
     {
-      title: '操作',
+      title: intl.formatMessage({
+        id: 'pages.protection.sensitiveData.rules.ops',
+        defaultMessage: '操作',
+      }),
       key: 'ops',
       width: 96,
       render: (_, rule) => (
         <Space size={2}>
-          <Tooltip title="编辑">
+          <Tooltip
+            title={intl.formatMessage({
+              id: 'pages.protection.sensitiveData.rules.edit',
+              defaultMessage: '编辑',
+            })}
+          >
             <Button
               type="text"
               size="small"
               icon={<EditOutlined />}
-              aria-label={`编辑规则 ${rule.id}`}
+              aria-label={intl.formatMessage(
+                {
+                  id: 'pages.protection.sensitiveData.rules.editAria',
+                  defaultMessage: '编辑规则 {id}',
+                },
+                { id: rule.id },
+              )}
               disabled={!canDraft}
               onClick={() => openEdit(rule)}
             />
           </Tooltip>
           <Popconfirm
-            title="删除该运行规则？"
-            description="保存并发布后停止生效；当前已发布版本在重新发布前不变。"
+            title={intl.formatMessage({
+              id: 'pages.protection.sensitiveData.rules.deleteTitle',
+              defaultMessage: '删除该运行规则？',
+            })}
+            description={intl.formatMessage({
+              id: 'pages.protection.sensitiveData.rules.deleteDescription',
+              defaultMessage:
+                '保存并发布后停止生效；当前已发布版本在重新发布前不变。',
+            })}
             onConfirm={() => onRemove(rule.id)}
             disabled={!canDraft}
           >
-            <Tooltip title="删除（停用）">
+            <Tooltip
+              title={intl.formatMessage({
+                id: 'pages.protection.sensitiveData.rules.deleteTooltip',
+                defaultMessage: '删除（停用）',
+              })}
+            >
               <Button
                 type="text"
                 size="small"
                 danger
                 icon={<DeleteOutlined />}
-                aria-label={`删除规则 ${rule.id}`}
+                aria-label={intl.formatMessage(
+                  {
+                    id: 'pages.protection.sensitiveData.rules.deleteAria',
+                    defaultMessage: '删除规则 {id}',
+                  },
+                  { id: rule.id },
+                )}
                 disabled={!canDraft}
               />
             </Tooltip>
@@ -304,12 +466,24 @@ export default function RulesTab({
 
   return (
     <>
-      <Typography.Text
-        type="secondary"
-        style={{ display: 'block', marginBottom: 12 }}
-      >
-        AI Gateway 执行运行规则；端点检测后脱敏上报。
-      </Typography.Text>
+      <Space size={4} align="center" style={{ marginBottom: 12 }}>
+        <Typography.Text strong>
+          {intl.formatMessage({
+            id: 'pages.protection.sensitiveData.tab.rulesTitle',
+            defaultMessage: '运行规则',
+          })}
+        </Typography.Text>
+        <HelpTip
+          title={intl.formatMessage({
+            id: 'pages.protection.sensitiveData.boundary',
+            defaultMessage: 'AI Gateway 执行运行规则；端点检测后脱敏上报。',
+          })}
+          label={intl.formatMessage({
+            id: 'pages.protection.sensitiveData.preview.rulesHelpLabel',
+            defaultMessage: '运行规则执行方式',
+          })}
+        />
+      </Space>
       <Flex
         wrap
         gap={8}
@@ -321,36 +495,72 @@ export default function RulesTab({
           <Input
             allowClear
             prefix={<SearchOutlined />}
-            placeholder="搜索规则名称、分类或事件"
+            placeholder={intl.formatMessage({
+              id: 'pages.protection.sensitiveData.rules.searchPlaceholder',
+              defaultMessage: '搜索规则名称、分类或事件',
+            })}
             value={keyword}
             onChange={(event) => setKeyword(event.target.value)}
             style={{ width: 260 }}
-            aria-label="搜索运行规则"
+            aria-label={intl.formatMessage({
+              id: 'pages.protection.sensitiveData.rules.searchAria',
+              defaultMessage: '搜索运行规则',
+            })}
           />
           <Select
             allowClear
             showSearch
-            placeholder="事件"
+            placeholder={intl.formatMessage({
+              id: 'pages.protection.sensitiveData.rules.eventPlaceholder',
+              defaultMessage: '事件',
+            })}
             value={eventFilter}
             onChange={setEventFilter}
             options={eventOptions}
             style={{ width: 180 }}
-            aria-label="按事件筛选"
+            aria-label={intl.formatMessage({
+              id: 'pages.protection.sensitiveData.rules.eventFilterAria',
+              defaultMessage: '按事件筛选',
+            })}
           />
           <Select
             allowClear
-            placeholder="动作"
+            placeholder={intl.formatMessage({
+              id: 'pages.protection.sensitiveData.rules.actionPlaceholder',
+              defaultMessage: '动作',
+            })}
             value={actionFilter}
             onChange={setActionFilter}
             options={[
-              { value: 'deny', label: '阻断' },
-              { value: 'redact', label: '改写' },
+              {
+                value: 'deny',
+                label: intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.action.block',
+                  defaultMessage: '阻断',
+                }),
+              },
+              {
+                value: 'redact',
+                label: intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.action.redact',
+                  defaultMessage: '改写',
+                }),
+              },
             ]}
             style={{ width: 120 }}
-            aria-label="按动作筛选"
+            aria-label={intl.formatMessage({
+              id: 'pages.protection.sensitiveData.rules.actionFilterAria',
+              defaultMessage: '按动作筛选',
+            })}
           />
           <Typography.Text type="secondary">
-            共 {rules.length} 条
+            {intl.formatMessage(
+              {
+                id: 'pages.protection.sensitiveData.rules.total',
+                defaultMessage: '共 {count} 条',
+              },
+              { count: rules.length },
+            )}
           </Typography.Text>
         </Space>
         <Button
@@ -359,7 +569,10 @@ export default function RulesTab({
           disabled={!canDraft}
           onClick={openCreate}
         >
-          新增运行规则
+          {intl.formatMessage({
+            id: 'pages.protection.sensitiveData.rules.create',
+            defaultMessage: '新增运行规则',
+          })}
         </Button>
       </Flex>
 
@@ -368,11 +581,34 @@ export default function RulesTab({
           image={Empty.PRESENTED_IMAGE_SIMPLE}
           description={
             <Space orientation="vertical" size={4}>
-              <Typography.Text strong>暂无运行规则</Typography.Text>
+              <Space size={4} align="center">
+                <Typography.Text strong>
+                  {intl.formatMessage({
+                    id: 'pages.protection.sensitiveData.rules.emptyTitle',
+                    defaultMessage: '暂无运行规则',
+                  })}
+                </Typography.Text>
+                <HelpTip
+                  title={intl.formatMessage({
+                    id: 'pages.protection.sensitiveData.rules.emptyHelp',
+                    defaultMessage:
+                      '未配置规则时由 Gateway 按发布模式执行，端点只检测并脱敏上报，不会拦截。',
+                  })}
+                  label={intl.formatMessage({
+                    id: 'pages.protection.sensitiveData.rules.emptyHelpLabel',
+                    defaultMessage: '空规则说明',
+                  })}
+                />
+              </Space>
               <Typography.Text type="secondary">
-                当前有 {builtinCount} 个内置分类、{enabledCount}{' '}
-                个参与匹配。未配置规则时由 Gateway
-                按发布模式执行，端点只检测并脱敏上报，不会拦截。
+                {intl.formatMessage(
+                  {
+                    id: 'pages.protection.sensitiveData.rules.emptyDescription',
+                    defaultMessage:
+                      '当前有 {builtin} 个内置分类、{enabled} 个参与匹配。',
+                  },
+                  { builtin: builtinCount, enabled: enabledCount },
+                )}
               </Typography.Text>
             </Space>
           }
@@ -380,9 +616,17 @@ export default function RulesTab({
         >
           <Space wrap>
             <Button type="primary" disabled={!canDraft} onClick={openCreate}>
-              新建运行规则
+              {intl.formatMessage({
+                id: 'pages.protection.sensitiveData.rules.createEmpty',
+                defaultMessage: '新建运行规则',
+              })}
             </Button>
-            <Button onClick={onOpenDetectors}>查看识别分类</Button>
+            <Button onClick={onOpenDetectors}>
+              {intl.formatMessage({
+                id: 'pages.protection.sensitiveData.rules.viewDetectors',
+                defaultMessage: '查看识别分类',
+              })}
+            </Button>
           </Space>
         </Empty>
       ) : (
@@ -397,7 +641,10 @@ export default function RulesTab({
             emptyText: (
               <Empty
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description="没有匹配的运行规则"
+                description={intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.rules.noMatch',
+                  defaultMessage: '没有匹配的运行规则',
+                })}
               />
             ),
           }}

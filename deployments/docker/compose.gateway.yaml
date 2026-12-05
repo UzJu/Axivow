@@ -1,3 +1,10 @@
+# 可选 AI Security Gateway 数据面，叠加在 compose.yaml 上使用：
+#   docker compose -p axivow -f compose.yaml -f compose.gateway.yaml --profile gateway up -d gateway
+# 仅企业选择 Gateway 接入时启动；不修改默认 web/api/worker/postgres 部署。
+# Axivow 进程配置只经只读挂载的 YAML 与 secret 文件提供，不用环境变量注入。
+#
+# 版本差异：本地默认 gateway.yaml 监听明文 HTTP 8443（仅本机/受控内网）；
+# 生产必须在网关前用 TLS 终止，或在 gateway.yaml 启用 listen.tls 并挂载证书。
 services:
   gateway:
     profiles: ["gateway"]
@@ -7,15 +14,23 @@ services:
     image: axivow/backend:1.0.0
     entrypoint: ["/usr/local/bin/axivow-gateway"]
     command: ["--config", "/etc/axivow/gateway.yaml"]
+    depends_on:
+      - api
     ports:
       - "8443:8443"
     volumes:
-      # 相对 compose 文件目录（deployments/docker）解析：仓库根目录的 configs/。
-      - ../../configs/gateway.yaml:/etc/axivow/gateway.yaml:ro
-      - ../../configs/secrets:/etc/axivow/secrets:ro
-      # TLS 证书与私钥由部署方只读提供，对应 configs/gateway.yaml 的 listen.tls：
-      # - ../../configs/tls:/etc/axivow/tls:ro
-      - gateway-state:/var/lib/axivow/gateway
+      # Compose 专用配置：baseURL 指向 api:8080，本地 TLS 关闭。
+      - ./gateway.yaml:/etc/axivow/gateway.yaml:ro
+      # 与 api 共用同一 secret 目录：gateway-control-token 内容必须与 Backend
+      # gateway.token_file 一致；policy-signing-key.pem 同时作为 keyHMACFile。
+      # bundle.pub 由 policy-signing-key.pem 导出（见 README / runbook）。
+      - ./secrets:/etc/axivow/secrets:ro
+      # 启用 listen.tls 时只读挂载证书与私钥：
+      # - ./tls:/etc/axivow/tls:ro
+      # LKG 兜底文件（/var/lib/axivow/gateway/bundle.lkg）。挂到 /var/lib/axivow：
+      # 镜像内该目录已属 nonroot（uid 65532），命名卷首次初始化会继承属主；
+      # 直接挂到 .../gateway 子目录会得到 root 属主，非 root 网关无法写入 LKG。
+      - gateway-state:/var/lib/axivow
     read_only: true
     security_opt:
       - no-new-privileges:true

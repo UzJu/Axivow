@@ -1,3 +1,4 @@
+import { getIntl, getLocale } from '@umijs/max';
 import type {
   ConversationCoverage,
   ConversationItem,
@@ -7,12 +8,25 @@ import type {
 } from '@/services/axivow/runtime';
 
 /** 正文状态到界面文案的映射；`observed` 不额外提示。 */
-export const TEXT_STATE_LABELS: Record<ConversationTextState, string> = {
-  observed: '',
-  redacted: '已脱敏',
-  permission_denied: '已按权限隐藏',
-  not_observed: '未采集',
-  truncated: '已截断',
+const TEXT_STATE_MESSAGES: Partial<
+  Record<ConversationTextState, { id: string; defaultMessage: string }>
+> = {
+  redacted: {
+    id: 'component.sessionTrace.conversation.textState.redacted',
+    defaultMessage: '已脱敏',
+  },
+  permission_denied: {
+    id: 'component.sessionTrace.conversation.textState.permissionDenied',
+    defaultMessage: '已按权限隐藏',
+  },
+  not_observed: {
+    id: 'component.sessionTrace.conversation.textState.notObserved',
+    defaultMessage: '未采集',
+  },
+  truncated: {
+    id: 'component.sessionTrace.conversation.textState.truncated',
+    defaultMessage: '已截断',
+  },
 };
 
 const TEXT_STATE_COLORS: Record<ConversationTextState, string> = {
@@ -25,7 +39,8 @@ const TEXT_STATE_COLORS: Record<ConversationTextState, string> = {
 
 export function textStateLabel(state?: string | null): string | undefined {
   if (!state) return undefined;
-  return TEXT_STATE_LABELS[state as ConversationTextState] || undefined;
+  const message = TEXT_STATE_MESSAGES[state as ConversationTextState];
+  return message ? getIntl().formatMessage(message) : undefined;
 }
 
 export function textStateColor(state?: string | null): string {
@@ -47,20 +62,56 @@ export function visibleConversationText(
   return text ? item.text : undefined;
 }
 
-export const COVERAGE_FIELD_LABELS: Record<string, string> = {
-  prompt: '用户输入',
-  assistant_text: '助手正文',
-  tool_io: '工具调用',
+const COVERAGE_FIELD_MESSAGES: Record<
+  string,
+  { id: string; defaultMessage: string }
+> = {
+  prompt: {
+    id: 'component.sessionTrace.conversation.coverage.prompt',
+    defaultMessage: '用户输入',
+  },
+  assistant_text: {
+    id: 'component.sessionTrace.conversation.coverage.assistantText',
+    defaultMessage: '助手正文',
+  },
+  tool_io: {
+    id: 'component.sessionTrace.conversation.coverage.toolIo',
+    defaultMessage: '工具调用',
+  },
 };
 
-const COVERAGE_STATE_LABELS: Record<string, string> = {
-  observed: '已采集',
-  partial: '部分采集',
-  redacted: '已脱敏',
-  permission_denied: '无权限',
-  not_observed: '未采集',
-  truncated: '已截断',
-  unavailable: '不可用',
+const COVERAGE_STATE_MESSAGES: Record<
+  string,
+  { id: string; defaultMessage: string }
+> = {
+  observed: {
+    id: 'component.sessionTrace.conversation.coverageState.observed',
+    defaultMessage: '已采集',
+  },
+  partial: {
+    id: 'component.sessionTrace.conversation.coverageState.partial',
+    defaultMessage: '部分采集',
+  },
+  redacted: {
+    id: 'component.sessionTrace.conversation.coverageState.redacted',
+    defaultMessage: '已脱敏',
+  },
+  permission_denied: {
+    id: 'component.sessionTrace.conversation.coverageState.permissionDenied',
+    defaultMessage: '无权限',
+  },
+  not_observed: {
+    id: 'component.sessionTrace.conversation.coverageState.notObserved',
+    defaultMessage: '未采集',
+  },
+  truncated: {
+    id: 'component.sessionTrace.conversation.coverageState.truncated',
+    defaultMessage: '已截断',
+  },
+  unavailable: {
+    id: 'component.sessionTrace.conversation.coverageState.unavailable',
+    defaultMessage: '不可用',
+  },
 };
 
 export type ConversationCoverageEntry = {
@@ -83,11 +134,14 @@ export function coverageEntries(
   ];
   return keys.map((key) => {
     const state = coverage[key] as string;
+    const intl = getIntl();
+    const fieldMessage = COVERAGE_FIELD_MESSAGES[key];
+    const stateMessage = COVERAGE_STATE_MESSAGES[state];
     return {
       key,
-      label: COVERAGE_FIELD_LABELS[key] ?? key,
+      label: fieldMessage ? intl.formatMessage(fieldMessage) : key,
       state,
-      stateLabel: COVERAGE_STATE_LABELS[state] ?? state,
+      stateLabel: stateMessage ? intl.formatMessage(stateMessage) : state,
     };
   });
 }
@@ -145,7 +199,7 @@ export function formatConversationTime(value?: string): string {
   if (!value) return '—';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '—';
-  return date.toLocaleString('zh-CN', { hour12: false });
+  return date.toLocaleString(getLocale(), { hour12: false });
 }
 
 export function formatDuration(ms?: number): string | undefined {
@@ -166,16 +220,37 @@ export function conversationToolDuration(
   return typeof fromAttrs === 'number' ? fromAttrs : undefined;
 }
 
-export const TOOL_STATUS_LABELS: Record<ConversationToolStatus, string> = {
-  ok: '成功',
-  error: '失败',
-  unpaired: '结果未观测',
-  inferred: '推断配对',
+const TOOL_STATUS_MESSAGES: Record<
+  ConversationToolStatus,
+  { id: string; defaultMessage: string }
+> = {
+  ok: {
+    id: 'component.sessionTrace.conversation.toolStatus.ok',
+    defaultMessage: '成功',
+  },
+  error: {
+    id: 'component.sessionTrace.conversation.toolStatus.error',
+    defaultMessage: '失败',
+  },
+  unpaired: {
+    id: 'component.sessionTrace.conversation.toolStatus.unpaired',
+    defaultMessage: '结果未观测',
+  },
+  inferred: {
+    id: 'component.sessionTrace.conversation.toolStatus.inferred',
+    defaultMessage: '推断配对',
+  },
 };
 
 export function toolStatusLabel(status?: string): string {
-  if (!status) return '结果未观测';
-  return TOOL_STATUS_LABELS[status as ConversationToolStatus] ?? status;
+  if (!status) {
+    return getIntl().formatMessage({
+      id: 'component.sessionTrace.conversation.toolStatus.unpaired',
+      defaultMessage: '结果未观测',
+    });
+  }
+  const message = TOOL_STATUS_MESSAGES[status as ConversationToolStatus];
+  return message ? getIntl().formatMessage(message) : status;
 }
 
 export function toolStatusColor(status?: string): string {
@@ -195,7 +270,13 @@ export function policyActionLabel(item: ConversationItem): string {
   const action = item.attrs?.action;
   if (typeof action === 'string' && action.trim()) return action.trim();
   const text = item.text?.trim();
-  return text || '策略';
+  return (
+    text ||
+    getIntl().formatMessage({
+      id: 'component.sessionTrace.conversation.policy',
+      defaultMessage: '策略',
+    })
+  );
 }
 
 export function policyColor(action: string): string {
@@ -222,7 +303,10 @@ export function systemEventLabel(item: ConversationItem): string {
   if (typeof nativeName === 'string' && nativeName.trim()) {
     return nativeName.trim();
   }
-  return '系统事件';
+  return getIntl().formatMessage({
+    id: 'component.sessionTrace.conversation.systemEvent',
+    defaultMessage: '系统事件',
+  });
 }
 
 export type ConversationListState = {

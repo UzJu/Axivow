@@ -3,6 +3,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
+import { getIntl } from '@umijs/max';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   listSessionPage,
@@ -48,6 +49,8 @@ type WireFilters = Pick<
 function filterSignature(params: SessionQuery): string {
   return JSON.stringify([
     params.range,
+    params.from ?? '',
+    params.to ?? '',
     params.pageSize,
     params.endpointId ?? '',
     params.agentProduct ?? '',
@@ -64,7 +67,8 @@ function toWireFilters(params: SessionQuery): WireFilters {
     endpoint_id: params.endpointId || undefined,
     os_user_id: params.osUserId || undefined,
     agent_product: params.agentProduct || undefined,
-    status: params.status && params.status !== 'all' ? params.status : undefined,
+    status:
+      params.status && params.status !== 'all' ? params.status : undefined,
     order: params.order,
     q: params.search?.trim() || undefined,
     risk: params.risk && params.risk !== 'all' ? params.risk : undefined,
@@ -104,6 +108,8 @@ function sessionPageQueryKey(input: {
     'runtime',
     'session-page',
     params.range,
+    params.from ?? '',
+    params.to ?? '',
     params.pageSize,
     input.asOf ? `asof:${input.asOf}` : `start:${input.revision}`,
     params.endpointId ?? '',
@@ -135,13 +141,19 @@ function parseQueryError(error: unknown): ParsedQueryError {
   const response = candidate.response;
   const body =
     response?.data && typeof response.data === 'object'
-      ? (response.data as { code?: unknown; message?: unknown; error?: unknown })
+      ? (response.data as {
+          code?: unknown;
+          message?: unknown;
+          error?: unknown;
+        })
       : undefined;
   const nested = body?.error;
   const nestedMessage =
     typeof nested === 'string'
       ? nested
-      : nested && typeof nested === 'object' && typeof (nested as { message?: unknown }).message === 'string'
+      : nested &&
+          typeof nested === 'object' &&
+          typeof (nested as { message?: unknown }).message === 'string'
         ? (nested as { message: string }).message
         : undefined;
 
@@ -159,20 +171,46 @@ function parseQueryError(error: unknown): ParsedQueryError {
           (typeof candidate.message === 'string'
             ? candidate.message
             : undefined)),
-    status:
-      typeof response?.status === 'number' ? response.status : undefined,
+    status: typeof response?.status === 'number' ? response.status : undefined,
   };
 }
 
-const SESSION_ERROR_COPY: Record<string, string> = {
-  page_out_of_range: '页码超出范围，请返回可用页或缩小时间范围。',
-  query_too_broad: '查询范围过大，请缩短时间范围或增加终端/产品筛选。',
-  snapshot_expired: '查询快照已失效，请刷新后重新查询。',
-  as_of_expired: '查询快照已失效，请刷新后重新查询。',
-  invalid_as_of: '查询快照已失效，请刷新后重新查询。',
-  stale_snapshot: '查询快照已失效，请刷新后重新查询。',
-  query_timeout: '查询超时，请缩短时间范围或增加筛选条件。',
-  unauthenticated: '登录已失效，请重新登录。',
+const SESSION_ERROR_COPY: Record<
+  string,
+  { id: string; defaultMessage: string }
+> = {
+  page_out_of_range: {
+    id: 'pages.runtime.sessions.queryError.pageOutOfRange',
+    defaultMessage: '页码超出范围，请返回可用页或缩小时间范围。',
+  },
+  query_too_broad: {
+    id: 'pages.runtime.sessions.queryError.tooBroad',
+    defaultMessage: '查询范围过大，请缩短时间范围或增加终端/产品筛选。',
+  },
+  snapshot_expired: {
+    id: 'pages.runtime.sessions.queryError.snapshotExpired',
+    defaultMessage: '查询快照已失效，请刷新后重新查询。',
+  },
+  as_of_expired: {
+    id: 'pages.runtime.sessions.queryError.snapshotExpired',
+    defaultMessage: '查询快照已失效，请刷新后重新查询。',
+  },
+  invalid_as_of: {
+    id: 'pages.runtime.sessions.queryError.snapshotExpired',
+    defaultMessage: '查询快照已失效，请刷新后重新查询。',
+  },
+  stale_snapshot: {
+    id: 'pages.runtime.sessions.queryError.snapshotExpired',
+    defaultMessage: '查询快照已失效，请刷新后重新查询。',
+  },
+  query_timeout: {
+    id: 'pages.runtime.sessions.queryError.timeout',
+    defaultMessage: '查询超时，请缩短时间范围或增加筛选条件。',
+  },
+  unauthenticated: {
+    id: 'pages.runtime.sessions.queryError.unauthenticated',
+    defaultMessage: '登录已失效，请重新登录。',
+  },
 };
 
 /**
@@ -180,12 +218,28 @@ const SESSION_ERROR_COPY: Record<string, string> = {
  * 未知错误保留服务端消息，不把它伪装成“没有结果”。
  */
 export function describeSessionQueryError(error: unknown): string {
+  const intl = getIntl();
   const { code, message, status } = parseQueryError(error);
-  if (code && SESSION_ERROR_COPY[code]) return SESSION_ERROR_COPY[code];
-  if (status === 401) return '登录已失效，请重新登录。';
-  if (status === 403) return '没有查看这些会话的权限。';
+  const known = code ? SESSION_ERROR_COPY[code] : undefined;
+  if (known) return intl.formatMessage(known);
+  if (status === 401)
+    return intl.formatMessage({
+      id: 'pages.runtime.sessions.queryError.unauthenticated',
+      defaultMessage: '登录已失效，请重新登录。',
+    });
+  if (status === 403)
+    return intl.formatMessage({
+      id: 'pages.runtime.sessions.queryError.forbidden',
+      defaultMessage: '没有查看这些会话的权限。',
+    });
   const text = message?.trim();
-  return text || '会话查询失败，请稍后重试。';
+  return (
+    text ||
+    intl.formatMessage({
+      id: 'pages.runtime.sessions.queryError.unknown',
+      defaultMessage: '会话查询失败，请稍后重试。',
+    })
+  );
 }
 
 /**
@@ -205,6 +259,8 @@ export function useSessionPage(params: SessionQuery): SessionPageState {
     () => filterSignature(params),
     [
       params.range,
+      params.from,
+      params.to,
       params.pageSize,
       params.endpointId,
       params.agentProduct,
@@ -249,6 +305,8 @@ export function useSessionPage(params: SessionQuery): SessionPageState {
     () => sessionPageQueryKey({ params, asOf, revision, page }),
     [
       params.range,
+      params.from,
+      params.to,
       params.pageSize,
       asOf,
       revision,
@@ -267,16 +325,20 @@ export function useSessionPage(params: SessionQuery): SessionPageState {
     queryKey,
     queryFn: async ({ signal }) => {
       // 首屏只发送 from，由后端把 to 默认为快照 as_of；后续页复用同一个
-      // from 和 as_of，保证所有页的时间窗口完全一致。
+      // from 和 as_of，保证所有页的时间窗口完全一致。自定义时间范围
+      // （from/to）由调用方指定，快照仍按首屏 from 固定。
       const window = rangeToWindow(params.range);
       const from =
-        windowFrom ?? firstPageWindowFrom(params.range, window.from);
+        windowFrom ??
+        params.from ??
+        firstPageWindowFrom(params.range, window.from);
       requestFromRef.current = from;
       const request: SessionPageParams = {
         page,
         page_size: params.pageSize,
         as_of: asOf,
         from,
+        to: params.to,
         ...toWireFilters(params),
       };
       return listSessionPage(request, signal);
@@ -295,10 +357,7 @@ export function useSessionPage(params: SessionQuery): SessionPageState {
     // 优先使用服务端回显的窗口下界；缺失时沿用本次实际发送的 from。
     const snapshotFrom = data.range?.from ?? requestFromRef.current;
     if (!snapshotFrom) return;
-    if (
-      snapshot?.asOf === data.as_of &&
-      snapshot.signature === signature
-    ) {
+    if (snapshot?.asOf === data.as_of && snapshot.signature === signature) {
       // 快照已经固定；后续页即使回显不同的 range.from 也不改窗口。
       return;
     }

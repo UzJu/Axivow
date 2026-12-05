@@ -7,8 +7,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/identity"
+	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/policy"
 )
 
@@ -75,6 +77,20 @@ func (f *fakeEgressPolicyStore) Rollback(_ context.Context, _, _ string, toRevis
 	return f.UpsertRevision(context.Background(), "", f.pol.ID, next, target.PolicyYAML, target.Hash)
 }
 
+// fakeEgressReadinessInventory implements the optional readiness interface on
+// top of a nil inventory.Store; every other inventory call panics, so the test
+// also proves the handler only needs the aggregate here.
+type fakeEgressReadinessInventory struct {
+	inventory.Store
+	readiness inventory.EndpointEgressReadiness
+	calls     int
+}
+
+func (f *fakeEgressReadinessInventory) CountEndpointEgressReadiness(_ context.Context, _ string) (inventory.EndpointEgressReadiness, error) {
+	f.calls++
+	return f.readiness, nil
+}
+
 func egressRequest(method, target, body, role string) *http.Request {
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
 	return req.WithContext(withPrincipal(req.Context(), principal{
@@ -133,6 +149,7 @@ func TestGetEgressPolicyExposesPublishedRevision(t *testing.T) {
 		published: &policy.Revision{
 			PolicyID: "eg-1", Revision: 3, PolicyYAML: yamlText,
 			Hash: "pub3", Status: policy.StatusBlockPublished,
+			CreatedAt: time.Date(2026, 12, 5, 9, 57, 21, 0, time.UTC),
 		},
 	}
 	s := &server{policies: store}
@@ -161,6 +178,54 @@ func TestGetEgressPolicyExposesPublishedRevision(t *testing.T) {
 	}
 	if resp.Published.YAML == "" {
 		t.Fatal("已发布文档缺少规范化 YAML")
+	}
+	if !resp.Published.PublishedAt.Equal(time.Date(2026, 12, 5, 9, 57, 21, 0, time.UTC)) {
+		t.Fatalf("已发布时间 = %v", resp.Published.PublishedAt)
+	}
+}
+
+// TestGetEgressPolicyExposesDeliveryReadiness 验证控制台能拿到终端可接收
+// 出口策略的能力分布；发布成功不等于已下发，页面必须能说明被扣留的原因。
+func TestGetEgressPolicyExposesDeliveryReadiness(t *testing.T) {
+	doc := egressTestPolicy()
+	yamlText, err := policy.RenderEgressPolicy(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &fakeEgressPolicyStore{
+		pol: policy.Policy{
+			ID: "eg-1", Category: policy.CategoryEgress,
+			Status: policy.StatusBlockPublished, Mode: policy.ModeBlock,
+			CurrentRevision: 6,
+		},
+		revisions: map[int]policy.Revision{
+			6: {PolicyID: "eg-1", Revision: 6, PolicyYAML: yamlText, Hash: "rev6"},
+		},
+	}
+	inventoryFake := &fakeEgressReadinessInventory{
+		readiness: inventory.EndpointEgressReadiness{
+			Total: 3, Supported: 0, PendingReview: 2, Unsupported: 1,
+		},
+	}
+	s := &server{policies: store, inventory: inventoryFake}
+	rec := httptest.NewRecorder()
+	s.handleGetEgressPolicy(rec, egressRequest(http.MethodGet, "/api/v1/egress-policy", "", identity.RoleViewer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp egressPolicyResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if inventoryFake.calls != 1 {
+		t.Fatalf("readiness calls = %d", inventoryFake.calls)
+	}
+	if resp.DeliveryReadiness == nil {
+		t.Fatal("缺少 delivery_readiness")
+	}
+	want := inventory.EndpointEgressReadiness{Total: 3, Supported: 0, PendingReview: 2, Unsupported: 1}
+	if *resp.DeliveryReadiness != want {
+		t.Fatalf("delivery_readiness = %+v, want %+v", *resp.DeliveryReadiness, want)
 	}
 }
 

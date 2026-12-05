@@ -10,7 +10,7 @@ import {
   StopOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
-import { Link } from '@umijs/max';
+import { getIntl, Link, useIntl } from '@umijs/max';
 import {
   Alert,
   App,
@@ -139,7 +139,11 @@ function coverageLabel(
   state: string | undefined,
   metadata?: DetectionMetadata,
 ) {
-  if (!state) return '未上报';
+  if (!state)
+    return getIntl().formatMessage({
+      id: 'pages.runtime.findings.notReported',
+      defaultMessage: '未上报',
+    });
   return optionLabel(metadata?.coverage_states, state);
 }
 
@@ -151,8 +155,16 @@ function coverageIcon(state?: string) {
 
 /** 会话列用内部 Session UUID 下钻，与 trace 路由保持一致。 */
 function SessionCell({ sessionId }: { sessionId?: string }) {
+  const intl = useIntl();
   if (!sessionId) {
-    return <Typography.Text type="secondary">未关联</Typography.Text>;
+    return (
+      <Typography.Text type="secondary">
+        {intl.formatMessage({
+          id: 'pages.runtime.findings.unlinked',
+          defaultMessage: '未关联',
+        })}
+      </Typography.Text>
+    );
   }
   return (
     <Tooltip title={sessionId}>
@@ -167,7 +179,7 @@ export default function DetectionFindings({
   sessionId,
   canRead = true,
   canTriage = false,
-  title = 'AI 语义检测结论',
+  title,
   maxRows,
   global = false,
   filters,
@@ -177,6 +189,13 @@ export default function DetectionFindings({
   onLoaded,
   bare = false,
 }: Props) {
+  const intl = useIntl();
+  const resolvedTitle =
+    title ??
+    intl.formatMessage({
+      id: 'pages.runtime.findings.defaultTitle',
+      defaultMessage: 'AI 语义检测结论',
+    });
   const { message } = App.useApp();
   const [items, setItems] = useState<RuntimeDetectionFinding[]>([]);
   const [loading, setLoading] = useState(false);
@@ -238,12 +257,29 @@ export default function DetectionFindings({
         });
       } catch (cause) {
         if (id !== requestId.current) return;
-        setError(cause instanceof Error ? cause.message : '读取检测结论失败');
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : intl.formatMessage({
+                id: 'pages.runtime.findings.loadFailed',
+                defaultMessage: '读取检测结论失败',
+              }),
+        );
       } finally {
         if (id === requestId.current) setLoading(false);
       }
     },
-    [applyItems, canRead, filters, global, onLoaded, page, pageSize, sessionId],
+    [
+      applyItems,
+      canRead,
+      filters,
+      global,
+      intl,
+      onLoaded,
+      page,
+      pageSize,
+      sessionId,
+    ],
   );
 
   useEffect(() => {
@@ -272,9 +308,26 @@ export default function DetectionFindings({
       setActive((prev) =>
         prev?.detection_id === updated.detection_id ? updated : prev,
       );
-      message.success(status === 'confirmed' ? '已标记确认' : '已标记误报');
+      message.success(
+        status === 'confirmed'
+          ? intl.formatMessage({
+              id: 'pages.runtime.findings.markedConfirmed',
+              defaultMessage: '已标记确认',
+            })
+          : intl.formatMessage({
+              id: 'pages.runtime.findings.markedFalsePositive',
+              defaultMessage: '已标记误报',
+            }),
+      );
     } catch (cause) {
-      message.error(cause instanceof Error ? cause.message : '处置失败');
+      message.error(
+        cause instanceof Error
+          ? cause.message
+          : intl.formatMessage({
+              id: 'pages.runtime.findings.triageFailed',
+              defaultMessage: '处置失败',
+            }),
+      );
     }
   };
 
@@ -284,8 +337,13 @@ export default function DetectionFindings({
 
   if (!global && !sessionId) {
     return (
-      <Card title={title} size="small">
-        <Empty description="当前范围没有可用的运行时会话 ID" />
+      <Card title={resolvedTitle} size="small">
+        <Empty
+          description={intl.formatMessage({
+            id: 'pages.runtime.findings.noSession',
+            defaultMessage: '当前范围没有可用的运行时会话 ID',
+          })}
+        />
       </Card>
     );
   }
@@ -293,7 +351,10 @@ export default function DetectionFindings({
   const triageColumn = canTriage
     ? [
         {
-          title: '处置',
+          title: intl.formatMessage({
+            id: 'pages.runtime.findings.column.disposition',
+            defaultMessage: '处置',
+          }),
           width: 100,
           render: (_: unknown, finding: RuntimeDetectionFinding) => (
             <Space size={0}>
@@ -303,7 +364,10 @@ export default function DetectionFindings({
                 disabled={finding.status === 'confirmed'}
                 onClick={() => void triage(finding, 'confirmed')}
               >
-                确认
+                {intl.formatMessage({
+                  id: 'pages.runtime.findings.action.confirm',
+                  defaultMessage: '确认',
+                })}
               </Button>
               <Button
                 type="link"
@@ -311,7 +375,10 @@ export default function DetectionFindings({
                 disabled={finding.status === 'false_positive'}
                 onClick={() => void triage(finding, 'false_positive')}
               >
-                误报
+                {intl.formatMessage({
+                  id: 'pages.runtime.findings.action.falsePositive',
+                  defaultMessage: '误报',
+                })}
               </Button>
             </Space>
           ),
@@ -320,7 +387,10 @@ export default function DetectionFindings({
     : [];
 
   const nameColumn = {
-    title: '检测名称',
+    title: intl.formatMessage({
+      id: 'pages.runtime.findings.column.detectionName',
+      defaultMessage: '检测名称',
+    }),
     dataIndex: 'detection_name',
     width: 200,
     render: (_: unknown, finding: RuntimeDetectionFinding) => {
@@ -331,7 +401,13 @@ export default function DetectionFindings({
           <Tooltip title={name}>
             <Typography.Link
               ellipsis
-              aria-label={`查看 ${name} 详情`}
+              aria-label={intl.formatMessage(
+                {
+                  id: 'pages.runtime.findings.viewDetailAria',
+                  defaultMessage: '查看 {name} 详情',
+                },
+                { name },
+              )}
               onClick={() => setActive(finding)}
             >
               {name}
@@ -346,21 +422,30 @@ export default function DetectionFindings({
   };
 
   const verdictColumn = {
-    title: '结论',
+    title: intl.formatMessage({
+      id: 'pages.runtime.findings.column.verdict',
+      defaultMessage: '结论',
+    }),
     dataIndex: 'verdict',
     width: 96,
     render: (value: string) => <VerdictTag value={value} metadata={metadata} />,
   };
 
   const statusColumn = {
-    title: '状态',
+    title: intl.formatMessage({
+      id: 'pages.runtime.findings.column.status',
+      defaultMessage: '状态',
+    }),
     dataIndex: 'status',
     width: 120,
     render: (value: string) => <StatusTag value={value} metadata={metadata} />,
   };
 
   const riskColumn = {
-    title: '风险',
+    title: intl.formatMessage({
+      id: 'pages.runtime.findings.column.risk',
+      defaultMessage: '风险',
+    }),
     dataIndex: 'risk_score',
     width: 80,
     render: (value: number, finding: RuntimeDetectionFinding) => (
@@ -374,7 +459,10 @@ export default function DetectionFindings({
   };
 
   const coverageColumn = {
-    title: '覆盖',
+    title: intl.formatMessage({
+      id: 'pages.runtime.findings.column.coverage',
+      defaultMessage: '覆盖',
+    }),
     width: 100,
     render: (_: unknown, finding: RuntimeDetectionFinding) => {
       const state = finding.coverage?.state;
@@ -383,8 +471,24 @@ export default function DetectionFindings({
         <Tooltip
           title={
             missing > 0
-              ? `缺失字段：${finding.coverage?.missing?.join('、')}`
-              : '未上报缺失字段'
+              ? intl.formatMessage(
+                  {
+                    id: 'pages.runtime.findings.missingFields',
+                    defaultMessage: '缺失字段：{fields}',
+                  },
+                  {
+                    fields: finding.coverage?.missing?.join(
+                      intl.formatMessage({
+                        id: 'pages.runtime.findings.listSeparator',
+                        defaultMessage: '、',
+                      }),
+                    ),
+                  },
+                )
+              : intl.formatMessage({
+                  id: 'pages.runtime.findings.noMissingFields',
+                  defaultMessage: '未上报缺失字段',
+                })
           }
         >
           <Tag
@@ -399,26 +503,38 @@ export default function DetectionFindings({
   };
 
   const recentColumn = {
-    title: '最近',
+    title: intl.formatMessage({
+      id: 'pages.runtime.findings.column.recent',
+      defaultMessage: '最近',
+    }),
     dataIndex: 'last_seen',
     width: 130,
     render: (value: string) => formatAlertTime(value),
   };
 
   const sessionColumn = {
-    title: '会话',
+    title: intl.formatMessage({
+      id: 'pages.runtime.findings.column.session',
+      defaultMessage: '会话',
+    }),
     dataIndex: 'session_id',
     width: 100,
     render: (value: string) => <SessionCell sessionId={value} />,
   };
 
   const detailColumn = {
-    title: '详情',
+    title: intl.formatMessage({
+      id: 'pages.runtime.findings.column.detail',
+      defaultMessage: '详情',
+    }),
     key: 'detail',
     width: 70,
     render: (_: unknown, finding: RuntimeDetectionFinding) => (
       <Button type="link" size="small" onClick={() => setActive(finding)}>
-        详情
+        {intl.formatMessage({
+          id: 'pages.runtime.findings.column.detail',
+          defaultMessage: '详情',
+        })}
       </Button>
     ),
   };
@@ -428,7 +544,10 @@ export default function DetectionFindings({
         nameColumn,
         verdictColumn,
         {
-          title: '严重度',
+          title: intl.formatMessage({
+            id: 'pages.runtime.findings.column.severity',
+            defaultMessage: '严重度',
+          }),
           dataIndex: 'severity',
           width: 80,
           render: (value: string) => {
@@ -450,10 +569,19 @@ export default function DetectionFindings({
         statusColumn,
         riskColumn,
         {
-          title: '证据',
+          title: intl.formatMessage({
+            id: 'pages.runtime.findings.column.evidence',
+            defaultMessage: '证据',
+          }),
           width: 70,
           render: (_: unknown, finding: RuntimeDetectionFinding) =>
-            `${evidenceCount(finding)} 条`,
+            intl.formatMessage(
+              {
+                id: 'pages.runtime.findings.evidenceCount',
+                defaultMessage: '{count} 条',
+              },
+              { count: evidenceCount(finding) },
+            ),
         },
         recentColumn,
         detailColumn,
@@ -482,7 +610,16 @@ export default function DetectionFindings({
               showSizeChanger: true,
               pageSizeOptions: [10, 20, 50],
               showTotal:
-                total === undefined ? undefined : (value) => `共 ${value} 条`,
+                total === undefined
+                  ? undefined
+                  : (value) =>
+                      intl.formatMessage(
+                        {
+                          id: 'pages.runtime.findings.total',
+                          defaultMessage: '共 {total} 条',
+                        },
+                        { total: value },
+                      ),
               onChange: (nextPage, nextSize) => {
                 onPageChange?.(nextSize !== pageSize ? 1 : nextPage, nextSize);
               },
@@ -493,7 +630,15 @@ export default function DetectionFindings({
         emptyText: (
           <Empty
             description={
-              global ? '没有符合筛选条件的检测结论。' : '尚无家族级检测结论'
+              global
+                ? intl.formatMessage({
+                    id: 'pages.runtime.findings.emptyFiltered',
+                    defaultMessage: '没有符合筛选条件的检测结论。',
+                  })
+                : intl.formatMessage({
+                    id: 'pages.runtime.findings.empty',
+                    defaultMessage: '尚无家族级检测结论',
+                  })
             }
           />
         ),
@@ -512,7 +657,10 @@ export default function DetectionFindings({
           style={{ marginBottom: 12 }}
           action={
             <Button size="small" onClick={() => void load(false)}>
-              重试
+              {intl.formatMessage({
+                id: 'pages.runtime.findings.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
@@ -521,7 +669,15 @@ export default function DetectionFindings({
       {global && cursorMode ? (
         <Flex justify="center" style={{ marginTop: 12 }}>
           <Button onClick={() => void load(true)} loading={loading}>
-            {nextCursor ? '加载更多' : '已加载全部'}
+            {nextCursor
+              ? intl.formatMessage({
+                  id: 'pages.runtime.findings.loadMore',
+                  defaultMessage: '加载更多',
+                })
+              : intl.formatMessage({
+                  id: 'pages.runtime.findings.allLoaded',
+                  defaultMessage: '已加载全部',
+                })}
           </Button>
         </Flex>
       ) : null}
@@ -541,7 +697,7 @@ export default function DetectionFindings({
 
   return (
     <Card
-      title={title}
+      title={resolvedTitle}
       size="small"
       extra={
         <Button
@@ -549,7 +705,10 @@ export default function DetectionFindings({
           size="small"
           onClick={() => void load(false)}
         >
-          刷新
+          {intl.formatMessage({
+            id: 'pages.runtime.findings.refresh',
+            defaultMessage: '刷新',
+          })}
         </Button>
       }
     >
@@ -580,6 +739,7 @@ function FindingDetailDrawer({
   onClose,
   onTriage,
 }: FindingDetailDrawerProps) {
+  const intl = useIntl();
   const { token } = theme.useToken();
   const missing = finding?.coverage?.missing ?? [];
   const truncation = finding?.coverage?.truncation_reasons ?? [];
@@ -587,7 +747,10 @@ function FindingDetailDrawer({
   const severity = finding ? severityMeta(finding.severity) : undefined;
   const name = finding
     ? finding.detection_name || finding.family_label || finding.family
-    : '检测结论详情';
+    : intl.formatMessage({
+        id: 'pages.runtime.findings.detailTitle',
+        defaultMessage: '检测结论详情',
+      });
 
   return (
     <Drawer
@@ -614,14 +777,20 @@ function FindingDetailDrawer({
               disabled={finding.status === 'false_positive'}
               onClick={() => onTriage(finding, 'false_positive')}
             >
-              标记误报
+              {intl.formatMessage({
+                id: 'pages.runtime.findings.markFalsePositive',
+                defaultMessage: '标记误报',
+              })}
             </Button>
             <Button
               type="primary"
               disabled={finding.status === 'confirmed'}
               onClick={() => onTriage(finding, 'confirmed')}
             >
-              确认结论
+              {intl.formatMessage({
+                id: 'pages.runtime.findings.confirmVerdict',
+                defaultMessage: '确认结论',
+              })}
             </Button>
           </Flex>
         ) : null
@@ -644,37 +813,58 @@ function FindingDetailDrawer({
             items={[
               {
                 key: 'risk',
-                label: '风险分',
+                label: intl.formatMessage({
+                  id: 'pages.runtime.findings.riskScore',
+                  defaultMessage: '风险分',
+                }),
                 children: `${finding.risk_score} / 100`,
               },
               {
                 key: 'confidence',
-                label: '模型置信度',
+                label: intl.formatMessage({
+                  id: 'pages.runtime.findings.modelConfidence',
+                  defaultMessage: '模型置信度',
+                }),
                 children: `${Math.round((finding.confidence ?? 0) * 100)}%`,
               },
               {
                 key: 'coverage',
-                label: '覆盖',
+                label: intl.formatMessage({
+                  id: 'pages.runtime.findings.coverage',
+                  defaultMessage: '覆盖',
+                }),
                 children: coverageLabel(finding.coverage?.state, metadata),
               },
               {
                 key: 'version',
-                label: '检测版本',
+                label: intl.formatMessage({
+                  id: 'pages.runtime.findings.detectionVersion',
+                  defaultMessage: '检测版本',
+                }),
                 children: `v${finding.version}`,
               },
               {
                 key: 'first',
-                label: '首次发现',
+                label: intl.formatMessage({
+                  id: 'pages.runtime.findings.firstSeen',
+                  defaultMessage: '首次发现',
+                }),
                 children: formatAlertTime(finding.first_seen),
               },
               {
                 key: 'last',
-                label: '最近发现',
+                label: intl.formatMessage({
+                  id: 'pages.runtime.findings.lastSeen',
+                  defaultMessage: '最近发现',
+                }),
                 children: formatAlertTime(finding.last_seen),
               },
               {
                 key: 'session',
-                label: '会话',
+                label: intl.formatMessage({
+                  id: 'pages.runtime.findings.session',
+                  defaultMessage: '会话',
+                }),
                 span: 2,
                 children: <SessionCell sessionId={finding.session_id} />,
               },
@@ -683,7 +873,12 @@ function FindingDetailDrawer({
 
           {finding.summary ? (
             <div>
-              <Typography.Text strong>研判摘要</Typography.Text>
+              <Typography.Text strong>
+                {intl.formatMessage({
+                  id: 'pages.runtime.findings.summary',
+                  defaultMessage: '研判摘要',
+                })}
+              </Typography.Text>
               <Typography.Paragraph style={{ margin: '6px 0 0' }}>
                 {finding.summary}
               </Typography.Paragraph>
@@ -692,7 +887,12 @@ function FindingDetailDrawer({
 
           {finding.rationale ? (
             <div>
-              <Typography.Text strong>判定理由</Typography.Text>
+              <Typography.Text strong>
+                {intl.formatMessage({
+                  id: 'pages.runtime.findings.rationale',
+                  defaultMessage: '判定理由',
+                })}
+              </Typography.Text>
               <Typography.Paragraph
                 type="secondary"
                 style={{ margin: '6px 0 0' }}
@@ -704,7 +904,12 @@ function FindingDetailDrawer({
 
           {missing.length || truncation.length || missingContext.length ? (
             <div>
-              <Typography.Text strong>覆盖缺口</Typography.Text>
+              <Typography.Text strong>
+                {intl.formatMessage({
+                  id: 'pages.runtime.findings.coverageGaps',
+                  defaultMessage: '覆盖缺口',
+                })}
+              </Typography.Text>
               <Flex vertical gap={8} style={{ marginTop: 8 }}>
                 {missing.length ? (
                   <Collapse
@@ -715,7 +920,13 @@ function FindingDetailDrawer({
                     items={[
                       {
                         key: 'missing',
-                        label: `缺失字段（${missing.length}）`,
+                        label: intl.formatMessage(
+                          {
+                            id: 'pages.runtime.findings.missingFieldsTitle',
+                            defaultMessage: '缺失字段（{count}）',
+                          },
+                          { count: missing.length },
+                        ),
                         children: (
                           <Flex gap={4} wrap>
                             {missing.map((field) => (
@@ -732,7 +943,10 @@ function FindingDetailDrawer({
                 {truncation.length ? (
                   <Flex gap={4} wrap align="center">
                     <Typography.Text type="secondary">
-                      截断原因：
+                      {intl.formatMessage({
+                        id: 'pages.runtime.findings.truncationReasons',
+                        defaultMessage: '截断原因：',
+                      })}
                     </Typography.Text>
                     {truncation.map((reason) => (
                       <Tag key={reason}>{reason}</Tag>
@@ -742,7 +956,10 @@ function FindingDetailDrawer({
                 {missingContext.length ? (
                   <Flex gap={4} wrap align="center">
                     <Typography.Text type="secondary">
-                      缺失上下文：
+                      {intl.formatMessage({
+                        id: 'pages.runtime.findings.missingContext',
+                        defaultMessage: '缺失上下文：',
+                      })}
                     </Typography.Text>
                     {missingContext.map((item) => (
                       <Tag key={item} color="volcano">
@@ -756,12 +973,21 @@ function FindingDetailDrawer({
           ) : null}
 
           <div>
-            <Typography.Text strong>原始证据</Typography.Text>
+            <Typography.Text strong>
+              {intl.formatMessage({
+                id: 'pages.runtime.findings.rawEvidence',
+                defaultMessage: '原始证据',
+              })}
+            </Typography.Text>
             <Typography.Paragraph
               type="secondary"
               style={{ margin: '2px 0 8px', fontSize: 12 }}
             >
-              来自运行时事件的原始文本，属于不可信内容，仅用于核对。
+              {intl.formatMessage({
+                id: 'pages.runtime.findings.rawEvidenceNote',
+                defaultMessage:
+                  '来自运行时事件的原始文本，属于不可信内容，仅用于核对。',
+              })}
             </Typography.Paragraph>
             {finding.evidence?.length ? (
               <Flex vertical gap={8}>
@@ -800,7 +1026,10 @@ function FindingDetailDrawer({
               </Flex>
             ) : (
               <Typography.Text type="secondary">
-                没有可引用的原始证据。
+                {intl.formatMessage({
+                  id: 'pages.runtime.findings.noEvidence',
+                  defaultMessage: '没有可引用的原始证据。',
+                })}
               </Typography.Text>
             )}
           </div>

@@ -1,4 +1,38 @@
 import type { ReactNode } from 'react';
+
+// 组件测试默认按中文 defaultMessage 渲染，与线上默认 locale 一致。
+type MessageDescriptor = { id: string; defaultMessage?: string };
+type MessageValues = Record<string, string | number>;
+
+function formatMessage(
+  descriptor: MessageDescriptor,
+  values?: MessageValues,
+): string {
+  let text = descriptor.defaultMessage ?? descriptor.id;
+  if (values) {
+    for (const [key, value] of Object.entries(values)) {
+      text = text.replaceAll(`{${key}}`, String(value));
+    }
+  }
+  return text;
+}
+
+const intl = { formatMessage };
+
+export function useIntl() {
+  return intl;
+}
+export function getIntl() {
+  return intl;
+}
+export function getLocale() {
+  return 'zh-CN';
+}
+export function setLocale() {}
+export function getAllLocales() {
+  return ['zh-CN', 'en-US'];
+}
+
 export function Link({ to, children }: { to: string; children: ReactNode }) {
   return <a href={to}>{children}</a>;
 }

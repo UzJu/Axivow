@@ -5,6 +5,7 @@ import {
   StopOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
+import { getIntl, useIntl } from '@umijs/max';
 import {
   Alert,
   Button,
@@ -55,6 +56,8 @@ type Props = {
   rules: EgressRule[];
   baselineRules: EgressRule[];
   canDraft: boolean;
+  /** Publish time of the current revision; older evidence is labeled stale. */
+  publishedAt?: string;
   onClose: () => void;
   onAddRule: (entry: ModelAddressEntry) => void;
   onEditRule: (rule: EgressRule) => void;
@@ -104,7 +107,12 @@ const EMPTY_EVIDENCE: EvidenceState = {
 };
 
 function layerSummary(egress?: ModelAddressEndpointEvidence) {
-  if (!egress || egress.enforcement.length === 0) return '无层状态';
+  if (!egress || egress.enforcement.length === 0) {
+    return getIntl().formatMessage({
+      id: 'pages.protection.modelAccess.addressDrawer.noLayerState',
+      defaultMessage: '无层状态',
+    });
+  }
   return egress.enforcement
     .filter((layer) => layer.layer)
     .map(
@@ -116,27 +124,127 @@ function layerSummary(egress?: ModelAddressEndpointEvidence) {
     .join('\n');
 }
 
+function egressCapabilityText(egress?: ModelAddressEndpointEvidence) {
+  if (!egress) return '';
+  const intl = getIntl();
+  const state = (egress.egress_capability_state ?? '').toLowerCase();
+  const label =
+    state === 'supported'
+      ? intl.formatMessage({
+          id: 'pages.protection.modelAccess.addressDrawer.capability.supported',
+          defaultMessage: '可接收出口策略',
+        })
+      : state === 'unsupported' ||
+          state === 'permission_denied' ||
+          state === 'failed'
+        ? intl.formatMessage({
+            id: 'pages.protection.modelAccess.addressDrawer.capability.unsupported',
+            defaultMessage: '不支持出口策略',
+          })
+        : state === ''
+          ? intl.formatMessage({
+              id: 'pages.protection.modelAccess.addressDrawer.capability.notReported',
+              defaultMessage: '未上报出口能力',
+            })
+          : intl.formatMessage({
+              id: 'pages.protection.modelAccess.addressDrawer.capability.pendingReview',
+              defaultMessage: '待验证',
+            });
+  const reasonSuffix = egress.egress_capability_reason
+    ? intl.formatMessage(
+        {
+          id: 'pages.protection.modelAccess.addressDrawer.capabilityReason',
+          defaultMessage: '（{reason}）',
+        },
+        { reason: egress.egress_capability_reason },
+      )
+    : '';
+  return intl.formatMessage(
+    {
+      id: 'pages.protection.modelAccess.addressDrawer.capability',
+      defaultMessage: '终端接收能力：{label}',
+    },
+    { label: `${label}${reasonSuffix}` },
+  );
+}
+
+function evidencePredatesPublish(
+  egress: ModelAddressEndpointEvidence | undefined,
+  publishedAt?: string,
+) {
+  if (!egress?.observed_at || !publishedAt) return false;
+  const observed = Date.parse(egress.observed_at);
+  const published = Date.parse(publishedAt);
+  if (Number.isNaN(observed) || Number.isNaN(published)) return false;
+  return observed < published;
+}
+
 function observationDelivery(
   egress?: ModelAddressEndpointEvidence,
+  publishedAt?: string,
 ): StatusInfo {
+  const intl = getIntl();
   if (!egress) {
     return {
       key: 'none',
-      label: '无出口证据',
+      label: intl.formatMessage({
+        id: 'pages.protection.modelAccess.addressDrawer.noEgressEvidence',
+        defaultMessage: '无出口证据',
+      }),
       color: 'default',
-      detail: '终端尚未上报该地址的出口状态。',
+      detail: intl.formatMessage({
+        id: 'pages.protection.modelAccess.addressDrawer.noEgressEvidenceDetail',
+        defaultMessage: '终端尚未上报该地址的出口状态。',
+      }),
     };
   }
   const layers = layerSummary(egress);
+  const capability = egressCapabilityText(egress);
+  const stale = evidencePredatesPublish(egress, publishedAt)
+    ? intl.formatMessage(
+        {
+          id: 'pages.protection.modelAccess.addressDrawer.staleDetail',
+          defaultMessage: '该证据早于当前发布修订（{time}）。',
+        },
+        { time: formatTimestamp(egress.observed_at) },
+      )
+    : '';
   if (egress.delivery_state === 'withheld') {
+    const capabilityNote =
+      (egress.egress_capability_state ?? '').toLowerCase() === 'supported'
+        ? ''
+        : intl.formatMessage({
+            id: 'pages.protection.modelAccess.delivery.noEgressCapability',
+            defaultMessage: '终端未声明出口能力',
+          });
     return {
       key: 'withheld',
-      label: '未下发',
+      label: intl.formatMessage({
+        id: 'pages.protection.modelAccess.deliveryState.withheld',
+        defaultMessage: '未下发',
+      }),
       color: 'default',
+      note:
+        capabilityNote ||
+        (stale
+          ? intl.formatMessage({
+              id: 'pages.protection.modelAccess.delivery.staleNote',
+              defaultMessage: '证据早于当前发布',
+            })
+          : undefined),
       detail: [
         egress.policy_source === 'none'
-          ? '终端尚未收到平台出口策略；可能未声明 policy:egress:v1 或执行层未验证。'
-          : '平台策略被扣留在投递层。',
+          ? intl.formatMessage({
+              id: 'pages.protection.modelAccess.addressDrawer.noPolicySource',
+              defaultMessage:
+                '终端尚未收到平台出口策略：投递层没有把 egress 段放进该终端的策略包。',
+            })
+          : intl.formatMessage({
+              id: 'pages.protection.modelAccess.addressDrawer.withheldByDelivery',
+              defaultMessage: '平台策略被扣留在投递层。',
+            }),
+        capability,
+        stale,
         layers,
       ]
         .filter(Boolean)
@@ -146,30 +254,59 @@ function observationDelivery(
   if (egress.delivery_state === 'delivered') {
     return {
       key: 'delivered',
-      label: '已下发',
+      label: intl.formatMessage({
+        id: 'pages.protection.modelAccess.deliveryState.delivered',
+        defaultMessage: '已下发',
+      }),
       color: 'processing',
-      detail: ['终端已收到策略；已下发不代表已阻断。', layers]
+      note: stale
+        ? intl.formatMessage({
+            id: 'pages.protection.modelAccess.delivery.staleNote',
+            defaultMessage: '证据早于当前发布',
+          })
+        : undefined,
+      detail: [
+        intl.formatMessage({
+          id: 'pages.protection.modelAccess.addressDrawer.deliveredDetail',
+          defaultMessage: '终端已收到策略；已下发不代表已阻断。',
+        }),
+        capability,
+        stale,
+        layers,
+      ]
         .filter(Boolean)
         .join('\n'),
     };
   }
   return {
     key: 'n/a',
-    label: deliveryStateLabels[egress.delivery_state] ?? '状态未知',
+    label:
+      deliveryStateLabels[egress.delivery_state] ??
+      intl.formatMessage({
+        id: 'pages.protection.modelAccess.endpointStatus.unknown',
+        defaultMessage: '状态未知',
+      }),
     color: 'default',
-    detail: layers,
+    detail: [capability, stale, layers].filter(Boolean).join('\n'),
   };
 }
 
 function observationExecution(
   egress?: ModelAddressEndpointEvidence,
 ): StatusInfo {
+  const intl = getIntl();
   if (!egress) {
     return {
       key: 'none',
-      label: '无执行证据',
+      label: intl.formatMessage({
+        id: 'pages.protection.modelAccess.addressDrawer.noExecutionEvidence',
+        defaultMessage: '无执行证据',
+      }),
       color: 'default',
-      detail: '没有终端执行层记录。',
+      detail: intl.formatMessage({
+        id: 'pages.protection.modelAccess.addressDrawer.noExecutionEvidenceDetail',
+        defaultMessage: '没有终端执行层记录。',
+      }),
     };
   }
   const applied = egress.enforcement.some(
@@ -178,43 +315,125 @@ function observationExecution(
   const observed = egress.observed?.state
     ? `${observedLabels[egress.observed.state] ?? egress.observed.state}${
         egress.observed.evidence_source
-          ? ` · 来源 ${egress.observed.evidence_source}`
+          ? intl.formatMessage(
+              {
+                id: 'pages.protection.modelAccess.addressDrawer.evidenceSource',
+                defaultMessage: ' · 来源 {source}',
+              },
+              { source: egress.observed.evidence_source },
+            )
           : ''
       }`
     : '';
   const at = formatTimestamp(egress.observed_at);
+  const unknown = intl.formatMessage({
+    id: 'pages.protection.modelAccess.addressDrawer.unknown',
+    defaultMessage: '未知',
+  });
   const detail = [
-    `预期动作：${egress.expectation || '未知'}；生效动作：${
-      egress.effective_action || '未知'
-    }`,
+    intl.formatMessage(
+      {
+        id: 'pages.protection.modelAccess.addressDrawer.actions',
+        defaultMessage: '预期动作：{expected}；生效动作：{effective}',
+      },
+      {
+        expected: egress.expectation || unknown,
+        effective: egress.effective_action || unknown,
+      },
+    ),
     layerSummary(egress),
-    observed ? `最近观测：${observed}${at ? ` · ${at}` : ''}` : '',
-    ...(egress.drift?.length ? [`漂移：${egress.drift.join('、')}`] : []),
+    observed
+      ? intl.formatMessage(
+          {
+            id: 'pages.protection.modelAccess.addressDrawer.observedWithTime',
+            defaultMessage: '最近观测：{observed}{time}',
+          },
+          { observed, time: at ? ` · ${at}` : '' },
+        )
+      : '',
+    ...(egress.drift?.length
+      ? [
+          intl.formatMessage(
+            {
+              id: 'pages.protection.modelAccess.addressDrawer.drift',
+              defaultMessage: '漂移：{items}',
+            },
+            { items: egress.drift.join('、') },
+          ),
+        ]
+      : []),
   ]
     .filter(Boolean)
     .join('\n');
   if (egress.delivery_state === 'withheld') {
     return {
       key: 'none',
-      label: '暂无执行证据',
+      label: intl.formatMessage({
+        id: 'pages.protection.modelAccess.execution.noEvidence',
+        defaultMessage: '暂无执行证据',
+      }),
       color: 'default',
-      detail: ['策略未下发，探测结果不能视为放行或阻断结论。', detail].join(
-        '\n',
-      ),
+      detail: [
+        intl.formatMessage({
+          id: 'pages.protection.modelAccess.addressDrawer.withheldProbeNotice',
+          defaultMessage: '策略未下发，探测结果不能视为放行或阻断结论。',
+        }),
+        detail,
+      ].join('\n'),
     };
   }
   if (egress.expectation === 'block' || egress.effective_action === 'block') {
     return applied
-      ? { key: 'blocked', label: '已阻断', color: 'success', detail }
-      : { key: 'unenforced', label: '未生效', color: 'error', detail };
+      ? {
+          key: 'blocked',
+          label: intl.formatMessage({
+            id: 'pages.protection.modelAccess.addressDrawer.blocked',
+            defaultMessage: '已阻断',
+          }),
+          color: 'success',
+          detail,
+        }
+      : {
+          key: 'unenforced',
+          label: intl.formatMessage({
+            id: 'pages.protection.modelAccess.execution.unenforced',
+            defaultMessage: '未生效',
+          }),
+          color: 'error',
+          detail,
+        };
   }
   if (egress.expectation === 'observe') {
-    return { key: 'observe', label: '仅观察', color: 'processing', detail };
+    return {
+      key: 'observe',
+      label: intl.formatMessage({
+        id: 'pages.protection.modelAccess.execution.observeOnly',
+        defaultMessage: '仅观察',
+      }),
+      color: 'processing',
+      detail,
+    };
   }
   if (egress.expectation === 'allow') {
-    return { key: 'allowed', label: '允许', color: 'default', detail };
+    return {
+      key: 'allowed',
+      label: intl.formatMessage({
+        id: 'pages.protection.modelAccess.action.allow',
+        defaultMessage: '允许',
+      }),
+      color: 'default',
+      detail,
+    };
   }
-  return { key: 'none', label: '状态未知', color: 'default', detail };
+  return {
+    key: 'none',
+    label: intl.formatMessage({
+      id: 'pages.protection.modelAccess.endpointStatus.unknown',
+      defaultMessage: '状态未知',
+    }),
+    color: 'default',
+    detail,
+  };
 }
 
 function statusTag(info: StatusInfo, icon?: ReactNode) {
@@ -234,10 +453,12 @@ export default function AddressDrawer({
   rules,
   baselineRules,
   canDraft,
+  publishedAt,
   onClose,
   onAddRule,
   onEditRule,
 }: Props) {
+  const intl = useIntl();
   const { styles } = useModelAccessStyles();
   const [evidence, setEvidence] = useState<EvidenceState>(EMPTY_EVIDENCE);
   const [pageSize, setPageSize] = useState(20);
@@ -265,7 +486,11 @@ export default function AddressDrawer({
           policyVersions: response.policy_versions ?? [],
           note:
             response.row_count > response.endpoint_count
-              ? '同一终端上报多个地址路径时，表格只展示其最新一条证据。'
+              ? intl.formatMessage({
+                  id: 'pages.protection.modelAccess.addressDrawer.latestOnlyNote',
+                  defaultMessage:
+                    '同一终端上报多个地址路径时，表格只展示其最新一条证据。',
+                })
               : '',
         });
       } catch (err) {
@@ -274,11 +499,16 @@ export default function AddressDrawer({
           page: nextPage,
           limit,
           error:
-            err instanceof Error ? err.message : '无法加载该地址的终端证据。',
+            err instanceof Error
+              ? err.message
+              : intl.formatMessage({
+                  id: 'pages.protection.modelAccess.addressDrawer.evidenceLoadFailed',
+                  defaultMessage: '无法加载该地址的终端证据。',
+                }),
         });
       }
     },
-    [],
+    [intl],
   );
 
   useEffect(() => {
@@ -299,8 +529,8 @@ export default function AddressDrawer({
   };
 
   const delivery = useMemo(
-    () => deliveryStatus(entry?.egress),
-    [entry?.egress],
+    () => deliveryStatus(entry?.egress, { publishedAt }),
+    [entry?.egress, publishedAt],
   );
   const execution = useMemo(
     () => executionStatus(entry?.egress),
@@ -332,17 +562,29 @@ export default function AddressDrawer({
       footer={
         <div className={styles.footer}>
           <Typography.Text className={styles.footerNote}>
-            终端明细来自终端上报的出口证据；汇总计数只代表已上报出口证据的终端。
+            {intl.formatMessage({
+              id: 'pages.protection.modelAccess.addressDrawer.footerNote',
+              defaultMessage:
+                '终端明细来自终端上报的出口证据；汇总计数只代表已上报出口证据的终端。',
+            })}
           </Typography.Text>
           <Space size={8}>
-            <Button onClick={onClose}>关闭</Button>
+            <Button onClick={onClose}>
+              {intl.formatMessage({
+                id: 'pages.protection.modelAccess.addressDrawer.close',
+                defaultMessage: '关闭',
+              })}
+            </Button>
             <Button
               type="primary"
               icon={<PlusOutlined />}
               disabled={!canDraft}
               onClick={() => onAddRule(entry)}
             >
-              添加阻断规则
+              {intl.formatMessage({
+                id: 'pages.protection.modelAccess.rules.addBlockRule',
+                defaultMessage: '添加阻断规则',
+              })}
             </Button>
           </Space>
         </div>
@@ -356,7 +598,10 @@ export default function AddressDrawer({
           items={[
             {
               key: 'address',
-              label: '规范地址',
+              label: intl.formatMessage({
+                id: 'pages.protection.modelAccess.addressDrawer.canonicalAddress',
+                defaultMessage: '规范地址',
+              }),
               children: (
                 <Typography.Text
                   className={styles.mono}
@@ -373,35 +618,67 @@ export default function AddressDrawer({
             },
             {
               key: 'models',
-              label: '关联模型 / 采集项',
+              label: intl.formatMessage({
+                id: 'pages.protection.modelAccess.addressDrawer.relatedModels',
+                defaultMessage: '关联模型 / 采集项',
+              }),
               children:
-                entry.models.length > 0 ? entry.models.join('、') : '未上报',
+                entry.models.length > 0
+                  ? entry.models.join('、')
+                  : intl.formatMessage({
+                      id: 'pages.protection.modelAccess.notReported',
+                      defaultMessage: '未上报',
+                    }),
             },
             {
               key: 'products',
-              label: '已上报 Agent',
+              label: intl.formatMessage({
+                id: 'pages.protection.modelAccess.rule.reportedAgent',
+                defaultMessage: '已上报 Agent',
+              }),
               children: productNamesText(entry.products),
             },
             {
               key: 'terminals',
-              label: '有出口证据的终端',
+              label: intl.formatMessage({
+                id: 'pages.protection.modelAccess.rule.endpointsWithEvidence',
+                defaultMessage: '有出口证据的终端',
+              }),
               children: entry.egress?.endpoint_count
-                ? `${entry.egress.endpoint_count} 台`
-                : '尚未上报',
+                ? intl.formatMessage(
+                    {
+                      id: 'pages.protection.modelAccess.rule.endpointCount',
+                      defaultMessage: '{count} 台',
+                    },
+                    { count: entry.egress.endpoint_count },
+                  )
+                : intl.formatMessage({
+                    id: 'pages.protection.modelAccess.rule.notReportedYet',
+                    defaultMessage: '尚未上报',
+                  }),
             },
             {
               key: 'delivery',
-              label: '终端下发',
+              label: intl.formatMessage({
+                id: 'pages.protection.modelAccess.addresses.delivery',
+                defaultMessage: '终端下发',
+              }),
               children: statusTag(delivery, <CloudServerOutlined />),
             },
             {
               key: 'execution',
-              label: '执行结果',
+              label: intl.formatMessage({
+                id: 'pages.protection.modelAccess.addresses.execution',
+                defaultMessage: '执行结果',
+              }),
               children: statusTag(execution),
             },
             {
               key: 'evidence',
-              label: '最近执行证据',
+              label: intl.formatMessage({
+                id: 'pages.protection.modelAccess.addressDrawer.latestEvidence',
+                defaultMessage: '最近执行证据',
+              }),
               children: latestEvidence || '—',
             },
           ]}
@@ -412,10 +689,22 @@ export default function AddressDrawer({
         <div className={styles.drawerSectionHead}>
           <div>
             <div className={styles.drawerSectionTitle}>
-              关联规则 {ruleInfo.rules.length > 0 ? ruleInfo.rules.length : ''}
+              {intl.formatMessage(
+                {
+                  id: 'pages.protection.modelAccess.addressDrawer.relatedRules',
+                  defaultMessage: '关联规则 {count}',
+                },
+                {
+                  count: ruleInfo.rules.length > 0 ? ruleInfo.rules.length : '',
+                },
+              )}
             </div>
             <span className={styles.drawerHint}>
-              规则覆盖只看主机、端口和适用范围；下发与执行证据分开判断。
+              {intl.formatMessage({
+                id: 'pages.protection.modelAccess.addressDrawer.relatedRulesHint',
+                defaultMessage:
+                  '规则覆盖只看主机、端口和适用范围；下发与执行证据分开判断。',
+              })}
             </span>
           </div>
           <Button
@@ -424,12 +713,19 @@ export default function AddressDrawer({
             disabled={!canDraft}
             onClick={() => onAddRule(entry)}
           >
-            添加阻断
+            {intl.formatMessage({
+              id: 'pages.protection.modelAccess.addresses.addBlock',
+              defaultMessage: '添加阻断',
+            })}
           </Button>
         </div>
         {ruleInfo.rules.length === 0 ? (
           <Typography.Text type="secondary" className={styles.cellNote}>
-            尚未配置规则。没有规则时，该地址不会被这条策略阻断；实际访问仍受默认动作和终端执行层影响。
+            {intl.formatMessage({
+              id: 'pages.protection.modelAccess.addressDrawer.noRules',
+              defaultMessage:
+                '尚未配置规则。没有规则时，该地址不会被这条策略阻断；实际访问仍受默认动作和终端执行层影响。',
+            })}
           </Typography.Text>
         ) : (
           <Table<EgressRule>
@@ -439,7 +735,10 @@ export default function AddressDrawer({
             pagination={false}
             columns={[
               {
-                title: '规则',
+                title: intl.formatMessage({
+                  id: 'pages.protection.modelAccess.addressDrawer.rule',
+                  defaultMessage: '规则',
+                }),
                 key: 'rule',
                 render: (_, rule) => {
                   const state = ruleDraftState(rule, baselineRules);
@@ -454,44 +753,88 @@ export default function AddressDrawer({
                             ) : undefined
                           }
                         >
-                          {rule.action === 'block'
-                            ? '阻断'
-                            : rule.action === 'allow'
-                              ? '允许'
-                              : '观察'}
+                          {intl.formatMessage(
+                            rule.action === 'block'
+                              ? {
+                                  id: 'pages.protection.modelAccess.action.block',
+                                  defaultMessage: '阻断',
+                                }
+                              : rule.action === 'allow'
+                                ? {
+                                    id: 'pages.protection.modelAccess.action.allow',
+                                    defaultMessage: '允许',
+                                  }
+                                : {
+                                    id: 'pages.protection.modelAccess.action.observe',
+                                    defaultMessage: '观察',
+                                  },
+                          )}
                         </Tag>
                         <span className={styles.mono}>{rule.id}</span>
                         {state !== 'saved' ? (
                           <Tag color="orange">
-                            {state === 'added' ? '草稿新增' : '草稿修改'}
+                            {intl.formatMessage(
+                              state === 'added'
+                                ? {
+                                    id: 'pages.protection.modelAccess.rules.draftAdded',
+                                    defaultMessage: '草稿新增',
+                                  }
+                                : {
+                                    id: 'pages.protection.modelAccess.rules.draftModified',
+                                    defaultMessage: '草稿修改',
+                                  },
+                            )}
                           </Tag>
                         ) : null}
                       </Space>
                       <span className={styles.cellNote}>
-                        {ruleSource(rule) === 'manual'
-                          ? '手动添加'
-                          : ruleSource(rule) === 'collected'
-                            ? '从已采集地址添加'
-                            : '历史策略规则'}
+                        {intl.formatMessage(
+                          ruleSource(rule) === 'manual'
+                            ? {
+                                id: 'pages.protection.modelAccess.rules.sourceManual',
+                                defaultMessage: '手动添加',
+                              }
+                            : ruleSource(rule) === 'collected'
+                              ? {
+                                  id: 'pages.protection.modelAccess.addressDrawer.sourceCollected',
+                                  defaultMessage: '从已采集地址添加',
+                                }
+                              : {
+                                  id: 'pages.protection.modelAccess.addressDrawer.legacyRule',
+                                  defaultMessage: '历史策略规则',
+                                },
+                        )}
                       </span>
                     </div>
                   );
                 },
               },
               {
-                title: '主机 / 端口',
+                title: intl.formatMessage({
+                  id: 'pages.protection.modelAccess.rules.hosts',
+                  defaultMessage: '主机 / 端口',
+                }),
                 key: 'hosts',
                 render: (_, rule) => (
                   <div className={styles.stack}>
                     <span>{rule.hosts.join('、')}</span>
                     <span className={styles.cellNote}>
-                      端口 {rulePortsText(rule)}
+                      {intl.formatMessage(
+                        {
+                          id: 'pages.protection.modelAccess.rules.ports',
+                          defaultMessage: '端口 {ports}',
+                        },
+                        { ports: rulePortsText(rule) },
+                      )}
                     </span>
                   </div>
                 ),
               },
               {
-                title: '适用范围',
+                title: intl.formatMessage({
+                  id: 'pages.protection.modelAccess.addressDrawer.scope',
+                  defaultMessage: '适用范围',
+                }),
                 key: 'scope',
                 render: (_, rule) => {
                   const scope = ruleScopeText(rule);
@@ -504,7 +847,10 @@ export default function AddressDrawer({
                 },
               },
               {
-                title: '操作',
+                title: intl.formatMessage({
+                  id: 'pages.protection.modelAccess.addresses.ops',
+                  defaultMessage: '操作',
+                }),
                 key: 'ops',
                 width: 80,
                 render: (_, rule) => (
@@ -514,7 +860,10 @@ export default function AddressDrawer({
                     disabled={!canDraft}
                     onClick={() => onEditRule(rule)}
                   >
-                    编辑
+                    {intl.formatMessage({
+                      id: 'pages.protection.modelAccess.rules.edit',
+                      defaultMessage: '编辑',
+                    })}
                   </Button>
                 ),
               },
@@ -523,9 +872,12 @@ export default function AddressDrawer({
         )}
         {!ruleInfo.coversObservedProduct ? (
           <Typography.Text type="secondary" className={styles.cellNote}>
-            <WarningOutlined /> 规则范围与已上报 Agent
-            不重叠：该地址存在规则，但规则的适用产品不包含这里观测到的
-            Agent；实际是否命中以终端执行层为准。
+            <WarningOutlined />{' '}
+            {intl.formatMessage({
+              id: 'pages.protection.modelAccess.addressDrawer.scopeMismatch',
+              defaultMessage:
+                '规则范围与已上报 Agent 不重叠：该地址存在规则，但规则的适用产品不包含这里观测到的 Agent；实际是否命中以终端执行层为准。',
+            })}
           </Typography.Text>
         ) : null}
       </div>
@@ -533,18 +885,38 @@ export default function AddressDrawer({
       <div className={styles.drawerSection}>
         <div className={styles.drawerSectionHead}>
           <div>
-            <div className={styles.drawerSectionTitle}>终端与执行证据</div>
+            <div className={styles.drawerSectionTitle}>
+              {intl.formatMessage({
+                id: 'pages.protection.modelAccess.addressDrawer.evidenceTitle',
+                defaultMessage: '终端与执行证据',
+              })}
+            </div>
             <span className={styles.drawerHint}>
               {evidence.loading && evidence.endpointCount === 0
-                ? '正在读取终端明细…'
+                ? intl.formatMessage({
+                    id: 'pages.protection.modelAccess.addressDrawer.loadingEvidence',
+                    defaultMessage: '正在读取终端明细…',
+                  })
                 : evidence.endpointCount === 0
-                  ? '终端总数 0 台'
-                  : `终端总数 ${evidence.endpointCount} 台 · 当前第 ${
-                      (evidence.page - 1) * evidence.limit + 1
-                    }–${
-                      (evidence.page - 1) * evidence.limit +
-                      evidence.items.length
-                    } 台 · 共 ${evidence.rowCount} 条出口证据`}
+                  ? intl.formatMessage({
+                      id: 'pages.protection.modelAccess.addressDrawer.noEndpoints',
+                      defaultMessage: '终端总数 0 台',
+                    })
+                  : intl.formatMessage(
+                      {
+                        id: 'pages.protection.modelAccess.addressDrawer.evidenceSummary',
+                        defaultMessage:
+                          '终端总数 {total} 台 · 当前第 {from}–{to} 台 · 共 {rows} 条出口证据',
+                      },
+                      {
+                        total: evidence.endpointCount,
+                        from: (evidence.page - 1) * evidence.limit + 1,
+                        to:
+                          (evidence.page - 1) * evidence.limit +
+                          evidence.items.length,
+                        rows: evidence.rowCount,
+                      },
+                    )}
             </span>
           </div>
           <Space size={8}>
@@ -554,10 +926,16 @@ export default function AddressDrawer({
               loading={evidence.loading}
               onClick={() => setReloadKey((value) => value + 1)}
             >
-              重新读取
+              {intl.formatMessage({
+                id: 'pages.protection.modelAccess.addressDrawer.reload',
+                defaultMessage: '重新读取',
+              })}
             </Button>
             <Typography.Link href="/inventory/endpoints">
-              在终端清单中查看全部
+              {intl.formatMessage({
+                id: 'pages.protection.modelAccess.addressDrawer.viewAllEndpoints',
+                defaultMessage: '在终端清单中查看全部',
+              })}
             </Typography.Link>
           </Space>
         </div>
@@ -565,15 +943,27 @@ export default function AddressDrawer({
           <Alert
             type="error"
             showIcon
-            title="终端明细读取失败"
+            title={intl.formatMessage({
+              id: 'pages.protection.modelAccess.addressDrawer.evidenceLoadError',
+              defaultMessage: '终端明细读取失败',
+            })}
             description={evidence.error}
           />
         ) : evidence.endpointCount === 0 ? (
           <div className={styles.empty}>
-            <div className={styles.emptyTitle}>暂无终端级出口证据</div>
+            <div className={styles.emptyTitle}>
+              {intl.formatMessage({
+                id: 'pages.protection.modelAccess.addressDrawer.noEndpointEvidence',
+                defaultMessage: '暂无终端级出口证据',
+              })}
+            </div>
             <span>
               {evidence.note ||
-                '该地址尚未收到终端出口状态；可能终端还未同步策略，或该地址只存在于汇总数据中。'}
+                intl.formatMessage({
+                  id: 'pages.protection.modelAccess.addressDrawer.noEndpointEvidenceHint',
+                  defaultMessage:
+                    '该地址尚未收到终端出口状态；可能终端还未同步策略，或该地址只存在于汇总数据中。',
+                })}
             </span>
           </div>
         ) : (
@@ -585,46 +975,96 @@ export default function AddressDrawer({
               items={[
                 {
                   key: 'delivery',
-                  label: '下发分布',
-                  children: `全部 ${evidence.endpointCount} 台：已下发 ${
-                    evidence.delivery.delivered
-                  } · 未下发 ${evidence.delivery.withheld} · 不适用 ${
-                    evidence.delivery.not_applicable
-                  }${
-                    evidence.delivery.unknown
-                      ? ` · 未知 ${evidence.delivery.unknown}`
-                      : ''
-                  }`,
+                  label: intl.formatMessage({
+                    id: 'pages.protection.modelAccess.addressDrawer.deliveryDistribution',
+                    defaultMessage: '下发分布',
+                  }),
+                  children: intl.formatMessage(
+                    {
+                      id: 'pages.protection.modelAccess.addressDrawer.deliveryDistributionValue',
+                      defaultMessage:
+                        '全部 {total} 台：已下发 {delivered} · 未下发 {withheld} · 不适用 {notApplicable}{unknown}',
+                    },
+                    {
+                      total: evidence.endpointCount,
+                      delivered: evidence.delivery.delivered,
+                      withheld: evidence.delivery.withheld,
+                      notApplicable: evidence.delivery.not_applicable,
+                      unknown: evidence.delivery.unknown
+                        ? intl.formatMessage(
+                            {
+                              id: 'pages.protection.modelAccess.addressDrawer.unknownCount',
+                              defaultMessage: ' · 未知 {count}',
+                            },
+                            { count: evidence.delivery.unknown },
+                          )
+                        : '',
+                    },
+                  ),
                 },
                 {
                   key: 'execution',
-                  label: '执行分布',
-                  children: `全部 ${evidence.endpointCount} 台：已阻断 ${
-                    evidence.execution.blocked
-                  } · 未生效 ${evidence.execution.unenforced} · 仅观察 ${
-                    evidence.execution.observe
-                  } · 允许 ${
-                    evidence.execution.allowed
-                  } · 暂无证据 ${evidence.execution.no_evidence}`,
+                  label: intl.formatMessage({
+                    id: 'pages.protection.modelAccess.addressDrawer.executionDistribution',
+                    defaultMessage: '执行分布',
+                  }),
+                  children: intl.formatMessage(
+                    {
+                      id: 'pages.protection.modelAccess.addressDrawer.executionDistributionValue',
+                      defaultMessage:
+                        '全部 {total} 台：已阻断 {blocked} · 未生效 {unenforced} · 仅观察 {observe} · 允许 {allowed} · 暂无证据 {noEvidence}',
+                    },
+                    {
+                      total: evidence.endpointCount,
+                      blocked: evidence.execution.blocked,
+                      unenforced: evidence.execution.unenforced,
+                      observe: evidence.execution.observe,
+                      allowed: evidence.execution.allowed,
+                      noEvidence: evidence.execution.no_evidence,
+                    },
+                  ),
                 },
                 {
                   key: 'versions',
-                  label: '策略版本',
+                  label: intl.formatMessage({
+                    id: 'pages.protection.modelAccess.addressDrawer.policyVersions',
+                    defaultMessage: '策略版本',
+                  }),
                   children:
                     evidence.policyVersions.length === 0
-                      ? '尚未上报'
+                      ? intl.formatMessage({
+                          id: 'pages.protection.modelAccess.rule.notReportedYet',
+                          defaultMessage: '尚未上报',
+                        })
                       : [
-                          ...evidence.policyVersions
-                            .slice(0, 4)
-                            .map(
-                              (item) =>
-                                `版本 ${item.version || '未上报'}：${item.count} 台`,
+                          ...evidence.policyVersions.slice(0, 4).map((item) =>
+                            intl.formatMessage(
+                              {
+                                id: 'pages.protection.modelAccess.addressDrawer.versionCount',
+                                defaultMessage: '版本 {version}：{count} 台',
+                              },
+                              {
+                                version:
+                                  item.version ||
+                                  intl.formatMessage({
+                                    id: 'pages.protection.modelAccess.notReported',
+                                    defaultMessage: '未上报',
+                                  }),
+                                count: item.count,
+                              },
                             ),
+                          ),
                           ...(evidence.policyVersions.length > 4
                             ? [
-                                `另有 ${
-                                  evidence.policyVersions.length - 4
-                                } 个版本`,
+                                intl.formatMessage(
+                                  {
+                                    id: 'pages.protection.modelAccess.addressDrawer.moreVersions',
+                                    defaultMessage: '另有 {count} 个版本',
+                                  },
+                                  {
+                                    count: evidence.policyVersions.length - 4,
+                                  },
+                                ),
                               ]
                             : []),
                         ].join(' · '),
@@ -644,17 +1084,32 @@ export default function AddressDrawer({
                 showSizeChanger: true,
                 pageSizeOptions: [20, 50, 100],
                 showTotal: (total, range) =>
-                  `${range[0]}–${range[1]} / 共 ${total} 台`,
+                  intl.formatMessage(
+                    {
+                      id: 'pages.protection.modelAccess.addressDrawer.paginationTotal',
+                      defaultMessage: '{from}–{to} / 共 {total} 台',
+                    },
+                    { from: range[0], to: range[1], total },
+                  ),
                 onChange: changePage,
               }}
               columns={[
                 {
-                  title: '终端',
+                  title: intl.formatMessage({
+                    id: 'pages.protection.modelAccess.addressDrawer.endpoint',
+                    defaultMessage: '终端',
+                  }),
                   key: 'terminal',
                   width: 200,
                   render: (_, item) => (
                     <div className={styles.stack}>
-                      <span>{item.endpoint_hostname || '未命名终端'}</span>
+                      <span>
+                        {item.endpoint_hostname ||
+                          intl.formatMessage({
+                            id: 'pages.protection.modelAccess.addressDrawer.unnamedEndpoint',
+                            defaultMessage: '未命名终端',
+                          })}
+                      </span>
                       <Space size={4} wrap>
                         <Tag>{endpointStatusLabel(item.endpoint_status)}</Tag>
                         {item.endpoint_os ? (
@@ -670,52 +1125,128 @@ export default function AddressDrawer({
                   ),
                 },
                 {
-                  title: 'Agent',
+                  title: intl.formatMessage({
+                    id: 'pages.protection.modelAccess.addressDrawer.agent',
+                    defaultMessage: 'Agent',
+                  }),
                   key: 'product',
                   width: 120,
                   render: (_, item) => productLabelOf(item.agent_product),
                 },
                 {
-                  title: '地址 / 证据',
+                  title: intl.formatMessage({
+                    id: 'pages.protection.modelAccess.addressDrawer.addressEvidence',
+                    defaultMessage: '地址 / 证据',
+                  }),
                   key: 'source',
                   width: 220,
                   render: (_, item) => (
                     <div className={styles.stack}>
                       <span className={styles.mono}>{item.address_key}</span>
                       <span className={styles.cellNote}>
-                        策略来源 {item.policy_source || '未知'} · 证据来源{' '}
-                        {item.observed?.evidence_source || '未上报'}
+                        {intl.formatMessage(
+                          {
+                            id: 'pages.protection.modelAccess.addressDrawer.sourceLine',
+                            defaultMessage:
+                              '策略来源 {policySource} · 证据来源 {evidenceSource}',
+                          },
+                          {
+                            policySource:
+                              item.policy_source ||
+                              intl.formatMessage({
+                                id: 'pages.protection.modelAccess.addressDrawer.unknownSource',
+                                defaultMessage: '未知',
+                              }),
+                            evidenceSource:
+                              item.observed?.evidence_source ||
+                              intl.formatMessage({
+                                id: 'pages.protection.modelAccess.notReported',
+                                defaultMessage: '未上报',
+                              }),
+                          },
+                        )}
                       </span>
                     </div>
                   ),
                 },
                 {
-                  title: '下发',
+                  title: intl.formatMessage({
+                    id: 'pages.protection.modelAccess.addressDrawer.delivery',
+                    defaultMessage: '下发',
+                  }),
                   key: 'delivery',
-                  width: 100,
-                  render: (_, item) =>
-                    statusTag(
-                      observationDelivery(item),
-                      <CloudServerOutlined />,
-                    ),
+                  width: 110,
+                  render: (_, item) => {
+                    const info = observationDelivery(item, publishedAt);
+                    return (
+                      <div className={styles.stack}>
+                        {statusTag(info, <CloudServerOutlined />)}
+                        {info.note ? (
+                          <span className={styles.cellNote}>{info.note}</span>
+                        ) : null}
+                      </div>
+                    );
+                  },
                 },
                 {
-                  title: '执行',
+                  title: intl.formatMessage({
+                    id: 'pages.protection.modelAccess.addressDrawer.execution',
+                    defaultMessage: '执行',
+                  }),
                   key: 'execution',
                   width: 120,
                   render: (_, item) => statusTag(observationExecution(item)),
                 },
                 {
-                  title: '终端策略版本',
+                  title: intl.formatMessage({
+                    id: 'pages.protection.modelAccess.addressDrawer.endpointPolicyVersion',
+                    defaultMessage: '终端策略版本',
+                  }),
                   key: 'version',
-                  width: 110,
+                  width: 130,
                   render: (_, item) => {
                     const version =
                       item.policy_version || item.policy_revision || '—';
                     return (
-                      <Tooltip title="终端上报的策略文档 revision 字段，不等同控制台策略修订号。">
-                        <span className={styles.mono}>{version}</span>
-                      </Tooltip>
+                      <div className={styles.stack}>
+                        <Tooltip
+                          title={intl.formatMessage({
+                            id: 'pages.protection.modelAccess.addressDrawer.versionTooltip',
+                            defaultMessage:
+                              '终端上报的出口策略 revision 字段，不等同控制台策略修订号。',
+                          })}
+                        >
+                          <span className={styles.mono}>{version}</span>
+                        </Tooltip>
+                        {item.endpoint_policy_version ? (
+                          <Tooltip
+                            title={intl.formatMessage(
+                              {
+                                id: 'pages.protection.modelAccess.addressDrawer.policyPackageTooltip',
+                                defaultMessage:
+                                  '终端最近确认的策略包：{version}。包含 -eg- 段表示策略包带出口策略；不含表示投递层扣留了 egress 段。',
+                              },
+                              { version: item.endpoint_policy_version },
+                            )}
+                          >
+                            <span className={styles.cellNote}>
+                              {intl.formatMessage({
+                                id: 'pages.protection.modelAccess.addressDrawer.policyPackage',
+                                defaultMessage: '策略包',
+                              })}
+                              {item.endpoint_policy_version.includes('-eg-')
+                                ? intl.formatMessage({
+                                    id: 'pages.protection.modelAccess.addressDrawer.withEgressSegment',
+                                    defaultMessage: '含出口段',
+                                  })
+                                : intl.formatMessage({
+                                    id: 'pages.protection.modelAccess.addressDrawer.withoutEgressSegment',
+                                    defaultMessage: '不含出口段',
+                                  })}
+                            </span>
+                          </Tooltip>
+                        ) : null}
+                      </div>
                     );
                   },
                 },

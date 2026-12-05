@@ -126,7 +126,7 @@ func Install(ctx context.Context, cfg InstallConfig) error {
 		return err
 	}
 
-	patch := buildInstallPatch(allow, loadPaths, pluginDir)
+	patch := buildInstallPatch(allow, loadPaths, pluginDir, supportsConversationAccess(gatewayVersion))
 	if err := applyConfigPatch(ctx, exe, cfg.Home, cfg.SettingsPath, stateDir, patch, true); err != nil {
 		cleanupInstall(cfg.ProductStatePath, pluginDir)
 		return err

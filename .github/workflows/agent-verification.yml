@@ -135,4 +135,13 @@ jobs:
           fi
       - name: Run VM verification
         if: steps.vm.outputs.present == '1'
-        run: bash scripts/vm-agent-verify.sh --config test/vm/agent/vm.yaml
+        # 主机与凭据只由 self-hosted runner 环境提供（AXIVOW_VM_CONFIG 或 AXIVOW_VM_HOST/USER/PORT/PASSWORD），不写入仓库。
+        run: |
+          if [ -n "${AXIVOW_VM_CONFIG:-}" ] && [ -f "${AXIVOW_VM_CONFIG}" ]; then
+            exec bash scripts/vm-agent-verify.sh --config "$AXIVOW_VM_CONFIG"
+          fi
+          if [ -z "${AXIVOW_VM_HOST:-}" ] || [ -z "${AXIVOW_VM_USER:-}" ]; then
+            echo "::warning::runner 未设置 AXIVOW_VM_CONFIG 或 AXIVOW_VM_HOST/AXIVOW_VM_USER，跳过 VM 验证"
+            exit 0
+          fi
+          bash scripts/vm-agent-verify.sh

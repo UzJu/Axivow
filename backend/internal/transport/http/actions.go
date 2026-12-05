@@ -268,10 +268,11 @@ func (s *server) handleRecoverAction(w http.ResponseWriter, r *http.Request) {
 
 func authorizationPrincipal(p principal) authorization.Principal {
 	return authorization.Principal{
-		Kind:   authorization.PrincipalUser,
-		OrgID:  p.User.OrganizationID,
-		UserID: p.User.ID,
-		Role:   p.User.Role,
+		Kind:        authorization.PrincipalUser,
+		OrgID:       p.User.OrganizationID,
+		UserID:      p.User.ID,
+		Role:        p.User.Role,
+		Permissions: p.Permissions,
 	}
 }
 

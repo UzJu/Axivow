@@ -227,3 +227,71 @@ func TestEgressRuleEndpointsNormalizeAndRoundTrip(t *testing.T) {
 		t.Fatal("包含空格的 endpoint 必须被拒绝")
 	}
 }
+
+func TestEgressNoticeRoundTrip(t *testing.T) {
+	doc := DefaultEgressPolicy()
+	doc.Revision = "4"
+	doc.Notice = &EgressNotice{Blocked: "已被企业策略拦截：{address}（{rule}）。请联系安全团队。"}
+	doc = doc.Normalize()
+	if err := doc.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	rendered, err := RenderEgressPolicy(doc)
+	if err != nil {
+		t.Fatalf("RenderEgressPolicy: %v", err)
+	}
+	if !strings.Contains(rendered, "notice:") || !strings.Contains(rendered, "blocked:") {
+		t.Fatalf("渲染结果缺少 notice:\n%s", rendered)
+	}
+	parsed, err := ParseEgressPolicy(rendered)
+	if err != nil {
+		t.Fatalf("ParseEgressPolicy: %v", err)
+	}
+	if parsed.Notice == nil || parsed.Notice.Blocked != doc.Notice.Blocked {
+		t.Fatalf("往返后 notice = %+v", parsed.Notice)
+	}
+}
+
+func TestEgressNoticeEmptyNormalizesToNil(t *testing.T) {
+	doc := DefaultEgressPolicy()
+	doc.Notice = &EgressNotice{Blocked: "   "}
+	doc = doc.Normalize()
+	if doc.Notice != nil {
+		t.Fatalf("空白文案应被丢弃，得到 %+v", doc.Notice)
+	}
+	rendered, err := RenderEgressPolicy(doc)
+	if err != nil {
+		t.Fatalf("RenderEgressPolicy: %v", err)
+	}
+	if strings.Contains(rendered, "notice:") {
+		t.Fatalf("空文案不应出现在文档中:\n%s", rendered)
+	}
+}
+
+func TestEgressNoticeValidation(t *testing.T) {
+	cases := []string{
+		"包含未知占位符 {domain}",
+		"缺少结束括号 {host",
+		"多余结束括号 }",
+		"包含换行\n的文案",
+	}
+	for _, text := range cases {
+		doc := DefaultEgressPolicy()
+		doc.Notice = &EgressNotice{Blocked: text}
+		if err := doc.Validate(); err == nil {
+			t.Fatalf("模板 %q 应被拒绝", text)
+		}
+	}
+
+	doc := DefaultEgressPolicy()
+	doc.Notice = &EgressNotice{Blocked: strings.Repeat("长", MaxEgressNoticeLength+1)}
+	if err := doc.Validate(); err == nil {
+		t.Fatal("超长文案应被拒绝")
+	}
+
+	doc = DefaultEgressPolicy()
+	doc.Notice = &EgressNotice{Blocked: "拦截 {address}（{rule}）；host={host} port={port}"}
+	if err := doc.Validate(); err != nil {
+		t.Fatalf("合法模板被拒绝: %v", err)
+	}
+}

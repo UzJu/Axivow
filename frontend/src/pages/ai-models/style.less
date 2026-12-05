@@ -2,7 +2,7 @@
 // stay readable when thousands of terminals report the same model.
 .model-view {
   --model-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, monospace;
-  --model-ink-soft: #616b76;
+  --model-ink-soft: var(--ant-color-text-secondary, #616b76);
 }
 
 /* Five summary tiles share one row on desktop; wrap only on narrow screens. */
@@ -54,8 +54,8 @@
   font-size: 10.5px;
   white-space: nowrap;
   text-overflow: ellipsis;
-  background: #fafbfc;
-  border: 1px solid #eceef1;
+  background: var(--ant-color-fill-quaternary, #fafbfc);
+  border: 1px solid var(--ant-color-border-secondary, #eceef1);
   border-radius: 4px;
 }
 
@@ -71,7 +71,7 @@
   width: 100%;
   height: 8px;
   overflow: hidden;
-  background: #f1f3f5;
+  background: var(--ant-color-fill-quaternary, #f1f3f5);
   border-radius: 999px;
 }
 .model-dist-seg {
@@ -84,7 +84,7 @@
   flex-wrap: wrap;
   gap: 4px 14px;
   font-size: 12px;
-  color: #49525c;
+  color: var(--ant-color-text-secondary, #49525c);
 }
 .model-dist-item {
   display: inline-flex;
@@ -98,7 +98,7 @@
   border-radius: 2px;
 }
 .model-dist-item b {
-  color: #1f2329;
+  color: var(--ant-color-text, #1f2329);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
 }
@@ -112,7 +112,7 @@
   font-size: 18px;
   font-weight: 600;
   line-height: 1.2;
-  color: #1f2329;
+  color: var(--ant-color-text, #1f2329);
   font-variant-numeric: tabular-nums;
 }
 .model-count span {

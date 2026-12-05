@@ -258,12 +258,35 @@ func TestListRolloutsCursorRequiresExistingAnchor(t *testing.T) {
 	store, ctx, orgID := agentRolloutTestSetup(t)
 	ep1 := seedRolloutEndpoint(t, store, ctx, orgID, "host-1", "darwin", "arm64", "0.4.6")
 	ep2 := seedRolloutEndpoint(t, store, ctx, orgID, "host-2", "darwin", "arm64", "0.4.6")
+	if _, err := store.pool.Exec(ctx, `
+INSERT INTO endpoint_groups (organization_id, id, name)
+VALUES ($1, $2::uuid, $3)`,
+		orgID, "00000000-0000-4000-8000-0000000000aa", "办公区 Mac"); err != nil {
+		t.Fatalf("插入设备组: %v", err)
+	}
 	seedRollout(t, store, ctx, orgID, []string{ep1})
 	seedRollout(t, store, ctx, orgID, []string{ep2})
 
 	first, cursor, err := store.ListRollouts(ctx, orgID, inventory.RolloutFilter{Limit: 1})
 	if err != nil || len(first) != 1 || cursor == "" {
 		t.Fatalf("第一页 = %d, cursor=%q, err=%v", len(first), cursor, err)
+	}
+	// 列表项必须带完整进度与批次统计，控制台不再逐行读取详情。
+	if first[0].TargetCounts[string(inventory.RolloutTargetPending)] != 1 {
+		t.Fatalf("列表 target_counts = %+v", first[0].TargetCounts)
+	}
+	if len(first[0].Waves) != 2 || first[0].Waves[0].TargetCount+first[0].Waves[1].TargetCount != 1 {
+		t.Fatalf("列表 waves = %+v", first[0].Waves)
+	}
+	if len(first[0].GroupNames) != 1 || first[0].GroupNames[0] != "办公区 Mac" {
+		t.Fatalf("列表 group_names = %+v", first[0].GroupNames)
+	}
+	byVersion, _, err := store.ListRollouts(ctx, orgID, inventory.RolloutFilter{TargetVersion: "0.5.0"})
+	if err != nil || len(byVersion) != 2 {
+		t.Fatalf("target_version 过滤 = %d, err=%v", len(byVersion), err)
+	}
+	if none, _, err := store.ListRollouts(ctx, orgID, inventory.RolloutFilter{TargetVersion: "9.9.9"}); err != nil || len(none) != 0 {
+		t.Fatalf("不匹配版本 = %d, err=%v", len(none), err)
 	}
 	second, next, err := store.ListRollouts(ctx, orgID, inventory.RolloutFilter{Cursor: cursor, Limit: 1})
 	if err != nil || len(second) != 1 || second[0].ID == first[0].ID || next != "" {
@@ -288,6 +311,24 @@ func TestListRolloutTargetsCursorRequiresExistingAnchor(t *testing.T) {
 	first, cursor, err := store.ListRolloutTargets(ctx, orgID, created.ID, inventory.RolloutTargetFilter{Limit: 1})
 	if err != nil || len(first) != 1 || cursor == "" {
 		t.Fatalf("第一页 = %d, cursor=%q, err=%v", len(first), cursor, err)
+	}
+	if first[0].Hostname == "" {
+		t.Fatalf("target 必须带端点主机名: %+v", first[0])
+	}
+	waves, err := store.ListRolloutWaves(ctx, orgID, created.ID)
+	if err != nil || len(waves) == 0 {
+		t.Fatalf("waves = %+v, err=%v", waves, err)
+	}
+	inWave, _, err := store.ListRolloutTargets(ctx, orgID, created.ID, inventory.RolloutTargetFilter{
+		WaveID: waves[0].ID, Limit: 200,
+	})
+	if err != nil {
+		t.Fatalf("wave_id 过滤: %v", err)
+	}
+	for _, target := range inWave {
+		if target.WaveID != waves[0].ID {
+			t.Fatalf("wave_id 过滤返回了其他批次: %+v", target)
+		}
 	}
 	second, next, err := store.ListRolloutTargets(ctx, orgID, created.ID, inventory.RolloutTargetFilter{Cursor: cursor, Limit: 1})
 	if err != nil || len(second) != 1 || second[0].ID == first[0].ID || next != "" {

@@ -38,7 +38,14 @@ func toUserJSON(u identity.User) userJSON {
 
 func (s *server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
-	cursor := r.URL.Query().Get("cursor")
+	query := r.URL.Query()
+	if query.Has("page") || query.Has("page_size") || query.Has("query") ||
+		query.Has("role") || query.Has("status") {
+		s.listUsersPage(w, r, p.User.OrganizationID)
+		return
+	}
+	// Legacy cursor mode keeps references and older clients working.
+	cursor := query.Get("cursor")
 	limit := parseLimit(r)
 	users, next, err := s.identity.ListUsers(r.Context(), p.User.OrganizationID, cursor, limit)
 	if err != nil {
@@ -50,6 +57,80 @@ func (s *server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		out = append(out, toUserJSON(u))
 	}
 	writeList(w, out, next)
+}
+
+type userSummaryJSON struct {
+	Total           int `json:"total"`
+	Enabled         int `json:"enabled"`
+	PendingPassword int `json:"pending_password"`
+}
+
+type userPageJSON struct {
+	Items    []userJSON      `json:"items"`
+	Total    int             `json:"total"`
+	Page     int             `json:"page"`
+	PageSize int             `json:"page_size"`
+	Summary  userSummaryJSON `json:"summary"`
+}
+
+// parseUserPageSize accepts the console's page sizes; anything else falls
+// back to the default 20.
+func parseUserPageSize(raw string) int {
+	switch raw {
+	case "50":
+		return 50
+	case "100":
+		return 100
+	default:
+		return 20
+	}
+}
+
+func (s *server) listUsersPage(w http.ResponseWriter, r *http.Request, orgID string) {
+	query := r.URL.Query()
+	status := query.Get("status")
+	if status != "" && status != "active" && status != "disabled" {
+		writeError(w, r, http.StatusBadRequest, "invalid_status", "status 只允许 active 或 disabled")
+		return
+	}
+	role := query.Get("role")
+	if role != "" {
+		exists, err := s.identity.RoleExists(r.Context(), orgID, role)
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "internal_error", "查询角色失败")
+			return
+		}
+		if !exists {
+			writeError(w, r, http.StatusBadRequest, "invalid_role", "角色无效")
+			return
+		}
+	}
+	page := parsePage(r)
+	pageSize := parseUserPageSize(query.Get("page_size"))
+	users, total, summary, err := s.identity.ListUsersPage(r.Context(), orgID, identity.UserListFilter{
+		Query:  query.Get("query"),
+		Role:   role,
+		Status: status,
+	}, page, pageSize)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询用户失败")
+		return
+	}
+	out := make([]userJSON, 0, len(users))
+	for _, u := range users {
+		out = append(out, toUserJSON(u))
+	}
+	writeJSON(w, http.StatusOK, userPageJSON{
+		Items:    out,
+		Total:    total,
+		Page:     page,
+		PageSize: pageSize,
+		Summary: userSummaryJSON{
+			Total:           summary.Total,
+			Enabled:         summary.Enabled,
+			PendingPassword: summary.PendingPassword,
+		},
+	})
 }
 
 func (s *server) handleGetUser(w http.ResponseWriter, r *http.Request) {
@@ -85,8 +166,11 @@ func (s *server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
 		return
 	}
-	if req.Username == "" || !identity.RoleExists(req.Role) {
-		writeError(w, r, http.StatusBadRequest, "invalid_request", "缺少用户名或角色无效")
+	if req.Username == "" {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "缺少用户名")
+		return
+	}
+	if !s.ensureRoleAssignable(r.Context(), w, r, p, req.Role) {
 		return
 	}
 
@@ -135,8 +219,7 @@ func (s *server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
 		return
 	}
-	if req.Role != nil && !identity.RoleExists(*req.Role) {
-		writeError(w, r, http.StatusBadRequest, "invalid_request", "角色无效")
+	if req.Role != nil && !s.ensureRoleAssignable(r.Context(), w, r, p, *req.Role) {
 		return
 	}
 
@@ -174,28 +257,6 @@ func (s *server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, toUserJSON(updated))
 	s.recordAudit(r, "user.update", "user", userID, "success", nil)
-}
-
-func (s *server) handleListRoles(w http.ResponseWriter, r *http.Request) {
-	roles, err := s.identity.ListRoles(r.Context())
-	if err != nil {
-		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询角色失败")
-		return
-	}
-	type roleJSON struct {
-		Name        string   `json:"name"`
-		DisplayName string   `json:"display_name"`
-		Permissions []string `json:"permissions"`
-	}
-	out := make([]roleJSON, 0, len(roles))
-	for _, role := range roles {
-		perms := role.Permissions
-		if perms == nil {
-			perms = []string{}
-		}
-		out = append(out, roleJSON{Name: role.Name, DisplayName: role.DisplayName, Permissions: perms})
-	}
-	writeList(w, out, "")
 }
 
 func parseLimit(r *http.Request) int {

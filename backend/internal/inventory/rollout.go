@@ -104,6 +104,11 @@ type AgentRollout struct {
 	Rollback bool `json:"rollback"`
 	// ParentRolloutID 是生成反向计划的源计划；源计划状态不被隐式改写。
 	ParentRolloutID string `json:"parent_rollout_id,omitempty"`
+	// 以下字段只由列表查询填充，供控制台直接渲染进度与范围，
+	// 不再逐行请求详情。创建与动作响应不返回这些字段。
+	TargetCounts map[string]int `json:"target_counts,omitempty"`
+	Waves        []RolloutWave  `json:"waves,omitempty"`
+	GroupNames   []string       `json:"group_names,omitempty"`
 }
 
 type RolloutWave struct {
@@ -114,6 +119,11 @@ type RolloutWave struct {
 	Status      WaveStatus `json:"status"`
 	StartedAt   *time.Time `json:"started_at,omitempty"`
 	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	// 批次级 target 汇总，由详情与列表查询按实际 target 计算；
+	// 不是持久化列，创建时的波次规格不携带。
+	TargetCount   int `json:"target_count"`
+	VerifiedCount int `json:"verified_count"`
+	FailedCount   int `json:"failed_count"`
 }
 
 type RolloutTarget struct {
@@ -121,6 +131,7 @@ type RolloutTarget struct {
 	RolloutID   string              `json:"rollout_id"`
 	WaveID      string              `json:"wave_id"`
 	EndpointID  string              `json:"endpoint_id"`
+	Hostname    string              `json:"hostname,omitempty"`
 	OS          string              `json:"os"`
 	Arch        string              `json:"arch"`
 	FromVersion string              `json:"from_version"`
@@ -146,9 +157,10 @@ type RolloutTargetDraft struct {
 }
 
 type RolloutFilter struct {
-	Status string
-	Cursor string
-	Limit  int
+	Status        string
+	TargetVersion string
+	Cursor        string
+	Limit         int
 }
 
 type RolloutTargetFilter struct {

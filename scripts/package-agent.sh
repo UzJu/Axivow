@@ -3,6 +3,32 @@
 # 交叉编译只用于产出制品；三平台探针行为必须各自实机验证。
 set -euo pipefail
 
+# 打包依赖预检：缺失时给出安装/替代提示后直接退出，避免构建到一半才失败。
+if ! command -v zip >/dev/null 2>&1; then
+  echo "错误：缺少 zip，无法生成 Windows 制品。安装方式：macOS 通常自带；Debian/Ubuntu 执行 sudo apt-get install zip；RHEL 系执行 sudo dnf install zip。" >&2
+  exit 1
+fi
+if command -v shasum >/dev/null 2>&1; then
+  sha256_file() { shasum -a 256 -b "$1" | awk '{print $1}'; }
+  sha256_files_stream() { xargs -0 shasum -a 256; }
+  sha256_stdin() { shasum -a 256 | awk '{print $1}'; }
+elif command -v sha256sum >/dev/null 2>&1; then
+  sha256_file() { sha256sum "$1" | awk '{print $1}'; }
+  sha256_files_stream() { xargs -0 sha256sum; }
+  sha256_stdin() { sha256sum | awk '{print $1}'; }
+else
+  echo "错误：缺少 shasum 或 sha256sum，无法计算制品摘要。安装方式：macOS 通常自带 shasum（Perl）；Debian/Ubuntu 执行 sudo apt-get install coreutils；RHEL 系执行 sudo dnf install coreutils。" >&2
+  exit 1
+fi
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "错误：缺少 python3，无法生成 release-index.yaml。安装方式：macOS 执行 brew install python 或从 python.org 安装；Debian/Ubuntu 执行 sudo apt-get install python3；RHEL 系执行 sudo dnf install python3。" >&2
+  exit 1
+fi
+if ! python3 -c 'import yaml' >/dev/null 2>&1; then
+  echo "错误：python3 缺少 PyYAML 模块，无法生成 release-index.yaml。安装方式：python3 -m pip install pyyaml，或使用发行版包（Debian/Ubuntu 执行 sudo apt-get install python3-yaml；RHEL 系执行 sudo dnf install python3-pyyaml）。" >&2
+  exit 1
+fi
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # 发布制品必须使用 go.mod 声明的工具链，避免本机更新的 Go 抬高 macOS 最低版本。
 export GOTOOLCHAIN=go1.26.10
@@ -47,7 +73,7 @@ for target in $TARGETS; do
   fi
 
   # manifest 必须绑定归档本身的摘要（下载端以 ETag=归档 SHA-256 校验）。
-  shasum -a 256 -b "$OUT_DIR/${artifact}" | awk '{print $1}' > "$OUT_DIR/${name}.sha256"
+  sha256_file "$OUT_DIR/${artifact}" > "$OUT_DIR/${name}.sha256"
   sum="$(cat "$OUT_DIR/${name}.sha256")"
   # 可选：用部署固定的发布私钥做 detached 签名；安装脚本用内嵌公钥验证。
   sig=""
@@ -61,7 +87,7 @@ for target in $TARGETS; do
   # Mods 源码包的稳定摘要，用于发布索引追溯（实际插件由二进制内嵌生成）。
   # 固定目录顺序：claude-code 后 kilocode；每个目录内按路径排序后串接，
   # 再对整串取 SHA-256，复用同一个 mods_bundle_sha256 字段。
-  mods_sha="$(cd "$ROOT" && for mods_dir in agent/mods/claude-code agent/mods/kilocode; do find "$mods_dir" -type f -print0 | sort -z | xargs -0 shasum -a 256; done | shasum -a 256 | awk '{print $1}')"
+  mods_sha="$(cd "$ROOT" && for mods_dir in agent/mods/claude-code agent/mods/kilocode; do find "$mods_dir" -type f -print0 | sort -z | sha256_files_stream; done | sha256_stdin)"
 
   python3 - "$OUT_DIR" "$VERSION" "$os" "$arch" "$artifact" "$sum" "$SIGNING_IDENTITY" "$mods_sha" "$sig" "$MIN_SOURCE_VERSION" <<'PY'
 import sys, os, yaml

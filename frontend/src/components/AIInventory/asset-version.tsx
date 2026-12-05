@@ -1,3 +1,4 @@
+import { getIntl, useIntl } from '@umijs/max';
 import { Space, Table, Tag, Typography } from 'antd';
 import type { ReactNode } from 'react';
 
@@ -7,19 +8,46 @@ export type AssetVersionRow = {
   content_hash: string;
   source_hash?: string | null;
   content_state: string;
+  content_available?: boolean;
   byte_size?: number;
   created_at?: string;
 };
 
-const stateLabels: Record<string, string> = {
-  pending_upload: '待上传',
-  uploaded: '已上传',
-  scanning: '扫描中',
-  scanned: '已扫描',
-  failed: '失败',
-  too_large: '超过大小上限',
-  not_applicable: '不适用',
+const stateMessages: Record<string, { id: string; defaultMessage: string }> = {
+  pending_upload: {
+    id: 'component.aiInventory.versionState.pendingUpload',
+    defaultMessage: '待上传',
+  },
+  uploaded: {
+    id: 'component.aiInventory.versionState.uploaded',
+    defaultMessage: '已上传',
+  },
+  scanning: {
+    id: 'component.aiInventory.versionState.scanning',
+    defaultMessage: '扫描中',
+  },
+  scanned: {
+    id: 'component.aiInventory.versionState.scanned',
+    defaultMessage: '已扫描',
+  },
+  failed: {
+    id: 'component.aiInventory.versionState.failed',
+    defaultMessage: '失败',
+  },
+  too_large: {
+    id: 'component.aiInventory.versionState.tooLarge',
+    defaultMessage: '超过大小上限',
+  },
+  not_applicable: {
+    id: 'component.aiInventory.versionState.notApplicable',
+    defaultMessage: '不适用',
+  },
 };
+
+function stateLabel(state: string) {
+  const message = stateMessages[state];
+  return message ? getIntl().formatMessage(message) : state;
+}
 
 function shortHash(value?: string | null) {
   if (!value) return '—';
@@ -56,19 +84,42 @@ export function AssetVersionPanel({
   loading?: boolean;
   error?: string;
 }) {
+  const intl = useIntl();
   const rows = (versions ?? []).filter(hasIdentity);
   const isContent = assetType === 'skill';
 
   if (error) {
     return (
-      <Typography.Text type="danger">版本加载失败：{error}</Typography.Text>
+      <Typography.Text type="danger">
+        {intl.formatMessage(
+          {
+            id: 'component.aiInventory.versionLoadFailed',
+            defaultMessage: '版本加载失败：{error}',
+          },
+          { error },
+        )}
+      </Typography.Text>
     );
   }
   if (assetType === 'agent') {
     return (
       <Typography.Text type="secondary">
-        安装资产不产生内容版本
-        {productVersion ? `；产品版本 ${productVersion}` : '；产品版本未上报'}
+        {intl.formatMessage({
+          id: 'component.aiInventory.installNoContentVersion',
+          defaultMessage: '安装资产不产生内容版本',
+        })}
+        {productVersion
+          ? intl.formatMessage(
+              {
+                id: 'component.aiInventory.productVersionValue',
+                defaultMessage: '；产品版本 {version}',
+              },
+              { version: productVersion },
+            )
+          : intl.formatMessage({
+              id: 'component.aiInventory.productVersionMissing',
+              defaultMessage: '；产品版本未上报',
+            })}
       </Typography.Text>
     );
   }
@@ -76,8 +127,15 @@ export function AssetVersionPanel({
     return (
       <Typography.Text type="secondary">
         {isContent
-          ? '尚未上报内容版本；等待 Agent 上传 Skill 内容'
-          : '该类型不产生内容版本；配置变化会在来源哈希中体现'}
+          ? intl.formatMessage({
+              id: 'component.aiInventory.noContentVersionYet',
+              defaultMessage: '尚未上报内容版本；等待 Agent 上传 Skill 内容',
+            })
+          : intl.formatMessage({
+              id: 'component.aiInventory.noContentVersionType',
+              defaultMessage:
+                '该类型不产生内容版本；配置变化会在来源哈希中体现',
+            })}
       </Typography.Text>
     );
   }
@@ -92,7 +150,15 @@ export function AssetVersionPanel({
     width?: number;
   }[] = [
     {
-      title: isContent ? '内容版本' : '配置版本',
+      title: isContent
+        ? intl.formatMessage({
+            id: 'component.aiInventory.version.contentVersion',
+            defaultMessage: '内容版本',
+          })
+        : intl.formatMessage({
+            id: 'component.aiInventory.version.configVersionShort',
+            defaultMessage: '配置版本',
+          }),
       width: 140,
       render: (row) => (
         <span
@@ -106,7 +172,10 @@ export function AssetVersionPanel({
     ...(hasContent
       ? [
           {
-            title: '内容哈希',
+            title: intl.formatMessage({
+              id: 'component.aiInventory.evidence.contentHash',
+              defaultMessage: '内容哈希',
+            }),
             width: 160,
             render: (row: AssetVersionRow) => (
               <span className="inventory-mono" title={row.content_hash}>
@@ -119,7 +188,10 @@ export function AssetVersionPanel({
     ...(hasSource
       ? [
           {
-            title: '来源哈希',
+            title: intl.formatMessage({
+              id: 'component.aiInventory.version.sourceHash',
+              defaultMessage: '来源哈希',
+            }),
             width: 160,
             render: (row: AssetVersionRow) => (
               <span className="inventory-mono" title={row.source_hash ?? ''}>
@@ -130,26 +202,40 @@ export function AssetVersionPanel({
         ]
       : []),
     {
-      title: '状态',
+      title: intl.formatMessage({
+        id: 'component.aiInventory.table.status',
+        defaultMessage: '状态',
+      }),
       width: 110,
       render: (row) =>
         row.content_state === 'not_applicable' || !row.content_state ? (
-          <span className="inventory-muted">不适用</span>
+          <span className="inventory-muted">
+            {intl.formatMessage({
+              id: 'component.aiInventory.versionState.notApplicable',
+              defaultMessage: '不适用',
+            })}
+          </span>
         ) : row.content_state === 'uploaded' ? (
           <span className="inventory-signal is-ok">
             <i />
-            已上传
+            {intl.formatMessage({
+              id: 'component.aiInventory.versionState.uploaded',
+              defaultMessage: '已上传',
+            })}
           </span>
         ) : (
           <Tag color={row.content_state === 'too_large' ? 'red' : 'default'}>
-            {stateLabels[row.content_state] ?? row.content_state}
+            {stateLabel(row.content_state)}
           </Tag>
         ),
     },
     ...(hasBytes
       ? [
           {
-            title: '字节',
+            title: intl.formatMessage({
+              id: 'component.aiInventory.version.bytes',
+              defaultMessage: '字节',
+            }),
             width: 100,
             render: (row: AssetVersionRow) => formatBytes(row.byte_size),
           },
@@ -158,7 +244,10 @@ export function AssetVersionPanel({
     ...(rows.some((row) => row.created_at)
       ? [
           {
-            title: '时间',
+            title: intl.formatMessage({
+              id: 'component.aiInventory.other.time',
+              defaultMessage: '时间',
+            }),
             width: 180,
             render: (row: AssetVersionRow) => row.created_at ?? '—',
           },

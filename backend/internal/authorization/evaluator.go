@@ -149,7 +149,11 @@ func (e *Evaluator) Evaluate(ctx context.Context, principal Principal, action Ac
 	// 2. 人类 RBAC / Agent token scope。
 	switch principal.Kind {
 	case PrincipalUser:
-		if !identity.HasPermission(principal.Role, spec.permission) {
+		if principal.Permissions != nil {
+			if !hasPermission(principal.Permissions, spec.permission) {
+				return deny(ReasonPermissionDenied)
+			}
+		} else if !identity.HasPermission(principal.Role, spec.permission) {
 			return deny(ReasonPermissionDenied)
 		}
 	case PrincipalAgent:

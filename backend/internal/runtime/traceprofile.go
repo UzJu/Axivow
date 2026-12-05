@@ -348,6 +348,11 @@ func openclawHookProfile() TraceProfile {
 			{Name: "llm_output", Role: RolePoint, NodeKind: nodeKindEvent, MessageRole: MessageRoleAssistantFinal},
 			{Name: "message_received", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "message_sent", Role: RolePoint, NodeKind: nodeKindEvent},
+			// 旧版兼容观察点：2026.4.x（也可能由新版回退得到）没有
+			// before_agent_run，Agent 会观察这两个事件。载荷与触发次数尚未
+			// 实机验证，因此不声明用户消息角色；用户轮次由 llm_input 回退派生。
+			{Name: "before_agent_start", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "before_prompt_build", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "before_compaction", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "after_compaction", Role: RolePoint, NodeKind: nodeKindEvent},
 		},

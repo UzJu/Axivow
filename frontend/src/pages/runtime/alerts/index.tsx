@@ -11,7 +11,7 @@ import {
 } from '@ant-design/icons';
 import type { ActionType, ProColumns } from '@ant-design/pro-components';
 import { ProTable } from '@ant-design/pro-components';
-import { useModel, useSearchParams } from '@umijs/max';
+import { getIntl, useIntl, useModel, useSearchParams } from '@umijs/max';
 import {
   Alert,
   Button,
@@ -55,13 +55,45 @@ import './style.less';
 const PAGE_SIZE = 20;
 const SCROLL_STORAGE_PREFIX = 'axivow.runtime.alerts.scroll';
 
-const severityOptions = [
-  { value: 'critical', label: '严重' },
-  { value: 'high', label: '高危' },
-  { value: 'medium', label: '中危' },
-  { value: 'low', label: '低危' },
-  { value: 'info', label: '提示' },
-];
+function severityOptions() {
+  return [
+    {
+      value: 'critical',
+      label: getIntl().formatMessage({
+        id: 'pages.runtime.alerts.severity.critical',
+        defaultMessage: '严重',
+      }),
+    },
+    {
+      value: 'high',
+      label: getIntl().formatMessage({
+        id: 'pages.runtime.alerts.severity.high',
+        defaultMessage: '高危',
+      }),
+    },
+    {
+      value: 'medium',
+      label: getIntl().formatMessage({
+        id: 'pages.runtime.alerts.severity.medium',
+        defaultMessage: '中危',
+      }),
+    },
+    {
+      value: 'low',
+      label: getIntl().formatMessage({
+        id: 'pages.runtime.alerts.severity.low',
+        defaultMessage: '低危',
+      }),
+    },
+    {
+      value: 'info',
+      label: getIntl().formatMessage({
+        id: 'pages.runtime.alerts.severity.info',
+        defaultMessage: '提示',
+      }),
+    },
+  ];
+}
 
 /** 严重度同时用图标与文字表达，不能只靠颜色区分。 */
 const severityIcons: Record<string, ReactNode> = {
@@ -82,10 +114,26 @@ function severityIcon(severity?: string): ReactNode {
 
 type QuickFilter = 'open' | 'malicious' | 'execution_pending';
 
-const QUICK_FILTERS: Array<{ value: QuickFilter; label: string }> = [
-  { value: 'open', label: '待处理' },
-  { value: 'malicious', label: 'AI 判定恶意' },
-  { value: 'execution_pending', label: '执行结果待核查' },
+const QUICK_FILTERS: Array<{
+  value: QuickFilter;
+  labelKey: string;
+  label: string;
+}> = [
+  {
+    value: 'open',
+    labelKey: 'pages.runtime.alerts.quick.open',
+    label: '待处理',
+  },
+  {
+    value: 'malicious',
+    labelKey: 'pages.runtime.alerts.quick.malicious',
+    label: 'AI 判定恶意',
+  },
+  {
+    value: 'execution_pending',
+    labelKey: 'pages.runtime.alerts.quick.executionPending',
+    label: '执行结果待核查',
+  },
 ];
 
 type SearchValues = {
@@ -134,6 +182,7 @@ function valueEnumOf(options: Array<{ value: string; label: string }>) {
  * "待核查"，不把未读取展示成未执行。
  */
 export default function RuntimeAlertsPage() {
+  const intl = useIntl();
   const { initialState } = useModel('@@initialState');
   const permissions = initialState?.currentUser?.permissions ?? [];
   const canTriage = permissions.includes('runtime:triage');
@@ -217,11 +266,18 @@ export default function RuntimeAlertsPage() {
       setError('');
     } catch (err) {
       if (id !== requestId.current) return;
-      setError(err instanceof Error ? err.message : '告警列表加载失败');
+      setError(
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.runtime.alerts.listLoadFailed',
+              defaultMessage: '告警列表加载失败',
+            }),
+      );
     } finally {
       if (id === requestId.current) setLoading(false);
     }
-  }, [status, severity, endpointId, sessionId, q, page, pageSize]);
+  }, [intl, status, severity, endpointId, sessionId, q, page, pageSize]);
 
   // 端点主机名只用于可读映射；加载失败保持空映射，列回退原始 ID。
   const loadEndpoints = useCallback(async () => {
@@ -465,97 +521,180 @@ export default function RuntimeAlertsPage() {
   const statItems = [
     {
       key: 'total',
-      label: '当前查询 · 告警总数',
+      label: intl.formatMessage({
+        id: 'pages.runtime.alerts.stats.total',
+        defaultMessage: '当前查询 · 告警总数',
+      }),
       value: total,
-      note: '按终端、状态、严重度和关键词的服务端查询范围',
+      note: intl.formatMessage({
+        id: 'pages.runtime.alerts.stats.totalNote',
+        defaultMessage: '按终端、状态、严重度和关键词的服务端查询范围',
+      }),
     },
     {
       key: 'open',
-      label: '本页 · 待处理',
+      label: intl.formatMessage({
+        id: 'pages.runtime.alerts.stats.open',
+        defaultMessage: '本页 · 待处理',
+      }),
       value: stats.open,
-      note: `仅统计本页 ${items.length} 条`,
+      note: intl.formatMessage(
+        {
+          id: 'pages.runtime.alerts.stats.openNote',
+          defaultMessage: '仅统计本页 {count} 条',
+        },
+        { count: items.length },
+      ),
     },
     {
       key: 'malicious',
-      label: '本页 · AI 判定恶意',
+      label: intl.formatMessage({
+        id: 'pages.runtime.alerts.stats.malicious',
+        defaultMessage: '本页 · AI 判定恶意',
+      }),
       value: canReadJudgment ? stats.malicious : '—',
       note: canReadJudgment
-        ? '仅统计本页最新研判'
-        : '缺少 runtime:judgment_read',
+        ? intl.formatMessage({
+            id: 'pages.runtime.alerts.stats.maliciousNote',
+            defaultMessage: '仅统计本页最新研判',
+          })
+        : intl.formatMessage({
+            id: 'pages.runtime.alerts.stats.missingJudgmentPermission',
+            defaultMessage: '缺少 runtime:judgment_read',
+          }),
     },
     {
       key: 'pending',
-      label: '本页 · 执行结果待核查',
+      label: intl.formatMessage({
+        id: 'pages.runtime.alerts.stats.pending',
+        defaultMessage: '本页 · 执行结果待核查',
+      }),
       value: stats.pending,
-      note: '未读取工具返回，不代表未执行',
+      note: intl.formatMessage({
+        id: 'pages.runtime.alerts.stats.pendingNote',
+        defaultMessage: '未读取工具返回，不代表未执行',
+      }),
     },
   ];
 
   const searchColumns: ProColumns<RuntimeAlert>[] = [
     {
-      title: '关键词',
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.search.keyword',
+        defaultMessage: '关键词',
+      }),
       dataIndex: 'q',
       key: 'q',
       hideInTable: true,
       fieldProps: {
-        placeholder: '搜索告警标题或 ID',
+        placeholder: intl.formatMessage({
+          id: 'pages.runtime.alerts.search.keywordPlaceholder',
+          defaultMessage: '搜索告警标题或 ID',
+        }),
         allowClear: true,
       },
     },
     {
-      title: '命中时间（本页）',
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.search.hitTime',
+        defaultMessage: '命中时间（本页）',
+      }),
       dataIndex: 'hit_time',
       key: 'hit_time',
       valueType: 'dateTimeRange',
       hideInTable: true,
     },
     {
-      title: '终端',
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.search.endpoint',
+        defaultMessage: '终端',
+      }),
       dataIndex: 'endpoint_id',
       key: 'endpoint_id',
       valueType: 'select',
       hideInTable: true,
       valueEnum: valueEnumOf(endpointOptions),
-      fieldProps: { allowClear: true, placeholder: '全部终端' },
+      fieldProps: {
+        allowClear: true,
+        placeholder: intl.formatMessage({
+          id: 'pages.runtime.alerts.search.allEndpoints',
+          defaultMessage: '全部终端',
+        }),
+      },
     },
     {
-      title: 'Agent（本页）',
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.search.agent',
+        defaultMessage: 'Agent（本页）',
+      }),
       dataIndex: 'agent',
       key: 'agent',
       valueType: 'select',
       hideInTable: true,
       valueEnum: valueEnumOf(agentOptions),
-      fieldProps: { allowClear: true, placeholder: '全部 Agent' },
+      fieldProps: {
+        allowClear: true,
+        placeholder: intl.formatMessage({
+          id: 'pages.runtime.alerts.search.allAgents',
+          defaultMessage: '全部 Agent',
+        }),
+      },
     },
     {
-      title: '处置状态',
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.search.triageStatus',
+        defaultMessage: '处置状态',
+      }),
       dataIndex: 'status',
       key: 'status',
       valueType: 'select',
       hideInTable: true,
       valueEnum: valueEnumOf(triageStatusOptions()),
-      fieldProps: { allowClear: true, placeholder: '全部处置状态' },
+      fieldProps: {
+        allowClear: true,
+        placeholder: intl.formatMessage({
+          id: 'pages.runtime.alerts.search.allTriageStatuses',
+          defaultMessage: '全部处置状态',
+        }),
+      },
     },
     {
-      title: '原始等级',
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.search.rawSeverity',
+        defaultMessage: '原始等级',
+      }),
       dataIndex: 'severity',
       key: 'severity',
       valueType: 'select',
       hideInTable: true,
-      valueEnum: valueEnumOf(severityOptions),
-      fieldProps: { allowClear: true, placeholder: '全部原始等级' },
+      valueEnum: valueEnumOf(severityOptions()),
+      fieldProps: {
+        allowClear: true,
+        placeholder: intl.formatMessage({
+          id: 'pages.runtime.alerts.search.allSeverities',
+          defaultMessage: '全部原始等级',
+        }),
+      },
     },
   ];
 
   const severityColumn: ProColumns<RuntimeAlert> = {
-    title: '告警',
+    title: intl.formatMessage({
+      id: 'pages.runtime.alerts.column.alert',
+      defaultMessage: '告警',
+    }),
     key: 'alert',
     width: 340,
     search: false,
     render: (_, record) => {
       const detection = record.detection;
       const title =
-        detection?.display_title || detection?.basis_title || '未命名告警';
+        detection?.display_title ||
+        detection?.basis_title ||
+        intl.formatMessage({
+          id: 'pages.runtime.alerts.unnamedAlert',
+          defaultMessage: '未命名告警',
+        });
       const source = [detection?.source_label, detection?.category_label]
         .filter(Boolean)
         .join(' · ');
@@ -577,19 +716,35 @@ export default function RuntimeAlertsPage() {
               {title}
             </Button>
             {shadow ? (
-              <Tooltip title="影子告警：只记录判定，不改变告警、阻断或执行结果。">
+              <Tooltip
+                title={intl.formatMessage({
+                  id: 'pages.runtime.alerts.shadowTooltip',
+                  defaultMessage:
+                    '影子告警：只记录判定，不改变告警、阻断或执行结果。',
+                })}
+              >
                 <Tag color="purple" style={{ marginInlineEnd: 0 }}>
-                  影子
+                  {intl.formatMessage({
+                    id: 'pages.runtime.alerts.shadow',
+                    defaultMessage: '影子',
+                  })}
                 </Tag>
               </Tooltip>
             ) : null}
           </Space>
           <Space size={4} wrap>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {source || '检测来源未上报'}
+              {source ||
+                intl.formatMessage({
+                  id: 'pages.runtime.alerts.sourceNotReported',
+                  defaultMessage: '检测来源未上报',
+                })}
             </Typography.Text>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              原始等级
+              {intl.formatMessage({
+                id: 'pages.runtime.alerts.rawSeverity',
+                defaultMessage: '原始等级',
+              })}
             </Typography.Text>
             <Tag
               color={severity.color}
@@ -605,17 +760,28 @@ export default function RuntimeAlertsPage() {
   };
 
   const judgmentColumn: ProColumns<RuntimeAlert> = {
-    title: 'AI 研判',
+    title: intl.formatMessage({
+      id: 'pages.runtime.alerts.column.judgment',
+      defaultMessage: 'AI 研判',
+    }),
     key: 'judgment',
     width: 200,
     search: false,
     render: (_, record) => {
       const judgment = record.judgment;
       if (!judgment) {
-        return <Typography.Text type="secondary">未研判</Typography.Text>;
+        return (
+          <Typography.Text type="secondary">
+            {intl.formatMessage({
+              id: 'pages.runtime.alerts.notJudged',
+              defaultMessage: '未研判',
+            })}
+          </Typography.Text>
+        );
       }
       return (
-        <Flex vertical gap={2}>
+        <Flex vertical gap={2} align="flex-start">
+          {/* stretch 会把 Tooltip 触发元素拉伸到整格宽，弹层锚点随之偏移 */}
           <JudgmentTag
             judgment={judgment}
             compact
@@ -624,12 +790,23 @@ export default function RuntimeAlertsPage() {
           />
           {judgment.stale ? (
             <Tooltip
-              title={`最新研判 ${formatAlertTime(
-                judgment.created_at,
-              )} 早于最近命中 ${formatAlertTime(record.last_seen)}；结论可能已过期。`}
+              title={intl.formatMessage(
+                {
+                  id: 'pages.runtime.alerts.staleJudgmentTooltip',
+                  defaultMessage:
+                    '最新研判 {judgedAt} 早于最近命中 {lastSeen}；结论可能已过期。',
+                },
+                {
+                  judgedAt: formatAlertTime(judgment.created_at),
+                  lastSeen: formatAlertTime(record.last_seen),
+                },
+              )}
             >
               <Tag color="gold" icon={<ClockCircleOutlined />}>
-                最新命中待研判
+                {intl.formatMessage({
+                  id: 'pages.runtime.alerts.latestHitPendingJudgment',
+                  defaultMessage: '最新命中待研判',
+                })}
               </Tag>
             </Tooltip>
           ) : null}
@@ -643,7 +820,10 @@ export default function RuntimeAlertsPage() {
     severityColumn,
     ...(canReadJudgment ? [judgmentColumn] : []),
     {
-      title: '策略与执行',
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.column.policy',
+        defaultMessage: '策略与执行',
+      }),
       key: 'policy',
       width: 230,
       search: false,
@@ -651,7 +831,8 @@ export default function RuntimeAlertsPage() {
         const policy = policyModeMeta(record);
         const execution = executionReviewMeta(record);
         return (
-          <Flex vertical gap={2}>
+          <Flex vertical gap={2} align="flex-start">
+            {/* stretch 会把 Tooltip 触发元素拉伸到整格宽，弹层锚点随之偏移 */}
             <Typography.Text
               type={
                 policy.tone === 'success'
@@ -684,7 +865,10 @@ export default function RuntimeAlertsPage() {
       },
     },
     {
-      title: '终端 / Agent',
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.column.target',
+        defaultMessage: '终端 / Agent',
+      }),
       key: 'target',
       width: 220,
       search: false,
@@ -693,22 +877,38 @@ export default function RuntimeAlertsPage() {
         const hostname = id ? endpointNames.get(id) : '';
         const product =
           agentProductLabel(scopeValue(record.scope, 'agent_product')) ||
-          'Agent 未提供';
+          intl.formatMessage({
+            id: 'pages.runtime.alerts.agentNotProvided',
+            defaultMessage: 'Agent 未提供',
+          });
         const user = scopeValue(record.scope, 'os_user_id');
         return (
           <Flex vertical gap={0}>
             <Typography.Text style={{ fontSize: 13 }}>
-              {hostname || id || '终端未提供'}
+              {hostname ||
+                id ||
+                intl.formatMessage({
+                  id: 'pages.runtime.alerts.endpointNotProvided',
+                  defaultMessage: '终端未提供',
+                })}
             </Typography.Text>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {product} · {user || '用户未上报'}
+              {product} ·{' '}
+              {user ||
+                intl.formatMessage({
+                  id: 'pages.runtime.alerts.userNotReported',
+                  defaultMessage: '用户未上报',
+                })}
             </Typography.Text>
           </Flex>
         );
       },
     },
     {
-      title: '最近命中',
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.column.lastSeen',
+        defaultMessage: '最近命中',
+      }),
       dataIndex: 'last_seen',
       key: 'last_seen',
       width: 140,
@@ -720,14 +920,23 @@ export default function RuntimeAlertsPage() {
               {formatAlertTimeShort(record.last_seen)}
             </Typography.Text>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              累计 {record.count} 次
+              {intl.formatMessage(
+                {
+                  id: 'pages.runtime.alerts.cumulativeHits',
+                  defaultMessage: '累计 {count} 次',
+                },
+                { count: record.count },
+              )}
             </Typography.Text>
           </Flex>
         </Tooltip>
       ),
     },
     {
-      title: '处置状态',
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.column.status',
+        defaultMessage: '处置状态',
+      }),
       dataIndex: 'status',
       key: 'status',
       width: 110,
@@ -744,25 +953,48 @@ export default function RuntimeAlertsPage() {
   ];
 
   const emptyText = error
-    ? '告警加载失败。'
+    ? intl.formatMessage({
+        id: 'pages.runtime.alerts.empty.error',
+        defaultMessage: '告警加载失败。',
+      })
     : loading
-      ? '正在加载告警…'
+      ? intl.formatMessage({
+          id: 'pages.runtime.alerts.empty.loading',
+          defaultMessage: '正在加载告警…',
+        })
       : pageFiltered && items.length > 0
-        ? '本页没有符合快捷筛选的告警；可翻页、扩大时间范围或清除筛选。'
-        : '没有符合条件的告警。';
+        ? intl.formatMessage({
+            id: 'pages.runtime.alerts.empty.filtered',
+            defaultMessage:
+              '本页没有符合快捷筛选的告警；可翻页、扩大时间范围或清除筛选。',
+          })
+        : intl.formatMessage({
+            id: 'pages.runtime.alerts.empty.none',
+            defaultMessage: '没有符合条件的告警。',
+          });
 
   return (
     <SecurityPage
       icon={<AlertOutlined />}
-      title="运行时告警"
-      subtitle="先看 AI 研判、策略决定与实际结果，再沿证据链核查和处置。"
+      title={intl.formatMessage({
+        id: 'pages.runtime.alerts.page.title',
+        defaultMessage: '运行时告警',
+      })}
+      subtitle={intl.formatMessage({
+        id: 'pages.runtime.alerts.page.subtitle',
+        defaultMessage:
+          '先看 AI 研判、策略决定与实际结果，再沿证据链核查和处置。',
+      })}
       actions={
         <Button
           icon={<ReloadOutlined />}
           loading={view === 'alerts' && loading}
           onClick={refreshActiveView}
         >
-          刷新
+          {intl.formatMessage({
+            id: 'pages.runtime.alerts.page.refresh',
+            defaultMessage: '刷新',
+          })}
         </Button>
       }
     >
@@ -772,7 +1004,10 @@ export default function RuntimeAlertsPage() {
         items={[
           {
             key: 'alerts',
-            label: '告警队列',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.page.tabAlerts',
+              defaultMessage: '告警队列',
+            }),
             children: (
               <>
                 <Row gutter={[12, 12]}>
@@ -793,7 +1028,12 @@ export default function RuntimeAlertsPage() {
                           type={error ? 'warning' : 'secondary'}
                           style={{ fontSize: 12 }}
                         >
-                          {error ? '数据不可用' : item.note}
+                          {error
+                            ? intl.formatMessage({
+                                id: 'pages.runtime.alerts.stats.dataUnavailable',
+                                defaultMessage: '数据不可用',
+                              })
+                            : item.note}
                         </Typography.Text>
                       </Card>
                     </Col>
@@ -804,11 +1044,17 @@ export default function RuntimeAlertsPage() {
                   <Alert
                     type="error"
                     showIcon
-                    title="无法加载运行时告警"
+                    title={intl.formatMessage({
+                      id: 'pages.runtime.alerts.loadErrorTitle',
+                      defaultMessage: '无法加载运行时告警',
+                    })}
                     description={error}
                     action={
                       <Button size="small" onClick={refresh}>
-                        重试
+                        {intl.formatMessage({
+                          id: 'pages.runtime.alerts.retry',
+                          defaultMessage: '重试',
+                        })}
                       </Button>
                     }
                   />
@@ -818,13 +1064,32 @@ export default function RuntimeAlertsPage() {
                   actionRef={actionRef}
                   headerTitle={
                     <Space size={8}>
-                      <Typography.Text strong>告警队列</Typography.Text>
+                      <Typography.Text strong>
+                        {intl.formatMessage({
+                          id: 'pages.runtime.alerts.queueTitle',
+                          defaultMessage: '告警队列',
+                        })}
+                      </Typography.Text>
                       <Typography.Text
                         type="secondary"
                         style={{ fontSize: 12, fontWeight: 400 }}
                       >
-                        本页显示 {visibleItems.length} / {items.length} 条
-                        {pageFiltered ? ' · 含本页快捷筛选' : ''}
+                        {intl.formatMessage(
+                          {
+                            id: 'pages.runtime.alerts.pageRange',
+                            defaultMessage: '本页显示 {visible} / {total} 条',
+                          },
+                          {
+                            visible: visibleItems.length,
+                            total: items.length,
+                          },
+                        )}
+                        {pageFiltered
+                          ? intl.formatMessage({
+                              id: 'pages.runtime.alerts.pageRangeFiltered',
+                              defaultMessage: ' · 含本页快捷筛选',
+                            })
+                          : ''}
                       </Typography.Text>
                     </Space>
                   }
@@ -858,7 +1123,10 @@ export default function RuntimeAlertsPage() {
                         type="secondary"
                         style={{ fontSize: 12 }}
                       >
-                        快捷筛选
+                        {intl.formatMessage({
+                          id: 'pages.runtime.alerts.quickFilters',
+                          defaultMessage: '快捷筛选',
+                        })}
                       </Typography.Text>
                       {QUICK_FILTERS.map((filter) => (
                         <Tag.CheckableTag
@@ -866,22 +1134,35 @@ export default function RuntimeAlertsPage() {
                           checked={quick.includes(filter.value)}
                           onChange={() => toggleQuick(filter.value)}
                         >
-                          {filter.label}
+                          {intl.formatMessage({
+                            id: filter.labelKey,
+                            defaultMessage: filter.label,
+                          })}
                         </Tag.CheckableTag>
                       ))}
                     </Space>,
                     <Tooltip
                       key="hint"
-                      title="Agent 与时间范围仅筛选本页；终端、处置状态、原始等级与关键词由服务端查询。"
+                      title={intl.formatMessage({
+                        id: 'pages.runtime.alerts.filterHint',
+                        defaultMessage:
+                          'Agent 与时间范围仅筛选本页；终端、处置状态、原始等级与关键词由服务端查询。',
+                      })}
                     >
                       <InfoCircleOutlined
-                        style={{ color: 'rgba(0, 0, 0, 0.45)' }}
+                        style={{ color: 'var(--ant-color-text-tertiary)' }}
                       />
                     </Tooltip>,
                     ...(sessionId
                       ? [
                           <Tag key="session" closable onClose={clearSession}>
-                            会话：{sessionId}
+                            {intl.formatMessage(
+                              {
+                                id: 'pages.runtime.alerts.sessionFilter',
+                                defaultMessage: '会话：{sessionId}',
+                              },
+                              { sessionId },
+                            )}
                           </Tag>,
                         ]
                       : []),
@@ -899,7 +1180,14 @@ export default function RuntimeAlertsPage() {
                     total,
                     showSizeChanger: true,
                     pageSizeOptions: [10, 20, 50],
-                    showTotal: (value) => `共 ${value} 条`,
+                    showTotal: (value) =>
+                      intl.formatMessage(
+                        {
+                          id: 'pages.runtime.alerts.total',
+                          defaultMessage: '共 {total} 条',
+                        },
+                        { total: value },
+                      ),
                     onChange: (nextPage, nextSize) => {
                       if (nextSize !== pageSize) {
                         setPageSize(nextSize);
@@ -944,7 +1232,10 @@ export default function RuntimeAlertsPage() {
           },
           {
             key: 'findings',
-            label: '检测结论',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.page.tabFindings',
+              defaultMessage: '检测结论',
+            }),
             children: (
               <RuntimeDetectionFindingsView
                 refreshKey={findingsRefreshKey}

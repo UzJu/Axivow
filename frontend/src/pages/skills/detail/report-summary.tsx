@@ -6,6 +6,7 @@ import {
   FileSearchOutlined,
   LoadingOutlined,
 } from '@ant-design/icons';
+import { useIntl } from '@umijs/max';
 import { Button, Steps, Tag } from 'antd';
 import { productName } from '@/components/AIInventory/model';
 import type { Finding } from '@/services/ant-design-pro/api';
@@ -43,6 +44,7 @@ export default function ReportSummary({
   canStart: boolean;
   onOpenFindings?: (finding?: Finding) => void;
 }) {
+  const intl = useIntl();
   if (!run)
     return (
       <section className={styles.panel}>
@@ -50,14 +52,25 @@ export default function ReportSummary({
           <div className={styles.emptyIcon}>
             <FileSearchOutlined />
           </div>
-          <h2>先了解这个 Skill 的安全风险</h2>
+          <h2>
+            {intl.formatMessage({
+              id: 'pages.skills.detail.emptyTitle',
+              defaultMessage: '先了解这个 Skill 的安全风险',
+            })}
+          </h2>
           <p>
-            规则检查识别危险命令与敏感信息，AI
-            分析进一步理解指令意图和代码行为。
+            {intl.formatMessage({
+              id: 'pages.skills.detail.emptyDescription',
+              defaultMessage:
+                '规则检查识别危险命令与敏感信息，AI 分析进一步理解指令意图和代码行为。',
+            })}
           </p>
           {canStart && (
             <Button type="primary" onClick={onStart}>
-              发起首次检测
+              {intl.formatMessage({
+                id: 'pages.skills.detail.startFirstAssessment',
+                defaultMessage: '发起首次检测',
+              })}
             </Button>
           )}
         </div>
@@ -94,12 +107,28 @@ export default function ReportSummary({
         severityRank.indexOf(a.severity) - severityRank.indexOf(b.severity),
     );
   const description = active
-    ? '检测将在后台继续运行，离开页面不会中断任务。'
+    ? intl.formatMessage({
+        id: 'pages.skills.detail.status.active',
+        defaultMessage: '检测将在后台继续运行，离开页面不会中断任务。',
+      })
     : incomplete
-      ? '查看各项检查的执行结果，或重新发起检测。'
+      ? intl.formatMessage({
+          id: 'pages.skills.detail.status.incomplete',
+          defaultMessage: '查看各项检查的执行结果，或重新发起检测。',
+        })
       : counts.total
-        ? `本次发现 ${counts.total} 项需要关注的风险，请优先处理高危问题。`
-        : '本次检测未发现风险。';
+        ? intl.formatMessage(
+            {
+              id: 'pages.skills.detail.status.findings',
+              defaultMessage:
+                '本次发现 {count} 项需要关注的风险，请优先处理高危问题。',
+            },
+            { count: counts.total },
+          )
+        : intl.formatMessage({
+            id: 'pages.skills.detail.status.none',
+            defaultMessage: '本次检测未发现风险。',
+          });
   return (
     <section className={styles.panel}>
       <div className={styles.panelBody}>
@@ -124,19 +153,60 @@ export default function ReportSummary({
               size="small"
               current={run.state === 'queued' ? 0 : 1}
               items={[
-                { title: '进入队列' },
-                { title: '安全分析' },
-                { title: '生成报告' },
+                {
+                  title: intl.formatMessage({
+                    id: 'pages.skills.detail.step.queued',
+                    defaultMessage: '进入队列',
+                  }),
+                },
+                {
+                  title: intl.formatMessage({
+                    id: 'pages.skills.detail.step.analysis',
+                    defaultMessage: '安全分析',
+                  }),
+                },
+                {
+                  title: intl.formatMessage({
+                    id: 'pages.skills.detail.step.report',
+                    defaultMessage: '生成报告',
+                  }),
+                },
               ]}
             />
           </div>
         ) : (
           <div className={styles.metrics}>
             {[
-              { label: '风险总数', value: counts.total },
-              { label: '严重 / 高危', value: counts.high, cls: styles.high },
-              { label: '中危', value: counts.medium, cls: styles.medium },
-              { label: '低危 / 提示', value: counts.low },
+              {
+                label: intl.formatMessage({
+                  id: 'pages.skills.detail.metric.total',
+                  defaultMessage: '风险总数',
+                }),
+                value: counts.total,
+              },
+              {
+                label: intl.formatMessage({
+                  id: 'pages.skills.detail.metric.high',
+                  defaultMessage: '严重 / 高危',
+                }),
+                value: counts.high,
+                cls: styles.high,
+              },
+              {
+                label: intl.formatMessage({
+                  id: 'pages.skills.detail.metric.medium',
+                  defaultMessage: '中危',
+                }),
+                value: counts.medium,
+                cls: styles.medium,
+              },
+              {
+                label: intl.formatMessage({
+                  id: 'pages.skills.detail.metric.low',
+                  defaultMessage: '低危 / 提示',
+                }),
+                value: counts.low,
+              },
             ].map((metric) => (
               <div className={styles.metric} key={metric.label}>
                 <span>{metric.label}</span>
@@ -148,14 +218,26 @@ export default function ReportSummary({
         {!active && counts.total > 0 && (
           <div className={styles.topRisks}>
             <div className={styles.topRisksHead}>
-              <h3>主要风险</h3>
+              <h3>
+                {intl.formatMessage({
+                  id: 'pages.skills.detail.topRisks',
+                  defaultMessage: '主要风险',
+                })}
+              </h3>
               {onOpenFindings && (
                 <Button
                   type="link"
                   size="small"
                   onClick={() => onOpenFindings()}
                 >
-                  查看全部 {counts.total} 项 <ArrowRightOutlined />
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.skills.detail.viewAllFindings',
+                      defaultMessage: '查看全部 {count} 项',
+                    },
+                    { count: counts.total },
+                  )}{' '}
+                  <ArrowRightOutlined />
                 </Button>
               )}
             </div>
@@ -174,7 +256,11 @@ export default function ReportSummary({
                       {categoryName(finding.category)}
                     </span>
                     <code className={styles.topRiskPath}>
-                      {finding.file || '组件行为'}
+                      {finding.file ||
+                        intl.formatMessage({
+                          id: 'pages.skills.detail.componentBehavior',
+                          defaultMessage: '组件行为',
+                        })}
                       {finding.line ? `:${finding.line}` : ''}
                     </code>
                     <ArrowRightOutlined className={styles.topRiskArrow} />
@@ -187,7 +273,12 @@ export default function ReportSummary({
         {!active && aiEnabled && (
           <div className={styles.aiReview}>
             <div className={styles.topRisksHead}>
-              <h3>AI 分析</h3>
+              <h3>
+                {intl.formatMessage({
+                  id: 'pages.skills.detail.aiAnalysis',
+                  defaultMessage: 'AI 分析',
+                })}
+              </h3>
               <Tag color={aiStage.ok ? 'success' : 'default'}>
                 {aiStage.label}
               </Tag>
@@ -196,19 +287,49 @@ export default function ReportSummary({
               <>
                 <p className={styles.aiMeta}>
                   {aiDetail?.model
-                    ? `模型 ${aiDetail.model}`
-                    : '模型分析已完成'}
+                    ? intl.formatMessage(
+                        {
+                          id: 'pages.skills.detail.modelName',
+                          defaultMessage: '模型 {model}',
+                        },
+                        { model: aiDetail.model },
+                      )
+                    : intl.formatMessage({
+                        id: 'pages.skills.detail.modelAnalysisDone',
+                        defaultMessage: '模型分析已完成',
+                      })}
                   {aiDetail?.chunks
-                    ? ` · ${aiDetail.chunks} 个分块 / ${aiDetail.calls} 次调用`
+                    ? intl.formatMessage(
+                        {
+                          id: 'pages.skills.detail.modelChunks',
+                          defaultMessage: ' · {chunks} 个分块 / {calls} 次调用',
+                        },
+                        { chunks: aiDetail.chunks, calls: aiDetail.calls },
+                      )
                     : ''}
                   {aiDetail && (aiDetail.inputTokens || aiDetail.outputTokens)
-                    ? ` · tokens ${aiDetail.inputTokens}/${aiDetail.outputTokens}`
+                    ? intl.formatMessage(
+                        {
+                          id: 'pages.skills.detail.modelTokens',
+                          defaultMessage: ' · tokens {input}/{output}',
+                        },
+                        {
+                          input: aiDetail.inputTokens,
+                          output: aiDetail.outputTokens,
+                        },
+                      )
                     : ''}
                 </p>
                 {aiDetail && aiDetail.rejectedEvidence > 0 && (
                   <p className={styles.aiWarn}>
-                    部分模型证据未通过原文校验，已丢弃{' '}
-                    {aiDetail.rejectedEvidence} 条。
+                    {intl.formatMessage(
+                      {
+                        id: 'pages.skills.detail.rejectedEvidence',
+                        defaultMessage:
+                          '部分模型证据未通过原文校验，已丢弃 {count} 条。',
+                      },
+                      { count: aiDetail.rejectedEvidence },
+                    )}
                   </p>
                 )}
                 {aiFindings.length ? (
@@ -230,12 +351,19 @@ export default function ReportSummary({
                               <code>
                                 {finding.file
                                   ? shortPath(finding.file)
-                                  : '组件行为'}
+                                  : intl.formatMessage({
+                                      id: 'pages.skills.detail.componentBehavior',
+                                      defaultMessage: '组件行为',
+                                    })}
                                 {finding.line ? `:${finding.line}` : ''}
                               </code>
                             </span>
                             <span className={styles.aiFindingReason}>
-                              {finding.trigger || '模型未提供判定说明'}
+                              {finding.trigger ||
+                                intl.formatMessage({
+                                  id: 'pages.skills.detail.noTrigger',
+                                  defaultMessage: '模型未提供判定说明',
+                                })}
                             </span>
                           </button>
                         </li>
@@ -247,13 +375,24 @@ export default function ReportSummary({
                         size="small"
                         onClick={() => onOpenFindings?.()}
                       >
-                        查看全部 {aiFindings.length} 条 AI 结论{' '}
+                        {intl.formatMessage(
+                          {
+                            id: 'pages.skills.detail.viewAllAiFindings',
+                            defaultMessage: '查看全部 {count} 条 AI 结论',
+                          },
+                          { count: aiFindings.length },
+                        )}{' '}
                         <ArrowRightOutlined />
                       </Button>
                     )}
                   </>
                 ) : (
-                  <p className={styles.aiMeta}>AI 未发现额外风险。</p>
+                  <p className={styles.aiMeta}>
+                    {intl.formatMessage({
+                      id: 'pages.skills.detail.aiNoExtraFindings',
+                      defaultMessage: 'AI 未发现额外风险。',
+                    })}
+                  </p>
                 )}
               </>
             ) : (
@@ -264,12 +403,31 @@ export default function ReportSummary({
         {incomplete && run.state !== 'cancelled' && (
           <div className={styles.reason}>
             <strong>
-              {issue ? `${detectorName(issue.detector)}未完成` : '检测未完成'}
+              {issue
+                ? intl.formatMessage(
+                    {
+                      id: 'pages.skills.detail.stageIncomplete',
+                      defaultMessage: '{detector}未完成',
+                    },
+                    { detector: detectorName(issue.detector) },
+                  )
+                : intl.formatMessage({
+                    id: 'pages.skills.detail.assessmentIncomplete',
+                    defaultMessage: '检测未完成',
+                  })}
             </strong>{' '}
-            · {issue?.detail || '执行过程异常，请重新检测或联系管理员。'}
+            ·{' '}
+            {issue?.detail ||
+              intl.formatMessage({
+                id: 'pages.skills.detail.executionError',
+                defaultMessage: '执行过程异常，请重新检测或联系管理员。',
+              })}
             {canStart && (
               <Button type="link" size="small" onClick={onStart}>
-                重新检测
+                {intl.formatMessage({
+                  id: 'pages.skills.detail.rescan',
+                  defaultMessage: '重新检测',
+                })}
               </Button>
             )}
           </div>
@@ -279,38 +437,77 @@ export default function ReportSummary({
   );
 }
 export function SourceInfo({ task }: { task?: SkillTask }) {
+  const intl = useIntl();
   if (!task) return null;
   const lastSeen = task.endpoint_last_seen_at
-    ? new Date(task.endpoint_last_seen_at).toLocaleString('zh-CN', {
+    ? new Date(task.endpoint_last_seen_at).toLocaleString(intl.locale, {
         hour12: false,
       })
     : '—';
   const extra = Math.max(0, (task.observation_count ?? 0) - 1);
   const disposition = dispositionState(task.disposition);
-  const status =
-    { online: '在线', offline: '离线', registered: '已注册' }[
-      task.endpoint_status
-    ] ??
-    (task.endpoint_status || '—');
+  const statusMessages: Record<string, { id: string; defaultMessage: string }> = {
+    online: {
+      id: 'pages.skills.detail.endpointStatus.online',
+      defaultMessage: '在线',
+    },
+    offline: {
+      id: 'pages.skills.detail.endpointStatus.offline',
+      defaultMessage: '离线',
+    },
+    registered: {
+      id: 'pages.skills.detail.endpointStatus.registered',
+      defaultMessage: '已注册',
+    },
+  };
+  const statusMessage = statusMessages[task.endpoint_status];
+  const status = statusMessage
+    ? intl.formatMessage(statusMessage)
+    : task.endpoint_status || '—';
   return (
     <section className={styles.panel}>
       <div className={styles.panelHead}>
-        <h2>来源与设备</h2>
+        <h2>
+          {intl.formatMessage({
+            id: 'pages.skills.detail.sourceAndDevice',
+            defaultMessage: '来源与设备',
+          })}
+        </h2>
       </div>
       <div className={styles.panelBody}>
         <dl className={styles.sourceList}>
           <div>
-            <dt>终端</dt>
+            <dt>
+              {intl.formatMessage({
+                id: 'pages.skills.detail.endpoint',
+                defaultMessage: '终端',
+              })}
+            </dt>
             <dd>
-              <DesktopOutlined /> {task.endpoint_hostname || '未知终端'}
+              <DesktopOutlined />{' '}
+              {task.endpoint_hostname ||
+                intl.formatMessage({
+                  id: 'pages.skills.detail.unknownEndpoint',
+                  defaultMessage: '未知终端',
+                })}
             </dd>
           </div>
           <div>
-            <dt>系统</dt>
+            <dt>
+              {intl.formatMessage({
+                id: 'pages.skills.detail.os',
+                defaultMessage: '系统',
+              })}
+            </dt>
             <dd>{task.endpoint_os || '—'}</dd>
           </div>
           <div>
-            <dt>状态</dt>
+            <dt>
+              {intl.formatMessage({
+                id: 'pages.skills.detail.status',
+                defaultMessage: '状态',
+              })}
+            </dt>
             <dd>{status}</dd>
           </div>
           <div>
@@ -320,7 +517,12 @@ export function SourceInfo({ task }: { task?: SkillTask }) {
             </dd>
           </div>
           <div>
-            <dt>Skill 路径</dt>
+            <dt>
+              {intl.formatMessage({
+                id: 'pages.skills.detail.skillPath',
+                defaultMessage: 'Skill 路径',
+              })}
+            </dt>
             <dd>
               <code title={task.source_path}>
                 {task.source_path ? shortPath(task.source_path) : '—'}
@@ -328,25 +530,46 @@ export function SourceInfo({ task }: { task?: SkillTask }) {
             </dd>
           </div>
           <div>
-            <dt>最近观测</dt>
+            <dt>
+              {intl.formatMessage({
+                id: 'pages.skills.detail.lastObserved',
+                defaultMessage: '最近观测',
+              })}
+            </dt>
             <dd>{lastSeen}</dd>
           </div>
           {disposition !== 'none' && (
             <div>
-              <dt>处置状态</dt>
+              <dt>
+                {intl.formatMessage({
+                  id: 'pages.skills.detail.dispositionStatus',
+                  defaultMessage: '处置状态',
+                })}
+              </dt>
               <dd>
                 {dispositionLabels[disposition]}
                 {task.disposition?.created_at
-                  ? ` · ${new Date(task.disposition.created_at).toLocaleString('zh-CN', { hour12: false })}`
+                  ? ` · ${new Date(task.disposition.created_at).toLocaleString(intl.locale, { hour12: false })}`
                   : ''}
               </dd>
             </div>
           )}
           {extra > 0 && (
             <div>
-              <dt>覆盖终端</dt>
+              <dt>
+                {intl.formatMessage({
+                  id: 'pages.skills.detail.coveredEndpoints',
+                  defaultMessage: '覆盖终端',
+                })}
+              </dt>
               <dd>
-                共 {task.observation_count} 台，显示最近一次
+                {intl.formatMessage(
+                  {
+                    id: 'pages.skills.detail.coveredEndpointsSummary',
+                    defaultMessage: '共 {count} 台，显示最近一次',
+                  },
+                  { count: task.observation_count },
+                )}
               </dd>
             </div>
           )}
@@ -357,23 +580,38 @@ export function SourceInfo({ task }: { task?: SkillTask }) {
 }
 
 export function Coverage({ run }: { run?: Run }) {
+  const intl = useIntl();
   const detectors = run?.detectors ?? ['static', 'ai'];
   const ai = aiExecutionDetail(run);
   return (
     <section className={styles.panel}>
       <div className={styles.panelHead}>
-        <h2>检查覆盖</h2>
+        <h2>
+          {intl.formatMessage({
+            id: 'pages.skills.detail.coverage',
+            defaultMessage: '检查覆盖',
+          })}
+        </h2>
       </div>
       <div className={styles.panelBody}>
         {detectors.map((detector) => {
           const status = run
             ? stageResult(run, detector)
             : {
-                label: '待检测',
+                label: intl.formatMessage({
+                  id: 'pages.skills.detail.pendingAssessment',
+                  defaultMessage: '待检测',
+                }),
                 detail:
                   detector === 'static'
-                    ? '危险命令、敏感数据与指令规则'
-                    : '结合上下文理解指令与代码风险',
+                    ? intl.formatMessage({
+                        id: 'pages.skills.detail.staticCoverageDetail',
+                        defaultMessage: '危险命令、敏感数据与指令规则',
+                      })
+                    : intl.formatMessage({
+                        id: 'pages.skills.detail.aiCoverageDetail',
+                        defaultMessage: '结合上下文理解指令与代码风险',
+                      }),
                 ok: false,
               };
           return (
@@ -396,10 +634,20 @@ export function Coverage({ run }: { run?: Run }) {
               {detector === 'ai' && ai && ai.rejectedEvidence > 0 && (
                 <div className={styles.stageNotice}>
                   <Tag color="warning">
-                    部分模型证据被丢弃（{ai.rejectedEvidence} 条）
+                    {intl.formatMessage(
+                      {
+                        id: 'pages.skills.detail.rejectedEvidenceTag',
+                        defaultMessage: '部分模型证据被丢弃（{count} 条）',
+                      },
+                      { count: ai.rejectedEvidence },
+                    )}
                   </Tag>
                   <span>
-                    模型给出的引用未通过原文校验，已丢弃该条；其余有效结果已保留。
+                    {intl.formatMessage({
+                      id: 'pages.skills.detail.rejectedEvidenceDetail',
+                      defaultMessage:
+                        '模型给出的引用未通过原文校验，已丢弃该条；其余有效结果已保留。',
+                    })}
                   </span>
                 </div>
               )}

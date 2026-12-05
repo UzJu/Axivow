@@ -16,6 +16,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/events"
 	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
 	"github.com/UzJu/Axivow/backend/internal/gateway/metrics"
+	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
 	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
 )
 
@@ -418,5 +419,33 @@ func TestAuditDropIncrementsMetric(t *testing.T) {
 	text := metricsText(t, reg)
 	if !strings.Contains(text, "gateway_audit_dropped_total 1") {
 		t.Fatalf("missing dropped counter:\n%s", text)
+	}
+}
+
+func TestAuditCarriesRouteIdentity(t *testing.T) {
+	in := testInspector(t, "redact")
+	sink, audits, stopAudit := startAuditSink(t)
+	in.sink = sink
+	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	h := in.Middleware(next)
+
+	route := routing.Route{
+		Hosts:    []string{"gw.local"},
+		Paths:    []string{"/v1/messages"},
+		Protocol: "anthropic",
+		Provider: "deepseek",
+	}
+	req := newRequest("http://gw/v1/messages", cleanBody)
+	req = req.WithContext(routing.WithRoute(req.Context(), route))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	stopAudit()
+
+	ev := audits.single(t)
+	if ev.RouteID != route.EffectiveID() {
+		t.Fatalf("route id = %q, want %q", ev.RouteID, route.EffectiveID())
+	}
+	if ev.Provider != "deepseek" || ev.Protocol != "anthropic" {
+		t.Fatalf("provider/protocol = %q/%q", ev.Provider, ev.Protocol)
 	}
 }

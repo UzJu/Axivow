@@ -34,6 +34,24 @@ type UserPatch struct {
 	Disabled    *bool
 }
 
+// UserListFilter narrows a user page. Empty fields disable that filter.
+// Query matches username or display name as a case-insensitive substring;
+// Status is "active", "disabled" or empty for all accounts.
+type UserListFilter struct {
+	Query  string
+	Role   string
+	Status string
+}
+
+// UserListSummary reports organization-wide account counts. It is not
+// affected by UserListFilter so the console can show real totals while a
+// filtered page is displayed.
+type UserListSummary struct {
+	Total           int
+	Enabled         int
+	PendingPassword int
+}
+
 // Organization is the tenant boundary. Phase 1 initializes a single
 // organization per deployment, but every query is still scoped by it.
 type Organization struct {
@@ -41,11 +59,29 @@ type Organization struct {
 	Name string
 }
 
-// Role is a built-in role and its permission set.
+// Role is an organization-scoped role and its permission set. Built-in roles
+// are seeded from code and cannot be modified through the management API.
 type Role struct {
+	ID          string
+	Name        string
+	DisplayName string
+	IsBuiltin   bool
+	UserCount   int
+	Permissions []string
+}
+
+// RoleInput creates a custom role. Name is immutable after creation.
+type RoleInput struct {
 	Name        string
 	DisplayName string
 	Permissions []string
+}
+
+// RolePatch carries optional custom-role mutations. Nil pointers mean
+// "unchanged"; Name cannot be changed.
+type RolePatch struct {
+	DisplayName *string
+	Permissions *[]string
 }
 
 // Session is a web session. TokenHash is the SHA-256 of the raw cookie token;

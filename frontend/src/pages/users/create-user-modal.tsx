@@ -1,8 +1,9 @@
+import { useIntl } from '@umijs/max';
 import { Button, Form, Input, Modal, Select } from 'antd';
 import { useState } from 'react';
 import { roleBlurb, roleLabel } from '@/components/AccessControl';
-import { createUser } from '@/services/ant-design-pro/api';
 import type { Role, User } from '@/services/ant-design-pro/api';
+import { createUser } from '@/services/ant-design-pro/api';
 
 type Props = {
   open: boolean;
@@ -17,7 +18,13 @@ type CreateUserValues = {
   role: string;
 };
 
-export default function CreateUserModal({ open, roles, onClose, onCreated }: Props) {
+export default function CreateUserModal({
+  open,
+  roles,
+  onClose,
+  onCreated,
+}: Props) {
+  const intl = useIntl();
   const [form] = Form.useForm<CreateUserValues>();
   const [creating, setCreating] = useState(false);
   const selectedRole = Form.useWatch('role', form) ?? 'viewer';
@@ -42,7 +49,10 @@ export default function CreateUserModal({ open, roles, onClose, onCreated }: Pro
 
   return (
     <Modal
-      title="新建用户"
+      title={intl.formatMessage({
+        id: 'pages.users.newUser',
+        defaultMessage: '新建用户',
+      })}
       open={open}
       onCancel={onClose}
       className="access-modal"
@@ -50,15 +60,29 @@ export default function CreateUserModal({ open, roles, onClose, onCreated }: Pro
       destroyOnHidden
       footer={[
         <Button key="cancel" onClick={onClose} disabled={creating}>
-          取消
+          {intl.formatMessage({
+            id: 'pages.users.cancel',
+            defaultMessage: '取消',
+          })}
         </Button>,
-        <Button key="submit" type="primary" loading={creating} onClick={() => form.submit()}>
-          创建用户
+        <Button
+          key="submit"
+          type="primary"
+          loading={creating}
+          onClick={() => form.submit()}
+        >
+          {intl.formatMessage({
+            id: 'pages.users.createUser',
+            defaultMessage: '创建用户',
+          })}
         </Button>,
       ]}
     >
       <p className="access-sub" style={{ marginBottom: 18 }}>
-        创建后会生成一次性初始密码，用户首次登录必须修改。
+        {intl.formatMessage({
+          id: 'pages.users.createHint',
+          defaultMessage: '创建后会生成一次性初始密码，用户首次登录必须修改。',
+        })}
       </p>
       <Form
         form={form}
@@ -69,26 +93,88 @@ export default function CreateUserModal({ open, roles, onClose, onCreated }: Pro
       >
         <Form.Item
           name="username"
-          label="用户名"
-          rules={[{ required: true, whitespace: true, message: '请输入用户名' }]}
-          extra="用于登录，创建后不可修改。"
+          label={intl.formatMessage({
+            id: 'pages.users.usernameLabel',
+            defaultMessage: '用户名',
+          })}
+          rules={[
+            {
+              required: true,
+              whitespace: true,
+              message: intl.formatMessage({
+                id: 'pages.users.usernameRequired',
+                defaultMessage: '请输入用户名',
+              }),
+            },
+          ]}
+          extra={intl.formatMessage({
+            id: 'pages.users.usernameExtra',
+            defaultMessage: '用于登录，创建后不可修改。',
+          })}
         >
-          <Input autoComplete="off" maxLength={64} placeholder="例如：zhangming" />
+          <Input
+            autoComplete="off"
+            maxLength={64}
+            placeholder={intl.formatMessage({
+              id: 'pages.users.usernamePlaceholder',
+              defaultMessage: '例如：zhangming',
+            })}
+          />
         </Form.Item>
-        <Form.Item name="display_name" label="显示名" extra="控制台展示的名字，可留空使用用户名。">
-          <Input autoComplete="off" maxLength={64} placeholder="例如：张明" />
+        <Form.Item
+          name="display_name"
+          label={intl.formatMessage({
+            id: 'pages.users.displayNameLabel',
+            defaultMessage: '显示名',
+          })}
+          extra={intl.formatMessage({
+            id: 'pages.users.displayNameExtraCreate',
+            defaultMessage: '控制台展示的名字，可留空使用用户名。',
+          })}
+        >
+          <Input
+            autoComplete="off"
+            maxLength={64}
+            placeholder={intl.formatMessage({
+              id: 'pages.users.displayNamePlaceholder',
+              defaultMessage: '例如：张明',
+            })}
+          />
         </Form.Item>
         <Form.Item
           name="role"
-          label="角色"
-          rules={[{ required: true, message: '请选择角色' }]}
+          label={intl.formatMessage({
+            id: 'pages.users.roleLabel',
+            defaultMessage: '角色',
+          })}
+          rules={[
+            {
+              required: true,
+              message: intl.formatMessage({
+                id: 'pages.users.roleRequired',
+                defaultMessage: '请选择角色',
+              }),
+            },
+          ]}
           extra={roleBlurb(selectedRole) || undefined}
         >
           <Select
-            placeholder="选择一个内置角色"
+            placeholder={intl.formatMessage({
+              id: 'pages.users.rolePlaceholder',
+              defaultMessage: '选择一个内置角色',
+            })}
             options={roles.map((role) => ({
               value: role.name,
-              label: `${roleLabel(role.name, role.display_name)} · ${role.permissions.length} 项权限`,
+              label: intl.formatMessage(
+                {
+                  id: 'pages.users.roleOption',
+                  defaultMessage: '{role} · {count} 项权限',
+                },
+                {
+                  role: roleLabel(role.name, role.display_name),
+                  count: role.permissions.length,
+                },
+              ),
             }))}
           />
         </Form.Item>

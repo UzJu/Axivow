@@ -445,11 +445,64 @@ async function observeFailure(event, $, e, next) {
   const failure = next && next.error ? next.error : { kind: 'throw', message: 'unknown' };
   const message = (failure.kind || 'throw') + ': ' + (failure.message || 'unknown');
   noteError(event, message);
+  if (event === 'http.fetch' && (await explainEgressBlock($, e, failure))) {
+    // 失败已归因为 Axivow 拦截：不再显示笼统的“hook 失败”。
+    return next(e);
+  }
   if (!isForeignModError(failure.message)) {
     logLine($, event + ' hook 失败: ' + message);
   }
   // 观察型 adapter 始终放行：无论原 hook 是否已调用 next。
   return next(e);
+}
+
+const NETWORK_FAILURE_PATTERN = /ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ETIMEDOUT/i;
+
+function hostPortOfUrl(value) {
+  if (typeof value !== 'string' || value === '') return null;
+  const match = /^https?:\/\/([^/:?#]+)(?::(\d+))?/i.exec(value);
+  if (!match) return null;
+  const https = value.slice(0, 5).toLowerCase() === 'https';
+  return { host: match[1], port: match[2] ? Number(match[2]) : https ? 443 : 80 };
+}
+
+// 当 http.fetch 因网络错误失败时，向本机 bridge 查询该主机是否被当前出口
+// 策略阻断。命中时用明确的拦截说明替代笼统的“hook 失败”，让用户知道这是
+// Axivow 策略造成的；查询失败或未命中时保持原有行为。
+async function explainEgressBlock($, event, failure) {
+  const text = String((failure && failure.message) || '');
+  if (!NETWORK_FAILURE_PATTERN.test(text)) return false;
+  const target = hostPortOfUrl(apiField(event, 'url'));
+  if (!target) return false;
+  try {
+    await ensureFreshState($, false);
+    if (!isLoopbackUrl(bridgeState.url)) return false;
+    const response = await bridgeFetch($, bridgeState.url + '/explain', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-axivow-capability': bridgeState.capability,
+      },
+      body: JSON.stringify({ host: target.host, port: target.port, product: ADAPTER }),
+    });
+    if (!response || response.status !== 200) return false;
+    const body = typeof response.text === 'string' ? response.text : '';
+    const result = JSON.parse(body || '{}');
+    if (!result || result.blocked !== true) return false;
+    const rule = typeof result.rule_id === 'string' && result.rule_id !== '' ? '（规则 ' + result.rule_id + '）' : '';
+    const address = target.host + ':' + target.port;
+    // 策略可以携带自定义文案（已按 {address}/{rule} 等占位符渲染）；旧 Agent
+    // 不返回 message 时回退到内置文案。
+    const custom = typeof result.message === 'string' ? result.message.trim() : '';
+    if (result.enforced === true) {
+      logLine($, custom || '请求已被模型访问策略拦截：' + address + rule + '。如需放行请在 Axivow 控制台调整策略。');
+    } else {
+      logLine($, '模型访问策略要求拦截 ' + address + rule + '，但终端执行层未生效。');
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function redactFsRead(event) {

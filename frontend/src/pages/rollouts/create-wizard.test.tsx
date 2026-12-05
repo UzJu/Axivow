@@ -39,7 +39,8 @@ vi.mock('./service', () => ({
 
 import CreateWizard, {
   buildCreateInput,
-  PreflightPanel,
+  PreflightScopeSummary,
+  PreflightWaveTable,
 } from './create-wizard';
 
 const rollout = {
@@ -56,12 +57,24 @@ const rollout = {
   created_at: '2026-11-22T00:00:00Z',
   started_at: null,
   completed_at: null,
-  waves: [],
 };
+
+function preview(waveCounts: number[], total = 2) {
+  return {
+    total,
+    by_os: { darwin: total },
+    by_arch: { arm64: total },
+    by_version: { '0.4.6': total },
+    waves: waveCounts.map((endpoints, index) => ({
+      seq: index + 1,
+      endpoints,
+    })),
+  };
+}
 
 beforeEach(async () => {
   await page.viewport(1280, 1400);
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   api.listAgentReleases.mockResolvedValue({
     items: [
       { version: '0.5.0', os: 'darwin', arch: 'arm64' },
@@ -95,6 +108,15 @@ async function selectScope() {
   await userEvent.keyboard('{Escape}');
 }
 
+async function goToPreflight() {
+  await selectScope();
+  await page.getByRole('button', { name: '下一步' }).click();
+  await expect
+    .element(page.getByRole('spinbutton', { name: '第 1 批比例' }))
+    .toBeVisible();
+  await page.getByRole('button', { name: '下一步' }).click();
+}
+
 describe('buildCreateInput', () => {
   it('converts percent threshold to a fraction and keeps dry_run explicit', () => {
     const input = buildCreateInput(
@@ -114,72 +136,60 @@ describe('buildCreateInput', () => {
   });
 });
 
-describe('PreflightPanel', () => {
-  it('lists issue labels and affected endpoints without fabricating a preview', async () => {
+describe('PreflightScopeSummary', () => {
+  it('shows candidates, upgradable and excluded counts with reasons', async () => {
     await render(
-      <PreflightPanel
+      <PreflightScopeSummary
         result={{
           ok: false,
           issues: [
             {
-              code: 'below_min_source_version',
-              message: '0.3.0 低于最低来源版本 0.4.0',
-              endpoint_ids: ['ep-3'],
+              code: 'already_on_version',
+              message: '端点版本已不低于目标版本',
+              endpoint_ids: ['ep-1', 'ep-2'],
             },
           ],
-          preview: null,
+          preview: preview([0, 1, 1]),
         }}
       />,
     );
+    await expect.element(page.getByText('候选终端')).toBeVisible();
+    await expect.element(page.getByText('可升级终端')).toBeVisible();
+    await expect.element(page.getByText('排除终端')).toBeVisible();
     await expect
-      .element(page.getByText('当前版本低于最低升级来源版本', { exact: false }))
+      .element(page.getByText('端点已在目标版本 · 2 台', { exact: false }))
       .toBeVisible();
     await expect
-      .element(page.getByText('影响 1 台端点', { exact: false }))
+      .element(page.getByText('预检未通过', { exact: false }))
       .toBeVisible();
-    // 没有 preview 时不渲染任何伪造的数量。
-    expect(page.getByText('共', { exact: false }).elements()).toHaveLength(0);
   });
+});
 
-  it('renders the real preview shape: per-wave endpoint counts and totals', async () => {
+describe('PreflightWaveTable', () => {
+  it('marks a zero-target wave in place', async () => {
     await render(
-      <PreflightPanel
-        result={{
-          ok: true,
-          issues: [],
-          preview: {
-            total: 3,
-            by_os: { darwin: 3 },
-            by_arch: { arm64: 3 },
-            by_version: { '0.4.6': 3 },
-            waves: [
-              { seq: 1, endpoints: 1 },
-              { seq: 2, endpoints: 1 },
-              { seq: 3, endpoints: 1 },
-            ],
-          },
-        }}
+      <PreflightWaveTable
+        waves={[
+          { seq: 1, percent: 10, endpoints: 0 },
+          { seq: 2, percent: 40, endpoints: 1 },
+        ]}
       />,
     );
-    await expect.element(page.getByText('共 3 台端点')).toBeVisible();
-    await expect.element(page.getByText('darwin × 3')).toBeVisible();
-    await expect.element(page.getByText('第 3 波')).toBeVisible();
-    await expect.element(page.getByText('1 台').first()).toBeVisible();
+    await expect.element(page.getByText('第 1 批')).toBeVisible();
+    await expect.element(page.getByText('无目标终端').first()).toBeVisible();
+    await expect.element(page.getByText('0 台').first()).toBeVisible();
+    await expect.element(page.getByText('1 台')).toBeVisible();
   });
 });
 
 describe('CreateWizard', () => {
-  it('runs dry_run first and blocks creation when preflight fails', async () => {
+  it('runs dry_run at the confirm step and blocks creation when preflight fails', async () => {
     await render(
       <AntApp>
         <CreateWizard open onClose={() => {}} onCreated={api.onCreated} />
       </AntApp>,
     );
-    await expect
-      .element(page.getByRole('combobox', { name: '目标版本' }))
-      .toBeVisible();
-    await selectScope();
-    await page.getByRole('button', { name: /预\s*检/ }).click();
+    await goToPreflight();
 
     await expect
       .element(page.getByText('预检未通过', { exact: false }))
@@ -196,27 +206,18 @@ describe('CreateWizard', () => {
       target_version: '0.5.0',
       scope: { type: 'group', group_ids: ['g1'] },
     });
-    const createButton = page.getByRole('button', { name: '创建升级计划' });
-    await expect.element(createButton).toBeDisabled();
+    await expect
+      .element(page.getByRole('button', { name: '创建计划' }))
+      .toBeDisabled();
     expect(api.onCreated).not.toHaveBeenCalled();
   });
 
-  it('creates with dry_run=false after a clean preflight', async () => {
+  it('creates with dry_run=false after a clean preflight and shows 0/1/1', async () => {
     api.createRollout
       .mockResolvedValueOnce({
         ok: true,
         issues: [],
-        preview: {
-          total: 3,
-          by_os: { darwin: 3 },
-          by_arch: { arm64: 3 },
-          by_version: { '0.4.6': 3 },
-          waves: [
-            { seq: 1, endpoints: 1 },
-            { seq: 2, endpoints: 1 },
-            { seq: 3, endpoints: 1 },
-          ],
-        },
+        preview: preview([0, 1, 1]),
       })
       .mockResolvedValueOnce({
         ok: true,
@@ -229,18 +230,17 @@ describe('CreateWizard', () => {
         <CreateWizard open onClose={() => {}} onCreated={api.onCreated} />
       </AntApp>,
     );
-    await selectScope();
-    await page.getByRole('button', { name: /预\s*检/ }).click();
+    await goToPreflight();
 
     await expect.element(page.getByText('预检通过')).toBeVisible();
+    // 2 台终端按 10/40/50 预检时，第 1 批为 0 台。
+    await expect.element(page.getByText('无目标终端').last()).toBeVisible();
+    await expect.element(page.getByText('0 台').last()).toBeVisible();
     await expect
-      .element(page.getByText('darwin × 3', { exact: false }))
-      .toBeVisible();
-    await expect
-      .element(page.getByText('第 3 波', { exact: false }))
+      .element(page.getByText('第 1 批无目标终端', { exact: false }))
       .toBeVisible();
 
-    await page.getByRole('button', { name: '创建升级计划' }).click();
+    await page.getByRole('button', { name: '创建计划' }).click();
     await expect
       .element(page.getByText('升级计划已创建', { exact: false }))
       .toBeVisible();
@@ -251,6 +251,75 @@ describe('CreateWizard', () => {
     expect(api.onCreated).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'r9' }),
     );
+  });
+
+  it('offers an explicit 50/50 split and requires a new preflight', async () => {
+    api.createRollout
+      .mockResolvedValueOnce({
+        ok: true,
+        issues: [],
+        preview: preview([0, 1, 1]),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        issues: [],
+        preview: preview([1, 1]),
+      });
+    await render(
+      <AntApp>
+        <CreateWizard open onClose={() => {}} onCreated={api.onCreated} />
+      </AntApp>,
+    );
+    await goToPreflight();
+    await expect
+      .element(page.getByText('第 1 批无目标终端', { exact: false }))
+      .toBeVisible();
+
+    // 任何比例调整都由用户点击确认。
+    await page.getByRole('button', { name: '改为两批各 50%' }).click();
+    const first = page.getByRole('spinbutton', { name: '第 1 批比例' });
+    await expect.element(first).toBeVisible();
+    expect((first.elements()[0] as HTMLInputElement).value).toBe('50');
+
+    await page.getByRole('button', { name: '下一步' }).click();
+    await expect
+      .element(page.getByText('预检通过', { exact: false }))
+      .toBeVisible();
+    expect(api.createRollout).toHaveBeenCalledTimes(2);
+    // 50/50 下 2 台终端分为 1/1。
+    expect(page.getByText('1 台').elements().length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('discards a preflight response that lands after the form changed', async () => {
+    let resolvePreflight: (value: unknown) => void = () => {};
+    api.createRollout.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePreflight = resolve;
+        }),
+    );
+    await render(
+      <AntApp>
+        <CreateWizard open onClose={() => {}} onCreated={api.onCreated} />
+      </AntApp>,
+    );
+    await goToPreflight();
+    await vi.waitFor(() => expect(api.createRollout).toHaveBeenCalledTimes(1));
+
+    await page.getByRole('spinbutton', { name: '第 1 批比例' }).fill('20');
+    resolvePreflight({
+      ok: true,
+      issues: [],
+      preview: preview([1, 1]),
+    });
+
+    await vi.waitFor(() =>
+      expect(page.getByText('预检通过').elements()).toHaveLength(0),
+    );
+    await expect
+      .element(page.getByRole('button', { name: '创建计划' }))
+      .not.toBeInTheDocument();
+    expect(api.createRollout).toHaveBeenCalledTimes(1);
   });
 
   it('shows issues from a 400 rollout_preflight_failed rejection', async () => {
@@ -276,8 +345,7 @@ describe('CreateWizard', () => {
         <CreateWizard open onClose={() => {}} onCreated={api.onCreated} />
       </AntApp>,
     );
-    await selectScope();
-    await page.getByRole('button', { name: /预\s*检/ }).click();
+    await goToPreflight();
 
     await expect
       .element(
@@ -288,130 +356,10 @@ describe('CreateWizard', () => {
       .element(page.getByText('ep-7 已在其他升级计划中', { exact: false }))
       .toBeVisible();
     await expect
-      .element(page.getByRole('button', { name: '创建升级计划' }))
+      .element(page.getByRole('button', { name: '创建计划' }))
       .toBeDisabled();
     expect(api.createRollout).toHaveBeenCalledTimes(1);
     expect(api.onCreated).not.toHaveBeenCalled();
-  });
-
-  it('re-disables create and drops the old snapshot after editing a field', async () => {
-    api.createRollout.mockResolvedValueOnce({
-      ok: true,
-      issues: [],
-      preview: {
-        total: 1,
-        by_os: { darwin: 1 },
-        by_arch: { arm64: 1 },
-        by_version: { '0.4.6': 1 },
-        waves: [{ seq: 1, endpoints: 1 }],
-      },
-    });
-    await render(
-      <AntApp>
-        <CreateWizard open onClose={() => {}} onCreated={api.onCreated} />
-      </AntApp>,
-    );
-    await selectScope();
-    await page.getByRole('button', { name: /预\s*检/ }).click();
-    await expect.element(page.getByText('预检通过')).toBeVisible();
-    const createButton = page.getByRole('button', { name: '创建升级计划' });
-    await expect.element(createButton).toBeEnabled();
-
-    await page.getByRole('spinbutton', { name: '第 1 波比例' }).fill('20');
-
-    await expect.element(createButton).toBeDisabled();
-    await expect.element(page.getByText('预检通过')).not.toBeInTheDocument();
-    expect(api.createRollout).toHaveBeenCalledTimes(1);
-  });
-
-  it('discards a preflight response that lands after the form changed', async () => {
-    let resolvePreflight: (value: unknown) => void = () => {};
-    api.createRollout.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolvePreflight = resolve;
-        }),
-    );
-    await render(
-      <AntApp>
-        <CreateWizard open onClose={() => {}} onCreated={api.onCreated} />
-      </AntApp>,
-    );
-    await selectScope();
-    await page.getByRole('button', { name: /预\s*检/ }).click();
-    await vi.waitFor(() => expect(api.createRollout).toHaveBeenCalledTimes(1));
-
-    await page.getByRole('spinbutton', { name: '第 1 波比例' }).fill('20');
-    resolvePreflight({
-      ok: true,
-      issues: [],
-      preview: {
-        total: 1,
-        by_os: { darwin: 1 },
-        by_arch: { arm64: 1 },
-        by_version: { '0.4.6': 1 },
-        waves: [{ seq: 1, endpoints: 1 }],
-      },
-    });
-
-    await vi.waitFor(() =>
-      expect(page.getByText('预检通过').elements()).toHaveLength(0),
-    );
-    await expect
-      .element(page.getByRole('button', { name: '创建升级计划' }))
-      .toBeDisabled();
-    expect(api.createRollout).toHaveBeenCalledTimes(1);
-  });
-
-  it('discards an in-flight preflight after the wizard is closed and reopened', async () => {
-    let resolvePreflight: (value: unknown) => void = () => {};
-    api.createRollout.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolvePreflight = resolve;
-        }),
-    );
-    const view = await render(
-      <AntApp>
-        <CreateWizard open onClose={() => {}} onCreated={api.onCreated} />
-      </AntApp>,
-    );
-    await selectScope();
-    await page.getByRole('button', { name: /预\s*检/ }).click();
-    await vi.waitFor(() => expect(api.createRollout).toHaveBeenCalledTimes(1));
-
-    await view.rerender(
-      <AntApp>
-        <CreateWizard
-          open={false}
-          onClose={() => {}}
-          onCreated={api.onCreated}
-        />
-      </AntApp>,
-    );
-    await view.rerender(
-      <AntApp>
-        <CreateWizard open onClose={() => {}} onCreated={api.onCreated} />
-      </AntApp>,
-    );
-    resolvePreflight({
-      ok: true,
-      issues: [],
-      preview: {
-        total: 1,
-        by_os: { darwin: 1 },
-        by_arch: { arm64: 1 },
-        by_version: { '0.4.6': 1 },
-        waves: [{ seq: 1, endpoints: 1 }],
-      },
-    });
-
-    await vi.waitFor(() =>
-      expect(page.getByText('预检通过').elements()).toHaveLength(0),
-    );
-    await expect
-      .element(page.getByRole('button', { name: '创建升级计划' }))
-      .toBeDisabled();
   });
 
   it('blocks preflight when wave percentages do not sum to 100', async () => {
@@ -421,15 +369,13 @@ describe('CreateWizard', () => {
       </AntApp>,
     );
     await selectScope();
-    await page.getByRole('spinbutton', { name: '第 1 波比例' }).fill('20');
-    await page.getByRole('button', { name: /预\s*检/ }).click();
+    await page.getByRole('button', { name: '下一步' }).click();
+    await page.getByRole('spinbutton', { name: '第 1 批比例' }).fill('20');
+    await page.getByRole('button', { name: '下一步' }).click();
 
     await expect
       .element(page.getByText(/当前合计 \d+%，必须等于 100%/))
       .toBeVisible();
     expect(api.createRollout).not.toHaveBeenCalled();
-    await expect
-      .element(page.getByRole('button', { name: '创建升级计划' }))
-      .toBeDisabled();
   });
 });

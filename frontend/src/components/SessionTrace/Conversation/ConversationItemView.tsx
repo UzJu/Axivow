@@ -1,21 +1,10 @@
+import { SafetyCertificateOutlined, ToolOutlined } from '@ant-design/icons';
+import { Link, useIntl } from '@umijs/max';
+import { Alert, Button, Collapse, Flex, Space, Tag, Typography } from 'antd';
+import { type ReactNode, useState } from 'react';
 import {
-  SafetyCertificateOutlined,
-  ToolOutlined,
-} from '@ant-design/icons';
-import { Link } from '@umijs/max';
-import {
-  Alert,
-  Button,
-  Collapse,
-  Flex,
-  Space,
-  Tag,
-  Typography,
-} from 'antd';
-import { useState, type ReactNode } from 'react';
-import {
-  getSessionEvent,
   type ConversationItem,
+  getSessionEvent,
   type TraceEvent,
 } from '@/services/axivow/runtime';
 import AssistantMarkdown from './AssistantMarkdown';
@@ -57,20 +46,43 @@ function StateTag({ state }: { state?: string }) {
 }
 
 function PermissionHint() {
+  const intl = useIntl();
   return (
     <span>
-      已按权限隐藏。可在
-      <Link to="/system/roles">角色管理</Link>
-      申请 <Typography.Text code>runtime:read_sensitive</Typography.Text> 权限。
+      {intl.formatMessage({
+        id: 'component.sessionTrace.conversationItem.permissionHintPrefix',
+        defaultMessage: '已按权限隐藏。可在',
+      })}
+      <Link to="/system/roles">
+        {intl.formatMessage({
+          id: 'component.sessionTrace.conversationItem.roleManagement',
+          defaultMessage: '角色管理',
+        })}
+      </Link>
+      {intl.formatMessage({
+        id: 'component.sessionTrace.conversationItem.permissionHintMiddle',
+        defaultMessage: '申请 ',
+      })}
+      <Typography.Text code>runtime:read_sensitive</Typography.Text>{' '}
+      {intl.formatMessage({
+        id: 'component.sessionTrace.conversationItem.permissionHintSuffix',
+        defaultMessage: '权限。',
+      })}
     </span>
   );
 }
 
 function MissingText({ state }: { state?: string }) {
+  const intl = useIntl();
   if (state === 'permission_denied') {
     return (
       <div className="conversation-placeholder">
-        <Typography.Text strong>已按权限隐藏</Typography.Text>
+        <Typography.Text strong>
+          {intl.formatMessage({
+            id: 'component.sessionTrace.conversationItem.permissionDenied',
+            defaultMessage: '已按权限隐藏',
+          })}
+        </Typography.Text>
         <div>
           <PermissionHint />
         </div>
@@ -80,20 +92,42 @@ function MissingText({ state }: { state?: string }) {
   if (state === 'not_observed') {
     return (
       <div className="conversation-placeholder">
-        <Typography.Text strong>未采集</Typography.Text>
-        <div>该条目没有可展示的正文；未采集不代表没有发生。</div>
+        <Typography.Text strong>
+          {intl.formatMessage({
+            id: 'component.sessionTrace.conversationItem.notObserved',
+            defaultMessage: '未采集',
+          })}
+        </Typography.Text>
+        <div>
+          {intl.formatMessage({
+            id: 'component.sessionTrace.conversationItem.notObservedDescription',
+            defaultMessage: '该条目没有可展示的正文；未采集不代表没有发生。',
+          })}
+        </div>
       </div>
     );
   }
   return (
     <div className="conversation-placeholder">
-      <Typography.Text strong>{textStateLabel(state) ?? '未采集'}</Typography.Text>
-      <div>没有可展示的正文。</div>
+      <Typography.Text strong>
+        {textStateLabel(state) ??
+          intl.formatMessage({
+            id: 'component.sessionTrace.conversationItem.notObserved',
+            defaultMessage: '未采集',
+          })}
+      </Typography.Text>
+      <div>
+        {intl.formatMessage({
+          id: 'component.sessionTrace.conversationItem.emptyText',
+          defaultMessage: '没有可展示的正文。',
+        })}
+      </div>
     </div>
   );
 }
 
 function UserText({ item }: { item: ConversationItem }) {
+  const intl = useIntl();
   const [expanded, setExpanded] = useState(false);
   const text = visibleConversationText(item);
   if (!text) {
@@ -120,7 +154,15 @@ function UserText({ item }: { item: ConversationItem }) {
             type="link"
             onClick={() => setExpanded((value) => !value)}
           >
-            {expanded ? '收起' : '展开全文'}
+            {expanded
+              ? intl.formatMessage({
+                  id: 'component.sessionTrace.conversationItem.collapse',
+                  defaultMessage: '收起',
+                })
+              : intl.formatMessage({
+                  id: 'component.sessionTrace.conversationItem.expand',
+                  defaultMessage: '展开全文',
+                })}
           </Button>
         ) : null}
       </div>
@@ -143,6 +185,7 @@ function RawEventButton({
   sessionId: string;
   eventId: string;
 }) {
+  const intl = useIntl();
   const [raw, setRaw] = useState<TraceEvent | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -154,7 +197,14 @@ function RawEventButton({
       setRaw(await getSessionEvent(sessionId, eventId));
       setError(null);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : '加载原始事件失败');
+      setError(
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'component.sessionTrace.conversationItem.loadRawFailed',
+              defaultMessage: '加载原始事件失败',
+            }),
+      );
     } finally {
       setLoading(false);
     }
@@ -164,7 +214,13 @@ function RawEventButton({
     <Flex vertical gap={8}>
       <Space size={8} wrap>
         <Button size="small" type="link" loading={loading} onClick={load}>
-          原始事件 {eventId}
+          {intl.formatMessage(
+            {
+              id: 'component.sessionTrace.conversationItem.rawEventWithId',
+              defaultMessage: '原始事件 {eventId}',
+            },
+            { eventId },
+          )}
         </Button>
       </Space>
       {raw ? (
@@ -184,6 +240,7 @@ function RawEventButton({
 }
 
 function ToolCallCard({ item, sessionId }: Props) {
+  const intl = useIntl();
   const tool = item.tool;
   const status = tool?.status;
   const duration = formatDuration(conversationToolDuration(item));
@@ -191,7 +248,13 @@ function ToolCallCard({ item, sessionId }: Props) {
   const label = (
     <Space size={6} wrap>
       <ToolOutlined />
-      <Typography.Text code>{tool?.name || '工具'}</Typography.Text>
+      <Typography.Text code>
+        {tool?.name ||
+          intl.formatMessage({
+            id: 'component.sessionTrace.conversationItem.tool',
+            defaultMessage: '工具',
+          })}
+      </Typography.Text>
       {tool?.input_summary ? (
         <Typography.Text
           type="secondary"
@@ -221,7 +284,12 @@ function ToolCallCard({ item, sessionId }: Props) {
             <Flex vertical gap="middle">
               {item.text_state === 'permission_denied' ? (
                 <div className="conversation-placeholder">
-                  <Typography.Text strong>工具输入/输出已按权限隐藏</Typography.Text>
+                  <Typography.Text strong>
+                    {intl.formatMessage({
+                      id: 'component.sessionTrace.conversationItem.toolPermissionDenied',
+                      defaultMessage: '工具输入/输出已按权限隐藏',
+                    })}
+                  </Typography.Text>
                   <div>
                     <PermissionHint />
                   </div>
@@ -229,26 +297,60 @@ function ToolCallCard({ item, sessionId }: Props) {
               ) : (
                 <>
                   <section>
-                    <Typography.Text type="secondary">输入摘要</Typography.Text>
+                    <Typography.Text type="secondary">
+                      {intl.formatMessage({
+                        id: 'component.sessionTrace.conversationItem.inputSummary',
+                        defaultMessage: '输入摘要',
+                      })}
+                    </Typography.Text>
                     <pre className="conversation-pre">
-                      {tool?.input_summary || '未采集输入摘要'}
+                      {tool?.input_summary ||
+                        intl.formatMessage({
+                          id: 'component.sessionTrace.conversationItem.inputNotCollected',
+                          defaultMessage: '未采集输入摘要',
+                        })}
                     </pre>
                   </section>
                   <section>
-                    <Typography.Text type="secondary">输出摘要</Typography.Text>
+                    <Typography.Text type="secondary">
+                      {intl.formatMessage({
+                        id: 'component.sessionTrace.conversationItem.outputSummary',
+                        defaultMessage: '输出摘要',
+                      })}
+                    </Typography.Text>
                     <pre className="conversation-pre">
-                      {tool?.output_summary || '结果未观测'}
+                      {tool?.output_summary ||
+                        intl.formatMessage({
+                          id: 'component.sessionTrace.conversationItem.outputNotObserved',
+                          defaultMessage: '结果未观测',
+                        })}
                     </pre>
                   </section>
                   <section>
-                    <Typography.Text type="secondary">耗时</Typography.Text>
-                    <div>{duration ?? '未上报'}</div>
+                    <Typography.Text type="secondary">
+                      {intl.formatMessage({
+                        id: 'component.sessionTrace.conversationItem.duration',
+                        defaultMessage: '耗时',
+                      })}
+                    </Typography.Text>
+                    <div>
+                      {duration ??
+                        intl.formatMessage({
+                          id: 'component.sessionTrace.conversationItem.notReported',
+                          defaultMessage: '未上报',
+                        })}
+                    </div>
                   </section>
                 </>
               )}
               {item.text_state !== 'permission_denied' && eventIds.length ? (
                 <section>
-                  <Typography.Text type="secondary">原始事件</Typography.Text>
+                  <Typography.Text type="secondary">
+                    {intl.formatMessage({
+                      id: 'component.sessionTrace.conversationItem.rawEvents',
+                      defaultMessage: '原始事件',
+                    })}
+                  </Typography.Text>
                   <Flex vertical gap={8} style={{ marginTop: 6 }}>
                     {eventIds.slice(0, 3).map((eventId) => (
                       <RawEventButton
@@ -259,7 +361,14 @@ function ToolCallCard({ item, sessionId }: Props) {
                     ))}
                     {eventIds.length > 3 ? (
                       <Typography.Text type="secondary">
-                        另有 {eventIds.length - 3} 条关联事件，可在「事件」页查看。
+                        {intl.formatMessage(
+                          {
+                            id: 'component.sessionTrace.conversationItem.moreEvents',
+                            defaultMessage:
+                              '另有 {count} 条关联事件，可在「事件」页查看。',
+                          },
+                          { count: eventIds.length - 3 },
+                        )}
                       </Typography.Text>
                     ) : null}
                   </Flex>
@@ -274,13 +383,18 @@ function ToolCallCard({ item, sessionId }: Props) {
 }
 
 export default function ConversationItemView(props: Props) {
+  const intl = useIntl();
   const { item, jumpable, onJumpToGraph, onOpenPolicies } = props;
   const itemText = visibleConversationText(item);
-  const jump = jumpable && onJumpToGraph ? (
-    <Button size="small" type="link" onClick={onJumpToGraph}>
-      跳到执行图
-    </Button>
-  ) : null;
+  const jump =
+    jumpable && onJumpToGraph ? (
+      <Button size="small" type="link" onClick={onJumpToGraph}>
+        {intl.formatMessage({
+          id: 'component.sessionTrace.conversationItem.jumpToGraph',
+          defaultMessage: '跳到执行图',
+        })}
+      </Button>
+    ) : null;
 
   let content: ReactNode;
   switch (item.kind) {
@@ -288,7 +402,12 @@ export default function ConversationItemView(props: Props) {
       content = (
         <div className="conversation-item conversation-item--user">
           <div className="conversation-item__head">
-            <Typography.Text strong>用户</Typography.Text>
+            <Typography.Text strong>
+              {intl.formatMessage({
+                id: 'component.sessionTrace.conversationItem.user',
+                defaultMessage: '用户',
+              })}
+            </Typography.Text>
             <StateTag state={item.text_state} />
             <Timestamp value={item.observed_at} />
             {jump}
@@ -301,14 +420,28 @@ export default function ConversationItemView(props: Props) {
       content = (
         <div className="conversation-item conversation-item--assistant">
           <div className="conversation-item__head">
-            <Typography.Text strong>助手</Typography.Text>
+            <Typography.Text strong>
+              {intl.formatMessage({
+                id: 'component.sessionTrace.conversationItem.assistant',
+                defaultMessage: '助手',
+              })}
+            </Typography.Text>
             <StateTag state={item.text_state} />
             <Timestamp value={item.observed_at} />
             {itemText ? (
               <Typography.Text
                 copyable={{
                   text: itemText,
-                  tooltips: ['复制 Markdown', '已复制'],
+                  tooltips: [
+                    intl.formatMessage({
+                      id: 'component.sessionTrace.conversationItem.copyMarkdown',
+                      defaultMessage: '复制 Markdown',
+                    }),
+                    intl.formatMessage({
+                      id: 'component.sessionTrace.conversationItem.copied',
+                      defaultMessage: '已复制',
+                    }),
+                  ],
                 }}
                 type="secondary"
               />
@@ -323,7 +456,12 @@ export default function ConversationItemView(props: Props) {
       content = (
         <div className="conversation-item conversation-item--tool">
           <div className="conversation-item__head">
-            <Typography.Text type="secondary">工具调用</Typography.Text>
+            <Typography.Text type="secondary">
+              {intl.formatMessage({
+                id: 'component.sessionTrace.conversationItem.toolCall',
+                defaultMessage: '工具调用',
+              })}
+            </Typography.Text>
             <Timestamp value={item.observed_at} />
             {jump}
           </div>
@@ -344,7 +482,10 @@ export default function ConversationItemView(props: Props) {
             >
               <SafetyCertificateOutlined />
               <Tag color={policyColor(action)}>{action}</Tag>
-              策略判定
+              {intl.formatMessage({
+                id: 'component.sessionTrace.conversationItem.policyJudgment',
+                defaultMessage: '策略判定',
+              })}
             </Button>
             <Timestamp value={item.observed_at} />
           </div>
@@ -368,7 +509,12 @@ export default function ConversationItemView(props: Props) {
                 key: item.id,
                 label: (
                   <Space size={8} wrap>
-                    <Typography.Text type="secondary">系统事件</Typography.Text>
+                    <Typography.Text type="secondary">
+                      {intl.formatMessage({
+                        id: 'component.sessionTrace.conversationItem.systemEvent',
+                        defaultMessage: '系统事件',
+                      })}
+                    </Typography.Text>
                     <Typography.Text>{systemEventLabel(item)}</Typography.Text>
                     <Timestamp value={item.observed_at} />
                     {jump}

@@ -1,14 +1,15 @@
+import { getIntl } from '@umijs/max';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSessionRefresh } from '@/pages/runtime/sessions/use-session-refresh';
 import { listRuntimeAlerts } from '@/services/axivow/alerts';
 import {
+  type Capability,
   getSessionConversation,
   getSessionTrace,
   listRuntimeEndpoints,
   openSessionStream,
-  type Capability,
   type RuntimeEndpoint,
 } from '@/services/axivow/runtime';
-import { useSessionRefresh } from '@/pages/runtime/sessions/use-session-refresh';
 
 const ENDPOINT_REFRESH_KEY = 'runtime-endpoints';
 
@@ -31,7 +32,13 @@ export function useSessionTraceData(sessionId: string) {
         .then((page) => ({ page, error: null as string | null }))
         .catch((err: unknown) => ({
           page: null,
-          error: err instanceof Error ? err.message : '加载对话失败',
+          error:
+            err instanceof Error
+              ? err.message
+              : getIntl().formatMessage({
+                  id: 'component.sessionTrace.view.loadConversationFailed',
+                  defaultMessage: '加载对话失败',
+                }),
         })),
     ]);
     return {
@@ -40,9 +47,8 @@ export function useSessionTraceData(sessionId: string) {
       conversationError: conversationResult.error,
     };
   });
-  const { data: endpointPage } = useSessionRefresh(
-    ENDPOINT_REFRESH_KEY,
-    () => listRuntimeEndpoints(),
+  const { data: endpointPage } = useSessionRefresh(ENDPOINT_REFRESH_KEY, () =>
+    listRuntimeEndpoints(),
   );
   const trace = loaded?.trace;
   const conversation = loaded?.conversation;

@@ -10,8 +10,25 @@ const api = vi.hoisted(() => ({
   searchSkills: vi.fn(),
 }));
 vi.mock('@/services/axivow/assessments', () => api);
+const formatMessage = (
+  { defaultMessage, id }: { defaultMessage?: string; id: string },
+  values?: Record<string, string | number>,
+) => {
+  let text = defaultMessage ?? id;
+  if (values) {
+    for (const [key, value] of Object.entries(values)) {
+      text = text.replaceAll(`{${key}}`, String(value));
+    }
+  }
+  return text;
+};
+const intl = { formatMessage };
+
 vi.mock('@umijs/max', () => ({
   useAccess: () => ({ canModels: true }),
+  useIntl: () => intl,
+  getIntl: () => intl,
+  getLocale: () => 'zh-CN',
   Link: ({ to, children }: { to: string; children: React.ReactNode }) => (
     <a href={to}>{children}</a>
   ),

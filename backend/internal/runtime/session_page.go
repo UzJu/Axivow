@@ -149,6 +149,7 @@ type SessionPage struct {
 type SessionSummary struct {
 	ApproxTotal        int       `json:"approx_total"`
 	ApproxActive       int       `json:"approx_active"`
+	ApproxEnded        int       `json:"approx_ended"`
 	ApproxRisky        int       `json:"approx_risky"`
 	ApproxCoverageGaps int       `json:"approx_coverage_gaps"`
 	OnlineEndpoints    int       `json:"online_endpoints"`
@@ -156,6 +157,19 @@ type SessionSummary struct {
 	AsOf               time.Time `json:"as_of"`
 	CountPrecision     string    `json:"count_precision"`
 	QueryID            string    `json:"query_id,omitempty"`
+	// EndpointCounts groups the same filtered snapshot by endpoint so terminal
+	// views show exact per-terminal counts instead of a single page's rows.
+	EndpointCounts []SessionEndpointCount `json:"endpoint_counts"`
+}
+
+// SessionEndpointCount is one endpoint's slice of the filtered snapshot.
+type SessionEndpointCount struct {
+	EndpointID         string `json:"endpoint_id"`
+	ApproxTotal        int    `json:"approx_total"`
+	ApproxActive       int    `json:"approx_active"`
+	ApproxEnded        int    `json:"approx_ended"`
+	ApproxRisky        int    `json:"approx_risky"`
+	ApproxCoverageGaps int    `json:"approx_coverage_gaps"`
 }
 
 // NewSessionCount is the GET /api/v1/sessions/new-count response. It never

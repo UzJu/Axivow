@@ -135,6 +135,18 @@ func TestListSensitiveEventsFacetsAndTotal(t *testing.T) {
 		got["applied"] != wantActions["applied"] || got["detected"] != wantActions["detected"] {
 		t.Fatalf("动作 facets 不符: %#v", page.Facets.Actions)
 	}
+	// 事件 facets 按 native_event_name 聚合命中事件数（不是分类数）。
+	wantEvents := map[string]int{"claude.tool": 3, "claude.prompt": 1}
+	if got := facetCounts(page.Facets.Events); len(got) != len(wantEvents) ||
+		got["claude.tool"] != wantEvents["claude.tool"] || got["claude.prompt"] != wantEvents["claude.prompt"] {
+		t.Fatalf("事件 facets 不符: %#v", page.Facets.Events)
+	}
+	// user_id 来自关联会话的 os_user_id。
+	for _, item := range page.Items {
+		if item.UserID != "501" {
+			t.Fatalf("事件 %s 的 user_id 应为 501，得到 %q", item.EventID, item.UserID)
+		}
+	}
 }
 
 func TestListSensitiveEventsFilters(t *testing.T) {
@@ -180,6 +192,72 @@ func TestListSensitiveEventsFilters(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestListSensitiveEventsSearchesOSUser(t *testing.T) {
+	f := newSensitiveFixture(t)
+	base := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	f.insert(t, "evt-a", base, "claude.tool", `{"_axivow_dlp":{"categories":["pii.email"]}}`)
+
+	// fixture 的会话 os_user_id 为 501；hostname、native_session_id 和原生事件名
+	// 都不含该值，因此命中只能来自 os_user_id 搜索。
+	page, err := f.store.ListSensitiveEvents(f.ctx, f.orgID, runtime.SensitiveEventFilter{Search: "501"})
+	if err != nil {
+		t.Fatalf("ListSensitiveEvents: %v", err)
+	}
+	if page.Total != 1 || len(page.Items) != 1 || page.Items[0].EventID != "evt-a" {
+		t.Fatalf("按 OS 用户搜索应命中 evt-a: %#v", page.Items)
+	}
+}
+
+func TestListSensitiveEventsFiltersAgentProduct(t *testing.T) {
+	f := newSensitiveFixture(t)
+	base := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	f.insert(t, "evt-claude", base.Add(time.Second), "claude.tool",
+		`{"_axivow_dlp":{"categories":["pii.email"]}}`)
+	f.insertGatewayEvent(t, "evt-gateway", base, `{"_axivow_dlp":{"categories":["pii.email"]}}`)
+
+	cases := map[string]string{"gateway": "evt-gateway", "claude-code": "evt-claude"}
+	for product, wantID := range cases {
+		t.Run(product, func(t *testing.T) {
+			page, err := f.store.ListSensitiveEvents(f.ctx, f.orgID, runtime.SensitiveEventFilter{AgentProduct: product})
+			if err != nil {
+				t.Fatalf("ListSensitiveEvents: %v", err)
+			}
+			if page.Total != 1 || len(page.Items) != 1 || page.Items[0].EventID != wantID {
+				t.Fatalf("agent_product=%s 应只命中 %s: %#v", product, wantID, page.Items)
+			}
+			if page.Items[0].AgentProduct != product {
+				t.Fatalf("agent_product 应为 %s，得到 %s", product, page.Items[0].AgentProduct)
+			}
+			// Total 仍由动作分组之和得出，event facet 不重复计数。
+			if got := facetCounts(page.Facets.Events); got[page.Items[0].NativeEventName] != 1 {
+				t.Fatalf("筛选范围内的事件 facet 不符: %#v", page.Facets.Events)
+			}
+		})
+	}
+}
+
+func TestNewSensitiveEventQueryAgentProduct(t *testing.T) {
+	q := newSensitiveEventQuery("org-1", runtime.SensitiveEventFilter{AgentProduct: "claude-code"})
+	if len(q.args) != 2 || q.args[0] != "org-1" || q.args[1] != "claude-code" {
+		t.Fatalf("agent_product 参数不符: %#v", q.args)
+	}
+	where := strings.Join(q.where, " AND ")
+	if !strings.Contains(where, "e.agent_product = $2") {
+		t.Fatalf("缺少 agent_product 精确匹配条件: %s", where)
+	}
+	if q.aggJoins != "" {
+		t.Fatalf("agent_product 过滤不应引入 join: %q", q.aggJoins)
+	}
+
+	empty := newSensitiveEventQuery("org-1", runtime.SensitiveEventFilter{})
+	if len(empty.args) != 1 {
+		t.Fatalf("空 agent_product 不应新增参数: %#v", empty.args)
+	}
+	if strings.Contains(strings.Join(empty.where, " AND "), "agent_product") {
+		t.Fatalf("空 agent_product 不应生成条件: %#v", empty.where)
 	}
 }
 

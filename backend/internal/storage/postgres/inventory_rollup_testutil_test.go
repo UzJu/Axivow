@@ -145,9 +145,12 @@ WHERE a.organization_id = $1 AND a.asset_type <> 'agent' AND o.state = 'observed
 	}
 
 	rows, err = store.pool.Query(ctx, `
-SELECT DISTINCT agent_product FROM endpoint_asset_observations
-WHERE organization_id = $1 AND state = 'observed' AND agent_product <> ''
-ORDER BY agent_product`, orgID)
+SELECT DISTINCT o.agent_product
+FROM endpoint_asset_observations o
+JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
+WHERE o.organization_id = $1 AND o.state = 'observed' AND o.agent_product <> ''
+  AND a.asset_type = 'agent'
+ORDER BY o.agent_product`, orgID)
 	if err != nil {
 		t.Fatalf("oracle products: %v", err)
 	}

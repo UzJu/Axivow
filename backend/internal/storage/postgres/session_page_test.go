@@ -462,9 +462,17 @@ func TestSessionCountsAndSummary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SummarizeSessions: %v", err)
 	}
-	if summary.ApproxTotal != 2 || summary.ApproxActive != 1 || summary.ApproxRisky != 1 ||
-		summary.ApproxCoverageGaps != 1 {
+	if summary.ApproxTotal != 2 || summary.ApproxActive != 1 || summary.ApproxEnded != 1 ||
+		summary.ApproxRisky != 1 || summary.ApproxCoverageGaps != 1 {
 		t.Fatalf("summary = %+v", summary)
+	}
+	if len(summary.EndpointCounts) != 1 {
+		t.Fatalf("endpoint_counts = %+v，期望 1 个终端", summary.EndpointCounts)
+	}
+	if got := summary.EndpointCounts[0]; got.EndpointID != endpoint.ID ||
+		got.ApproxTotal != 2 || got.ApproxActive != 1 || got.ApproxEnded != 1 ||
+		got.ApproxRisky != 1 || got.ApproxCoverageGaps != 1 {
+		t.Fatalf("终端会话分组 = %+v", got)
 	}
 	if summary.OnlineEndpoints != 1 || summary.TotalEndpoints != 1 {
 		t.Fatalf("endpoint counts = %d/%d，期望 1/1", summary.OnlineEndpoints, summary.TotalEndpoints)

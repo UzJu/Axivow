@@ -1,4 +1,5 @@
 import { SearchOutlined } from '@ant-design/icons';
+import { useIntl } from '@umijs/max';
 import { Input, Space, Table, Tag } from 'antd';
 import { useState } from 'react';
 import type { DiscoveryScope } from '@/pages/endpoints/service';
@@ -12,7 +13,16 @@ function productClass(product?: string) {
 }
 
 function ScopeProduct({ product }: { product: string }) {
-  if (!product) return <span className="inventory-muted">未归属</span>;
+  const intl = useIntl();
+  if (!product)
+    return (
+      <span className="inventory-muted">
+        {intl.formatMessage({
+          id: 'component.aiInventory.scopeProduct.unattributed',
+          defaultMessage: '未归属',
+        })}
+      </span>
+    );
   return (
     <span className={`inventory-product-tag ${productClass(product)}`}>
       <span className="inventory-product-label">{productLabel(product)}</span>
@@ -21,15 +31,22 @@ function ScopeProduct({ product }: { product: string }) {
 }
 
 function ScopeStatus({ complete }: { complete: boolean }) {
+  const intl = useIntl();
   return complete ? (
     <span className="inventory-signal is-ok">
       <i />
-      完整
+      {intl.formatMessage({
+        id: 'component.aiInventory.scopeStatus.complete',
+        defaultMessage: '完整',
+      })}
     </span>
   ) : (
     <span className="inventory-signal is-gap">
       <i />
-      部分
+      {intl.formatMessage({
+        id: 'component.aiInventory.scopeStatus.partial',
+        defaultMessage: '部分',
+      })}
     </span>
   );
 }
@@ -40,12 +57,21 @@ function ScopeStatus({ complete }: { complete: boolean }) {
  * "not checked", which a list of coverage gaps cannot show.
  */
 export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
+  const intl = useIntl();
   const [query, setQuery] = useState('');
   const search = useDebouncedValue(query, 300).trim().toLowerCase();
+  const projectLabel = intl.formatMessage({
+    id: 'component.aiInventory.scopeKind.project',
+    defaultMessage: '项目',
+  });
+  const homeLabel = intl.formatMessage({
+    id: 'component.aiInventory.scopeKind.home',
+    defaultMessage: '用户目录',
+  });
   const rows = search
     ? scopes.filter((scope) =>
         [
-          scope.kind === 'project' ? '项目' : '用户目录',
+          scope.kind === 'project' ? projectLabel : homeLabel,
           scope.path,
           productLabel(scope.agent_product),
           scope.reason,
@@ -63,9 +89,15 @@ export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
     <div className="inventory-scope-panel">
       <Space wrap style={{ marginBottom: 8 }}>
         <Input
-          aria-label="搜索发现范围"
+          aria-label={intl.formatMessage({
+            id: 'component.aiInventory.scope.searchAria',
+            defaultMessage: '搜索发现范围',
+          })}
           prefix={<SearchOutlined />}
-          placeholder="搜索路径、产品或说明"
+          placeholder={intl.formatMessage({
+            id: 'component.aiInventory.scope.searchPlaceholder',
+            defaultMessage: '搜索路径、产品或说明',
+          })}
           allowClear
           value={query}
           onChange={(event) => setQuery(event.target.value)}
@@ -74,13 +106,25 @@ export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
       </Space>
       <div className="inventory-scope-summary">
         <span>
-          <b>{rows.length}</b> 个范围
+          <b>{rows.length}</b>{' '}
+          {intl.formatMessage({
+            id: 'component.aiInventory.scope.total',
+            defaultMessage: '个范围',
+          })}
         </span>
         <span>
-          <b>{projectCount}</b> 个项目目录
+          <b>{projectCount}</b>{' '}
+          {intl.formatMessage({
+            id: 'component.aiInventory.scope.projectDirs',
+            defaultMessage: '个项目目录',
+          })}
         </span>
         <span>
-          <b>{completeCount}</b> 个完整
+          <b>{completeCount}</b>{' '}
+          {intl.formatMessage({
+            id: 'component.aiInventory.scope.complete',
+            defaultMessage: '个完整',
+          })}
         </span>
       </div>
       <Table<DiscoveryScope>
@@ -91,18 +135,24 @@ export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
         scroll={{ x: 1180 }}
         tableLayout="fixed"
         locale={{
-          emptyText:
-            '尚无发现范围记录；Agent 上报后会显示用户目录与项目目录的扫描结果',
+          emptyText: intl.formatMessage({
+            id: 'component.aiInventory.scope.empty',
+            defaultMessage:
+              '尚无发现范围记录；Agent 上报后会显示用户目录与项目目录的扫描结果',
+          }),
         }}
         columns={[
           {
-            title: '范围',
+            title: intl.formatMessage({
+              id: 'component.aiInventory.scope.col.scope',
+              defaultMessage: '范围',
+            }),
             width: 420,
             ellipsis: true,
             render: (_, scope) => (
               <span className="inventory-scope-cell">
                 <Tag color={scope.kind === 'project' ? 'blue' : 'default'}>
-                  {scope.kind === 'project' ? '项目' : '用户目录'}
+                  {scope.kind === 'project' ? projectLabel : homeLabel}
                 </Tag>
                 <span className="inventory-mono" title={scope.path}>
                   {scope.path}
@@ -111,26 +161,38 @@ export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
             ),
           },
           {
-            title: 'AI 产品',
+            title: intl.formatMessage({
+              id: 'component.aiInventory.table.product',
+              defaultMessage: 'AI 产品',
+            }),
             width: 160,
             render: (_, scope) => (
               <ScopeProduct product={scope.agent_product} />
             ),
           },
           {
-            title: '状态',
+            title: intl.formatMessage({
+              id: 'component.aiInventory.table.status',
+              defaultMessage: '状态',
+            }),
             width: 100,
             render: (_, scope) => <ScopeStatus complete={scope.complete} />,
           },
           {
-            title: '资产数',
+            title: intl.formatMessage({
+              id: 'component.aiInventory.scope.col.assetCount',
+              defaultMessage: '资产数',
+            }),
             width: 90,
             render: (_, scope) => (
               <span className="inventory-mono">{scope.asset_count}</span>
             ),
           },
           {
-            title: '最近扫描',
+            title: intl.formatMessage({
+              id: 'component.aiInventory.scope.col.lastScan',
+              defaultMessage: '最近扫描',
+            }),
             width: 180,
             render: (_, scope) => (
               <span className="inventory-mono inventory-time">
@@ -139,7 +201,10 @@ export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
             ),
           },
           {
-            title: '说明',
+            title: intl.formatMessage({
+              id: 'component.aiInventory.evidence.reason',
+              defaultMessage: '说明',
+            }),
             width: 220,
             ellipsis: true,
             render: (_, scope) =>

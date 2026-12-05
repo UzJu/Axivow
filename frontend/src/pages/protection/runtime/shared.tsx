@@ -1,3 +1,4 @@
+import { getIntl } from '@umijs/max';
 import { createStyles } from 'antd-style';
 import dayjs from 'dayjs';
 import {
@@ -52,20 +53,60 @@ export const useRuntimeStyles = createStyles(({ token, css }) => ({
 }));
 
 export function formatUpdatedAt(value?: string) {
-  if (!value) return '未上报';
+  const intl = getIntl();
+  if (!value) {
+    return intl.formatMessage({
+      id: 'pages.protection.runtime.shared.unreported',
+      defaultMessage: '未上报',
+    });
+  }
   const time = dayjs(value);
   // Go 的零值时间会序列化为 0001-01-01；它表示“尚未保存”，不是真实时间。
-  if (!time.isValid() || time.year() <= 1) return '未上报';
+  if (!time.isValid() || time.year() <= 1) {
+    return intl.formatMessage({
+      id: 'pages.protection.runtime.shared.unreported',
+      defaultMessage: '未上报',
+    });
+  }
   return time.format('YYYY-MM-DD HH:mm:ss');
 }
 
-export const sourceModeLabel: Record<ContentSourceMode, string> = {
-  off: '不发送',
-  keys_only: '仅键名',
-  digest: '仅摘要',
-  bounded: '脱敏摘录',
-  claims_only: '仅结论',
+const sourceModeMessages: Record<
+  ContentSourceMode,
+  { id: string; defaultMessage: string }
+> = {
+  off: {
+    id: 'pages.protection.runtime.shared.sourceMode.off',
+    defaultMessage: '不发送',
+  },
+  keys_only: {
+    id: 'pages.protection.runtime.shared.sourceMode.keysOnly',
+    defaultMessage: '仅键名',
+  },
+  digest: {
+    id: 'pages.protection.runtime.shared.sourceMode.digest',
+    defaultMessage: '仅摘要',
+  },
+  bounded: {
+    id: 'pages.protection.runtime.shared.sourceMode.bounded',
+    defaultMessage: '脱敏摘录',
+  },
+  claims_only: {
+    id: 'pages.protection.runtime.shared.sourceMode.claimsOnly',
+    defaultMessage: '仅结论',
+  },
 };
+
+export const sourceModeLabel: Record<ContentSourceMode, string> =
+  Object.defineProperties(
+    {},
+    Object.fromEntries(
+      Object.entries(sourceModeMessages).map(([key, message]) => [
+        key,
+        { enumerable: true, get: () => getIntl().formatMessage(message) },
+      ]),
+    ),
+  ) as Record<ContentSourceMode, string>;
 
 export const sourceModeColor: Record<ContentSourceMode, string | undefined> = {
   off: undefined,
@@ -75,17 +116,41 @@ export const sourceModeColor: Record<ContentSourceMode, string | undefined> = {
   claims_only: 'purple',
 };
 
-export const contentSourceModeOptions = (
-  Object.keys(sourceModeLabel) as ContentSourceMode[]
-).map((value) => ({ value, label: sourceModeLabel[value] }));
+export function contentSourceModeOptions() {
+  return (Object.keys(sourceModeLabel) as ContentSourceMode[]).map((value) => ({
+    value,
+    label: sourceModeLabel[value],
+  }));
+}
 
-const sourceNames: Record<keyof ContentSources, string> = {
-  user_prompt: '用户提示',
-  tool_input: '工具输入',
-  tool_result: '工具输出',
-  memory_excerpt: '会话记忆摘录',
-  memory_summary: '记忆摘要',
-  rule_observation: '检测观察文本',
+const sourceNameMessages: Record<
+  keyof ContentSources,
+  { id: string; defaultMessage: string }
+> = {
+  user_prompt: {
+    id: 'pages.protection.runtime.shared.source.userPrompt',
+    defaultMessage: '用户提示',
+  },
+  tool_input: {
+    id: 'pages.protection.runtime.shared.source.toolInput',
+    defaultMessage: '工具输入',
+  },
+  tool_result: {
+    id: 'pages.protection.runtime.shared.source.toolOutput',
+    defaultMessage: '工具输出',
+  },
+  memory_excerpt: {
+    id: 'pages.protection.runtime.shared.source.memoryExcerpt',
+    defaultMessage: '会话记忆摘录',
+  },
+  memory_summary: {
+    id: 'pages.protection.runtime.shared.source.memorySummary',
+    defaultMessage: '记忆摘要',
+  },
+  rule_observation: {
+    id: 'pages.protection.runtime.shared.source.ruleObservation',
+    defaultMessage: '检测观察文本',
+  },
 };
 
 /** 供行为预览显示模型实际能读到的内容类别。 */
@@ -93,14 +158,45 @@ export function contentSourceSummary(
   sources: ContentSources | undefined,
   dataPolicy: RuntimeJudgmentSettings['data_policy'],
 ) {
+  const intl = getIntl();
   if (dataPolicy === 'metadata_only') {
-    return '仅元数据；不发送提示正文，AI 无法判断多轮意图';
+    return intl.formatMessage({
+      id: 'pages.protection.runtime.shared.metadataOnly',
+      defaultMessage: '仅元数据；不发送提示正文，AI 无法判断多轮意图',
+    });
   }
   const source = sources ?? defaultJudgmentSettings.content_sources;
-  const active = (Object.keys(sourceNames) as (keyof ContentSources)[])
+  const active = (Object.keys(sourceNameMessages) as (keyof ContentSources)[])
     .filter((key) => source[key] !== 'off')
-    .map((key) => `${sourceNames[key]}（${sourceModeLabel[source[key]]}）`);
-  return active.length ? `可读取 ${active.join('、')}` : '不发送正文内容';
+    .map((key) =>
+      intl.formatMessage(
+        {
+          id: 'pages.protection.runtime.shared.sourceSummaryItem',
+          defaultMessage: '{source}（{mode}）',
+        },
+        {
+          source: intl.formatMessage(sourceNameMessages[key]),
+          mode: sourceModeLabel[source[key]],
+        },
+      ),
+    );
+  if (!active.length) {
+    return intl.formatMessage({
+      id: 'pages.protection.runtime.shared.noBody',
+      defaultMessage: '不发送正文内容',
+    });
+  }
+  const separator = intl.formatMessage({
+    id: 'pages.protection.runtime.shared.sourceSeparator',
+    defaultMessage: '、',
+  });
+  return intl.formatMessage(
+    {
+      id: 'pages.protection.runtime.shared.activeSources',
+      defaultMessage: '可读取 {sources}',
+    },
+    { sources: active.join(separator) },
+  );
 }
 
 /**
@@ -168,6 +264,7 @@ export function buildImpactChanges(
   previous: RuntimeJudgmentSettings,
   next: RuntimeJudgmentSettings,
 ): ImpactChange[] {
+  const intl = getIntl();
   const before = normalizeJudgmentSettings(previous);
   const after = normalizeJudgmentSettings(next);
   const changes: ImpactChange[] = [];
@@ -179,22 +276,42 @@ export function buildImpactChanges(
     if (after.shadow) {
       push(
         'shadow',
-        '切换到影子模式',
-        '模型结论仍会记录，但不再改变真实动作；同步阻断、失败关闭与会话风险阻断都不执行。',
+        intl.formatMessage({
+          id: 'pages.protection.runtime.impact.shadowOnTitle',
+          defaultMessage: '切换到影子模式',
+        }),
+        intl.formatMessage({
+          id: 'pages.protection.runtime.impact.shadowOnDetail',
+          defaultMessage:
+            '模型结论仍会记录，但不再改变真实动作；同步阻断、失败关闭与会话风险阻断都不执行。',
+        }),
         'gold',
       );
     } else if (after.enabled || after.risk_block_threshold > 0) {
       push(
         'shadow',
-        '从影子模式切换到实际执行',
-        '满足置信度与失败模式的模型结论将可以参与真实阻断。',
+        intl.formatMessage({
+          id: 'pages.protection.runtime.impact.shadowEnforceTitle',
+          defaultMessage: '从影子模式切换到实际执行',
+        }),
+        intl.formatMessage({
+          id: 'pages.protection.runtime.impact.shadowEnforceDetail',
+          defaultMessage: '满足置信度与失败模式的模型结论将可以参与真实阻断。',
+        }),
         'red',
       );
     } else {
       push(
         'shadow',
-        '关闭影子模式',
-        '同步研判与会话风险阻断当前均未启用，暂不改变真实动作；开启任一链路后按新配置执行。',
+        intl.formatMessage({
+          id: 'pages.protection.runtime.impact.shadowOffTitle',
+          defaultMessage: '关闭影子模式',
+        }),
+        intl.formatMessage({
+          id: 'pages.protection.runtime.impact.shadowOffDetail',
+          defaultMessage:
+            '同步研判与会话风险阻断当前均未启用，暂不改变真实动作；开启任一链路后按新配置执行。',
+        }),
         'blue',
       );
     }
@@ -204,15 +321,32 @@ export function buildImpactChanges(
     if (after.enabled) {
       push(
         'sync',
-        '开启同步兜底研判',
-        `检测无决策时会在动作执行前调用模型，会话最多等待 ${after.timeout_ms} ms。`,
+        intl.formatMessage({
+          id: 'pages.protection.runtime.impact.syncOnTitle',
+          defaultMessage: '开启同步兜底研判',
+        }),
+        intl.formatMessage(
+          {
+            id: 'pages.protection.runtime.impact.syncOnDetail',
+            defaultMessage:
+              '检测无决策时会在动作执行前调用模型，会话最多等待 {timeout} ms。',
+          },
+          { timeout: after.timeout_ms },
+        ),
         'red',
       );
     } else {
       push(
         'sync',
-        '关闭同步兜底研判',
-        '后续事件不再调用同步模型；已填写的阈值与超时参数保留。',
+        intl.formatMessage({
+          id: 'pages.protection.runtime.impact.syncOffTitle',
+          defaultMessage: '关闭同步兜底研判',
+        }),
+        intl.formatMessage({
+          id: 'pages.protection.runtime.impact.syncOffDetail',
+          defaultMessage:
+            '后续事件不再调用同步模型；已填写的阈值与超时参数保留。',
+        }),
         undefined,
       );
     }
@@ -223,14 +357,44 @@ export function buildImpactChanges(
     before.canary_percent !== after.canary_percent
   ) {
     const widening = after.canary_percent > before.canary_percent;
-    const afterScope =
+    const scope =
       after.canary_percent === 0 || after.canary_percent === 100
-        ? '全量事件'
-        : `${after.canary_percent}% 的事件`;
+        ? intl.formatMessage({
+            id: 'pages.protection.runtime.impact.canaryScopeAll',
+            defaultMessage: '全量事件',
+          })
+        : intl.formatMessage(
+            {
+              id: 'pages.protection.runtime.impact.canaryScopePercent',
+              defaultMessage: '{percent}% 的事件',
+            },
+            { percent: after.canary_percent },
+          );
     push(
       'canary',
-      widening ? '扩大同步研判灰度' : '缩小同步研判灰度',
-      `抽样比例从 ${before.canary_percent}% 调整为 ${after.canary_percent}%，${afterScope}进入同步研判；按事件内容哈希抽样，不是按终端台数。`,
+      intl.formatMessage(
+        widening
+          ? {
+              id: 'pages.protection.runtime.impact.canaryWidenTitle',
+              defaultMessage: '扩大同步研判灰度',
+            }
+          : {
+              id: 'pages.protection.runtime.impact.canaryNarrowTitle',
+              defaultMessage: '缩小同步研判灰度',
+            },
+      ),
+      intl.formatMessage(
+        {
+          id: 'pages.protection.runtime.impact.canaryDetail',
+          defaultMessage:
+            '抽样比例从 {before}% 调整为 {after}%，{scope}进入同步研判；按事件内容哈希抽样，不是按终端台数。',
+        },
+        {
+          before: before.canary_percent,
+          after: after.canary_percent,
+          scope,
+        },
+      ),
       widening ? 'gold' : undefined,
     );
   }
@@ -241,12 +405,30 @@ export function buildImpactChanges(
   ) {
     push(
       'failure',
-      after.failure_mode === 'closed'
-        ? '失败处理改为失败关闭'
-        : '失败处理改为观察',
-      after.failure_mode === 'closed'
-        ? '模型超时或调用失败时，在原运行时策略为阻断模式且未开启影子时拒绝本次动作。'
-        : '模型超时或调用失败时保持原决定，并记录覆盖缺口。',
+      intl.formatMessage(
+        after.failure_mode === 'closed'
+          ? {
+              id: 'pages.protection.runtime.impact.failureClosedTitle',
+              defaultMessage: '失败处理改为失败关闭',
+            }
+          : {
+              id: 'pages.protection.runtime.impact.failureObserveTitle',
+              defaultMessage: '失败处理改为观察',
+            },
+      ),
+      intl.formatMessage(
+        after.failure_mode === 'closed'
+          ? {
+              id: 'pages.protection.runtime.impact.failureClosedDetail',
+              defaultMessage:
+                '模型超时或调用失败时，在原运行时策略为阻断模式且未开启影子时拒绝本次动作。',
+            }
+          : {
+              id: 'pages.protection.runtime.impact.failureObserveDetail',
+              defaultMessage:
+                '模型超时或调用失败时保持原决定，并记录覆盖缺口。',
+            },
+      ),
       after.failure_mode === 'closed' ? 'red' : undefined,
     );
   }
@@ -257,22 +439,47 @@ export function buildImpactChanges(
     if (oldValue === 0 && newValue > 0) {
       push(
         'risk',
-        '启用会话风险阻断',
-        `会话风险分达到 ${newValue} 时阻断下一个受控动作；该链路不依赖同步 AI 开关。`,
+        intl.formatMessage({
+          id: 'pages.protection.runtime.impact.riskEnableTitle',
+          defaultMessage: '启用会话风险阻断',
+        }),
+        intl.formatMessage(
+          {
+            id: 'pages.protection.runtime.impact.riskEnableDetail',
+            defaultMessage:
+              '会话风险分达到 {threshold} 时阻断下一个受控动作；该链路不依赖同步 AI 开关。',
+          },
+          { threshold: newValue },
+        ),
         'red',
       );
     } else if (oldValue > 0 && newValue === 0) {
       push(
         'risk',
-        '关闭会话风险阻断',
-        '后续动作不再按会话风险分阻断。',
+        intl.formatMessage({
+          id: 'pages.protection.runtime.impact.riskDisableTitle',
+          defaultMessage: '关闭会话风险阻断',
+        }),
+        intl.formatMessage({
+          id: 'pages.protection.runtime.impact.riskDisableDetail',
+          defaultMessage: '后续动作不再按会话风险分阻断。',
+        }),
         undefined,
       );
     } else {
       push(
         'risk',
-        '调整会话风险阻断阈值',
-        `阈值从 ${oldValue} 调整为 ${newValue}。`,
+        intl.formatMessage({
+          id: 'pages.protection.runtime.impact.riskAdjustTitle',
+          defaultMessage: '调整会话风险阻断阈值',
+        }),
+        intl.formatMessage(
+          {
+            id: 'pages.protection.runtime.impact.riskAdjustDetail',
+            defaultMessage: '阈值从 {before} 调整为 {after}。',
+          },
+          { before: oldValue, after: newValue },
+        ),
         newValue > oldValue ? 'gold' : undefined,
       );
     }
@@ -281,10 +488,29 @@ export function buildImpactChanges(
   if (before.async_enabled !== after.async_enabled) {
     push(
       'async',
-      after.async_enabled ? '开启异步告警研判' : '关闭异步告警研判',
-      after.async_enabled
-        ? '告警生成后由 Worker 调用模型，只输出研判与处置建议，不改变已发生的运行时动作。'
-        : '后续告警不再排入异步研判任务；已有结果保留。',
+      intl.formatMessage(
+        after.async_enabled
+          ? {
+              id: 'pages.protection.runtime.impact.asyncOnTitle',
+              defaultMessage: '开启异步告警研判',
+            }
+          : {
+              id: 'pages.protection.runtime.impact.asyncOffTitle',
+              defaultMessage: '关闭异步告警研判',
+            },
+      ),
+      intl.formatMessage(
+        after.async_enabled
+          ? {
+              id: 'pages.protection.runtime.impact.asyncOnDetail',
+              defaultMessage:
+                '告警生成后由 Worker 调用模型，只输出研判与处置建议，不改变已发生的运行时动作。',
+            }
+          : {
+              id: 'pages.protection.runtime.impact.asyncOffDetail',
+              defaultMessage: '后续告警不再排入异步研判任务；已有结果保留。',
+            },
+      ),
       'blue',
     );
   }
@@ -292,10 +518,29 @@ export function buildImpactChanges(
   if (before.semantic_detection_enabled !== after.semantic_detection_enabled) {
     push(
       'semantic',
-      after.semantic_detection_enabled ? '开启语义检测' : '关闭语义检测',
-      after.semantic_detection_enabled
-        ? '按检测计划运行语义模型；结论是否进入执行链路取决于运行模式。'
-        : '后续事件不再运行语义检测模型。',
+      intl.formatMessage(
+        after.semantic_detection_enabled
+          ? {
+              id: 'pages.protection.runtime.impact.semanticOnTitle',
+              defaultMessage: '开启语义检测',
+            }
+          : {
+              id: 'pages.protection.runtime.impact.semanticOffTitle',
+              defaultMessage: '关闭语义检测',
+            },
+      ),
+      intl.formatMessage(
+        after.semantic_detection_enabled
+          ? {
+              id: 'pages.protection.runtime.impact.semanticOnDetail',
+              defaultMessage:
+                '按检测计划运行语义模型；结论是否进入执行链路取决于运行模式。',
+            }
+          : {
+              id: 'pages.protection.runtime.impact.semanticOffDetail',
+              defaultMessage: '后续事件不再运行语义检测模型。',
+            },
+      ),
       'blue',
     );
   } else if (
@@ -305,10 +550,30 @@ export function buildImpactChanges(
     const primary = after.detection_plan.mode === 'primary';
     push(
       'semantic-mode',
-      primary ? '语义检测切换到 Primary' : '语义检测切换到 Shadow',
-      primary
-        ? '语义 findings 将进入告警、会话风险与研判执行链路。'
-        : '语义 findings 只落库展示，不改变告警、风险分或阻断。',
+      intl.formatMessage(
+        primary
+          ? {
+              id: 'pages.protection.runtime.impact.semanticModePrimaryTitle',
+              defaultMessage: '语义检测切换到 Primary',
+            }
+          : {
+              id: 'pages.protection.runtime.impact.semanticModeShadowTitle',
+              defaultMessage: '语义检测切换到 Shadow',
+            },
+      ),
+      intl.formatMessage(
+        primary
+          ? {
+              id: 'pages.protection.runtime.impact.semanticModePrimaryDetail',
+              defaultMessage:
+                '语义 findings 将进入告警、会话风险与研判执行链路。',
+            }
+          : {
+              id: 'pages.protection.runtime.impact.semanticModeShadowDetail',
+              defaultMessage:
+                '语义 findings 只落库展示，不改变告警、风险分或阻断。',
+            },
+      ),
       primary ? 'red' : undefined,
     );
   }
@@ -316,12 +581,29 @@ export function buildImpactChanges(
   if (before.data_policy !== after.data_policy) {
     push(
       'data-policy',
-      after.data_policy === 'metadata_only'
-        ? '模型上下文改为仅元数据'
-        : '模型上下文改为脱敏摘录',
-      after.data_policy === 'metadata_only'
-        ? '不再向模型发送提示正文，多轮意图判断能力下降。'
-        : '允许向模型发送脱敏后的正文摘录，具体字段仍受内容来源配置约束。',
+      intl.formatMessage(
+        after.data_policy === 'metadata_only'
+          ? {
+              id: 'pages.protection.runtime.impact.dataPolicyMetadataTitle',
+              defaultMessage: '模型上下文改为仅元数据',
+            }
+          : {
+              id: 'pages.protection.runtime.impact.dataPolicyDigestTitle',
+              defaultMessage: '模型上下文改为脱敏摘录',
+            },
+      ),
+      intl.formatMessage(
+        after.data_policy === 'metadata_only'
+          ? {
+              id: 'pages.protection.runtime.impact.dataPolicyMetadataDetail',
+              defaultMessage: '不再向模型发送提示正文，多轮意图判断能力下降。',
+            }
+          : {
+              id: 'pages.protection.runtime.impact.dataPolicyDigestDetail',
+              defaultMessage:
+                '允许向模型发送脱敏后的正文摘录，具体字段仍受内容来源配置约束。',
+            },
+      ),
       after.data_policy === 'metadata_only' ? 'gold' : 'blue',
     );
   }
@@ -329,10 +611,30 @@ export function buildImpactChanges(
   if (before.session_memory.enabled !== after.session_memory.enabled) {
     push(
       'memory',
-      after.session_memory.enabled ? '开启会话记忆' : '关闭会话记忆',
-      after.session_memory.enabled
-        ? '开始为后续研判采集有界会话记忆；已有会话不会回填。'
-        : '不再采集或读取新的记忆快照；已有记忆按数据留存策略清理。',
+      intl.formatMessage(
+        after.session_memory.enabled
+          ? {
+              id: 'pages.protection.runtime.impact.memoryOnTitle',
+              defaultMessage: '开启会话记忆',
+            }
+          : {
+              id: 'pages.protection.runtime.impact.memoryOffTitle',
+              defaultMessage: '关闭会话记忆',
+            },
+      ),
+      intl.formatMessage(
+        after.session_memory.enabled
+          ? {
+              id: 'pages.protection.runtime.impact.memoryOnDetail',
+              defaultMessage:
+                '开始为后续研判采集有界会话记忆；已有会话不会回填。',
+            }
+          : {
+              id: 'pages.protection.runtime.impact.memoryOffDetail',
+              defaultMessage:
+                '不再采集或读取新的记忆快照；已有记忆按数据留存策略清理。',
+            },
+      ),
       'blue',
     );
   }
@@ -343,10 +645,29 @@ export function buildImpactChanges(
   ) {
     push(
       'summary',
-      after.session_memory.summary.enabled ? '开启语义摘要' : '关闭语义摘要',
-      after.session_memory.summary.enabled
-        ? 'Worker 将异步生成摘要索引，作为研判上下文的补充。'
-        : '后续会话不再生成新的摘要索引。',
+      intl.formatMessage(
+        after.session_memory.summary.enabled
+          ? {
+              id: 'pages.protection.runtime.impact.summaryOnTitle',
+              defaultMessage: '开启语义摘要',
+            }
+          : {
+              id: 'pages.protection.runtime.impact.summaryOffTitle',
+              defaultMessage: '关闭语义摘要',
+            },
+      ),
+      intl.formatMessage(
+        after.session_memory.summary.enabled
+          ? {
+              id: 'pages.protection.runtime.impact.summaryOnDetail',
+              defaultMessage:
+                'Worker 将异步生成摘要索引，作为研判上下文的补充。',
+            }
+          : {
+              id: 'pages.protection.runtime.impact.summaryOffDetail',
+              defaultMessage: '后续会话不再生成新的摘要索引。',
+            },
+      ),
       'blue',
     );
   }

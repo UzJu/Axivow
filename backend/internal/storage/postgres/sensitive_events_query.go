@@ -58,6 +58,10 @@ func newSensitiveEventQuery(orgID string, filter runtime.SensitiveEventFilter) s
 		}
 		add("e.endpoint_id = $%d", endpointID)
 	}
+	if filter.AgentProduct != "" {
+		// 精确匹配 Agent 产品；空值表示不筛选。
+		add("e.agent_product = $%d", filter.AgentProduct)
+	}
 	if filter.Category != "" {
 		// 类别已由投影展开为 text[]，数组包含判断命中 GIN array_ops 索引
 		// runtime_dlp_events_categories_idx；重复类别不影响匹配。
@@ -74,11 +78,11 @@ func newSensitiveEventQuery(orgID string, filter runtime.SensitiveEventFilter) s
 	}
 	if filter.Search != "" {
 		q.args = append(q.args, "%"+filter.Search+"%")
-		// 三个 ILIKE 复用同一个占位符。旧实现把一个参数交给三个 %d，
+		// 四个 ILIKE 复用同一个占位符。旧实现把一个参数交给三个 %d，
 		// fmt.Sprintf 会填入 %!d(MISSING)，搜索请求实际返回 SQL 语法错误。
 		n := len(q.args)
 		q.where = append(q.where, fmt.Sprintf(
-			"(en.hostname ILIKE $%d OR COALESCE(s.native_session_id,'') ILIKE $%d OR e.native_event_name ILIKE $%d)", n, n, n))
+			"(en.hostname ILIKE $%d OR COALESCE(s.os_user_id,'') ILIKE $%d OR COALESCE(s.native_session_id,'') ILIKE $%d OR e.native_event_name ILIKE $%d)", n, n, n, n))
 		q.aggJoins = sensitiveEventExtraJoins
 	}
 	if filter.From != nil {
@@ -99,7 +103,7 @@ func (q sensitiveEventQuery) whereSQL() string {
 // 的键序一致，因此带 LIMIT 的翻页可以提前结束扫描。
 func sensitiveEventListSQL(q sensitiveEventQuery, limit, offset int) (string, []any) {
 	query := `SELECT e.event_id, COALESCE(e.endpoint_id::text,''), COALESCE(en.hostname,''), e.agent_product,
-       COALESCE(s.native_session_id,''), e.native_event_name,
+       COALESCE(s.native_session_id,''), COALESCE(s.os_user_id,''), e.native_event_name,
        e.normalized_fields, e.observed_at,
        COALESCE(e.asset_id::text, ''), COALESCE(e.asset_version_id::text, ''),
        COALESCE(e.normalized_fields->>'tool_name', ''),
@@ -119,12 +123,13 @@ func sensitiveEventCountSQL(q sensitiveEventQuery) (string, []any) {
 	return `SELECT count(*)` + sensitiveEventFrom + q.aggJoins + q.whereSQL(), q.args
 }
 
-// sensitiveEventFacetSQL 用两条分支的 UNION ALL 一次请求取回动作分布、类别
-// 分布和总数。动作分组对每个匹配行恰好分组一次，因此其计数之和就是 Total，
-// 省掉独立的 count(*) 全量扫描。
+// sensitiveEventFacetSQL 用三条分支的 UNION ALL 一次请求取回动作分布、类别
+// 分布、原生事件分布和总数。动作分组对每个匹配行恰好分组一次，因此其计数
+// 之和就是 Total，省掉独立的 count(*) 全量扫描。
 //
 // 类别 facet 直接对投影的 categories 列做 unnest 聚合：投影时非数组的损坏
 // categories 已降级为空数组，该行仍贡献动作 facet，只是不贡献类别 facet。
+// 事件 facet 按 native_event_name 聚合命中事件数（不是分类数）。
 func sensitiveEventFacetSQL(q sensitiveEventQuery) (string, []any) {
 	query := `SELECT kind, value, n FROM (
     SELECT 'action'::text AS kind, e.action AS value, count(*) AS n` +
@@ -136,6 +141,10 @@ func sensitiveEventFacetSQL(q sensitiveEventQuery) (string, []any) {
     CROSS JOIN LATERAL unnest(e.categories) AS cat(category)` +
 		q.whereSQL() + `
     GROUP BY cat.category
+    UNION ALL
+    SELECT 'event'::text AS kind, e.native_event_name AS value, count(*) AS n` +
+		sensitiveEventFrom + q.aggJoins + q.whereSQL() + `
+    GROUP BY 2
 ) facets
 ORDER BY kind, n DESC, value`
 	return query, q.args
@@ -154,6 +163,7 @@ func (s *Store) sensitiveFacets(ctx context.Context, q sensitiveEventQuery) (run
 	total := 0
 	categories := make([]runtime.SensitiveFacet, 0, 8)
 	actions := make([]runtime.SensitiveFacet, 0, 2)
+	events := make([]runtime.SensitiveFacet, 0, 8)
 	for rows.Next() {
 		var kind, value string
 		var n int
@@ -166,6 +176,9 @@ func (s *Store) sensitiveFacets(ctx context.Context, q sensitiveEventQuery) (run
 			total += n
 		case "category":
 			categories = append(categories, runtime.SensitiveFacet{Value: value, Count: n})
+		case "event":
+			// event facet 只是辅助维度，不参与 Total（Total 仍来自动作分组）。
+			events = append(events, runtime.SensitiveFacet{Value: value, Count: n})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -173,6 +186,7 @@ func (s *Store) sensitiveFacets(ctx context.Context, q sensitiveEventQuery) (run
 	}
 	facets.Categories = categories
 	facets.Actions = actions
+	facets.Events = events
 	return facets, total, nil
 }
 
@@ -180,5 +194,6 @@ func emptySensitiveFacets() runtime.SensitiveEventFacets {
 	return runtime.SensitiveEventFacets{
 		Categories: []runtime.SensitiveFacet{},
 		Actions:    []runtime.SensitiveFacet{},
+		Events:     []runtime.SensitiveFacet{},
 	}
 }

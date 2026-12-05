@@ -1,5 +1,5 @@
 ﻿import type { RequestConfig } from '@umijs/max';
-import { history } from '@umijs/max';
+import { getIntl, history } from '@umijs/max';
 import { message } from 'antd';
 
 const loginPath = '/user/login';
@@ -31,13 +31,26 @@ export function buildErrorMessage(error: any): string {
   const nestedText =
     typeof nested === 'string' ? nested : nested?.message || nested?.code;
   const reason: string =
-    body?.message || nestedText || body?.code || error?.message || '请求失败';
+    body?.message ||
+    nestedText ||
+    body?.code ||
+    error?.message ||
+    getIntl().formatMessage({
+      id: 'request.failed',
+      defaultMessage: '请求失败',
+    });
   const requestId: string | undefined =
     body?.request_id ||
     error?.response?.headers?.['x-request-id'] ||
     error?.response?.headers?.['x-axivow-request-id'];
   if (requestId && !reason.includes(requestId)) {
-    return `${reason}（request_id: ${requestId}）`;
+    return getIntl().formatMessage(
+      {
+        id: 'request.withRequestId',
+        defaultMessage: '{reason}（request_id: {requestId}）',
+      },
+      { reason, requestId },
+    );
   }
   return reason;
 }

@@ -47,6 +47,27 @@ type Options struct {
 	// Sink 接收已验证的事件名与原始 JSON payload。它在独立 worker 中调用，
 	// 必须快速返回；桥接不因 Sink 阻塞 Mods runtime。
 	Sink func(event string, payload []byte)
+	// Explain 为 http.fetch 失败提供本地归因：判断目标主机是否被当前出口
+	// 策略阻断。nil 表示不提供该能力（旧装配或测试）。
+	Explain func(ExplainRequest) ExplainResult
+}
+
+// ExplainRequest 是插件对一次失败请求的归因查询。Host 必填；Port 和
+// Product 可选，仅用于更精确地匹配策略规则。
+type ExplainRequest struct {
+	Host    string `json:"host"`
+	Port    int    `json:"port"`
+	Product string `json:"product"`
+}
+
+// ExplainResult 说明策略是否要求阻断该主机以及执行层是否真的生效。
+// 插件只能在 Blocked && Enforced 时把失败表述为 Axivow 拦截。Message 是
+// 策略配置的拦截文案；为空时插件回退到内置文案（兼容旧 Agent）。
+type ExplainResult struct {
+	Blocked  bool   `json:"blocked"`
+	Enforced bool   `json:"enforced"`
+	RuleID   string `json:"rule_id,omitempty"`
+	Message  string `json:"message,omitempty"`
 }
 
 type event struct {
@@ -77,6 +98,7 @@ type Server struct {
 	maxBody       int64
 	maxQueueBytes int64
 	sink          func(event string, payload []byte)
+	explain       func(ExplainRequest) ExplainResult
 
 	queue     chan event
 	queueSize atomic.Int64
@@ -159,10 +181,12 @@ func Start(opts Options) (*Server, error) {
 		maxBody:       maxBody,
 		maxQueueBytes: maxQueueBytes,
 		sink:          sink,
+		explain:       opts.Explain,
 		queue:         make(chan event, eventQueueSize),
 		done:          make(chan struct{}),
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc(ModsPath+"/explain", s.handleExplain)
 	mux.HandleFunc(ModsPath+"/", s.handleEvent)
 	s.http = &http.Server{
 		Handler:           mux,
@@ -236,6 +260,54 @@ func (s *Server) invokeSink(ev event) {
 	// Sink 属于 Agent 内部实现；单个事件处理 panic 不应终止桥接。
 	defer func() { _ = recover() }()
 	s.sink(ev.name, ev.payload)
+}
+
+// maxExplainBodyBytes 是归因查询 body 的上限；请求只含主机与产品标识。
+const maxExplainBodyBytes = 4 << 10
+
+// handleExplain 为插件提供失败归因：目标主机是否被当前出口策略阻断、执行
+// 层是否生效。它与事件上报共用 capability 鉴权，只读、不入队。
+func (s *Server) handleExplain(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		s.rejectedMethod.Add(1)
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "Mods bridge explain 只接受 POST", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.authorised(r) {
+		s.rejectedUnauthorised.Add(1)
+		w.Header().Set("WWW-Authenticate", `Bearer realm="axivow-mods-bridge"`)
+		http.Error(w, "缺少或无效的 Mods capability", http.StatusUnauthorized)
+		return
+	}
+	if s.explain == nil {
+		http.Error(w, "当前 Agent 不支持出口归因", http.StatusNotFound)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxExplainBodyBytes))
+	if err != nil {
+		s.rejectedBodyTooLarge.Add(1)
+		http.Error(w, "请求体过大或不可读", http.StatusBadRequest)
+		return
+	}
+	var req ExplainRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		s.rejectedBadBody.Add(1)
+		http.Error(w, "请求体不是有效 JSON", http.StatusBadRequest)
+		return
+	}
+	req.Host = strings.TrimSpace(req.Host)
+	if req.Host == "" || len(req.Host) > 255 {
+		s.rejectedBadBody.Add(1)
+		http.Error(w, "host 缺失或过长", http.StatusBadRequest)
+		return
+	}
+	if req.Port < 0 || req.Port > 65535 {
+		req.Port = 0
+	}
+	result := s.explain(req)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(result)
 }
 
 func (s *Server) handleEvent(w http.ResponseWriter, r *http.Request) {

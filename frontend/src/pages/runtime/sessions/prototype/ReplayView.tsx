@@ -11,6 +11,7 @@ import {
   ToolOutlined,
   UserOutlined,
 } from '@ant-design/icons';
+import { useIntl } from '@umijs/max';
 import {
   Alert,
   Button,
@@ -28,6 +29,7 @@ import {
   formatTime,
   receiptLabel,
   SEVERITY_META,
+  severityLabel,
 } from './utils';
 
 type Props = {
@@ -74,6 +76,7 @@ function dotColor(item: ReplayItem) {
 }
 
 function DecisionFlow({ item }: { item: ReplayItem }) {
+  const intl = useIntl();
   const { styles } = useWorkbenchStyles();
   if (!item.decision) return null;
   const action = item.decision.action;
@@ -81,7 +84,15 @@ function DecisionFlow({ item }: { item: ReplayItem }) {
   return (
     <div className={styles.flow}>
       <span className={styles.flowStep}>
-        AI 识别到{item.judgmentId ? '风险行为' : '异常'}
+        {item.judgmentId
+          ? intl.formatMessage({
+              id: 'pages.runtime.sessions.replay.aiDetectedRisk',
+              defaultMessage: 'AI 识别到风险行为',
+            })
+          : intl.formatMessage({
+              id: 'pages.runtime.sessions.replay.aiDetectedAnomaly',
+              defaultMessage: 'AI 识别到异常',
+            })}
       </span>
       <ArrowRightOutlined className={styles.flowArrow} />
       <span
@@ -89,7 +100,13 @@ function DecisionFlow({ item }: { item: ReplayItem }) {
           action === 'block' ? styles.flowStepBlocked : ''
         }`}
       >
-        系统{decisionActionLabel(action)}
+        {intl.formatMessage(
+          {
+            id: 'pages.runtime.sessions.replay.systemAction',
+            defaultMessage: '系统{action}',
+          },
+          { action: decisionActionLabel(action) },
+        )}
       </span>
       <ArrowRightOutlined className={styles.flowArrow} />
       <span
@@ -102,9 +119,15 @@ function DecisionFlow({ item }: { item: ReplayItem }) {
         }`}
       >
         {receipt?.state === 'confirmed'
-          ? '阻断成功'
+          ? intl.formatMessage({
+              id: 'pages.runtime.sessions.replay.blockSucceeded',
+              defaultMessage: '阻断成功',
+            })
           : receipt?.state === 'pending'
-            ? '已下发阻断 · 结果待确认'
+            ? intl.formatMessage({
+                id: 'pages.runtime.sessions.replay.blockPending',
+                defaultMessage: '已下发阻断 · 结果待确认',
+              })
             : receiptLabel(receipt)}
       </span>
     </div>
@@ -118,12 +141,16 @@ function EvidenceLinks({
   item: ReplayItem;
   onJumpToItem: (itemId: string) => void;
 }) {
+  const intl = useIntl();
   const { styles } = useWorkbenchStyles();
   if (!item.evidence?.length) return null;
   return (
     <div className={styles.evidenceLinks}>
       <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-        引用证据
+        {intl.formatMessage({
+          id: 'pages.runtime.sessions.replay.referencedEvidence',
+          defaultMessage: '引用证据',
+        })}
       </Typography.Text>
       {item.evidence.map((evidence) =>
         evidence.itemId ? (
@@ -157,6 +184,7 @@ function ReplayNode({
   onJumpToItem: (itemId: string) => void;
   highlight: boolean;
 }) {
+  const intl = useIntl();
   const { styles } = useWorkbenchStyles();
   const isJudgment = item.kind === 'judgment';
   const isBlocked =
@@ -209,15 +237,29 @@ function ReplayNode({
               }
             >
               {item.status === 'blocked'
-                ? '已阻断'
+                ? intl.formatMessage({
+                    id: 'pages.runtime.sessions.replay.status.blocked',
+                    defaultMessage: '已阻断',
+                  })
                 : item.status === 'pending'
-                  ? '待回执'
+                  ? intl.formatMessage({
+                      id: 'pages.runtime.sessions.replay.status.pending',
+                      defaultMessage: '待回执',
+                    })
                   : item.status === 'ok'
-                    ? '完成'
+                    ? intl.formatMessage({
+                        id: 'pages.runtime.sessions.replay.status.ok',
+                        defaultMessage: '完成',
+                      })
                     : item.status}
             </Tag>
           ) : null}
-          <span>点击查看参数与原始事件</span>
+          <span>
+            {intl.formatMessage({
+              id: 'pages.runtime.sessions.replay.clickForDetails',
+              defaultMessage: '点击查看参数与原始事件',
+            })}
+          </span>
         </div>
       </button>
       <EvidenceLinks item={item} onJumpToItem={onJumpToItem} />
@@ -232,21 +274,48 @@ function TurnLabel({
   turn: ReplayTurn;
   blockedCount: number;
 }) {
+  const intl = useIntl();
   const { styles } = useWorkbenchStyles();
   return (
     <div className={styles.turnHeader}>
-      <strong>第 {turn.index} 轮</strong>
+      <strong>
+        {intl.formatMessage(
+          {
+            id: 'pages.runtime.sessions.replay.turn',
+            defaultMessage: '第 {index} 轮',
+          },
+          { index: turn.index },
+        )}
+      </strong>
       <span className={styles.turnPrompt}>{turn.prompt}</span>
       <span className={styles.turnMeta}>
         {formatTime(turn.startedAt)} – {formatTime(turn.endedAt)}
       </span>
       {turn.riskLevel ? (
         <Tag color={SEVERITY_META[turn.riskLevel].color}>
-          {SEVERITY_META[turn.riskLevel].label}
+          {severityLabel(turn.riskLevel)}
         </Tag>
       ) : null}
-      {blockedCount > 0 ? <Tag color="red">{blockedCount} 次阻断</Tag> : null}
-      <Tag>{turn.items.length} 个行为</Tag>
+      {blockedCount > 0 ? (
+        <Tag color="red">
+          {intl.formatMessage(
+            {
+              id: 'pages.runtime.sessions.replay.blockedTimes',
+              defaultMessage: '{count} 次阻断',
+            },
+            { count: blockedCount },
+          )}
+        </Tag>
+      ) : null}
+      <Tag>
+        {intl.formatMessage(
+          {
+            id: 'pages.runtime.sessions.replay.behaviorCount',
+            defaultMessage: '{count} 个行为',
+          },
+          { count: turn.items.length },
+        )}
+      </Tag>
     </div>
   );
 }
@@ -259,6 +328,7 @@ export default function ReplayView({
   onJumpToItem,
   onOpenCoverage,
 }: Props) {
+  const intl = useIntl();
   const { styles } = useWorkbenchStyles();
   const [openTurns, setOpenTurns] = useState<string[]>([]);
   const [highlight, setHighlight] = useState<string | undefined>();
@@ -314,7 +384,7 @@ export default function ReplayView({
                   highlight={highlight === item.id}
                 />
               ),
-              label: (
+              title: (
                 <span
                   style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums' }}
                 >
@@ -331,7 +401,13 @@ export default function ReplayView({
               items={[
                 {
                   key: `${turn.id}-telemetry`,
-                  label: `一般遥测事件 · ${telemetry.length} 条`,
+                  label: intl.formatMessage(
+                    {
+                      id: 'pages.runtime.sessions.replay.telemetryGroup',
+                      defaultMessage: '一般遥测事件 · {count} 条',
+                    },
+                    { count: telemetry.length },
+                  ),
                   children: (
                     <Space
                       orientation="vertical"
@@ -379,11 +455,17 @@ export default function ReplayView({
         <Alert
           type="warning"
           showIcon
-          title="采集说明：这不是完整回放"
+          title={intl.formatMessage({
+            id: 'pages.runtime.sessions.replay.collectionNoteTitle',
+            defaultMessage: '采集说明：这不是完整回放',
+          })}
           description={detail.collectionNote}
           action={
             <Button size="small" onClick={onOpenCoverage}>
-              查看采集详情
+              {intl.formatMessage({
+                id: 'pages.runtime.sessions.replay.viewCoverage',
+                defaultMessage: '查看采集详情',
+              })}
             </Button>
           }
         />
@@ -396,7 +478,14 @@ export default function ReplayView({
           items={collapseItems}
         />
       ) : (
-        <Alert type="info" showIcon title="没有可回放的轮次" />
+        <Alert
+          type="info"
+          showIcon
+          title={intl.formatMessage({
+            id: 'pages.runtime.sessions.replay.noTurns',
+            defaultMessage: '没有可回放的轮次',
+          })}
+        />
       )}
     </div>
   );

@@ -103,6 +103,84 @@ func (s *Store) ListUsers(ctx context.Context, orgID, cursor string, limit int) 
 	return users, next, nil
 }
 
+// escapeLikePattern neutralizes LIKE wildcards in user-supplied search input.
+func escapeLikePattern(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+func (s *Store) ListUsersPage(ctx context.Context, orgID string, filter identity.UserListFilter, page, pageSize int) ([]identity.User, int, identity.UserListSummary, error) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	if pageSize > 200 {
+		pageSize = 200
+	}
+
+	where := []string{"u.organization_id = $1"}
+	args := []any{orgID}
+	if query := strings.TrimSpace(filter.Query); query != "" {
+		args = append(args, "%"+escapeLikePattern(strings.ToLower(query))+"%")
+		where = append(where, fmt.Sprintf(
+			"(LOWER(u.username) LIKE $%d OR LOWER(u.display_name) LIKE $%d)", len(args), len(args)))
+	}
+	if filter.Role != "" {
+		args = append(args, filter.Role)
+		where = append(where, fmt.Sprintf("r.name = $%d", len(args)))
+	}
+	switch filter.Status {
+	case "active":
+		where = append(where, "u.disabled_at IS NULL")
+	case "disabled":
+		where = append(where, "u.disabled_at IS NOT NULL")
+	}
+	cond := strings.Join(where, " AND ")
+
+	var total int
+	if err := s.pool.QueryRow(ctx, `
+SELECT COUNT(*)
+FROM users u
+JOIN user_roles ur ON ur.user_id = u.id
+JOIN roles r ON r.id = ur.role_id
+WHERE `+cond, args...).Scan(&total); err != nil {
+		return nil, 0, identity.UserListSummary{}, err
+	}
+
+	var summary identity.UserListSummary
+	if err := s.pool.QueryRow(ctx, `
+SELECT COUNT(*), COUNT(*) FILTER (WHERE disabled_at IS NULL),
+       COUNT(*) FILTER (WHERE must_change_password)
+FROM users WHERE organization_id = $1`, orgID).Scan(
+		&summary.Total, &summary.Enabled, &summary.PendingPassword); err != nil {
+		return nil, 0, identity.UserListSummary{}, err
+	}
+
+	pageArgs := append(append([]any{}, args...), pageSize, (page-1)*pageSize)
+	q := userSelect + ` WHERE ` + cond + fmt.Sprintf(
+		` ORDER BY u.id ASC LIMIT $%d OFFSET $%d`, len(pageArgs)-1, len(pageArgs))
+
+	rows, err := s.pool.Query(ctx, q, pageArgs...)
+	if err != nil {
+		return nil, 0, identity.UserListSummary{}, err
+	}
+	defer rows.Close()
+
+	var users []identity.User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, 0, identity.UserListSummary{}, err
+		}
+		users = append(users, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, identity.UserListSummary{}, err
+	}
+	return users, total, summary, nil
+}
+
 func (s *Store) CreateUser(ctx context.Context, orgID string, input identity.CreateUser) (identity.User, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -126,7 +204,7 @@ RETURNING id`,
 	}
 
 	var roleID string
-	if err := tx.QueryRow(ctx, `SELECT id FROM roles WHERE name = $1`, input.Role).Scan(&roleID); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT id FROM roles WHERE organization_id = $1 AND name = $2`, orgID, input.Role).Scan(&roleID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return identity.User{}, fmt.Errorf("角色不存在: %s", input.Role)
 		}
@@ -169,7 +247,7 @@ func (s *Store) UpdateUser(ctx context.Context, orgID, userID string, patch iden
 	}
 	if patch.Role != nil {
 		var roleID string
-		if err := tx.QueryRow(ctx, `SELECT id FROM roles WHERE name = $1`, *patch.Role).Scan(&roleID); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT id FROM roles WHERE organization_id = $1 AND name = $2`, orgID, *patch.Role).Scan(&roleID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return identity.User{}, fmt.Errorf("角色不存在: %s", *patch.Role)
 			}

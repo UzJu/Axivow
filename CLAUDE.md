@@ -54,19 +54,20 @@ Axivow/
 │       ├── gateway/                  # AI 模型请求/响应安全代理
 │       ├── audit/                    # 审计和安全响应状态
 │       ├── storage/                  # PostgreSQL 元数据、事件和 Skill 内容实现
-│       ├── jobs/                     # River 异步任务
+│       ├── jobs/                     # 异步评估/扫描/报告任务
 │       └── config/                   # Backend 配置
 ├── api/
 │   ├── proto/axivow/agent/v1/        # Agent gRPC/Protobuf 协议源
-│   ├── openapi/                      # Backend 管理 API 契约（当前只有健康检查）
+│   ├── openapi/                      # Backend 管理 API 契约（axivow.yaml）
 │   ├── events/                       # 共享事件 Schema
-│   └── gen/                          # 生成代码，不手工修改（当前尚未生成）
-├── frontend/                         # React/TypeScript/Vite/Ant Design Console workspace
-│   ├── CLAUDE.md                     # Frontend 专属开发约定
-│   ├── apps/console/                 # Web 控制台入口和路由
-│   └── packages/                     # API Client 与共享 UI
-├── configs/                          # agent/backend/policies 配置样例
-├── deployments/docker/               # 自托管 Docker 部署骨架
+│   └── gen/                          # 生成代码，不手工修改（含 api/gen/agent/v1）
+├── frontend/                         # Ant Design Pro 6 Console（Umi Max + antd 6 + ProComponents）
+│   ├── CLAUDE.md                     # Frontend 专属开发约定（技术细节以此为准）
+│   ├── config/                       # Umi 配置、路由（routes.ts）、dev 代理与 openapi 插件配置
+│   ├── src/                          # 页面（pages）、组件（components）、手写业务服务层（services/axivow）
+│   └── package-lock.json             # npm 锁文件（包管理为 npm）
+├── configs/                          # agent/backend/gateway/models/sandbox-runner 配置样例
+├── deployments/docker/               # 自托管 Docker Compose 部署定义
 ├── docs/
 │   ├── architecture/                 # 技术栈和架构决策
 │   ├── design/                       # 产品与安全设计
@@ -78,13 +79,13 @@ Axivow/
 └── test/integration/                 # Agent-Backend/Gateway/Assessment 集成验证
 ```
 
-上述目录是代码边界。当前仓库包含基础可运行入口和占位包，不代表资产发现、Hook/Mods、gRPC、后台任务、数据存储或安全策略已实现。Backend 是 Go 模块化单体，API Server 和 Worker 可独立进程/容器部署；执行不可信 Skill 的沙箱必须进一步隔离。
+上述目录是代码边界。各模块能力以代码和对应模块 `CLAUDE.md` 为准，不以目录存在或文档描述推断已实现；`docs/architecture/phase-1-implementation-status.md`、`docs/architecture/backend-stack.md`、`docs/architecture/frontend-stack.md` 属历史或参考材料，不作为当前状态依据；各模块 README 以各自当前状态段为准。Backend 是 Go 模块化单体，API Server 和 Worker 可独立进程/容器部署；执行不可信 Skill 的沙箱必须进一步隔离。
 
 技术决策：
 
-- Agent 与 Backend：[`docs/architecture/backend-stack.md`](docs/architecture/backend-stack.md)
+- Agent 与 Backend：[`docs/architecture/backend-stack.md`](docs/architecture/backend-stack.md)（历史选型记录；当前后端事实以 `backend/CLAUDE.md` 和代码为准）
 - Agent 分发、系统兼容与 Claude Code Hooks：[`docs/architecture/agent-distribution-and-hooks.md`](docs/architecture/agent-distribution-and-hooks.md)
-- 前端：[`docs/architecture/frontend-stack.md`](docs/architecture/frontend-stack.md)
+- 前端：[`frontend/CLAUDE.md`](frontend/CLAUDE.md)（当前实现约定）；早期 Vite/pnpm 选型记录见 [`docs/architecture/frontend-stack.md`](docs/architecture/frontend-stack.md)（未落地）
 - 产品规划：[`docs/product/product-roadmap.md`](docs/product/product-roadmap.md)
 - 首阶段范围与开发计划：[`docs/product/phase-1-development-design.md`](docs/product/phase-1-development-design.md)、[`docs/superpowers/plans/2026-10-31-axivow-phase-1-implementation-plan.md`](docs/superpowers/plans/2026-10-31-axivow-phase-1-implementation-plan.md)
 - 首阶段功能行为与实现基线：[`docs/architecture/phase-1-implementation-details.md`](docs/architecture/phase-1-implementation-details.md)
@@ -98,8 +99,8 @@ Axivow/
 - `backend/internal/` 管理人类与 Agent 身份、资产/AI BOM、Skill 检测、运行时风险、Session/Trace、平台策略、Gateway DLP、审计、Kill Switch 和 PostgreSQL 数据。
 - 不可信 Skill/Agent 测试必须交给独立沙箱运行边界；不在 API Server 或普通 Worker 进程中执行组件代码。
 - `api/proto/axivow/agent/v1/` 管 Agent 与 Backend 之间的 Protobuf/gRPC 协议；`api/openapi/` 管浏览器和 Backend 的 REST 契约；`api/events/` 放协议间共享的稳定事件 Schema。
-- `frontend/apps/console` 负责展示和发起操作，不做身份、授权、DLP 或策略决定。前端只能通过后端 API 访问数据；后端始终重新认证和授权。
-- `frontend/packages/api-client` 根据 `api/openapi/` 维护类型化 API 通信；`frontend/packages/ui` 放不耦合领域策略的共享组件。
+- `frontend/src/pages` 负责展示和发起操作，不做身份、授权、DLP 或策略决定。前端只能通过后端 API 访问数据；后端始终重新认证和授权。
+- `frontend/src/services/axivow/` 是手写业务服务层，与 `api/openapi/axivow.yaml` 的语义契约对齐；`frontend/src/services/ant-design-pro/` 中 `login.ts`、`index.ts` 等 Pro 生成物由 `npm run openapi` 按 `frontend/config/oneapi.json` 生成，不得手改；但同目录的 `api.ts` 是手写的 Axivow 主 API 客户端（含 CSRF、`/api/v1/auth/me` 等逻辑），是例外，不得被 `npm run openapi` 覆盖，修改前先确认文件性质；`frontend/src/components/` 放不耦合领域策略的共享组件。
 
 ## 依赖方向与边界
 
@@ -117,13 +118,13 @@ Axivow/
 - 优先使用会话提供的 MCP 获取权威信息，不凭记忆猜测：`codegraph` 用于代码分析（见上），`antd` 用于 Ant Design 组件信息（见前端约定），`context7` 用于第三方库/框架文档，`Playwright` 用于浏览器页面交互与验证，图标可用 `dashboard-icons` 查询。以会话实际可用的 MCP 为准；MCP 不可用时改用官方文档，并在交付说明中注明。
 - 禁止使用 git worktree：不创建、不切换到 `git worktree`，也不使用 EnterWorktree/ExitWorktree。所有开发、测试和提交在当前工作目录完成，避免多工作树造成迁移版本、分支和构建状态不一致。
 - Go 基线为 Go 1.26.10，根目录 `go.mod` 用 `go 1.26.0` 声明语言版本并以 `toolchain go1.26.10` 锁定工具链。Go 工具链下限为 macOS 12+、Windows 10/Server 2016+、Linux amd64 kernel 3.2+；这不是全功能 Probe 的产品支持承诺，平台采集/控制 API 需按 OS 单独验证。
-- 优先使用 Go 标准库；新增依赖前检查维护状态、许可证、Go 版本和 macOS/Windows/Linux 支持矩阵，并记录用途。当前仅保留 YAML 配置解析这一项必需第三方依赖；增加其他依赖需说明具体用途和跨平台兼容性。
+- 优先使用 Go 标准库；新增依赖前检查维护状态、许可证、Go 版本和 macOS/Windows/Linux 支持矩阵，并记录用途。现有依赖包括 YAML/TOML 解析、PostgreSQL 驱动（pgx/v5）、迁移（goose）、tree-sitter 系列、gRPC/Protobuf 与 `golang.org/x/*` 等，详见根 `go.mod`；增加其他依赖仍需说明具体用途和跨平台兼容性。
 - 包保持小而聚焦；错误包含必要上下文；避免全局可变状态、静默失败和隐式副作用。
 - Agent/Backend 单元测试与代码包同目录，OS 专属用例注明平台；跨进程流程放入 `test/integration/` 并使用合成数据。
 - Go 代码使用 `gofmt`；常规验证包括 `go test ./...`、`go vet ./...` 和目标构建。
-- 前端采用 React、TypeScript、Vite、Ant Design、React Router、TanStack Query、pnpm workspace；Node.js 基线为 26 LTS。详细约定见 `docs/architecture/frontend-stack.md`。
-- 前端 API 类型以 `api/openapi/` 为来源；服务端必须重新验证身份、RBAC、策略和资源访问，不能信任前端传来的角色或判定。
-- 前端涉及 Ant Design 组件时必须先用 antd MCP 查询再写代码：用 `antd_info`/`antd_doc` 确认 props、API 与版本差异，用 `antd_demo` 获取可用示例，用 `antd_semantic`/`antd_token` 确认语义化 classNames/styles 定制与设计 token；禁止凭记忆编写组件属性，也禁止自造替代组件。组件用法以 MCP 查询结果为准，并保证 `npx antd lint ./src` 通过（详见 `frontend/CLAUDE.md`）。
+- 前端采用 React、TypeScript、Umi Max（`@umijs/max`）、antd 6、ProComponents 3 与 TanStack Query；包管理为 npm + 已提交的 `package-lock.json`，Node.js 基线为 ≥ 22。技术细节以 `frontend/CLAUDE.md` 为单一来源。
+- 业务服务层 `frontend/src/services/axivow/` 手写 TypeScript 并与 `api/openapi/axivow.yaml` 对齐；`npm run openapi` 只按 `frontend/config/oneapi.json`（Ant Design Pro 演示契约）重建 `frontend/src/services/ant-design-pro/` 中的 `login.ts`、`index.ts` 等 Pro 生成物，不得手改；该目录下的 `api.ts` 是手写的 Axivow 主 API 客户端，属于例外，修改前先确认文件性质，禁止让 `npm run openapi` 覆盖。服务端必须重新验证身份、RBAC、策略和资源访问，不能信任前端传来的角色或判定。
+- 前端涉及 Ant Design 组件时必须先查询 API 再写代码，查询顺序为 antd MCP → `frontend:antd` skill → `npx antd info <Component>`：有 antd MCP 时用 `antd_info`/`antd_doc` 确认 props、API 与版本差异，`antd_demo` 获取示例，`antd_semantic`/`antd_token` 确认语义化样式与设计 token；没有 MCP 时用 `frontend:antd` skill，再退到 `npx antd info <Component>`。禁止凭记忆编写组件属性，也禁止自造替代组件。提交前必须通过 `npx antd lint ./src`（详见 `frontend/CLAUDE.md`）。
 - 面向用户的 CLI 和文档默认中文；协议字段、代码标识符及产品/框架专有名词保留原文。
 
 ## AI Agent 测试环境约束
@@ -136,22 +137,22 @@ Axivow/
 
 ## 全局配置与多人协作约束
 
-- Axivow 自身的 Agent、Backend/Worker、Frontend 运行时及安全策略配置统一使用 YAML 文件；禁止从任何环境变量读取或覆盖 Axivow 配置，不使用 dotenv、环境变量插值或容器 `environment:` 注入。Docker Compose 编排本身也是 YAML；NGINX、PostgreSQL 等第三方组件可使用其原生配置格式，但不得用环境变量覆盖 Axivow 服务配置。
+- Axivow 自身的 Agent、Backend/Worker、Frontend 运行时及安全策略配置统一使用 YAML 文件；禁止从任何环境变量读取或覆盖 Axivow 配置，不使用 dotenv、环境变量插值或容器 `environment:` 注入。Docker Compose 编排本身也是 YAML；NGINX、PostgreSQL 等第三方组件可使用其原生配置格式，但不得用环境变量覆盖 Axivow 服务配置。Console 当前使用 Umi 构建期 TS 配置，尚无运行时 YAML；未来引入时再适用本条。
 - 命令行只允许选择配置文件路径或执行一次性操作；业务配置字段不得通过零散 CLI flags 提供。配置文件需严格校验未知字段、必填项和字段范围。
 - YAML 不存放密钥原文；使用权限受控的 Secret 文件或凭证存储，并在 YAML 中配置引用。Agent 观察第三方软件环境变量名作为资产证据不属于 Axivow 配置读取，且禁止采集凭证值。
 - 多人/多 Agent 开发必须遵守 [`docs/architecture/development-workflow.md`](docs/architecture/development-workflow.md)：先声明任务和文件所有权，不并发写同一文件，跨模块先定版本化契约，不修改未分配文件；根级文件、`go.mod`、共享 API/配置由指定负责人单写。
 - 每个任务阅读根和模块 `CLAUDE.md`，只在分配的范围内修改；完成时逐项报告变更文件、接口/配置影响、验证结果及未完成项。
 
-## 当前脚手架状态与常用命令
+## 当前实现状态与常用命令
 
-- Agent 入口为 `agent/cmd/axivow-agent`；当前只验证进程生命周期和通用 adapter 注册骨架，Claude Code adapter 状态为 `scaffold`。
-- Backend API 当前只暴露 `/healthz` 与 `/api/v1/health` 脚手架健康检查；Worker 当前只启动并等待关闭信号。AI Gateway（`backend/internal/gateway`、`backend/cmd/axivow-gateway`）已实现 P0–P3；Migrator、Protobuf gRPC 服务、数据库与队列均未实现。
-- Frontend 已有可启动的 React Console 壳、占位路由、API Client 和共享 UI 包；页面未连接实际 Backend 业务 API。
-- 本地命令：`make build-agent`、`make build-backend`、`make build-worker`；前端安装依赖后运行 `cd frontend && pnpm dev` 或 `pnpm build`。`make build` 会构建上述 Go 程序及前端。
-- 本地固定端口：Backend HTTP `8080`、Agent gRPC `9444`、控制台 `8000`。所有本地配置和启动命令必须使用这三个端口；端口被占用时先停止旧进程，不要改端口另起实例（端点探针按固定地址连接，改端口会直接掉线）。
-- 安装前端依赖需 Node.js 26 LTS、pnpm 12；网络可用后先在 `frontend/` 生成并提交 `pnpm-lock.yaml`，再使用 `pnpm install --frozen-lockfile`；不提交构建产物或 `node_modules`。
-- 新增模块前先确认接口和依赖方向；已有占位包应随真实实现替换或扩展，不要把脚手架状态误报成产品能力。
-- 部署设计以 `docs/architecture/deployment.md` 为准：Docker Engine + Compose v2，Web/API/Worker/可选 Gateway/PostgreSQL 分容器；端点 Agent 为原生安装包；不可信评测使用独立 gVisor runner。该设计尚无可运行 Compose 实现。
+- Agent 入口为 `agent/cmd/axivow-agent`；已实现通用 adapter 注册与多个产品 adapter（claudecode、codex、cline、cursor、kilocode、openclaw、qoder、workbuddy、hermes、deepseekharness 等），以及发现、事件上报、策略执行、升级/卸载和 OS 探针主链路。Claude Code Mods 运行时等实机验证项以 `agent/CLAUDE.md` 和实际实机验证结果为准。
+- Backend 已提供 `/healthz`、`/api/v1/health` 之外的 `/api/v1` 业务路由（认证、用户/RBAC、端点、部门、资产、Skill 评估、策略、运行时、审计、Gateway 等）；Agent gRPC 服务（`backend/internal/transport/agentgrpc`）、PostgreSQL 存储（`backend/internal/storage/postgres`）与异步 jobs（`backend/internal/jobs`，基于 PostgreSQL 队列，未引入 River）已实现；数据库迁移由 API/Worker 启动时通过 goose 应用（`backend/migrations`）。AI Gateway（`backend/internal/gateway`、`backend/cmd/axivow-gateway`）已实现 P0–P3。具体能力以代码和 `backend/CLAUDE.md` 为准。
+- Frontend 已有完整页面（`frontend/src/pages`，路由在 `frontend/config/routes.ts`）与手写业务服务层（`frontend/src/services/axivow/`），主要页面已接真实 Backend API；开发态 `/api/` 经 `frontend/config/proxy.ts` 代理到 `http://localhost:8080`。前端浏览器 E2E（`frontend/e2e/`）目前无实际用例；Go 级端到端与集成测试见 `test/e2e/`、`test/integration/`。
+- 本地命令：`make build-agent`、`make build-backend`、`make build-worker`；前端依赖安装用 `make frontend-install`（即 `cd frontend && npm ci`），开发运行 `cd frontend && npm run dev` 与 `npm run build`；`npm start` 会启用 Pro mock，联调真实 Backend 用 `npm run dev`。`make build` 会构建上述 Go 程序及前端（前端构建前需先运行 `make frontend-install`）。
+- 本地固定端口：Backend HTTP `8080`、Agent gRPC `9444`、控制台 `8000`。所有本地配置和启动命令必须使用这三个端口；端口被占用时先停止旧进程，不要改端口另起实例（端点探针按固定地址连接，改端口会直接掉线）。例外：`make deploy-local` 启动的 Docker Compose 使用 web `8081`、api HTTP `8080`（容器内，经 NGINX 反代）、api gRPC `9443`，见 `deployments/docker/compose.yaml` 与 `deployments/docker/README.md`。
+- 安装前端依赖需 Node.js ≥ 22 与 npm；在 `frontend/` 使用 `npm ci` 按已提交的 `package-lock.json` 安装；不提交构建产物或 `node_modules`。
+- 新增模块前先确认接口和依赖方向；已有占位或部分实现应随真实实现替换或扩展，不要把部分实现误报成完整产品能力。
+- 部署以 `docs/architecture/deployment.md` 和 `deployments/docker/` 为准：Docker Engine + Compose v2，当前 Compose 含 web/api/worker/postgres，Gateway 为可选 `compose.gateway.yaml`；端点 Agent 为原生安装包；不可信评测使用独立 gVisor runner（不在 Compose 内）。`make deploy-local` 可本地拉起 Control Plane。
 
 ## 安全约定
 

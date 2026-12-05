@@ -8,6 +8,7 @@ import {
   SafetyCertificateOutlined,
   SaveOutlined,
 } from '@ant-design/icons';
+import { useIntl } from '@umijs/max';
 import {
   Alert,
   App,
@@ -110,32 +111,47 @@ function applyFieldError(
   return null;
 }
 
-const impactColumns: TableProps<ImpactChange>['columns'] = [
-  {
-    title: '变更',
-    dataIndex: 'title',
-    width: 210,
-    render: (title: string, change) => (
-      <Space size={6} align="start">
-        <Tag
-          icon={<ExclamationCircleOutlined />}
-          color={change.color}
-          style={{ marginInlineEnd: 0 }}
-        >
-          变更
-        </Tag>
-        <Typography.Text strong>{title}</Typography.Text>
-      </Space>
-    ),
-  },
-  { title: '对后续事件的影响', dataIndex: 'detail' },
-];
+function impactColumns(
+  intl: ReturnType<typeof useIntl>,
+): TableProps<ImpactChange>['columns'] {
+  const changeLabel = intl.formatMessage({
+    id: 'pages.protection.runtime.workspace.change',
+    defaultMessage: '变更',
+  });
+  return [
+    {
+      title: changeLabel,
+      dataIndex: 'title',
+      width: 210,
+      render: (title: string, change) => (
+        <Space size={6} align="start">
+          <Tag
+            icon={<ExclamationCircleOutlined />}
+            color={change.color}
+            style={{ marginInlineEnd: 0 }}
+          >
+            {changeLabel}
+          </Tag>
+          <Typography.Text strong>{title}</Typography.Text>
+        </Space>
+      ),
+    },
+    {
+      title: intl.formatMessage({
+        id: 'pages.protection.runtime.workspace.impact',
+        defaultMessage: '对后续事件的影响',
+      }),
+      dataIndex: 'detail',
+    },
+  ];
+}
 
 /**
  * 运行时 AI 研判配置工作区：一份表单跨五个标签共享，右侧预览随草稿实时
  * 更新；保存前对会影响真实动作的差异做确认。保存立即写入后端。
  */
 export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
+  const intl = useIntl();
   const { styles } = useRuntimeStyles();
   const { message } = App.useApp();
   const [form] = Form.useForm<RuntimeJudgmentSettings>();
@@ -177,10 +193,18 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
       })
       .catch((err: unknown) => {
         // 读取失败时保留表单现状并禁用保存：不能用默认值覆盖真实配置。
-        setLoadError(errorMessage(err, '读取运行时 AI 研判配置失败'));
+        setLoadError(
+          errorMessage(
+            err,
+            intl.formatMessage({
+              id: 'pages.protection.runtime.workspace.loadFailed',
+              defaultMessage: '读取运行时 AI 研判配置失败',
+            }),
+          ),
+        );
       })
       .finally(() => setLoading(false));
-  }, [form]);
+  }, [form, intl]);
 
   useEffect(() => {
     load();
@@ -229,10 +253,20 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
         setPendingSave(null);
         setSaveError('');
         message.success(
-          '配置已保存；Backend 侧后续事件按新配置处理，端点在下一次策略同步后执行',
+          intl.formatMessage({
+            id: 'pages.protection.runtime.workspace.saved',
+            defaultMessage:
+              '配置已保存；Backend 侧后续事件按新配置处理，端点在下一次策略同步后执行',
+          }),
         );
       } catch (err: unknown) {
-        const detail = errorMessage(err, '保存运行时 AI 研判配置失败');
+        const detail = errorMessage(
+          err,
+          intl.formatMessage({
+            id: 'pages.protection.runtime.workspace.saveFailed',
+            defaultMessage: '保存运行时 AI 研判配置失败',
+          }),
+        );
         setPendingSave(null);
         setSaveError(detail);
         const errorTab = applyFieldError(form, detail);
@@ -242,7 +276,7 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
         setSaving(false);
       }
     },
-    [form, message],
+    [form, message, intl],
   );
 
   const requestSave = useCallback(async () => {
@@ -253,7 +287,15 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
       next = await collect();
     } catch (err: unknown) {
       if (!isFieldError(err)) {
-        setSaveError(errorMessage(err, '校验运行时 AI 研判配置失败'));
+        setSaveError(
+          errorMessage(
+            err,
+            intl.formatMessage({
+              id: 'pages.protection.runtime.workspace.validateFailed',
+              defaultMessage: '校验运行时 AI 研判配置失败',
+            }),
+          ),
+        );
       }
       return;
     }
@@ -263,49 +305,135 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
       return;
     }
     await commit(next);
-  }, [canEdit, collect, commit, loadError, saved]);
+  }, [canEdit, collect, commit, loadError, saved, intl]);
 
   const status = loading
-    ? { status: 'processing' as const, text: '正在读取配置' }
+    ? {
+        status: 'processing' as const,
+        text: intl.formatMessage({
+          id: 'pages.protection.runtime.workspace.statusLoading',
+          defaultMessage: '正在读取配置',
+        }),
+      }
     : loadError
-      ? { status: 'error' as const, text: '配置读取失败' }
+      ? {
+          status: 'error' as const,
+          text: intl.formatMessage({
+            id: 'pages.protection.runtime.workspace.statusError',
+            defaultMessage: '配置读取失败',
+          }),
+        }
       : dirty
-        ? { status: 'warning' as const, text: '有未保存修改' }
-        : { status: 'success' as const, text: '与已保存配置一致' };
+        ? {
+            status: 'warning' as const,
+            text: intl.formatMessage({
+              id: 'pages.protection.runtime.workspace.statusDirty',
+              defaultMessage: '有未保存修改',
+            }),
+          }
+        : {
+            status: 'success' as const,
+            text: intl.formatMessage({
+              id: 'pages.protection.runtime.workspace.statusClean',
+              defaultMessage: '与已保存配置一致',
+            }),
+          };
 
   return (
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
       <PageHeading
         icon={<SafetyCertificateOutlined />}
-        title="运行时 AI 研判"
-        subtitle="配置 AI 何时介入、读取哪些上下文，以及研判结果如何参与运行时决策。"
+        title={intl.formatMessage({
+          id: 'pages.protection.runtime.workspace.title',
+          defaultMessage: '运行时 AI 研判',
+        })}
+        subtitle={intl.formatMessage({
+          id: 'pages.protection.runtime.workspace.subtitle',
+          defaultMessage:
+            '配置 AI 何时介入、读取哪些上下文，以及研判结果如何参与运行时决策。',
+        })}
         meta={
           <>
             <Tag
               icon={canEdit ? <EditOutlined /> : <LockOutlined />}
               color={canEdit ? 'blue' : undefined}
             >
-              {canEdit ? '可编辑配置' : '只读访问'}
+              {intl.formatMessage(
+                canEdit
+                  ? {
+                      id: 'pages.protection.runtime.workspace.editable',
+                      defaultMessage: '可编辑配置',
+                    }
+                  : {
+                      id: 'pages.protection.runtime.workspace.readonly',
+                      defaultMessage: '只读访问',
+                    },
+              )}
             </Tag>
             <Badge status={status.status} text={status.text} />
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              最近保存：{formatUpdatedAt(updatedAt)}
+              {intl.formatMessage(
+                {
+                  id: 'pages.protection.runtime.workspace.lastSaved',
+                  defaultMessage: '最近保存：{time}',
+                },
+                { time: formatUpdatedAt(updatedAt) },
+              )}
             </Typography.Text>
             <Tag
               icon={<RobotOutlined />}
               color={values.enabled ? 'green' : undefined}
             >
-              同步 AI {values.enabled ? '开启' : '关闭'}
+              {intl.formatMessage(
+                {
+                  id: 'pages.protection.runtime.workspace.syncAi',
+                  defaultMessage: '同步 AI {state}',
+                },
+                {
+                  state: intl.formatMessage(
+                    values.enabled
+                      ? {
+                          id: 'pages.protection.runtime.execution.on',
+                          defaultMessage: '开启',
+                        }
+                      : {
+                          id: 'pages.protection.runtime.execution.off',
+                          defaultMessage: '关闭',
+                        },
+                  ),
+                },
+              )}
             </Tag>
             <Tag
               icon={<BellOutlined />}
               color={values.async_enabled ? 'blue' : undefined}
             >
-              异步研判 {values.async_enabled ? '开启' : '关闭'}
+              {intl.formatMessage(
+                {
+                  id: 'pages.protection.runtime.workspace.asyncJudgment',
+                  defaultMessage: '异步研判 {state}',
+                },
+                {
+                  state: intl.formatMessage(
+                    values.async_enabled
+                      ? {
+                          id: 'pages.protection.runtime.execution.on',
+                          defaultMessage: '开启',
+                        }
+                      : {
+                          id: 'pages.protection.runtime.execution.off',
+                          defaultMessage: '关闭',
+                        },
+                  ),
+                },
+              )}
             </Tag>
             {values.shadow ? (
               <Tag icon={<EyeOutlined />} color="gold">
-                影子模式
+                {intl.formatMessage({
+                  id: 'pages.protection.runtime.workspace.shadowMode',
+                  defaultMessage: '影子模式',
+                })}
               </Tag>
             ) : null}
           </>
@@ -319,7 +447,10 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
               disabled={loading || Boolean(loadError) || !dirty}
               onClick={() => void requestSave()}
             >
-              保存配置
+              {intl.formatMessage({
+                id: 'pages.protection.runtime.workspace.saveButton',
+                defaultMessage: '保存配置',
+              })}
             </Button>
           ) : undefined
         }
@@ -329,11 +460,24 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
         <Alert
           type="error"
           showIcon
-          title="读取运行时 AI 研判配置失败"
-          description={`${loadError}。当前未加载真实配置，保存已禁用；请重试。`}
+          title={intl.formatMessage({
+            id: 'pages.protection.runtime.workspace.loadFailed',
+            defaultMessage: '读取运行时 AI 研判配置失败',
+          })}
+          description={intl.formatMessage(
+            {
+              id: 'pages.protection.runtime.workspace.loadFailedDetail',
+              defaultMessage:
+                '{error}。当前未加载真实配置，保存已禁用；请重试。',
+            },
+            { error: loadError },
+          )}
           action={
             <Button size="small" onClick={() => void load()}>
-              重试
+              {intl.formatMessage({
+                id: 'pages.protection.runtime.workspace.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
@@ -344,11 +488,17 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
           type="error"
           showIcon
           closable={{ onClose: () => setSaveError('') }}
-          title="保存失败，当前修改已保留"
+          title={intl.formatMessage({
+            id: 'pages.protection.runtime.workspace.saveErrorTitle',
+            defaultMessage: '保存失败，当前修改已保留',
+          })}
           description={saveError}
           action={
             <Button size="small" onClick={() => void requestSave()}>
-              重试保存
+              {intl.formatMessage({
+                id: 'pages.protection.runtime.workspace.retrySave',
+                defaultMessage: '重试保存',
+              })}
             </Button>
           }
         />
@@ -371,7 +521,10 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
             items={[
               {
                 key: 'execution',
-                label: '研判与执行',
+                label: intl.formatMessage({
+                  id: 'pages.protection.runtime.workspace.tabExecution',
+                  defaultMessage: '研判与执行',
+                }),
                 forceRender: true,
                 children: (
                   <Row gutter={[16, 16]}>
@@ -392,13 +545,19 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
               },
               {
                 key: 'semantic',
-                label: '语义检测',
+                label: intl.formatMessage({
+                  id: 'pages.protection.runtime.workspace.tabSemantic',
+                  defaultMessage: '语义检测',
+                }),
                 forceRender: true,
                 children: <SemanticTab values={values} canEdit={canEdit} />,
               },
               {
                 key: 'context',
-                label: '模型与上下文',
+                label: intl.formatMessage({
+                  id: 'pages.protection.runtime.workspace.tabContext',
+                  defaultMessage: '模型与上下文',
+                }),
                 forceRender: true,
                 children: (
                   <ContextTab
@@ -409,13 +568,19 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
               },
               {
                 key: 'memory',
-                label: '会话记忆',
+                label: intl.formatMessage({
+                  id: 'pages.protection.runtime.workspace.tabMemory',
+                  defaultMessage: '会话记忆',
+                }),
                 forceRender: true,
                 children: <MemoryTab values={values} />,
               },
               {
                 key: 'summary',
-                label: '语义摘要',
+                label: intl.formatMessage({
+                  id: 'pages.protection.runtime.workspace.tabSummary',
+                  defaultMessage: '语义摘要',
+                }),
                 forceRender: true,
                 children: (
                   <SummaryTab
@@ -433,27 +598,38 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
       </Form>
 
       <Modal
-        title="保存前确认执行影响"
+        title={intl.formatMessage({
+          id: 'pages.protection.runtime.workspace.confirmTitle',
+          defaultMessage: '保存前确认执行影响',
+        })}
         open={Boolean(pendingSave)}
         onCancel={() => setPendingSave(null)}
         onOk={() => pendingSave && void commit(pendingSave.value)}
         confirmLoading={saving}
-        okText="确认保存"
-        cancelText="返回检查"
+        okText={intl.formatMessage({
+          id: 'pages.protection.runtime.workspace.confirmSave',
+          defaultMessage: '确认保存',
+        })}
+        cancelText={intl.formatMessage({
+          id: 'pages.protection.runtime.workspace.backToCheck',
+          defaultMessage: '返回检查',
+        })}
         width={640}
         destroyOnHidden
       >
         <Typography.Paragraph type="secondary">
-          保存后 Backend
-          侧立即按新配置处理后续事件，端点在下一次策略同步后执行。
-          以下变更会影响真实动作、模型调用范围或数据外发范围。
+          {intl.formatMessage({
+            id: 'pages.protection.runtime.workspace.confirmDescription',
+            defaultMessage:
+              '保存后 Backend 侧立即按新配置处理后续事件，端点在下一次策略同步后执行。 以下变更会影响真实动作、模型调用范围或数据外发范围。',
+          })}
         </Typography.Paragraph>
         <Table<ImpactChange>
           size="small"
           rowKey="key"
           pagination={false}
           dataSource={pendingSave?.changes ?? []}
-          columns={impactColumns}
+          columns={impactColumns(intl)}
         />
       </Modal>
     </Space>

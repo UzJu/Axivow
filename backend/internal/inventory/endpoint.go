@@ -12,6 +12,9 @@ var (
 	ErrEnrollmentTokenConsumed   = errors.New("inventory: enrollment token already consumed")
 	ErrEnrollmentTokenExpired    = errors.New("inventory: enrollment token expired")
 	ErrEnrollmentTokenOSMismatch = errors.New("inventory: enrollment token bound to another OS")
+	// ErrEndpointNotDeletable 表示端点仍在册：必须先撤销或卸载，才能永久
+	// 删除记录及其派生数据，避免一次误操作使在线 Agent 失联并清除证据。
+	ErrEndpointNotDeletable = errors.New("inventory: endpoint must be revoked or uninstalled before deletion")
 )
 
 // EndpointStatus is the lifecycle state of an enrolled endpoint.
@@ -243,6 +246,10 @@ type Store interface {
 	// 端点置为 offline，保留 last_seen_at，并返回受影响的行数。
 	MarkStaleEndpointsOffline(ctx context.Context, orgID string, threshold time.Duration) (int64, error)
 	SetEndpointStatus(ctx context.Context, orgID, endpointID string, status EndpointStatus) error
+	// DeleteEndpoint 永久删除已撤销或已卸载的端点；其他状态返回
+	// ErrEndpointNotDeletable。外键关联的安装实例、资产、会话、运行时
+	// 事件和发布目标由数据库级联清理；审计与响应动作历史保留。
+	DeleteEndpoint(ctx context.Context, orgID, endpointID string) error
 	SetEndpointCapabilities(ctx context.Context, orgID, endpointID string, caps []Capability) error
 
 	ListEndpointGroups(ctx context.Context, orgID, cursor string, limit int) ([]EndpointGroup, string, error)
@@ -272,4 +279,27 @@ type Store interface {
 // serialization.
 type EndpointSummaryStore interface {
 	ListEndpointSummaries(ctx context.Context, orgID, cursor string, limit int, filter EndpointFilter) ([]Endpoint, string, error)
+}
+
+// EndpointEgressReadiness counts the organization's live endpoints by whether
+// they can receive the spec.runtime.egress section. The delivery layer withholds
+// egress from every endpoint whose policy:egress:v1 state is not supported, so
+// the console must be able to answer "why is a published policy not delivered".
+// Revoked and uninstalling/uninstalled endpoints are excluded: they no longer
+// receive policy.
+type EndpointEgressReadiness struct {
+	Total     int `json:"total"`
+	Supported int `json:"supported"`
+	// PendingReview covers reported states that are not yet a verified
+	// capability (unknown, pending_review, planned) and endpoints that never
+	// reported the capability at all.
+	PendingReview int `json:"pending_review"`
+	Unsupported   int `json:"unsupported"`
+}
+
+// EndpointEgressReadinessStore is optionally implemented by stores that can
+// aggregate the egress capability without loading every endpoint. Callers
+// type-assert and omit the summary when it is unavailable.
+type EndpointEgressReadinessStore interface {
+	CountEndpointEgressReadiness(ctx context.Context, orgID string) (EndpointEgressReadiness, error)
 }

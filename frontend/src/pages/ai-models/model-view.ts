@@ -1,3 +1,4 @@
+import { getIntl } from '@umijs/max';
 import {
   addressClassBreakdown,
   addressClassFilterOptions,
@@ -54,9 +55,21 @@ export function usageAsset(item: ModelUsageItem): EndpointAsset {
 }
 
 export function kindLabel(kind: ModelUsageItem['kind']) {
-  if (kind === 'provider') return '提供方配置';
-  if (kind === 'endpoint') return '端点配置';
-  return '模型';
+  const intl = getIntl();
+  if (kind === 'provider')
+    return intl.formatMessage({
+      id: 'pages.models.kind.provider',
+      defaultMessage: '提供方配置',
+    });
+  if (kind === 'endpoint')
+    return intl.formatMessage({
+      id: 'pages.models.kind.endpoint',
+      defaultMessage: '端点配置',
+    });
+  return intl.formatMessage({
+    id: 'pages.models.kind.model',
+    defaultMessage: '模型',
+  });
 }
 
 /** Tag color for the evidence kind; declared models are the only full rows. */
@@ -84,7 +97,14 @@ export function usageTitle(item: ModelUsageItem) {
     const host = endpointHost(usageAddress(item));
     if (host && (!title || title === item.name)) return host;
   }
-  return title || item.name || '未命名模型';
+  return (
+    title ||
+    item.name ||
+    getIntl().formatMessage({
+      id: 'pages.models.unnamedModel',
+      defaultMessage: '未命名模型',
+    })
+  );
 }
 
 export function usageAddress(item: ModelUsageItem) {
@@ -106,11 +126,29 @@ export function usageEnvKey(item: ModelUsageItem) {
 }
 
 export function usageApproval(item: ModelUsageItem) {
-  if (!item.asset_count) return '无资产记录';
-  if (item.approved_count === item.asset_count) return '已批准';
+  const intl = getIntl();
+  if (!item.asset_count)
+    return intl.formatMessage({
+      id: 'pages.models.approval.noAssets',
+      defaultMessage: '无资产记录',
+    });
+  if (item.approved_count === item.asset_count)
+    return intl.formatMessage({
+      id: 'pages.models.approval.approved',
+      defaultMessage: '已批准',
+    });
   if (item.approved_count > 0)
-    return `${item.approved_count}/${item.asset_count} 已批准`;
-  return '未批准';
+    return intl.formatMessage(
+      {
+        id: 'pages.models.approval.partial',
+        defaultMessage: '{approved}/{total} 已批准',
+      },
+      { approved: item.approved_count, total: item.asset_count },
+    );
+  return intl.formatMessage({
+    id: 'pages.models.approval.notApproved',
+    defaultMessage: '未批准',
+  });
 }
 
 /** Status tone for the approval tag: green only when every asset is approved. */
@@ -136,14 +174,33 @@ export function distributionLabel(
   item: ModelUsageItem,
   labelOf: (id: string) => string,
 ) {
+  const intl = getIntl();
   const products = sortedProducts(item.products);
-  if (!products.length) return '没有可用的终端观测';
+  if (!products.length)
+    return intl.formatMessage({
+      id: 'pages.models.distribution.noObservation',
+      defaultMessage: '没有可用的终端观测',
+    });
   return products
     .map(
       (product) =>
-        `${labelOf(product.agent_product)} ${product.endpoint_count} 台`,
+        intl.formatMessage(
+          {
+            id: 'pages.models.distribution.item',
+            defaultMessage: '{label} {count} 台',
+          },
+          {
+            label: labelOf(product.agent_product),
+            count: product.endpoint_count,
+          },
+        ),
     )
-    .join('，');
+    .join(
+      intl.formatMessage({
+        id: 'pages.models.distribution.separator',
+        defaultMessage: '，',
+      }),
+    );
 }
 
 export function formatTime(value?: string) {

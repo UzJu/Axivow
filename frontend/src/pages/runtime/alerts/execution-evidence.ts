@@ -1,8 +1,20 @@
+import { getIntl } from '@umijs/max';
 import type {
   SessionTrace,
   TraceEvent,
   TraceProfile,
 } from '@/services/axivow/runtime';
+
+function msg(
+  key: string,
+  defaultMessage: string,
+  values?: Record<string, string | number>,
+) {
+  return getIntl().formatMessage(
+    { id: `pages.runtime.alerts.evidence.${key}`, defaultMessage },
+    values,
+  );
+}
 
 /**
  * 工具执行证据状态。严格区分“产品不回执”“未回执”“已回执但无返回内容”
@@ -276,51 +288,67 @@ export function resolveExecutionEvidence({
     return {
       ...base,
       kind: 'not_applicable',
-      label: '该控制点没有工具调用',
+      label: msg('notApplicable.label', '该控制点没有工具调用'),
       tone: 'default',
       description:
         controlPoint === 'UserPromptSubmit'
-          ? '告警来自 UserPromptSubmit：Axivow 在用户输入提交阶段返回策略决定，不存在工具调用、tool_use_id 或工具返回。这里不需要关联工具结果，也不能据此判断某个工具已执行或未执行。'
-          : `告警来自 ${controlPoint}，该控制点不是工具调用，不存在 tool_use_id 或工具返回；请在该控制点语义下理解执行结果。`,
+          ? msg(
+              'notApplicable.promptNote',
+              '告警来自 UserPromptSubmit：Axivow 在用户输入提交阶段返回策略决定，不存在工具调用、tool_use_id 或工具返回。这里不需要关联工具结果，也不能据此判断某个工具已执行或未执行。',
+            )
+          : msg(
+              'notApplicable.note',
+              '告警来自 {controlPoint}，该控制点不是工具调用，不存在 tool_use_id 或工具返回；请在该控制点语义下理解执行结果。',
+              { controlPoint },
+            ),
     };
   }
   if (!toolUseId) {
     return {
       ...base,
       kind: 'no_tool_id',
-      label: '缺少 tool_use_id，无法关联',
+      label: msg('noToolId.label', '缺少 tool_use_id，无法关联'),
       tone: 'default',
-      description:
+      description: msg(
+        'noToolId.note',
         '该告警没有可用的 tool_use_id，无法按工具调用关联返回事件；这不代表工具未执行，也不代表执行成功。',
+      ),
     };
   }
   if (traceFailed) {
     return {
       ...base,
       kind: 'trace_failed',
-      label: '会话结果读取失败',
+      label: msg('traceFailed.label', '会话结果读取失败'),
       tone: 'warning',
-      description:
+      description: msg(
+        'traceFailed.note',
         '读取会话事件失败，无法确认工具是否回执；这不代表工具未执行，也不代表执行成功。',
+      ),
     };
   }
   if (!traceRequested) {
     return {
       ...base,
       kind: 'not_requested',
-      label: '执行结果未读取',
+      label: msg('notRequested.label', '执行结果未读取'),
       tone: 'default',
-      description:
+      description: msg(
+        'notRequested.note',
         '告警已关联到具体 tool_use_id。读取会话事件后才能确认是否回执；未读取不代表未执行。',
+      ),
     };
   }
   if (traceLoading || !trace) {
     return {
       ...base,
       kind: 'loading',
-      label: '正在读取会话结果',
+      label: msg('loading.label', '正在读取会话结果'),
       tone: 'default',
-      description: '正在读取会话事件，尚未确认工具是否回执。',
+      description: msg(
+        'loading.note',
+        '正在读取会话事件，尚未确认工具是否回执。',
+      ),
     };
   }
 
@@ -343,10 +371,12 @@ export function resolveExecutionEvidence({
     return {
       ...base,
       kind: 'ambiguous_result',
-      label: '同一工具 ID 存在多个 run，无法确认',
+      label: msg('ambiguousResult.label', '同一工具 ID 存在多个 run，无法确认'),
       tone: 'warning',
-      description:
+      description: msg(
+        'ambiguousResult.note',
         '同一 native tool ID 出现在多个 run 中，而当前观测缺少可判定的 run 身份；不能任选其中一个结果，也不代表工具未执行。',
+      ),
     };
   }
   if (resultMatch.kind === 'found') {
@@ -358,10 +388,12 @@ export function resolveExecutionEvidence({
         return {
           ...base,
           kind: 'reported_failure',
-          label: '已采集工具失败返回',
+          label: msg('reportedFailure.label', '已采集工具失败返回'),
           tone: 'error',
-          description:
+          description: msg(
+            'reportedFailure.note',
             '该内容来自会话中的工具结束事件且状态为失败；错误文本格式由客户端决定，不代表风险已被消除。',
+          ),
           resultEvent: result.event,
           resultText,
           matchedVia: result.via,
@@ -371,10 +403,12 @@ export function resolveExecutionEvidence({
         return {
           ...base,
           kind: 'reported_interrupted',
-          label: '已采集工具中断返回',
+          label: msg('reportedInterrupted.label', '已采集工具中断返回'),
           tone: 'warning',
-          description:
+          description: msg(
+            'reportedInterrupted.note',
             '该内容来自会话中的工具结束事件且状态为中断；内容可能不完整，不代表执行成功。',
+          ),
           resultEvent: result.event,
           resultText,
           matchedVia: result.via,
@@ -384,12 +418,20 @@ export function resolveExecutionEvidence({
         ...base,
         kind: 'reported',
         label:
-          status === 'ok' ? '已采集工具返回' : '已采集工具返回（状态未知）',
+          status === 'ok'
+            ? msg('reported.label', '已采集工具返回')
+            : msg('reported.unknownStatusLabel', '已采集工具返回（状态未知）'),
         tone: status === 'ok' ? 'success' : 'default',
         description:
           status === 'ok'
-            ? '该内容来自会话中的工具结束事件，证明客户端上报了工具返回；不代表风险已被消除。'
-            : '该内容来自会话中的工具结束事件，但事件没有给出可解释的成功/失败状态；不代表执行成功。',
+            ? msg(
+                'reported.note',
+                '该内容来自会话中的工具结束事件，证明客户端上报了工具返回；不代表风险已被消除。',
+              )
+            : msg(
+                'reported.unknownStatusNote',
+                '该内容来自会话中的工具结束事件，但事件没有给出可解释的成功/失败状态；不代表执行成功。',
+              ),
         resultEvent: result.event,
         resultText,
         matchedVia: result.via,
@@ -406,20 +448,38 @@ export function resolveExecutionEvidence({
             ? 'reported_failure'
             : 'reported_empty',
       label: restricted
-        ? '已采集 Post 事件，内容不可见'
+        ? msg('reportedRestricted.label', '已采集 Post 事件，内容不可见')
         : status === 'interrupted'
-          ? '已采集 Post 事件，工具被中断'
+          ? msg(
+              'reportedInterruptedEmpty.label',
+              '已采集 Post 事件，工具被中断',
+            )
           : status === 'error'
-            ? '已采集 Post 事件，工具失败且无返回文本'
-            : '已采集 Post 事件，缺少返回内容',
+            ? msg(
+                'reportedFailureEmpty.label',
+                '已采集 Post 事件，工具失败且无返回文本',
+              )
+            : msg('reportedEmpty.label', '已采集 Post 事件，缺少返回内容'),
       tone: status === 'error' ? 'error' : 'warning',
       description: restricted
-        ? '已采集到工具结束事件，但当前账号没有 runtime:read_sensitive 权限，返回内容被过滤；这不代表执行成功或失败。'
+        ? msg(
+            'reportedRestricted.note',
+            '已采集到工具结束事件，但当前账号没有 runtime:read_sensitive 权限，返回内容被过滤；这不代表执行成功或失败。',
+          )
         : status === 'interrupted'
-          ? '已采集到工具结束事件且状态为中断：中断的工具没有完整返回；这不代表执行成功或失败。'
+          ? msg(
+              'reportedInterruptedEmpty.note',
+              '已采集到工具结束事件且状态为中断：中断的工具没有完整返回；这不代表执行成功或失败。',
+            )
           : status === 'error'
-            ? '已采集到工具结束事件且状态为失败，但事件没有携带可展示的返回文本；工具确实失败了，不代表风险已被消除。'
-            : '已采集到工具结束事件，但事件没有携带 tool_response / tool_result / error 内容；这不代表执行成功或失败。',
+            ? msg(
+                'reportedFailureEmpty.note',
+                '已采集到工具结束事件且状态为失败，但事件没有携带可展示的返回文本；工具确实失败了，不代表风险已被消除。',
+              )
+            : msg(
+                'reportedEmpty.note',
+                '已采集到工具结束事件，但事件没有携带 tool_response / tool_result / error 内容；这不代表执行成功或失败。',
+              ),
       resultEvent: result.event,
       resultText: '',
       matchedVia: result.via,
@@ -432,20 +492,24 @@ export function resolveExecutionEvidence({
     return {
       ...base,
       kind: 'ambiguous_result',
-      label: '同一工具 ID 存在多个 run，无法确认',
+      label: msg('ambiguousResult.label', '同一工具 ID 存在多个 run，无法确认'),
       tone: 'warning',
-      description:
+      description: msg(
+        'ambiguousResult.preNote',
         '同一 native tool ID 出现在多个 run 中，而当前观测缺少可判定的 run 身份；不能任选其中一个结果。',
+      ),
     };
   }
   if (base.truncated) {
     return {
       ...base,
       kind: 'truncated',
-      label: '事件窗口已截断，无法确认',
+      label: msg('truncated.label', '事件窗口已截断，无法确认'),
       tone: 'warning',
-      description:
+      description: msg(
+        'truncated.note',
         '会话事件已按最近窗口截断，无法确认该 tool_use_id 是否另有 Post 事件；未回执 ≠ 未执行，也不代表执行成功。',
+      ),
     };
   }
   // 产品能力声明优先于“PreToolUse 已见”：即使看到 PreToolUse，产品没有
@@ -454,40 +518,48 @@ export function resolveExecutionEvidence({
     return {
       ...base,
       kind: 'product_unsupported',
-      label: '产品不回执工具结果',
+      label: msg('productUnsupported.label', '产品不回执工具结果'),
       tone: 'default',
-      description:
+      description: msg(
+        'productUnsupported.note',
         '该 Agent 产品的 Trace Profile 未声明工具结束事件，无法获得工具执行结果；这不代表工具未执行，也不代表执行成功。',
+      ),
     };
   }
   if (!profiles.declared) {
     return {
       ...base,
       kind: 'profile_unknown',
-      label: '产品能力未声明',
+      label: msg('profileUnknown.label', '产品能力未声明'),
       tone: 'default',
-      description:
+      description: msg(
+        'profileUnknown.note',
         '该产品未声明 Trace Profile，无法确认是否会回执工具结果；未回执 ≠ 未执行，也不代表执行成功。',
+      ),
     };
   }
   if (pre || observation?.native_event_name === 'PreToolUse') {
     return {
       ...base,
       kind: 'pre_without_post',
-      label: 'PreToolUse 已见，未回执',
+      label: msg('preWithoutPost.label', 'PreToolUse 已见，未回执'),
       tone: 'warning',
-      description:
+      description: msg(
+        'preWithoutPost.note',
         '已看到 PreToolUse，但没有对应的 PostToolUse / PostToolUseFailure 事件。调用可能仍在执行、在权限阶段被拒绝（此类拒绝不触发失败事件）、客户端未上报或已超出事件窗口；未回执 ≠ 未执行，也不代表执行成功。',
+      ),
       matchedVia: pre?.via,
     };
   }
   return {
     ...base,
     kind: 'not_reported',
-    label: '未收到 Post 事件（未回执）',
+    label: msg('notReported.label', '未收到 Post 事件（未回执）'),
     tone: 'default',
-    description:
+    description: msg(
+      'notReported.note',
       '没有找到该 tool_use_id 的工具结束事件。调用可能仍在执行、被权限拒绝、客户端未上报或已超出事件窗口；未回执 ≠ 未执行，也不代表执行成功。',
+    ),
   };
 }
 

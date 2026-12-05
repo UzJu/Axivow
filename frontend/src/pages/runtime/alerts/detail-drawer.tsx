@@ -3,7 +3,7 @@ import {
   FullscreenExitOutlined,
   FullscreenOutlined,
 } from '@ant-design/icons';
-import { Link, useModel } from '@umijs/max';
+import { Link, useIntl, useModel } from '@umijs/max';
 import {
   Button,
   Drawer,
@@ -57,6 +57,7 @@ export default function AlertDetailDrawer({
   onClose: () => void;
   onUpdated: (alert: RuntimeAlert) => void;
 }) {
+  const intl = useIntl();
   const { initialState } = useModel('@@initialState');
   const canReadSensitive =
     initialState?.currentUser?.permissions?.includes(
@@ -87,7 +88,10 @@ export default function AlertDetailDrawer({
   const title =
     alert?.detection?.display_title ||
     alert?.detection?.basis_title ||
-    '告警详情';
+    intl.formatMessage({
+      id: 'pages.runtime.alerts.detail.title',
+      defaultMessage: '告警详情',
+    });
   const shadow =
     alert?.detection?.shadow === true || alert?.judgment?.shadow === true;
   const endpointId = scopeValue(alert?.scope, 'endpoint_id');
@@ -98,11 +102,22 @@ export default function AlertDetailDrawer({
     ? endpointHostname
       ? `${endpointHostname}（${endpointId}）`
       : endpointId
-    : '终端未提供';
-  const user = scopeValue(alert?.scope, 'os_user_id') || '用户未上报';
+    : intl.formatMessage({
+        id: 'pages.runtime.alerts.detail.endpointNotProvided',
+        defaultMessage: '终端未提供',
+      });
+  const user =
+    scopeValue(alert?.scope, 'os_user_id') ||
+    intl.formatMessage({
+      id: 'pages.runtime.alerts.detail.userNotReported',
+      defaultMessage: '用户未上报',
+    });
   const agent =
     agentProductLabel(scopeValue(alert?.scope, 'agent_product')) ||
-    'Agent 未提供';
+    intl.formatMessage({
+      id: 'pages.runtime.alerts.detail.agentNotProvided',
+      defaultMessage: 'Agent 未提供',
+    });
 
   const baseLink = traceLink(alert?.scope);
   const anchorEvent =
@@ -154,7 +169,14 @@ export default function AlertDetailDrawer({
                 {status.label}
               </Tag>
               <DetectionSourceTag detection={alert.detection} />
-              {shadow ? <Tag color="purple">影子</Tag> : null}
+              {shadow ? (
+                <Tag color="purple">
+                  {intl.formatMessage({
+                    id: 'pages.runtime.alerts.detail.shadow',
+                    defaultMessage: '影子',
+                  })}
+                </Tag>
+              ) : null}
             </Space>
             <Space size={12} wrap>
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -167,52 +189,108 @@ export default function AlertDetailDrawer({
                 {agent}
               </Typography.Text>
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                最近命中 {formatAlertTime(alert.last_seen)}
+                {intl.formatMessage(
+                  {
+                    id: 'pages.runtime.alerts.detail.lastSeen',
+                    defaultMessage: '最近命中 {time}',
+                  },
+                  { time: formatAlertTime(alert.last_seen) },
+                )}
               </Typography.Text>
             </Space>
           </Flex>
         ) : (
-          '告警详情'
+          intl.formatMessage({
+            id: 'pages.runtime.alerts.detail.title',
+            defaultMessage: '告警详情',
+          })
         )
       }
       extra={
         <Space size={8}>
           {sessionHref ? (
             <Link to={sessionHref}>
-              <Button icon={<ArrowRightOutlined />}>打开 Agent 会话</Button>
+              <Button icon={<ArrowRightOutlined />}>
+                {intl.formatMessage({
+                  id: 'pages.runtime.alerts.detail.openSession',
+                  defaultMessage: '打开 Agent 会话',
+                })}
+              </Button>
             </Link>
           ) : (
-            <Tooltip title="未关联内部会话 ID，无法打开会话回放">
+            <Tooltip
+              title={intl.formatMessage({
+                id: 'pages.runtime.alerts.detail.noSessionTooltip',
+                defaultMessage: '未关联内部会话 ID，无法打开会话回放',
+              })}
+            >
               <Button icon={<ArrowRightOutlined />} disabled>
-                打开 Agent 会话
+                {intl.formatMessage({
+                  id: 'pages.runtime.alerts.detail.openSession',
+                  defaultMessage: '打开 Agent 会话',
+                })}
               </Button>
             </Tooltip>
           )}
           <Button
-            aria-label={expanded ? '收起详情' : '展开完整详情'}
+            aria-label={
+              expanded
+                ? intl.formatMessage({
+                    id: 'pages.runtime.alerts.detail.collapse',
+                    defaultMessage: '收起详情',
+                  })
+                : intl.formatMessage({
+                    id: 'pages.runtime.alerts.detail.expand',
+                    defaultMessage: '展开完整详情',
+                  })
+            }
             icon={
               expanded ? <FullscreenExitOutlined /> : <FullscreenOutlined />
             }
             onClick={() => setExpanded(!expanded)}
           >
-            {expanded ? '收起详情' : '展开完整详情'}
+            {expanded
+              ? intl.formatMessage({
+                  id: 'pages.runtime.alerts.detail.collapse',
+                  defaultMessage: '收起详情',
+                })
+              : intl.formatMessage({
+                  id: 'pages.runtime.alerts.detail.expand',
+                  defaultMessage: '展开完整详情',
+                })}
           </Button>
         </Space>
       }
       footer={
         <Flex justify="space-between" align="center" gap={16} wrap>
           <Typography.Text type="secondary">
-            {alert ? `告警 ${alert.alert_id}` : ''}
+            {alert
+              ? intl.formatMessage(
+                  {
+                    id: 'pages.runtime.alerts.detail.alertId',
+                    defaultMessage: '告警 {id}',
+                  },
+                  { id: alert.alert_id },
+                )
+              : ''}
             {evidence ? ` · ${evidence.label}` : ''}
           </Typography.Text>
           <Space wrap>
-            <Button onClick={onClose}>返回列表</Button>
+            <Button onClick={onClose}>
+              {intl.formatMessage({
+                id: 'pages.runtime.alerts.detail.backToList',
+                defaultMessage: '返回列表',
+              })}
+            </Button>
             {canTriage ? (
               <Button
                 type={needsReview ? 'default' : 'primary'}
                 onClick={() => setDispositionOpen(true)}
               >
-                记录处置结论
+                {intl.formatMessage({
+                  id: 'pages.runtime.alerts.detail.recordDisposition',
+                  defaultMessage: '记录处置结论',
+                })}
               </Button>
             ) : null}
             {needsReview ? (
@@ -221,7 +299,10 @@ export default function AlertDetailDrawer({
                 loading={evidenceState.traceLoading}
                 onClick={review}
               >
-                核查执行结果
+                {intl.formatMessage({
+                  id: 'pages.runtime.alerts.detail.reviewExecution',
+                  defaultMessage: '核查执行结果',
+                })}
               </Button>
             ) : null}
           </Space>
@@ -236,7 +317,10 @@ export default function AlertDetailDrawer({
           items={[
             {
               key: 'overview',
-              label: '概览',
+              label: intl.formatMessage({
+                id: 'pages.runtime.alerts.detail.tabOverview',
+                defaultMessage: '概览',
+              }),
               children: (
                 <Flex vertical gap={16}>
                   <AlertOverview
@@ -264,7 +348,10 @@ export default function AlertDetailDrawer({
             },
             {
               key: 'evidence',
-              label: '证据与上下文',
+              label: intl.formatMessage({
+                id: 'pages.runtime.alerts.detail.tabEvidence',
+                defaultMessage: '证据与上下文',
+              }),
               children: (
                 <AlertEvidenceContext
                   key={alert.alert_id}
@@ -282,7 +369,10 @@ export default function AlertDetailDrawer({
             },
             {
               key: 'disposition',
-              label: '处置记录',
+              label: intl.formatMessage({
+                id: 'pages.runtime.alerts.detail.tabDisposition',
+                defaultMessage: '处置记录',
+              }),
               children: (
                 <AlertDispositionRecord
                   key={alert.alert_id}

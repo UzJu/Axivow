@@ -1,3 +1,4 @@
+import { useIntl } from '@umijs/max';
 import { Checkbox, Space, Switch, TreeSelect, Typography } from 'antd';
 import { useMemo } from 'react';
 import { buildTree } from '@/pages/directory/model';
@@ -45,13 +46,20 @@ export default function DepartmentFilter({
   loading?: boolean;
   error?: string;
 }) {
+  const intl = useIntl();
   const options = useMemo(() => departmentOptions(departments), [departments]);
 
   return (
     <Space wrap size={8}>
       <TreeSelect
-        aria-label="按部门筛选"
-        placeholder="全部部门"
+        aria-label={intl.formatMessage({
+          id: 'pages.endpoints.departmentFilter.ariaLabel',
+          defaultMessage: '按部门筛选',
+        })}
+        placeholder={intl.formatMessage({
+          id: 'pages.endpoints.departmentFilter.placeholder',
+          defaultMessage: '全部部门',
+        })}
         allowClear
         showSearch={{
           filterTreeNode: (inputValue, node) =>
@@ -63,7 +71,13 @@ export default function DepartmentFilter({
         treeData={options}
         value={value.unassigned ? undefined : value.department_id}
         disabled={loading}
-        notFoundContent={error ?? '暂无部门'}
+        notFoundContent={
+          error ??
+          intl.formatMessage({
+            id: 'pages.endpoints.departmentFilter.empty',
+            defaultMessage: '暂无部门',
+          })
+        }
         onChange={(departmentId?: string) =>
           onChange({
             ...value,
@@ -85,7 +99,12 @@ export default function DepartmentFilter({
               onChange({ ...value, include_descendants: checked })
             }
           />
-          <Typography.Text>包含子部门</Typography.Text>
+          <Typography.Text>
+            {intl.formatMessage({
+              id: 'pages.endpoints.departmentFilter.includeChildren',
+              defaultMessage: '包含子部门',
+            })}
+          </Typography.Text>
         </Space>
       ) : null}
       <Checkbox
@@ -100,7 +119,10 @@ export default function DepartmentFilter({
           })
         }
       >
-        未归属终端
+        {intl.formatMessage({
+          id: 'pages.endpoints.departmentFilter.unassigned',
+          defaultMessage: '未归属终端',
+        })}
       </Checkbox>
     </Space>
   );

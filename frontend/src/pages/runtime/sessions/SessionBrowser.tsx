@@ -3,12 +3,11 @@ import {
   ReloadOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
-import { history, useParams, useSearchParams } from '@umijs/max';
+import { history, useIntl, useParams, useSearchParams } from '@umijs/max';
 import {
   Alert,
   App,
   Button,
-  ConfigProvider,
   Empty,
   Flex,
   Input,
@@ -19,7 +18,6 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import zhCN from 'antd/locale/zh_CN';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { PageHeading } from '@/components/SecurityPage';
 import {
@@ -30,7 +28,8 @@ import {
   clampMaxPage,
   formatCount,
   parseBrowserState,
-  RANGE_SHORT_LABELS,
+  RANGE_SHORT_LABEL_KEYS,
+  rangeShortLabel,
   type SessionBrowserState,
   type SessionBrowserView,
   WIDER_RANGE,
@@ -52,20 +51,14 @@ import { useSessionSummary } from './use-session-summary';
 import SessionWorkspace from './workspace/SessionWorkspace';
 import './browser.less';
 
-const RANGE_OPTIONS = (Object.keys(RANGE_SHORT_LABELS) as SessionRange[]).map(
-  (value) => ({ value, label: RANGE_SHORT_LABELS[value] }),
-);
-
-const VIEW_OPTIONS: Array<{ value: SessionBrowserView; label: string }> = [
-  { value: 'sessions', label: '会话' },
-  { value: 'terminals', label: '终端' },
-];
+const RANGE_VALUES = Object.keys(RANGE_SHORT_LABEL_KEYS) as SessionRange[];
 
 /**
  * Agent 会话浏览器。URL 是筛选、分页和选中会话的唯一来源；
  * 列表查询与摘要/新会话计数分离，新会话只提示、不自动插入当前页。
  */
 export default function SessionBrowser() {
+  const intl = useIntl();
   const { message } = App.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const routeParams = useParams<{ id?: string }>();
@@ -73,6 +66,34 @@ export default function SessionBrowser() {
   const state = useMemo(() => parseBrowserState(searchParams), [searchParams]);
   const routeSessionId = routeParams?.id ?? '';
   const selectedSessionId = routeSessionId || state.session;
+
+  const rangeOptions = useMemo(
+    () =>
+      RANGE_VALUES.map((value) => ({
+        value,
+        label: rangeShortLabel(value),
+      })),
+    [],
+  );
+  const viewOptions = useMemo(
+    () => [
+      {
+        value: 'sessions' as const,
+        label: intl.formatMessage({
+          id: 'pages.runtime.sessions.browser.view.sessions',
+          defaultMessage: '会话',
+        }),
+      },
+      {
+        value: 'terminals' as const,
+        label: intl.formatMessage({
+          id: 'pages.runtime.sessions.browser.view.terminals',
+          defaultMessage: '终端',
+        }),
+      },
+    ],
+    [intl],
+  );
 
   const update = useCallback(
     (patch: Partial<SessionBrowserState>) => {
@@ -241,225 +262,370 @@ export default function SessionBrowser() {
   );
 
   return (
-    <ConfigProvider locale={zhCN}>
-      <Flex vertical gap={12} className="session-browser">
-        <PageHeading
-          icon={<ThunderboltOutlined />}
-          title="Agent 会话"
-          subtitle="按终端、用户、Agent 产品与时间浏览会话，查看对话、执行链路与采集覆盖。"
-          actions={
-            <Space wrap size={8}>
-              <Segmented
-                aria-label="视图"
-                value={state.view}
-                options={VIEW_OPTIONS}
-                onChange={(value) =>
-                  update({ view: value as SessionBrowserView })
-                }
-              />
-              <Select
-                aria-label="时间范围"
-                value={state.range}
-                options={RANGE_OPTIONS}
-                onChange={(value) => update({ range: value })}
-                style={{ width: 132 }}
-              />
-              <Button
-                icon={<ReloadOutlined />}
-                loading={pageState.fetching}
-                onClick={refreshAll}
-              >
-                刷新
-              </Button>
-              <Button
-                icon={<DownloadOutlined />}
-                onClick={() => {
-                  message.info('会话导出将在后续版本开放');
-                }}
-              >
-                导出
-              </Button>
-            </Space>
-          }
-        />
-
-        <SessionSummaryPanel
-          summary={summaryState.data}
-          loading={summaryState.loading}
-        />
-
-        <div className="session-browser-rangebar">
-          <Space size={12} wrap>
-            <Typography.Text type="secondary">
-              {RANGE_SHORT_LABELS[state.range]}
-            </Typography.Text>
-            <span>
-              {data?.count_precision === 'approx' ? '命中约' : '命中'}{' '}
-              <strong>{formatCount(data?.approx_total)}</strong>
-              {data?.count_precision === 'approx' ? (
-                <Tag className="session-browser-approx">近似</Tag>
-              ) : null}
-            </span>
-            <span>
-              第 {currentPage} / {pageCount} 页
-            </span>
-            <span>最多 {maxPage} 页</span>
-            {newSessions.count > 0 ? (
-              <Button size="small" type="link" onClick={refreshAll}>
-                有 {newSessions.count} 个新会话
-              </Button>
-            ) : null}
-          </Space>
-          <Space size={8} wrap>
-            <Input.Search
-              allowClear
-              aria-label="跳转会话 ID"
-              enterButton="跳转"
-              placeholder="跳转会话 ID"
-              size="small"
-              onSearch={(value) => {
-                const id = value.trim();
-                if (!id) return;
-                history.push(`/runtime/sessions/${encodeURIComponent(id)}`);
-              }}
-              style={{ width: 248 }}
+    <Flex vertical gap={12} className="session-browser">
+      <PageHeading
+        icon={<ThunderboltOutlined />}
+        title={intl.formatMessage({
+          id: 'pages.runtime.sessions.browser.title',
+          defaultMessage: 'Agent 会话',
+        })}
+        subtitle={intl.formatMessage({
+          id: 'pages.runtime.sessions.browser.subtitle',
+          defaultMessage:
+            '按终端、用户、Agent 产品与时间浏览会话，查看对话、执行链路与采集覆盖。',
+        })}
+        actions={
+          <Space wrap size={8}>
+            <Segmented
+              aria-label={intl.formatMessage({
+                id: 'pages.runtime.sessions.browser.viewLabel',
+                defaultMessage: '视图',
+              })}
+              value={state.view}
+              options={viewOptions}
+              onChange={(value) =>
+                update({ view: value as SessionBrowserView })
+              }
             />
-          </Space>
-        </div>
-
-        {summaryState.error || newSessions.error ? (
-          <Space orientation="vertical" size={4} style={{ width: '100%' }}>
-            {summaryState.error ? (
-              <Alert
-                showIcon
-                title={
-                  summaryState.data
-                    ? `摘要刷新失败，显示的是上一次计数：${summaryState.error}`
-                    : `摘要计数不可用：${summaryState.error}`
-                }
-                type="warning"
-              />
-            ) : null}
-            {newSessions.error ? (
-              <Alert
-                showIcon
-                title={`新会话计数暂不可用：${newSessions.error}`}
-                type="warning"
-              />
-            ) : null}
-          </Space>
-        ) : null}
-
-        {pageState.error && data ? (
-          <Alert
-            banner
-            showIcon
-            title={`刷新失败，显示的是上一次数据：${pageState.error}`}
-            type="warning"
-          />
-        ) : null}
-
-        {data?.truncated ? (
-          <Alert
-            showIcon
-            title={`结果超过可浏览范围，最多浏览前 ${maxPage} 页；请缩小时间范围或增加终端/产品筛选。`}
-            type="info"
-          />
-        ) : null}
-
-        {state.view === 'sessions' && pageState.fetching && data ? (
-          <div
-            aria-label="正在加载会话"
-            className="session-browser-progress"
-            role="progressbar"
-          />
-        ) : null}
-
-        {state.view === 'terminals' ? (
-          <TerminalView onSelectEndpoint={handleSelectEndpoint} />
-        ) : (
-          <div className="session-browser-layout">
-            <aside className="session-browser-sidebar">
-              <div className="session-browser-sidebar-head">
-                <strong>会话列表</strong>
-                <span>
-                  {formatCount(data?.approx_total)} 个 · 第 {currentPage}/
-                  {pageCount} 页
-                </span>
-              </div>
-              <SessionFilters state={state} onChange={update} />
-              {pageState.error && !data ? (
-                <Alert
-                  action={
-                    <Button size="small" onClick={refreshAll}>
-                      重试
-                    </Button>
-                  }
-                  showIcon
-                  title={pageState.error}
-                  type="error"
-                />
-              ) : (
-                <>
-                  <SessionList
-                    empty={
-                      <Empty description="当前筛选下没有会话">
-                        <Space>
-                          <Button onClick={clearFilters}>清除筛选</Button>
-                          <Button
-                            disabled={state.range === '30d'}
-                            onClick={() =>
-                              update({ range: WIDER_RANGE[state.range] })
-                            }
-                          >
-                            扩大时间范围
-                          </Button>
-                        </Space>
-                      </Empty>
-                    }
-                    items={items}
-                    loading={pageState.loading && !data}
-                    selectedId={selectedSessionId}
-                    serverTime={data?.server_time}
-                    onSelect={selectSession}
-                  />
-                  {total > 0 ? (
-                    <Pagination
-                      current={currentPage}
-                      pageSize={state.pageSize}
-                      pageSizeOptions={[...SESSION_PAGE_SIZES]}
-                      responsive
-                      showLessItems
-                      showQuickJumper
-                      showSizeChanger
-                      showTotal={(count) => `共约 ${formatCount(count)} 条`}
-                      size="small"
-                      total={total}
-                      onChange={handlePageChange}
-                    />
-                  ) : null}
-                </>
-              )}
-            </aside>
-
-            <section
-              aria-label="会话工作区"
-              className="session-browser-workspace"
+            <Select
+              aria-label={intl.formatMessage({
+                id: 'pages.runtime.sessions.browser.rangeLabel',
+                defaultMessage: '时间范围',
+              })}
+              value={state.range}
+              options={rangeOptions}
+              onChange={(value) => update({ range: value })}
+              style={{ width: 132 }}
+            />
+            <Button
+              icon={<ReloadOutlined />}
+              loading={pageState.fetching}
+              onClick={refreshAll}
             >
-              {selectedSessionId ? (
-                <SessionWorkspace
-                  session={selectedItem}
-                  sessionId={selectedSessionId}
-                />
-              ) : (
-                <div className="session-browser-workspace-empty">
-                  <Empty description="选择左侧会话，查看对话、执行链路与采集覆盖" />
-                </div>
+              {intl.formatMessage({
+                id: 'pages.runtime.sessions.browser.refresh',
+                defaultMessage: '刷新',
+              })}
+            </Button>
+            <Button
+              icon={<DownloadOutlined />}
+              onClick={() => {
+                message.info(
+                  intl.formatMessage({
+                    id: 'pages.runtime.sessions.browser.exportUnavailable',
+                    defaultMessage: '会话导出将在后续版本开放',
+                  }),
+                );
+              }}
+            >
+              {intl.formatMessage({
+                id: 'pages.runtime.sessions.browser.export',
+                defaultMessage: '导出',
+              })}
+            </Button>
+          </Space>
+        }
+      />
+
+      <SessionSummaryPanel
+        summary={summaryState.data}
+        loading={summaryState.loading}
+      />
+
+      <div className="session-browser-rangebar">
+        <Space size={12} wrap>
+          <Typography.Text type="secondary">
+            {rangeShortLabel(state.range)}
+          </Typography.Text>
+          <span>
+            {intl.formatMessage({
+              id:
+                data?.count_precision === 'approx'
+                  ? 'pages.runtime.sessions.browser.hitsApprox'
+                  : 'pages.runtime.sessions.browser.hits',
+              defaultMessage:
+                data?.count_precision === 'approx' ? '命中约' : '命中',
+            })}{' '}
+            <strong>{formatCount(data?.approx_total)}</strong>
+            {data?.count_precision === 'approx' ? (
+              <Tag className="session-browser-approx">
+                {intl.formatMessage({
+                  id: 'pages.runtime.sessions.browser.approx',
+                  defaultMessage: '近似',
+                })}
+              </Tag>
+            ) : null}
+          </span>
+          <span>
+            {intl.formatMessage(
+              {
+                id: 'pages.runtime.sessions.browser.pageOf',
+                defaultMessage: '第 {current} / {total} 页',
+              },
+              { current: currentPage, total: pageCount },
+            )}
+          </span>
+          <span>
+            {intl.formatMessage(
+              {
+                id: 'pages.runtime.sessions.browser.maxPages',
+                defaultMessage: '最多 {max} 页',
+              },
+              { max: maxPage },
+            )}
+          </span>
+          {newSessions.count > 0 ? (
+            <Button size="small" type="link" onClick={refreshAll}>
+              {intl.formatMessage(
+                {
+                  id: 'pages.runtime.sessions.browser.newSessions',
+                  defaultMessage: '有 {count} 个新会话',
+                },
+                { count: newSessions.count },
               )}
-            </section>
-          </div>
-        )}
-      </Flex>
-    </ConfigProvider>
+            </Button>
+          ) : null}
+        </Space>
+        <Space size={8} wrap>
+          <Input.Search
+            allowClear
+            aria-label={intl.formatMessage({
+              id: 'pages.runtime.sessions.browser.jumpSessionId',
+              defaultMessage: '跳转会话 ID',
+            })}
+            enterButton={intl.formatMessage({
+              id: 'pages.runtime.sessions.browser.jump',
+              defaultMessage: '跳转',
+            })}
+            placeholder={intl.formatMessage({
+              id: 'pages.runtime.sessions.browser.jumpSessionId',
+              defaultMessage: '跳转会话 ID',
+            })}
+            size="small"
+            onSearch={(value) => {
+              const id = value.trim();
+              if (!id) return;
+              history.push(`/runtime/sessions/${encodeURIComponent(id)}`);
+            }}
+            style={{ width: 248 }}
+          />
+        </Space>
+      </div>
+
+      {summaryState.error || newSessions.error ? (
+        <Space orientation="vertical" size={4} style={{ width: '100%' }}>
+          {summaryState.error ? (
+            <Alert
+              showIcon
+              title={
+                summaryState.data
+                  ? intl.formatMessage(
+                      {
+                        id: 'pages.runtime.sessions.browser.summaryRefreshFailed',
+                        defaultMessage:
+                          '摘要刷新失败，显示的是上一次计数：{error}',
+                      },
+                      { error: summaryState.error },
+                    )
+                  : intl.formatMessage(
+                      {
+                        id: 'pages.runtime.sessions.browser.summaryUnavailable',
+                        defaultMessage: '摘要计数不可用：{error}',
+                      },
+                      { error: summaryState.error },
+                    )
+              }
+              type="warning"
+            />
+          ) : null}
+          {newSessions.error ? (
+            <Alert
+              showIcon
+              title={intl.formatMessage(
+                {
+                  id: 'pages.runtime.sessions.browser.newSessionsUnavailable',
+                  defaultMessage: '新会话计数暂不可用：{error}',
+                },
+                { error: newSessions.error },
+              )}
+              type="warning"
+            />
+          ) : null}
+        </Space>
+      ) : null}
+
+      {pageState.error && data ? (
+        <Alert
+          banner
+          showIcon
+          title={intl.formatMessage(
+            {
+              id: 'pages.runtime.sessions.browser.refreshFailed',
+              defaultMessage: '刷新失败，显示的是上一次数据：{error}',
+            },
+            { error: pageState.error },
+          )}
+          type="warning"
+        />
+      ) : null}
+
+      {data?.truncated ? (
+        <Alert
+          showIcon
+          title={intl.formatMessage(
+            {
+              id: 'pages.runtime.sessions.browser.truncated',
+              defaultMessage:
+                '结果超过可浏览范围，最多浏览前 {max} 页；请缩小时间范围或增加终端/产品筛选。',
+            },
+            { max: maxPage },
+          )}
+          type="info"
+        />
+      ) : null}
+
+      {state.view === 'sessions' && pageState.fetching && data ? (
+        <div
+          aria-label={intl.formatMessage({
+            id: 'pages.runtime.sessions.browser.loadingSessions',
+            defaultMessage: '正在加载会话',
+          })}
+          className="session-browser-progress"
+          role="progressbar"
+        />
+      ) : null}
+
+      {state.view === 'terminals' ? (
+        <TerminalView onSelectEndpoint={handleSelectEndpoint} />
+      ) : (
+        <div className="session-browser-layout">
+          <aside className="session-browser-sidebar">
+            <div className="session-browser-sidebar-head">
+              <strong>
+                {intl.formatMessage({
+                  id: 'pages.runtime.sessions.browser.listTitle',
+                  defaultMessage: '会话列表',
+                })}
+              </strong>
+              <span>
+                {intl.formatMessage(
+                  {
+                    id: 'pages.runtime.sessions.browser.listSummary',
+                    defaultMessage: '{count} 个 · 第 {current}/{total} 页',
+                  },
+                  {
+                    count: formatCount(data?.approx_total),
+                    current: currentPage,
+                    total: pageCount,
+                  },
+                )}
+              </span>
+            </div>
+            <SessionFilters state={state} onChange={update} />
+            {pageState.error && !data ? (
+              <Alert
+                action={
+                  <Button size="small" onClick={refreshAll}>
+                    {intl.formatMessage({
+                      id: 'pages.runtime.sessions.browser.retry',
+                      defaultMessage: '重试',
+                    })}
+                  </Button>
+                }
+                showIcon
+                title={pageState.error}
+                type="error"
+              />
+            ) : (
+              <>
+                <SessionList
+                  empty={
+                    <Empty
+                      description={intl.formatMessage({
+                        id: 'pages.runtime.sessions.browser.empty',
+                        defaultMessage: '当前筛选下没有会话',
+                      })}
+                    >
+                      <Space>
+                        <Button onClick={clearFilters}>
+                          {intl.formatMessage({
+                            id: 'pages.runtime.sessions.browser.clearFilters',
+                            defaultMessage: '清除筛选',
+                          })}
+                        </Button>
+                        <Button
+                          disabled={state.range === '30d'}
+                          onClick={() =>
+                            update({ range: WIDER_RANGE[state.range] })
+                          }
+                        >
+                          {intl.formatMessage({
+                            id: 'pages.runtime.sessions.browser.widenRange',
+                            defaultMessage: '扩大时间范围',
+                          })}
+                        </Button>
+                      </Space>
+                    </Empty>
+                  }
+                  items={items}
+                  loading={pageState.loading && !data}
+                  selectedId={selectedSessionId}
+                  serverTime={data?.server_time}
+                  onSelect={selectSession}
+                />
+                {total > 0 ? (
+                  <Pagination
+                    current={currentPage}
+                    pageSize={state.pageSize}
+                    pageSizeOptions={[...SESSION_PAGE_SIZES]}
+                    responsive
+                    showLessItems
+                    showQuickJumper
+                    showSizeChanger
+                    showTotal={(count) =>
+                      intl.formatMessage(
+                        {
+                          id: 'pages.runtime.sessions.browser.totalApprox',
+                          defaultMessage: '共约 {count} 条',
+                        },
+                        { count: formatCount(count) },
+                      )
+                    }
+                    size="small"
+                    total={total}
+                    onChange={handlePageChange}
+                  />
+                ) : null}
+              </>
+            )}
+          </aside>
+
+          <section
+            aria-label={intl.formatMessage({
+              id: 'pages.runtime.sessions.browser.workspaceLabel',
+              defaultMessage: '会话工作区',
+            })}
+            className="session-browser-workspace"
+          >
+            {selectedSessionId ? (
+              <SessionWorkspace
+                session={selectedItem}
+                sessionId={selectedSessionId}
+              />
+            ) : (
+              <div className="session-browser-workspace-empty">
+                <Empty
+                  description={intl.formatMessage({
+                    id: 'pages.runtime.sessions.browser.workspaceEmpty',
+                    defaultMessage:
+                      '选择左侧会话，查看对话、执行链路与采集覆盖',
+                  })}
+                />
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+    </Flex>
   );
 }

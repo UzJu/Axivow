@@ -3,6 +3,7 @@ import {
   BarsOutlined,
   TableOutlined,
 } from '@ant-design/icons';
+import { useIntl } from '@umijs/max';
 import { Segmented, Space, Table, Tag, Typography } from 'antd';
 import { useMemo, useState } from 'react';
 import {
@@ -33,6 +34,7 @@ export default function TraceView({
   onOpenSpan,
   onOpenEvent,
 }: Props) {
+  const intl = useIntl();
   const { styles } = useWorkbenchStyles();
   const [view, setView] = useState<TraceMode>('graph');
   const [selectedSpan, setSelectedSpan] = useState<string | undefined>();
@@ -65,19 +67,59 @@ export default function TraceView({
     <div className={styles.detailBody}>
       <Space size={8} wrap>
         <Segmented
-          aria-label="执行链路视图"
+          aria-label={intl.formatMessage({
+            id: 'pages.runtime.sessions.traceView.viewLabel',
+            defaultMessage: '执行链路视图',
+          })}
           value={view}
           onChange={(value) => setView(value as TraceMode)}
           options={[
-            { value: 'graph', label: '执行图', icon: <ApartmentOutlined /> },
-            { value: 'waterfall', label: '瀑布', icon: <BarsOutlined /> },
-            { value: 'events', label: '事件', icon: <TableOutlined /> },
+            {
+              value: 'graph',
+              label: intl.formatMessage({
+                id: 'pages.runtime.sessions.traceView.graph',
+                defaultMessage: '执行图',
+              }),
+              icon: <ApartmentOutlined />,
+            },
+            {
+              value: 'waterfall',
+              label: intl.formatMessage({
+                id: 'pages.runtime.sessions.traceView.waterfall',
+                defaultMessage: '瀑布',
+              }),
+              icon: <BarsOutlined />,
+            },
+            {
+              value: 'events',
+              label: intl.formatMessage({
+                id: 'pages.runtime.sessions.traceView.events',
+                defaultMessage: '事件',
+              }),
+              icon: <TableOutlined />,
+            },
           ]}
         />
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          {detail.trace.spans.length} 个执行区间 · {detail.trace.events.length}{' '}
-          条原始事件
-          {unknownCount > 0 ? ` · ${unknownCount} 条尚未识别` : ''}
+          {intl.formatMessage(
+            {
+              id: 'pages.runtime.sessions.traceView.summary',
+              defaultMessage: '{spans} 个执行区间 · {events} 条原始事件',
+            },
+            {
+              spans: detail.trace.spans.length,
+              events: detail.trace.events.length,
+            },
+          )}
+          {unknownCount > 0
+            ? intl.formatMessage(
+                {
+                  id: 'pages.runtime.sessions.traceView.unknownSuffix',
+                  defaultMessage: ' · {count} 条尚未识别',
+                },
+                { count: unknownCount },
+              )
+            : ''}
         </Typography.Text>
       </Space>
 
@@ -127,7 +169,10 @@ export default function TraceView({
             })}
             columns={[
               {
-                title: '序号',
+                title: intl.formatMessage({
+                  id: 'pages.runtime.sessions.traceView.column.sequence',
+                  defaultMessage: '序号',
+                }),
                 dataIndex: 'sequence',
                 width: 70,
                 render: (value: number) => (
@@ -135,7 +180,10 @@ export default function TraceView({
                 ),
               },
               {
-                title: '事件',
+                title: intl.formatMessage({
+                  id: 'pages.runtime.sessions.traceView.column.event',
+                  defaultMessage: '事件',
+                }),
                 dataIndex: 'native_event_name',
                 width: 230,
                 render: (value: string) => {
@@ -144,27 +192,44 @@ export default function TraceView({
                     <Space size={6}>
                       <span className={styles.mono}>{value}</span>
                       <Tag color={recognized ? 'green' : 'gold'}>
-                        {recognized ? '已识别' : '未识别'}
+                        {recognized
+                          ? intl.formatMessage({
+                              id: 'pages.runtime.sessions.traceView.recognized',
+                              defaultMessage: '已识别',
+                            })
+                          : intl.formatMessage({
+                              id: 'pages.runtime.sessions.traceView.unrecognized',
+                              defaultMessage: '未识别',
+                            })}
                       </Tag>
                     </Space>
                   );
                 },
               },
               {
-                title: '来源',
+                title: intl.formatMessage({
+                  id: 'pages.runtime.sessions.traceView.column.source',
+                  defaultMessage: '来源',
+                }),
                 dataIndex: 'agent_product',
                 width: 140,
                 render: (value: string, record) =>
                   `${value} · ${record.surface}`,
               },
               {
-                title: '观测时间',
+                title: intl.formatMessage({
+                  id: 'pages.runtime.sessions.traceView.column.observedAt',
+                  defaultMessage: '观测时间',
+                }),
                 dataIndex: 'observed_at',
                 width: 160,
                 render: (value: string) => formatDateTime(value),
               },
               {
-                title: '结构化字段',
+                title: intl.formatMessage({
+                  id: 'pages.runtime.sessions.traceView.column.fields',
+                  defaultMessage: '结构化字段',
+                }),
                 dataIndex: 'normalized_fields',
                 ellipsis: true,
                 render: (value?: Record<string, unknown>) => {

@@ -27,6 +27,8 @@ export type EgressPolicyDoc = {
   revision: string;
   default_action: string;
   unknown_class_action: string;
+  /** Optional endpoint-side interception message; empty uses the built-in text. */
+  notice?: { blocked?: string };
   rules: EgressRule[];
   enforcement: EgressEnforcement;
 };
@@ -36,8 +38,22 @@ export type EgressPublishedPolicy = {
   hash: string;
   status: string;
   mode: string;
+  /** When this revision was published; older terminal evidence predates it. */
+  published_at: string;
   policy: EgressPolicyDoc;
   yaml: string;
+};
+
+/**
+ * Live terminals grouped by their reported `policy:egress:v1` capability.
+ * Only `supported` terminals receive the egress section; every other state is
+ * withheld at delivery time.
+ */
+export type EgressDeliveryReadiness = {
+  total: number;
+  supported: number;
+  pending_review: number;
+  unsupported: number;
 };
 
 export type EgressPolicyResponse = {
@@ -53,6 +69,8 @@ export type EgressPolicyResponse = {
   published_revision: number;
   /** Document behind published_revision, omitted when never published. */
   published?: EgressPublishedPolicy;
+  /** Omitted when the endpoint store cannot aggregate capabilities. */
+  delivery_readiness?: EgressDeliveryReadiness;
   yaml: string;
 };
 
@@ -141,6 +159,11 @@ export type ModelAddressEndpointEvidence = {
   installation_id: string;
   agent_version: string;
   last_seen_at?: string;
+  /** Policy bundle version the endpoint last acknowledged (no -eg- = no egress section). */
+  endpoint_policy_version?: string;
+  /** Reported policy:egress:v1 state; empty when never reported. */
+  egress_capability_state?: string;
+  egress_capability_reason?: string;
   agent_product: string;
   address_key: string;
   host: string;

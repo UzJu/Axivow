@@ -23,18 +23,36 @@ const api = vi.hoisted(() => ({
   listSessionJudgments: vi.fn(),
 }));
 
-vi.mock('@umijs/max', () => ({
-  useModel: () => ({
-    initialState: { currentUser: { permissions: state.permissions } },
-  }),
-  useParams: () => ({ id: state.sessionId }),
-  Link: ({ to, children }: { to: string; children: React.ReactNode }) => (
-    <a href={to}>{children}</a>
-  ),
-  request: () => {
-    throw new Error('request 应在服务边界被 mock');
-  },
-}));
+vi.mock('@umijs/max', () => {
+  const formatMessage = (
+    descriptor: { id: string; defaultMessage?: string },
+    values?: Record<string, string | number>,
+  ) => {
+    let text = descriptor.defaultMessage ?? descriptor.id;
+    if (values) {
+      for (const [key, value] of Object.entries(values)) {
+        text = text.replaceAll(`{${key}}`, String(value));
+      }
+    }
+    return text;
+  };
+  const intl = { formatMessage };
+  return {
+    useModel: () => ({
+      initialState: { currentUser: { permissions: state.permissions } },
+    }),
+    useParams: () => ({ id: state.sessionId }),
+    Link: ({ to, children }: { to: string; children: React.ReactNode }) => (
+      <a href={to}>{children}</a>
+    ),
+    useIntl: () => intl,
+    getIntl: () => intl,
+    getLocale: () => 'zh-CN',
+    request: () => {
+      throw new Error('request 应在服务边界被 mock');
+    },
+  };
+});
 
 vi.mock('@/services/axivow/judgments', async (importOriginal) => {
   const actual =
@@ -236,9 +254,7 @@ describe('SessionAiRisk', () => {
 
     await expect.element(page.getByText('backend down')).toBeVisible();
     await page.getByRole('button', { name: /重\s*试/ }).click();
-    await expect
-      .poll(() => api.listSessionJudgments.mock.calls.length)
-      .toBe(2);
+    await expect.poll(() => api.listSessionJudgments.mock.calls.length).toBe(2);
   });
 
   it('后端返回 403 时区分为无权限，而不是普通失败', async () => {

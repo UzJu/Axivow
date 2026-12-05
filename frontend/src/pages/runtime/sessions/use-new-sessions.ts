@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { getIntl } from '@umijs/max';
 import { useCallback } from 'react';
 import {
   getNewSessionCount,
@@ -60,7 +61,12 @@ export function useNewSessions(params: NewSessionsQuery): NewSessionsState {
     refetchInterval: clampPollInterval(params.pollIntervalMs),
     queryFn: ({ signal }) => {
       if (!since) {
-        throw new Error('缺少会话快照时间，无法统计新会话。');
+        throw new Error(
+          getIntl().formatMessage({
+            id: 'pages.runtime.sessions.newSessions.missingSnapshotTime',
+            defaultMessage: '缺少会话快照时间，无法统计新会话。',
+          }),
+        );
       }
       const request: NewSessionCountParams = {
         since,

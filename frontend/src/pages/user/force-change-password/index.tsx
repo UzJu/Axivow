@@ -1,8 +1,10 @@
 import { LockOutlined } from '@ant-design/icons';
+import { useIntl } from '@umijs/max';
 import { App, Button, Card, Form, Input } from 'antd';
 import { changeOwnPassword } from '@/services/axivow/identity';
 
 export default function ForceChangePasswordPage() {
+  const intl = useIntl();
   const { message } = App.useApp();
   const [form] = Form.useForm();
 
@@ -12,25 +14,51 @@ export default function ForceChangePasswordPage() {
     confirm: string;
   }) => {
     if (values.new_password !== values.confirm) {
-      message.error('两次输入的新密码不一致');
+      message.error(
+        intl.formatMessage({
+          id: 'pages.auth.forceChangePassword.mismatch',
+          defaultMessage: '两次输入的新密码不一致',
+        }),
+      );
       return;
     }
     try {
       await changeOwnPassword(values.current_password, values.new_password);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '修改失败');
+      message.error(
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.auth.forceChangePassword.changeFailed',
+              defaultMessage: '修改失败',
+            }),
+      );
       return;
     }
-    message.success('密码已修改');
+    message.success(
+      intl.formatMessage({
+        id: 'pages.auth.forceChangePassword.changed',
+        defaultMessage: '密码已修改',
+      }),
+    );
     // 整页刷新并直达控制台首页，重新拉取 /auth/me（must_change_password 已为 false）。
     window.location.replace('/overview');
   };
 
   return (
     <div className="login-container">
-      <Card title="首次登录需修改密码" style={{ width: 420 }}>
-        <p style={{ color: 'rgba(0,0,0,0.45)' }}>
-          新密码至少 12 个字符，且不能与当前密码相同。
+      <Card
+        title={intl.formatMessage({
+          id: 'pages.auth.forceChangePassword.title',
+          defaultMessage: '首次登录需修改密码',
+        })}
+        style={{ width: 420 }}
+      >
+        <p style={{ color: 'var(--ant-color-text-tertiary)' }}>
+          {intl.formatMessage({
+            id: 'pages.auth.forceChangePassword.hint',
+            defaultMessage: '新密码至少 12 个字符，且不能与当前密码相同。',
+          })}
         </p>
         <Form
           form={form}
@@ -40,7 +68,10 @@ export default function ForceChangePasswordPage() {
         >
           <Form.Item
             name="current_password"
-            label="当前密码"
+            label={intl.formatMessage({
+              id: 'pages.auth.forceChangePassword.currentPassword',
+              defaultMessage: '当前密码',
+            })}
             rules={[{ required: true }]}
           >
             <Input.Password
@@ -51,8 +82,20 @@ export default function ForceChangePasswordPage() {
           </Form.Item>
           <Form.Item
             name="new_password"
-            label="新密码"
-            rules={[{ required: true, min: 12, message: '至少 12 个字符' }]}
+            label={intl.formatMessage({
+              id: 'pages.auth.forceChangePassword.newPassword',
+              defaultMessage: '新密码',
+            })}
+            rules={[
+              {
+                required: true,
+                min: 12,
+                message: intl.formatMessage({
+                  id: 'pages.auth.forceChangePassword.minLength',
+                  defaultMessage: '至少 12 个字符',
+                }),
+              },
+            ]}
           >
             <Input.Password
               size="large"
@@ -62,7 +105,10 @@ export default function ForceChangePasswordPage() {
           </Form.Item>
           <Form.Item
             name="confirm"
-            label="确认新密码"
+            label={intl.formatMessage({
+              id: 'pages.auth.forceChangePassword.confirmPassword',
+              defaultMessage: '确认新密码',
+            })}
             rules={[{ required: true }]}
           >
             <Input.Password
@@ -72,7 +118,10 @@ export default function ForceChangePasswordPage() {
             />
           </Form.Item>
           <Button type="primary" htmlType="submit" block size="large">
-            修改密码
+            {intl.formatMessage({
+              id: 'pages.auth.forceChangePassword.submit',
+              defaultMessage: '修改密码',
+            })}
           </Button>
         </Form>
       </Card>

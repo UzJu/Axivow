@@ -242,12 +242,29 @@ import_agent_bundle() {
   say "已导入 Agent 发布制品到 $RELEASES_DIR"
 }
 
+prepare_secret_ownership() {
+  # API/Worker 以 distroless nonroot（uid 65532）运行。Linux 上 bind mount 保留
+  # 宿主机属主：secret 为部署用户的 0600 时容器读不到并启动失败。macOS Docker
+  # Desktop 的 bind mount 不保留该属主限制，不需要这一步。
+  [ "$(uname -s)" = "Linux" ] || return 0
+  if [ "$(stat -c '%u' "$SECRETS_DIR" 2>/dev/null || true)" = "65532" ]; then
+    return 0
+  fi
+  if chown -R 65532:65532 "$SECRETS_DIR" 2>/dev/null; then
+    say "已将 secret 属主调整为容器用户 65532:65532"
+  else
+    printf '警告：无法自动调整 %s 属主（需要 root），容器可能读不到 secret。\n' "$SECRETS_DIR" >&2
+    printf '      请执行：sudo chown -R 65532:65532 %s\n' "$SECRETS_DIR" >&2
+  fi
+}
+
 wait_for_health() {
   need_cmd curl
   say "等待 API 就绪（最多 120 秒）"
   local i
   for i in $(seq 1 60); do
-    if curl -fsS -o /dev/null "http://localhost:8081/healthz" 2>/dev/null; then
+    # NGINX 只反代 /api/；/healthz 会命中 SPA 回退并返回 200，不能作为探针。
+    if curl -fsS -o /dev/null "http://localhost:8081/api/v1/health" 2>/dev/null; then
       return 0
     fi
     sleep 2
@@ -264,6 +281,7 @@ fi
 
 prepare_password_secret
 prepare_signing_key
+prepare_secret_ownership
 check_port 8081
 check_port 9443
 

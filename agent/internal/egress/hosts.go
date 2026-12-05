@@ -51,13 +51,13 @@ func ApplyHosts(ctx context.Context, blocked []string) (LayerResult, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		result.State = StateFailed
-		result.Reason = "读取 hosts 失败"
+		result.Reason = "读取 hosts 失败: " + err.Error()
 		return result, err
 	}
 	updated := replaceHostsBlock(string(data), entries)
 	if err := replaceHostsFile(path, []byte(updated), 0o644); err != nil {
 		result.State = StateFailed
-		result.Reason = "写入 hosts 失败"
+		result.Reason = "写入 hosts 失败: " + err.Error()
 		return result, err
 	}
 	flushDNSCache(ctx)
@@ -220,7 +220,10 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".axivow-hosts-*")
 	if err != nil {
-		return err
+		// systemd ProtectSystem=strict 只把目标文件本身列进 ReadWritePaths，
+		// 父目录仍为只读；容器里的 bind mount 文件也无法被 rename 覆盖。
+		// 这两种情况都退回原地写入。
+		return writeFileInPlace(path, data, mode, err)
 	}
 	name := tmp.Name()
 	defer os.Remove(name)
@@ -235,7 +238,29 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(name, path)
+	if err := os.Rename(name, path); err != nil {
+		return writeFileInPlace(path, data, mode, err)
+	}
+	return nil
+}
+
+// writeFileInPlace 保留目标 inode 写入内容，适用于父目录不可写但文件本身
+// 可写（ProtectSystem=strict 白名单、容器 bind mount）的场景。代价是写入
+// 不再原子；调用方仅把它当原子替换不可用时的退路。
+func writeFileInPlace(path string, data []byte, mode os.FileMode, cause error) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return fmt.Errorf("原子替换失败（%v），原地写入失败: %w", cause, err)
+	}
+	if _, err := file.Write(data); err != nil {
+		file.Close()
+		return fmt.Errorf("原地写入失败: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		file.Close()
+		return fmt.Errorf("原地写入同步失败: %w", err)
+	}
+	return file.Close()
 }
 
 func flushDNSCache(ctx context.Context) {

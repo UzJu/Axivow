@@ -348,6 +348,28 @@ func TestOrgInventoryStatsCombinesComponentAndUnattributedScans(t *testing.T) {
 			EndpointID: hostA, SourceScope: "legacy", SourceKey: "legacy",
 			PermissionState: "observed",
 		})
+	// Agent installation evidence is what makes a product an AI product.
+	seedInventoryObservation(t, store, ctx, orgID,
+		inventory.Asset{ID: "00000000-0000-4000-8000-000000000406", AssetType: inventory.AssetTypeAgent,
+			Name: "claude", AgentProduct: "claude-code", Observed: true},
+		inventory.EndpointAssetObservation{
+			EndpointID: hostA, AgentProduct: "claude-code", SourceScope: "agent",
+			SourceKey: "claude", PermissionState: "observed",
+		})
+	seedInventoryObservation(t, store, ctx, orgID,
+		inventory.Asset{ID: "00000000-0000-4000-8000-000000000408", AssetType: inventory.AssetTypeAgent,
+			Name: "codex", AgentProduct: "codex", Observed: true},
+		inventory.EndpointAssetObservation{
+			EndpointID: hostB, AgentProduct: "codex", SourceScope: "agent",
+			SourceKey: "codex", PermissionState: "observed",
+		})
+	seedInventoryObservation(t, store, ctx, orgID,
+		inventory.Asset{ID: "00000000-0000-4000-8000-000000000407", AssetType: inventory.AssetTypePrompt,
+			Name: "AGENTS.md", AgentProduct: "cursor", Observed: true},
+		inventory.EndpointAssetObservation{
+			EndpointID: hostB, AgentProduct: "cursor", SourceScope: "agents-md",
+			SourceKey: "AGENTS.md", PermissionState: "observed",
+		})
 
 	stats, err := store.OrgInventoryStats(ctx, orgID)
 	if err != nil {
@@ -359,8 +381,10 @@ func TestOrgInventoryStatsCombinesComponentAndUnattributedScans(t *testing.T) {
 	if stats.Unattributed != 1 {
 		t.Fatalf("Unattributed = %d，期望 1", stats.Unattributed)
 	}
-	wantComponents := map[string]int{"skill": 3, "mcp_server": 1}
-	if !reflect.DeepEqual(stats.Components, wantComponents) || stats.ComponentTotal != 4 {
+	// cursor 只有 AGENTS.md 指令文件，没有安装证据：它仍计入组件统计，
+	// 但不能作为 AI 产品出现在产品清单里。
+	wantComponents := map[string]int{"skill": 3, "mcp_server": 1, "prompt": 1}
+	if !reflect.DeepEqual(stats.Components, wantComponents) || stats.ComponentTotal != 5 {
 		t.Fatalf("Components = %+v, total = %d", stats.Components, stats.ComponentTotal)
 	}
 	if !reflect.DeepEqual(stats.AgentProducts, []string{"claude-code", "codex"}) {
@@ -385,6 +409,13 @@ func TestObservedAgentProductsDeduplicatesAcrossEndpoints(t *testing.T) {
 			inventory.EndpointAssetObservation{
 				EndpointID: host, AgentProduct: "claude-code", SourceScope: "user-settings",
 				SourceKey: "skill", PermissionState: "observed",
+			})
+		seedInventoryObservation(t, store, ctx, orgID,
+			inventory.Asset{ID: fmt.Sprintf("00000000-0000-4000-8000-00000000051%d", i), AssetType: inventory.AssetTypeAgent,
+				Name: "claude", AgentProduct: "claude-code", Observed: true},
+			inventory.EndpointAssetObservation{
+				EndpointID: host, AgentProduct: "claude-code", SourceScope: "agent",
+				SourceKey: "claude", PermissionState: "observed",
 			})
 	}
 

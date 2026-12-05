@@ -1,4 +1,5 @@
 import { AuditOutlined, ReloadOutlined } from '@ant-design/icons';
+import { getIntl, useIntl } from '@umijs/max';
 import {
   Alert,
   App as AntApp,
@@ -27,13 +28,12 @@ import type {
 } from '@/services/axivow/audit';
 import { listAudit } from '@/services/axivow/audit';
 import {
-  actionCategories,
-  actionMeta,
+  actionOptions,
   actorLabel,
   describeAction,
   describeResult,
   describeTarget,
-  outcomeMeta,
+  outcomeMetaOf,
   outcomeOf,
   shortId,
 } from './catalog';
@@ -45,40 +45,73 @@ import './style.less';
 const PAGE_SIZE = 30;
 
 const messageOf = (error: unknown) =>
-  error instanceof Error ? error.message : '审计记录加载失败，请稍后重试';
+  error instanceof Error
+    ? error.message
+    : getIntl().formatMessage({
+        id: 'pages.audit.recordsLoadFailedRetry',
+        defaultMessage: '审计记录加载失败，请稍后重试',
+      });
 
 const outcomeOptions = [
-  { label: '全部结果', value: 'all' },
-  { label: '成功', value: 'success' },
-  { label: '已发起', value: 'requested' },
-  { label: '无样本', value: 'unavailable' },
-  { label: '失败', value: 'failed' },
+  {
+    id: 'pages.audit.outcomeAll',
+    defaultMessage: '全部结果',
+    value: 'all',
+  },
+  {
+    id: 'pages.audit.outcomeSuccess',
+    defaultMessage: '成功',
+    value: 'success',
+  },
+  {
+    id: 'pages.audit.outcomeRequested',
+    defaultMessage: '已发起',
+    value: 'requested',
+  },
+  {
+    id: 'pages.audit.outcomeUnavailable',
+    defaultMessage: '无样本',
+    value: 'unavailable',
+  },
+  {
+    id: 'pages.audit.outcomeFailed',
+    defaultMessage: '失败',
+    value: 'failed',
+  },
 ];
 
 const rangePresets = [
   {
-    label: '近 24 小时',
+    id: 'pages.audit.range24h',
+    defaultMessage: '近 24 小时',
     value: () => [dayjs().subtract(24, 'hour'), dayjs()] as [Dayjs, Dayjs],
   },
   {
-    label: '近 7 天',
+    id: 'pages.audit.range7d',
+    defaultMessage: '近 7 天',
     value: () => [dayjs().subtract(7, 'day'), dayjs()] as [Dayjs, Dayjs],
   },
   {
-    label: '近 30 天',
+    id: 'pages.audit.range30d',
+    defaultMessage: '近 30 天',
     value: () => [dayjs().subtract(30, 'day'), dayjs()] as [Dayjs, Dayjs],
   },
 ];
 
-const actionOptions = actionCategories.map((category) => ({
-  label: category,
-  options: Object.entries(actionMeta)
-    .filter(([, meta]) => meta.category === category)
-    .map(([value, meta]) => ({ value, label: meta.label })),
-}));
-
 export default function AuditPage() {
+  const intl = useIntl();
   const { message } = AntApp.useApp();
+  const outcomeOptionList = outcomeOptions.map(
+    ({ id, defaultMessage, value }) => ({
+      label: intl.formatMessage({ id, defaultMessage }),
+      value,
+    }),
+  );
+  const rangePresetList = rangePresets.map(({ id, defaultMessage, value }) => ({
+    label: intl.formatMessage({ id, defaultMessage }),
+    value,
+  }));
+  const actionOptionList = actionOptions(intl);
 
   const [rows, setRows] = useState<AuditRecord[]>([]);
   const [view, setView] = useState<'records' | 'ledger'>('records');
@@ -163,8 +196,20 @@ export default function AuditPage() {
   };
 
   const rangeLabel = range
-    ? `${range[0].format('MM-DD HH:mm')} 至 ${range[1].format('MM-DD HH:mm')}`
-    : '全部时间';
+    ? intl.formatMessage(
+        {
+          id: 'pages.audit.rangeLabel',
+          defaultMessage: '{start} 至 {end}',
+        },
+        {
+          start: range[0].format('MM-DD HH:mm'),
+          end: range[1].format('MM-DD HH:mm'),
+        },
+      )
+    : intl.formatMessage({
+        id: 'pages.audit.allTime',
+        defaultMessage: '全部时间',
+      });
   const attentionCount = summary
     ? (summary.outcomes?.requested ?? 0) +
       (summary.outcomes?.unavailable ?? 0) +
@@ -173,7 +218,10 @@ export default function AuditPage() {
 
   const columns: ColumnsType<AuditRecord> = [
     {
-      title: '时间',
+      title: intl.formatMessage({
+        id: 'pages.audit.colTime',
+        defaultMessage: '时间',
+      }),
       key: 'time',
       width: 175,
       render: (_, record) => (
@@ -186,7 +234,10 @@ export default function AuditPage() {
       ),
     },
     {
-      title: '操作人',
+      title: intl.formatMessage({
+        id: 'pages.audit.colActor',
+        defaultMessage: '操作人',
+      }),
       key: 'actor',
       width: 220,
       render: (_, record) => (
@@ -206,7 +257,10 @@ export default function AuditPage() {
       ),
     },
     {
-      title: '操作',
+      title: intl.formatMessage({
+        id: 'pages.audit.colAction',
+        defaultMessage: '操作',
+      }),
       key: 'action',
       render: (_, record) => {
         const meta = describeAction(record.action);
@@ -229,12 +283,15 @@ export default function AuditPage() {
       },
     },
     {
-      title: '结果',
+      title: intl.formatMessage({
+        id: 'pages.audit.colOutcome',
+        defaultMessage: '结果',
+      }),
       key: 'outcome',
       width: 150,
       render: (_, record) => {
         const key = outcomeOf(record.result);
-        const meta = outcomeMeta[key];
+        const meta = outcomeMetaOf(key);
         return (
           <span className={`audit-outcome is-${meta.tone}`} title={meta.blurb}>
             <i aria-hidden="true" />
@@ -259,9 +316,18 @@ export default function AuditPage() {
             event.stopPropagation();
             setActive(record);
           }}
-          aria-label={`查看 ${describeAction(record.action).label} 详情`}
+          aria-label={intl.formatMessage(
+            {
+              id: 'pages.audit.viewDetailAria',
+              defaultMessage: '查看 {action} 详情',
+            },
+            { action: describeAction(record.action).label },
+          )}
         >
-          详情
+          {intl.formatMessage({
+            id: 'pages.audit.viewDetail',
+            defaultMessage: '详情',
+          })}
         </Button>
       ),
     },
@@ -269,15 +335,35 @@ export default function AuditPage() {
 
   const emptyText = (
     <div className="access-empty">
-      <strong>{hasFilters ? '没有匹配的操作记录' : '还没有操作记录'}</strong>
+      <strong>
+        {hasFilters
+          ? intl.formatMessage({
+              id: 'pages.audit.emptyNoMatchTitle',
+              defaultMessage: '没有匹配的操作记录',
+            })
+          : intl.formatMessage({
+              id: 'pages.audit.emptyTitle',
+              defaultMessage: '还没有操作记录',
+            })}
+      </strong>
       <span>
         {hasFilters
-          ? '调整操作人、操作类型、结果或时间范围后重试。'
-          : '平台用户的账号、模型、评估与处置操作会在这里按时间倒序出现。'}
+          ? intl.formatMessage({
+              id: 'pages.audit.emptyNoMatchDesc',
+              defaultMessage: '调整操作人、操作类型、结果或时间范围后重试。',
+            })
+          : intl.formatMessage({
+              id: 'pages.audit.emptyDesc',
+              defaultMessage:
+                '平台用户的账号、模型、评估与处置操作会在这里按时间倒序出现。',
+            })}
       </span>
       {hasFilters ? (
         <Button size="small" onClick={resetFilters}>
-          清除筛选
+          {intl.formatMessage({
+            id: 'pages.audit.clearFilters',
+            defaultMessage: '清除筛选',
+          })}
         </Button>
       ) : null}
     </div>
@@ -286,16 +372,35 @@ export default function AuditPage() {
   return (
     <SecurityPage
       icon={<AuditOutlined />}
-      title="审计日志"
-      subtitle="平台用户在控制台内的账号、模型、评估、处置与响应操作台账，按时间倒序记录。"
+      title={intl.formatMessage({
+        id: 'pages.audit.title',
+        defaultMessage: '审计日志',
+      })}
+      subtitle={intl.formatMessage({
+        id: 'pages.audit.subtitle',
+        defaultMessage:
+          '平台用户在控制台内的账号、模型、评估、处置与响应操作台账，按时间倒序记录。',
+      })}
       actions={
         <>
           <Segmented
             value={view}
             onChange={(value) => setView(value as 'records' | 'ledger')}
             options={[
-              { label: '操作台账', value: 'records' },
-              { label: '账本事件', value: 'ledger' },
+              {
+                label: intl.formatMessage({
+                  id: 'pages.audit.viewRecords',
+                  defaultMessage: '操作台账',
+                }),
+                value: 'records',
+              },
+              {
+                label: intl.formatMessage({
+                  id: 'pages.audit.viewLedger',
+                  defaultMessage: '账本事件',
+                }),
+                value: 'ledger',
+              },
             ]}
           />
           {view === 'records' ? (
@@ -304,7 +409,10 @@ export default function AuditPage() {
               loading={loading}
               onClick={() => void load()}
             >
-              刷新
+              {intl.formatMessage({
+                id: 'pages.audit.refresh',
+                defaultMessage: '刷新',
+              })}
             </Button>
           ) : null}
         </>
@@ -315,42 +423,71 @@ export default function AuditPage() {
 
         {view === 'records' ? (
           <>
-            <section className="audit-overview" aria-label="审计概要">
+            <section
+              className="audit-overview"
+              aria-label={intl.formatMessage({
+                id: 'pages.audit.overviewAria',
+                defaultMessage: '审计概要',
+              })}
+            >
               <StatStrip
                 items={[
                   {
                     key: 'total',
-                    label: '操作总数',
+                    label: intl.formatMessage({
+                      id: 'pages.audit.statTotal',
+                      defaultMessage: '操作总数',
+                    }),
                     value: summary?.total ?? '—',
                     note: rangeLabel,
                   },
                   {
                     key: 'actors',
-                    label: '操作人',
+                    label: intl.formatMessage({
+                      id: 'pages.audit.colActor',
+                      defaultMessage: '操作人',
+                    }),
                     value: summary?.actors.length ?? '—',
                   },
                   {
                     key: 'success',
-                    label: '成功',
+                    label: intl.formatMessage({
+                      id: 'pages.audit.outcomeSuccess',
+                      defaultMessage: '成功',
+                    }),
                     value: summary?.outcomes?.success ?? '—',
                   },
                   {
                     key: 'attention',
-                    label: '需关注',
+                    label: intl.formatMessage({
+                      id: 'pages.audit.statAttention',
+                      defaultMessage: '需关注',
+                    }),
                     value: attentionCount ?? '—',
-                    note: '已发起 / 无样本 / 失败',
+                    note: intl.formatMessage({
+                      id: 'pages.audit.statAttentionNote',
+                      defaultMessage: '已发起 / 无样本 / 失败',
+                    }),
                   },
                 ]}
               />
               <div className="audit-actors">
-                <span className="audit-actors__label">操作人</span>
+                <span className="audit-actors__label">
+                  {intl.formatMessage({
+                    id: 'pages.audit.colActor',
+                    defaultMessage: '操作人',
+                  })}
+                </span>
                 <button
                   type="button"
                   className={`audit-actor-chip ${actorId ? '' : 'is-selected'}`}
                   aria-pressed={!actorId}
                   onClick={() => setActorId(undefined)}
                 >
-                  全部操作人
+                  {intl.formatMessage({
+                    id: 'pages.audit.allActors',
+                    defaultMessage: '全部操作人',
+                  })}
                   <em>{summary?.total ?? 0}</em>
                 </button>
                 {summary?.actors.map((actor) => (
@@ -359,7 +496,13 @@ export default function AuditPage() {
                     type="button"
                     className={`audit-actor-chip ${actorId === actor.actor_id ? 'is-selected' : ''}`}
                     aria-pressed={actorId === actor.actor_id}
-                    title={`${actorLabel(actor)} · ${actor.count} 次操作`}
+                    title={intl.formatMessage(
+                      {
+                        id: 'pages.audit.actorCountTitle',
+                        defaultMessage: '{actor} · {count} 次操作',
+                      },
+                      { actor: actorLabel(actor), count: actor.count },
+                    )}
                     onClick={() =>
                       setActorId(
                         actorId === actor.actor_id ? undefined : actor.actor_id,
@@ -372,7 +515,12 @@ export default function AuditPage() {
                   </button>
                 ))}
                 {!summary && loading ? (
-                  <span className="audit-actors__hint">正在汇总操作人…</span>
+                  <span className="audit-actors__hint">
+                    {intl.formatMessage({
+                      id: 'pages.audit.actorsSummarizing',
+                      defaultMessage: '正在汇总操作人…',
+                    })}
+                  </span>
                 ) : null}
               </div>
             </section>
@@ -381,28 +529,56 @@ export default function AuditPage() {
               <Alert
                 type="error"
                 showIcon
-                title="审计记录加载失败"
+                title={intl.formatMessage({
+                  id: 'pages.audit.recordsLoadFailed',
+                  defaultMessage: '审计记录加载失败',
+                })}
                 description={error}
                 style={{ marginBottom: 16 }}
                 action={
                   <Button size="small" onClick={() => void load()}>
-                    重试
+                    {intl.formatMessage({
+                      id: 'pages.audit.retry',
+                      defaultMessage: '重试',
+                    })}
                   </Button>
                 }
               />
             ) : null}
 
-            <SectionCard title="操作台账" extra={<Tag>{rows.length} 条</Tag>}>
+            <SectionCard
+              title={intl.formatMessage({
+                id: 'pages.audit.viewRecords',
+                defaultMessage: '操作台账',
+              })}
+              extra={
+                <Tag>
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.audit.recordsCount',
+                      defaultMessage: '{count} 条',
+                    },
+                    { count: rows.length },
+                  )}
+                </Tag>
+              }
+            >
               <div className="access-toolbar">
                 <Select
                   allowClear
                   showSearch={{ optionFilterProp: 'label' }}
-                  placeholder="全部操作类型"
-                  aria-label="按操作类型筛选"
+                  placeholder={intl.formatMessage({
+                    id: 'pages.audit.allActions',
+                    defaultMessage: '全部操作类型',
+                  })}
+                  aria-label={intl.formatMessage({
+                    id: 'pages.audit.filterByActionAria',
+                    defaultMessage: '按操作类型筛选',
+                  })}
                   style={{ width: 220 }}
                   value={action}
                   onChange={(value) => setAction(value)}
-                  options={actionOptions}
+                  options={actionOptionList}
                 />
                 <Segmented
                   value={outcome ?? 'all'}
@@ -411,15 +587,27 @@ export default function AuditPage() {
                       value === 'all' ? undefined : (value as AuditOutcome),
                     )
                   }
-                  options={outcomeOptions}
+                  options={outcomeOptionList}
                 />
                 <DatePicker.RangePicker
                   showTime={{ format: 'HH:mm' }}
                   format="YYYY-MM-DD HH:mm"
-                  presets={rangePresets}
+                  presets={rangePresetList}
                   allowClear
-                  placeholder={['开始时间', '结束时间']}
-                  aria-label="按时间范围筛选"
+                  placeholder={[
+                    intl.formatMessage({
+                      id: 'pages.audit.rangeStart',
+                      defaultMessage: '开始时间',
+                    }),
+                    intl.formatMessage({
+                      id: 'pages.audit.rangeEnd',
+                      defaultMessage: '结束时间',
+                    }),
+                  ]}
+                  aria-label={intl.formatMessage({
+                    id: 'pages.audit.filterByRangeAria',
+                    defaultMessage: '按时间范围筛选',
+                  })}
                   style={{ width: 340 }}
                   value={range}
                   onChange={(dates) => {
@@ -432,7 +620,10 @@ export default function AuditPage() {
                 />
                 {hasFilters ? (
                   <Button type="link" onClick={resetFilters}>
-                    清除筛选
+                    {intl.formatMessage({
+                      id: 'pages.audit.clearFilters',
+                      defaultMessage: '清除筛选',
+                    })}
                   </Button>
                 ) : null}
               </div>
@@ -455,12 +646,28 @@ export default function AuditPage() {
 
               <div className="audit-foot">
                 <span>
-                  已加载 {rows.length} 条
-                  {nextCursor ? '，还有更早的记录' : '，已到最早记录'}
+                  {nextCursor
+                    ? intl.formatMessage(
+                        {
+                          id: 'pages.audit.footMore',
+                          defaultMessage: '已加载 {count} 条，还有更早的记录',
+                        },
+                        { count: rows.length },
+                      )
+                    : intl.formatMessage(
+                        {
+                          id: 'pages.audit.footEnd',
+                          defaultMessage: '已加载 {count} 条，已到最早记录',
+                        },
+                        { count: rows.length },
+                      )}
                 </span>
                 {nextCursor ? (
                   <Button loading={loadingMore} onClick={() => void loadMore()}>
-                    加载更早记录
+                    {intl.formatMessage({
+                      id: 'pages.audit.loadEarlier',
+                      defaultMessage: '加载更早记录',
+                    })}
                   </Button>
                 ) : null}
               </div>

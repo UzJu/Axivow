@@ -1,422 +1,739 @@
 import {
   ProfileOutlined,
+  QuestionCircleOutlined,
   ReloadOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
+import { history, useIntl, useSearchParams } from '@umijs/max';
 import type { TableColumnsType } from 'antd';
 import {
   Alert,
   App,
   Button,
   DatePicker,
-  Descriptions,
-  Drawer,
+  Flex,
   Input,
   Pagination,
+  Segmented,
   Select,
+  Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
   theme,
 } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  exportGatewayAudit,
   type GatewayAudit,
-  type GatewayRequestLog,
-  getRequestLog,
+  type GatewayAuditKindCounts,
   listAudit,
 } from '@/services/axivow/gateway';
 import {
   apiErrorText,
   DecisionTag,
   EmptyState,
-  formatDuration,
   formatTimeBySpan,
   PageHeader,
   SectionCard,
   StatusTag,
   useGatewayStyles,
 } from '../shared';
+import { RequestDetailDrawer } from './detail-drawer';
+import {
+  type AppliedRange,
+  actionLabel,
+  buildQueryString,
+  findingLabels,
+  formatDuration,
+  formatRangeLabel,
+  HOUR_MS,
+  type KindFilter,
+  parseSearchParams,
+  type QueryInput,
+  RANGE_PRESETS,
+  type RangeKey,
+  recordKind,
+  recordKindLabel,
+  resolveRange,
+} from './model';
 
 const MAX_PAGE = 200;
-const DEFAULT_PAGE_SIZE = 50;
-const HOUR_MS = 60 * 60 * 1000;
 
-type AuditFinding = {
-  rule_id?: string;
-  detector?: string;
-  field_path?: string;
-  action?: string;
-  count?: number;
-};
-
-// 后端 audit.Event 实际返回这些字段，共享类型尚未声明，这里按真实响应补充。
-type AuditRow = GatewayAudit & {
-  request_id?: string;
-  protocol?: string;
-  findings?: AuditFinding[];
-};
-
-type RangeKey = '1h' | '24h' | '7d';
-
-type AppliedRange = {
-  label: string;
-  from?: string;
-  to?: string;
-};
-
-const PRESETS: { value: RangeKey; label: string; spanMs: number }[] = [
-  { value: '1h', label: '最近 1 小时', spanMs: HOUR_MS },
-  { value: '24h', label: '最近 24 小时', spanMs: 24 * HOUR_MS },
-  { value: '7d', label: '最近 7 天', spanMs: 7 * 24 * HOUR_MS },
-];
-
-const DECISION_OPTIONS = [
-  { value: '', label: '全部决策' },
-  { value: 'allow', label: '放行' },
-  { value: 'redact', label: '脱敏' },
-  { value: 'alert', label: '告警' },
-  { value: 'block', label: '阻断' },
-  { value: 'deny', label: '拒绝' },
-  { value: 'observe', label: '仅记录' },
-];
-
-function presetRange(key: RangeKey): AppliedRange {
-  const preset = PRESETS.find((item) => item.value === key) ?? PRESETS[1];
-  return {
-    label: preset.label,
-    // 预置范围只传 from，to 交给后端取当前时刻。
-    from: new Date(Date.now() - preset.spanMs).toISOString(),
-  };
-}
-
-function findingLabels(findings?: AuditFinding[]): string[] {
-  const labels = new Set<string>();
-  for (const finding of findings ?? []) {
-    if (finding.rule_id) labels.add(finding.rule_id);
-    else if (finding.detector) labels.add(finding.detector);
-  }
-  return [...labels];
-}
-
-function findingActionColor(action?: string): string {
-  switch ((action || '').toLowerCase()) {
-    case 'block':
-    case 'blocked':
-      return 'red';
-    case 'redact':
-      return 'blue';
-    case 'alert':
-      return 'orange';
-    case 'allow':
-    case 'pass':
-      return 'green';
-    default:
-      return 'default';
-  }
-}
-
-function formatDateTime(value?: string): string {
-  if (!value) return '—';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString('zh-CN', { hour12: false });
-}
-
-type RawLogError = { message: string; forbidden: boolean };
-
-function describeRawLogError(err: unknown): RawLogError {
-  const error = err as {
-    response?: {
-      status?: number;
-      data?: { message?: string; error?: string; code?: string };
-    };
-    status?: number;
-  };
-  const status = error?.response?.status ?? error?.status;
-  const body = error?.response?.data;
-  if (status === 403) {
-    return { message: '缺少查看原文的权限', forbidden: true };
-  }
-  return {
-    message:
-      body?.message ||
-      body?.error ||
-      body?.code ||
-      (err instanceof Error ? err.message : '加载原文失败'),
-    forbidden: false,
-  };
+function shortID(value: string): string {
+  if (value.length <= 22) return value;
+  return `${value.slice(0, 10)}…${value.slice(-6)}`;
 }
 
 export default function GatewayRequestsPage() {
-  const { message, modal } = App.useApp();
+  const intl = useIntl();
+  const { message } = App.useApp();
   const { token } = theme.useToken();
   const { styles } = useGatewayStyles();
+  const [searchParams] = useSearchParams();
+  const [boot] = useState(() => parseSearchParams(searchParams));
 
-  const [rows, setRows] = useState<AuditRow[]>([]);
+  const [rows, setRows] = useState<GatewayAudit[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [page, setPage] = useState(boot.page);
+  const [pageSize, setPageSize] = useState(boot.pageSize);
   const [hasMore, setHasMore] = useState(false);
-  const [decision, setDecision] = useState('');
-  const [rangeKey, setRangeKey] = useState<RangeKey>('24h');
-  const [customRange, setCustomRange] = useState<AppliedRange | null>(null);
+  const [serverTotal, setServerTotal] = useState<number | null>(null);
+  const [serverKindCounts, setServerKindCounts] =
+    useState<Partial<GatewayAuditKindCounts> | null>(null);
+  const [search, setSearch] = useState(boot.input.search);
+  const [searchDraft, setSearchDraft] = useState(boot.input.search);
+  const [decision, setDecision] = useState(boot.input.decision);
+  const [status, setStatus] = useState(boot.input.status);
+  const [kind, setKind] = useState<KindFilter>(boot.input.kind);
+  const [rangeKey, setRangeKey] = useState<RangeKey>(boot.input.rangeKey);
+  const [customRange, setCustomRange] = useState<AppliedRange | null>(() =>
+    boot.input.custom
+      ? {
+          ...boot.input.custom,
+          label: formatRangeLabel(boot.input.custom.from, boot.input.custom.to),
+          custom: true,
+        }
+      : null,
+  );
+  const [scope, setScope] = useState(boot.input.scope ?? '');
+  const [routeId, setRouteId] = useState(boot.input.routeId ?? '');
+  const [routeLabel, setRouteLabel] = useState(boot.input.routeLabel ?? '');
   const [locateValue, setLocateValue] = useState<Dayjs | null>(null);
-  const [range, setRange] = useState<AppliedRange>(() => presetRange('24h'));
-  const [searchDraft, setSearchDraft] = useState('');
-  const [search, setSearch] = useState('');
-  const [detail, setDetail] = useState<AuditRow | null>(null);
-  const [rawLog, setRawLog] = useState<GatewayRequestLog | null>(null);
-  const [rawLogLoading, setRawLogLoading] = useState(false);
-  const [rawLogError, setRawLogError] = useState<RawLogError | null>(null);
-  const [revealed, setRevealed] = useState(false);
+  const [detail, setDetail] = useState<GatewayAudit | null>(null);
 
-  useEffect(() => {
-    setRevealed(false);
-    setRawLog(null);
-    setRawLogError(null);
-    if (!detail) return;
-    let alive = true;
-    setRawLogLoading(true);
-    void getRequestLog(detail.event_id)
-      .then((value) => {
-        if (alive) setRawLog(value ?? null);
-      })
-      .catch((err: unknown) => {
-        if (alive) setRawLogError(describeRawLogError(err));
-      })
-      .finally(() => {
-        if (alive) setRawLogLoading(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [detail]);
+  const decisionOptions = [
+    {
+      value: '',
+      label: intl.formatMessage({
+        id: 'pages.gateway.requests.decision.all',
+        defaultMessage: '全部决策',
+      }),
+    },
+    {
+      value: 'allow',
+      label: intl.formatMessage({
+        id: 'pages.gateway.shared.decision.allow',
+        defaultMessage: '放行',
+      }),
+    },
+    {
+      value: 'redact',
+      label: intl.formatMessage({
+        id: 'pages.gateway.shared.decision.redact',
+        defaultMessage: '脱敏',
+      }),
+    },
+    {
+      value: 'alert',
+      label: intl.formatMessage({
+        id: 'pages.gateway.shared.decision.alert',
+        defaultMessage: '告警',
+      }),
+    },
+    {
+      value: 'block',
+      label: intl.formatMessage({
+        id: 'pages.gateway.shared.decision.block',
+        defaultMessage: '阻断',
+      }),
+    },
+    {
+      value: 'deny',
+      label: intl.formatMessage({
+        id: 'pages.gateway.shared.decision.deny',
+        defaultMessage: '拒绝',
+      }),
+    },
+    {
+      value: 'observe',
+      label: intl.formatMessage({
+        id: 'pages.gateway.shared.decision.observe',
+        defaultMessage: '仅记录',
+      }),
+    },
+  ];
 
-  const retryRawLog = () => {
-    if (!detail) return;
-    setRawLogError(null);
-    setRawLogLoading(true);
-    void getRequestLog(detail.event_id)
-      .then((value) => setRawLog(value ?? null))
-      .catch((err: unknown) => setRawLogError(describeRawLogError(err)))
-      .finally(() => setRawLogLoading(false));
-  };
+  const statusOptions = [
+    {
+      value: '',
+      label: intl.formatMessage({
+        id: 'pages.gateway.requests.status.all',
+        defaultMessage: '全部 HTTP 状态',
+      }),
+    },
+    ...[
+      '200',
+      '2xx',
+      '400',
+      '401',
+      '403',
+      '413',
+      '429',
+      '4xx',
+      '500',
+      '502',
+      '503',
+      '504',
+      '5xx',
+    ].map((value) => ({ value, label: value })),
+  ];
 
-  const confirmRevealRaw = () => {
-    modal.confirm({
-      title: '查看原始请求与响应？',
-      content:
-        '原文包含实际发送的 Header 与正文，可能包含凭证或个人信息。确认后再展示。',
-      okText: '查看原文',
-      cancelText: '取消',
-      onOk: () => setRevealed(true),
-    });
-  };
+  const currentInput = useCallback(
+    (overrides: Partial<QueryInput> = {}): QueryInput => ({
+      search,
+      decision,
+      status,
+      kind,
+      rangeKey,
+      custom:
+        customRange?.from && customRange.to
+          ? { from: customRange.from, to: customRange.to }
+          : undefined,
+      scope,
+      routeId,
+      routeLabel,
+      ...overrides,
+    }),
+    [
+      search,
+      decision,
+      status,
+      kind,
+      rangeKey,
+      customRange,
+      scope,
+      routeId,
+      routeLabel,
+    ],
+  );
 
   const runQuery = useCallback(
-    async (
-      nextPage: number,
-      nextPageSize: number,
-      nextRange: AppliedRange,
-      nextDecision: string,
-      nextSearch: string,
-    ) => {
+    async (input: QueryInput, nextPage: number, nextPageSize: number) => {
+      const range = resolveRange(input);
       setLoading(true);
       setError('');
       try {
         const res = await listAudit({
-          q: nextSearch || undefined,
-          decision: nextDecision || undefined,
-          from: nextRange.from,
-          to: nextRange.to,
+          q: input.search || undefined,
+          route_id: input.routeId || undefined,
+          decision: input.decision || undefined,
+          kind: input.kind === 'all' ? undefined : input.kind,
+          http_status: input.status || undefined,
+          from: range.from,
+          to: range.to,
           limit: nextPageSize,
           offset: (nextPage - 1) * nextPageSize,
         });
-        setRows((res.items ?? []) as AuditRow[]);
+        setRows((res.items ?? []) as GatewayAudit[]);
         setHasMore(Boolean(res.has_more));
+        setServerTotal(typeof res.total === 'number' ? res.total : null);
+        setServerKindCounts(res.kind_counts ?? null);
         setPage(nextPage);
         setPageSize(nextPageSize);
-        setRange(nextRange);
-        setSearch(nextSearch);
-      } catch (err) {
+        setSearch(input.search);
+        setDecision(input.decision);
+        setStatus(input.status);
+        setKind(input.kind);
+        setRangeKey(input.rangeKey);
+        setCustomRange(
+          input.custom
+            ? { ...input.custom, label: range.label, custom: true }
+            : null,
+        );
+        setScope(input.scope ?? '');
+        setRouteId(input.routeId ?? '');
+        setRouteLabel(input.routeLabel ?? '');
+        history.replace({
+          pathname: '/gateway/requests',
+          search: buildQueryString(input, nextPage, nextPageSize),
+        });
+      } catch (err: unknown) {
         setRows([]);
         setHasMore(false);
-        setError(apiErrorText(err, '加载失败'));
+        setServerTotal(null);
+        setServerKindCounts(null);
+        setError(
+          apiErrorText(
+            err,
+            intl.formatMessage({
+              id: 'pages.gateway.requests.loadFailed',
+              defaultMessage: '加载失败',
+            }),
+          ),
+        );
       } finally {
         setLoading(false);
       }
     },
-    [],
+    [intl],
   );
 
+  const booted = useRef(false);
   useEffect(() => {
-    void runQuery(1, DEFAULT_PAGE_SIZE, presetRange('24h'), '', '');
-  }, [runQuery]);
+    if (booted.current) return;
+    booted.current = true;
+    void runQuery(boot.input, boot.page, boot.pageSize);
+  }, [boot, runQuery]);
 
-  // 服务端搜索：输入停顿后按 q 重新查询，不再只过滤当前页。
+  // 服务端搜索：输入停顿后按 q 重新查询；搜索词变化后不再保留跳转 scope。
   useEffect(() => {
     const next = searchDraft.trim();
     if (next === search) return;
     const timer = window.setTimeout(() => {
-      void runQuery(1, pageSize, range, decision, next);
+      setSearch(next);
+      void runQuery(currentInput({ search: next, scope: '' }), 1, pageSize);
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [searchDraft, search, pageSize, range, decision, runQuery]);
+  }, [searchDraft, search, pageSize, currentInput, runQuery]);
 
   const refresh = () => {
-    void runQuery(page, pageSize, range, decision, search);
+    void runQuery(currentInput(), page, pageSize);
   };
 
   const changeRange = (value: RangeKey) => {
-    const next = presetRange(value);
     setRangeKey(value);
     setCustomRange(null);
     setLocateValue(null);
-    void runQuery(1, pageSize, next, decision, search);
+    void runQuery(
+      currentInput({ rangeKey: value, custom: undefined }),
+      1,
+      pageSize,
+    );
   };
 
   const changeDecision = (value: string) => {
     setDecision(value);
-    void runQuery(1, pageSize, range, value, search);
+    void runQuery(currentInput({ decision: value }), 1, pageSize);
+  };
+
+  const changeStatus = (value: string) => {
+    setStatus(value);
+    void runQuery(currentInput({ status: value }), 1, pageSize);
+  };
+
+  const changeKind = (value: KindFilter) => {
+    setKind(value);
+    void runQuery(currentInput({ kind: value }), 1, pageSize);
+  };
+
+  const clearScope = () => {
+    setScope('');
+    setSearch('');
+    setSearchDraft('');
+    void runQuery(currentInput({ search: '', scope: '' }), 1, pageSize);
+  };
+
+  const clearRoute = () => {
+    setRouteId('');
+    setRouteLabel('');
+    void runQuery(currentInput({ routeId: '', routeLabel: '' }), 1, pageSize);
   };
 
   const locate = (value: Dayjs | null) => {
     setLocateValue(value);
     if (!value) return;
-    const next: AppliedRange = {
-      label: `${value.format('YYYY-MM-DD HH:mm')} 前后 1 小时`,
+    const custom = {
       from: new Date(value.valueOf() - HOUR_MS).toISOString(),
       to: new Date(value.valueOf() + HOUR_MS).toISOString(),
     };
-    setCustomRange(next);
-    void runQuery(1, pageSize, next, decision, search);
+    setCustomRange({
+      ...custom,
+      label: formatRangeLabel(custom.from, custom.to),
+      custom: true,
+    });
+    void runQuery(currentInput({ custom }), 1, pageSize);
   };
 
-  const changePage = (nextPage: number, nextPageSize: number) => {
-    if (nextPageSize !== pageSize) {
-      void runQuery(1, nextPageSize, range, decision, search);
+  const changePage = (nextPage: number, nextSize: number) => {
+    if (nextSize !== pageSize) {
+      void runQuery(currentInput(), 1, nextSize);
       return;
     }
     if (nextPage > MAX_PAGE) {
-      message.warning('最多浏览前 200 页，请缩小时间范围或增加筛选');
+      message.warning(
+        intl.formatMessage({
+          id: 'pages.gateway.requests.pageLimitReached',
+          defaultMessage: '最多浏览前 200 页，请缩小时间范围或增加筛选',
+        }),
+      );
       return;
     }
     if (nextPage < 1) return;
-    void runQuery(nextPage, nextPageSize, range, decision, search);
+    void runQuery(currentInput(), nextPage, nextSize);
   };
 
-  const exportJSON = () => {
-    if (rows.length === 0) {
-      message.warning('当前页没有可导出的请求记录');
+  const searchByRequestId = (row: GatewayAudit, requestId: string) => {
+    setDetail(null);
+    const at = new Date(row.occurred_at).getTime();
+    if (Number.isNaN(at)) {
+      setSearch(requestId);
+      setSearchDraft(requestId);
+      setScope('');
+      void runQuery(
+        currentInput({ search: requestId, scope: '' }),
+        1,
+        pageSize,
+      );
       return;
     }
-    const blob = new Blob([JSON.stringify(rows, null, 2)], {
-      type: 'application/json',
+    const custom = {
+      from: new Date(at - HOUR_MS).toISOString(),
+      to: new Date(at + HOUR_MS).toISOString(),
+    };
+    setLocateValue(dayjs(at));
+    setCustomRange({
+      ...custom,
+      label: formatRangeLabel(custom.from, custom.to),
+      custom: true,
     });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `gateway-requests-page${page}-${dayjs().format('YYYYMMDD-HHmmss')}.json`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
+    setSearch(requestId);
+    setSearchDraft(requestId);
+    setDecision('');
+    setStatus('');
+    setKind('all');
+    setScope('');
+    void runQuery(
+      {
+        search: requestId,
+        decision: '',
+        status: '',
+        kind: 'all',
+        rangeKey,
+        custom,
+        scope: '',
+      },
+      1,
+      pageSize,
+    );
   };
 
-  const longRange = range.to
-    ? new Date(range.to).getTime() - new Date(range.from ?? 0).getTime() >
-      48 * HOUR_MS
-    : rangeKey === '7d';
+  // 类型与 HTTP 状态已由服务端过滤；当前页即当前视图。
+  const visibleRows = rows;
 
-  const columns: TableColumnsType<AuditRow> = [
+  const kindCounts = useMemo<Record<KindFilter, number | null>>(() => {
+    if (!serverKindCounts) {
+      return {
+        all: null,
+        request: null,
+        management: null,
+        body_read: null,
+        other: null,
+      };
+    }
+    const request = serverKindCounts.request ?? 0;
+    const management = serverKindCounts.management ?? 0;
+    const bodyRead = serverKindCounts.body_read ?? 0;
+    const other = serverKindCounts.other ?? 0;
+    return {
+      all: request + management + bodyRead + other,
+      request,
+      management,
+      body_read: bodyRead,
+      other,
+    };
+  }, [serverKindCounts]);
+
+  const kindLabel = (label: string, count: number | null) =>
+    count == null ? label : `${label} ${count}`;
+
+  const kindOptions = [
     {
-      title: '时间',
+      value: 'request',
+      label: kindLabel(recordKindLabel('request'), kindCounts.request),
+    },
+    {
+      value: 'all',
+      label:
+        kindCounts.all == null
+          ? intl.formatMessage({
+              id: 'pages.gateway.requests.kind.allPlain',
+              defaultMessage: '全部记录',
+            })
+          : intl.formatMessage(
+              {
+                id: 'pages.gateway.requests.kind.all',
+                defaultMessage: '全部记录 {count}',
+              },
+              { count: kindCounts.all },
+            ),
+    },
+    {
+      value: 'management',
+      label: kindLabel(recordKindLabel('management'), kindCounts.management),
+    },
+    {
+      value: 'body_read',
+      label: kindLabel(recordKindLabel('body_read'), kindCounts.body_read),
+    },
+    ...(kindCounts.other == null || kindCounts.other > 0 || kind === 'other'
+      ? [
+          {
+            value: 'other',
+            label: kindLabel(recordKindLabel('other'), kindCounts.other),
+          },
+        ]
+      : []),
+  ];
+
+  const exportView = async () => {
+    if (serverTotal === 0) {
+      message.warning(
+        intl.formatMessage({
+          id: 'pages.gateway.requests.noExportData',
+          defaultMessage: '当前筛选范围没有可导出的记录',
+        }),
+      );
+      return;
+    }
+    try {
+      const range = resolveRange(currentInput());
+      const { blob, truncated } = await exportGatewayAudit({
+        q: search || undefined,
+        route_id: routeId || undefined,
+        decision: decision || undefined,
+        kind: kind === 'all' ? undefined : kind,
+        http_status: status || undefined,
+        from: range.from,
+        to: range.to,
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `gateway-audit-${kind}-${dayjs().format('YYYYMMDD-HHmmss')}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      if (truncated) {
+        message.warning(
+          intl.formatMessage({
+            id: 'pages.gateway.requests.exportTruncated',
+            defaultMessage:
+              '导出达到 10000 行上限，已截断；请缩小时间范围或筛选',
+          }),
+        );
+      }
+    } catch (err: unknown) {
+      message.error(
+        apiErrorText(
+          err,
+          intl.formatMessage({
+            id: 'pages.gateway.requests.exportFailed',
+            defaultMessage: '导出失败',
+          }),
+        ),
+      );
+    }
+  };
+
+  const rangePreset =
+    RANGE_PRESETS.find((item) => item.value === rangeKey) ?? RANGE_PRESETS[1];
+  const rangeLabel =
+    customRange?.from && customRange.to
+      ? formatRangeLabel(customRange.from, customRange.to)
+      : intl.formatMessage({
+          id: rangePreset.labelId,
+          defaultMessage: rangePreset.label,
+        });
+
+  const longRange =
+    customRange?.from && customRange.to
+      ? new Date(customRange.to).getTime() -
+          new Date(customRange.from).getTime() >
+        48 * HOUR_MS
+      : rangeKey === '7d';
+
+  const kindColumn: TableColumnsType<GatewayAudit> =
+    kind !== 'request'
+      ? [
+          {
+            title: intl.formatMessage({
+              id: 'pages.gateway.requests.col.recordKind',
+              defaultMessage: '类型',
+            }),
+            key: 'kind',
+            width: 128,
+            render: (_, row) => {
+              const rowKind = recordKind(row);
+              return (
+                <div>
+                  <Tag>{recordKindLabel(rowKind)}</Tag>
+                  {rowKind !== 'request' && row.action ? (
+                    <div className={styles.muted}>
+                      {actionLabel(row.action)}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            },
+          },
+        ]
+      : [];
+
+  const columns: TableColumnsType<GatewayAudit> = [
+    {
+      title: intl.formatMessage({
+        id: 'pages.gateway.requests.col.time',
+        defaultMessage: '时间',
+      }),
       dataIndex: 'occurred_at',
       width: 120,
       render: (value?: string) => (
-        <span className={styles.num}>
-          {formatTimeBySpan(value, longRange)}
-        </span>
+        <span className={styles.num}>{formatTimeBySpan(value, longRange)}</span>
       ),
     },
+    ...kindColumn,
     {
-      title: '应用 / Key',
+      title: intl.formatMessage({
+        id: 'pages.gateway.requests.col.appKey',
+        defaultMessage: '应用 / Key',
+      }),
       key: 'app',
-      render: (_, row) => (
-        <div>
-          <div style={{ fontWeight: 600 }}>{row.app_id || '—'}</div>
-          <div className={`${styles.mono} ${styles.muted}`}>{row.event_id}</div>
-        </div>
-      ),
-    },
-    {
-      title: '模型',
-      dataIndex: 'model',
-      render: (value?: string) => value || '—',
-    },
-    {
-      title: '决策',
-      dataIndex: 'decision',
-      width: 90,
-      render: (value?: string) => <DecisionTag decision={value} />,
-    },
-    {
-      title: '命中规则',
-      key: 'findings',
       render: (_, row) => {
-        const labels = findingLabels(row.findings);
-        return labels.length > 0 ? (
-          <span className={styles.mono}>{labels.join(', ')}</span>
-        ) : (
-          '—'
+        const isRequest = recordKind(row) === 'request';
+        const identity = row.app_id || row.key_id;
+        const id = row.request_id || row.event_id;
+        return (
+          <div>
+            <div style={{ fontWeight: 600 }}>
+              {identity ||
+                (isRequest
+                  ? intl.formatMessage({
+                      id: 'pages.gateway.requests.detail.unreported',
+                      defaultMessage: '未上报',
+                    })
+                  : '—')}
+            </div>
+            <Tooltip title={id}>
+              <span
+                onClick={(event) => event.stopPropagation()}
+                style={{ display: 'inline-flex' }}
+              >
+                <Typography.Text
+                  type="secondary"
+                  className={styles.mono}
+                  copyable={{
+                    text: id,
+                    tooltips: ['复制 Request ID', '已复制'],
+                  }}
+                >
+                  {shortID(id)}
+                </Typography.Text>
+              </span>
+            </Tooltip>
+          </div>
         );
       },
     },
     {
-      title: '状态码',
+      title: intl.formatMessage({
+        id: 'pages.gateway.requests.col.modelProtocol',
+        defaultMessage: '模型 / 协议',
+      }),
+      key: 'model',
+      render: (_, row) => {
+        const isRequest = recordKind(row) === 'request';
+        return (
+          <div>
+            <div>
+              {row.model ||
+                (isRequest
+                  ? intl.formatMessage({
+                      id: 'pages.gateway.requests.detail.unreported',
+                      defaultMessage: '未上报',
+                    })
+                  : '—')}
+            </div>
+            {row.protocol ? (
+              <div className={styles.muted}>{row.protocol}</div>
+            ) : null}
+          </div>
+        );
+      },
+    },
+    {
+      title: intl.formatMessage({
+        id: 'pages.gateway.requests.col.httpResult',
+        defaultMessage: 'HTTP 结果',
+      }),
       dataIndex: 'http_status',
-      width: 90,
-      render: (value?: number) => (
-        <StatusTag status={value == null ? undefined : String(value)} />
-      ),
-    },
-    {
-      title: '总延迟',
-      dataIndex: 'latency_ms',
       width: 100,
-      render: (value?: number) => (
-        <span className={styles.num}>{formatDuration(value)}</span>
+      render: (value: number | undefined, row) =>
+        value == null ? (
+          <Typography.Text type="secondary">
+            {recordKind(row) === 'request'
+              ? intl.formatMessage({
+                  id: 'pages.gateway.requests.detail.httpUnrecorded',
+                  defaultMessage: '未记录',
+                })
+              : '—'}
+          </Typography.Text>
+        ) : (
+          <StatusTag status={String(value)} />
+        ),
+    },
+    {
+      title: intl.formatMessage({
+        id: 'pages.gateway.requests.col.decision',
+        defaultMessage: '安全决策',
+      }),
+      dataIndex: 'decision',
+      width: 150,
+      render: (value: string | undefined, row) => {
+        const labels = findingLabels(row.findings);
+        return (
+          <div>
+            <DecisionTag decision={value} />
+            {labels.length > 0 ? (
+              <Typography.Text
+                type="secondary"
+                className={styles.mono}
+                ellipsis={{ tooltip: labels.join('、') }}
+                style={{ maxWidth: 136, marginTop: 2 }}
+              >
+                {labels.slice(0, 2).join('、')}
+                {labels.length > 2 ? ` +${labels.length - 2}` : ''}
+              </Typography.Text>
+            ) : null}
+          </div>
+        );
+      },
+    },
+    {
+      title: intl.formatMessage({
+        id: 'pages.gateway.requests.col.latency',
+        defaultMessage: '耗时',
+      }),
+      dataIndex: 'latency_ms',
+      width: 108,
+      render: (value: number | undefined, row) => (
+        <div>
+          <div className={styles.num}>{formatDuration(value)}</div>
+          {recordKind(row) === 'request' && row.stream ? (
+            <div className={styles.muted}>
+              TTFT{' '}
+              {row.ttft_ms
+                ? formatDuration(row.ttft_ms)
+                : intl.formatMessage({
+                    id: 'pages.gateway.requests.detail.unreported',
+                    defaultMessage: '未上报',
+                  })}
+            </div>
+          ) : null}
+        </div>
       ),
     },
     {
-      title: 'TTFT',
-      dataIndex: 'ttft_ms',
-      width: 90,
-      render: (value?: number) => (
-        <span className={styles.num}>
-          {value ? formatDuration(value) : '—'}
-        </span>
-      ),
-    },
-    {
-      title: '流式',
-      dataIndex: 'stream',
-      width: 70,
-      render: (value?: boolean) => (value ? '是' : '否'),
-    },
-    {
-      title: '协议',
-      dataIndex: 'protocol',
-      width: 90,
-      render: (value?: string) => value || '—',
-    },
-    {
-      title: '操作',
+      title: intl.formatMessage({
+        id: 'pages.gateway.requests.detail',
+        defaultMessage: '详情',
+      }),
       key: 'action',
-      width: 80,
+      width: 70,
       render: (_, row) => (
         <Button
           type="link"
@@ -426,7 +743,10 @@ export default function GatewayRequestsPage() {
             setDetail(row);
           }}
         >
-          详情
+          {intl.formatMessage({
+            id: 'pages.gateway.requests.detail',
+            defaultMessage: '详情',
+          })}
         </Button>
       ),
     },
@@ -434,31 +754,59 @@ export default function GatewayRequestsPage() {
 
   const emptyText = search.trim() ? (
     <EmptyState
-      title="没有匹配的请求"
-      description="服务端按 event id / 应用 / 模型 / Key 搜索，调整关键词后重试。"
+      title={intl.formatMessage({
+        id: 'pages.gateway.requests.emptySearchTitle',
+        defaultMessage: '没有匹配的请求',
+      })}
+      description={intl.formatMessage({
+        id: 'pages.gateway.requests.emptySearchDescription',
+        defaultMessage:
+          '服务端按 event id / 应用 / 模型 / Key 搜索，调整关键词后重试。',
+      })}
       icon={<ProfileOutlined />}
     />
   ) : (
     <EmptyState
-      title="暂无请求记录"
-      description="当前时间范围内没有经过 Gateway 的请求。"
+      title={intl.formatMessage({
+        id: 'pages.gateway.requests.emptyTitle',
+        defaultMessage: '当前筛选范围没有记录',
+      })}
+      description={intl.formatMessage({
+        id: 'pages.gateway.requests.emptyDescription',
+        defaultMessage: '调整时间范围、搜索或筛选条件后重试。',
+      })}
       icon={<ProfileOutlined />}
     />
   );
 
   const timeRangeValue = customRange ? undefined : rangeKey;
+  const scopeVisible = Boolean(scope);
+  const routeVisible = Boolean(routeId);
   const truncatedNote = hasMore
     ? page >= MAX_PAGE
-      ? '已达 200 页上限，请缩小范围'
-      : '结果可能被截断，请缩小范围或增加筛选'
+      ? intl.formatMessage({
+          id: 'pages.gateway.requests.truncatedPageLimit',
+          defaultMessage: '已达 200 页上限，请缩小范围',
+        })
+      : intl.formatMessage({
+          id: 'pages.gateway.requests.truncatedHint',
+          defaultMessage: '结果可能被截断，请缩小范围或增加筛选',
+        })
     : null;
 
   return (
     <div className={styles.page}>
       <PageHeader
         icon={<ProfileOutlined />}
-        title="请求记录"
-        description="只记录实际经过 Gateway 的请求与安全决策；不包含端点 Agent 的本地观测。"
+        title={intl.formatMessage({
+          id: 'pages.gateway.requests.title',
+          defaultMessage: '请求记录',
+        })}
+        description={intl.formatMessage({
+          id: 'pages.gateway.requests.description',
+          defaultMessage:
+            '只记录实际经过 Gateway 的请求与安全决策；不包含端点 Agent 的本地观测。',
+        })}
         actions={
           <>
             <Button
@@ -466,87 +814,282 @@ export default function GatewayRequestsPage() {
               onClick={refresh}
               loading={loading}
             >
-              刷新
+              {intl.formatMessage({
+                id: 'pages.gateway.requests.refresh',
+                defaultMessage: '刷新',
+              })}
             </Button>
-            <Button onClick={exportJSON}>导出当前页</Button>
+            <Button onClick={exportView}>
+              {serverTotal == null
+                ? intl.formatMessage({
+                    id: 'pages.gateway.requests.exportCsv',
+                    defaultMessage: '导出筛选结果（CSV）',
+                  })
+                : intl.formatMessage(
+                    {
+                      id: 'pages.gateway.requests.exportView',
+                      defaultMessage: '导出筛选结果（{count} 条）',
+                    },
+                    { count: serverTotal },
+                  )}
+            </Button>
           </>
         }
       />
 
+      <Flex align="center" justify="space-between" gap={12} wrap>
+        <Space size={6} wrap>
+          <Segmented
+            value={kind}
+            options={kindOptions}
+            onChange={(value) => changeKind(value as KindFilter)}
+          />
+          <Tooltip
+            title={intl.formatMessage({
+              id: 'pages.gateway.requests.kindFilterHelp',
+              defaultMessage:
+                '记录类型与 HTTP 状态由服务端过滤；分页、类型计数与导出都按当前完整筛选范围计算。',
+            })}
+          >
+            <QuestionCircleOutlined
+              style={{ color: token.colorTextTertiary }}
+            />
+          </Tooltip>
+        </Space>
+        <Space size={4} wrap>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {intl.formatMessage({
+              id: 'pages.gateway.requests.managementHint',
+              defaultMessage: '管理与正文读取事件也可在',
+            })}
+          </Typography.Text>
+          <Button
+            type="link"
+            size="small"
+            style={{ padding: 0, height: 'auto' }}
+            onClick={() => history.push('/system/audit')}
+          >
+            {intl.formatMessage({
+              id: 'pages.gateway.requests.openAudit',
+              defaultMessage: '审计日志',
+            })}
+          </Button>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {intl.formatMessage({
+              id: 'pages.gateway.requests.managementHintSuffix',
+              defaultMessage: '中查询。',
+            })}
+          </Typography.Text>
+        </Space>
+      </Flex>
+
       <div className={styles.toolbar}>
         <Select
           value={timeRangeValue}
-          placeholder={customRange ? '自定义时间范围' : undefined}
-          options={PRESETS.map(({ value, label }) => ({ value, label }))}
+          placeholder={
+            customRange
+              ? intl.formatMessage({
+                  id: 'pages.gateway.requests.customRange',
+                  defaultMessage: '自定义时间范围',
+                })
+              : undefined
+          }
+          options={RANGE_PRESETS.map(({ value, labelId, label }) => ({
+            value,
+            label: intl.formatMessage({ id: labelId, defaultMessage: label }),
+          }))}
           style={{ width: 150 }}
           onChange={changeRange}
         />
         <Select
           value={decision}
-          options={DECISION_OPTIONS}
-          style={{ width: 150 }}
+          options={decisionOptions}
+          style={{ width: 140 }}
           onChange={changeDecision}
         />
+        <Space size={4}>
+          <Select
+            showSearch={{ optionFilterProp: 'label' }}
+            value={status}
+            options={statusOptions}
+            style={{ width: 150 }}
+            onChange={changeStatus}
+          />
+          <Tooltip
+            title={intl.formatMessage({
+              id: 'pages.gateway.requests.statusFilterHelp',
+              defaultMessage:
+                'HTTP 状态筛选只作用于当前已加载的记录；服务端尚未提供状态查询参数。',
+            })}
+          >
+            <QuestionCircleOutlined
+              style={{ color: token.colorTextTertiary }}
+            />
+          </Tooltip>
+        </Space>
         <Input
           allowClear
           prefix={<SearchOutlined style={{ color: token.colorTextTertiary }} />}
-          placeholder="搜索 event id / 应用 / 模型 / Key"
+          placeholder={intl.formatMessage({
+            id: 'pages.gateway.requests.searchPlaceholder',
+            defaultMessage: '搜索 Request ID / Key / 应用 / 模型',
+          })}
           value={searchDraft}
           onChange={(event) => setSearchDraft(event.target.value)}
           onPressEnter={() => {
             const next = searchDraft.trim();
-            if (next !== search) void runQuery(1, pageSize, range, decision, next);
+            if (next !== search) {
+              setSearch(next);
+              void runQuery(
+                currentInput({ search: next, scope: '' }),
+                1,
+                pageSize,
+              );
+            }
           }}
-          style={{ width: 260 }}
+          style={{ width: 280 }}
         />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span style={{ fontSize: 12, color: token.colorTextTertiary }}>
-            定位时间
-          </span>
+        <Space size={6}>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {intl.formatMessage({
+              id: 'pages.gateway.requests.locateTime',
+              defaultMessage: '定位时间',
+            })}
+          </Typography.Text>
           <DatePicker
             showTime={{ format: 'HH:mm' }}
             format="YYYY-MM-DD HH:mm"
             value={locateValue}
             onChange={locate}
-            placeholder="选择时刻"
+            placeholder={intl.formatMessage({
+              id: 'pages.gateway.requests.selectMoment',
+              defaultMessage: '选择时刻',
+            })}
             style={{ width: 190 }}
           />
-        </div>
+        </Space>
       </div>
 
       {error ? (
         <Alert
           type="error"
           showIcon
-          title="请求记录加载失败"
+          title={intl.formatMessage({
+            id: 'pages.gateway.requests.loadFailedTitle',
+            defaultMessage: '请求记录加载失败',
+          })}
           description={error}
           action={<Button onClick={refresh}>重试</Button>}
         />
       ) : null}
 
       <div className={styles.queryNote}>
-        <span>查询 {range.label}</span>
+        <span>
+          {intl.formatMessage(
+            {
+              id: 'pages.gateway.requests.queryRange',
+              defaultMessage: '查询 {range}',
+            },
+            { range: rangeLabel },
+          )}
+        </span>
         {search ? (
           <>
             <span>|</span>
-            <span>搜索 q={search}</span>
+            <span>
+              {intl.formatMessage(
+                {
+                  id: 'pages.gateway.requests.querySearch',
+                  defaultMessage: '搜索 q={query}',
+                },
+                { query: search },
+              )}
+            </span>
           </>
         ) : null}
+        {routeVisible ? (
+          <Tag
+            color="blue"
+            closable
+            onClose={(event) => {
+              event.preventDefault();
+              clearRoute();
+            }}
+          >
+            {intl.formatMessage({
+              id: 'pages.gateway.requests.scope.route',
+              defaultMessage: '按路由筛选',
+            })}
+            : {routeLabel || routeId}
+          </Tag>
+        ) : null}
+        {scopeVisible ? (
+          <Tag
+            color="blue"
+            closable
+            onClose={(event) => {
+              event.preventDefault();
+              clearScope();
+            }}
+          >
+            {scope === 'app'
+              ? intl.formatMessage({
+                  id: 'pages.gateway.requests.scope.app',
+                  defaultMessage: '按应用筛选',
+                })
+              : intl.formatMessage({
+                  id: 'pages.gateway.requests.scope.key',
+                  defaultMessage: '按 Key 筛选',
+                })}
+            : {search}
+          </Tag>
+        ) : null}
         <span>|</span>
-        <span>已加载 {rows.length} 条</span>
+        <span>
+          {serverTotal == null
+            ? intl.formatMessage(
+                {
+                  id: 'pages.gateway.requests.loadedCount',
+                  defaultMessage: '已加载 {count} 条',
+                },
+                { count: rows.length },
+              )
+            : intl.formatMessage(
+                {
+                  id: 'pages.gateway.requests.filteredCount',
+                  defaultMessage: '筛选结果 {count} 条',
+                },
+                { count: serverTotal },
+              )}
+        </span>
         <span>|</span>
-        <span>{hasMore ? '还有更多' : '已到末尾'}</span>
+        <span>
+          {hasMore
+            ? intl.formatMessage({
+                id: 'pages.gateway.requests.moreAvailable',
+                defaultMessage: '还有更多',
+              })
+            : intl.formatMessage({
+                id: 'pages.gateway.requests.reachedEnd',
+                defaultMessage: '已到末尾',
+              })}
+        </span>
         {truncatedNote ? <Tag color="orange">{truncatedNote}</Tag> : null}
         <span className={styles.spacer} />
-        <span>导出仅包含当前已加载页；审计元数据按平台配置保留</span>
+        <span>
+          {intl.formatMessage({
+            id: 'pages.gateway.requests.exportNote',
+            defaultMessage: '导出由服务端按当前筛选条件生成，最多 10000 行',
+          })}
+        </span>
       </div>
 
       <SectionCard noPadding>
-        <Table<AuditRow>
+        <Table<GatewayAudit>
           rowKey="event_id"
           size="medium"
           loading={loading}
-          dataSource={rows}
+          dataSource={visibleRows}
           columns={columns}
           pagination={false}
           scroll={{ x: 'max-content' }}
@@ -558,7 +1101,13 @@ export default function GatewayRequestsPage() {
         />
         <div className={styles.pager}>
           <span className={styles.pagerTotal}>
-            已加载 {rows.length} 条 · 点击一行查看检测详情
+            {intl.formatMessage(
+              {
+                id: 'pages.gateway.requests.pagerTotal',
+                defaultMessage: '共 {count} 条 · 点击一行查看请求详情',
+              },
+              { count: serverTotal ?? rows.length },
+            )}
           </span>
           <Pagination
             disabled={loading}
@@ -568,275 +1117,27 @@ export default function GatewayRequestsPage() {
             showQuickJumper
             showSizeChanger
             size="small"
-            total={MAX_PAGE * pageSize}
+            total={serverTotal ?? MAX_PAGE * pageSize}
             onChange={(nextPage, nextSize) => changePage(nextPage, nextSize)}
           />
         </div>
         <div className={styles.pagerNote}>
-          总数未知，分页按 offset 直接请求；最多浏览前 200
-          页，更早数据请缩小时间范围或按 event id 精确查询。
+          {intl.formatMessage({
+            id: 'pages.gateway.requests.pagerNote',
+            defaultMessage:
+              '分页、类型计数与总数按当前筛选条件的服务端范围计算；导出生成同一范围的 CSV，最多 10000 行。',
+          })}
         </div>
       </SectionCard>
 
-      <Drawer
-        title={
-          <div>
-            <div style={{ fontSize: 16, fontWeight: 600 }}>请求详情</div>
-            <div
-              className={styles.mono}
-              style={{ color: token.colorTextTertiary, marginTop: 2 }}
-            >
-              {detail?.request_id || detail?.event_id || '—'}
-            </div>
-          </div>
-        }
-        open={detail !== null}
+      <RequestDetailDrawer
+        record={detail}
         onClose={() => setDetail(null)}
-        size={760}
-        destroyOnHidden
-      >
-        {detail ? (
-          <>
-            <div style={{ marginBottom: 22 }}>
-              <Typography.Text
-                strong
-                style={{ display: 'block', marginBottom: 10 }}
-              >
-                概览
-              </Typography.Text>
-              <Descriptions
-                column={1}
-                size="small"
-                colon={false}
-                styles={{
-                  label: { width: 132, color: token.colorTextTertiary },
-                }}
-                items={[
-                  { key: 'app', label: '应用', children: detail.app_id || '—' },
-                  {
-                    key: 'model',
-                    label: '模型',
-                    children: detail.model || '—',
-                  },
-                  {
-                    key: 'decision',
-                    label: '决策',
-                    children: <DecisionTag decision={detail.decision} />,
-                  },
-                  {
-                    key: 'findings',
-                    label: '命中规则',
-                    children: (
-                      <span className={styles.mono}>
-                        {findingLabels(detail.findings).join(', ') || '—'}
-                      </span>
-                    ),
-                  },
-                  {
-                    key: 'http_status',
-                    label: '状态码',
-                    children: (
-                      <StatusTag
-                        status={
-                          detail.http_status == null
-                            ? undefined
-                            : String(detail.http_status)
-                        }
-                      />
-                    ),
-                  },
-                  {
-                    key: 'latency',
-                    label: '总延迟 / TTFT',
-                    children: `${formatDuration(detail.latency_ms)} / ${formatDuration(detail.ttft_ms)}`,
-                  },
-                  {
-                    key: 'stream',
-                    label: '流式',
-                    children: detail.stream ? '是' : '否',
-                  },
-                  {
-                    key: 'protocol',
-                    label: '协议',
-                    children: detail.protocol || '—',
-                  },
-                  {
-                    key: 'occurred_at',
-                    label: '时间',
-                    children: formatDateTime(detail.occurred_at),
-                  },
-                ]}
-              />
-            </div>
-            <div style={{ marginBottom: 22 }}>
-              <Typography.Text
-                strong
-                style={{ display: 'block', marginBottom: 10 }}
-              >
-                检测详情
-              </Typography.Text>
-              {detail.findings && detail.findings.length > 0 ? (
-                detail.findings.map((finding) => (
-                  <div
-                    key={
-                      [
-                        finding.rule_id,
-                        finding.detector,
-                        finding.field_path,
-                        finding.action,
-                      ]
-                        .filter(Boolean)
-                        .join('|') || 'finding'
-                    }
-                    style={{
-                      border: `1px solid ${token.colorSplit}`,
-                      borderRadius: token.borderRadius,
-                      padding: '10px 12px',
-                      marginBottom: 8,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                      }}
-                    >
-                      <span className={styles.mono}>
-                        {finding.rule_id || finding.detector || '—'}
-                      </span>
-                      <Tag color={findingActionColor(finding.action)}>
-                        {finding.action || '—'}
-                      </Tag>
-                    </div>
-                    <div className={styles.muted} style={{ marginTop: 4 }}>
-                      {finding.field_path || '—'}
-                      {finding.count != null
-                        ? ` · 命中 ${finding.count} 处`
-                        : ''}
-                    </div>
-                  </div>
-                ))
-              ) : (
-                <Typography.Text type="secondary">无命中规则</Typography.Text>
-              )}
-            </div>
-            <div>
-              <Typography.Text
-                strong
-                style={{ display: 'block', marginBottom: 10 }}
-              >
-                原始请求与响应
-              </Typography.Text>
-              {rawLogLoading ? (
-                <Typography.Text type="secondary">加载中…</Typography.Text>
-              ) : rawLogError ? (
-                <Alert
-                  type={rawLogError.forbidden ? 'warning' : 'error'}
-                  showIcon
-                  title={rawLogError.message}
-                  description={
-                    rawLogError.forbidden
-                      ? '原始 Header 与正文属于敏感数据，当前账号没有查看权限。'
-                      : undefined
-                  }
-                  action={
-                    rawLogError.forbidden ? undefined : (
-                      <Button size="small" onClick={retryRawLog}>
-                        重试
-                      </Button>
-                    )
-                  }
-                />
-              ) : rawLog && (rawLog.request || rawLog.response) ? (
-                revealed ? (
-                  <>
-                    {rawLog.truncated ? (
-                      <Tag color="orange" style={{ marginBottom: 8 }}>
-                        正文超过单条上限，已截断
-                      </Tag>
-                    ) : null}
-                    {rawLog.request ? (
-                      <div style={{ marginBottom: 12 }}>
-                        <Typography.Text
-                          type="secondary"
-                          style={{ fontSize: 12 }}
-                        >
-                          请求（原样）
-                        </Typography.Text>
-                        <pre
-                          style={{
-                            margin: '6px 0 0',
-                            padding: 12,
-                            background: token.colorFillQuaternary,
-                            borderRadius: token.borderRadius,
-                            fontSize: 12,
-                            lineHeight: '20px',
-                            whiteSpace: 'pre-wrap',
-                            wordBreak: 'break-all',
-                            maxHeight: 320,
-                            overflow: 'auto',
-                          }}
-                        >
-                          {rawLog.request}
-                        </pre>
-                      </div>
-                    ) : null}
-                    {rawLog.response ? (
-                      <div>
-                        <Typography.Text
-                          type="secondary"
-                          style={{ fontSize: 12 }}
-                        >
-                          响应（原样）
-                        </Typography.Text>
-                        <pre
-                          style={{
-                            margin: '6px 0 0',
-                            padding: 12,
-                            background: token.colorFillQuaternary,
-                            borderRadius: token.borderRadius,
-                            fontSize: 12,
-                            lineHeight: '20px',
-                            whiteSpace: 'pre-wrap',
-                            wordBreak: 'break-all',
-                            maxHeight: 320,
-                            overflow: 'auto',
-                          }}
-                        >
-                          {rawLog.response}
-                        </pre>
-                      </div>
-                    ) : null}
-                  </>
-                ) : (
-                  <Alert
-                    type="warning"
-                    showIcon
-                    title="该记录包含原始 Header 与正文，可能含凭证"
-                    description="确认后将以原文展示；请只在符合数据访问要求的环境中查看。"
-                    action={
-                      <Button
-                        size="small"
-                        type="primary"
-                        onClick={confirmRevealRaw}
-                      >
-                        查看原文
-                      </Button>
-                    }
-                  />
-                )
-              ) : (
-                <Typography.Text type="secondary">
-                  该请求没有原始记录（Gateway 未开启 body
-                  捕获，或记录已过保留期）。
-                </Typography.Text>
-              )}
-            </div>
-          </>
-        ) : null}
-      </Drawer>
+        onOpenRecord={(row) => setDetail(row)}
+        onSearchRequestId={searchByRequestId}
+        onOpenObservability={() => history.push('/gateway/observability')}
+        onOpenAudit={() => history.push('/system/audit')}
+      />
     </div>
   );
 }

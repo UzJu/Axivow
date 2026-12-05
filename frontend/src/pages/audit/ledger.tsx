@@ -5,7 +5,7 @@ import {
   ReloadOutlined,
   SafetyCertificateOutlined,
 } from '@ant-design/icons';
-import { useModel } from '@umijs/max';
+import { useIntl, useModel } from '@umijs/max';
 import {
   Alert,
   App as AntApp,
@@ -44,53 +44,113 @@ import './style.less';
 
 const PAGE_SIZE = 30;
 
-const ledgerOutcomeMeta: Record<string, { label: string; color: string }> = {
-  requested: { label: '已请求', color: 'gold' },
-  approved: { label: '已批准', color: 'blue' },
-  denied: { label: '已拒绝', color: 'red' },
-  dispatched: { label: '已下发', color: 'gold' },
-  acknowledged: { label: '已确认收到', color: 'blue' },
-  executing: { label: '执行中', color: 'processing' },
-  succeeded: { label: '已成功', color: 'green' },
-  partial: { label: '部分成功', color: 'orange' },
-  failed: { label: '失败', color: 'red' },
-  unsupported: { label: '不支持', color: 'red' },
-  expired: { label: '已过期', color: 'orange' },
-  recovered: { label: '已恢复', color: 'cyan' },
-  verified: { label: '已验证', color: 'green' },
+const ledgerOutcomeMeta: Record<
+  string,
+  { id: string; defaultMessage: string; color: string }
+> = {
+  requested: {
+    id: 'pages.audit.ledgerRequested',
+    defaultMessage: '已请求',
+    color: 'gold',
+  },
+  approved: {
+    id: 'pages.audit.ledgerApproved',
+    defaultMessage: '已批准',
+    color: 'blue',
+  },
+  denied: {
+    id: 'pages.audit.ledgerDenied',
+    defaultMessage: '已拒绝',
+    color: 'red',
+  },
+  dispatched: {
+    id: 'pages.audit.ledgerDispatched',
+    defaultMessage: '已下发',
+    color: 'gold',
+  },
+  acknowledged: {
+    id: 'pages.audit.ledgerAcknowledged',
+    defaultMessage: '已确认收到',
+    color: 'blue',
+  },
+  executing: {
+    id: 'pages.audit.ledgerExecuting',
+    defaultMessage: '执行中',
+    color: 'processing',
+  },
+  succeeded: {
+    id: 'pages.audit.ledgerSucceeded',
+    defaultMessage: '已成功',
+    color: 'green',
+  },
+  partial: {
+    id: 'pages.audit.ledgerPartial',
+    defaultMessage: '部分成功',
+    color: 'orange',
+  },
+  failed: {
+    id: 'pages.audit.ledgerFailed',
+    defaultMessage: '失败',
+    color: 'red',
+  },
+  unsupported: {
+    id: 'pages.audit.ledgerUnsupported',
+    defaultMessage: '不支持',
+    color: 'red',
+  },
+  expired: {
+    id: 'pages.audit.ledgerExpired',
+    defaultMessage: '已过期',
+    color: 'orange',
+  },
+  recovered: {
+    id: 'pages.audit.ledgerRecovered',
+    defaultMessage: '已恢复',
+    color: 'cyan',
+  },
+  verified: {
+    id: 'pages.audit.ledgerVerified',
+    defaultMessage: '已验证',
+    color: 'green',
+  },
 };
-
-const outcomeOptions = [
-  { label: '全部结果', value: 'all' },
-  ...Object.entries(ledgerOutcomeMeta).map(([value, meta]) => ({
-    value,
-    label: meta.label,
-  })),
-];
 
 const rangePresets = [
   {
-    label: '近 24 小时',
+    id: 'pages.audit.range24h',
+    defaultMessage: '近 24 小时',
     value: () => [dayjs().subtract(24, 'hour'), dayjs()] as [Dayjs, Dayjs],
   },
   {
-    label: '近 7 天',
+    id: 'pages.audit.range7d',
+    defaultMessage: '近 7 天',
     value: () => [dayjs().subtract(7, 'day'), dayjs()] as [Dayjs, Dayjs],
   },
   {
-    label: '近 30 天',
+    id: 'pages.audit.range30d',
+    defaultMessage: '近 30 天',
     value: () => [dayjs().subtract(30, 'day'), dayjs()] as [Dayjs, Dayjs],
   },
 ];
 
-const outcomeOf = (outcome: string) =>
-  ledgerOutcomeMeta[outcome] ?? { label: outcome, color: 'default' };
+const outcomeOf = (intl: ReturnType<typeof useIntl>, outcome: string) => {
+  const def = ledgerOutcomeMeta[outcome];
+  if (!def) return { label: outcome, color: 'default' };
+  return {
+    label: intl.formatMessage({
+      id: def.id,
+      defaultMessage: def.defaultMessage,
+    }),
+    color: def.color,
+  };
+};
 
 /**
  * 账本事件视图：按 seq 升序读取 append-only 审计链，支持区间链校验和
  * 有界 JSONL 导出。校验只证明链内一致性，外部篡改发现依赖 WORM/签名锚定。
  */
 export default function AuditLedgerView() {
+  const intl = useIntl();
   const { message } = AntApp.useApp();
   const { initialState } = useModel('@@initialState');
   const permissions = initialState?.currentUser?.permissions ?? [];
@@ -141,11 +201,19 @@ export default function AuditLedgerView() {
       setRows([]);
       setHead(undefined);
       setNextCursor(null);
-      setError(messageOf(err, '审计账本加载失败，请稍后重试'));
+      setError(
+        messageOf(
+          err,
+          intl.formatMessage({
+            id: 'pages.audit.ledgerLoadFailedRetry',
+            defaultMessage: '审计账本加载失败，请稍后重试',
+          }),
+        ),
+      );
     } finally {
       if (seq === requestSeq.current) setLoading(false);
     }
-  }, [action, targetType, outcome, since, until]);
+  }, [action, targetType, outcome, since, until, intl]);
 
   useEffect(() => {
     void load();
@@ -170,7 +238,15 @@ export default function AuditLedgerView() {
       setHead(data.chain_head);
       setNextCursor(data.next_cursor ?? null);
     } catch (err) {
-      message.error(messageOf(err, '审计账本加载失败，请稍后重试'));
+      message.error(
+        messageOf(
+          err,
+          intl.formatMessage({
+            id: 'pages.audit.ledgerLoadFailedRetry',
+            defaultMessage: '审计账本加载失败，请稍后重试',
+          }),
+        ),
+      );
     } finally {
       setLoadingMore(false);
     }
@@ -182,7 +258,15 @@ export default function AuditLedgerView() {
       const result = await verifyAuditChain();
       setVerification(result);
     } catch (err) {
-      message.error(messageOf(err, '审计链校验失败，请稍后重试'));
+      message.error(
+        messageOf(
+          err,
+          intl.formatMessage({
+            id: 'pages.audit.verifyFailedRetry',
+            defaultMessage: '审计链校验失败，请稍后重试',
+          }),
+        ),
+      );
     } finally {
       setVerifying(false);
     }
@@ -200,9 +284,22 @@ export default function AuditLedgerView() {
       });
       if (!blob) return;
       downloadBlob(blob, downloadFilename('axivow-audit', 'jsonl'));
-      message.success('审计账本 JSONL 已开始下载');
+      message.success(
+        intl.formatMessage({
+          id: 'pages.audit.exportStarted',
+          defaultMessage: '审计账本 JSONL 已开始下载',
+        }),
+      );
     } catch (err) {
-      message.error(messageOf(err, '审计账本导出失败，请缩小范围后重试'));
+      message.error(
+        messageOf(
+          err,
+          intl.formatMessage({
+            id: 'pages.audit.exportFailed',
+            defaultMessage: '审计账本导出失败，请缩小范围后重试',
+          }),
+        ),
+      );
     } finally {
       setExporting(false);
     }
@@ -227,6 +324,27 @@ export default function AuditLedgerView() {
     until,
   };
 
+  const outcomeOptions = [
+    {
+      label: intl.formatMessage({
+        id: 'pages.audit.outcomeAll',
+        defaultMessage: '全部结果',
+      }),
+      value: 'all',
+    },
+    ...Object.entries(ledgerOutcomeMeta).map(([value, def]) => ({
+      value,
+      label: intl.formatMessage({
+        id: def.id,
+        defaultMessage: def.defaultMessage,
+      }),
+    })),
+  ];
+  const rangePresetList = rangePresets.map(({ id, defaultMessage, value }) => ({
+    label: intl.formatMessage({ id, defaultMessage }),
+    value,
+  }));
+
   const columns: ColumnsType<AuditLedgerEntry> = [
     {
       title: 'seq',
@@ -236,7 +354,10 @@ export default function AuditLedgerView() {
       render: (value: number) => <span className="audit-time">#{value}</span>,
     },
     {
-      title: '时间',
+      title: intl.formatMessage({
+        id: 'pages.audit.colTime',
+        defaultMessage: '时间',
+      }),
       key: 'time',
       width: 175,
       render: (_, record) => (
@@ -249,29 +370,42 @@ export default function AuditLedgerView() {
       ),
     },
     {
-      title: '动作 / 目标',
+      title: intl.formatMessage({
+        id: 'pages.audit.ledgerActionTarget',
+        defaultMessage: '动作 / 目标',
+      }),
       key: 'action',
       render: (_, record) => (
         <div className="audit-action__text">
           <strong>{record.action || '—'}</strong>
           <small>
-            {record.target_type || '平台'}
+            {record.target_type ||
+              intl.formatMessage({
+                id: 'pages.audit.targetPlatform',
+                defaultMessage: '平台',
+              })}
             {record.target_id ? <code>{shortId(record.target_id)}</code> : null}
           </small>
         </div>
       ),
     },
     {
-      title: '结果',
+      title: intl.formatMessage({
+        id: 'pages.audit.colOutcome',
+        defaultMessage: '结果',
+      }),
       key: 'outcome',
       width: 130,
       render: (_, record) => {
-        const meta = outcomeOf(record.outcome);
+        const meta = outcomeOf(intl, record.outcome);
         return <Tag color={meta.color}>{meta.label}</Tag>;
       },
     },
     {
-      title: '来源',
+      title: intl.formatMessage({
+        id: 'pages.audit.ledgerSource',
+        defaultMessage: '来源',
+      }),
       dataIndex: 'source',
       key: 'source',
       width: 110,
@@ -282,12 +416,33 @@ export default function AuditLedgerView() {
       width: 190,
       render: (_, record) => (
         <div className="audit-ledger-hash">
-          <Tooltip title={record.hash || '无'}>
+          <Tooltip
+            title={
+              record.hash ||
+              intl.formatMessage({
+                id: 'pages.audit.none',
+                defaultMessage: '无',
+              })
+            }
+          >
             <code>{record.hash ? shortId(record.hash) : '—'}</code>
           </Tooltip>
-          <Tooltip title={record.prev_hash || '链首'}>
+          <Tooltip
+            title={
+              record.prev_hash ||
+              intl.formatMessage({
+                id: 'pages.audit.chainStart',
+                defaultMessage: '链首',
+              })
+            }
+          >
             <small>
-              {record.prev_hash ? shortId(record.prev_hash) : '链首'}
+              {record.prev_hash
+                ? shortId(record.prev_hash)
+                : intl.formatMessage({
+                    id: 'pages.audit.chainStart',
+                    defaultMessage: '链首',
+                  })}
             </small>
           </Tooltip>
         </div>
@@ -297,15 +452,35 @@ export default function AuditLedgerView() {
 
   const emptyText = (
     <div className="access-empty">
-      <strong>{hasFilters ? '没有匹配的账本事件' : '账本还没有事件'}</strong>
+      <strong>
+        {hasFilters
+          ? intl.formatMessage({
+              id: 'pages.audit.ledgerEmptyNoMatchTitle',
+              defaultMessage: '没有匹配的账本事件',
+            })
+          : intl.formatMessage({
+              id: 'pages.audit.ledgerEmptyTitle',
+              defaultMessage: '账本还没有事件',
+            })}
+      </strong>
       <span>
         {hasFilters
-          ? '调整动作、目标类型、结果或时间范围后重试。'
-          : '安全关键操作会按 seq 追加到组织审计链，这里只读展示。'}
+          ? intl.formatMessage({
+              id: 'pages.audit.ledgerEmptyNoMatchDesc',
+              defaultMessage: '调整动作、目标类型、结果或时间范围后重试。',
+            })
+          : intl.formatMessage({
+              id: 'pages.audit.ledgerEmptyDesc',
+              defaultMessage:
+                '安全关键操作会按 seq 追加到组织审计链，这里只读展示。',
+            })}
       </span>
       {hasFilters ? (
         <Button size="small" onClick={resetFilters}>
-          清除筛选
+          {intl.formatMessage({
+            id: 'pages.audit.clearFilters',
+            defaultMessage: '清除筛选',
+          })}
         </Button>
       ) : null}
     </div>
@@ -315,14 +490,24 @@ export default function AuditLedgerView() {
     <div className="audit-ledger">
       <div className="audit-ledger-meta">
         <span>
-          链头 seq <strong>{head ? head.next_seq - 1 : '—'}</strong>
+          {intl.formatMessage({
+            id: 'pages.audit.chainHeadSeq',
+            defaultMessage: '链头 seq',
+          })}{' '}
+          <strong>{head ? head.next_seq - 1 : '—'}</strong>
         </span>
         <span>
-          最新 hash{' '}
+          {intl.formatMessage({
+            id: 'pages.audit.latestHash',
+            defaultMessage: '最新 hash',
+          })}{' '}
           <code>{head?.last_hash ? shortId(head.last_hash) : '—'}</code>
         </span>
         <span>
-          最近追加{' '}
+          {intl.formatMessage({
+            id: 'pages.audit.recentAppend',
+            defaultMessage: '最近追加',
+          })}{' '}
           {head?.updated_at && dayjs(head.updated_at).year() > 1970
             ? dayjs(head.updated_at).format('YYYY-MM-DD HH:mm:ss')
             : '—'}
@@ -334,15 +519,24 @@ export default function AuditLedgerView() {
           loading={loading}
           onClick={() => void load()}
         >
-          刷新
+          {intl.formatMessage({
+            id: 'pages.audit.refresh',
+            defaultMessage: '刷新',
+          })}
         </Button>
       </div>
 
       <div className="access-toolbar">
         <Input.Search
           allowClear
-          placeholder="动作，如 endpoint 或 endpoint.disable"
-          aria-label="按动作筛选账本事件"
+          placeholder={intl.formatMessage({
+            id: 'pages.audit.actionPlaceholder',
+            defaultMessage: '动作，如 endpoint 或 endpoint.disable',
+          })}
+          aria-label={intl.formatMessage({
+            id: 'pages.audit.filterLedgerByActionAria',
+            defaultMessage: '按动作筛选账本事件',
+          })}
           style={{ width: 260 }}
           value={actionDraft}
           onChange={(event) => {
@@ -353,8 +547,14 @@ export default function AuditLedgerView() {
         />
         <Input.Search
           allowClear
-          placeholder="目标类型，如 endpoint"
-          aria-label="按目标类型筛选账本事件"
+          placeholder={intl.formatMessage({
+            id: 'pages.audit.targetTypePlaceholder',
+            defaultMessage: '目标类型，如 endpoint',
+          })}
+          aria-label={intl.formatMessage({
+            id: 'pages.audit.filterLedgerByTargetAria',
+            defaultMessage: '按目标类型筛选账本事件',
+          })}
           style={{ width: 200 }}
           value={targetTypeDraft}
           onChange={(event) => {
@@ -365,8 +565,14 @@ export default function AuditLedgerView() {
         />
         <Select
           allowClear
-          placeholder="全部结果"
-          aria-label="按结果筛选账本事件"
+          placeholder={intl.formatMessage({
+            id: 'pages.audit.outcomeAll',
+            defaultMessage: '全部结果',
+          })}
+          aria-label={intl.formatMessage({
+            id: 'pages.audit.filterLedgerByOutcomeAria',
+            defaultMessage: '按结果筛选账本事件',
+          })}
           style={{ width: 160 }}
           value={outcome}
           onChange={(value) => setOutcome(value)}
@@ -375,10 +581,22 @@ export default function AuditLedgerView() {
         <DatePicker.RangePicker
           showTime={{ format: 'HH:mm' }}
           format="YYYY-MM-DD HH:mm"
-          presets={rangePresets}
+          presets={rangePresetList}
           allowClear
-          placeholder={['开始时间', '结束时间']}
-          aria-label="按时间范围筛选账本事件"
+          placeholder={[
+            intl.formatMessage({
+              id: 'pages.audit.rangeStart',
+              defaultMessage: '开始时间',
+            }),
+            intl.formatMessage({
+              id: 'pages.audit.rangeEnd',
+              defaultMessage: '结束时间',
+            }),
+          ]}
+          aria-label={intl.formatMessage({
+            id: 'pages.audit.filterLedgerByRangeAria',
+            defaultMessage: '按时间范围筛选账本事件',
+          })}
           style={{ width: 340 }}
           value={range}
           onChange={(dates) => {
@@ -391,7 +609,10 @@ export default function AuditLedgerView() {
         />
         {hasFilters ? (
           <Button type="link" onClick={resetFilters}>
-            清除筛选
+            {intl.formatMessage({
+              id: 'pages.audit.clearFilters',
+              defaultMessage: '清除筛选',
+            })}
           </Button>
         ) : null}
         <div className="audit-ledger-actions">
@@ -401,7 +622,10 @@ export default function AuditLedgerView() {
               loading={verifying}
               onClick={() => void runVerify()}
             >
-              链校验
+              {intl.formatMessage({
+                id: 'pages.audit.verifyChain',
+                defaultMessage: '链校验',
+              })}
             </Button>
           ) : null}
           {canExport ? (
@@ -410,7 +634,10 @@ export default function AuditLedgerView() {
               loading={exporting}
               onClick={() => void runExport()}
             >
-              导出 JSONL
+              {intl.formatMessage({
+                id: 'pages.audit.exportJsonl',
+                defaultMessage: '导出 JSONL',
+              })}
             </Button>
           ) : null}
         </div>
@@ -422,12 +649,18 @@ export default function AuditLedgerView() {
         <Alert
           type="error"
           showIcon
-          title="审计账本加载失败"
+          title={intl.formatMessage({
+            id: 'pages.audit.ledgerLoadFailed',
+            defaultMessage: '审计账本加载失败',
+          })}
           description={error}
           style={{ marginBottom: 16 }}
           action={
             <Button size="small" onClick={() => void load()}>
-              重试
+              {intl.formatMessage({
+                id: 'pages.audit.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
@@ -454,29 +687,44 @@ export default function AuditLedgerView() {
                   items={[
                     {
                       key: 'reason',
-                      label: '原因',
+                      label: intl.formatMessage({
+                        id: 'pages.audit.ledgerReason',
+                        defaultMessage: '原因',
+                      }),
                       children: record.reason_code
                         ? `${record.reason_code}${record.reason ? ` · ${record.reason}` : ''}`
                         : record.reason || '—',
                     },
                     {
                       key: 'request',
-                      label: '请求 ID',
+                      label: intl.formatMessage({
+                        id: 'pages.audit.fieldRequestId',
+                        defaultMessage: '请求 ID',
+                      }),
                       children: record.request_id || '—',
                     },
                     {
                       key: 'command',
-                      label: '命令 ID',
+                      label: intl.formatMessage({
+                        id: 'pages.audit.ledgerCommandId',
+                        defaultMessage: '命令 ID',
+                      }),
                       children: record.command_id || '—',
                     },
                     {
                       key: 'chain',
-                      label: '链 ID',
+                      label: intl.formatMessage({
+                        id: 'pages.audit.ledgerChainId',
+                        defaultMessage: '链 ID',
+                      }),
                       children: record.chain_id || '—',
                     },
                     {
                       key: 'recorded',
-                      label: '写入时间',
+                      label: intl.formatMessage({
+                        id: 'pages.audit.ledgerRecordedAt',
+                        defaultMessage: '写入时间',
+                      }),
                       children: dayjs(record.recorded_at).format(
                         'YYYY-MM-DD HH:mm:ss',
                       ),
@@ -502,12 +750,28 @@ export default function AuditLedgerView() {
 
       <div className="audit-foot">
         <span>
-          已加载 {rows.length} 条
-          {nextCursor ? '，还有更新的记录' : '，已到最新记录'}
+          {nextCursor
+            ? intl.formatMessage(
+                {
+                  id: 'pages.audit.ledgerFootMore',
+                  defaultMessage: '已加载 {count} 条，还有更新的记录',
+                },
+                { count: rows.length },
+              )
+            : intl.formatMessage(
+                {
+                  id: 'pages.audit.ledgerFootEnd',
+                  defaultMessage: '已加载 {count} 条，已到最新记录',
+                },
+                { count: rows.length },
+              )}
         </span>
         {nextCursor ? (
           <Button loading={loadingMore} onClick={() => void loadMore()}>
-            加载更新记录
+            {intl.formatMessage({
+              id: 'pages.audit.loadNewer',
+              defaultMessage: '加载更新记录',
+            })}
           </Button>
         ) : null}
       </div>
@@ -524,7 +788,10 @@ export default function AuditLedgerView() {
           },
           {
             key: 'export-jobs',
-            label: '异步导出',
+            label: intl.formatMessage({
+              id: 'pages.audit.tabExportJobs',
+              defaultMessage: '异步导出',
+            }),
             icon: <CloudDownloadOutlined />,
             children: (
               <AuditExportJobsPanel
@@ -537,7 +804,10 @@ export default function AuditLedgerView() {
             ? [
                 {
                   key: 'legal-holds',
-                  label: '法律保留',
+                  label: intl.formatMessage({
+                    id: 'pages.audit.tabLegalHolds',
+                    defaultMessage: '法律保留',
+                  }),
                   icon: <FileProtectOutlined />,
                   children: <AuditLegalHoldsPanel canManage />,
                 },

@@ -4,7 +4,7 @@ import {
   SafetyCertificateOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
-import { useModel } from '@umijs/max';
+import { useIntl, useModel } from '@umijs/max';
 import {
   Alert,
   App,
@@ -54,6 +54,7 @@ type RuleEditor = {
 function clonePolicy(policy: EgressPolicyDoc): EgressPolicyDoc {
   return {
     ...policy,
+    notice: policy.notice ? { ...policy.notice } : undefined,
     rules: policy.rules.map((rule) => ({
       ...rule,
       hosts: [...(rule.hosts ?? [])],
@@ -70,6 +71,7 @@ function clonePolicy(policy: EgressPolicyDoc): EgressPolicyDoc {
 }
 
 export default function ModelAccessPage() {
+  const intl = useIntl();
   const { styles } = useModelAccessStyles();
   const { message } = App.useApp();
   const { initialState } = useModel('@@initialState');
@@ -149,11 +151,18 @@ export default function ModelAccessPage() {
       setCheck(null);
       setLookupEpoch((value) => value + 1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载模型访问控制策略失败');
+      setError(
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.protection.modelAccess.loadFailed',
+              defaultMessage: '加载模型访问控制策略失败',
+            }),
+      );
     } finally {
       setLoading(false);
     }
-  }, [canReadAssets]);
+  }, [canReadAssets, intl]);
 
   useEffect(() => {
     void load();
@@ -176,12 +185,17 @@ export default function ModelAccessPage() {
         setAddressesTruncated(response.truncated);
         setAddressError('');
       } catch {
-        setAddressError('加载模型地址失败。');
+        setAddressError(
+          intl.formatMessage({
+            id: 'pages.protection.modelAccess.addressesLoadFailed',
+            defaultMessage: '加载模型地址失败。',
+          }),
+        );
       } finally {
         setAddressLoading(false);
       }
     },
-    [canReadAssets],
+    [canReadAssets, intl],
   );
 
   useEffect(() => {
@@ -211,7 +225,12 @@ export default function ModelAccessPage() {
   const canEditRules = canDraft && Boolean(policy);
   const blockRuleCount = rules.filter((rule) => rule.action === 'block').length;
   const status = statusMeta[data?.status ?? ''] ?? {
-    label: data?.status || '加载中',
+    label:
+      data?.status ||
+      intl.formatMessage({
+        id: 'pages.protection.modelAccess.status.loading',
+        defaultMessage: '加载中',
+      }),
     color: 'default',
   };
   const canOpenPublish = canPublishObserve || canPublishBlock;
@@ -224,11 +243,21 @@ export default function ModelAccessPage() {
 
   const openCreateRule = (entry: ModelAddressEntry | null) => {
     if (!policy) {
-      message.warning('策略尚未加载，暂时无法编辑规则');
+      message.warning(
+        intl.formatMessage({
+          id: 'pages.protection.modelAccess.policyNotLoaded',
+          defaultMessage: '策略尚未加载，暂时无法编辑规则',
+        }),
+      );
       return;
     }
     if (!canDraft) {
-      message.warning('缺少 policies:draft 权限，无法编辑规则');
+      message.warning(
+        intl.formatMessage({
+          id: 'pages.protection.modelAccess.draftPermissionRequired',
+          defaultMessage: '缺少 policies:draft 权限，无法编辑规则',
+        }),
+      );
       return;
     }
     setAddressDetail(null);
@@ -237,7 +266,12 @@ export default function ModelAccessPage() {
 
   const openEditRule = (rule: EgressRule) => {
     if (!canEditRules) {
-      message.warning('缺少 policies:draft 权限，无法编辑规则');
+      message.warning(
+        intl.formatMessage({
+          id: 'pages.protection.modelAccess.draftPermissionRequired',
+          defaultMessage: '缺少 policies:draft 权限，无法编辑规则',
+        }),
+      );
       return;
     }
     setAddressDetail(null);
@@ -245,14 +279,29 @@ export default function ModelAccessPage() {
   };
 
   const applyRule = async (rule: EgressRule) => {
-    if (!policy) throw new Error('策略尚未加载');
+    if (!policy) {
+      throw new Error(
+        intl.formatMessage({
+          id: 'pages.protection.modelAccess.policyNotLoadedShort',
+          defaultMessage: '策略尚未加载',
+        }),
+      );
+    }
     const originalID =
       ruleEditor?.mode === 'edit' ? ruleEditor.rule?.id : undefined;
     const rest = policy.rules.filter(
       (candidate) => candidate.id !== originalID,
     );
     if (rest.some((candidate) => candidate.id === rule.id)) {
-      throw new Error(`规则名称 ${rule.id} 已存在，请换一个名称`);
+      throw new Error(
+        intl.formatMessage(
+          {
+            id: 'pages.protection.modelAccess.ruleNameExists',
+            defaultMessage: '规则名称 {id} 已存在，请换一个名称',
+          },
+          { id: rule.id },
+        ),
+      );
     }
     const candidate = normalizeLayerModes({
       ...policy,
@@ -263,11 +312,22 @@ export default function ModelAccessPage() {
     setPolicy(validated);
     setCheck({
       ok: true,
-      text: '规则已加入草稿 · 尚未保存到服务端',
+      text: intl.formatMessage({
+        id: 'pages.protection.modelAccess.ruleAddedNotSaved',
+        defaultMessage: '规则已加入草稿 · 尚未保存到服务端',
+      }),
     });
     setRuleEditor(null);
     message.success(
-      originalID ? '规则已修改，尚未保存草稿' : '规则已加入草稿，尚未保存',
+      originalID
+        ? intl.formatMessage({
+            id: 'pages.protection.modelAccess.ruleModified',
+            defaultMessage: '规则已修改，尚未保存草稿',
+          })
+        : intl.formatMessage({
+            id: 'pages.protection.modelAccess.ruleAdded',
+            defaultMessage: '规则已加入草稿，尚未保存',
+          }),
     );
   };
 
@@ -288,8 +348,21 @@ export default function ModelAccessPage() {
     setCheck(null);
     message.success(
       existedInBaseline
-        ? `已从草稿移除 ${rule.id}；发布前终端仍执行当前已发布策略`
-        : `已移除草稿规则 ${rule.id}`,
+        ? intl.formatMessage(
+            {
+              id: 'pages.protection.modelAccess.ruleRemovedFromDraft',
+              defaultMessage:
+                '已从草稿移除 {id}；发布前终端仍执行当前已发布策略',
+            },
+            { id: rule.id },
+          )
+        : intl.formatMessage(
+            {
+              id: 'pages.protection.modelAccess.draftRuleRemoved',
+              defaultMessage: '已移除草稿规则 {id}',
+            },
+            { id: rule.id },
+          ),
     );
   };
 
@@ -323,12 +396,30 @@ export default function ModelAccessPage() {
       setCheck({
         ok: true,
         text: result.has_block
-          ? '校验通过 · 包含阻断规则；发布为观察时不会实际阻断'
-          : '校验通过 · 不包含阻断规则',
+          ? intl.formatMessage({
+              id: 'pages.protection.modelAccess.validate.hasBlock',
+              defaultMessage:
+                '校验通过 · 包含阻断规则；发布为观察时不会实际阻断',
+            })
+          : intl.formatMessage({
+              id: 'pages.protection.modelAccess.validate.noBlock',
+              defaultMessage: '校验通过 · 不包含阻断规则',
+            }),
       });
-      message.success('策略校验通过');
+      message.success(
+        intl.formatMessage({
+          id: 'pages.protection.modelAccess.validate.success',
+          defaultMessage: '策略校验通过',
+        }),
+      );
     } catch (err) {
-      const text = err instanceof Error ? err.message : '策略内容无效';
+      const text =
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.protection.modelAccess.validate.invalid',
+              defaultMessage: '策略内容无效',
+            });
       setCheck({ ok: false, text });
       message.error(text);
     } finally {
@@ -340,7 +431,12 @@ export default function ModelAccessPage() {
     if (!policy) return;
     if (!canDraft) return;
     if (!dirty) {
-      message.info('当前内容与已保存修订一致');
+      message.info(
+        intl.formatMessage({
+          id: 'pages.protection.modelAccess.save.noChanges',
+          defaultMessage: '当前内容与已保存修订一致',
+        }),
+      );
       return;
     }
     setBusy(true);
@@ -349,14 +445,34 @@ export default function ModelAccessPage() {
       setBaseline(clonePolicy(policy));
       setCheck({
         ok: true,
-        text: `草稿已保存为修订 #${saved.revision}，尚未发布`,
+        text: intl.formatMessage(
+          {
+            id: 'pages.protection.modelAccess.save.draftSavedCheck',
+            defaultMessage: '草稿已保存为修订 #{revision}，尚未发布',
+          },
+          { revision: saved.revision },
+        ),
       });
       setLookupEpoch((value) => value + 1);
       message.success(
-        `草稿已保存为修订 #${saved.revision}；发布后才会下发到终端`,
+        intl.formatMessage(
+          {
+            id: 'pages.protection.modelAccess.save.draftSaved',
+            defaultMessage:
+              '草稿已保存为修订 #{revision}；发布后才会下发到终端',
+          },
+          { revision: saved.revision },
+        ),
       );
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '保存失败');
+      message.error(
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.protection.modelAccess.save.failed',
+              defaultMessage: '保存失败',
+            }),
+      );
     } finally {
       setBusy(false);
     }
@@ -393,15 +509,47 @@ export default function ModelAccessPage() {
       await publishEgressPolicy(revision, publishMode);
       setPublishOpen(false);
       setCheck(null);
+      const readiness = data?.delivery_readiness;
+      const deliveryNote =
+        readiness && readiness.total > 0 && readiness.supported === 0
+          ? intl.formatMessage(
+              {
+                id: 'pages.protection.modelAccess.publish.deliveryNote',
+                defaultMessage:
+                  '；当前 0/{total} 台终端可接收出口策略，规则会被扣留',
+              },
+              { total: readiness.total },
+            )
+          : '';
       message.success(
         publishMode === 'block'
-          ? `控制台已发布阻断策略修订 #${revision}；终端下发与实际阻断以回执为准`
-          : `控制台已发布观察策略修订 #${revision}；只记录执行证据，不阻断访问`,
+          ? intl.formatMessage(
+              {
+                id: 'pages.protection.modelAccess.publish.blockSuccess',
+                defaultMessage:
+                  '控制台已发布阻断策略修订 #{revision}{note}；终端下发与实际阻断以回执为准',
+              },
+              { revision, note: deliveryNote },
+            )
+          : intl.formatMessage(
+              {
+                id: 'pages.protection.modelAccess.publish.observeSuccess',
+                defaultMessage:
+                  '控制台已发布观察策略修订 #{revision}{note}；只记录执行证据，不阻断访问',
+              },
+              { revision, note: deliveryNote },
+            ),
       );
       await load();
       void fetchAddresses(addressPage, addressPageSize, debouncedAddressSearch);
     } catch (err) {
-      const text = err instanceof Error ? err.message : '发布失败';
+      const text =
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.protection.modelAccess.publish.failed',
+              defaultMessage: '发布失败',
+            });
       setCheck({ ok: false, text });
       message.error(text);
     } finally {
@@ -419,14 +567,32 @@ export default function ModelAccessPage() {
                 <SafetyCertificateOutlined />
               </span>
               <Typography.Title level={4} style={{ margin: 0 }}>
-                模型访问控制
+                {intl.formatMessage({
+                  id: 'pages.protection.modelAccess.title',
+                  defaultMessage: '模型访问控制',
+                })}
               </Typography.Title>
               <Tag color={status.color}>{status.label}</Tag>
-              <Tooltip title="终端当前接收的已发布修订。保存草稿只更新最新修订，不会改变这里；终端实际收到的版本以回执为准。">
+              <Tooltip
+                title={intl.formatMessage({
+                  id: 'pages.protection.modelAccess.publishedRevisionHelp',
+                  defaultMessage:
+                    '终端当前接收的已发布修订。保存草稿只更新最新修订，不会改变这里；终端实际收到的版本以回执为准。',
+                })}
+              >
                 <Typography.Text type="secondary" className={styles.version}>
                   {publishedRevision
-                    ? `已发布修订 #${publishedRevision}`
-                    : '尚未发布'}
+                    ? intl.formatMessage(
+                        {
+                          id: 'pages.protection.modelAccess.publishedRevision',
+                          defaultMessage: '已发布修订 #{revision}',
+                        },
+                        { revision: publishedRevision },
+                      )
+                    : intl.formatMessage({
+                        id: 'pages.protection.modelAccess.unpublished',
+                        defaultMessage: '尚未发布',
+                      })}
                 </Typography.Text>
               </Tooltip>
               <Badge
@@ -441,30 +607,69 @@ export default function ModelAccessPage() {
                 }
                 text={
                   loading
-                    ? '正在加载'
+                    ? intl.formatMessage({
+                        id: 'pages.protection.modelAccess.state.loading',
+                        defaultMessage: '正在加载',
+                      })
                     : dirty
-                      ? '有未保存修改'
+                      ? intl.formatMessage({
+                          id: 'pages.protection.modelAccess.state.unsaved',
+                          defaultMessage: '有未保存修改',
+                        })
                       : !data
-                        ? '尚未加载'
+                        ? intl.formatMessage({
+                            id: 'pages.protection.modelAccess.state.notLoaded',
+                            defaultMessage: '尚未加载',
+                          })
                         : !publishedRevision
-                          ? '尚未发布'
+                          ? intl.formatMessage({
+                              id: 'pages.protection.modelAccess.unpublished',
+                              defaultMessage: '尚未发布',
+                            })
                           : savedDraft
-                            ? '草稿已保存，待发布'
-                            : '与已发布版本一致'
+                            ? intl.formatMessage({
+                                id: 'pages.protection.modelAccess.state.savedPendingPublish',
+                                defaultMessage: '草稿已保存，待发布',
+                              })
+                            : intl.formatMessage({
+                                id: 'pages.protection.modelAccess.state.matchesPublished',
+                                defaultMessage: '与已发布版本一致',
+                              })
                 }
               />
               {data?.revision && data.revision !== publishedRevision ? (
-                <Tooltip title="组织最新修订；可能包含尚未发布的草稿。">
+                <Tooltip
+                  title={intl.formatMessage({
+                    id: 'pages.protection.modelAccess.latestRevisionHelp',
+                    defaultMessage: '组织最新修订；可能包含尚未发布的草稿。',
+                  })}
+                >
                   <span className={styles.muted}>
-                    最新修订 #{data.revision}
+                    {intl.formatMessage(
+                      {
+                        id: 'pages.protection.modelAccess.latestRevision',
+                        defaultMessage: '最新修订 #{revision}',
+                      },
+                      { revision: data.revision },
+                    )}
                   </span>
                 </Tooltip>
               ) : null}
-              {!canDraft ? <Tag>只读</Tag> : null}
+              {!canDraft ? (
+                <Tag>
+                  {intl.formatMessage({
+                    id: 'pages.protection.modelAccess.readonly',
+                    defaultMessage: '只读',
+                  })}
+                </Tag>
+              ) : null}
             </div>
             <Typography.Text className={styles.subtitle}>
-              查看终端上报的模型地址，或手动添加域名，按终端和 Agent
-              产品配置访问阻断。
+              {intl.formatMessage({
+                id: 'pages.protection.modelAccess.subtitle',
+                defaultMessage:
+                  '查看终端上报的模型地址，或手动添加域名，按终端和 Agent 产品配置访问阻断。',
+              })}
             </Typography.Text>
           </div>
           <div className={styles.actions}>
@@ -474,21 +679,30 @@ export default function ModelAccessPage() {
               disabled={!canEditRules}
               onClick={() => openCreateRule(null)}
             >
-              添加阻断规则
+              {intl.formatMessage({
+                id: 'pages.protection.modelAccess.addBlockRule',
+                defaultMessage: '添加阻断规则',
+              })}
             </Button>
             <Button
               icon={<SettingOutlined />}
               disabled={!policy}
               onClick={() => setSettingsOpen(true)}
             >
-              全局设置
+              {intl.formatMessage({
+                id: 'pages.protection.modelAccess.globalSettings',
+                defaultMessage: '全局设置',
+              })}
             </Button>
             <Button
               icon={<ReloadOutlined />}
               loading={loading}
               onClick={refresh}
             >
-              刷新
+              {intl.formatMessage({
+                id: 'pages.protection.modelAccess.refresh',
+                defaultMessage: '刷新',
+              })}
             </Button>
           </div>
         </header>
@@ -497,19 +711,36 @@ export default function ModelAccessPage() {
           <Alert
             type="error"
             showIcon
-            title="无法加载模型访问控制策略"
+            title={intl.formatMessage({
+              id: 'pages.protection.modelAccess.loadError',
+              defaultMessage: '无法加载模型访问控制策略',
+            })}
             description={error}
             action={
               <Button size="small" onClick={() => void load()}>
-                重试
+                {intl.formatMessage({
+                  id: 'pages.protection.modelAccess.retry',
+                  defaultMessage: '重试',
+                })}
               </Button>
             }
           />
         ) : null}
 
-        <section className={styles.summary} aria-label="模型访问控制摘要">
+        <section
+          className={styles.summary}
+          aria-label={intl.formatMessage({
+            id: 'pages.protection.modelAccess.summaryAria',
+            defaultMessage: '模型访问控制摘要',
+          })}
+        >
           <div className={styles.summaryItem}>
-            <div className={styles.summaryLabel}>已采集地址</div>
+            <div className={styles.summaryLabel}>
+              {intl.formatMessage({
+                id: 'pages.protection.modelAccess.summary.collected',
+                defaultMessage: '已采集地址',
+              })}
+            </div>
             <div className={styles.summaryValueRow}>
               <span className={styles.summaryValue}>
                 {addressLoading && addresses.length === 0
@@ -518,24 +749,54 @@ export default function ModelAccessPage() {
                     ? addressAllTotal
                     : '—'}
               </span>
-              <span className={styles.summaryUnit}>个</span>
+              <span className={styles.summaryUnit}>
+                {intl.formatMessage({
+                  id: 'pages.protection.modelAccess.summary.addressesUnit',
+                  defaultMessage: '个',
+                })}
+              </span>
             </div>
             <div className={styles.summaryNote}>
               {canReadAssets
                 ? addressesTruncated
-                  ? '基于前 2000 个模型身份，可能不完整'
-                  : '按 host:port 聚合终端上报地址'
-                : '缺少 assets:read 权限'}
+                  ? intl.formatMessage({
+                      id: 'pages.protection.modelAccess.summary.truncated',
+                      defaultMessage: '基于前 2000 个模型身份，可能不完整',
+                    })
+                  : intl.formatMessage({
+                      id: 'pages.protection.modelAccess.summary.aggregated',
+                      defaultMessage: '按 host:port 聚合终端上报地址',
+                    })
+                : intl.formatMessage({
+                    id: 'pages.protection.modelAccess.summary.missingAssetsRead',
+                    defaultMessage: '缺少 assets:read 权限',
+                  })}
             </div>
           </div>
           <div className={styles.summaryItem}>
-            <div className={styles.summaryLabel}>当前策略阻断规则</div>
+            <div className={styles.summaryLabel}>
+              {intl.formatMessage({
+                id: 'pages.protection.modelAccess.summary.blockRules',
+                defaultMessage: '当前策略阻断规则',
+              })}
+            </div>
             <div className={styles.summaryValueRow}>
               <span className={styles.summaryValue}>{blockRuleCount}</span>
-              <span className={styles.summaryUnit}>条</span>
+              <span className={styles.summaryUnit}>
+                {intl.formatMessage({
+                  id: 'pages.protection.modelAccess.summary.rulesUnit',
+                  defaultMessage: '条',
+                })}
+              </span>
             </div>
             <div className={styles.summaryNote}>
-              共 {rules.length} 条规则 · 终端实际版本以回执为准
+              {intl.formatMessage(
+                {
+                  id: 'pages.protection.modelAccess.summary.rulesNote',
+                  defaultMessage: '共 {count} 条规则 · 终端实际版本以回执为准',
+                },
+                { count: rules.length },
+              )}
             </div>
           </div>
         </section>
@@ -564,7 +825,10 @@ export default function ModelAccessPage() {
                     loading={busy}
                     disabled={!policy}
                   >
-                    校验
+                    {intl.formatMessage({
+                      id: 'pages.protection.modelAccess.validate.button',
+                      defaultMessage: '校验',
+                    })}
                   </Button>
                   <Button
                     size="small"
@@ -572,7 +836,10 @@ export default function ModelAccessPage() {
                     loading={busy}
                     disabled={!canDraft || !dirty}
                   >
-                    保存草稿
+                    {intl.formatMessage({
+                      id: 'pages.protection.modelAccess.saveDraft',
+                      defaultMessage: '保存草稿',
+                    })}
                   </Button>
                   <Button
                     size="small"
@@ -580,7 +847,10 @@ export default function ModelAccessPage() {
                     disabled={!canOpenPublish || !policy}
                     onClick={openPublish}
                   >
-                    发布…
+                    {intl.formatMessage({
+                      id: 'pages.protection.modelAccess.publishButton',
+                      defaultMessage: '发布…',
+                    })}
                   </Button>
                 </div>
               ),
@@ -588,7 +858,10 @@ export default function ModelAccessPage() {
             items={[
               {
                 key: 'addresses',
-                label: '模型地址',
+                label: intl.formatMessage({
+                  id: 'pages.protection.modelAccess.tab.addresses',
+                  defaultMessage: '模型地址',
+                }),
                 children: (
                   <AddressesTab
                     entries={addresses}
@@ -603,6 +876,8 @@ export default function ModelAccessPage() {
                     canDraft={canEditRules}
                     rules={rules}
                     baselineRules={baselineRules}
+                    publishedAt={data?.published?.published_at}
+                    readiness={data?.delivery_readiness}
                     onSearchChange={(value) => {
                       setAddressSearch(value);
                       setAddressPage(1);
@@ -626,7 +901,10 @@ export default function ModelAccessPage() {
               },
               {
                 key: 'rules',
-                label: '阻断规则',
+                label: intl.formatMessage({
+                  id: 'pages.protection.modelAccess.tab.rules',
+                  defaultMessage: '阻断规则',
+                }),
                 children: (
                   <RulesTab
                     active={tab === 'rules'}
@@ -646,11 +924,6 @@ export default function ModelAccessPage() {
             ]}
           />
         </section>
-
-        <Typography.Paragraph className={styles.footerNote}>
-          发布、送达与执行是不同事实。发布成功后，终端需在下一次策略同步时接收；
-          “已下发”不等于“已阻断”，实际结果以模型地址列表中的终端出口证据为准。
-        </Typography.Paragraph>
       </div>
 
       <RuleDrawer
@@ -669,6 +942,7 @@ export default function ModelAccessPage() {
         rules={rules}
         baselineRules={baselineRules}
         canDraft={canEditRules}
+        publishedAt={data?.published?.published_at}
         onClose={() => setAddressDetail(null)}
         onAddRule={(entry) => {
           setAddressDetail(null);

@@ -1,3 +1,4 @@
+import { getIntl } from '@umijs/max';
 import type {
   Department,
   DepartmentDeleteStrategy,
@@ -71,13 +72,24 @@ export function canDelete(_dept: Department, childrenCount: number): boolean {
 export function deleteStrategyOptions(
   dept: Department,
 ): DeleteStrategyOption[] {
+  const intl = getIntl();
   return [
     {
       value: 'reassign_parent',
-      label: '迁移到上级部门',
+      label: intl.formatMessage({
+        id: 'pages.directory.delete.reassignParent',
+        defaultMessage: '迁移到上级部门',
+      }),
       disabled: dept.parent_id == null,
     },
-    { value: 'unassign', label: '置为未归属', disabled: false },
+    {
+      value: 'unassign',
+      label: intl.formatMessage({
+        id: 'pages.directory.delete.unassign',
+        defaultMessage: '置为未归属',
+      }),
+      disabled: false,
+    },
   ];
 }
 

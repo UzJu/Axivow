@@ -24,14 +24,24 @@ func (s *server) handleSensitiveEventSummary(w http.ResponseWriter, r *http.Requ
 		writeError(w, r, http.StatusBadRequest, "invalid_time", "to 必须是 RFC3339 时间")
 		return
 	}
+	// 终端分组分页：默认每页 50，上限 200；事件总数不受分页影响。
+	endpointPage := parsePositiveInt(query.Get("endpoint_page"), 1)
+	endpointPageSize := parsePositiveInt(query.Get("endpoint_page_size"), 50)
+	if endpointPageSize > 200 {
+		endpointPageSize = 200
+	}
+	endpointOffset := (endpointPage - 1) * endpointPageSize
 
 	summary, err := s.runtime.SummarizeSensitiveEvents(r.Context(), p.User.OrganizationID, runtime.SensitiveEventFilter{
-		EndpointID: query.Get("endpoint_id"),
-		Category:   query.Get("category"),
-		Event:      query.Get("event"),
-		Search:     strings.TrimSpace(query.Get("q")),
-		From:       from,
-		To:         to,
+		EndpointID:     query.Get("endpoint_id"),
+		AgentProduct:   query.Get("agent_product"),
+		Category:       query.Get("category"),
+		Event:          query.Get("event"),
+		Search:         strings.TrimSpace(query.Get("q")),
+		From:           from,
+		To:             to,
+		EndpointLimit:  endpointPageSize,
+		EndpointOffset: endpointOffset,
 	})
 	if err != nil {
 		if s.logger != nil {

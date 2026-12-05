@@ -1,3 +1,4 @@
+import { getIntl } from '@umijs/max';
 import type {
   SensitiveDetector,
   SensitiveProtectionMode,
@@ -155,15 +156,28 @@ export function sameContent(a: DraftContent | null, b: DraftContent): boolean {
 }
 
 export function changeKindLabel(kind: ChangeKind): string {
+  const intl = getIntl();
   switch (kind) {
     case 'added':
-      return '新增';
+      return intl.formatMessage({
+        id: 'pages.protection.sensitiveData.change.added',
+        defaultMessage: '新增',
+      });
     case 'modified':
-      return '修改';
+      return intl.formatMessage({
+        id: 'pages.protection.sensitiveData.change.modified',
+        defaultMessage: '修改',
+      });
     case 'disabled':
-      return '停用';
+      return intl.formatMessage({
+        id: 'pages.protection.sensitiveData.change.disabled',
+        defaultMessage: '停用',
+      });
     case 'removed':
-      return '停用';
+      return intl.formatMessage({
+        id: 'pages.protection.sensitiveData.change.disabled',
+        defaultMessage: '停用',
+      });
     default:
       return kind;
   }

@@ -80,6 +80,9 @@ func (a *App) handleUpgradeOffer(ctx context.Context, offer *agentv1.UpgradeOffe
 		res.Reason = "构造升级下载请求失败：" + err.Error()
 		return res
 	}
+	// 中间代理（如控制台开发代理）会对未声明编码的响应做 gzip 压缩并改为
+	// chunked，Go 自动解压后 ContentLength 变成 -1，下载前的大小校验必然失败。
+	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := client.Do(req)
 	if err != nil {
 		res.Reason = "下载升级包失败：" + err.Error()

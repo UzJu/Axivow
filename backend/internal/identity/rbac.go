@@ -9,6 +9,9 @@ const (
 	PermModelsWrite = "models:write"
 	PermUsersRead   = "users:read"
 	PermUsersWrite  = "users:write"
+	// PermRolesWrite 允许创建、修改、删除自定义角色。内置角色不可变更；
+	// 新建自定义角色并分配内置角色仍由 users:write 控制。
+	PermRolesWrite = "roles:write"
 
 	// PermReferencesRead 读取跨模块引用目录（模型 Profile、用户、Agent 实例、
 	// 端点），只返回选择所需的最小字段。它与各资源的管理权限分离：能写研判
@@ -19,6 +22,9 @@ const (
 	PermEndpointsEnroll = "endpoints:enroll"
 	PermEndpointsUpdate = "endpoints:update"
 	PermEndpointsRevoke = "endpoints:revoke"
+	// PermEndpointsDelete 永久删除已撤销或已卸载的终端记录及其派生数据。
+	// 与撤销分离：删除不可恢复，端点管理员仍可清理已下线的终端。
+	PermEndpointsDelete = "endpoints:delete"
 
 	// PermAgentReleasesWrite 通过控制台上传并发布 Agent 制品。只授予
 	// platform_admin；安装器与制品下载仍是公开只读资源，不使用该权限。
@@ -89,8 +95,8 @@ const (
 var allPermissions = []string{
 	PermModelsRead, PermModelsTest, PermModelsWrite,
 	PermReferencesRead,
-	PermUsersRead, PermUsersWrite,
-	PermEndpointsRead, PermEndpointsEnroll, PermEndpointsUpdate, PermEndpointsRevoke,
+	PermUsersRead, PermUsersWrite, PermRolesWrite,
+	PermEndpointsRead, PermEndpointsEnroll, PermEndpointsUpdate, PermEndpointsRevoke, PermEndpointsDelete,
 	PermAgentReleasesWrite,
 	PermInstallKeysWrite,
 	PermAssetsRead, PermAssetsContentRead, PermAssetsApprove,
@@ -104,9 +110,9 @@ var allPermissions = []string{
 	PermGatewayRead, PermGatewayWrite, PermGatewayBodyRead,
 }
 
-// BuiltinRoles maps each role name to its permission set. Absence of a
-// permission is an implicit deny; there is no custom-role composition in
-// phase 1.
+// BuiltinRoles is the canonical seed for the five immutable built-in roles.
+// Authorization is resolved from the database (roles/role_permissions); this
+// table is used for bootstrap, startup sync and legacy/test fallbacks.
 var BuiltinRoles = map[string][]string{
 	RolePlatformAdmin: allPermissions,
 	RoleSecurityAdmin: {
@@ -132,7 +138,7 @@ var BuiltinRoles = map[string][]string{
 		PermGatewayRead,
 	},
 	RoleEndpointAdmin: {
-		PermEndpointsRead, PermEndpointsEnroll, PermEndpointsUpdate, PermEndpointsRevoke,
+		PermEndpointsRead, PermEndpointsEnroll, PermEndpointsUpdate, PermEndpointsRevoke, PermEndpointsDelete,
 		PermAssetsRead,
 		PermFindingsRead,
 		PermActionsRead,

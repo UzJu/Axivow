@@ -1,5 +1,5 @@
 import { SafetyCertificateOutlined } from '@ant-design/icons';
-import { useModel } from '@umijs/max';
+import { getIntl, useIntl, useModel } from '@umijs/max';
 import {
   Alert,
   App,
@@ -113,7 +113,17 @@ type BadgeStatus = 'success' | 'processing' | 'default' | 'error' | 'warning';
 type DraftState = { status: BadgeStatus; text: string };
 
 function modeText(mode: SensitiveProtectionMode): string {
-  return mode === 'block' ? '拦截' : '观察';
+  return getIntl().formatMessage(
+    mode === 'block'
+      ? {
+          id: 'pages.protection.sensitiveData.mode.block',
+          defaultMessage: '拦截',
+        }
+      : {
+          id: 'pages.protection.sensitiveData.mode.observe',
+          defaultMessage: '观察',
+        },
+  );
 }
 
 /**
@@ -122,6 +132,7 @@ function modeText(mode: SensitiveProtectionMode): string {
  * 避免把“保存草稿”误认为“已生效”。
  */
 export default function SensitiveProtectionPage() {
+  const intl = useIntl();
   const { styles } = useStyles();
   const { message } = App.useApp();
   const { initialState } = useModel('@@initialState');
@@ -148,7 +159,13 @@ export default function SensitiveProtectionPage() {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [tab, setTab] = useState('rules');
   const [syncSummary, setSyncSummary] = useState<SyncSummary>(() =>
-    unavailableSync('error', '尚未读取终端同步状态'),
+    unavailableSync(
+      'error',
+      intl.formatMessage({
+        id: 'pages.protection.sensitiveData.syncNotRead',
+        defaultMessage: '尚未读取终端同步状态',
+      }),
+    ),
   );
   const [syncLoading, setSyncLoading] = useState(false);
 
@@ -167,14 +184,44 @@ export default function SensitiveProtectionPage() {
   const publishedRevision = published?.revision ?? null;
 
   const draftState: DraftState = !baseline
-    ? { status: 'default', text: '加载中' }
+    ? {
+        status: 'default',
+        text: intl.formatMessage({
+          id: 'pages.protection.sensitiveData.draft.loading',
+          defaultMessage: '加载中',
+        }),
+      }
     : dirty
-      ? { status: 'processing', text: '有未保存改动' }
+      ? {
+          status: 'processing',
+          text: intl.formatMessage({
+            id: 'pages.protection.sensitiveData.draft.unsaved',
+            defaultMessage: '有未保存改动',
+          }),
+        }
       : matchesPublished
-        ? { status: 'success', text: '与已发布版本一致' }
+        ? {
+            status: 'success',
+            text: intl.formatMessage({
+              id: 'pages.protection.sensitiveData.draft.matchesPublished',
+              defaultMessage: '与已发布版本一致',
+            }),
+          }
         : published
-          ? { status: 'warning', text: '草稿已保存，待发布' }
-          : { status: 'default', text: '尚未发布' };
+          ? {
+              status: 'warning',
+              text: intl.formatMessage({
+                id: 'pages.protection.sensitiveData.draft.savedPendingPublish',
+                defaultMessage: '草稿已保存，待发布',
+              }),
+            }
+          : {
+              status: 'default',
+              text: intl.formatMessage({
+                id: 'pages.protection.sensitiveData.draft.neverPublished',
+                defaultMessage: '尚未发布',
+              }),
+            };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -199,11 +246,18 @@ export default function SensitiveProtectionPage() {
       });
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载敏感信息防护配置失败');
+      setError(
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.protection.sensitiveData.loadFailed',
+              defaultMessage: '加载敏感信息防护配置失败',
+            }),
+      );
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [intl]);
 
   useEffect(() => {
     void load();
@@ -237,14 +291,19 @@ export default function SensitiveProtectionPage() {
         setSyncSummary(
           unavailableSync(
             'error',
-            err instanceof Error ? err.message : '读取终端同步状态失败',
+            err instanceof Error
+              ? err.message
+              : intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.syncReadFailed',
+                  defaultMessage: '读取终端同步状态失败',
+                }),
           ),
         );
       } finally {
         setSyncLoading(false);
       }
     },
-    [canReadEndpoints],
+    [canReadEndpoints, intl],
   );
 
   useEffect(() => {
@@ -264,8 +323,16 @@ export default function SensitiveProtectionPage() {
     draftMode === 'block' ? canPublishBlock : canPublishObserve;
   const permissionHint =
     draftMode === 'block'
-      ? '发布拦截需要 policies:publish_block 权限；当前账号可以保存草稿和查看，但不能发布。'
-      : '发布观察需要 policies:publish_observe 权限；当前账号可以保存草稿和查看，但不能发布。';
+      ? intl.formatMessage({
+          id: 'pages.protection.sensitiveData.permissionHint.block',
+          defaultMessage:
+            '发布拦截需要 policies:publish_block 权限；当前账号可以保存草稿和查看，但不能发布。',
+        })
+      : intl.formatMessage({
+          id: 'pages.protection.sensitiveData.permissionHint.observe',
+          defaultMessage:
+            '发布观察需要 policies:publish_observe 权限；当前账号可以保存草稿和查看，但不能发布。',
+        });
 
   const persist = async (content: DraftContent) =>
     saveSensitiveProtectionConfig({
@@ -283,10 +350,23 @@ export default function SensitiveProtectionPage() {
       setCurrentRevision(result.revision);
       setBaseline(draftContent);
       message.success(
-        `已保存草稿 v${result.revision}（${result.hash.slice(0, 8)}）；发布后才会下发`,
+        intl.formatMessage(
+          {
+            id: 'pages.protection.sensitiveData.saveDraftSuccess',
+            defaultMessage: '已保存草稿 v{revision}（{hash}）；发布后才会下发',
+          },
+          { revision: result.revision, hash: result.hash.slice(0, 8) },
+        ),
       );
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '保存失败');
+      message.error(
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.protection.sensitiveData.saveFailed',
+              defaultMessage: '保存失败',
+            }),
+      );
     } finally {
       setBusy(false);
     }
@@ -322,11 +402,31 @@ export default function SensitiveProtectionPage() {
       setPreviewOpen(false);
       message.success(
         draftContent.mode === 'block'
-          ? `已发布拦截策略 v${saved.revision}；Agent 将在下次策略同步时接收，终端回执见“Agent 同步”`
-          : `已发布观察策略 v${saved.revision}；只记录命中，不改变运行时行为`,
+          ? intl.formatMessage(
+              {
+                id: 'pages.protection.sensitiveData.publishBlockSuccess',
+                defaultMessage:
+                  '已发布拦截策略 v{revision}；Agent 将在下次策略同步时接收，终端回执见“Agent 同步”',
+              },
+              { revision: saved.revision },
+            )
+          : intl.formatMessage(
+              {
+                id: 'pages.protection.sensitiveData.publishObserveSuccess',
+                defaultMessage:
+                  '已发布观察策略 v{revision}；只记录命中，不改变运行时行为',
+              },
+              { revision: saved.revision },
+            ),
       );
     } catch (err) {
-      const text = err instanceof Error ? err.message : '发布失败';
+      const text =
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.protection.sensitiveData.publishFailed',
+              defaultMessage: '发布失败',
+            });
       setPublishError(text);
       message.error(text);
     } finally {
@@ -381,12 +481,18 @@ export default function SensitiveProtectionPage() {
       <Alert
         type="error"
         showIcon
-        title="加载敏感信息防护配置失败"
+        title={intl.formatMessage({
+          id: 'pages.protection.sensitiveData.loadFailed',
+          defaultMessage: '加载敏感信息防护配置失败',
+        })}
         description={
           <Space orientation="vertical" size={8}>
             <span>{error}</span>
             <Button size="small" onClick={() => void load()}>
-              重试
+              {intl.formatMessage({
+                id: 'pages.protection.sensitiveData.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           </Space>
         }
@@ -396,8 +502,14 @@ export default function SensitiveProtectionPage() {
 
   const modeDescription =
     draftMode === 'block'
-      ? '在 AI Gateway 拦截或改写；端点只观察上报。'
-      : '只记录，不拦截。';
+      ? intl.formatMessage({
+          id: 'pages.protection.sensitiveData.modeDescription.block',
+          defaultMessage: '在 AI Gateway 拦截或改写；端点只观察上报。',
+        })
+      : intl.formatMessage({
+          id: 'pages.protection.sensitiveData.modeDescription.observe',
+          defaultMessage: '只记录，不拦截。',
+        });
 
   return (
     <Spin spinning={loading}>
@@ -409,7 +521,10 @@ export default function SensitiveProtectionPage() {
                 <SafetyCertificateOutlined />
               </span>
               <Typography.Title level={4} style={{ margin: 0 }}>
-                敏感信息防护
+                {intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.title',
+                  defaultMessage: '敏感信息防护',
+                })}
               </Typography.Title>
               <Tag
                 color={
@@ -420,34 +535,85 @@ export default function SensitiveProtectionPage() {
                     : 'default'
                 }
               >
-                {published ? `已发布${modeText(published.mode)}` : '未发布'}
+                {published
+                  ? published.mode === 'block'
+                    ? intl.formatMessage({
+                        id: 'pages.protection.sensitiveData.publishedBlock',
+                        defaultMessage: '已发布拦截',
+                      })
+                    : intl.formatMessage({
+                        id: 'pages.protection.sensitiveData.publishedObserve',
+                        defaultMessage: '已发布观察',
+                      })
+                  : intl.formatMessage({
+                      id: 'pages.protection.sensitiveData.unpublished',
+                      defaultMessage: '未发布',
+                    })}
               </Tag>
               <Typography.Text
                 type="secondary"
                 style={{ fontVariantNumeric: 'tabular-nums' }}
               >
-                版本 {publishedRevision ?? '—'}
+                {intl.formatMessage(
+                  {
+                    id: 'pages.protection.sensitiveData.version',
+                    defaultMessage: '版本 {revision}',
+                  },
+                  { revision: publishedRevision ?? '—' },
+                )}
               </Typography.Text>
               {currentRevision > 0 && currentRevision !== publishedRevision ? (
-                <Tag>草稿 v{currentRevision}</Tag>
+                <Tag>
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.protection.sensitiveData.draftVersion',
+                      defaultMessage: '草稿 v{revision}',
+                    },
+                    { revision: currentRevision },
+                  )}
+                </Tag>
               ) : null}
               <Badge status={draftState.status} text={draftState.text} />
               {published && draftMode !== published.mode ? (
-                <Tag color="orange">草稿目标：{modeText(draftMode)}</Tag>
+                <Tag color="orange">
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.protection.sensitiveData.draftTarget',
+                      defaultMessage: '草稿目标：{mode}',
+                    },
+                    { mode: modeText(draftMode) },
+                  )}
+                </Tag>
               ) : null}
             </div>
             <div className={styles.summary}>
               <span>
-                内置分类 <strong>{builtinCount}</strong>
+                {intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.summary.builtin',
+                  defaultMessage: '内置分类',
+                })}{' '}
+                <strong>{builtinCount}</strong>
               </span>
               <span>
-                自定义 <strong>{detectors.length - builtinCount}</strong>
+                {intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.summary.custom',
+                  defaultMessage: '自定义',
+                })}{' '}
+                <strong>{detectors.length - builtinCount}</strong>
               </span>
               <span>
-                参与匹配 <strong>{enabledCount}</strong>
+                {intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.summary.enabled',
+                  defaultMessage: '参与匹配',
+                })}{' '}
+                <strong>{enabledCount}</strong>
               </span>
               <span>
-                运行规则 <strong>{rules.length}</strong>
+                {intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.summary.rules',
+                  defaultMessage: '运行规则',
+                })}{' '}
+                <strong>{rules.length}</strong>
               </span>
             </div>
           </div>
@@ -459,10 +625,16 @@ export default function SensitiveProtectionPage() {
               onRefresh={() => void loadSync(publishedRevision)}
             />
             <Button onClick={saveDraft} loading={busy} disabled={!canDraft}>
-              保存草稿
+              {intl.formatMessage({
+                id: 'pages.protection.sensitiveData.saveDraft',
+                defaultMessage: '保存草稿',
+              })}
             </Button>
             <Button type="primary" onClick={openPreview} disabled={!canDraft}>
-              检查并发布
+              {intl.formatMessage({
+                id: 'pages.protection.sensitiveData.checkAndPublish',
+                defaultMessage: '检查并发布',
+              })}
             </Button>
           </div>
         </header>
@@ -470,8 +642,19 @@ export default function SensitiveProtectionPage() {
         <section className={styles.modeBar}>
           <Space size={10} wrap>
             <Space size={4}>
-              <Typography.Text strong>草稿执行模式</Typography.Text>
-              <HelpTip title={modeDescription} label="执行模式说明" />
+              <Typography.Text strong>
+                {intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.draftMode',
+                  defaultMessage: '草稿执行模式',
+                })}
+              </Typography.Text>
+              <HelpTip
+                title={modeDescription}
+                label={intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.modeHelpLabel',
+                  defaultMessage: '执行模式说明',
+                })}
+              />
             </Space>
             <Radio.Group
               size="small"
@@ -481,11 +664,28 @@ export default function SensitiveProtectionPage() {
               disabled={!canDraft}
               onChange={(event) => setDraftMode(event.target.value)}
             >
-              <Radio.Button value="observe">观察 · 仅记录</Radio.Button>
-              <Radio.Button value="block">拦截 · 执行动作</Radio.Button>
+              <Radio.Button value="observe">
+                {intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.mode.observeOnly',
+                  defaultMessage: '观察 · 仅记录',
+                })}
+              </Radio.Button>
+              <Radio.Button value="block">
+                {intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.mode.blockAction',
+                  defaultMessage: '拦截 · 执行动作',
+                })}
+              </Radio.Button>
             </Radio.Group>
           </Space>
-          {!canDraft ? <Tag>只读：缺少 policies:draft</Tag> : null}
+          {!canDraft ? (
+            <Tag>
+              {intl.formatMessage({
+                id: 'pages.protection.sensitiveData.readonly',
+                defaultMessage: '只读：缺少 policies:draft',
+              })}
+            </Tag>
+          ) : null}
         </section>
 
         <section className={styles.panel}>
@@ -496,7 +696,13 @@ export default function SensitiveProtectionPage() {
             items={[
               {
                 key: 'rules',
-                label: `运行规则 ${rules.length}`,
+                label: intl.formatMessage(
+                  {
+                    id: 'pages.protection.sensitiveData.tab.rules',
+                    defaultMessage: '运行规则 {count}',
+                  },
+                  { count: rules.length },
+                ),
                 children: (
                   <RulesTab
                     rules={rules}
@@ -514,7 +720,13 @@ export default function SensitiveProtectionPage() {
               },
               {
                 key: 'detectors',
-                label: `识别分类 ${detectors.length}`,
+                label: intl.formatMessage(
+                  {
+                    id: 'pages.protection.sensitiveData.tab.detectors',
+                    defaultMessage: '识别分类 {count}',
+                  },
+                  { count: detectors.length },
+                ),
                 children: (
                   <DetectorsTab
                     detectors={detectors}
@@ -529,7 +741,10 @@ export default function SensitiveProtectionPage() {
               },
               {
                 key: 'capture',
-                label: '采集设置',
+                label: intl.formatMessage({
+                  id: 'pages.protection.sensitiveData.tab.capture',
+                  defaultMessage: '采集设置',
+                }),
                 children: (
                   <CaptureTab
                     captureOriginal={captureOriginal}

@@ -4,6 +4,7 @@ import {
   CloseCircleOutlined,
   SafetyCertificateOutlined,
 } from '@ant-design/icons';
+import { getIntl, useIntl } from '@umijs/max';
 import {
   Alert,
   Descriptions,
@@ -13,6 +14,7 @@ import {
   Switch,
   Tag,
   Typography,
+  theme,
 } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import { useWorkbenchStyles } from './styles';
@@ -26,6 +28,7 @@ import {
   receiptColor,
   receiptLabel,
   SEVERITY_META,
+  severityLabel,
   shortId,
 } from './utils';
 
@@ -40,22 +43,47 @@ function eventOf(selection: EvidenceSelection | null): EventSource | undefined {
 }
 
 function titleOf(selection: EvidenceSelection | null): string {
-  if (!selection) return '证据详情';
+  const intl = getIntl();
+  if (!selection) {
+    return intl.formatMessage({
+      id: 'pages.runtime.sessions.evidence.title',
+      defaultMessage: '证据详情',
+    });
+  }
   switch (selection.type) {
     case 'item':
       return selection.item.title;
     case 'event':
-      return `原始事件 · ${selection.event.nativeEventName}`;
+      return intl.formatMessage(
+        {
+          id: 'pages.runtime.sessions.evidence.title.event',
+          defaultMessage: '原始事件 · {name}',
+        },
+        { name: selection.event.nativeEventName },
+      );
     case 'judgment':
       return selection.judgment.title;
     case 'node':
-      return `执行节点 · ${selection.node.data.label}`;
+      return intl.formatMessage(
+        {
+          id: 'pages.runtime.sessions.evidence.title.node',
+          defaultMessage: '执行节点 · {label}',
+        },
+        { label: selection.node.data.label },
+      );
     case 'span':
-      return `执行区间 · ${selection.span.name}`;
+      return intl.formatMessage(
+        {
+          id: 'pages.runtime.sessions.evidence.title.span',
+          defaultMessage: '执行区间 · {name}',
+        },
+        { name: selection.span.name },
+      );
   }
 }
 
 function statusTag(status?: string) {
+  const intl = getIntl();
   if (!status) return null;
   const color =
     status === 'ok'
@@ -71,22 +99,39 @@ function statusTag(status?: string) {
               : 'default';
   const label =
     status === 'ok'
-      ? '完成'
+      ? intl.formatMessage({
+          id: 'pages.runtime.sessions.evidence.status.ok',
+          defaultMessage: '完成',
+        })
       : status === 'blocked'
-        ? '已阻断'
+        ? intl.formatMessage({
+            id: 'pages.runtime.sessions.evidence.status.blocked',
+            defaultMessage: '已阻断',
+          })
         : status === 'error'
-          ? '失败'
+          ? intl.formatMessage({
+              id: 'pages.runtime.sessions.evidence.status.error',
+              defaultMessage: '失败',
+            })
           : status === 'pending'
-            ? '待回执'
+            ? intl.formatMessage({
+                id: 'pages.runtime.sessions.evidence.status.pending',
+                defaultMessage: '待回执',
+              })
             : status === 'running'
-              ? '进行中'
+              ? intl.formatMessage({
+                  id: 'pages.runtime.sessions.evidence.status.running',
+                  defaultMessage: '进行中',
+                })
               : status;
   return <Tag color={color}>{label}</Tag>;
 }
 
 /** 统一证据抽屉：回放节点、执行图节点、瀑布区间和原始事件共用。 */
 export default function EvidenceDrawer({ selection, onClose }: Props) {
+  const intl = useIntl();
   const { styles } = useWorkbenchStyles();
+  const { token } = theme.useToken();
   const [showRaw, setShowRaw] = useState(false);
   const event = eventOf(selection);
 
@@ -124,28 +169,58 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
             items={[
               {
                 key: 'kind',
-                label: '证据类型',
+                label: intl.formatMessage({
+                  id: 'pages.runtime.sessions.evidence.kind',
+                  defaultMessage: '证据类型',
+                }),
                 children:
                   selection.type === 'item'
-                    ? '回放行为节点'
+                    ? intl.formatMessage({
+                        id: 'pages.runtime.sessions.evidence.kind.item',
+                        defaultMessage: '回放行为节点',
+                      })
                     : selection.type === 'event'
-                      ? '原始事件'
+                      ? intl.formatMessage({
+                          id: 'pages.runtime.sessions.evidence.kind.event',
+                          defaultMessage: '原始事件',
+                        })
                       : selection.type === 'judgment'
-                        ? 'AI 研判'
+                        ? intl.formatMessage({
+                            id: 'pages.runtime.sessions.evidence.kind.judgment',
+                            defaultMessage: 'AI 研判',
+                          })
                         : selection.type === 'node'
-                          ? `执行图节点 · ${selection.node.data.kind}`
-                          : `执行区间 · ${selection.span.kind}`,
+                          ? intl.formatMessage(
+                              {
+                                id: 'pages.runtime.sessions.evidence.kind.node',
+                                defaultMessage: '执行图节点 · {kind}',
+                              },
+                              { kind: selection.node.data.kind },
+                            )
+                          : intl.formatMessage(
+                              {
+                                id: 'pages.runtime.sessions.evidence.kind.span',
+                                defaultMessage: '执行区间 · {kind}',
+                              },
+                              { kind: selection.span.kind },
+                            ),
               },
               ...(item
                 ? [
                     {
                       key: 'status',
-                      label: '执行结果',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.sessions.evidence.result',
+                        defaultMessage: '执行结果',
+                      }),
                       children: statusTag(item.status),
                     },
                     {
                       key: 'target',
-                      label: '目标',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.sessions.evidence.target',
+                        defaultMessage: '目标',
+                      }),
                       children: item.target ?? '—',
                     },
                   ]
@@ -154,16 +229,22 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
                 ? [
                     {
                       key: 'severity',
-                      label: '风险等级',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.sessions.evidence.severity',
+                        defaultMessage: '风险等级',
+                      }),
                       children: (
                         <Tag color={SEVERITY_META[judgment.severity].color}>
-                          {SEVERITY_META[judgment.severity].label}
+                          {severityLabel(judgment.severity)}
                         </Tag>
                       ),
                     },
                     {
                       key: 'summary',
-                      label: '研判摘要',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.sessions.evidence.judgmentSummary',
+                        defaultMessage: '研判摘要',
+                      }),
                       children: judgment.summary,
                     },
                   ]
@@ -172,17 +253,26 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
                 ? [
                     {
                       key: 'nodeStatus',
-                      label: '节点状态',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.sessions.evidence.nodeStatus',
+                        defaultMessage: '节点状态',
+                      }),
                       children: node.data.status ?? 'observed',
                     },
                     {
                       key: 'pairing',
-                      label: '配对置信度',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.sessions.evidence.pairing',
+                        defaultMessage: '配对置信度',
+                      }),
                       children: node.data.pairingConfidence,
                     },
                     {
                       key: 'duration',
-                      label: '耗时',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.sessions.evidence.duration',
+                        defaultMessage: '耗时',
+                      }),
                       children:
                         node.data.durationMs == null
                           ? '—'
@@ -194,20 +284,32 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
                 ? [
                     {
                       key: 'spanStatus',
-                      label: '区间状态',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.sessions.evidence.spanStatus',
+                        defaultMessage: '区间状态',
+                      }),
                       children: span.status,
                     },
                     {
                       key: 'spanStart',
-                      label: '开始',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.sessions.evidence.start',
+                        defaultMessage: '开始',
+                      }),
                       children: formatDateTime(span.started_at),
                     },
                     {
                       key: 'spanEnd',
-                      label: '结束',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.sessions.evidence.end',
+                        defaultMessage: '结束',
+                      }),
                       children: span.ended_at
                         ? formatDateTime(span.ended_at)
-                        : '未观测到结束',
+                        : intl.formatMessage({
+                            id: 'pages.runtime.sessions.evidence.noObservedEnd',
+                            defaultMessage: '未观测到结束',
+                          }),
                     },
                   ]
                 : []),
@@ -215,17 +317,26 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
                 ? [
                     {
                       key: 'observed',
-                      label: '观测时间',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.sessions.evidence.observedAt',
+                        defaultMessage: '观测时间',
+                      }),
                       children: formatDateTime(event.observedAt),
                     },
                     {
                       key: 'product',
-                      label: '事件来源',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.sessions.evidence.eventSource',
+                        defaultMessage: '事件来源',
+                      }),
                       children: `${event.product} · ${event.surface}`,
                     },
                     {
                       key: 'native',
-                      label: '原生事件',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.sessions.evidence.nativeEvent',
+                        defaultMessage: '原生事件',
+                      }),
                       children: (
                         <Space size={6} wrap>
                           <span className={styles.mono}>
@@ -238,14 +349,25 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
                                 : COLLECTION_META.unrecognized.color
                             }
                           >
-                            {event.recognized ? '已识别' : '尚未识别'}
+                            {event.recognized
+                              ? intl.formatMessage({
+                                  id: 'pages.runtime.sessions.evidence.recognized',
+                                  defaultMessage: '已识别',
+                                })
+                              : intl.formatMessage({
+                                  id: 'pages.runtime.sessions.evidence.unrecognized',
+                                  defaultMessage: '尚未识别',
+                                })}
                           </Tag>
                         </Space>
                       ),
                     },
                     {
                       key: 'eventId',
-                      label: '事件 ID / 序号',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.sessions.evidence.eventId',
+                        defaultMessage: '事件 ID / 序号',
+                      }),
                       children: (
                         <span className={styles.mono}>
                           {event.eventId} · #{event.sequence}
@@ -259,7 +381,12 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
 
           {decision || receipt ? (
             <div>
-              <Typography.Text strong>处置链</Typography.Text>
+              <Typography.Text strong>
+                {intl.formatMessage({
+                  id: 'pages.runtime.sessions.evidence.dispositionChain',
+                  defaultMessage: '处置链',
+                })}
+              </Typography.Text>
               <div style={{ marginTop: 8 }}>
                 <Space
                   orientation="vertical"
@@ -270,7 +397,13 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
                     <Space size={6} wrap>
                       <SafetyCertificateOutlined />
                       <Typography.Text>
-                        系统决策 · {decisionActionLabel(decision.action)}
+                        {intl.formatMessage(
+                          {
+                            id: 'pages.runtime.sessions.evidence.systemDecision',
+                            defaultMessage: '系统决策 · {action}',
+                          },
+                          { action: decisionActionLabel(decision.action) },
+                        )}
                       </Typography.Text>
                       <Tag>{decision.ruleId}</Tag>
                       <Typography.Text type="secondary">
@@ -281,21 +414,40 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
                   {receipt ? (
                     <Space size={6} wrap>
                       {receipt.state === 'confirmed' ? (
-                        <CheckCircleOutlined style={{ color: '#389e0d' }} />
+                        <CheckCircleOutlined
+                          style={{ color: token.colorSuccess }}
+                        />
                       ) : receipt.state === 'pending' ? (
-                        <ClockCircleOutlined style={{ color: '#d46b08' }} />
+                        <ClockCircleOutlined
+                          style={{ color: token.colorWarning }}
+                        />
                       ) : (
                         <CloseCircleOutlined />
                       )}
                       <Typography.Text>
-                        执行回执 · {receiptLabel(receipt)}
+                        {intl.formatMessage(
+                          {
+                            id: 'pages.runtime.sessions.evidence.executionReceipt',
+                            defaultMessage: '执行回执 · {receipt}',
+                          },
+                          { receipt: receiptLabel(receipt) },
+                        )}
                       </Typography.Text>
                       <Tag color={receiptColor(receipt.state)}>
                         {receipt.state === 'confirmed'
-                          ? '已确认'
+                          ? intl.formatMessage({
+                              id: 'pages.runtime.sessions.evidence.receipt.confirmed',
+                              defaultMessage: '已确认',
+                            })
                           : receipt.state === 'pending'
-                            ? '待确认'
-                            : '无需回执'}
+                            ? intl.formatMessage({
+                                id: 'pages.runtime.sessions.evidence.receipt.pending',
+                                defaultMessage: '待确认',
+                              })
+                            : intl.formatMessage({
+                                id: 'pages.runtime.sessions.evidence.receipt.notRequired',
+                                defaultMessage: '无需回执',
+                              })}
                       </Tag>
                       <Typography.Text type="secondary">
                         {receipt.detail}
@@ -309,7 +461,12 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
 
           {item?.args ? (
             <div>
-              <Typography.Text strong>调用参数</Typography.Text>
+              <Typography.Text strong>
+                {intl.formatMessage({
+                  id: 'pages.runtime.sessions.evidence.callArgs',
+                  defaultMessage: '调用参数',
+                })}
+              </Typography.Text>
               <pre className={styles.drawerJson}>
                 {jsonPreview(maskPayload(item.args))}
               </pre>
@@ -318,14 +475,24 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
 
           {item?.result ? (
             <div>
-              <Typography.Text strong>返回值</Typography.Text>
+              <Typography.Text strong>
+                {intl.formatMessage({
+                  id: 'pages.runtime.sessions.evidence.resultValue',
+                  defaultMessage: '返回值',
+                })}
+              </Typography.Text>
               <pre className={styles.drawerJson}>{item.result}</pre>
             </div>
           ) : null}
 
           {node?.data.attributes ? (
             <div>
-              <Typography.Text strong>节点属性</Typography.Text>
+              <Typography.Text strong>
+                {intl.formatMessage({
+                  id: 'pages.runtime.sessions.evidence.nodeAttributes',
+                  defaultMessage: '节点属性',
+                })}
+              </Typography.Text>
               <pre className={styles.drawerJson}>
                 {jsonPreview(maskPayload(node.data.attributes))}
               </pre>
@@ -334,7 +501,12 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
 
           {span?.attributes ? (
             <div>
-              <Typography.Text strong>区间属性</Typography.Text>
+              <Typography.Text strong>
+                {intl.formatMessage({
+                  id: 'pages.runtime.sessions.evidence.spanAttributes',
+                  defaultMessage: '区间属性',
+                })}
+              </Typography.Text>
               <pre className={styles.drawerJson}>
                 {jsonPreview(maskPayload(span.attributes))}
               </pre>
@@ -344,17 +516,31 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
           {event ? (
             <div>
               <Flex align="center" justify="space-between" gap={12}>
-                <Typography.Text strong>原始事件</Typography.Text>
+                <Typography.Text strong>
+                  {intl.formatMessage({
+                    id: 'pages.runtime.sessions.evidence.rawEvent',
+                    defaultMessage: '原始事件',
+                  })}
+                </Typography.Text>
                 <Space size={6}>
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    默认脱敏
+                    {intl.formatMessage({
+                      id: 'pages.runtime.sessions.evidence.maskedByDefault',
+                      defaultMessage: '默认脱敏',
+                    })}
                   </Typography.Text>
                   <Switch
                     size="small"
                     checked={showRaw}
                     onChange={setShowRaw}
-                    checkedChildren="原文"
-                    unCheckedChildren="脱敏"
+                    checkedChildren={intl.formatMessage({
+                      id: 'pages.runtime.sessions.evidence.raw',
+                      defaultMessage: '原文',
+                    })}
+                    unCheckedChildren={intl.formatMessage({
+                      id: 'pages.runtime.sessions.evidence.masked',
+                      defaultMessage: '脱敏',
+                    })}
                   />
                 </Space>
               </Flex>
@@ -362,12 +548,25 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
                 {jsonPreview(safePayload)}
               </pre>
               <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                事件 {shortId(event.eventId)} · 敏感字段仅在本地原型中切换显示，
-                真实环境需按权限与审计策略控制。
+                {intl.formatMessage(
+                  {
+                    id: 'pages.runtime.sessions.evidence.rawNote',
+                    defaultMessage:
+                      '事件 {id} · 敏感字段仅在本地原型中切换显示，真实环境需按权限与审计策略控制。',
+                  },
+                  { id: shortId(event.eventId) },
+                )}
               </Typography.Text>
             </div>
           ) : (
-            <Alert type="info" showIcon title="该节点没有关联的原始事件" />
+            <Alert
+              type="info"
+              showIcon
+              title={intl.formatMessage({
+                id: 'pages.runtime.sessions.evidence.noLinkedEvent',
+                defaultMessage: '该节点没有关联的原始事件',
+              })}
+            />
           )}
         </Flex>
       ) : null}

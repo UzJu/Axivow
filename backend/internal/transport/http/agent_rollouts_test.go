@@ -45,10 +45,10 @@ func (f *fakeRolloutAPI) Create(_ context.Context, _ string, createdBy string, i
 	return f.create, nil
 }
 
-func (f *fakeRolloutAPI) List(_ context.Context, _ string, status, cursor string, limit int) ([]inventory.AgentRollout, string, error) {
+func (f *fakeRolloutAPI) List(_ context.Context, _ string, status, targetVersion, cursor string, limit int) ([]inventory.AgentRollout, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.listFilter = inventory.RolloutFilter{Status: status, Cursor: cursor, Limit: limit}
+	f.listFilter = inventory.RolloutFilter{Status: status, TargetVersion: targetVersion, Cursor: cursor, Limit: limit}
 	return f.rollouts, "", f.err
 }
 
@@ -65,10 +65,10 @@ func (f *fakeRolloutAPI) Get(_ context.Context, _ string, rolloutID string) (rol
 	return f.detail, nil
 }
 
-func (f *fakeRolloutAPI) ListTargets(_ context.Context, _ string, _ string, status, osName, cursor string, limit int) ([]inventory.RolloutTarget, string, error) {
+func (f *fakeRolloutAPI) ListTargets(_ context.Context, _ string, _ string, status, osName, waveID, cursor string, limit int) ([]inventory.RolloutTarget, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.targetSeen = inventory.RolloutTargetFilter{Status: status, OS: osName, Cursor: cursor, Limit: limit}
+	f.targetSeen = inventory.RolloutTargetFilter{Status: status, OS: osName, WaveID: waveID, Cursor: cursor, Limit: limit}
 	return f.targets, "", f.err
 }
 
@@ -352,7 +352,7 @@ func TestAgentRolloutWriteRequiresEndpointsUpdate(t *testing.T) {
 func TestListAgentRolloutTargetsPassesFilters(t *testing.T) {
 	fake := &fakeRolloutAPI{targets: []inventory.RolloutTarget{{ID: "t-1", Status: "failed"}}}
 	s := &server{rollouts: fake, identity: &fakeAuditStore{}}
-	req := rolloutHTTPRequest(http.MethodGet, "/api/v1/agent-rollouts/ro-1/targets?status=failed&os=darwin&limit=20", "", identity.RoleViewer)
+	req := rolloutHTTPRequest(http.MethodGet, "/api/v1/agent-rollouts/ro-1/targets?status=failed&os=darwin&wave_id=wave-1&limit=20", "", identity.RoleViewer)
 	rec := httptest.NewRecorder()
 	s.handleListAgentRolloutTargets(rec, req)
 	if rec.Code != http.StatusOK {
@@ -364,7 +364,7 @@ func TestListAgentRolloutTargetsPassesFilters(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || len(resp.Items) != 1 || resp.Items[0].ID != "t-1" {
 		t.Fatalf("resp = %+v, err = %v", resp, err)
 	}
-	if fake.targetSeen != (inventory.RolloutTargetFilter{Status: "failed", OS: "darwin", Limit: 20}) {
+	if fake.targetSeen != (inventory.RolloutTargetFilter{Status: "failed", OS: "darwin", WaveID: "wave-1", Limit: 20}) {
 		t.Fatalf("filter = %+v", fake.targetSeen)
 	}
 }
@@ -372,13 +372,13 @@ func TestListAgentRolloutTargetsPassesFilters(t *testing.T) {
 func TestListAgentRolloutsPassesFilters(t *testing.T) {
 	fake := &fakeRolloutAPI{rollouts: []inventory.AgentRollout{{ID: "ro-1"}}}
 	s := &server{rollouts: fake, identity: &fakeAuditStore{}}
-	req := rolloutHTTPRequest(http.MethodGet, "/api/v1/agent-rollouts?status=active&limit=15", "", identity.RoleViewer)
+	req := rolloutHTTPRequest(http.MethodGet, "/api/v1/agent-rollouts?status=active&target_version=0.5.0&limit=15", "", identity.RoleViewer)
 	rec := httptest.NewRecorder()
 	s.handleListAgentRollouts(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
-	if fake.listFilter != (inventory.RolloutFilter{Status: "active", Limit: 15}) {
+	if fake.listFilter != (inventory.RolloutFilter{Status: "active", TargetVersion: "0.5.0", Limit: 15}) {
 		t.Fatalf("filter = %+v", fake.listFilter)
 	}
 }

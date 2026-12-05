@@ -111,9 +111,11 @@ func gateStateForVersion(home, version, versionReason string) GateReport {
 }
 
 // Capabilities reports the honest state of this adapter for a user home.
+// DetectVersion runs once and feeds both the version state and the gate check;
+// probing it twice could exceed the per-product capability budget on 4.15.
 func Capabilities(home string) []adapter.Capability {
 	version, versionReason := DetectVersion(home)
-	return capabilitiesWithGate(version, versionReason, GateState(home))
+	return capabilitiesWithGate(version, versionReason, gateStateForVersion(home, version, versionReason))
 }
 
 func capabilitiesForVersion(version, versionReason string) []adapter.Capability {
@@ -122,8 +124,15 @@ func capabilitiesForVersion(version, versionReason string) []adapter.Capability 
 
 func capabilitiesWithGate(version, versionReason string, gate GateReport) []adapter.Capability {
 	state := versionState(version)
+	// 旧版兼容模式：4.15 已验证观察采集，但没有 before_agent_run、也不需要
+	// allowConversationAccess。只降级这两处，不把整份能力标成 unsupported。
+	legacy := state == adapter.CapabilitySupported && compareVersions(version, MinSupportedVersion) < 0
+	versionCapReason := versionReason
+	if legacy {
+		versionCapReason = "旧版兼容模式（2026.4.x）：已验证观察采集，阻断未验证"
+	}
 	caps := []adapter.Capability{{
-		Name: "openclaw.version", State: state, Reason: versionReason,
+		Name: "openclaw.version", State: state, Reason: versionCapReason,
 		ProductVersion: version, Surface: "unknown",
 	}}
 
@@ -133,9 +142,9 @@ func capabilitiesWithGate(version, versionReason string, gate GateReport) []adap
 			reason = "OpenClaw 版本高于已验证基线，尚未完成兼容检查"
 		}
 		if state == adapter.CapabilityUnsupported {
-			reason = "OpenClaw 版本低于最低支持版本 " + MinSupportedVersion
+			reason = "OpenClaw 版本低于兼容基线 " + LegacySupportedVersion
 		}
-		caps = appendAll(caps, state, reason, version, false, false)
+		caps = appendAll(caps, state, reason, version, false, false, false)
 		return caps
 	}
 
@@ -144,11 +153,11 @@ func capabilitiesWithGate(version, versionReason string, gate GateReport) []adap
 	if gateState == adapter.CapabilitySupported {
 		reason = "插件已启用且权限满足"
 	}
-	caps = appendAll(caps, gateState, reason, version, gateState == adapter.CapabilitySupported, gate.ConversationAccess)
+	caps = appendAll(caps, gateState, reason, version, gateState == adapter.CapabilitySupported, gate.ConversationAccess, legacy)
 	return caps
 }
 
-func appendAll(caps []adapter.Capability, state adapter.CapabilityState, reason, version string, gatesOK, conversationAccess bool) []adapter.Capability {
+func appendAll(caps []adapter.Capability, state adapter.CapabilityState, reason, version string, gatesOK, conversationAccess, legacy bool) []adapter.Capability {
 	caps = append(caps,
 		adapter.Capability{Name: "hook:bridge", State: state, Reason: reason, ProductVersion: version, Surface: "gateway"},
 		adapter.Capability{Name: "hook:install", State: state, Reason: reason, ProductVersion: version, Surface: "gateway"},
@@ -157,9 +166,16 @@ func appendAll(caps []adapter.Capability, state adapter.CapabilityState, reason,
 	for _, event := range openclawObserveEvents {
 		eventState := state
 		eventReason := reason
-		if state == adapter.CapabilitySupported && conversationEvents[event] && !conversationAccess {
-			eventState = adapter.CapabilityUnsupported
-			eventReason = "缺少 plugins.entries." + AxivowPluginID + ".hooks.allowConversationAccess"
+		if state == adapter.CapabilitySupported {
+			switch {
+			case legacy && event == "before_agent_run":
+				// 4.15 及更早没有该 hook；用户输入由 llm_input 回退派生。
+				eventState = adapter.CapabilityUnsupported
+				eventReason = legacyAgentRunReason
+			case conversationEvents[event] && !conversationAccess && !legacy:
+				eventState = adapter.CapabilityUnsupported
+				eventReason = "缺少 plugins.entries." + AxivowPluginID + ".hooks.allowConversationAccess"
+			}
 		}
 		caps = append(caps, adapter.Capability{
 			Name: "hook:observe:" + event, State: eventState, Actions: []string{"observe"},
@@ -198,7 +214,12 @@ func appendAll(caps []adapter.Capability, state adapter.CapabilityState, reason,
 	agentState := toolState
 	agentReason := toolReason
 	agentActions := []string{"observe", "block"}
-	if state == adapter.CapabilitySupported && !conversationAccess {
+	if state == adapter.CapabilitySupported && legacy {
+		// 旧版没有 before_agent_run，同步点与 observe 都不存在。
+		agentState = adapter.CapabilityUnsupported
+		agentReason = legacyAgentRunReason
+		agentActions = nil
+	} else if state == adapter.CapabilitySupported && !conversationAccess {
 		agentState = adapter.CapabilityUnsupported
 		agentReason = "缺少 allowConversationAccess，无法读取代理运行上下文"
 		agentActions = nil
@@ -222,6 +243,7 @@ func appendAll(caps []adapter.Capability, state adapter.CapabilityState, reason,
 const (
 	openclawDenyObservedReason = "deny_observed：VM 2026.10.9 在 spool after_tool_call.error 观察到 explicit_deny；不是 sentinel 执行验证，仅部分证据，不宣称 block 已验证"
 	openclawBlockPendingReason = "deny_observed 仅部分证据：真实客户端矩阵未完成 sentinel 执行对照，阻断能力保持 pending_review，不进入 canary/执行"
+	legacyAgentRunReason       = "OpenClaw 2026.4.x 没有 before_agent_run（2026.5.12 起提供）；旧版用户输入由 llm_input 回退派生"
 )
 
 // blockCapability 把 OpenClaw 的阻断能力与 hook 运行时可用性分开上报。

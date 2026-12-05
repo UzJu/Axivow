@@ -97,6 +97,20 @@ func TestEgressReportDeliveryStateDeliveredWithCapability(t *testing.T) {
 	}
 }
 
+// TestEgressReportDeliveredEvidenceOverridesCapabilityGate 确认终端自报已持有
+// egress 策略时不会被能力闸门误判为 withheld：能力只用于决定是否投递。
+func TestEgressReportDeliveredEvidenceOverridesCapabilityGate(t *testing.T) {
+	srv, store := egressTestServer(t, egressCapability("unknown"), policy.Policy{
+		ID: "eg-1", Category: policy.CategoryEgress, Status: policy.StatusBlockPublished,
+	})
+	if err := srv.handleEgressReport(context.Background(), endpointInst(), egressReportFrame(true)); err != nil {
+		t.Fatalf("handleEgressReport: %v", err)
+	}
+	if got := store.rows[0].DeliveryState; got != "delivered" {
+		t.Fatalf("delivery_state = %q, want delivered", got)
+	}
+}
+
 func TestEgressReportDeliveryStateWithoutPublishedPolicy(t *testing.T) {
 	srv, store := egressTestServer(t, egressCapability("supported"), policy.Policy{
 		ID: "eg-1", Category: policy.CategoryEgress, Status: policy.StatusDraft,

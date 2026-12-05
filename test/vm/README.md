@@ -57,6 +57,22 @@ scripts/vm-runtime-matrix.sh ... --skip-daemon
 
 没有必填参数时打印用法并以退出码 2 退出，不会连接 VM。
 
+## CI VM 验证（vm-agent-verify）
+
+`agent-verification.yml` 的 `agent-vm-verify` job 在 `self-hosted, macOS, axivow-vm` runner 上执行 `scripts/vm-agent-verify.sh`。主机与凭据只由 runner 环境提供，不写入仓库：
+
+- `AXIVOW_VM_CONFIG`（可选）：runner 本地 YAML 配置路径；存在时优先使用，可提供 host/user/port 等字段。
+- `AXIVOW_VM_HOST`（未使用配置文件时必填）
+- `AXIVOW_VM_USER`（未使用配置文件时必填）
+- `AXIVOW_VM_PORT`（可选，默认 22）
+- `AXIVOW_VM_PASSWORD`（可选，需要 `sshpass`；优先使用 ssh-agent 或密钥）
+
+未设置配置文件或 host/user 时 job 打印 warning 并跳过，不会失败。脚本只检查已安装的 Agent，不执行安装。本地运行示例：
+
+```bash
+AXIVOW_VM_HOST=<host> AXIVOW_VM_USER=<user> bash scripts/vm-agent-verify.sh
+```
+
 ## 执行流程
 
 1. 预检 VM SSH 与 Backend 端口；需要时建立反向隧道。

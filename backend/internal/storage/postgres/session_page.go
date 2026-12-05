@@ -405,6 +405,7 @@ func (s *Store) SummarizeSessions(ctx context.Context, orgID string, query runti
 	summarySQL := fmt.Sprintf(`
 SELECT COUNT(*),
        COUNT(*) FILTER (WHERE s.status IN ('active','resumed')),
+       COUNT(*) FILTER (WHERE s.status = 'ended'),
        COUNT(*) FILTER (WHERE EXISTS (
            SELECT 1 FROM agent_sessions rsib
            JOIN runtime_events re
@@ -431,11 +432,19 @@ WHERE %s`,
 		sessionSiblingScopeSQL("gsib", "s"), asOfArg,
 		snapshot, clause)
 	err := s.pool.QueryRow(ctx, summarySQL, args...).Scan(
-		&summary.ApproxTotal, &summary.ApproxActive,
+		&summary.ApproxTotal, &summary.ApproxActive, &summary.ApproxEnded,
 		&summary.ApproxRisky, &summary.ApproxCoverageGaps)
 	if err != nil {
 		return runtime.SessionSummary{}, fmt.Errorf("统计会话摘要: %w", err)
 	}
+
+	// The terminal view needs per-endpoint totals under the same filters;
+	// sharing the WHERE clause keeps the groups consistent with the totals.
+	endpointCounts, err := s.summarizeEndpointCounts(ctx, clause, args, snapshot, asOfArg)
+	if err != nil {
+		return runtime.SessionSummary{}, err
+	}
+	summary.EndpointCounts = endpointCounts
 
 	endpointSQL := `SELECT COUNT(*), COUNT(*) FILTER (WHERE status = 'online')
 FROM endpoints WHERE organization_id = $1`

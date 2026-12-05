@@ -1,4 +1,5 @@
 import { DatabaseOutlined } from '@ant-design/icons';
+import { getIntl, getLocale, useIntl } from '@umijs/max';
 import {
   Alert,
   Button,
@@ -11,18 +12,17 @@ import {
   Typography,
 } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
-import {
-  getSessionMemory,
-  type SessionMemory,
-} from '@/services/axivow/session-memory';
-import {
+import SessionMemoryCard, {
   coverageRatioLabel,
   memoryKeyKindLabel,
   memorySeverityMeta,
   memoryStatusLabel,
   summarySourceLabel,
 } from '@/pages/runtime/session-detail/memory';
-import SessionMemoryCard from '@/pages/runtime/session-detail/memory';
+import {
+  getSessionMemory,
+  type SessionMemory,
+} from '@/services/axivow/session-memory';
 
 type Props = {
   sessionId: string;
@@ -34,7 +34,7 @@ function compactTime(value?: string) {
   if (!value) return '—';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString('zh-CN', {
+  return date.toLocaleString(getLocale(), {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
@@ -43,7 +43,12 @@ function compactTime(value?: string) {
 }
 
 function loadError(cause: unknown) {
-  return cause instanceof Error ? cause.message : '会话记忆加载失败';
+  return cause instanceof Error
+    ? cause.message
+    : getIntl().formatMessage({
+        id: 'pages.runtime.sessions.memoryCompact.loadFailed',
+        defaultMessage: '会话记忆加载失败',
+      });
 }
 
 /**
@@ -55,6 +60,7 @@ export default function SessionMemoryCompact({
   canRead,
   canRebuild = false,
 }: Props) {
+  const intl = useIntl();
   const [data, setData] = useState<SessionMemory | null>(null);
   const [loading, setLoading] = useState(canRead);
   const [error, setError] = useState<string | null>(null);
@@ -83,8 +89,14 @@ export default function SessionMemoryCompact({
       <Alert
         type="warning"
         showIcon
-        title="没有查看研判结论的权限"
-        description="需要 runtime:judgment_read 才能查看会话记忆。"
+        title={intl.formatMessage({
+          id: 'pages.runtime.sessions.memoryCompact.permissionTitle',
+          defaultMessage: '没有查看研判结论的权限',
+        })}
+        description={intl.formatMessage({
+          id: 'pages.runtime.sessions.memoryCompact.permissionDescription',
+          defaultMessage: '需要 runtime:judgment_read 才能查看会话记忆。',
+        })}
       />
     );
   }
@@ -98,19 +110,33 @@ export default function SessionMemoryCompact({
       <Alert
         action={
           <Button size="small" onClick={() => void load()}>
-            重试
+            {intl.formatMessage({
+              id: 'pages.runtime.sessions.memoryCompact.retry',
+              defaultMessage: '重试',
+            })}
           </Button>
         }
         type="error"
         showIcon
-        title="会话记忆加载失败"
+        title={intl.formatMessage({
+          id: 'pages.runtime.sessions.memoryCompact.loadFailed',
+          defaultMessage: '会话记忆加载失败',
+        })}
         description={error}
       />
     );
   }
 
   if (!data) {
-    return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="尚无会话记忆" />;
+    return (
+      <Empty
+        image={Empty.PRESENTED_IMAGE_SIMPLE}
+        description={intl.formatMessage({
+          id: 'pages.runtime.sessions.memoryCompact.empty',
+          defaultMessage: '尚无会话记忆',
+        })}
+      />
+    );
   }
 
   const coverage = data.coverage;
@@ -122,59 +148,128 @@ export default function SessionMemoryCompact({
       <div className="session-memory-compact__head">
         <Space size={8} wrap>
           <DatabaseOutlined />
-          <Typography.Text strong>会话记忆</Typography.Text>
+          <Typography.Text strong>
+            {intl.formatMessage({
+              id: 'pages.runtime.sessions.memoryCompact.title',
+              defaultMessage: '会话记忆',
+            })}
+          </Typography.Text>
           <Tag color={data.status === 'ready' ? 'green' : 'orange'}>
             {memoryStatusLabel(data.status)}
           </Tag>
         </Space>
         <Button size="small" type="link" onClick={() => setOpen(true)}>
-          查看完整记忆
+          {intl.formatMessage({
+            id: 'pages.runtime.sessions.memoryCompact.viewFull',
+            defaultMessage: '查看完整记忆',
+          })}
         </Button>
       </div>
 
       <div className="session-memory-compact__stats">
         <div className="session-memory-compact__stat">
-          <span>事件覆盖</span>
+          <span>
+            {intl.formatMessage({
+              id: 'pages.runtime.sessions.memoryCompact.eventCoverage',
+              defaultMessage: '事件覆盖',
+            })}
+          </span>
           <strong>{coverageRatioLabel(coverage)}</strong>
         </div>
         <div className="session-memory-compact__stat">
-          <span>摘要</span>
-          <strong>{summaryAvailable ? '可用' : '不可用'}</strong>
+          <span>
+            {intl.formatMessage({
+              id: 'pages.runtime.sessions.memoryCompact.summary',
+              defaultMessage: '摘要',
+            })}
+          </span>
+          <strong>
+            {summaryAvailable
+              ? intl.formatMessage({
+                  id: 'pages.runtime.sessions.memoryCompact.available',
+                  defaultMessage: '可用',
+                })
+              : intl.formatMessage({
+                  id: 'pages.runtime.sessions.memoryCompact.unavailable',
+                  defaultMessage: '不可用',
+                })}
+          </strong>
         </div>
         <div className="session-memory-compact__stat">
-          <span>关键事件</span>
+          <span>
+            {intl.formatMessage({
+              id: 'pages.runtime.sessions.memoryCompact.keyEvents',
+              defaultMessage: '关键事件',
+            })}
+          </span>
           <strong>{data.keys.length}</strong>
         </div>
       </div>
 
       {!summaryAvailable ? (
         <div className="session-memory-compact__note">
-          摘要不可用 · 来源 {summarySourceLabel(coverage.summary_source)}。
-          这表示没有可用摘要，不代表没有风险。
+          {intl.formatMessage(
+            {
+              id: 'pages.runtime.sessions.memoryCompact.summaryUnavailableNote',
+              defaultMessage:
+                '摘要不可用 · 来源 {source}。这表示没有可用摘要，不代表没有风险。',
+            },
+            { source: summarySourceLabel(coverage.summary_source) },
+          )}
         </div>
       ) : null}
       {coverage.events_purged ? (
         <div className="session-memory-compact__note is-error">
-          来源事件已按保留策略清理，关键事件无法回查原文。
+          {intl.formatMessage({
+            id: 'pages.runtime.sessions.memoryCompact.eventsPurged',
+            defaultMessage: '来源事件已按保留策略清理，关键事件无法回查原文。',
+          })}
         </div>
       ) : null}
 
       <Space size={4} wrap>
         {coverage.missing_fields.length ? (
-          <Tag color="orange">缺失 {coverage.missing_fields.length} 字段</Tag>
+          <Tag color="orange">
+            {intl.formatMessage(
+              {
+                id: 'pages.runtime.sessions.memoryCompact.missingFields',
+                defaultMessage: '缺失 {count} 字段',
+              },
+              { count: coverage.missing_fields.length },
+            )}
+          </Tag>
         ) : null}
         {coverage.truncated_sections.length ? (
-          <Tag color="gold">截断 {coverage.truncated_sections.length} 段</Tag>
+          <Tag color="gold">
+            {intl.formatMessage(
+              {
+                id: 'pages.runtime.sessions.memoryCompact.truncatedSections',
+                defaultMessage: '截断 {count} 段',
+              },
+              { count: coverage.truncated_sections.length },
+            )}
+          </Tag>
         ) : null}
         {!coverage.missing_fields.length &&
         !coverage.truncated_sections.length ? (
-          <Tag>覆盖无额外标记</Tag>
+          <Tag>
+            {intl.formatMessage({
+              id: 'pages.runtime.sessions.memoryCompact.noExtraMarks',
+              defaultMessage: '覆盖无额外标记',
+            })}
+          </Tag>
         ) : null}
       </Space>
 
       <div>
-        <Typography.Text type="secondary" className="session-memory-compact__label">
-          关键事件
+        <Typography.Text
+          type="secondary"
+          className="session-memory-compact__label"
+        >
+          {intl.formatMessage({
+            id: 'pages.runtime.sessions.memoryCompact.keyEvents',
+            defaultMessage: '关键事件',
+          })}
         </Typography.Text>
         {keys.length ? (
           <div className="session-memory-compact__keys">
@@ -188,7 +283,12 @@ export default function SessionMemoryCompact({
                   {severity ? (
                     <Tag color={severity.color}>{severity.label}</Tag>
                   ) : (
-                    <Tag>未分级</Tag>
+                    <Tag>
+                      {intl.formatMessage({
+                        id: 'pages.runtime.sessions.memoryCompact.ungraded',
+                        defaultMessage: '未分级',
+                      })}
+                    </Tag>
                   )}
                   <span>{memoryKeyKindLabel(key.kind)}</span>
                   <span className="session-memory-compact__time">
@@ -200,13 +300,19 @@ export default function SessionMemoryCompact({
           </div>
         ) : (
           <Typography.Text type="secondary">
-            没有匹配到固定关键事件；空列表不代表没有风险。
+            {intl.formatMessage({
+              id: 'pages.runtime.sessions.memoryCompact.noKeyEvents',
+              defaultMessage: '没有匹配到固定关键事件；空列表不代表没有风险。',
+            })}
           </Typography.Text>
         )}
       </div>
 
       <Drawer
-        title="会话记忆"
+        title={intl.formatMessage({
+          id: 'pages.runtime.sessions.memoryCompact.title',
+          defaultMessage: '会话记忆',
+        })}
         open={open}
         onClose={() => setOpen(false)}
         size={720}

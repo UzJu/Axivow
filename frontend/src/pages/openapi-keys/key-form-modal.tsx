@@ -1,3 +1,4 @@
+import { useIntl } from '@umijs/max';
 import {
   Alert,
   App as AntApp,
@@ -20,7 +21,7 @@ import {
   openAPIKeyErrorText,
   updateOpenAPIKey,
 } from '@/services/axivow/openapi-keys';
-import { SCOPE_GROUPS } from './scopes';
+import { scopeGroups } from './scopes';
 
 type KeyFormValues = {
   name: string;
@@ -70,6 +71,7 @@ export default function KeyFormModal({
   onCreated,
   onUpdated,
 }: KeyFormModalProps) {
+  const intl = useIntl();
   const { message } = AntApp.useApp();
   const [form] = Form.useForm<KeyFormValues>();
   const [saving, setSaving] = useState(false);
@@ -105,12 +107,25 @@ export default function KeyFormModal({
       if (record) {
         const patch = buildPatch(record, values);
         if (Object.keys(patch).length === 0) {
-          message.info('没有需要保存的修改');
+          message.info(
+            intl.formatMessage({
+              id: 'pages.openapiKeys.noChanges',
+              defaultMessage: '没有需要保存的修改',
+            }),
+          );
           setSaving(false);
           return;
         }
         await updateOpenAPIKey(record.id, patch);
-        message.success(`已更新密钥「${values.name.trim()}」`);
+        message.success(
+          intl.formatMessage(
+            {
+              id: 'pages.openapiKeys.keyUpdated',
+              defaultMessage: '已更新密钥「{name}」',
+            },
+            { name: values.name.trim() },
+          ),
+        );
         onUpdated();
       } else {
         const result = await createOpenAPIKey({
@@ -124,7 +139,15 @@ export default function KeyFormModal({
         onCreated(result);
       }
     } catch (err) {
-      setError(openAPIKeyErrorText(err, '保存密钥失败，请稍后重试'));
+      setError(
+        openAPIKeyErrorText(
+          err,
+          intl.formatMessage({
+            id: 'pages.openapiKeys.saveFailed',
+            defaultMessage: '保存密钥失败，请稍后重试',
+          }),
+        ),
+      );
     } finally {
       setSaving(false);
     }
@@ -132,14 +155,40 @@ export default function KeyFormModal({
 
   return (
     <Modal
-      title={record ? `编辑密钥：${record.name}` : '创建 OpenAPI 密钥'}
+      title={
+        record
+          ? intl.formatMessage(
+              {
+                id: 'pages.openapiKeys.editTitle',
+                defaultMessage: '编辑密钥：{name}',
+              },
+              { name: record.name },
+            )
+          : intl.formatMessage({
+              id: 'pages.openapiKeys.createTitle',
+              defaultMessage: '创建 OpenAPI 密钥',
+            })
+      }
       open={open}
       onCancel={() => {
         if (!saving) onCancel();
       }}
       onOk={() => void submit()}
-      okText={record ? '保存修改' : '创建密钥'}
-      cancelText="取消"
+      okText={
+        record
+          ? intl.formatMessage({
+              id: 'pages.openapiKeys.saveChanges',
+              defaultMessage: '保存修改',
+            })
+          : intl.formatMessage({
+              id: 'pages.openapiKeys.createKey',
+              defaultMessage: '创建密钥',
+            })
+      }
+      cancelText={intl.formatMessage({
+        id: 'pages.openapiKeys.cancel',
+        defaultMessage: '取消',
+      })}
       confirmLoading={saving}
       destroyOnHidden
       mask={{ closable: false }}
@@ -149,7 +198,10 @@ export default function KeyFormModal({
         <Alert
           type="error"
           showIcon
-          title="操作未成功"
+          title={intl.formatMessage({
+            id: 'pages.openapiKeys.operationFailed',
+            defaultMessage: '操作未成功',
+          })}
           description={error}
           style={{ marginBottom: 16 }}
         />
@@ -157,49 +209,107 @@ export default function KeyFormModal({
       <Form form={form} layout="vertical" requiredMark>
         <Form.Item
           name="name"
-          label="名称"
+          label={intl.formatMessage({
+            id: 'pages.openapiKeys.nameLabel',
+            defaultMessage: '名称',
+          })}
           rules={[
-            { required: true, whitespace: true, message: '请填写密钥名称' },
-            { max: 100, message: '名称最多 100 个字符' },
+            {
+              required: true,
+              whitespace: true,
+              message: intl.formatMessage({
+                id: 'pages.openapiKeys.nameRequired',
+                defaultMessage: '请填写密钥名称',
+              }),
+            },
+            {
+              max: 100,
+              message: intl.formatMessage({
+                id: 'pages.openapiKeys.nameMax',
+                defaultMessage: '名称最多 100 个字符',
+              }),
+            },
           ]}
         >
           <Input
             maxLength={100}
             showCount
             autoComplete="off"
-            placeholder="例如：CI 巡检机器人"
+            placeholder={intl.formatMessage({
+              id: 'pages.openapiKeys.namePlaceholder',
+              defaultMessage: '例如：CI 巡检机器人',
+            })}
           />
         </Form.Item>
         <Form.Item
           name="description"
-          label="描述（可选）"
-          rules={[{ max: 500, message: '描述最多 500 个字符' }]}
+          label={intl.formatMessage({
+            id: 'pages.openapiKeys.descriptionLabel',
+            defaultMessage: '描述（可选）',
+          })}
+          rules={[
+            {
+              max: 500,
+              message: intl.formatMessage({
+                id: 'pages.openapiKeys.descriptionMax',
+                defaultMessage: '描述最多 500 个字符',
+              }),
+            },
+          ]}
         >
           <Input.TextArea
             rows={2}
             maxLength={500}
             showCount
-            placeholder="用途、调用方或负责人，便于后续审计与回收"
+            placeholder={intl.formatMessage({
+              id: 'pages.openapiKeys.descriptionPlaceholder',
+              defaultMessage: '用途、调用方或负责人，便于后续审计与回收',
+            })}
           />
         </Form.Item>
         <Form.Item
           name="scopes"
-          label="权限范围"
-          extra="密钥只能调用所选权限码对应的接口，且不能超出创建人自身的权限。"
-          rules={[{ required: true, message: '请至少选择一个权限范围' }]}
+          label={intl.formatMessage({
+            id: 'pages.openapiKeys.scopesLabel',
+            defaultMessage: '权限范围',
+          })}
+          extra={intl.formatMessage({
+            id: 'pages.openapiKeys.scopesExtra',
+            defaultMessage:
+              '密钥只能调用所选权限码对应的接口，且不能超出创建人自身的权限。',
+          })}
+          rules={[
+            {
+              required: true,
+              message: intl.formatMessage({
+                id: 'pages.openapiKeys.scopesRequired',
+                defaultMessage: '请至少选择一个权限范围',
+              }),
+            },
+          ]}
         >
           <Select
             mode="multiple"
             allowClear
             showSearch={{ optionFilterProp: ['label', 'value'] }}
-            placeholder="选择该密钥可用的权限"
-            options={SCOPE_GROUPS}
+            placeholder={intl.formatMessage({
+              id: 'pages.openapiKeys.scopesPlaceholder',
+              defaultMessage: '选择该密钥可用的权限',
+            })}
+            options={scopeGroups(intl)}
           />
         </Form.Item>
         <Form.Item
           name="expires_at"
-          label="有效期（可选）"
-          extra="留空表示永不过期；到期后使用该密钥的请求将立即失败。"
+          label={intl.formatMessage({
+            id: 'pages.openapiKeys.expiresLabel',
+            defaultMessage: '有效期（可选）',
+          })}
+          extra={intl.formatMessage({
+            id: 'pages.openapiKeys.expiresExtra',
+            defaultMessage:
+              '留空表示永不过期；到期后使用该密钥的请求将立即失败。',
+          })}
           rules={[
             {
               validator: async (_rule, value: Dayjs | null | undefined) => {
@@ -209,7 +319,12 @@ export default function KeyFormModal({
                   ? dayjs(record.expires_at).valueOf() === value.valueOf()
                   : false;
                 if (unchanged) return;
-                throw new Error('有效期必须晚于当前时间');
+                throw new Error(
+                  intl.formatMessage({
+                    id: 'pages.openapiKeys.expiresAfterNow',
+                    defaultMessage: '有效期必须晚于当前时间',
+                  }),
+                );
               },
             },
           ]}
@@ -218,7 +333,10 @@ export default function KeyFormModal({
             showTime
             format="YYYY-MM-DD HH:mm:ss"
             style={{ width: '100%' }}
-            placeholder="永不过期"
+            placeholder={intl.formatMessage({
+              id: 'pages.openapiKeys.neverExpires',
+              defaultMessage: '永不过期',
+            })}
           />
         </Form.Item>
       </Form>

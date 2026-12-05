@@ -1,5 +1,12 @@
 import { DesktopOutlined } from '@ant-design/icons';
-import { history, useParams, useSearchParams } from '@umijs/max';
+import {
+  getIntl,
+  getLocale,
+  history,
+  useIntl,
+  useParams,
+  useSearchParams,
+} from '@umijs/max';
 import {
   Alert,
   Button,
@@ -46,12 +53,12 @@ function shortId(id: string) {
 
 function timeLabel(value?: string) {
   if (!value) return '—';
-  return new Date(value).toLocaleString();
+  return new Date(value).toLocaleString(getLocale());
 }
 
 function compactTime(value?: string) {
   if (!value) return '—';
-  return new Date(value).toLocaleString('zh-CN', {
+  return new Date(value).toLocaleString(getLocale(), {
     month: 'numeric',
     day: 'numeric',
     hour: '2-digit',
@@ -61,7 +68,11 @@ function compactTime(value?: string) {
 
 function agentVersionLabel(value?: string) {
   const version = value?.trim();
-  if (!version || version === 'dev' || version === 'unknown') return '未上报';
+  if (!version || version === 'dev' || version === 'unknown')
+    return getIntl().formatMessage({
+      id: 'pages.runtime.sessions.terminalDetail.notReported',
+      defaultMessage: '未上报',
+    });
   return version;
 }
 
@@ -72,6 +83,7 @@ type AgentPagingState = {
 };
 
 export default function TerminalSessionsPage() {
+  const intl = useIntl();
   const { endpointId } = useParams<{ endpointId: string }>();
   const [searchParams] = useSearchParams();
   const [search, setSearch] = useState('');
@@ -215,14 +227,20 @@ export default function TerminalSessionsPage() {
           ...previous,
           [key]: {
             loading: false,
-            error: err instanceof Error ? err.message : '加载更多会话失败',
+            error:
+              err instanceof Error
+                ? err.message
+                : intl.formatMessage({
+                    id: 'pages.runtime.sessions.terminalDetail.loadMoreFailed',
+                    defaultMessage: '加载更多会话失败',
+                  }),
           },
         }));
       } finally {
         inFlightAgents.current.delete(key);
       }
     },
-    [agentPaging],
+    [agentPaging, intl],
   );
 
   const sessionGroups = useMemo(() => {
@@ -304,9 +322,19 @@ export default function TerminalSessionsPage() {
     return (
       <Flex vertical gap="middle">
         <Button onClick={() => history.push('/runtime/sessions')}>
-          返回终端列表
+          {intl.formatMessage({
+            id: 'pages.runtime.sessions.terminalDetail.backToList',
+            defaultMessage: '返回终端列表',
+          })}
         </Button>
-        <Alert type="warning" showIcon title="终端不存在或无权访问" />
+        <Alert
+          type="warning"
+          showIcon
+          title={intl.formatMessage({
+            id: 'pages.runtime.sessions.terminalDetail.terminalMissing',
+            defaultMessage: '终端不存在或无权访问',
+          })}
+        />
       </Flex>
     );
   }
@@ -321,10 +349,19 @@ export default function TerminalSessionsPage() {
           <>
             <Tag color={terminal.status === 'online' ? 'green' : 'default'}>
               {terminal.status === 'online'
-                ? '在线'
+                ? intl.formatMessage({
+                    id: 'pages.runtime.sessions.terminalDetail.status.online',
+                    defaultMessage: '在线',
+                  })
                 : terminal.status === 'offline'
-                  ? '离线'
-                  : '异常'}
+                  ? intl.formatMessage({
+                      id: 'pages.runtime.sessions.terminalDetail.status.offline',
+                      defaultMessage: '离线',
+                    })
+                  : intl.formatMessage({
+                      id: 'pages.runtime.sessions.terminalDetail.status.abnormal',
+                      defaultMessage: '异常',
+                    })}
             </Tag>
             <Typography.Text code title={endpointId}>
               {shortId(endpointId ?? '')}
@@ -337,10 +374,16 @@ export default function TerminalSessionsPage() {
               size="small"
               onClick={() => history.push('/runtime/sessions')}
             >
-              返回终端列表
+              {intl.formatMessage({
+                id: 'pages.runtime.sessions.terminalDetail.backToList',
+                defaultMessage: '返回终端列表',
+              })}
             </Button>
             <Button size="small" onClick={refresh}>
-              刷新
+              {intl.formatMessage({
+                id: 'pages.runtime.sessions.terminalDetail.refresh',
+                defaultMessage: '刷新',
+              })}
             </Button>
           </>
         }
@@ -351,17 +394,46 @@ export default function TerminalSessionsPage() {
         size="small"
         title={
           <Space wrap>
-            <Typography.Text strong>终端概况</Typography.Text>
-            <Typography.Text type="secondary">
-              {terminal.users.reduce(
-                (count, user) => count + user.agents.length,
-                0,
-              )}{' '}
-              个 Agent 实例 · {terminal.sessionCount} 个会话
+            <Typography.Text strong>
+              {intl.formatMessage({
+                id: 'pages.runtime.sessions.terminalDetail.overview',
+                defaultMessage: '终端概况',
+              })}
             </Typography.Text>
-            <Tag color="processing">{terminal.activeCount} 进行中</Tag>
+            <Typography.Text type="secondary">
+              {intl.formatMessage(
+                {
+                  id: 'pages.runtime.sessions.terminalDetail.agentSessionCount',
+                  defaultMessage: '{agents} 个 Agent 实例 · {sessions} 个会话',
+                },
+                {
+                  agents: terminal.users.reduce(
+                    (count, user) => count + user.agents.length,
+                    0,
+                  ),
+                  sessions: terminal.sessionCount,
+                },
+              )}
+            </Typography.Text>
+            <Tag color="processing">
+              {intl.formatMessage(
+                {
+                  id: 'pages.runtime.sessions.terminalDetail.activeCount',
+                  defaultMessage: '{count} 进行中',
+                },
+                { count: terminal.activeCount },
+              )}
+            </Tag>
             {terminal.riskCount > 0 && (
-              <Tag color="warning">{terminal.riskCount} 个风险</Tag>
+              <Tag color="warning">
+                {intl.formatMessage(
+                  {
+                    id: 'pages.runtime.sessions.terminalDetail.riskCount',
+                    defaultMessage: '{count} 个风险',
+                  },
+                  { count: terminal.riskCount },
+                )}
+              </Tag>
             )}
           </Space>
         }
@@ -373,7 +445,10 @@ export default function TerminalSessionsPage() {
           items={[
             {
               key: 'os',
-              label: '系统',
+              label: intl.formatMessage({
+                id: 'pages.runtime.sessions.terminalDetail.os',
+                defaultMessage: '系统',
+              }),
               children: endpoint
                 ? `${endpoint.os} · ${endpoint.architecture}`
                 : '—',
@@ -385,33 +460,62 @@ export default function TerminalSessionsPage() {
             },
             {
               key: 'seen',
-              label: '最近在线',
+              label: intl.formatMessage({
+                id: 'pages.runtime.sessions.terminalDetail.lastSeen',
+                defaultMessage: '最近在线',
+              }),
               children: timeLabel(
                 endpoint?.last_seen_at ?? endpoint?.last_heartbeat_at,
               ),
             },
             {
               key: 'sessions',
-              label: '会话',
-              children: `${terminal.sessionCount}（${terminal.activeCount} 进行中）`,
+              label: intl.formatMessage({
+                id: 'pages.runtime.sessions.terminalDetail.sessions',
+                defaultMessage: '会话',
+              }),
+              children: intl.formatMessage(
+                {
+                  id: 'pages.runtime.sessions.terminalDetail.sessionsWithActive',
+                  defaultMessage: '{sessions}（{active} 进行中）',
+                },
+                {
+                  sessions: terminal.sessionCount,
+                  active: terminal.activeCount,
+                },
+              ),
             },
             {
               key: 'risk',
-              label: '运行时风险',
+              label: intl.formatMessage({
+                id: 'pages.runtime.sessions.terminalDetail.runtimeRisk',
+                defaultMessage: '运行时风险',
+              }),
               children: (
                 <Space size={4}>
                   <Tag color={terminal.riskCount > 0 ? 'orange' : 'default'}>
                     {terminal.riskCount}
                   </Tag>
                   {terminal.blockedCount > 0 ? (
-                    <Tag color="red">阻断 {terminal.blockedCount}</Tag>
+                    <Tag color="red">
+                      {intl.formatMessage(
+                        {
+                          id: 'pages.runtime.sessions.terminalDetail.blockedCount',
+                          defaultMessage: '阻断 {count}',
+                        },
+                        { count: terminal.blockedCount },
+                      )}
+                    </Tag>
                   ) : null}
                 </Space>
               ),
             },
             {
               key: 'gap',
-              label: '采集缺口',
+              label: intl.formatMessage({
+                id: 'pages.runtime.sessions.terminalDetail.coverageGap',
+                defaultMessage: '采集缺口',
+              }),
               children: (
                 <Tag color={terminal.coverageGapCount > 0 ? 'gold' : 'default'}>
                   {terminal.coverageGapCount}
@@ -426,18 +530,35 @@ export default function TerminalSessionsPage() {
         <Card
           className="session-sidebar"
           size="small"
-          title="Agent 与会话"
+          title={intl.formatMessage({
+            id: 'pages.runtime.sessions.terminalDetail.agentsAndSessions',
+            defaultMessage: 'Agent 与会话',
+          })}
           extra={
             <Typography.Text type="secondary">
-              {visibleSessionCount} / {sessions.length} 会话
+              {intl.formatMessage(
+                {
+                  id: 'pages.runtime.sessions.terminalDetail.sessionCount',
+                  defaultMessage: '{visible} / {total} 会话',
+                },
+                { visible: visibleSessionCount, total: sessions.length },
+              )}
             </Typography.Text>
           }
           styles={{ body: { padding: 12 } }}
         >
           <Flex vertical gap={12}>
-            <Typography.Text type="secondary">当前终端</Typography.Text>
+            <Typography.Text type="secondary">
+              {intl.formatMessage({
+                id: 'pages.runtime.sessions.terminalDetail.currentTerminal',
+                defaultMessage: '当前终端',
+              })}
+            </Typography.Text>
             <Select
-              aria-label="切换终端"
+              aria-label={intl.formatMessage({
+                id: 'pages.runtime.sessions.terminalDetail.switchTerminal',
+                defaultMessage: '切换终端',
+              })}
               showSearch={{ optionFilterProp: 'label' }}
               value={endpointId}
               onChange={(id) =>
@@ -445,29 +566,70 @@ export default function TerminalSessionsPage() {
               }
               options={tree?.terminals.map((item) => ({
                 value: item.endpointId,
-                label: `${item.hostname} · ${item.sessionCount} 会话 · ${shortId(
-                  item.endpointId,
-                )}`,
+                label: intl.formatMessage(
+                  {
+                    id: 'pages.runtime.sessions.terminalDetail.terminalOption',
+                    defaultMessage: '{hostname} · {count} 会话 · {id}',
+                  },
+                  {
+                    hostname: item.hostname,
+                    count: item.sessionCount,
+                    id: shortId(item.endpointId),
+                  },
+                ),
               }))}
             />
             <Input
-              aria-label="搜索会话"
-              placeholder="搜索产品、实例、用户或会话"
+              aria-label={intl.formatMessage({
+                id: 'pages.runtime.sessions.terminalDetail.searchSessions',
+                defaultMessage: '搜索会话',
+              })}
+              placeholder={intl.formatMessage({
+                id: 'pages.runtime.sessions.terminalDetail.searchPlaceholder',
+                defaultMessage: '搜索产品、实例、用户或会话',
+              })}
               allowClear
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               disabled={!sessions.length}
             />
             <Select
-              aria-label="会话状态"
+              aria-label={intl.formatMessage({
+                id: 'pages.runtime.sessions.terminalDetail.sessionStatus',
+                defaultMessage: '会话状态',
+              })}
               value={status}
               onChange={setStatus}
               disabled={!sessions.length}
               options={[
-                { value: 'all', label: '全部状态' },
-                { value: 'active', label: '进行中' },
-                { value: 'resumed', label: '已恢复（未观测到结束）' },
-                { value: 'ended', label: '已结束' },
+                {
+                  value: 'all',
+                  label: intl.formatMessage({
+                    id: 'pages.runtime.sessions.terminalDetail.status.all',
+                    defaultMessage: '全部状态',
+                  }),
+                },
+                {
+                  value: 'active',
+                  label: intl.formatMessage({
+                    id: 'pages.runtime.sessions.terminalDetail.status.active',
+                    defaultMessage: '进行中',
+                  }),
+                },
+                {
+                  value: 'resumed',
+                  label: intl.formatMessage({
+                    id: 'pages.runtime.sessions.terminalDetail.status.resumed',
+                    defaultMessage: '已恢复（未观测到结束）',
+                  }),
+                },
+                {
+                  value: 'ended',
+                  label: intl.formatMessage({
+                    id: 'pages.runtime.sessions.terminalDetail.status.ended',
+                    defaultMessage: '已结束',
+                  }),
+                },
               ]}
             />
             {!sessions.length ? (
@@ -476,10 +638,17 @@ export default function TerminalSessionsPage() {
                 description={
                   <>
                     <Typography.Text strong>
-                      该终端尚未观察到 Agent 会话
+                      {intl.formatMessage({
+                        id: 'pages.runtime.sessions.terminalDetail.emptyTitle',
+                        defaultMessage: '该终端尚未观察到 Agent 会话',
+                      })}
                     </Typography.Text>
                     <p style={{ margin: '6px 0 0' }}>
-                      终端在线只代表探针心跳正常；产生会话事件后才可查看执行链路。
+                      {intl.formatMessage({
+                        id: 'pages.runtime.sessions.terminalDetail.emptyDescription',
+                        defaultMessage:
+                          '终端在线只代表探针心跳正常；产生会话事件后才可查看执行链路。',
+                      })}
                     </p>
                   </>
                 }
@@ -490,8 +659,24 @@ export default function TerminalSessionsPage() {
                   <section key={user.osUserId} className="session-list__user">
                     {sessionGroups.length > 1 ? (
                       <header className="session-list__user-head">
-                        <span>用户 {user.osUserId}</span>
-                        <span>{user.sessionCount} 会话</span>
+                        <span>
+                          {intl.formatMessage(
+                            {
+                              id: 'pages.runtime.sessions.terminalDetail.userLabel',
+                              defaultMessage: '用户 {id}',
+                            },
+                            { id: user.osUserId },
+                          )}
+                        </span>
+                        <span>
+                          {intl.formatMessage(
+                            {
+                              id: 'pages.runtime.sessions.terminalDetail.sessionCountShort',
+                              defaultMessage: '{count} 会话',
+                            },
+                            { count: user.sessionCount },
+                          )}
+                        </span>
                       </header>
                     ) : null}
                     {agents.map(({ agent, sessions: agentSessions }) => {
@@ -517,7 +702,11 @@ export default function TerminalSessionsPage() {
                           <div className="session-list__agent-head">
                             <ProductTag product={agent.product} />
                             <span title={agent.instanceId}>
-                              {agent.surface || '未知入口'}
+                              {agent.surface ||
+                                intl.formatMessage({
+                                  id: 'pages.runtime.sessions.terminalDetail.unknownSurface',
+                                  defaultMessage: '未知入口',
+                                })}
                             </span>
                             {agentSessions.length > 8 ? (
                               <button
@@ -534,12 +723,27 @@ export default function TerminalSessionsPage() {
                                 }
                               >
                                 {expanded
-                                  ? '收起'
-                                  : `${agentSessions.length} 会话`}
+                                  ? intl.formatMessage({
+                                      id: 'pages.runtime.sessions.terminalDetail.collapse',
+                                      defaultMessage: '收起',
+                                    })
+                                  : intl.formatMessage(
+                                      {
+                                        id: 'pages.runtime.sessions.terminalDetail.sessionCountShort',
+                                        defaultMessage: '{count} 会话',
+                                      },
+                                      { count: agentSessions.length },
+                                    )}
                               </button>
                             ) : (
                               <span className="session-list__agent-count">
-                                {agentSessions.length} 会话
+                                {intl.formatMessage(
+                                  {
+                                    id: 'pages.runtime.sessions.terminalDetail.sessionCountShort',
+                                    defaultMessage: '{count} 会话',
+                                  },
+                                  { count: agentSessions.length },
+                                )}
                               </span>
                             )}
                           </div>
@@ -563,10 +767,21 @@ export default function TerminalSessionsPage() {
                                   aria-pressed={selected?.id === session.id}
                                   title={`${title ? `${title}\n` : ''}${
                                     session.status === 'resumed'
-                                      ? '已恢复 · 未观测到结束'
+                                      ? intl.formatMessage({
+                                          id: 'pages.runtime.sessions.terminalDetail.tooltip.resumed',
+                                          defaultMessage:
+                                            '已恢复 · 未观测到结束',
+                                        })
                                       : active
-                                        ? '进行中 · 未观测到结束'
-                                        : '已结束'
+                                        ? intl.formatMessage({
+                                            id: 'pages.runtime.sessions.terminalDetail.tooltip.active',
+                                            defaultMessage:
+                                              '进行中 · 未观测到结束',
+                                          })
+                                        : intl.formatMessage({
+                                            id: 'pages.runtime.sessions.terminalDetail.tooltip.ended',
+                                            defaultMessage: '已结束',
+                                          })
                                   } · ${session.id}\n${timeLabel(lastActivity)}`}
                                   onClick={() => selectSession(session.id)}
                                 >
@@ -622,7 +837,10 @@ export default function TerminalSessionsPage() {
                                     )
                                   }
                                 >
-                                  加载更多会话
+                                  {intl.formatMessage({
+                                    id: 'pages.runtime.sessions.terminalDetail.loadMore',
+                                    defaultMessage: '加载更多会话',
+                                  })}
                                 </Button>
                               ) : null}
                               {loadedCount < agent.sessionCount ? (
@@ -630,7 +848,17 @@ export default function TerminalSessionsPage() {
                                   type="secondary"
                                   style={{ fontSize: 12 }}
                                 >
-                                  已加载 {loadedCount} / {agent.sessionCount}
+                                  {intl.formatMessage(
+                                    {
+                                      id: 'pages.runtime.sessions.terminalDetail.loadedProgress',
+                                      defaultMessage:
+                                        '已加载 {loaded} / {total}',
+                                    },
+                                    {
+                                      loaded: loadedCount,
+                                      total: agent.sessionCount,
+                                    },
+                                  )}
                                 </Typography.Text>
                               ) : null}
                               {paging?.error ? (
@@ -652,7 +880,10 @@ export default function TerminalSessionsPage() {
             ) : (
               <Empty
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description="没有匹配的会话"
+                description={intl.formatMessage({
+                  id: 'pages.runtime.sessions.terminalDetail.noMatchingSessions',
+                  defaultMessage: '没有匹配的会话',
+                })}
               />
             )}
           </Flex>
@@ -665,8 +896,15 @@ export default function TerminalSessionsPage() {
               <Empty
                 description={
                   sessions.length
-                    ? '选择左侧会话后查看执行链路'
-                    : '暂无会话可观测；该终端已在线，但尚未采集到 Agent 会话事件。'
+                    ? intl.formatMessage({
+                        id: 'pages.runtime.sessions.terminalDetail.selectSession',
+                        defaultMessage: '选择左侧会话后查看执行链路',
+                      })
+                    : intl.formatMessage({
+                        id: 'pages.runtime.sessions.terminalDetail.noObservableSessions',
+                        defaultMessage:
+                          '暂无会话可观测；该终端已在线，但尚未采集到 Agent 会话事件。',
+                      })
                 }
               />
             </Card>

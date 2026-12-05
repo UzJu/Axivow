@@ -95,18 +95,27 @@ export type AssetRiskSummaryList = {
   unauthorized_sources: AssetRiskSource[];
 };
 
-/** Minimal finding projection shown in the asset risk panel. */
+/** Finding projection shown in asset risk views. The list endpoint returns the
+ * full finding row; fields are optional here so older backend responses keep
+ * rendering without inventing evidence. */
 export type AssetRiskFinding = {
   id: string;
   assessment_run_id?: string;
   asset_id: string;
+  asset_version_id?: string | null;
+  content_hash?: string;
   category: string;
   severity: string;
+  confidence?: number;
+  detector?: string;
+  detector_version?: string;
   rule_id: string;
   file?: string;
   line?: number | null;
+  context?: string;
   state: string;
   created_at?: string;
+  updated_at?: string;
 };
 
 export type AssetRiskFindingList = {

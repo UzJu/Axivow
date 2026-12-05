@@ -1,3 +1,4 @@
+import { useIntl } from '@umijs/max';
 import { App, Alert, Form, Input, Modal } from 'antd';
 import { useState } from 'react';
 import type { SkillTask } from '@/services/axivow/assessments';
@@ -20,6 +21,7 @@ export default function RestoreModal({
   onClose: () => void;
   onDone: () => void;
 }) {
+  const intl = useIntl();
   const { message } = App.useApp();
   const [form] = Form.useForm<{ reason: string }>();
   const [busy, setBusy] = useState(false);
@@ -42,12 +44,26 @@ export default function RestoreModal({
         reason: values.reason.trim(),
       });
       message.success(
-        `恢复请求已提交（${result.id.slice(0, 8)}），等待终端确认执行结果`,
+        intl.formatMessage(
+          {
+            id: 'pages.skills.detail.restoreSubmitted',
+            defaultMessage:
+              '恢复请求已提交（{id}），等待终端确认执行结果',
+          },
+          { id: result.id.slice(0, 8) },
+        ),
       );
       onDone();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '恢复请求提交失败，请重试');
+      setError(
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.skills.detail.restoreSubmitFailed',
+              defaultMessage: '恢复请求提交失败，请重试',
+            }),
+      );
     } finally {
       setBusy(false);
     }
@@ -56,11 +72,20 @@ export default function RestoreModal({
   return (
     <Modal
       open={open}
-      title="恢复 Skill"
+      title={intl.formatMessage({
+        id: 'pages.skills.detail.restoreTitle',
+        defaultMessage: '恢复 Skill',
+      })}
       onCancel={() => !busy && onClose()}
       onOk={submit}
-      okText="确认恢复"
-      cancelText="取消"
+      okText={intl.formatMessage({
+        id: 'pages.skills.detail.confirmRestore',
+        defaultMessage: '确认恢复',
+      })}
+      cancelText={intl.formatMessage({
+        id: 'pages.skills.detail.cancel',
+        defaultMessage: '取消',
+      })}
       okButtonProps={{ loading: busy }}
       width={520}
       destroyOnHidden
@@ -74,25 +99,63 @@ export default function RestoreModal({
         />
       )}
       <p className={styles.dispositionLead}>
-        将把 <strong>{task.endpoint_hostname || '未知终端'}</strong> 上的{' '}
-        <code>SKILL.md</code> 改回，并在下次扫描时重新纳入发现；脚本等文件在隔离期间未被改动。
+        {intl.formatMessage({
+          id: 'pages.skills.detail.restoreLeadPrefix',
+          defaultMessage: '将把 ',
+        })}
+        <strong>
+          {task.endpoint_hostname ||
+            intl.formatMessage({
+              id: 'pages.skills.detail.unknownEndpoint',
+              defaultMessage: '未知终端',
+            })}
+        </strong>
+        {intl.formatMessage({
+          id: 'pages.skills.detail.restoreLeadMiddle',
+          defaultMessage: ' 上的 ',
+        })}
+        <code>SKILL.md</code>
+        {intl.formatMessage({
+          id: 'pages.skills.detail.restoreLeadSuffix',
+          defaultMessage:
+            ' 改回，并在下次扫描时重新纳入发现；脚本等文件在隔离期间未被改动。',
+        })}
       </p>
       <dl className={styles.dispositionInfo}>
         <div>
-          <dt>终端</dt>
+          <dt>
+            {intl.formatMessage({
+              id: 'pages.skills.detail.endpoint',
+              defaultMessage: '终端',
+            })}
+          </dt>
           <dd>
-            {task.endpoint_hostname || '未知终端'}
+            {task.endpoint_hostname ||
+              intl.formatMessage({
+                id: 'pages.skills.detail.unknownEndpoint',
+                defaultMessage: '未知终端',
+              })}
             {task.endpoint_os ? ` · ${task.endpoint_os}` : ''}
           </dd>
         </div>
         <div>
-          <dt>Skill 路径</dt>
+          <dt>
+            {intl.formatMessage({
+              id: 'pages.skills.detail.skillPath',
+              defaultMessage: 'Skill 路径',
+            })}
+          </dt>
           <dd>
             <code title={task.source_path}>{shortPath(task.source_path)}</code>
           </dd>
         </div>
         <div>
-          <dt>隔离动作</dt>
+          <dt>
+            {intl.formatMessage({
+              id: 'pages.skills.detail.quarantineAction',
+              defaultMessage: '隔离动作',
+            })}
+          </dt>
           <dd>
             <code>{quarantineActionID.slice(0, 8)}</code>
           </dd>
@@ -101,17 +164,35 @@ export default function RestoreModal({
       <Form form={form} layout="vertical">
         <Form.Item
           name="reason"
-          label="恢复原因"
+          label={intl.formatMessage({
+            id: 'pages.skills.detail.restoreReason',
+            defaultMessage: '恢复原因',
+          })}
           rules={[
-            { required: true, message: '请填写恢复原因' },
-            { min: 4, message: '至少填写 4 个字符' },
+            {
+              required: true,
+              message: intl.formatMessage({
+                id: 'pages.skills.detail.restoreReasonRequired',
+                defaultMessage: '请填写恢复原因',
+              }),
+            },
+            {
+              min: 4,
+              message: intl.formatMessage({
+                id: 'pages.skills.detail.reasonMin',
+                defaultMessage: '至少填写 4 个字符',
+              }),
+            },
           ]}
         >
           <TextArea
             rows={3}
             maxLength={500}
             showCount
-            placeholder="例如：人工复核后确认该 Skill 可恢复使用"
+            placeholder={intl.formatMessage({
+              id: 'pages.skills.detail.restoreReasonPlaceholder',
+              defaultMessage: '例如：人工复核后确认该 Skill 可恢复使用',
+            })}
           />
         </Form.Item>
       </Form>

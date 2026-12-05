@@ -10,7 +10,7 @@
 .install-title small {
   font-size: 12px;
   font-weight: 400;
-  color: #616b76;
+  color: var(--ant-color-text-secondary, #616b76);
 }
 
 .install-sheet {
@@ -20,12 +20,12 @@
 }
 .install-block {
   padding: 22px;
-  background: #fff;
-  border: 1px solid #e7e9ec;
+  background: var(--ant-color-bg-container, #fff);
+  border: 1px solid var(--ant-color-border-secondary, #e7e9ec);
   border-radius: 14px;
 }
 .install-block.is-secondary {
-  background: #fafbfc;
+  background: var(--ant-color-fill-quaternary, #fafbfc);
 }
 .install-block-head {
   margin-bottom: 16px;
@@ -38,7 +38,7 @@
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.08em;
-  color: #8a929c;
+  color: var(--ant-color-text-tertiary, #8a929c);
 }
 .install-step-label > span {
   display: inline-grid;
@@ -46,11 +46,11 @@
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  background: #f1f4f7;
+  background: var(--ant-color-fill-tertiary, #f1f4f7);
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0;
-  color: #4a5a6b;
+  color: var(--ant-color-text-secondary, #4a5a6b);
 }
 .install-step-gap {
   margin-top: 20px;
@@ -61,13 +61,13 @@
   font-size: 18px;
   font-weight: 600;
   line-height: 1.35;
-  color: #1f2329;
+  color: var(--ant-color-text, #1f2329);
 }
 .install-block-head p {
   margin: 6px 0 0;
   font-size: 13px;
   line-height: 1.6;
-  color: #616b76;
+  color: var(--ant-color-text-secondary, #616b76);
 }
 
 .install-platform-row {
@@ -84,7 +84,7 @@
 .install-field > span {
   font-size: 11px;
   letter-spacing: 0.06em;
-  color: #8a929c;
+  color: var(--ant-color-text-tertiary, #8a929c);
 }
 .install-platform-control .ant-segmented-item-label {
   display: inline-flex;
@@ -103,25 +103,25 @@
   gap: 12px;
   margin-top: 16px;
   padding-top: 14px;
-  border-top: 1px dashed #e7e9ec;
+  border-top: 1px dashed var(--ant-color-border-secondary, #e7e9ec);
 }
 .install-release-state {
   display: flex;
   align-items: center;
   gap: 8px;
   font-size: 13px;
-  color: #616b76;
+  color: var(--ant-color-text-secondary, #616b76);
 }
 .install-release-state b {
   font-family: var(--inv-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-weight: 600;
-  color: #1f2329;
+  color: var(--ant-color-text, #1f2329);
   font-variant-numeric: tabular-nums;
 }
 .install-release-target {
   font-family: var(--inv-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12px;
-  color: #9aa2ac;
+  color: var(--ant-color-text-quaternary, #9aa2ac);
 }
 .install-release-actions {
   display: flex;
@@ -163,8 +163,8 @@
   flex-wrap: wrap;
   margin-top: 14px;
   padding: 12px 14px;
-  background: #f8fafc;
-  border: 1px solid #e7e9ec;
+  background: var(--ant-color-fill-quaternary, #f8fafc);
+  border: 1px solid var(--ant-color-border-secondary, #e7e9ec);
   border-radius: 10px;
 }
 .install-enroll-main {
@@ -175,11 +175,11 @@
 .install-enroll-title {
   font-size: 11px;
   letter-spacing: 0.06em;
-  color: #8a929c;
+  color: var(--ant-color-text-tertiary, #8a929c);
 }
 .install-enroll-hint {
   font-size: 12px;
-  color: #9aa2ac;
+  color: var(--ant-color-text-quaternary, #9aa2ac);
 }
 
 .install-status {
@@ -194,11 +194,12 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #c3c9d0;
+  background: var(--ant-color-text-quaternary, #c3c9d0);
 }
 .install-status-dot.is-ok {
-  background: #1f7a4d;
-  box-shadow: 0 0 0 3px rgba(31, 122, 77, 0.14);
+  background: var(--ant-color-success, #1f7a4d);
+  box-shadow: 0 0 0 3px
+    var(--ant-color-success-bg, rgba(31, 122, 77, 0.14));
 }
 
 .install-steps {
@@ -221,27 +222,27 @@
   width: 24px;
   height: 24px;
   border-radius: 8px;
-  background: #eef2f7;
+  background: var(--ant-color-fill-tertiary, #eef2f7);
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: #4a5a6b;
+  color: var(--ant-color-text-secondary, #4a5a6b);
 }
 .install-steps li.is-warning .install-step-index {
-  background: #fff4e5;
-  color: #b26a00;
+  background: var(--ant-color-warning-bg, #fff4e5);
+  color: var(--ant-color-text, #b26a00);
 }
 .install-steps b {
   display: block;
   font-size: 13px;
   font-weight: 600;
-  color: #1f2329;
+  color: var(--ant-color-text, #1f2329);
 }
 .install-steps p {
   margin: 2px 0 0;
   font-size: 12.5px;
   line-height: 1.6;
-  color: #616b76;
+  color: var(--ant-color-text-secondary, #616b76);
 }
 
 .install-verify {

@@ -1,18 +1,78 @@
 // AI inventory surface: a quiet instrument panel. Product accent appears only
 // on the plate rail and identity; everything else is ink, slate and hairlines.
-// Drawer 走 Portal 渲染，不在 .inventory-view 子树内，需要单独挂同一组 token。
-.inventory-view,
-.skill-preview-drawer {
+// .inventory-* 类在 .inventory-view 之外（资产抽屉、终端页）也会用到，
+// 因此配色令牌挂在文档根；深色主题整组重定义。
+:root {
   --inv-ink: #1f2329;
   --inv-slate: #616b76;
+  --inv-soft: #49525c;
+  --inv-muted: #8a929c;
   --inv-rule: #e7e9ec;
+  --inv-rule-soft: #eceef1;
+  --inv-rule-strong: #cfd5dc;
   --inv-canvas: #f6f7f9;
   --inv-surface: #fff;
+  --inv-head: #fafbfc;
+  --inv-chip: #f3f5f6;
+  --inv-track: #eef0f3;
+  --inv-track-dash: #e3e6ea;
   --inv-ok: #1f7a4d;
+  --inv-ok-bg: #edf6f1;
   --inv-gap: #b26a00;
+  --inv-gap-ink: #8a5200;
+  --inv-gap-bg: #fdf3e4;
+  --inv-neutral-ink: #5c6672;
   --inv-claude: #c4633e;
+  --inv-claude-bg: #fbeee8;
+  --inv-claude-ink: #9a3f22;
   --inv-codex: #3155d9;
+  --inv-codex-bg: #eceffc;
+  --inv-codex-ink: #2a47b8;
+  --inv-neutral-bg: #f4f5f7;
+  --inv-link: #3155d9;
+  --inv-idle: #a8b0b9;
+  --inv-line-no: #9aa3ad;
+  --inv-hit-bg: #fff4d6;
+  --inv-hit-line: #d48806;
+  --inv-shadow: 0 2px 8px rgba(31, 35, 41, 0.06);
+  --inv-ring: 0 0 0 3px rgba(31, 35, 41, 0.06);
   --inv-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, monospace;
+}
+
+[data-theme='dark'] {
+  --inv-ink: #e7e9ec;
+  --inv-slate: #a3abb4;
+  --inv-soft: #bfc6ce;
+  --inv-muted: #7c848d;
+  --inv-rule: #2e3135;
+  --inv-rule-soft: #26282c;
+  --inv-rule-strong: #4b5057;
+  --inv-canvas: #151619;
+  --inv-surface: #1a1b1e;
+  --inv-head: #1d1f22;
+  --inv-chip: #22252a;
+  --inv-track: #2a2d31;
+  --inv-track-dash: #33373c;
+  --inv-ok: var(--ant-color-success, #49aa19);
+  --inv-ok-bg: rgba(73, 170, 25, 0.16);
+  --inv-gap: var(--ant-color-warning, #d89614);
+  --inv-gap-ink: #e4a83a;
+  --inv-gap-bg: rgba(216, 150, 20, 0.14);
+  --inv-neutral-ink: #a9b1ba;
+  --inv-claude: #c4633e;
+  --inv-claude-bg: rgba(196, 99, 62, 0.16);
+  --inv-claude-ink: #e08a68;
+  --inv-codex: #3155d9;
+  --inv-codex-bg: rgba(81, 113, 232, 0.18);
+  --inv-codex-ink: #8ea6ff;
+  --inv-neutral-bg: rgba(255, 255, 255, 0.08);
+  --inv-link: #7f9cf5;
+  --inv-idle: #6b7280;
+  --inv-line-no: #6b7280;
+  --inv-hit-bg: rgba(212, 136, 6, 0.18);
+  --inv-hit-line: #d48806;
+  --inv-shadow: 0 2px 10px rgba(0, 0, 0, 0.5);
+  --inv-ring: 0 0 0 3px rgba(255, 255, 255, 0.08);
 }
 
 .inventory-heading {
@@ -32,11 +92,11 @@
   word-break: break-all;
 }
 .inventory-time {
-  color: #616b76;
+  color: var(--inv-slate, #616b76);
   white-space: nowrap;
 }
 .inventory-muted {
-  color: #8a929c;
+  color: var(--inv-muted, #8a929c);
   font-size: 12px;
 }
 
@@ -52,14 +112,14 @@
 }
 .inventory-stat-card {
   height: 100%;
-  border-color: #e7e9ec;
+  border-color: var(--inv-rule, #e7e9ec);
   transition:
     border-color 160ms ease,
     box-shadow 160ms ease;
 }
 .inventory-stat-card:hover {
-  border-color: #c9ced6;
-  box-shadow: 0 2px 8px rgba(31, 35, 41, 0.06);
+  border-color: var(--inv-rule-strong, #c9ced6);
+  box-shadow: var(--inv-shadow, 0 2px 8px rgba(31, 35, 41, 0.06));
 }
 @media (prefers-reduced-motion: reduce) {
   .inventory-stat-card {
@@ -80,11 +140,15 @@
   border-radius: 10px;
   font-size: 18px;
   flex: none;
+  color: var(--stat-accent, inherit);
+}
+[data-theme='dark'] .inventory-stat-icon {
+  color: color-mix(in srgb, var(--stat-accent, #8a929c) 72%, #fff);
 }
 .inventory-stat-label {
   overflow: hidden;
   font-size: 13px;
-  color: #49525c;
+  color: var(--inv-soft, #49525c);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -96,7 +160,7 @@
 }
 .inventory-stat-unit {
   font-size: 12px;
-  color: #8a929c;
+  color: var(--inv-muted, #8a929c);
 }
 .inventory-stat-foot {
   display: flex;
@@ -106,9 +170,9 @@
   min-height: 30px;
   margin-top: 10px;
   padding-top: 10px;
-  border-top: 1px dashed #eceef1;
+  border-top: 1px dashed var(--inv-rule-soft, #eceef1);
   font-size: 12px;
-  color: #49525c;
+  color: var(--inv-soft, #49525c);
 }
 .inventory-foot-item {
   display: inline-flex;
@@ -117,15 +181,15 @@
   white-space: nowrap;
 }
 .inventory-foot-item b {
-  color: #1f2329;
+  color: var(--inv-ink, #1f2329);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 .inventory-foot-muted {
-  color: #8a929c;
+  color: var(--inv-muted, #8a929c);
 }
 .inventory-foot-warn {
-  color: #cf1322;
+  color: var(--ant-color-error, #cf1322);
 }
 .inventory-mix-item {
   display: inline-flex;
@@ -139,7 +203,7 @@
 }
 .inventory-mix-item b {
   font-variant-numeric: tabular-nums;
-  color: #1f2329;
+  color: var(--inv-ink, #1f2329);
 }
 .inventory-help {
   display: inline-flex;
@@ -148,8 +212,8 @@
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  border: 1px solid #d3d8de;
-  color: #8a929c;
+  border: 1px solid var(--inv-rule-strong, #d3d8de);
+  color: var(--inv-muted, #8a929c);
   font-size: 11px;
   cursor: help;
 }
@@ -170,9 +234,9 @@
   padding: 14px 16px 12px 20px;
   text-align: left;
   font: inherit;
-  color: #1f2329;
-  background: #fff;
-  border: 1px solid #e7e9ec;
+  color: var(--inv-ink, #1f2329);
+  background: var(--inv-surface, #fff);
+  border: 1px solid var(--inv-rule, #e7e9ec);
   border-radius: 10px;
   cursor: default;
   transition: border-color 120ms ease, box-shadow 120ms ease;
@@ -187,15 +251,15 @@ button.inventory-plate {
   appearance: none;
 }
 button.inventory-plate:hover {
-  border-color: #cfd5dc;
+  border-color: var(--inv-rule-strong, #cfd5dc);
 }
 button.inventory-plate:focus-visible {
-  outline: 2px solid #3155d9;
+  outline: 2px solid var(--inv-link, #3155d9);
   outline-offset: 2px;
 }
 .inventory-plate.is-selected {
   border-color: var(--product-accent);
-  box-shadow: 0 0 0 3px rgba(31, 35, 41, 0.06);
+  box-shadow: var(--inv-ring, 0 0 0 3px rgba(31, 35, 41, 0.06));
 }
 .inventory-plate.is-claude-code {
   --product-accent: #c4633e;
@@ -225,13 +289,13 @@ button.inventory-plate:focus-visible {
 .inventory-plate-version {
   font-family: var(--inv-mono, ui-monospace, Menlo, monospace);
   font-size: 12px;
-  color: #616b76;
+  color: var(--inv-slate, #616b76);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .inventory-plate-meta {
   font-size: 12px;
-  color: #616b76;
+  color: var(--inv-slate, #616b76);
 }
 .inventory-plate-foot {
   display: flex;
@@ -239,10 +303,10 @@ button.inventory-plate:focus-visible {
   justify-content: space-between;
   gap: 8px;
   font-size: 12px;
-  color: #49525c;
+  color: var(--inv-soft, #49525c);
 }
 .inventory-plate-count b {
-  color: #1f2329;
+  color: var(--inv-ink, #1f2329);
   font-variant-numeric: tabular-nums;
 }
 .inventory-plate-action {
@@ -271,7 +335,7 @@ button.inventory-plate:hover .inventory-plate-action > span {
   gap: 2px;
   height: 6px;
   border-radius: 99px;
-  background: #eef0f3;
+  background: var(--inv-track, #eef0f3);
   overflow: hidden;
 }
 .inventory-composition-seg {
@@ -282,7 +346,7 @@ button.inventory-plate:hover .inventory-plate-action > span {
   flex: 1;
   background: repeating-linear-gradient(
     90deg,
-    #e3e6ea 0 6px,
+    var(--inv-track-dash, #e3e6ea) 0 6px,
     transparent 6px 10px
   );
 }
@@ -293,7 +357,7 @@ button.inventory-plate:hover .inventory-plate-action > span {
   margin: 0;
   padding: 0;
   font-size: 12px;
-  color: #49525c;
+  color: var(--inv-soft, #49525c);
 }
 .inventory-composition-legend > span {
   display: inline-flex;
@@ -306,7 +370,7 @@ button.inventory-plate:hover .inventory-plate-action > span {
   border-radius: 2px;
 }
 .inventory-composition-legend b {
-  color: #1f2329;
+  color: var(--inv-ink, #1f2329);
   font-variant-numeric: tabular-nums;
 }
 
@@ -320,7 +384,7 @@ button.inventory-plate:hover .inventory-plate-action > span {
   border-radius: 99px;
   font-size: 12px;
   white-space: nowrap;
-  background: #f3f5f6;
+  background: var(--inv-chip, #f3f5f6);
   vertical-align: bottom;
 }
 .inventory-signal i {
@@ -329,28 +393,29 @@ button.inventory-plate:hover .inventory-plate-action > span {
   border-radius: 50%;
 }
 .inventory-signal.is-ok {
-  color: #1f7a4d;
-  background: #edf6f1;
+  color: var(--inv-ok, #1f7a4d);
+  background: var(--inv-ok-bg, #edf6f1);
 }
 .inventory-signal.is-ok i {
-  background: #1f7a4d;
+  background: var(--inv-ok, #1f7a4d);
 }
 .inventory-signal.is-gap {
-  color: #8a5200;
-  background: #fdf3e4;
+  color: var(--inv-gap-ink, #8a5200);
+  background: var(--inv-gap-bg, #fdf3e4);
 }
 .inventory-signal.is-gap i {
-  background: #b26a00;
+  background: var(--inv-gap, #b26a00);
 }
 .inventory-signal.is-neutral {
-  color: #5c6672;
-  background: #f3f5f6;
+  color: var(--inv-neutral-ink, #5c6672);
+  background: var(--inv-chip, #f3f5f6);
 }
 .inventory-signal.is-neutral i {
-  background: #8a939c;
+  background: var(--inv-muted, #8a939c);
 }
 
-/* Type badge: icon + tinted pill, same palette as the composition bar. */
+/* Type badge: icon + tinted pill, same palette as the composition bar.
+   类型色由组件以内联 --inv-badge-ink / --inv-badge-bg 传入。 */
 .inventory-type-badge {
   display: inline-flex;
   align-items: center;
@@ -363,6 +428,16 @@ button.inventory-plate:hover .inventory-plate-action > span {
   line-height: 1;
   white-space: nowrap;
   vertical-align: bottom;
+  color: var(--inv-badge-ink, inherit);
+  background: var(--inv-badge-bg, transparent);
+}
+[data-theme='dark'] .inventory-type-badge {
+  color: color-mix(in srgb, var(--inv-badge-ink, #8a929c) 62%, #fff);
+  background: color-mix(
+    in srgb,
+    var(--inv-badge-ink, #8a929c) 16%,
+    var(--inv-surface, #1a1b1e)
+  );
 }
 .inventory-type-icon {
   display: inline-flex;
@@ -379,15 +454,15 @@ button.inventory-plate:hover .inventory-plate-action > span {
   white-space: nowrap;
   vertical-align: bottom;
   padding: 1px 6px;
-  background: #f6f7f9;
+  background: var(--inv-canvas, #f6f7f9);
   border-radius: 4px;
 }
 .inventory-scope {
   display: inline-block;
   padding: 1px 6px;
   font-size: 12px;
-  color: #49525c;
-  background: #f6f7f9;
+  color: var(--inv-soft, #49525c);
+  background: var(--inv-canvas, #f6f7f9);
   border-radius: 4px;
 }
 .inventory-inline-counts > span {
@@ -412,8 +487,8 @@ button.inventory-plate:hover .inventory-plate-action > span {
   border-radius: 6px;
   font-size: 12px;
   line-height: 1;
-  background: #f2f4f7;
-  color: #49525c;
+  background: var(--inv-chip, #f2f4f7);
+  color: var(--inv-soft, #49525c);
   vertical-align: bottom;
 }
 .inventory-product-label {
@@ -426,16 +501,16 @@ button.inventory-plate:hover .inventory-plate-action > span {
   font-size: 12px;
 }
 .inventory-product-tag.is-claude-code {
-  background: #fbeee8;
-  color: #9a3f22;
+  background: var(--inv-claude-bg, #fbeee8);
+  color: var(--inv-claude-ink, #9a3f22);
 }
 .inventory-product-tag.is-codex {
-  background: #eceffc;
-  color: #2a47b8;
+  background: var(--inv-codex-bg, #eceffc);
+  color: var(--inv-codex-ink, #2a47b8);
 }
 .inventory-product-tag.is-unattributed {
-  background: #f4f5f7;
-  color: #616b76;
+  background: var(--inv-neutral-bg, #f4f5f7);
+  color: var(--inv-neutral-ink, #616b76);
 }
 
 /* Endpoint header inside the drawer. */
@@ -447,8 +522,8 @@ button.inventory-plate:hover .inventory-plate-action > span {
   gap: 12px;
   padding: 12px 16px;
   margin-bottom: 16px;
-  background: #fff;
-  border: 1px solid #e7e9ec;
+  background: var(--inv-surface, #fff);
+  border: 1px solid var(--inv-rule, #e7e9ec);
   border-radius: 10px;
 }
 .inventory-host-main {
@@ -461,7 +536,7 @@ button.inventory-plate:hover .inventory-plate-action > span {
 }
 .inventory-host-meta {
   font-size: 12px;
-  color: #616b76;
+  color: var(--inv-slate, #616b76);
 }
 .inventory-host-metrics {
   display: flex;
@@ -469,20 +544,20 @@ button.inventory-plate:hover .inventory-plate-action > span {
   flex-wrap: wrap;
   gap: 16px;
   font-size: 12px;
-  color: #616b76;
+  color: var(--inv-slate, #616b76);
 }
 .inventory-host-metrics b {
-  color: #1f2329;
+  color: var(--inv-ink, #1f2329);
   font-variant-numeric: tabular-nums;
 }
 .inventory-status-dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #a8b0b9;
+  background: var(--inv-idle, #a8b0b9);
 }
 .inventory-status-dot.is-ok {
-  background: #1f7a4d;
+  background: var(--inv-ok, #1f7a4d);
   box-shadow: 0 0 0 3px rgba(31, 122, 77, 0.14);
 }
 
@@ -505,7 +580,7 @@ button.inventory-plate:hover .inventory-plate-action > span {
   padding: 0;
   font: inherit;
   font-weight: 600;
-  color: #3155d9;
+  color: var(--inv-link, #3155d9);
   text-align: left;
   background: none;
   border: 0;
@@ -515,7 +590,7 @@ button.inventory-plate:hover .inventory-plate-action > span {
   text-decoration: underline;
 }
 .inventory-skill-link:focus-visible {
-  outline: 2px solid #3155d9;
+  outline: 2px solid var(--inv-link, #3155d9);
   outline-offset: 2px;
 }
 .skill-preview-state {
@@ -599,18 +674,45 @@ button.inventory-plate:hover .inventory-plate-action > span {
 .skill-preview-binary {
   margin: auto;
 }
-.skill-preview-code {
+.skill-code-lines {
   margin: 0;
-  padding: 16px 18px;
+  padding: 12px 0;
+  list-style: none;
   font-family: var(--inv-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12.5px;
   line-height: 1.65;
-  color: #1f2329;
+  color: var(--inv-ink, #1f2329);
+  background: var(--inv-head, #fafbfc);
+  border: 1px solid var(--inv-rule, #e7e9ec);
+  border-radius: 8px;
+}
+.skill-code-line {
+  display: flex;
+  gap: 14px;
+  padding: 0 18px 0 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  background: #fafbfc;
-  border: 1px solid #e7e9ec;
-  border-radius: 8px;
+}
+.skill-code-line.is-hit {
+  background: var(--inv-hit-bg, #fff4d6);
+  box-shadow: inset 3px 0 0 var(--inv-hit-line, #d48806);
+}
+.skill-line-no {
+  flex: none;
+  width: 48px;
+  padding-right: 10px;
+  color: var(--inv-line-no, #9aa3ad);
+  text-align: right;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.skill-code-line.is-hit .skill-line-no {
+  color: var(--inv-gap-ink, #8a5200);
+  font-weight: 600;
+}
+.skill-line-text {
+  flex: 1;
+  min-width: 0;
 }
 .skill-preview-side .ant-tree {
   font-size: 13px;
@@ -649,8 +751,8 @@ button.inventory-plate:hover .inventory-plate-action > span {
   font-size: 10.5px;
   line-height: 16px;
   letter-spacing: 0.02em;
-  color: var(--inv-codex);
-  background: rgba(49, 85, 217, 0.1);
+  color: var(--inv-codex-ink, #2a47b8);
+  background: var(--inv-codex-bg, rgba(49, 85, 217, 0.1));
   border-radius: 4px;
 }
 .skill-preview-side .ant-tree-node-selected .skill-tree-size {
@@ -680,12 +782,12 @@ button.inventory-plate:hover .inventory-plate-action > span {
   gap: 4px;
   padding: 40px 20px;
   text-align: center;
-  border: 1px dashed #e1e5e9;
+  border: 1px dashed var(--inv-rule, #e1e5e9);
   border-radius: 10px;
 }
 .inventory-unattributed {
   padding-top: 16px;
-  border-top: 1px dashed #e1e5e9;
+  border-top: 1px dashed var(--inv-rule, #e1e5e9);
 }
 .inventory-unattributed-grid {
   grid-template-columns: minmax(0, 320px);
@@ -710,20 +812,20 @@ button.inventory-plate:hover .inventory-plate-action > span {
   gap: 12px;
   align-items: baseline;
   padding: 7px 0;
-  border-top: 1px solid #eef0f3;
+  border-top: 1px solid var(--inv-rule-soft, #eef0f3);
 }
 .inventory-spec dt {
   font-size: 11px;
   letter-spacing: 0.06em;
-  color: #8a929c;
+  color: var(--inv-muted, #8a929c);
 }
 .inventory-spec dd {
   margin: 0;
-  color: #1f2329;
+  color: var(--inv-ink, #1f2329);
   overflow-wrap: anywhere;
 }
 .inventory-link {
-  color: #3155d9;
+  color: var(--inv-link, #3155d9);
   text-decoration: none;
 }
 .inventory-link:hover {
@@ -748,7 +850,7 @@ button.inventory-plate:hover .inventory-plate-action > span {
 .inventory-asset-sub {
   max-width: 100%;
   overflow: hidden;
-  color: #8a929c;
+  color: var(--inv-muted, #8a929c);
   font-size: 11.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -764,10 +866,10 @@ button.inventory-plate:hover .inventory-plate-action > span {
   flex-wrap: wrap;
   gap: 16px;
   font-size: 12px;
-  color: #616b76;
+  color: var(--inv-slate, #616b76);
 }
 .inventory-scope-summary b {
-  color: #1f2329;
+  color: var(--inv-ink, #1f2329);
   font-variant-numeric: tabular-nums;
 }
 .inventory-scope-cell {
@@ -814,7 +916,7 @@ button.inventory-plate:hover .inventory-plate-action > span {
   height: 22px;
   padding: 0 6px;
   font-size: 12px;
-  color: #49525c;
+  color: var(--inv-soft, #49525c);
 }
 .inventory-host-grid {
   display: grid;
@@ -830,19 +932,19 @@ button.inventory-plate:hover .inventory-plate-action > span {
   padding: 12px 14px;
   text-align: left;
   font: inherit;
-  color: #1f2329;
-  background: #fff;
-  border: 1px solid #e7e9ec;
+  color: var(--inv-ink, #1f2329);
+  background: var(--inv-surface, #fff);
+  border: 1px solid var(--inv-rule, #e7e9ec);
   border-radius: 10px;
   cursor: pointer;
   appearance: none;
   transition: border-color 120ms ease;
 }
 .inventory-host-card:hover {
-  border-color: #cfd5dc;
+  border-color: var(--inv-rule-strong, #cfd5dc);
 }
 .inventory-host-card:focus-visible {
-  outline: 2px solid #3155d9;
+  outline: 2px solid var(--inv-link, #3155d9);
   outline-offset: 2px;
 }
 .inventory-host-card-head {
@@ -896,5 +998,5 @@ button.inventory-plate:hover .inventory-plate-action > span {
   position: sticky;
   top: 0;
   z-index: 3;
-  background: var(--inv-bg, #fff);
+  background: var(--inv-surface, #fff);
 }

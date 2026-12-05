@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,6 +80,11 @@ func TestListModelAddressEvidenceJoinsTerminals(t *testing.T) {
 			ID: "e1", Hostname: "ubuntu-gnu-linux-24-04-3", OS: "linux",
 			Status: inventory.EndpointOnline, InstallationID: "install-1",
 			AgentVersion: "0.1.0", LastSeenAt: &observedAt,
+			PolicyVersion: "bundle-none-2-on-1-hash",
+			Capabilities: []inventory.Capability{{
+				Capability: "policy:egress:v1", State: "unknown",
+				Reason: "模型地址出口控制尚未在测试 VM 验证；确认后设置 runtime.egress.verified=true",
+			}},
 		},
 		"e2": {
 			ID: "e2", Hostname: "macos-aixvow", OS: "darwin",
@@ -124,8 +130,18 @@ func TestListModelAddressEvidenceJoinsTerminals(t *testing.T) {
 	if first.DeliveryState != "withheld" || string(first.Observed) == "" {
 		t.Fatalf("出口证据 = %+v", first.ModelEgressRecord)
 	}
+	if first.EgressCapabilityState != "unknown" ||
+		!strings.Contains(first.EgressCapabilityReason, "runtime.egress.verified=true") {
+		t.Fatalf("终端出口能力 = %q / %q", first.EgressCapabilityState, first.EgressCapabilityReason)
+	}
+	if first.EndpointPolicyVersion != "bundle-none-2-on-1-hash" {
+		t.Fatalf("终端策略包版本 = %q", first.EndpointPolicyVersion)
+	}
 	if body.Items[1].EndpointHostname != "macos-aixvow" {
 		t.Fatalf("第二台终端 = %+v", body.Items[1])
+	}
+	if body.Items[1].EgressCapabilityState != "" {
+		t.Fatalf("未上报能力的终端不应伪造状态 = %+v", body.Items[1])
 	}
 }
 

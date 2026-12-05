@@ -218,9 +218,16 @@ func (s *Store) observedAgentProducts(ctx context.Context, orgID string) ([]stri
 	// currently observed: asset_count + coverage_count > 0 exactly partitions
 	// the state='observed' rows into positive and coverage. The same product on
 	// several endpoints is one product, not one per endpoint.
+	//
+	// Only products with Agent installation evidence (an agent asset in the
+	// positive or coverage bucket) are AI Agent products. Prompt/rules assets
+	// alone — e.g. a shared AGENTS.md attributed to several adapters — mean the
+	// product was never detected on the endpoint and must not inflate counts.
 	rows, err := s.pool.Query(ctx, `
 SELECT DISTINCT agent_product FROM endpoint_inventory_rollups
 WHERE organization_id = $1 AND agent_product <> '' AND (asset_count > 0 OR coverage_count > 0)
+  AND (COALESCE(jsonb_array_length(assets_by_type -> 'positive' -> 'agent'), 0) > 0
+       OR COALESCE(jsonb_array_length(assets_by_type -> 'coverage' -> 'agent'), 0) > 0)
 ORDER BY agent_product`, orgID)
 	if err != nil {
 		return nil, err

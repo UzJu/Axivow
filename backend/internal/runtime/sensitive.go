@@ -5,12 +5,21 @@ import (
 	"time"
 )
 
+// SensitiveSpan 是命中在字段原文中的位置，使用 0-based rune 偏移、end 不含。
+// 它属于脱敏元数据（不携带原文），可随列表与详情返回。
+type SensitiveSpan struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+}
+
 // SensitiveDetection 是一次字段级命中。field 是事件内的字段路径，count 是该字段
 // 中同一分类的命中次数；值本身已在端点上脱敏。
 type SensitiveDetection struct {
 	Category string `json:"category"`
 	Field    string `json:"field"`
 	Count    int    `json:"count"`
+	// Spans 是命中在字段原文中的位置；旧 Agent 不上报时为空数组。
+	Spans []SensitiveSpan `json:"spans"`
 	// Original 是 Agent 在策略启用 captureOriginal 时上报的原文样本（截断）。
 	// 它绝不随列表 API 返回；只能通过有权限的 reveal 接口读取。
 	Original string `json:"-"`
@@ -29,11 +38,13 @@ type SensitiveExcerpt struct {
 // 元数据缺失或损坏时不丢弃事件行，只是 categories/detections 为空并保持
 // scrubbed/applied=false。
 type SensitiveEvent struct {
-	EventID         string               `json:"event_id"`
-	EndpointID      string               `json:"endpoint_id"`
-	Hostname        string               `json:"hostname"`
-	AgentProduct    string               `json:"agent_product"`
-	SessionID       string               `json:"session_id"`
+	EventID      string `json:"event_id"`
+	EndpointID   string `json:"endpoint_id"`
+	Hostname     string `json:"hostname"`
+	AgentProduct string `json:"agent_product"`
+	SessionID    string `json:"session_id"`
+	// UserID 是关联会话上报的操作系统用户 ID；无会话或未上报时为空。
+	UserID          string               `json:"user_id"`
 	NativeEventName string               `json:"native_event_name"`
 	Categories      []string             `json:"categories"`
 	Detections      []SensitiveDetection `json:"detections"`
@@ -53,15 +64,20 @@ type SensitiveEvent struct {
 // SensitiveEventFilter 过滤敏感事件列表。Category 匹配 `_axivow_dlp.categories`
 // 中的任一分类。
 type SensitiveEventFilter struct {
-	EndpointID string
-	Category   string
-	Event      string
-	Action     string // applied=true/false；空表示全部
-	Search     string // 主机名、会话 ID、原生事件名
-	From       *time.Time
-	To         *time.Time
-	Limit      int
-	Offset     int
+	EndpointID   string
+	AgentProduct string // 精确匹配 runtime_dlp_events.agent_product
+	Category     string
+	Event        string
+	Action       string // applied=true/false；空表示全部
+	Search       string // 主机名、OS 用户 ID、会话 ID、原生事件名
+	From         *time.Time
+	To           *time.Time
+	Limit        int
+	Offset       int
+	// EndpointLimit / EndpointOffset 仅用于终端汇总接口的分页；列表分页继续
+	// 使用 Limit / Offset。
+	EndpointLimit  int
+	EndpointOffset int
 }
 
 // SensitiveFacet 是筛选结果内的一个聚合项，用于控制台顶部指标与筛选项，
@@ -71,10 +87,11 @@ type SensitiveFacet struct {
 	Count int    `json:"count"`
 }
 
-// SensitiveEventFacets 聚合当前筛选结果中的分类与动作分布。
+// SensitiveEventFacets 聚合当前筛选结果中的分类、动作与原生事件分布。
 type SensitiveEventFacets struct {
 	Categories []SensitiveFacet `json:"categories"`
 	Actions    []SensitiveFacet `json:"actions"`
+	Events     []SensitiveFacet `json:"events"`
 }
 
 // SensitiveEventPage 是分页结果；Total 是过滤后的总数，不受 Limit 影响。

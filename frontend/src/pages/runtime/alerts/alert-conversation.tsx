@@ -1,3 +1,4 @@
+import { useIntl } from '@umijs/max';
 import { Alert, Flex, Typography } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import ConversationView from '@/components/SessionTrace/Conversation';
@@ -36,6 +37,7 @@ export function alertConversationFragmentCount(
 }
 
 export default function AlertConversation({ alert }: { alert: RuntimeAlert }) {
+  const intl = useIntl();
   const internalSessionId = alertConversationSessionId(alert);
   const [page, setPage] = useState<AlertConversationPage | null>(null);
   const [loading, setLoading] = useState(Boolean(internalSessionId));
@@ -58,7 +60,14 @@ export default function AlertConversation({ alert }: { alert: RuntimeAlert }) {
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : '加载对话失败');
+        setError(
+          err instanceof Error
+            ? err.message
+            : intl.formatMessage({
+                id: 'pages.runtime.alerts.conversation.loadFailed',
+                defaultMessage: '加载对话失败',
+              }),
+        );
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -66,7 +75,7 @@ export default function AlertConversation({ alert }: { alert: RuntimeAlert }) {
     return () => {
       cancelled = true;
     };
-  }, [alert.alert_id, internalSessionId]);
+  }, [alert.alert_id, internalSessionId, intl]);
 
   /** 后续游标页直接交给 ConversationView 追加；标识信息以首页为准。 */
   const fetchPage = useCallback(
@@ -79,8 +88,15 @@ export default function AlertConversation({ alert }: { alert: RuntimeAlert }) {
       <Alert
         type="warning"
         showIcon
-        title="未关联内部会话 ID，无法加载对话"
-        description="告警作用域只有产品原生会话 ID 时，后端无法定位会话事件。未采集到对话正文不代表没有风险，可结合证据事件与会话 trace 继续调查。"
+        title={intl.formatMessage({
+          id: 'pages.runtime.alerts.conversation.noSessionTitle',
+          defaultMessage: '未关联内部会话 ID，无法加载对话',
+        })}
+        description={intl.formatMessage({
+          id: 'pages.runtime.alerts.conversation.noSessionNote',
+          defaultMessage:
+            '告警作用域只有产品原生会话 ID 时，后端无法定位会话事件。未采集到对话正文不代表没有风险，可结合证据事件与会话 trace 继续调查。',
+        })}
       />
     );
   }
@@ -95,14 +111,23 @@ export default function AlertConversation({ alert }: { alert: RuntimeAlert }) {
     <Flex vertical gap="middle">
       {fragmentCount > 1 ? (
         <Typography.Text type="secondary">
-          已合并 {fragmentCount} 个内部会话片段，按观测时间展示。
+          {intl.formatMessage(
+            {
+              id: 'pages.runtime.alerts.conversation.mergedFragments',
+              defaultMessage: '已合并 {count} 个内部会话片段，按观测时间展示。',
+            },
+            { count: fragmentCount },
+          )}
         </Typography.Text>
       ) : null}
 
       {bodyRestricted ? (
         <Typography.Text type="warning">
-          会话正文受权限限制：当前角色缺少
-          runtime:read_sensitive，用户/助手正文与工具输入输出不会返回；这不代表该会话没有风险。
+          {intl.formatMessage({
+            id: 'pages.runtime.alerts.conversation.bodyRestricted',
+            defaultMessage:
+              '会话正文受权限限制：当前角色缺少 runtime:read_sensitive，用户/助手正文与工具输入输出不会返回；这不代表该会话没有风险。',
+          })}
         </Typography.Text>
       ) : null}
 
@@ -111,7 +136,11 @@ export default function AlertConversation({ alert }: { alert: RuntimeAlert }) {
           type="warning"
           showIcon
           title={emptyState.message}
-          description="未展示对话内容不等于没有风险，可结合证据事件与会话 trace 继续调查。"
+          description={intl.formatMessage({
+            id: 'pages.runtime.alerts.conversation.emptyNote',
+            defaultMessage:
+              '未展示对话内容不等于没有风险，可结合证据事件与会话 trace 继续调查。',
+          })}
         />
       ) : null}
 
@@ -119,8 +148,15 @@ export default function AlertConversation({ alert }: { alert: RuntimeAlert }) {
         <Alert
           type="warning"
           showIcon
-          title="当前事件窗口已截断，无法继续分页"
-          description="后端报告仍有更多事件，但没有返回可续页游标；结果不完整，可缩小范围后重新打开。"
+          title={intl.formatMessage({
+            id: 'pages.runtime.alerts.conversation.truncatedTitle',
+            defaultMessage: '当前事件窗口已截断，无法继续分页',
+          })}
+          description={intl.formatMessage({
+            id: 'pages.runtime.alerts.conversation.truncatedNote',
+            defaultMessage:
+              '后端报告仍有更多事件，但没有返回可续页游标；结果不完整，可缩小范围后重新打开。',
+          })}
         />
       ) : null}
 

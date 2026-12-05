@@ -145,11 +145,14 @@ export default defineConfig({
    * @doc https://umijs.org/docs/max/i18n
    */
   locale: {
-    // default zh-CN
+    // 首次访问按浏览器语言自动适配：中文（含 zh-TW 等变体）→ zh-CN，
+    // 英文（含 en-GB 等变体）→ en-US，其他语言回退 zh-CN；
+    // 手动切换后以 localStorage 的选择为准。映射见 src/locale.ts，
+    // 由 src/app.tsx 的 locale.getLocale 调用。
     default: 'zh-CN',
     antd: true,
-    // default true, when it is true, will use `navigator.language` overwrite default
     baseNavigator: true,
+    useLocalStorage: true,
   },
   /**
    * @name antd 插件
@@ -198,6 +201,11 @@ export default defineConfig({
    * @description 配置 <head> 中额外的 script
    */
   headScripts: [
+    // 首屏绘制前先落主题属性，避免深色用户看到浅色闪屏。
+    // 与 src/theme/index.tsx 的 THEME_STORAGE_KEY 保持一致。
+    {
+      content: `(function(){try{var s=localStorage.getItem('axivow.theme');var m=s==='light'||s==='dark'?s:(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');document.documentElement.setAttribute('data-theme',m);document.documentElement.style.colorScheme=m;}catch(e){}})();`,
+    },
     // 解决首次加载时白屏的问题
     { src: join(PUBLIC_PATH, 'scripts/loading.js'), async: true },
   ],

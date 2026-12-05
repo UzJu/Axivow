@@ -4,7 +4,7 @@
 
 ## 配置与协作约束
 
-- Backend/Worker 的运行时配置必须以 YAML 文件提供；API 默认开发文件为根目录 `configs/backend.yaml`，通过 `--config` 指定。Worker 当前没有可配置项；新增配置必须使用独立 YAML 文件并由 `--config` 指定。禁止 `os.Getenv`、`os.LookupEnv`、环境变量覆盖、dotenv、`${VAR}` 插值和 Docker `environment:` 配置注入。
+- Backend/Worker 的运行时配置必须以 YAML 文件提供；API 与 Worker 共用同一份 `backend.yaml`（默认根目录 `configs/backend.yaml`），通过 `--config` 指定。Worker 读取其中的 `database`、`policy_signing`、`audit`、`agent`、`agent_releases`、`agent_rollout`、`assessment_auto`、`runtime_judgment`、`sandbox` 等段，以及 `models_file` 指向的模型目录（`models`）。新增配置项必须同步更新 YAML 类型、校验、示例和文档，并由 `--config` 加载。禁止 `os.Getenv`、`os.LookupEnv`、环境变量覆盖、dotenv、`${VAR}` 插值和 Docker `environment:` 配置注入。
 - 配置解析使用维护中的 `go.yaml.in/yaml/v3`；启用未知字段拒绝，并校验必填值、范围及跨字段约束。配置缺失或无效时启动失败，不能静默退回环境变量或代码内默认业务值。
 - 新增/修改配置项必须在同一任务中同步更新 YAML 类型/schema、示例、校验、启动命令和本文档；CLI 只提供配置文件路径或一次性操作，不逐个暴露业务配置 flag。
 - YAML 只保存受控 Secret 文件/凭证存储引用，不写密钥原文；任何凭证错误不得在日志中回显值。
@@ -19,7 +19,7 @@
 - Backend 是身份、资产/AI BOM、策略、检测结果、审计、DLP 规则、Skill 内容版本和端点控制命令的权威来源。
 - HTTP REST API 服务浏览器控制台与平台集成；Agent gRPC 服务处理探针注册、事件流、ACK、策略分发和安全响应控制。
 - API Server 和 Worker 是同一模块化 Backend 的独立运行进程；不得未经架构评审就拆成微服务。
-- 生产目标使用 Docker Engine + Compose v2；API、Worker、可选 Gateway 和一次性 Migrator 从同一 Backend OCI 镜像以不同入口运行。Backend 目录目前尚无可部署 Dockerfile/Compose。
+- 部署使用 Docker Engine + Compose v2；部署资产位于 `deployments/docker/`（`Dockerfile.backend`、`compose.yaml`、`compose.gateway.yaml`，另有 `Dockerfile.frontend`），API、Worker 和可选 Gateway 从同一 Backend 镜像以不同入口运行。没有独立 Migrator 服务；迁移由 API/Worker 启动时通过 goose 应用。`backend/` 目录不放 Dockerfile。
 - Gateway 是平台可选接入能力，独立入口为 `cmd/axivow-gateway`，控制面在 `internal/gateway/admin`（挂在 `/api/v1/gateway/`，Bundle 端点 `/api/v1/gateway/bundles` 用 Bearer 令牌鉴权）。数据面通过 `trace.storage` 异步写 PostgreSQL。
 - Skill/组件 AI 检测在异步 Worker 中编排；不可信内容的实际执行必须交给独立沙箱运行边界。
 - Skill 完整内容由 Agent 通过授权的独立上传接口写入 PostgreSQL 内容版本表；该上传不走运行时事件 DLP 脱敏，也不进入 Agent gRPC 长连接事件流。
@@ -33,7 +33,7 @@
 - REST 路由使用 Go 标准库 `net/http` handler；OpenAPI 3.1 是浏览器 API 契约来源。只有在真实路由规模需要时再引入路由依赖。
 - Agent 协议使用 `api/proto/axivow/agent/v1/` 中的 Protobuf 定义，并通过 Buf 校验/生成；`api/gen/` 生成物不得手工编辑。
 - 依赖边界建议为 `transport → app/use cases → domain → ports`; PostgreSQL、Skill 内容存取、模型 Provider 由外层适配。
-- PostgreSQL 访问使用 pgx/sqlc 生成查询，Schema 变更使用审查过的 SQL migration；Skill 原文使用 PostgreSQL `BYTEA`/TOAST 存于独立内容表。Session/Trace 领域数据和 Backend 服务自身的 OpenTelemetry Trace 不混为一套业务数据。
+- PostgreSQL 访问使用 pgx + 手写参数化查询 + goose 迁移（全仓未使用 sqlc）；Schema 变更使用审查过的 SQL migration；Skill 原文使用 PostgreSQL `BYTEA`/TOAST 存于独立内容表。Session/Trace 领域数据与 Backend 服务自身遥测（日志/指标）不混为一套业务数据。
 - API Server 与 Worker 共用 Backend 领域逻辑；可因故障隔离单独扩容，不重复实现授权规则。
 - Backend 不得导入 `agent/internal/`；Agent 事件、身份、策略版本及响应动作通过版本化共享协议交换。
 - 共享 Agent 协议定义通用外层信封与可版本化扩展字段；产品 adapter 保留原生事件语义，Backend 的通用处理不能因 Claude Code 专属字段缺失而失败。
@@ -75,18 +75,19 @@
 - `agent_rollout_paused{reason}` 的标签有界：只有系统写入的 `failure_threshold_exceeded`、`window_elapsed` 保留原值，管理员自定义备注、空串和其他值一律合并为 `manual`；`pause_reason` 是用户可控文本，绝不能原样写入无认证的指标出口。所有标签值经 Prometheus 文本格式转义（反斜杠、双引号、换行）。
 - 该端点仅供指标抓取，生产必须由 NGINX 等反向代理限制为运维网段可访问；不在应用层新增匿名权限模型。失败率暂停的唯一告警出口仍是 Worker 的 WARN 日志 + `agent.rollout.pause` 审计 + `agent_rollout_paused{reason="failure_threshold_exceeded"}` 指标；仓库不内置 Webhook/邮件发送。
 
-## 当前脚手架状态
+## 当前实现状态
 
-- `cmd/axivow-backend` 启动 HTTP API；启动时对 PostgreSQL 执行 goose 迁移（`backend/migrations/`）并在空库上幂等 bootstrap 单组织 + 内置角色 + 管理员 `admin/123456`（首次登录强制改密）。`/healthz` 与 `/api/v1/health` 仅返回进程存活，不得作为数据库可用或 Agent 服务就绪的探针。
-- 已实现：本地账号登录/登出/`me`/改密（bcrypt cost 12、HttpOnly Secure SameSite 会话、CSRF、登录限流）、用户/RBAC（五个内置角色、permission code 服务端校验、组织作用域）、端点与设备组清单接口。领域逻辑在 `internal/identity`、`internal/inventory`、`internal/audit`，持久化在 `internal/storage/postgres`（pgx + 手写参数化查询 + goose 迁移），HTTP 在 `internal/transport/http`。
-- `cmd/axivow-worker` 当前只验证独立进程启动和信号退出，尚未消费任务。
-- 已实现 Gateway 数据面与控制面（P0–P3）；尚未实现：Agent gRPC（`internal/transport/agentgrpc/` 仍为占位）、资产/Skill 内容上传、评估、运行时 Session/Trace、策略分发、Kill Switch。
+- `cmd/axivow-backend` 启动管理 HTTP API 与 Agent gRPC 服务；启动时对 PostgreSQL 执行 goose 迁移（`backend/migrations/`）并在空库上幂等 bootstrap 单组织 + 内置角色 + 管理员 `admin/123456`（首次登录强制改密）。`/healthz` 与 `/api/v1/health` 仅返回进程存活，不得作为数据库可用或 Agent 服务就绪的探针。
+- `cmd/axivow-worker` 已消费异步任务：快速阶段评估、沙箱任务编排、评估 Sweeper 与存量回填、保留期清理、控制动作过期、Agent 灰度自动推进与 offer 补物化、审计导出/保留、运行时研判和会话记忆摘要。Worker 与 API 共用 `backend.yaml`（见“配置与协作约束”）。（审计完整性巡检在 API 进程内运行。）
+- 已实现身份/RBAC（本地账号、bcrypt、会话/CSRF、登录限流、内置角色与组织级自定义角色、按数据库角色权限判定、组织作用域）、端点与设备组清单、资产/AI BOM、Skill 内容版本上传、静态/AI/沙箱评估与 findings、Session/Trace、策略签名与分发、Kill Switch、审计与导出、Agent 发布/升级/灰度，以及 Gateway P0–P3。领域逻辑在 `internal/identity`、`internal/inventory`、`internal/assessment`、`internal/runtime`、`internal/policy`、`internal/audit`、`internal/gateway`，持久化在 `internal/storage/postgres`（pgx + 手写参数化查询 + goose 迁移），HTTP 在 `internal/transport/http`。
+- `internal/transport/agentgrpc/` 已实现 Agent gRPC 双向流并由 `internal/app` 装配：Bearer 鉴权、心跳/注销、事件流与 ACK、资产快照、策略快照下发、控制命令（含 Kill Switch）、远程升级/灰度 offer、出站策略与能力协商、同步研判。异步队列基于 PostgreSQL 租约（`FOR UPDATE SKIP LOCKED`），未引入 River 等外部队列。
+- `api/proto/axivow/agent/v1/` 为协议源，`api/gen/agent/v1/` 为已生成的 Go 代码（不得手工编辑）；`api/openapi/axivow.yaml` 是管理 API 契约源，HTTP handler 手写。
 - Gateway 控制面补充：Key/路由/Provider 变更通过 `/api/v1/gateway/policy/status` 暴露 dirty 状态；Key 创建/禁用自动发布，路由/Provider 需显式发布；`/policy/revisions` 与 `/policy/rollback` 提供历史查询和回滚；Bundle ETag 使用内容哈希，发布版本以组织内 `MAX(version)+1` 为基线。
 - Gateway 保留期：`gateway.request_log_retention_days`（默认 7）、`gateway.audit_retention_days`（90）、`gateway.trace_retention_days`（90）与 `gateway.trace_content_retention_days`（7）；API 启动及每小时清理行级数据，启动及每 24 小时创建未来 7 天 trace 分区、回填 default 分区并 DROP 过期分区。
 - Gateway 敏感数据：请求记录与 trace 正文读取需要 `gateway:body_read`（默认仅 platform_admin），每次读取写唯一审计；Provider 凭证、trace 正文、请求记录使用 v2 AAD 密文（旧密文仍可读，建议离线重加密）；`/api/v1/gateway/audit/ingest` 已移除，审计写入只走服务令牌 ingest。
 - Gateway 服务令牌可按端点拆分：Backend `gateway.bundle_token_file` / `credential_token_file` / `ingest_token_file`，网关 `controlPlane.bundleTokenFile` / `credentialTokenFile` / `ingestTokenFile`；为空回退 `token_file`/`tokenFile`，配置后对应文件缺失或为空启动失败。
-- `api/openapi/` 已冻结完整管理 API 契约（Task 1）；Protobuf 尚未生成可运行服务代码。
-- 本地命令：`go run ./backend/cmd/axivow-backend --config configs/backend.yaml`（需本地 PostgreSQL 与 `configs/secrets/postgres-password`）；测试 `go test ./backend/internal/...` 需要测试库 `axivow_test`、`axivow_test_app`、`axivow_test_http`。新增 HTTP 路由时继续放在 transport 层并通过 app 装配。
+- 部署资产：`deployments/docker/Dockerfile.backend`、`compose.yaml`（postgres/api/worker/web）、`compose.gateway.yaml`（可选 gateway profile）、`Dockerfile.frontend`；沙箱 Runner 是独立入口 `cmd/axivow-sandbox-runner`，部署在隔离主机。
+- 本地命令：`go run ./backend/cmd/axivow-backend --config configs/backend.yaml`（需本地 PostgreSQL 与 `configs/secrets/postgres-password`）；Worker 和 Gateway 分别用 `go run ./backend/cmd/axivow-worker --config configs/backend.yaml`、`go run ./backend/cmd/axivow-gateway --config configs/gateway.yaml`。测试 `go test ./backend/internal/...` 需要测试库 `axivow_test`、`axivow_test_app`、`axivow_test_http`。新增 HTTP 路由时继续放在 transport 层并通过 app 装配。
 
 ## Skill 静态扫描与检测模型配置
 
@@ -154,7 +155,7 @@
 
 ## AI 语义全链路检测
 
-- 组织设置 `semantic_detection_enabled` 与 `detection_plan` 控制语义检测；`mode=shadow` 只落库 findings，`primary` 才进入现有研判/执行链路。运行时规则目录、规则告警和 Agent 本地规则执行已删除；只保留 always-on 自保护联锁与审计字段，AI findings 投影 AI 告警。
+- 组织设置 `semantic_detection_enabled` 与 `detection_plan` 控制语义检测；`mode=shadow` 只落库 findings，`primary` 才进入现有研判/执行链路。运行时规则目录、规则告警和 Agent 本地规则执行已删除；只保留 always-on 自保护联锁与审计字段，AI findings 投影 AI 告警。自保护命中（`rule_id=self-protection` 的 denied/would_block 决定）在事件摄入时投影为独立运行时告警（`protection_id=runtime.self-protection`，按端点会话聚合，来源为“端点自保护”），它不经过 AI 研判、不参与检测评分，也不依赖 `runtime_judgment` 开关。
 - 检测主链在 `internal/runtime/detection/`：Canonical Facts → Session Graph + Semantic State → 一次语义调用输出 family-scoped findings → Coverage/Confidence 门禁 → 融合。证据必须逐字匹配 `facts[].text`，状态/图/覆盖率不是证据。
 - `api/events/v1/runtime-fact.schema.json` 是跨进程事实契约；`runtime_detection_facts/edges/state/findings/campaigns` 是 Backend 持久化缓存，原始 `runtime_events` 才是证据。事实/边/状态可重建。
 - `GET /api/v1/runtime/detection-findings`、`GET/PATCH .../{id}`、`GET /api/v1/runtime/detection-quality`、`GET /api/v1/runtime/detection-campaigns` 分别提供结论、人工处置、质量聚合和跨会话活动；`family_label` 由后端返回，前端不得硬编码家族语义。

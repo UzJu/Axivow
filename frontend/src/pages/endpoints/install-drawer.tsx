@@ -9,7 +9,7 @@ import {
   WarningOutlined,
   WindowsOutlined,
 } from '@ant-design/icons';
-import { useModel } from '@umijs/max';
+import { useIntl, useModel } from '@umijs/max';
 import {
   Alert,
   App,
@@ -77,6 +77,7 @@ interface Props {
 }
 
 export default function InstallAgentDrawer({ open, onClose }: Props) {
+  const intl = useIntl();
   const { message } = App.useApp();
   const commandRef = useRef<HTMLPreElement>(null);
   const { initialState } = useModel('@@initialState');
@@ -106,7 +107,14 @@ export default function InstallAgentDrawer({ open, onClose }: Props) {
       setInstallKey(settings.key);
       setKeyPrefix(settings.prefix);
     } catch (err) {
-      setKeyError(err instanceof Error ? err.message : '加载安装密钥失败');
+      setKeyError(
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.endpoints.install.loadKeyFailed',
+              defaultMessage: '加载安装密钥失败',
+            }),
+      );
     } finally {
       setKeyLoading(false);
     }
@@ -118,9 +126,21 @@ export default function InstallAgentDrawer({ open, onClose }: Props) {
       const settings = await rotateInstallKey();
       setInstallKey(settings.key);
       setKeyPrefix(settings.prefix);
-      message.success('安装密钥已轮换，旧密钥立即失效');
+      message.success(
+        intl.formatMessage({
+          id: 'pages.endpoints.install.keyRotated',
+          defaultMessage: '安装密钥已轮换，旧密钥立即失效',
+        }),
+      );
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '轮换安装密钥失败');
+      message.error(
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.endpoints.install.rotateKeyFailed',
+              defaultMessage: '轮换安装密钥失败',
+            }),
+      );
     } finally {
       setRotating(false);
     }
@@ -132,7 +152,14 @@ export default function InstallAgentDrawer({ open, onClose }: Props) {
     listAgentReleases()
       .then((data) => setReleases(data.items))
       .catch((err: unknown) =>
-        setLoadError(err instanceof Error ? err.message : '加载发布信息失败'),
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : intl.formatMessage({
+                id: 'pages.endpoints.install.loadReleasesFailed',
+                defaultMessage: '加载发布信息失败',
+              }),
+        ),
       )
       .finally(() => setLoading(false));
   };
@@ -141,10 +168,25 @@ export default function InstallAgentDrawer({ open, onClose }: Props) {
     setPublishing(true);
     try {
       const resp = await publishAgentReleaseBundle(file);
-      message.success(`已发布 ${resp.published.length} 个制品`);
+      message.success(
+        intl.formatMessage(
+          {
+            id: 'pages.endpoints.install.publishSuccess',
+            defaultMessage: '已发布 {count} 个制品',
+          },
+          { count: resp.published.length },
+        ),
+      );
       refresh();
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '发布制品失败');
+      message.error(
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.endpoints.install.publishFailed',
+              defaultMessage: '发布制品失败',
+            }),
+      );
     } finally {
       setPublishing(false);
     }
@@ -184,12 +226,22 @@ export default function InstallAgentDrawer({ open, onClose }: Props) {
     : `irm ${origin}/api/v1/install/agent.ps1 | iex`;
   const command = osName === 'windows' ? windowsOneLiner : unixOneLiner;
 
+  const reviewComment = installKey
+    ? intl.formatMessage({
+        id: 'pages.endpoints.install.reviewCommandWithKey',
+        defaultMessage: '# 先下载脚本审阅，再执行（命令已包含安装密钥）',
+      })
+    : intl.formatMessage({
+        id: 'pages.endpoints.install.reviewCommand',
+        defaultMessage: '# 先下载脚本审阅，再执行',
+      });
+
   const unixCommands = installKey
-    ? `# 先下载脚本审阅，再执行（命令已包含安装密钥）
+    ? `${reviewComment}
 curl -fsSL '${origin}/api/v1/install/agent.sh' -o agent.sh
 less agent.sh
 sudo sh agent.sh --install-key ${installKey}`
-    : `# 先下载脚本审阅，再执行
+    : `${reviewComment}
 curl -fsSL '${origin}/api/v1/install/agent.sh' -o agent.sh
 less agent.sh
 sudo sh agent.sh`;
@@ -197,11 +249,11 @@ sudo sh agent.sh`;
   // download=1 让脚本带 UTF-8 BOM：Windows PowerShell 5.1 对无 BOM 的 .ps1
   // 按系统 ANSI 代码页解码，中文提示会乱码并导致解析失败。
   const windowsCommands = installKey
-    ? `# 先下载脚本审阅，再执行（命令已包含安装密钥）
+    ? `${reviewComment}
 Invoke-WebRequest -Uri '${origin}/api/v1/install/agent.ps1?download=1' -OutFile agent.ps1
 notepad agent.ps1
 powershell -ExecutionPolicy Bypass -File .\\agent.ps1 -InstallKey ${installKey}`
-    : `# 先下载脚本审阅，再执行
+    : `${reviewComment}
 Invoke-WebRequest -Uri '${origin}/api/v1/install/agent.ps1?download=1' -OutFile agent.ps1
 notepad agent.ps1
 powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
@@ -218,7 +270,12 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
       ) {
         try {
           await navigator.clipboard.writeText(text);
-          message.success('已复制');
+          message.success(
+            intl.formatMessage({
+              id: 'pages.endpoints.install.copied',
+              defaultMessage: '已复制',
+            }),
+          );
           return;
         } catch {
           // 继续退化到选区方式。
@@ -235,12 +292,22 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
         range.selectNodeContents(pre);
         selection.removeAllRanges();
         selection.addRange(range);
-        message.info('已选中命令，请按 Ctrl+C（macOS 为 Cmd+C）复制');
+        message.info(
+          intl.formatMessage({
+            id: 'pages.endpoints.install.selectionHint',
+            defaultMessage: '已选中命令，请按 Ctrl+C（macOS 为 Cmd+C）复制',
+          }),
+        );
         return;
       }
-      message.error('请手动选择命令后复制');
+      message.error(
+        intl.formatMessage({
+          id: 'pages.endpoints.install.selectManually',
+          defaultMessage: '请手动选择命令后复制',
+        }),
+      );
     },
-    [message],
+    [message, intl],
   );
 
   // 构建来源只作信息展示：本地构建仅校验 SHA-256 完整性，不代表也已启用
@@ -251,8 +318,18 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
     <Drawer
       title={
         <div className="install-title">
-          <span>注册并安装 Agent</span>
-          <small>一条命令完成下载、校验、安装与注册</small>
+          <span>
+            {intl.formatMessage({
+              id: 'pages.endpoints.install.title',
+              defaultMessage: '注册并安装 Agent',
+            })}
+          </span>
+          <small>
+            {intl.formatMessage({
+              id: 'pages.endpoints.install.subtitle',
+              defaultMessage: '一条命令完成下载、校验、安装与注册',
+            })}
+          </small>
         </div>
       }
       open={open}
@@ -264,17 +341,35 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
         <section className="install-block">
           <header className="install-block-head">
             <div className="install-step-label">
-              <span>01</span>选择平台
+              <span>01</span>
+              {intl.formatMessage({
+                id: 'pages.endpoints.install.stepPlatform',
+                defaultMessage: '选择平台',
+              })}
             </div>
-            <h2>平台与架构</h2>
+            <h2>
+              {intl.formatMessage({
+                id: 'pages.endpoints.install.platformHeading',
+                defaultMessage: '平台与架构',
+              })}
+            </h2>
             <p>
-              制品按平台和架构发布；安装脚本会在目标机器上自动识别系统与架构。
+              {intl.formatMessage({
+                id: 'pages.endpoints.install.platformDesc',
+                defaultMessage:
+                  '制品按平台和架构发布；安装脚本会在目标机器上自动识别系统与架构。',
+              })}
             </p>
           </header>
 
           <div className="install-platform-row">
             <div className="install-field">
-              <span>设备平台</span>
+              <span>
+                {intl.formatMessage({
+                  id: 'pages.endpoints.install.devicePlatform',
+                  defaultMessage: '设备平台',
+                })}
+              </span>
               <Segmented
                 className="install-platform-control"
                 size="large"
@@ -285,7 +380,12 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
             </div>
             {osName !== 'windows' && (
               <div className="install-field">
-                <span>架构</span>
+                <span>
+                  {intl.formatMessage({
+                    id: 'pages.endpoints.install.arch',
+                    defaultMessage: '架构',
+                  })}
+                </span>
                 <Segmented
                   size="large"
                   value={arch}
@@ -302,30 +402,51 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
                 <>
                   <b>v{release.version}</b>
                   <Tag color={isLocalBuild ? 'default' : 'blue'}>
-                    {isLocalBuild ? '本地构建' : '发布构建'}
+                    {isLocalBuild
+                      ? intl.formatMessage({
+                          id: 'pages.endpoints.install.localBuild',
+                          defaultMessage: '本地构建',
+                        })
+                      : intl.formatMessage({
+                          id: 'pages.endpoints.install.releaseBuild',
+                          defaultMessage: '发布构建',
+                        })}
                   </Tag>
                   <span className="install-release-target">
                     {release.os} / {release.arch}
                   </span>
                 </>
               ) : (
-                <Text type="secondary">当前平台暂无可用制品</Text>
+                <Text type="secondary">
+                  {intl.formatMessage({
+                    id: 'pages.endpoints.install.noArtifact',
+                    defaultMessage: '当前平台暂无可用制品',
+                  })}
+                </Text>
               )}
             </div>
             <div className="install-release-actions">
-              <Tooltip title="刷新发布信息">
+              <Tooltip
+                title={intl.formatMessage({
+                  id: 'pages.endpoints.install.refreshReleases',
+                  defaultMessage: '刷新发布信息',
+                })}
+              >
                 <Button
                   type="text"
                   size="small"
                   icon={<ReloadOutlined />}
                   onClick={refresh}
                   loading={loading}
-                  aria-label="刷新发布信息"
+                  aria-label={intl.formatMessage({
+                    id: 'pages.endpoints.install.refreshReleases',
+                    defaultMessage: '刷新发布信息',
+                  })}
                 />
               </Tooltip>
               {canPublish ? (
                 <Upload
-                  accept=".tar.gz,.tgz"
+                  accept=".tar.gz,.tgz,.gz,application/gzip"
                   showUploadList={false}
                   disabled={publishing}
                   beforeUpload={(file) => {
@@ -333,13 +454,22 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
                     return Upload.LIST_IGNORE;
                   }}
                 >
-                  <Tooltip title="上传发布包（tar.gz，包含 release-index.yaml 与制品）">
+                  <Tooltip
+                    title={intl.formatMessage({
+                      id: 'pages.endpoints.install.uploadBundleTooltip',
+                      defaultMessage:
+                        '上传发布包（tar.gz，包含 release-index.yaml 与制品）',
+                    })}
+                  >
                     <Button
                       type="text"
                       size="small"
                       icon={<UploadOutlined />}
                       loading={publishing}
-                      aria-label="上传发布包"
+                      aria-label={intl.formatMessage({
+                        id: 'pages.endpoints.install.uploadBundle',
+                        defaultMessage: '上传发布包',
+                      })}
                     />
                   </Tooltip>
                 </Upload>
@@ -353,16 +483,30 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
             <Alert
               type="warning"
               showIcon
-              title={`本部署尚未发布 ${osName}/${arch} 制品`}
+              title={intl.formatMessage(
+                {
+                  id: 'pages.endpoints.install.notPublishedTitle',
+                  defaultMessage: '本部署尚未发布 {os}/{arch} 制品',
+                },
+                { os: osName, arch },
+              )}
               description={
                 canPublish
-                  ? '上传由发布流水线生成的 tar.gz 发布包（包含 release-index.yaml 与制品），校验通过后即可安装。'
-                  : '请由平台管理员上传发布包或随部署交付制品，然后刷新。'
+                  ? intl.formatMessage({
+                      id: 'pages.endpoints.install.notPublishedAdminDesc',
+                      defaultMessage:
+                        '上传由发布流水线生成的 tar.gz 发布包（包含 release-index.yaml 与制品），校验通过后即可安装。',
+                    })
+                  : intl.formatMessage({
+                      id: 'pages.endpoints.install.notPublishedUserDesc',
+                      defaultMessage:
+                        '请由平台管理员上传发布包或随部署交付制品，然后刷新。',
+                    })
               }
               action={
                 canPublish ? (
                   <Upload
-                    accept=".tar.gz,.tgz"
+                    accept=".tar.gz,.tgz,.gz,application/gzip"
                     showUploadList={false}
                     disabled={publishing}
                     beforeUpload={(file) => {
@@ -375,7 +519,10 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
                       icon={<UploadOutlined />}
                       loading={publishing}
                     >
-                      上传发布包
+                      {intl.formatMessage({
+                        id: 'pages.endpoints.install.uploadBundle',
+                        defaultMessage: '上传发布包',
+                      })}
                     </Button>
                   </Upload>
                 ) : undefined
@@ -384,12 +531,24 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
           ) : (
             <>
               <div className="install-step-label install-step-gap">
-                <span>02</span>执行安装
+                <span>02</span>
+                {intl.formatMessage({
+                  id: 'pages.endpoints.install.stepExecute',
+                  defaultMessage: '执行安装',
+                })}
               </div>
               <div className="install-command">
                 <div className="install-command-bar">
                   <span>
-                    {osName === 'windows' ? '管理员 PowerShell' : '终端'}
+                    {osName === 'windows'
+                      ? intl.formatMessage({
+                          id: 'pages.endpoints.install.adminPowerShell',
+                          defaultMessage: '管理员 PowerShell',
+                        })
+                      : intl.formatMessage({
+                          id: 'pages.endpoints.install.terminal',
+                          defaultMessage: '终端',
+                        })}
                   </span>
                   <Button
                     size="small"
@@ -398,7 +557,10 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
                     disabled={keyLoading || Boolean(keyError) || !installKey}
                     onClick={() => void copyCommand(command)}
                   >
-                    复制命令
+                    {intl.formatMessage({
+                      id: 'pages.endpoints.install.copyCommand',
+                      defaultMessage: '复制命令',
+                    })}
                   </Button>
                 </div>
                 <pre ref={commandRef}>{command}</pre>
@@ -406,15 +568,33 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
 
               <div className="install-enroll">
                 <div className="install-enroll-main">
-                  <span className="install-enroll-title">安装密钥</span>
+                  <span className="install-enroll-title">
+                    {intl.formatMessage({
+                      id: 'pages.endpoints.install.installKey',
+                      defaultMessage: '安装密钥',
+                    })}
+                  </span>
                   <span className="install-enroll-hint">
                     {keyLoading
-                      ? '正在加载安装密钥…'
+                      ? intl.formatMessage({
+                          id: 'pages.endpoints.install.keyLoading',
+                          defaultMessage: '正在加载安装密钥…',
+                        })
                       : keyError
                         ? keyError
                         : installKey
-                          ? `axik_${keyPrefix}… · 不限台数 · 已内嵌到命令`
-                          : '安装密钥不可用'}
+                          ? intl.formatMessage(
+                              {
+                                id: 'pages.endpoints.install.keyIncluded',
+                                defaultMessage:
+                                  'axik_{prefix}… · 不限台数 · 已内嵌到命令',
+                              },
+                              { prefix: keyPrefix },
+                            )
+                          : intl.formatMessage({
+                              id: 'pages.endpoints.install.keyUnavailable',
+                              defaultMessage: '安装密钥不可用',
+                            })}
                   </span>
                 </div>
                 {canRotateKey ? (
@@ -423,7 +603,10 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
                     onClick={() => void rotateKey()}
                     loading={rotating}
                   >
-                    轮换密钥
+                    {intl.formatMessage({
+                      id: 'pages.endpoints.install.rotateKey',
+                      defaultMessage: '轮换密钥',
+                    })}
                   </Button>
                 ) : null}
               </div>
@@ -433,7 +616,10 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
                   type="warning"
                   showIcon
                   style={{ marginTop: 12 }}
-                  title="安装密钥暂不可用"
+                  title={intl.formatMessage({
+                    id: 'pages.endpoints.install.keyUnavailableTitle',
+                    defaultMessage: '安装密钥暂不可用',
+                  })}
                   description={keyError}
                 />
               ) : null}
@@ -445,10 +631,21 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
                 />
                 <Text type="secondary">
                   {keyLoading
-                    ? '正在准备部署命令…'
+                    ? intl.formatMessage({
+                        id: 'pages.endpoints.install.preparingCommand',
+                        defaultMessage: '正在准备部署命令…',
+                      })
                     : installKey
-                      ? '同一条命令可用于多台设备；重装或升级会复用已有设备，不会新增设备记录。'
-                      : '安装密钥不可用时无法生成部署命令。'}
+                      ? intl.formatMessage({
+                          id: 'pages.endpoints.install.keyReusableHint',
+                          defaultMessage:
+                            '同一条命令可用于多台设备；重装或升级会复用已有设备，不会新增设备记录。',
+                        })
+                      : intl.formatMessage({
+                          id: 'pages.endpoints.install.keyUnavailableHint',
+                          defaultMessage:
+                            '安装密钥不可用时无法生成部署命令。',
+                        })}
                 </Text>
               </div>
             </>
@@ -458,24 +655,54 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
         <section className="install-block is-secondary">
           <header className="install-block-head">
             <div className="install-step-label">
-              <span>03</span>安装后
+              <span>03</span>
+              {intl.formatMessage({
+                id: 'pages.endpoints.install.stepAfter',
+                defaultMessage: '安装后',
+              })}
             </div>
-            <h2>确认设备上线</h2>
+            <h2>
+              {intl.formatMessage({
+                id: 'pages.endpoints.install.verifyHeading',
+                defaultMessage: '确认设备上线',
+              })}
+            </h2>
           </header>
 
           <ol className="install-steps">
             <li>
               <span className="install-step-index">01</span>
               <div>
-                <b>设备出现在终端列表</b>
-                <p>约 10 秒内状态变为 online。</p>
+                <b>
+                  {intl.formatMessage({
+                    id: 'pages.endpoints.install.stepDeviceAppears',
+                    defaultMessage: '设备出现在终端列表',
+                  })}
+                </b>
+                <p>
+                  {intl.formatMessage({
+                    id: 'pages.endpoints.install.stepDeviceAppearsDesc',
+                    defaultMessage: '约 10 秒内状态变为 online。',
+                  })}
+                </p>
               </div>
             </li>
             <li>
               <span className="install-step-index">02</span>
               <div>
-                <b>核对资产与版本</b>
-                <p>进入终端详情，确认资产、发现范围与 Agent 版本已上报。</p>
+                <b>
+                  {intl.formatMessage({
+                    id: 'pages.endpoints.install.stepVerifyAssets',
+                    defaultMessage: '核对资产与版本',
+                  })}
+                </b>
+                <p>
+                  {intl.formatMessage({
+                    id: 'pages.endpoints.install.stepVerifyAssetsDesc',
+                    defaultMessage:
+                      '进入终端详情，确认资产、发现范围与 Agent 版本已上报。',
+                  })}
+                </p>
               </div>
             </li>
             <li className="is-warning">
@@ -483,10 +710,18 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
                 <WarningOutlined />
               </span>
               <div>
-                <b>macOS 完全磁盘访问权限</b>
+                <b>
+                  {intl.formatMessage({
+                    id: 'pages.endpoints.install.stepFda',
+                    defaultMessage: 'macOS 完全磁盘访问权限',
+                  })}
+                </b>
                 <p>
-                  项目位于 Desktop / Documents / Downloads 时，为 axivow-agent
-                  授予完全磁盘访问权限，否则项目文件会进入当前缺口。
+                  {intl.formatMessage({
+                    id: 'pages.endpoints.install.stepFdaDesc',
+                    defaultMessage:
+                      '项目位于 Desktop / Documents / Downloads 时，为 axivow-agent 授予完全磁盘访问权限，否则项目文件会进入当前缺口。',
+                  })}
                 </p>
               </div>
             </li>
@@ -498,7 +733,10 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
             items={[
               {
                 key: 'verify',
-                label: '验证与排查：制品、脚本与系统权限',
+                label: intl.formatMessage({
+                  id: 'pages.endpoints.install.verifyCollapse',
+                  defaultMessage: '验证与排查：制品、脚本与系统权限',
+                }),
                 children: (
                   <Space
                     orientation="vertical"
@@ -506,7 +744,12 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
                     style={{ width: '100%' }}
                   >
                     <div>
-                      <Text strong>当前制品</Text>
+                      <Text strong>
+                        {intl.formatMessage({
+                          id: 'pages.endpoints.install.currentArtifact',
+                          defaultMessage: '当前制品',
+                        })}
+                      </Text>
                       {release ? (
                         <Descriptions
                           size="small"
@@ -515,15 +758,31 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
                           items={[
                             {
                               key: 'version',
-                              label: '版本',
+                              label: intl.formatMessage({
+                                id: 'pages.endpoints.install.version',
+                                defaultMessage: '版本',
+                              }),
                               children: `${release.version} · ${release.os}/${release.arch}`,
                             },
                             {
                               key: 'signing',
-                              label: '构建来源',
+                              label: intl.formatMessage({
+                                id: 'pages.endpoints.install.buildSource',
+                                defaultMessage: '构建来源',
+                              }),
                               children: isLocalBuild
-                                ? '本地构建'
-                                : `发布构建（${release.signing_identity}）`,
+                                ? intl.formatMessage({
+                                    id: 'pages.endpoints.install.localBuild',
+                                    defaultMessage: '本地构建',
+                                  })
+                                : intl.formatMessage(
+                                    {
+                                      id: 'pages.endpoints.install.releaseBuildWithIdentity',
+                                      defaultMessage:
+                                        '发布构建（{identity}）',
+                                    },
+                                    { identity: release.signing_identity },
+                                  ),
                             },
                             {
                               key: 'sha',
@@ -540,14 +799,23 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
                           ]}
                         />
                       ) : (
-                        <Text type="secondary">当前平台暂无已发布制品</Text>
+                        <Text type="secondary">
+                          {intl.formatMessage({
+                            id: 'pages.endpoints.install.noPublishedArtifact',
+                            defaultMessage: '当前平台暂无已发布制品',
+                          })}
+                        </Text>
                       )}
                       {release && isLocalBuild && (
                         <Alert
                           type="info"
                           showIcon
                           style={{ marginTop: 8 }}
-                          title="本地构建制品仅校验 SHA-256 完整性，未使用发布签名；适合开发与测试，对外分发建议使用发布流水线制品。"
+                          title={intl.formatMessage({
+                            id: 'pages.endpoints.install.localBuildNote',
+                            defaultMessage:
+                              '本地构建制品仅校验 SHA-256 完整性，未使用发布签名；适合开发与测试，对外分发建议使用发布流水线制品。',
+                          })}
                         />
                       )}
                       <Space style={{ marginTop: 8 }} wrap>
@@ -557,22 +825,37 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
                           href={downloadUrl || undefined}
                           target="_blank"
                         >
-                          手动下载制品
+                          {intl.formatMessage({
+                            id: 'pages.endpoints.install.manualDownload',
+                            defaultMessage: '手动下载制品',
+                          })}
                         </Button>
                         <Text type="secondary">
-                          一键命令已包含下载，通常无需手动下载。
+                          {intl.formatMessage({
+                            id: 'pages.endpoints.install.manualDownloadHint',
+                            defaultMessage:
+                              '一键命令已包含下载，通常无需手动下载。',
+                          })}
                         </Text>
                       </Space>
                     </div>
 
                     <div>
-                      <Text strong>审阅脚本后执行</Text>
+                      <Text strong>
+                        {intl.formatMessage({
+                          id: 'pages.endpoints.install.reviewThenRun',
+                          defaultMessage: '审阅脚本后执行',
+                        })}
+                      </Text>
                       <pre className="install-commands">{manualCommands}</pre>
                     </div>
 
                     <Text type="secondary">
-                      安装、系统权限、升级与卸载需在目标机器人工验收，参见
-                      docs/operations/agent-manual-test.md。
+                      {intl.formatMessage({
+                        id: 'pages.endpoints.install.manualAcceptanceNote',
+                        defaultMessage:
+                          '安装、系统权限、升级与卸载需在目标机器人工验收，参见 docs/operations/agent-manual-test.md。',
+                      })}
                     </Text>
                   </Space>
                 ),

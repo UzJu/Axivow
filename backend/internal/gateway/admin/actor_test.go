@@ -160,3 +160,43 @@ func TestAuditActorStaysEmptyWithoutInternalHeaders(t *testing.T) {
 		}
 	}
 }
+
+// TestControlAuditRecordsAPIKeyActor verifies the Backend router can attribute
+// gateway control actions to an authenticated OpenAPI key instead of a user.
+func TestControlAuditRecordsAPIKeyActor(t *testing.T) {
+	_, ledger, h := newActorTestStore(t)
+	headers := map[string]string{
+		ActorTypeHeader: ActorKindAPIKey,
+		ActorIDHeader:   "ak-1",
+		ActorNameHeader: "ci-key",
+	}
+
+	create := actorRequest(t, h, http.MethodPost, "/api/v1/gateway/keys",
+		`{"tenant_id":"t1","app_id":"app1"}`, headers)
+	if create.Code != http.StatusCreated {
+		t.Fatalf("create key = %d %s", create.Code, create.Body.String())
+	}
+
+	events := ledger.byAction(ActionKeyCreate)
+	if len(events) != 1 {
+		t.Fatalf("ledger 中 %s 事件 = %d, 期望 1", ActionKeyCreate, len(events))
+	}
+	if ev := events[0].Event; ev.ActorType != ActorKindAPIKey || ev.ActorID != "ak-1" || ev.ActorName != "ci-key" {
+		t.Fatalf("ledger actor = %q/%q/%q", ev.ActorType, ev.ActorID, ev.ActorName)
+	}
+
+	// gateway_audit must carry the same attribution.
+	found := false
+	for _, ev := range listAuditEvents(t, h) {
+		if ev.Action != ActionKeyCreate {
+			continue
+		}
+		found = true
+		if ev.ActorType != ActorKindAPIKey || ev.ActorID != "ak-1" || ev.ActorName != "ci-key" {
+			t.Fatalf("gateway_audit actor = %q/%q/%q", ev.ActorType, ev.ActorID, ev.ActorName)
+		}
+	}
+	if !found {
+		t.Fatalf("gateway_audit 缺少 %s 事件", ActionKeyCreate)
+	}
+}

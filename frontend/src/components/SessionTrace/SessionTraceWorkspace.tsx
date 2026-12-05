@@ -1,3 +1,4 @@
+import { getLocale, useIntl } from '@umijs/max';
 import {
   Alert,
   Card,
@@ -59,10 +60,7 @@ function nodeEventIds(node: GraphNode): string[] {
 }
 
 /** 聚焦到节点所属的 Turn，事件/工具细节仍通过详情卡展示。 */
-function turnAncestorId(
-  node: GraphNode,
-  byId: Map<string, GraphNode>,
-): string {
+function turnAncestorId(node: GraphNode, byId: Map<string, GraphNode>): string {
   let current = node;
   const visited = new Set<string>();
   while (current.parentId && !visited.has(current.parentId)) {
@@ -115,18 +113,30 @@ export function SessionGraphView({
   focusRequest?: string;
 }) {
   const profiles = selectProfiles(trace);
+  const intl = useIntl();
   if (!profiles.length) {
     return (
       <Alert
         type="warning"
         showIcon
-        title="该产品尚未接入执行链路画像"
-        description="Axivow 不会为无 Profile 的产品生成执行图。请在「时间线 / 事件」页查看原始事件；没有执行图不代表没有活动。"
+        title={intl.formatMessage({
+          id: 'component.sessionTrace.workspace.noProfileTitle',
+          defaultMessage: '该产品尚未接入执行链路画像',
+        })}
+        description={intl.formatMessage({
+          id: 'component.sessionTrace.workspace.noProfileDescription',
+          defaultMessage:
+            'Axivow 不会为无 Profile 的产品生成执行图。请在「时间线 / 事件」页查看原始事件；没有执行图不代表没有活动。',
+        })}
       />
     );
   }
   return (
-    <TraceCanvas trace={trace} onSelect={onSelect} focusRequest={focusRequest} />
+    <TraceCanvas
+      trace={trace}
+      onSelect={onSelect}
+      focusRequest={focusRequest}
+    />
   );
 }
 
@@ -139,7 +149,9 @@ export function SessionWaterfallView({
   selectedId?: string;
   onSelect: (spanId: string) => void;
 }) {
-  return <Waterfall trace={trace} selectedId={selectedId} onSelect={onSelect} />;
+  return (
+    <Waterfall trace={trace} selectedId={selectedId} onSelect={onSelect} />
+  );
 }
 
 export function SessionTimelineView({ trace }: { trace: SessionTrace }) {
@@ -147,6 +159,7 @@ export function SessionTimelineView({ trace }: { trace: SessionTrace }) {
 }
 
 export function SessionEventsView({ trace }: { trace: SessionTrace }) {
+  const intl = useIntl();
   const hasNativeToolId = trace.events.some((event) => !!event.native_tool_id);
   return (
     <Table
@@ -157,19 +170,47 @@ export function SessionEventsView({ trace }: { trace: SessionTrace }) {
       tableLayout="fixed"
       scroll={{ y: 480 }}
       columns={[
-        { title: '事件', dataIndex: 'native_event_name', width: 170 },
-        { title: '产品', dataIndex: 'agent_product', width: 110 },
-        { title: '表面', dataIndex: 'surface', width: 80 },
         {
-          title: '时间',
+          title: intl.formatMessage({
+            id: 'component.sessionTrace.workspace.column.event',
+            defaultMessage: '事件',
+          }),
+          dataIndex: 'native_event_name',
+          width: 170,
+        },
+        {
+          title: intl.formatMessage({
+            id: 'component.sessionTrace.workspace.column.product',
+            defaultMessage: '产品',
+          }),
+          dataIndex: 'agent_product',
+          width: 110,
+        },
+        {
+          title: intl.formatMessage({
+            id: 'component.sessionTrace.workspace.column.surface',
+            defaultMessage: '表面',
+          }),
+          dataIndex: 'surface',
+          width: 80,
+        },
+        {
+          title: intl.formatMessage({
+            id: 'component.sessionTrace.workspace.column.time',
+            defaultMessage: '时间',
+          }),
           dataIndex: 'observed_at',
           width: 160,
-          render: (value: string) => new Date(value).toLocaleString(),
+          render: (value: string) =>
+            new Date(value).toLocaleString(getLocale()),
         },
         ...(hasNativeToolId
           ? [
               {
-                title: '原生工具 ID',
+                title: intl.formatMessage({
+                  id: 'component.sessionTrace.workspace.column.nativeToolId',
+                  defaultMessage: '原生工具 ID',
+                }),
                 dataIndex: 'native_tool_id',
                 width: 140,
                 render: (value?: string) => value || '—',
@@ -177,7 +218,10 @@ export function SessionEventsView({ trace }: { trace: SessionTrace }) {
             ]
           : []),
         {
-          title: '结构化字段',
+          title: intl.formatMessage({
+            id: 'component.sessionTrace.workspace.column.normalizedFields',
+            defaultMessage: '结构化字段',
+          }),
           dataIndex: 'normalized_fields',
           ellipsis: true,
           render: (value?: Record<string, unknown>) => {
@@ -191,9 +235,16 @@ export function SessionEventsView({ trace }: { trace: SessionTrace }) {
 }
 
 export function SessionPolicyView({ trace }: { trace: SessionTrace }) {
+  const intl = useIntl();
   if (!trace.policy_decisions.length) {
     return (
-      <Empty description="该会话没有策略判定记录。观察模式只记录、不改变行为。" />
+      <Empty
+        description={intl.formatMessage({
+          id: 'component.sessionTrace.workspace.noPolicyDecisions',
+          defaultMessage:
+            '该会话没有策略判定记录。观察模式只记录、不改变行为。',
+        })}
+      />
     );
   }
   return (
@@ -207,20 +258,55 @@ export function SessionPolicyView({ trace }: { trace: SessionTrace }) {
       tableLayout="fixed"
       columns={[
         {
-          title: '动作',
+          title: intl.formatMessage({
+            id: 'component.sessionTrace.workspace.policy.action',
+            defaultMessage: '动作',
+          }),
           dataIndex: 'action',
           width: 100,
           render: (value: string) => <Tag>{value}</Tag>,
         },
-        { title: '规则', dataIndex: 'rule_id', width: 160 },
-        { title: '控制点', dataIndex: 'control_point', width: 150 },
-        { title: '执行状态', dataIndex: 'execution_status', width: 110 },
-        { title: '原因', dataIndex: 'reason', ellipsis: true },
         {
-          title: '时间',
+          title: intl.formatMessage({
+            id: 'component.sessionTrace.workspace.policy.rule',
+            defaultMessage: '规则',
+          }),
+          dataIndex: 'rule_id',
+          width: 160,
+        },
+        {
+          title: intl.formatMessage({
+            id: 'component.sessionTrace.workspace.policy.controlPoint',
+            defaultMessage: '控制点',
+          }),
+          dataIndex: 'control_point',
+          width: 150,
+        },
+        {
+          title: intl.formatMessage({
+            id: 'component.sessionTrace.workspace.policy.executionStatus',
+            defaultMessage: '执行状态',
+          }),
+          dataIndex: 'execution_status',
+          width: 110,
+        },
+        {
+          title: intl.formatMessage({
+            id: 'component.sessionTrace.workspace.policy.reason',
+            defaultMessage: '原因',
+          }),
+          dataIndex: 'reason',
+          ellipsis: true,
+        },
+        {
+          title: intl.formatMessage({
+            id: 'component.sessionTrace.workspace.column.time',
+            defaultMessage: '时间',
+          }),
           dataIndex: 'observed_at',
           width: 180,
-          render: (value: string) => new Date(value).toLocaleString(),
+          render: (value: string) =>
+            new Date(value).toLocaleString(getLocale()),
         },
       ]}
     />
@@ -275,9 +361,7 @@ export function useTraceGraph(trace: SessionTrace) {
         ) ??
         graphNodes.find((candidate) => {
           const attrPromptId = candidate.data.attributes?.prompt_id;
-          return (
-            typeof attrPromptId === 'string' && attrPromptId === promptId
-          );
+          return typeof attrPromptId === 'string' && attrPromptId === promptId;
         }) ??
         graphNodes.find((candidate) => candidate.id === item.turn_id);
       if (!node) return false;
@@ -306,6 +390,7 @@ export default function SessionTraceWorkspace({
   conversation,
   conversationError,
 }: Props) {
+  const intl = useIntl();
   const [activeTab, setActiveTab] = useState('conversation');
   const {
     graphNodes,
@@ -345,7 +430,12 @@ export default function SessionTraceWorkspace({
             key: 'metadata',
             label: (
               <Space>
-                <Typography.Text strong>会话信息</Typography.Text>
+                <Typography.Text strong>
+                  {intl.formatMessage({
+                    id: 'component.sessionTrace.workspace.sessionInfo',
+                    defaultMessage: '会话信息',
+                  })}
+                </Typography.Text>
                 <ProductTag product={session.agent_product} />
                 <Tag
                   color={
@@ -355,18 +445,38 @@ export default function SessionTraceWorkspace({
                   }
                 >
                   {session.status === 'active'
-                    ? '进行中 · 未观测到结束'
+                    ? intl.formatMessage({
+                        id: 'component.sessionTrace.workspace.status.active',
+                        defaultMessage: '进行中 · 未观测到结束',
+                      })
                     : session.status === 'resumed'
-                      ? '已恢复 · 未观测到结束'
+                      ? intl.formatMessage({
+                          id: 'component.sessionTrace.workspace.status.resumed',
+                          defaultMessage: '已恢复 · 未观测到结束',
+                        })
                       : session.status === 'ended'
-                        ? '已结束'
+                        ? intl.formatMessage({
+                            id: 'component.sessionTrace.workspace.status.ended',
+                            defaultMessage: '已结束',
+                          })
                         : session.status}
                 </Tag>
                 {profile && !profile.verified ? (
-                  <Tag color="gold">未实机验证</Tag>
+                  <Tag color="gold">
+                    {intl.formatMessage({
+                      id: 'component.sessionTrace.workspace.notVerified',
+                      defaultMessage: '未实机验证',
+                    })}
+                  </Tag>
                 ) : null}
                 <Typography.Text type="secondary">
-                  {trace.events.length} 条原始事件
+                  {intl.formatMessage(
+                    {
+                      id: 'component.sessionTrace.workspace.rawEventCount',
+                      defaultMessage: '{count} 条原始事件',
+                    },
+                    { count: trace.events.length },
+                  )}
                 </Typography.Text>
               </Space>
             ),
@@ -383,12 +493,23 @@ export default function SessionTraceWorkspace({
                     },
                     {
                       key: 'version',
-                      label: '版本',
-                      children: productVersion || '未上报',
+                      label: intl.formatMessage({
+                        id: 'component.sessionTrace.workspace.field.version',
+                        defaultMessage: '版本',
+                      }),
+                      children:
+                        productVersion ||
+                        intl.formatMessage({
+                          id: 'component.sessionTrace.workspace.notReported',
+                          defaultMessage: '未上报',
+                        }),
                     },
                     {
                       key: 'surface',
-                      label: '运行入口',
+                      label: intl.formatMessage({
+                        id: 'component.sessionTrace.workspace.field.surface',
+                        defaultMessage: '运行入口',
+                      }),
                       children:
                         versionCap?.surface ??
                         (session as { surface?: string }).surface ??
@@ -396,29 +517,48 @@ export default function SessionTraceWorkspace({
                     },
                     {
                       key: 'user',
-                      label: 'OS 用户',
+                      label: intl.formatMessage({
+                        id: 'component.sessionTrace.workspace.field.osUser',
+                        defaultMessage: 'OS 用户',
+                      }),
                       children: session.os_user_id,
                     },
                     {
                       key: 'cwd',
-                      label: '工作区',
+                      label: intl.formatMessage({
+                        id: 'component.sessionTrace.workspace.field.workspace',
+                        defaultMessage: '工作区',
+                      }),
                       children: session.cwd || '—',
                     },
                     {
                       key: 'status',
-                      label: '状态',
+                      label: intl.formatMessage({
+                        id: 'component.sessionTrace.workspace.field.status',
+                        defaultMessage: '状态',
+                      }),
                       children: <Tag>{session.status}</Tag>,
                     },
                     {
                       key: 'started',
-                      label: '开始',
-                      children: new Date(session.started_at).toLocaleString(),
+                      label: intl.formatMessage({
+                        id: 'component.sessionTrace.workspace.field.started',
+                        defaultMessage: '开始',
+                      }),
+                      children: new Date(session.started_at).toLocaleString(
+                        getLocale(),
+                      ),
                     },
                     {
                       key: 'last',
-                      label: '最近活动',
+                      label: intl.formatMessage({
+                        id: 'component.sessionTrace.workspace.field.lastActivity',
+                        defaultMessage: '最近活动',
+                      }),
                       children: session.last_event_at
-                        ? new Date(session.last_event_at).toLocaleString()
+                        ? new Date(session.last_event_at).toLocaleString(
+                            getLocale(),
+                          )
                         : '—',
                     },
                     {
@@ -426,11 +566,17 @@ export default function SessionTraceWorkspace({
                       label: 'Profile',
                       children: profile
                         ? `${profile.profile_id} · ${profile.fidelity}`
-                        : '未声明',
+                        : intl.formatMessage({
+                            id: 'component.sessionTrace.workspace.notDeclared',
+                            defaultMessage: '未声明',
+                          }),
                     },
                     {
                       key: 'trust',
-                      label: 'Hook 信任',
+                      label: intl.formatMessage({
+                        id: 'component.sessionTrace.workspace.field.hookTrust',
+                        defaultMessage: 'Hook 信任',
+                      }),
                       children: trust ? (
                         <Space size={4}>
                           <Tag
@@ -447,17 +593,31 @@ export default function SessionTraceWorkspace({
                           ) : null}
                         </Space>
                       ) : (
-                        '未上报'
+                        intl.formatMessage({
+                          id: 'component.sessionTrace.workspace.notReported',
+                          defaultMessage: '未上报',
+                        })
                       ),
                     },
                     {
                       key: 'install',
-                      label: 'Hook 安装',
-                      children: install ? install.state : '未上报',
+                      label: intl.formatMessage({
+                        id: 'component.sessionTrace.workspace.field.hookInstall',
+                        defaultMessage: 'Hook 安装',
+                      }),
+                      children:
+                        install?.state ??
+                        intl.formatMessage({
+                          id: 'component.sessionTrace.workspace.notReported',
+                          defaultMessage: '未上报',
+                        }),
                     },
                     {
                       key: 'runs',
-                      label: 'Run 数',
+                      label: intl.formatMessage({
+                        id: 'component.sessionTrace.workspace.field.runCount',
+                        defaultMessage: 'Run 数',
+                      }),
                       children: trace.runs?.length ?? 0,
                     },
                   ]}
@@ -475,7 +635,10 @@ export default function SessionTraceWorkspace({
           items={[
             {
               key: 'conversation',
-              label: '对话',
+              label: intl.formatMessage({
+                id: 'component.sessionTrace.workspace.tab.conversation',
+                defaultMessage: '对话',
+              }),
               children: (
                 <SessionConversationView
                   sessionId={session.id}
@@ -489,7 +652,10 @@ export default function SessionTraceWorkspace({
             },
             {
               key: 'graph',
-              label: '执行图',
+              label: intl.formatMessage({
+                id: 'component.sessionTrace.workspace.tab.graph',
+                defaultMessage: '执行图',
+              }),
               children: (
                 <SessionGraphView
                   trace={trace}
@@ -500,7 +666,10 @@ export default function SessionTraceWorkspace({
             },
             {
               key: 'waterfall',
-              label: '瀑布',
+              label: intl.formatMessage({
+                id: 'component.sessionTrace.workspace.tab.waterfall',
+                defaultMessage: '瀑布',
+              }),
               children: (
                 <SessionWaterfallView
                   trace={trace}
@@ -515,22 +684,34 @@ export default function SessionTraceWorkspace({
             },
             {
               key: 'timeline',
-              label: '时间线',
+              label: intl.formatMessage({
+                id: 'component.sessionTrace.workspace.tab.timeline',
+                defaultMessage: '时间线',
+              }),
               children: <SessionTimelineView trace={trace} />,
             },
             {
               key: 'events',
-              label: '事件',
+              label: intl.formatMessage({
+                id: 'component.sessionTrace.workspace.tab.events',
+                defaultMessage: '事件',
+              }),
               children: <SessionEventsView trace={trace} />,
             },
             {
               key: 'policies',
-              label: '策略',
+              label: intl.formatMessage({
+                id: 'component.sessionTrace.workspace.tab.policies',
+                defaultMessage: '策略',
+              }),
               children: <SessionPolicyView trace={trace} />,
             },
             {
               key: 'coverage',
-              label: '覆盖',
+              label: intl.formatMessage({
+                id: 'component.sessionTrace.workspace.tab.coverage',
+                defaultMessage: '覆盖',
+              }),
               children: (
                 <SessionCoverageView
                   trace={trace}

@@ -283,8 +283,12 @@ func TestListSessionPageTitlesRequireSensitivePermission(t *testing.T) {
 func TestSessionSummaryReturnsExactCounts(t *testing.T) {
 	fake := &fakeSessionPageRuntime{
 		summary: runtime.SessionSummary{
-			ApproxTotal: 9, ApproxActive: 4, ApproxRisky: 2, ApproxCoverageGaps: 1,
+			ApproxTotal: 9, ApproxActive: 4, ApproxEnded: 3, ApproxRisky: 2, ApproxCoverageGaps: 1,
 			OnlineEndpoints: 3, TotalEndpoints: 5,
+			EndpointCounts: []runtime.SessionEndpointCount{{
+				EndpointID: "e1", ApproxTotal: 9, ApproxActive: 4, ApproxEnded: 3,
+				ApproxRisky: 2, ApproxCoverageGaps: 1,
+			}},
 		},
 	}
 	s := newSessionPageServer(fake)
@@ -308,9 +312,14 @@ func TestSessionSummaryReturnsExactCounts(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if body.ApproxTotal != 9 || body.ApproxActive != 4 || body.ApproxRisky != 2 ||
-		body.ApproxCoverageGaps != 1 || body.OnlineEndpoints != 3 || body.TotalEndpoints != 5 {
+	if body.ApproxTotal != 9 || body.ApproxActive != 4 || body.ApproxEnded != 3 ||
+		body.ApproxRisky != 2 || body.ApproxCoverageGaps != 1 ||
+		body.OnlineEndpoints != 3 || body.TotalEndpoints != 5 {
 		t.Fatalf("summary = %+v", body)
+	}
+	if len(body.EndpointCounts) != 1 || body.EndpointCounts[0].EndpointID != "e1" ||
+		body.EndpointCounts[0].ApproxEnded != 3 {
+		t.Fatalf("endpoint_counts = %+v", body.EndpointCounts)
 	}
 	if body.CountPrecision != runtime.SessionCountPrecisionExact || body.AsOf.IsZero() || body.QueryID == "" {
 		t.Fatalf("summary metadata = %+v", body)

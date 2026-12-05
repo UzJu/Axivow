@@ -16,6 +16,8 @@ const (
 	sensitiveEventMaxLimit     = 100
 	maxSensitiveExcerpts       = 4
 	maxSensitiveExcerptRunes   = 420
+	// maxSensitiveSpans 限制单条检测保留的偏移数，避免异常上报放大读模型。
+	maxSensitiveSpans = 20
 )
 
 // ListSensitiveEvents 分页查询带 `_axivow_dlp` 元数据的运行时事件。
@@ -71,7 +73,7 @@ func (s *Store) ListSensitiveEvents(ctx context.Context, orgID string, filter ru
 		var e runtime.SensitiveEvent
 		var fields []byte
 		if err := rows.Scan(&e.EventID, &e.EndpointID, &e.Hostname, &e.AgentProduct,
-			&e.SessionID, &e.NativeEventName, &fields, &e.ObservedAt,
+			&e.SessionID, &e.UserID, &e.NativeEventName, &fields, &e.ObservedAt,
 			&e.AssetID, &e.AssetVersionID, &e.ToolName, &e.ToolInputSkill); err != nil {
 			return runtime.SensitiveEventPage{}, err
 		}
@@ -91,7 +93,7 @@ func (s *Store) GetSensitiveEvent(ctx context.Context, orgID, eventID string) (r
 	var fields []byte
 	err := s.pool.QueryRow(ctx, `
 SELECT e.event_id, COALESCE(e.endpoint_id::text,''), COALESCE(en.hostname,''), e.agent_product,
-       COALESCE(s.native_session_id,''), e.native_event_name,
+       COALESCE(s.native_session_id,''), COALESCE(s.os_user_id,''), e.native_event_name,
        e.normalized_fields, e.observed_at,
        COALESCE(e.asset_id::text, ''), COALESCE(e.asset_version_id::text, ''),
        COALESCE(e.normalized_fields->>'tool_name', ''),
@@ -101,7 +103,7 @@ LEFT JOIN endpoints en ON en.id = e.endpoint_id
 LEFT JOIN agent_sessions s ON s.id = e.session_id
 WHERE e.organization_id = $1 AND e.event_id = $2`, orgID, eventID).Scan(
 		&e.EventID, &e.EndpointID, &e.Hostname, &e.AgentProduct,
-		&e.SessionID, &e.NativeEventName, &fields, &e.ObservedAt,
+		&e.SessionID, &e.UserID, &e.NativeEventName, &fields, &e.ObservedAt,
 		&e.AssetID, &e.AssetVersionID, &e.ToolName, &e.ToolInputSkill)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return runtime.SensitiveEvent{}, runtime.ErrNotFound
@@ -146,6 +148,7 @@ func parseSensitiveEvent(fields []byte, e *runtime.SensitiveEvent) {
 						Category:  category,
 						Field:     field,
 						Count:     int(count),
+						Spans:     sensitiveSpans(rec["spans"]),
 						Original:  original,
 						Truncated: truncated,
 					})
@@ -156,6 +159,46 @@ func parseSensitiveEvent(fields []byte, e *runtime.SensitiveEvent) {
 		}
 	}
 	e.Excerpts = sensitiveExcerpts(normalized, e.Detections)
+}
+
+// sensitiveSpans 解析 Agent 上报的命中偏移。只接受整数、start>=0 且
+// end>start 的项，最多保留 maxSensitiveSpans 个；缺失或损坏时返回空数组，
+// 不影响检测与事件本身。
+func sensitiveSpans(raw any) []runtime.SensitiveSpan {
+	spans := []runtime.SensitiveSpan{}
+	items, ok := raw.([]any)
+	if !ok {
+		return spans
+	}
+	for _, item := range items {
+		if len(spans) >= maxSensitiveSpans {
+			break
+		}
+		rec, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		start, okStart := sensitiveJSONInt(rec["start"])
+		end, okEnd := sensitiveJSONInt(rec["end"])
+		if !okStart || !okEnd || start < 0 || end <= start {
+			continue
+		}
+		spans = append(spans, runtime.SensitiveSpan{Start: start, End: end})
+	}
+	return spans
+}
+
+// sensitiveJSONInt 只接受 JSON 整数，拒绝小数与非数字类型。
+func sensitiveJSONInt(value any) (int, bool) {
+	number, ok := value.(float64)
+	if !ok {
+		return 0, false
+	}
+	integer := int(number)
+	if float64(integer) != number {
+		return 0, false
+	}
+	return integer, true
 }
 
 // sensitiveExcerpts 提取脱敏后的内容片段。优先按 detections 的字段路径定位，

@@ -1,3 +1,4 @@
+import { getIntl } from '@umijs/max';
 import { useEffect, useMemo, useState } from 'react';
 import type { AssetRiskSummary } from '@/services/axivow/asset-risk';
 import { listAssetRiskSummaries } from '@/services/axivow/asset-risk';
@@ -94,7 +95,16 @@ export function useAssetRiskSummaries(assetIds: string[]): AssetRiskSummaryState
         }
         setSummaries(merged);
         setError(
-          failed ? `部分风险摘要加载失败（${failed}/${chunks.length} 批）` : '',
+          failed
+            ? getIntl().formatMessage(
+                {
+                  id: 'component.assetRisk.summaries.partialFailure',
+                  defaultMessage:
+                    '部分风险摘要加载失败（{failed}/{total} 批）',
+                },
+                { failed, total: chunks.length },
+              )
+            : '',
         );
       })
       .finally(() => {

@@ -15,6 +15,7 @@ import {
   type ReactFlowInstance,
   useReactFlow,
 } from '@xyflow/react';
+import { getIntl, useIntl } from '@umijs/max';
 import {
   Alert,
   Button,
@@ -23,6 +24,7 @@ import {
   Tag,
   Tooltip,
   Typography,
+  theme,
 } from 'antd';
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -48,14 +50,39 @@ const NARROW_WIDTH = 680;
 
 export const structureNodeKindLabels: Record<string, string> = {
   skill: 'Skill',
-  script: '脚本',
-  file: '文件',
-  finding: '风险',
+  get script() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.structureNode.script',
+      defaultMessage: '脚本',
+    });
+  },
+  get file() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.structureNode.file',
+      defaultMessage: '文件',
+    });
+  },
+  get finding() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.structureNode.finding',
+      defaultMessage: '风险',
+    });
+  },
 };
 
 export const structureEdgeKindLabels: Record<string, string> = {
-  reference: '引用',
-  finding: '风险关联',
+  get reference() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.structureEdge.reference',
+      defaultMessage: '引用',
+    });
+  },
+  get finding() {
+    return getIntl().formatMessage({
+      id: 'pages.skills.detail.structureEdge.finding',
+      defaultMessage: '风险关联',
+    });
+  },
 };
 
 const NODE_TONES: Record<string, string> = {
@@ -79,11 +106,25 @@ const EDGE_TONES: Record<string, string> = {
 };
 
 export function structureNodeKindLabel(kind: string) {
-  return structureNodeKindLabels[kind] ?? kind ?? '未知';
+  return (
+    structureNodeKindLabels[kind] ??
+    kind ??
+    getIntl().formatMessage({
+      id: 'pages.skills.detail.unknown',
+      defaultMessage: '未知',
+    })
+  );
 }
 
 export function structureEdgeKindLabel(kind: string) {
-  return structureEdgeKindLabels[kind] ?? (kind || '关系');
+  return (
+    structureEdgeKindLabels[kind] ??
+    (kind ||
+      getIntl().formatMessage({
+        id: 'pages.skills.detail.structureEdge.fallback',
+        defaultMessage: '关系',
+      }))
+  );
 }
 
 /** 按节点类型着色；finding 按严重度取红/橙，未知类型使用中性灰。 */
@@ -267,18 +308,37 @@ function nodeAstLanguage(node: StructureNode) {
 }
 
 function nodeHint(node: StructureNode) {
-  if (node.kind === 'finding') return '点击打开风险详情';
+  const intl = getIntl();
+  if (node.kind === 'finding')
+    return intl.formatMessage({
+      id: 'pages.skills.detail.nodeHint.openFinding',
+      defaultMessage: '点击打开风险详情',
+    });
   if (node.kind === 'script' || node.kind === 'file') {
     const language = nodeAstLanguage(node);
-    if (isSupportedAstLanguage(language)) return '点击浏览 AST';
+    if (isSupportedAstLanguage(language))
+      return intl.formatMessage({
+        id: 'pages.skills.detail.nodeHint.browseAst',
+        defaultMessage: '点击浏览 AST',
+      });
     return language
-      ? `${astLanguageLabel(language)} 暂不支持 AST`
-      : '没有可用的语言信息';
+      ? intl.formatMessage(
+          {
+            id: 'pages.skills.detail.nodeHint.astUnsupported',
+            defaultMessage: '{language} 暂不支持 AST',
+          },
+          { language: astLanguageLabel(language) },
+        )
+      : intl.formatMessage({
+          id: 'pages.skills.detail.nodeHint.noLanguage',
+          defaultMessage: '没有可用的语言信息',
+        });
   }
   return '';
 }
 
 function StructureNodeCard({ data, selected }: NodeProps<StructureFlowNode>) {
+  const intl = useIntl();
   const severity = data.severity
     ? (severityLabels[data.severity] ?? data.severity)
     : '';
@@ -291,7 +351,11 @@ function StructureNodeCard({ data, selected }: NodeProps<StructureFlowNode>) {
         {data.language ? ` · ${astLanguageLabel(data.language)}` : ''}
       </div>
       <div className={styles.traceTooltipPath}>
-        {data.file || '未知文件'}
+        {data.file ||
+          intl.formatMessage({
+            id: 'pages.skills.detail.unknownFile',
+            defaultMessage: '未知文件',
+          })}
         {data.line ? `:${data.line}` : ''}
       </div>
       {data.hint && <div>{data.hint}</div>}
@@ -322,7 +386,12 @@ function StructureNodeCard({ data, selected }: NodeProps<StructureFlowNode>) {
             </span>
           )}
           {data.kind === 'skill' && (
-            <span className={styles.traceFlowNodeCurrent}>根</span>
+            <span className={styles.traceFlowNodeCurrent}>
+              {intl.formatMessage({
+                id: 'pages.skills.detail.root',
+                defaultMessage: '根',
+              })}
+            </span>
           )}
         </div>
         <div className={styles.traceFlowNodeLabel}>{data.label}</div>
@@ -407,6 +476,8 @@ export default function StructureView({
   contentHash,
   onOpenFinding,
 }: StructureViewProps) {
+  const intl = useIntl();
+  const { token } = theme.useToken();
   const rootRef = useRef<HTMLDivElement>(null);
   const narrow = useNarrowWidth(rootRef);
   const [structure, setStructure] = useState<NormalizedStructure>();
@@ -445,7 +516,14 @@ export default function StructureView({
           setStatus('notfound');
           return;
         }
-        setError(reason instanceof Error ? reason.message : '结构图加载失败');
+        setError(
+          reason instanceof Error
+            ? reason.message
+            : getIntl().formatMessage({
+                id: 'pages.skills.detail.structureLoadFailed',
+                defaultMessage: '结构图加载失败',
+              }),
+        );
         setStatus('error');
       });
     return () => {
@@ -503,7 +581,7 @@ export default function StructureView({
           labelShowBg: true,
           labelBgPadding: [4, 2] as [number, number],
           labelBgBorderRadius: 4,
-          labelStyle: { fontSize: 10, fill: '#606874' },
+          labelStyle: { fontSize: 10, fill: token.colorTextSecondary },
           labelBgStyle: {
             fill: 'var(--ant-color-bg-container, #fff)',
             fillOpacity: 0.92,
@@ -521,7 +599,7 @@ export default function StructureView({
           },
         } satisfies Edge;
       }),
-    [edges],
+    [edges, token],
   );
 
   const handleSelect = (id?: string) => {
@@ -529,14 +607,27 @@ export default function StructureView({
     if (!node) return;
     setSelectedId(node.id);
     if (node.kind === 'finding') {
-      setNotice('已打开风险详情');
+      setNotice(
+        intl.formatMessage({
+          id: 'pages.skills.detail.findingOpened',
+          defaultMessage: '已打开风险详情',
+        }),
+      );
       onOpenFinding(node);
       return;
     }
     if (node.kind === 'script' || node.kind === 'file') {
       const nodeLanguage = nodeAstLanguage(node);
       if (isSupportedAstLanguage(nodeLanguage)) {
-        setNotice(`正在浏览 ${node.file || node.label} 的 AST`);
+        setNotice(
+          intl.formatMessage(
+            {
+              id: 'pages.skills.detail.browsingAst',
+              defaultMessage: '正在浏览 {file} 的 AST',
+            },
+            { file: node.file || node.label },
+          ),
+        );
         setAstTarget({
           file: node.file || node.label,
           language: nodeLanguage,
@@ -546,12 +637,37 @@ export default function StructureView({
       }
       setNotice(
         nodeLanguage
-          ? `${node.file || node.label} 为 ${astLanguageLabel(nodeLanguage)}，暂不支持 AST 浏览`
-          : `${node.file || node.label} 没有可用的语言信息，无法浏览 AST`,
+          ? intl.formatMessage(
+              {
+                id: 'pages.skills.detail.astUnsupportedForFile',
+                defaultMessage:
+                  '{file} 为 {language}，暂不支持 AST 浏览',
+              },
+              {
+                file: node.file || node.label,
+                language: astLanguageLabel(nodeLanguage),
+              },
+            )
+          : intl.formatMessage(
+              {
+                id: 'pages.skills.detail.astNoLanguageForFile',
+                defaultMessage:
+                  '{file} 没有可用的语言信息，无法浏览 AST',
+              },
+              { file: node.file || node.label },
+            ),
       );
       return;
     }
-    setNotice(`已选中 ${structureNodeKindLabel(node.kind)}节点 ${node.label}`);
+    setNotice(
+      intl.formatMessage(
+        {
+          id: 'pages.skills.detail.nodeSelected',
+          defaultMessage: '已选中 {kind}节点 {label}',
+        },
+        { kind: structureNodeKindLabel(node.kind), label: node.label },
+      ),
+    );
   };
 
   const hashMismatch = Boolean(
@@ -565,13 +681,31 @@ export default function StructureView({
     <div className={styles.structView} ref={rootRef}>
       <div className={styles.structToolbar}>
         <div className={styles.structToolbarMeta}>
-          <span>结构图</span>
+          <span>
+            {intl.formatMessage({
+              id: 'pages.skills.detail.structureTitle',
+              defaultMessage: '结构图',
+            })}
+          </span>
           {structure && (
             <span>
-              {nodes.length} 个节点 · {edges.length} 条边
+              {intl.formatMessage(
+                {
+                  id: 'pages.skills.detail.nodeEdgeCount',
+                  defaultMessage: '{nodes} 个节点 · {edges} 条边',
+                },
+                { nodes: nodes.length, edges: edges.length },
+              )}
             </span>
           )}
-          {structure?.truncated && <Tag color="default">已截断</Tag>}
+          {structure?.truncated && (
+            <Tag color="default">
+              {intl.formatMessage({
+                id: 'pages.skills.detail.truncated',
+                defaultMessage: '已截断',
+              })}
+            </Tag>
+          )}
         </div>
         <div className={styles.structToolbarActions}>
           <Button
@@ -581,7 +715,10 @@ export default function StructureView({
               void flow?.fitView({ padding: 0.08, minZoom: 0.1, duration: 300 })
             }
           >
-            全览
+            {intl.formatMessage({
+              id: 'pages.skills.detail.fitView',
+              defaultMessage: '全览',
+            })}
           </Button>
           <Button
             size="small"
@@ -589,7 +726,10 @@ export default function StructureView({
             loading={status === 'loading'}
             onClick={() => setReload((value) => value + 1)}
           >
-            刷新
+            {intl.formatMessage({
+              id: 'pages.skills.detail.refresh',
+              defaultMessage: '刷新',
+            })}
           </Button>
         </div>
       </div>
@@ -598,8 +738,15 @@ export default function StructureView({
         <Alert
           type="warning"
           showIcon
-          title="结构数据与当前任务内容版本不一致"
-          description="结构图基于其他内容版本生成，可能与当前风险发现不对应；请重新检测后再查看。"
+          title={intl.formatMessage({
+            id: 'pages.skills.detail.structureHashMismatchTitle',
+            defaultMessage: '结构数据与当前任务内容版本不一致',
+          })}
+          description={intl.formatMessage({
+            id: 'pages.skills.detail.structureHashMismatchDescription',
+            defaultMessage:
+              '结构图基于其他内容版本生成，可能与当前风险发现不对应；请重新检测后再查看。',
+          })}
         />
       )}
 
@@ -609,28 +756,48 @@ export default function StructureView({
         <Alert
           type="warning"
           showIcon
-          title="结构图加载失败"
+          title={intl.formatMessage({
+            id: 'pages.skills.detail.structureLoadFailed',
+            defaultMessage: '结构图加载失败',
+          })}
           description={error}
           action={
             <Button
               size="small"
               onClick={() => setReload((value) => value + 1)}
             >
-              重试
+              {intl.formatMessage({
+                id: 'pages.skills.detail.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
       ) : status === 'notfound' ? (
         <Typography.Paragraph type="secondary">
-          暂无可展示的结构数据。该任务尚未生成引用结构，不影响报告与风险发现。
+          {intl.formatMessage({
+            id: 'pages.skills.detail.structureNotFound',
+            defaultMessage:
+              '暂无可展示的结构数据。该任务尚未生成引用结构，不影响报告与风险发现。',
+          })}
         </Typography.Paragraph>
       ) : status === 'empty' ? (
         <Typography.Paragraph type="secondary">
-          暂无可展示的结构数据。服务端返回的结构图为空，不影响报告与风险发现。
+          {intl.formatMessage({
+            id: 'pages.skills.detail.structureEmpty',
+            defaultMessage:
+              '暂无可展示的结构数据。服务端返回的结构图为空，不影响报告与风险发现。',
+          })}
         </Typography.Paragraph>
       ) : status === 'ready' && structure ? (
         <>
-          <ul className={styles.traceLegend} aria-label="结构图节点类型图例">
+          <ul
+            className={styles.traceLegend}
+            aria-label={intl.formatMessage({
+              id: 'pages.skills.detail.structureNodeLegendAria',
+              defaultMessage: '结构图节点类型图例',
+            })}
+          >
             {Object.entries(structureNodeKindLabels).map(([kind, label]) => (
               <li key={kind} className={styles.traceLegendItem}>
                 <span
@@ -648,7 +815,10 @@ export default function StructureView({
           </ul>
           <ul
             className={styles.structLegendLines}
-            aria-label="结构图边类型图例"
+            aria-label={intl.formatMessage({
+              id: 'pages.skills.detail.structureEdgeLegendAria',
+              defaultMessage: '结构图边类型图例',
+            })}
           >
             {Object.entries(structureEdgeKindLabels).map(([kind, label]) => (
               <li key={kind} className={styles.traceLegendItem}>
@@ -666,18 +836,34 @@ export default function StructureView({
             <Alert
               type="warning"
               showIcon
-              title="结构图已截断，仅展示部分节点与边"
+              title={intl.formatMessage({
+                id: 'pages.skills.detail.structureTruncatedTitle',
+                defaultMessage: '结构图已截断，仅展示部分节点与边',
+              })}
               description={
                 structure.trimmed > 0
-                  ? `已忽略 ${structure.trimmed} 个重复、无效或超出展示上限的节点/边。`
-                  : '服务端标记结构图不完整。'
+                  ? intl.formatMessage(
+                      {
+                        id: 'pages.skills.detail.structureTrimmed',
+                        defaultMessage:
+                          '已忽略 {count} 个重复、无效或超出展示上限的节点/边。',
+                      },
+                      { count: structure.trimmed },
+                    )
+                  : intl.formatMessage({
+                      id: 'pages.skills.detail.structureTruncatedByServer',
+                      defaultMessage: '服务端标记结构图不完整。',
+                    })
               }
             />
           )}
 
           {narrow ? (
             <p className={styles.sectionHint}>
-              当前宽度较窄，已降级为节点与边列表。
+              {intl.formatMessage({
+                id: 'pages.skills.detail.narrowStructure',
+                defaultMessage: '当前宽度较窄，已降级为节点与边列表。',
+              })}
             </p>
           ) : (
             <div className={styles.structFlow}>
@@ -723,10 +909,22 @@ export default function StructureView({
             items={[
               {
                 key: 'list',
-                label: `节点与边列表（${nodes.length} 个节点 · ${edges.length} 条边）`,
+                label: intl.formatMessage(
+                  {
+                    id: 'pages.skills.detail.structureListLabel',
+                    defaultMessage:
+                      '节点与边列表（{nodes} 个节点 · {edges} 条边）',
+                  },
+                  { nodes: nodes.length, edges: edges.length },
+                ),
                 children: (
                   <div className={styles.traceList}>
-                    <h4>节点</h4>
+                    <h4>
+                      {intl.formatMessage({
+                        id: 'pages.skills.detail.nodes',
+                        defaultMessage: '节点',
+                      })}
+                    </h4>
                     <ul>
                       {nodes.map((node) => (
                         <li key={node.id}>
@@ -766,7 +964,12 @@ export default function StructureView({
                         </li>
                       ))}
                     </ul>
-                    <h4>边</h4>
+                    <h4>
+                      {intl.formatMessage({
+                        id: 'pages.skills.detail.edges',
+                        defaultMessage: '边',
+                      })}
+                    </h4>
                     {edges.length ? (
                       <ul>
                         {edges.map((edge) => (
@@ -788,7 +991,10 @@ export default function StructureView({
                       </ul>
                     ) : (
                       <p className={styles.sectionHint}>
-                        没有可展示的引用或风险关联。
+                        {intl.formatMessage({
+                          id: 'pages.skills.detail.noReferences',
+                          defaultMessage: '没有可展示的引用或风险关联。',
+                        })}
                       </p>
                     )}
                   </div>
@@ -798,8 +1004,11 @@ export default function StructureView({
           />
 
           <p className={styles.structHint}>
-            点击风险节点跳转到风险发现；点击脚本/文件节点浏览支持的
-            AST；图例中的颜色与边样式对应节点类型和关联方式。
+            {intl.formatMessage({
+              id: 'pages.skills.detail.structureHint',
+              defaultMessage:
+                '点击风险节点跳转到风险发现；点击脚本/文件节点浏览支持的 AST；图例中的颜色与边样式对应节点类型和关联方式。',
+            })}
           </p>
         </>
       ) : null}

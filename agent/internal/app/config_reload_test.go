@@ -47,7 +47,7 @@ func TestReloadEgressConfigAppliesVerifiedWithoutRestart(t *testing.T) {
 		config:     cfg,
 		configPath: path,
 	}
-	app.egressVerified.Store(cfg.Runtime.Egress.Verified)
+	app.egressVerified.Store(cfg.Runtime.Egress.VerifiedEnabled())
 
 	writeReloadConfig(t, path, true)
 	app.reloadEgressConfig()

@@ -38,7 +38,7 @@ func (s *server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	// The title is a prompt excerpt; callers without runtime:read_sensitive
 	// already lose the prompt itself, so they must not receive it via titles.
-	if identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive) {
+	if p.hasPermission(identity.PermRuntimeReadSensitive) {
 		sessions = s.attachSessionTitles(r.Context(), p.User.OrganizationID, sessions)
 	}
 	writeList(w, sessions, next)
@@ -59,7 +59,7 @@ func (s *server) handleSessionTree(w http.ResponseWriter, r *http.Request) {
 	}
 	// Same projection boundary as the session list: titles are prompt excerpts
 	// and stay behind runtime:read_sensitive.
-	if identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive) {
+	if p.hasPermission(identity.PermRuntimeReadSensitive) {
 		tree = s.attachSessionTreeTitles(r.Context(), p.User.OrganizationID, tree)
 	}
 	writeJSON(w, http.StatusOK, tree)
@@ -93,7 +93,7 @@ func (s *server) handleGetSessionTrace(w http.ResponseWriter, r *http.Request) {
 	}
 	// Event bodies and tool payloads are sensitive. Users without
 	// runtime:read_sensitive only receive structural fields.
-	sensitive := identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive)
+	sensitive := p.hasPermission(identity.PermRuntimeReadSensitive)
 	events = runtime.ProjectEvents(events, sensitive)
 	if decisions == nil {
 		decisions = []runtime.Decision{}
@@ -165,7 +165,7 @@ func (s *server) handleGetSessionEvent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询事件失败")
 		return
 	}
-	sensitive := identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive)
+	sensitive := p.hasPermission(identity.PermRuntimeReadSensitive)
 	projected := runtime.ProjectEvents([]runtime.StoredEvent{event}, sensitive)
 	writeJSON(w, http.StatusOK, projected[0])
 }
@@ -188,7 +188,7 @@ func (s *server) handleSessionStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "stream_unsupported", "当前服务不支持流式响应")
 		return
 	}
-	sensitive := identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive)
+	sensitive := p.hasPermission(identity.PermRuntimeReadSensitive)
 
 	// 游标优先级固定：浏览器重连的 Last-Event-ID > 显式 cursor > 旧 after/seq。
 	// 游标只表示“看到哪一条”；组织边界来自认证主体，token 里的 Session 必须

@@ -3,7 +3,17 @@ import {
   ClockCircleOutlined,
   SafetyCertificateOutlined,
 } from '@ant-design/icons';
-import { Button, Card, Empty, Listy, Space, Tag, Typography } from 'antd';
+import { useIntl } from '@umijs/max';
+import {
+  Alert,
+  Button,
+  Card,
+  Empty,
+  Listy,
+  Space,
+  Tag,
+  Typography,
+} from 'antd';
 import { useWorkbenchStyles } from './styles';
 import type { Judgment, SessionDetail } from './types';
 import {
@@ -12,6 +22,7 @@ import {
   receiptColor,
   receiptLabel,
   SEVERITY_META,
+  severityLabel,
 } from './utils';
 
 type Props = {
@@ -20,24 +31,42 @@ type Props = {
   onJumpToItem: (itemId: string) => void;
 };
 
-/** 安全研判：风险结论、关联行为、系统处置与执行回执。 */
+/** 安全研判：风险结论、关联行为、AI 建议动作与执行回执。 */
 export default function JudgmentView({
   detail,
   onOpenJudgment,
   onJumpToItem,
 }: Props) {
+  const intl = useIntl();
   const { styles } = useWorkbenchStyles();
+  const note = detail.judgmentNote ? (
+    <Alert type="warning" showIcon title={detail.judgmentNote} />
+  ) : null;
 
   if (!detail.judgments.length) {
     return (
       <div className={styles.detailBody}>
-        <Empty description="本会话没有产生安全研判" />
+        {note}
+        <Empty
+          description={
+            detail.judgmentNote
+              ? intl.formatMessage({
+                  id: 'pages.runtime.sessions.judgment.unavailable',
+                  defaultMessage: '研判结果不可用，不能据此判断会话安全',
+                })
+              : intl.formatMessage({
+                  id: 'pages.runtime.sessions.judgment.empty',
+                  defaultMessage: '本会话没有产生安全研判',
+                })
+          }
+        />
       </div>
     );
   }
 
   return (
     <div className={styles.detailBody}>
+      {note}
       <Listy<Judgment>
         items={detail.judgments}
         rowKey="id"
@@ -50,7 +79,7 @@ export default function JudgmentView({
                 <Space size={6} wrap>
                   <SafetyCertificateOutlined />
                   <Tag color={SEVERITY_META[judgment.severity].color}>
-                    {SEVERITY_META[judgment.severity].label}
+                    {severityLabel(judgment.severity)}
                   </Tag>
                   <span>{judgment.title}</span>
                   <Typography.Text type="secondary" style={{ fontSize: 11 }}>
@@ -60,7 +89,10 @@ export default function JudgmentView({
               }
               extra={
                 <Button size="small" onClick={() => onOpenJudgment(judgment)}>
-                  查看证据
+                  {intl.formatMessage({
+                    id: 'pages.runtime.sessions.judgment.viewEvidence',
+                    defaultMessage: '查看证据',
+                  })}
                 </Button>
               }
             >
@@ -68,7 +100,10 @@ export default function JudgmentView({
                 <Typography.Text>{judgment.summary}</Typography.Text>
                 <Space size={6} wrap>
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    关联行为
+                    {intl.formatMessage({
+                      id: 'pages.runtime.sessions.judgment.relatedBehavior',
+                      defaultMessage: '关联行为',
+                    })}
                   </Typography.Text>
                   {judgment.relatedItemIds.map((itemId) => (
                     <Button
@@ -78,13 +113,19 @@ export default function JudgmentView({
                       style={{ padding: 0, height: 20 }}
                       onClick={() => onJumpToItem(itemId)}
                     >
-                      定位到回放
+                      {intl.formatMessage({
+                        id: 'pages.runtime.sessions.judgment.jumpToReplay',
+                        defaultMessage: '定位到回放',
+                      })}
                     </Button>
                   ))}
                 </Space>
                 <Space size={6} wrap>
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    引用上下文
+                    {intl.formatMessage({
+                      id: 'pages.runtime.sessions.judgment.referencedContext',
+                      defaultMessage: '引用上下文',
+                    })}
                   </Typography.Text>
                   {judgment.evidence.map((evidence) =>
                     evidence.itemId ? (
@@ -102,7 +143,10 @@ export default function JudgmentView({
                 </Space>
                 <Space size={6} wrap>
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    系统处置
+                    {intl.formatMessage({
+                      id: 'pages.runtime.sessions.judgment.suggestedAction',
+                      defaultMessage: 'AI 建议动作',
+                    })}
                   </Typography.Text>
                   {judgment.decision ? (
                     <Tag
@@ -110,29 +154,61 @@ export default function JudgmentView({
                         judgment.decision.action === 'block' ? 'red' : 'orange'
                       }
                     >
-                      {decisionActionLabel(judgment.decision.action)} ·{' '}
-                      {judgment.decision.ruleId}
+                      {intl.formatMessage(
+                        {
+                          id: 'pages.runtime.sessions.judgment.suggestion',
+                          defaultMessage: '建议{action} · {rule}',
+                        },
+                        {
+                          action: decisionActionLabel(judgment.decision.action),
+                          rule: judgment.decision.ruleId,
+                        },
+                      )}
                     </Tag>
                   ) : (
-                    <Tag>无</Tag>
+                    <Tag>
+                      {intl.formatMessage({
+                        id: 'pages.runtime.sessions.judgment.none',
+                        defaultMessage: '无',
+                      })}
+                    </Tag>
                   )}
                   {judgment.receipt?.state === 'confirmed' ? (
                     <Tag color="green" icon={<CheckCircleOutlined />}>
-                      有执行回执
+                      {intl.formatMessage({
+                        id: 'pages.runtime.sessions.judgment.hasReceipt',
+                        defaultMessage: '有执行回执',
+                      })}
                     </Tag>
                   ) : judgment.receipt?.state === 'pending' ? (
                     <Tag color="orange" icon={<ClockCircleOutlined />}>
-                      已下发 · 结果待确认
+                      {intl.formatMessage({
+                        id: 'pages.runtime.sessions.judgment.receiptPending',
+                        defaultMessage: '已下发 · 结果待确认',
+                      })}
+                    </Tag>
+                  ) : judgment.receipt ? (
+                    <Tag color={receiptColor(judgment.receipt.state)}>
+                      {receiptLabel(judgment.receipt)}
                     </Tag>
                   ) : (
-                    <Tag color={receiptColor(judgment.receipt?.state)}>
-                      {receiptLabel(judgment.receipt)}
+                    <Tag>
+                      {intl.formatMessage({
+                        id: 'pages.runtime.sessions.judgment.receiptMissing',
+                        defaultMessage: '执行回执未上报',
+                      })}
                     </Tag>
                   )}
                 </Space>
                 {judgment.receipt ? (
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    回执：{judgment.receipt.detail}
+                    {intl.formatMessage(
+                      {
+                        id: 'pages.runtime.sessions.judgment.receiptDetail',
+                        defaultMessage: '回执：{detail}',
+                      },
+                      { detail: judgment.receipt.detail },
+                    )}
                   </Typography.Text>
                 ) : null}
               </Space>

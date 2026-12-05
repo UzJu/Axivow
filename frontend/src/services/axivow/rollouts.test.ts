@@ -5,7 +5,12 @@ const api = vi.hoisted(() => ({
   mutationHeaders: vi.fn(async () => ({ 'X-CSRF-Token': 'csrf-token' })),
 }));
 
-vi.mock('@umijs/max', () => ({ request: api.request }));
+vi.mock('@umijs/max', () => ({
+  request: api.request,
+  getIntl: () => ({
+    formatMessage: ({ defaultMessage }: any) => defaultMessage,
+  }),
+}));
 vi.mock('./mutations', () => ({
   mutationHeaders: api.mutationHeaders,
 }));
@@ -121,22 +126,49 @@ describe('createRollout', () => {
 });
 
 describe('listRollouts / listRolloutTargets', () => {
-  it('passes list filters as query params and keeps list items wave-free', async () => {
+  it('passes status and target_version filters and keeps list enrichment', async () => {
+    const item = {
+      ...blankRollout(),
+      target_counts: { verified: 1, pending: 1 },
+      waves: [
+        {
+          id: 'w1',
+          rollout_id: 'r1',
+          seq: 1,
+          percent: 100,
+          status: 'active' as const,
+          target_count: 2,
+          verified_count: 1,
+          failed_count: 0,
+        },
+      ],
+      group_names: ['办公区 Mac'],
+    };
     api.request.mockResolvedValue({
-      items: [blankRollout()],
+      items: [item],
       next_cursor: null,
     });
     const result = await listRollouts({
       status: 'active',
+      target_version: '0.5.0',
       cursor: 'c1',
       limit: 20,
     });
     expect(api.request).toHaveBeenCalledWith('/api/v1/agent-rollouts', {
       method: 'GET',
-      params: { status: 'active', cursor: 'c1', limit: 20 },
+      params: {
+        status: 'active',
+        target_version: '0.5.0',
+        cursor: 'c1',
+        limit: 20,
+      },
     });
-    expect(result.items[0]).toEqual(blankRollout());
-    expect('waves' in result.items[0]).toBe(false);
+    expect(result.items[0].target_counts).toEqual({
+      verified: 1,
+      pending: 1,
+    });
+    expect(result.items[0].waves?.[0].target_count).toBe(2);
+    expect(result.items[0].group_names).toEqual(['办公区 Mac']);
   });
 
   it('omits the cursor on the first page and encodes the rollout id', async () => {
@@ -144,13 +176,20 @@ describe('listRollouts / listRolloutTargets', () => {
     await listRolloutTargets('r/1', {
       status: 'failed',
       os: 'darwin',
+      wave_id: 'w2',
       limit: 20,
     });
     expect(api.request).toHaveBeenCalledWith(
       '/api/v1/agent-rollouts/r%2F1/targets',
       {
         method: 'GET',
-        params: { status: 'failed', os: 'darwin', cursor: undefined, limit: 20 },
+        params: {
+          status: 'failed',
+          os: 'darwin',
+          wave_id: 'w2',
+          cursor: undefined,
+          limit: 20,
+        },
       },
     );
   });
@@ -163,6 +202,7 @@ describe('listRollouts / listRolloutTargets', () => {
           rollout_id: 'r1',
           wave_id: 'w1',
           endpoint_id: 'ep-1',
+          hostname: 'mac-1',
           os: 'darwin',
           arch: 'arm64',
           from_version: '0.4.6',
@@ -174,8 +214,8 @@ describe('listRollouts / listRolloutTargets', () => {
     });
     const result = await listRolloutTargets('r1');
     expect(result.items[0].wave_id).toBe('w1');
+    expect(result.items[0].hostname).toBe('mac-1');
     expect('wave_seq' in result.items[0]).toBe(false);
-    expect('hostname' in result.items[0]).toBe(false);
   });
 });
 
@@ -189,6 +229,9 @@ describe('getRollout / rolloutAction', () => {
           seq: 1,
           percent: 100,
           status: 'completed',
+          target_count: 2,
+          verified_count: 2,
+          failed_count: 0,
         },
       ],
       target_counts: { verified: 2 },

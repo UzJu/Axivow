@@ -140,7 +140,7 @@ func New(logger *slog.Logger, version string, cfg config.Config, configPath stri
 		scanNow:        make(chan struct{}, 1),
 		healthInterval: defaultHealthInterval,
 	}
-	app.egressVerified.Store(cfg.Runtime.Egress.Verified)
+	app.egressVerified.Store(cfg.Runtime.Egress.VerifiedEnabled())
 	return app
 }
 
@@ -563,6 +563,7 @@ func (a *App) modsBridgeOptions(state modsbridge.State) modsbridge.Options {
 		Capability:    state.Capability,
 		QueueMaxBytes: a.config.Runtime.ModsQueueMaxBytes,
 		Sink:          a.ingestModsEvent,
+		Explain:       a.explainEgressBlock,
 	}
 }
 

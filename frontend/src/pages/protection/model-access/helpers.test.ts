@@ -8,6 +8,8 @@ import {
   hostMatches,
   hostPatternsOverlap,
   observationAuthority,
+  policySignature,
+  renderNoticeTemplate,
   ruleSignature,
   ruleSource,
 } from './helpers';
@@ -175,6 +177,63 @@ describe('delivery and execution evidence', () => {
     });
     expect(result.label).toBe('暂无执行证据');
   });
+
+  it('explains withheld delivery with the terminal capability distribution', () => {
+    const result = deliveryStatus(
+      {
+        endpoint_count: 2,
+        blocked: 0,
+        unenforced: 0,
+        observe: 0,
+        allowed: 0,
+        withheld: 2,
+        expectation: 'allow',
+        applied_layers: [],
+        observed_state: 'allowed',
+      },
+      {
+        readiness: {
+          total: 2,
+          supported: 0,
+          pending_review: 2,
+          unsupported: 0,
+        },
+      },
+    );
+    expect(result.note).toBe('终端未声明出口能力');
+    expect(result.detail).toContain(
+      '2 台终端均未声明 policy:egress:v1=supported',
+    );
+    expect(result.detail).toContain('Agent 版本并重新上报能力后会自动下发');
+  });
+
+  it('labels evidence that predates the published revision', () => {
+    const result = deliveryStatus(
+      {
+        endpoint_count: 1,
+        blocked: 0,
+        unenforced: 0,
+        observe: 0,
+        allowed: 0,
+        withheld: 1,
+        expectation: 'allow',
+        applied_layers: [],
+        observed_state: 'allowed',
+        observed_at: '2026-12-05T17:37:47+08:00',
+      },
+      {
+        publishedAt: '2026-12-05T17:57:21+08:00',
+        readiness: {
+          total: 1,
+          supported: 1,
+          pending_review: 0,
+          unsupported: 0,
+        },
+      },
+    );
+    expect(result.note).toBe('证据早于当前发布');
+    expect(result.detail).toContain('早于当前已发布修订');
+  });
 });
 
 describe('publish diff', () => {
@@ -210,5 +269,37 @@ describe('metadata authority', () => {
     expect(
       observationAuthority({ base_url_host: 'http://127.0.0.1:8080' }),
     ).toEqual({ host: '127.0.0.1', port: 8080 });
+  });
+});
+
+describe('interception notice', () => {
+  it('renders the built-in template when the policy has no custom text', () => {
+    expect(
+      renderNoticeTemplate(undefined, {
+        host: 'api.example.com',
+        port: 443,
+        rule: 'block-api-example-com-443',
+      }),
+    ).toBe(
+      '请求已被 Axivow 模型访问策略拦截：api.example.com:443（规则 block-api-example-com-443）。如需放行请在 Axivow 控制台调整策略。',
+    );
+  });
+
+  it('renders placeholders and the default-action rule label', () => {
+    expect(
+      renderNoticeTemplate('{host} 端口 {port}：{rule}', {
+        host: 'api.example.com',
+        port: 8443,
+        rule: '',
+      }),
+    ).toBe('api.example.com 端口 8443：默认动作');
+  });
+
+  it('includes the notice in the draft signature', () => {
+    const withNotice = { ...basePolicy, notice: { blocked: '自定义提示' } };
+    expect(policySignature(withNotice)).not.toBe(policySignature(basePolicy));
+    expect(policySignature({ ...basePolicy, notice: { blocked: '  ' } })).toBe(
+      policySignature(basePolicy),
+    );
   });
 });

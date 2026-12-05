@@ -13,9 +13,26 @@ import (
 
 func scanAsset(row rowScanner) (inventory.Asset, error) {
 	var a inventory.Asset
-	err := row.Scan(&a.ID, &a.OrganizationID, &a.AssetType, &a.Name, &a.AgentProduct, &a.Observed, &a.Approved, &a.OwnerID, &a.CreatedAt, &a.UpdatedAt)
+	err := row.Scan(&a.ID, &a.OrganizationID, &a.AssetType, &a.Name, &a.AgentProduct, &a.Observed, &a.Approved, &a.OwnerID, &a.CreatedAt, &a.UpdatedAt, &a.Description, &a.ObservationEndpointCount, &a.LastObservedAt)
 	return a, err
 }
+
+// assetObservationRollup is the per-asset lateral join shared by the asset list
+// and detail queries. It derives the collected description, the distinct
+// endpoint count and the latest observation time from evidence rows instead of
+// adding mutable columns that would need their own backfill.
+const assetObservationRollup = ` LEFT JOIN LATERAL (
+	SELECT
+		(array_agg(o.metadata->>'description' ORDER BY o.last_seen_at DESC)
+			FILTER (WHERE COALESCE(o.metadata->>'description', '') <> ''))[1] AS description,
+		COUNT(DISTINCT o.endpoint_id) FILTER (WHERE o.state = 'observed') AS endpoint_count,
+		MAX(o.last_seen_at) AS last_observed_at
+	FROM endpoint_asset_observations o
+	WHERE o.organization_id = a.organization_id AND o.asset_id = a.id
+) obs ON true `
+
+// assetSelectColumns keeps the scanned column order aligned with scanAsset.
+const assetSelectColumns = `a.id, a.organization_id, a.asset_type, a.name, a.agent_product, a.observed, a.approved, a.owner_id, a.created_at, a.updated_at, COALESCE(obs.description, ''), COALESCE(obs.endpoint_count, 0), obs.last_observed_at`
 
 // assetFilterConditions appends the filters shared by ListAssets and
 // CountAssets. Query matches the asset name and the AI product reported either
@@ -59,8 +76,8 @@ func (s *Store) ListAssets(ctx context.Context, orgID, cursor string, limit int,
 	if limit <= 0 {
 		limit = 50
 	}
-	q := `SELECT a.id, a.organization_id, a.asset_type, a.name, a.agent_product, a.observed, a.approved, a.owner_id, a.created_at, a.updated_at
-FROM assets a WHERE a.organization_id = $1`
+	q := `SELECT ` + assetSelectColumns + `
+FROM assets a` + assetObservationRollup + `WHERE a.organization_id = $1`
 	args := []any{orgID}
 	q = assetFilterConditions(q, &args, filter)
 	if cursor != "" {
@@ -110,8 +127,8 @@ func (s *Store) CountAssets(ctx context.Context, orgID string, filter inventory.
 
 func (s *Store) GetAsset(ctx context.Context, orgID, assetID string) (inventory.Asset, error) {
 	a, err := scanAsset(s.pool.QueryRow(ctx,
-		`SELECT id, organization_id, asset_type, name, agent_product, observed, approved, owner_id, created_at, updated_at
-FROM assets WHERE organization_id = $1 AND id = $2`, orgID, assetID))
+		`SELECT `+assetSelectColumns+`
+FROM assets a`+assetObservationRollup+`WHERE a.organization_id = $1 AND a.id = $2`, orgID, assetID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return inventory.Asset{}, inventory.ErrNotFound
 	}

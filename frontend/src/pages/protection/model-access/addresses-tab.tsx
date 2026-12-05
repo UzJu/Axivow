@@ -5,9 +5,11 @@ import {
   InfoCircleOutlined,
   LinkOutlined,
   PlusOutlined,
+  QuestionCircleOutlined,
   StopOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
+import { useIntl } from '@umijs/max';
 import {
   Alert,
   Button,
@@ -34,7 +36,11 @@ import {
   ruleScopeText,
   type StatusInfo,
 } from './helpers';
-import type { EgressRule, ModelAddressEntry } from './service';
+import type {
+  EgressDeliveryReadiness,
+  EgressRule,
+  ModelAddressEntry,
+} from './service';
 import { useModelAccessStyles } from './styles';
 
 type Props = {
@@ -50,6 +56,10 @@ type Props = {
   canDraft: boolean;
   rules: EgressRule[];
   baselineRules: EgressRule[];
+  /** Publish time of the current revision; older evidence is labeled stale. */
+  publishedAt?: string;
+  /** Terminal egress capability distribution for the whole organization. */
+  readiness?: EgressDeliveryReadiness;
   onSearchChange: (value: string) => void;
   onPageChange: (page: number) => void;
   onPageSizeChange: (size: number) => void;
@@ -93,40 +103,70 @@ export default function AddressesTab({
   canDraft,
   rules,
   baselineRules,
+  publishedAt,
+  readiness,
   onSearchChange,
   onPageChange,
   onPageSizeChange,
   onOpenAddress,
   onAddRule,
 }: Props) {
+  const intl = useIntl();
   const { styles } = useModelAccessStyles();
 
   const empty = useMemo(
     () => (
       <div className={styles.empty}>
         <div className={styles.emptyTitle}>
-          {search ? '没有匹配的地址' : '尚未采集到模型地址'}
+          {intl.formatMessage(
+            search
+              ? {
+                  id: 'pages.protection.modelAccess.addresses.noMatch',
+                  defaultMessage: '没有匹配的地址',
+                }
+              : {
+                  id: 'pages.protection.modelAccess.addresses.emptyTitle',
+                  defaultMessage: '尚未采集到模型地址',
+                },
+          )}
         </div>
         <span>
-          {search
-            ? '调整搜索词，或清空筛选查看全部地址。'
-            : '终端上报模型使用后，这里会列出地址、上报 Agent、规则覆盖和出口证据。'}
+          {intl.formatMessage(
+            search
+              ? {
+                  id: 'pages.protection.modelAccess.addresses.noMatchHint',
+                  defaultMessage: '调整搜索词，或清空筛选查看全部地址。',
+                }
+              : {
+                  id: 'pages.protection.modelAccess.addresses.emptyHint',
+                  defaultMessage:
+                    '终端上报模型使用后，这里会列出地址、上报 Agent、规则覆盖和出口证据。',
+                },
+          )}
         </span>
         <Space size={8}>
           {search ? (
-            <Button onClick={() => onSearchChange('')}>清空搜索</Button>
+            <Button onClick={() => onSearchChange('')}>
+              {intl.formatMessage({
+                id: 'pages.protection.modelAccess.addresses.clearSearch',
+                defaultMessage: '清空搜索',
+              })}
+            </Button>
           ) : null}
           <Button
             icon={<PlusOutlined />}
             disabled={!canDraft}
             onClick={() => onAddRule(null)}
           >
-            手动添加阻断规则
+            {intl.formatMessage({
+              id: 'pages.protection.modelAccess.addresses.addBlockRule',
+              defaultMessage: '手动添加阻断规则',
+            })}
           </Button>
         </Space>
       </div>
     ),
-    [search, canDraft, onAddRule, onSearchChange, styles],
+    [search, canDraft, onAddRule, onSearchChange, styles, intl],
   );
 
   if (!canRead) {
@@ -134,8 +174,15 @@ export default function AddressesTab({
       <Alert
         type="warning"
         showIcon
-        title="缺少 assets:read 权限"
-        description="当前账号无法读取已采集的模型地址。阻断规则仍可在“阻断规则”中手动维护，校验与发布权限独立于资产读取权限。"
+        title={intl.formatMessage({
+          id: 'pages.protection.modelAccess.addresses.missingAssetsRead',
+          defaultMessage: '缺少 assets:read 权限',
+        })}
+        description={intl.formatMessage({
+          id: 'pages.protection.modelAccess.addresses.missingAssetsReadDetail',
+          defaultMessage:
+            '当前账号无法读取已采集的模型地址。阻断规则仍可在“阻断规则”中手动维护，校验与发布权限独立于资产读取权限。',
+        })}
         style={{ marginBottom: 12 }}
       />
     );
@@ -145,30 +192,91 @@ export default function AddressesTab({
     <>
       <div className={styles.toolbar}>
         <div className={styles.toolbarMain}>
-          <div className={styles.toolbarTitle}>已采集的模型地址</div>
+          <div className={styles.toolbarTitle}>
+            <Space size={4} align="center">
+              {intl.formatMessage({
+                id: 'pages.protection.modelAccess.addresses.title',
+                defaultMessage: '已采集的模型地址',
+              })}
+              <Tooltip
+                title={intl.formatMessage({
+                  id: 'pages.protection.modelAccess.addresses.semanticsHelp',
+                  defaultMessage:
+                    '发布、送达与执行是三种不同状态：发布成功后，终端需在下一次策略同步时接收；“已下发”不等于“已阻断”，实际结果以终端上报的出口证据为准。',
+                })}
+              >
+                <QuestionCircleOutlined
+                  aria-label={intl.formatMessage({
+                    id: 'pages.protection.modelAccess.addresses.semanticsHelpAria',
+                    defaultMessage: '下发与执行状态说明',
+                  })}
+                  style={{ cursor: 'help' }}
+                />
+              </Tooltip>
+            </Space>
+          </div>
           <div className={styles.toolbarHint}>
-            按 host:port
-            聚合终端上报的地址。下发与执行列只展示端点出口证据；未上报不等于可访问，也不等于未下发。
+            {intl.formatMessage({
+              id: 'pages.protection.modelAccess.addresses.toolbarHint',
+              defaultMessage:
+                '按 host:port 聚合终端上报的地址。下发与执行列只展示端点出口证据；未上报不等于可访问，也不等于未下发。',
+            })}
           </div>
         </div>
         <div className={styles.toolbarActions}>
           <Input.Search
             allowClear
             className={styles.search}
-            placeholder="搜索地址、模型或 Agent"
-            aria-label="搜索模型地址"
+            placeholder={intl.formatMessage({
+              id: 'pages.protection.modelAccess.addresses.searchPlaceholder',
+              defaultMessage: '搜索地址、模型或 Agent',
+            })}
+            aria-label={intl.formatMessage({
+              id: 'pages.protection.modelAccess.addresses.searchAria',
+              defaultMessage: '搜索模型地址',
+            })}
             value={search}
             onChange={(event) => onSearchChange(event.target.value)}
             onSearch={onSearchChange}
           />
           <Select
             className={styles.pageSize}
-            aria-label="每页地址数"
+            aria-label={intl.formatMessage({
+              id: 'pages.protection.modelAccess.addresses.pageSizeAria',
+              defaultMessage: '每页地址数',
+            })}
             value={pageSize}
             options={[
-              { value: 20, label: '20 个 / 页' },
-              { value: 50, label: '50 个 / 页' },
-              { value: 100, label: '100 个 / 页' },
+              {
+                value: 20,
+                label: intl.formatMessage(
+                  {
+                    id: 'pages.protection.modelAccess.addresses.pageSizeOption',
+                    defaultMessage: '{size} 个 / 页',
+                  },
+                  { size: 20 },
+                ),
+              },
+              {
+                value: 50,
+                label: intl.formatMessage(
+                  {
+                    id: 'pages.protection.modelAccess.addresses.pageSizeOption',
+                    defaultMessage: '{size} 个 / 页',
+                  },
+                  { size: 50 },
+                ),
+              },
+              {
+                value: 100,
+                label: intl.formatMessage(
+                  {
+                    id: 'pages.protection.modelAccess.addresses.pageSizeOption',
+                    defaultMessage: '{size} 个 / 页',
+                  },
+                  { size: 100 },
+                ),
+              },
             ]}
             onChange={onPageSizeChange}
           />
@@ -201,12 +309,22 @@ export default function AddressesTab({
           total,
           showSizeChanger: false,
           hideOnSinglePage: true,
-          showTotal: (value) => `共 ${value} 个地址`,
+          showTotal: (value) =>
+            intl.formatMessage(
+              {
+                id: 'pages.protection.modelAccess.addresses.total',
+                defaultMessage: '共 {total} 个地址',
+              },
+              { total: value },
+            ),
           onChange: onPageChange,
         }}
         columns={[
           {
-            title: '模型地址',
+            title: intl.formatMessage({
+              id: 'pages.protection.modelAccess.addresses.address',
+              defaultMessage: '模型地址',
+            }),
             key: 'address',
             width: 250,
             render: (_, entry) => {
@@ -229,7 +347,13 @@ export default function AddressesTab({
                   </span>
                   {entry.model_count > 1 ? (
                     <span className={styles.addressAux}>
-                      {entry.model_count} 个模型身份
+                      {intl.formatMessage(
+                        {
+                          id: 'pages.protection.modelAccess.addresses.modelCount',
+                          defaultMessage: '{count} 个模型身份',
+                        },
+                        { count: entry.model_count },
+                      )}
                     </span>
                   ) : null}
                 </div>
@@ -237,7 +361,10 @@ export default function AddressesTab({
             },
           },
           {
-            title: '分类',
+            title: intl.formatMessage({
+              id: 'pages.protection.modelAccess.addresses.class',
+              defaultMessage: '分类',
+            }),
             key: 'class',
             width: 96,
             render: (_, entry) => (
@@ -247,7 +374,10 @@ export default function AddressesTab({
             ),
           },
           {
-            title: '上报终端 / Agent',
+            title: intl.formatMessage({
+              id: 'pages.protection.modelAccess.addresses.products',
+              defaultMessage: '上报终端 / Agent',
+            }),
             key: 'products',
             width: 176,
             render: (_, entry) => (
@@ -260,7 +390,12 @@ export default function AddressesTab({
                         <Tag key={product}>{productLabelOf(product)}</Tag>
                       ))
                   ) : (
-                    <span className={styles.muted}>未上报 Agent</span>
+                    <span className={styles.muted}>
+                      {intl.formatMessage({
+                        id: 'pages.protection.modelAccess.addresses.noAgent',
+                        defaultMessage: '未上报 Agent',
+                      })}
+                    </span>
                   )}
                   {entry.products.length > 3 ? (
                     <Tag>+{entry.products.length - 3}</Tag>
@@ -268,20 +403,39 @@ export default function AddressesTab({
                 </div>
                 <span className={styles.cellNote}>
                   {entry.egress?.endpoint_count
-                    ? `${entry.egress.endpoint_count} 台终端有出口证据`
-                    : '终端数尚未上报'}
+                    ? intl.formatMessage(
+                        {
+                          id: 'pages.protection.modelAccess.addresses.endpointsWithEvidence',
+                          defaultMessage: '{count} 台终端有出口证据',
+                        },
+                        { count: entry.egress.endpoint_count },
+                      )
+                    : intl.formatMessage({
+                        id: 'pages.protection.modelAccess.addresses.endpointsNotReported',
+                        defaultMessage: '终端数尚未上报',
+                      })}
                 </span>
               </div>
             ),
           },
           {
-            title: '阻断规则',
+            title: intl.formatMessage({
+              id: 'pages.protection.modelAccess.addresses.blockRule',
+              defaultMessage: '阻断规则',
+            }),
             key: 'rule',
             width: 172,
             render: (_, entry) => {
               const info = addressRuleInfo(rules, baselineRules, entry);
               if (info.state === 'none') {
-                return <span className={styles.muted}>未配置</span>;
+                return (
+                  <span className={styles.muted}>
+                    {intl.formatMessage({
+                      id: 'pages.protection.modelAccess.addresses.notConfigured',
+                      defaultMessage: '未配置',
+                    })}
+                  </span>
+                );
               }
               const icon =
                 info.state === 'block' ? (
@@ -291,12 +445,22 @@ export default function AddressesTab({
                 ) : (
                   <EyeOutlined />
                 );
-              const label =
+              const label = intl.formatMessage(
                 info.state === 'block'
-                  ? '已配置阻断'
+                  ? {
+                      id: 'pages.protection.modelAccess.addresses.configuredBlock',
+                      defaultMessage: '已配置阻断',
+                    }
                   : info.state === 'allow'
-                    ? '已配置放行'
-                    : '仅观察';
+                    ? {
+                        id: 'pages.protection.modelAccess.addresses.configuredAllow',
+                        defaultMessage: '已配置放行',
+                      }
+                    : {
+                        id: 'pages.protection.modelAccess.addresses.observeOnly',
+                        defaultMessage: '仅观察',
+                      },
+              );
               const color =
                 info.state === 'block'
                   ? 'red'
@@ -312,9 +476,20 @@ export default function AddressesTab({
                           const scope = ruleScopeText(rule);
                           return (
                             <div key={rule.id}>
-                              {rule.id}：{rule.hosts.join('、')} · 端口{' '}
-                              {rulePortsText(rule)} · {scope.endpoints} ·{' '}
-                              {scope.products}
+                              {intl.formatMessage(
+                                {
+                                  id: 'pages.protection.modelAccess.addresses.ruleLine',
+                                  defaultMessage:
+                                    '{id}：{hosts} · 端口 {ports} · {endpoints} · {products}',
+                                },
+                                {
+                                  id: rule.id,
+                                  hosts: rule.hosts.join('、'),
+                                  ports: rulePortsText(rule),
+                                  endpoints: scope.endpoints,
+                                  products: scope.products,
+                                },
+                              )}
                             </div>
                           );
                         })}
@@ -325,7 +500,14 @@ export default function AddressesTab({
                       <Tag color={color} icon={icon}>
                         {label}
                       </Tag>
-                      {info.draft ? <Tag color="orange">草稿</Tag> : null}
+                      {info.draft ? (
+                        <Tag color="orange">
+                          {intl.formatMessage({
+                            id: 'pages.protection.modelAccess.addresses.draft',
+                            defaultMessage: '草稿',
+                          })}
+                        </Tag>
+                      ) : null}
                       {info.rules.length > 1 ? (
                         <Tag>+{info.rules.length - 1}</Tag>
                       ) : null}
@@ -333,7 +515,11 @@ export default function AddressesTab({
                   </Tooltip>
                   {!info.coversObservedProduct ? (
                     <span className={styles.cellNote}>
-                      <WarningOutlined /> 规则未覆盖已上报 Agent
+                      <WarningOutlined />{' '}
+                      {intl.formatMessage({
+                        id: 'pages.protection.modelAccess.addresses.notCoveringAgent',
+                        defaultMessage: '规则未覆盖已上报 Agent',
+                      })}
                     </span>
                   ) : null}
                 </div>
@@ -341,15 +527,32 @@ export default function AddressesTab({
             },
           },
           {
-            title: '终端下发',
+            title: intl.formatMessage({
+              id: 'pages.protection.modelAccess.addresses.delivery',
+              defaultMessage: '终端下发',
+            }),
             key: 'delivery',
             width: 140,
-            render: (_, entry) => (
-              <StatusTag info={deliveryStatus(entry.egress)} />
-            ),
+            render: (_, entry) => {
+              const info = deliveryStatus(entry.egress, {
+                publishedAt,
+                readiness,
+              });
+              return (
+                <div className={styles.stack}>
+                  <StatusTag info={info} />
+                  {info.note ? (
+                    <span className={styles.cellNote}>{info.note}</span>
+                  ) : null}
+                </div>
+              );
+            },
           },
           {
-            title: '执行结果',
+            title: intl.formatMessage({
+              id: 'pages.protection.modelAccess.addresses.execution',
+              defaultMessage: '执行结果',
+            }),
             key: 'execution',
             width: 158,
             render: (_, entry) => (
@@ -357,7 +560,10 @@ export default function AddressesTab({
             ),
           },
           {
-            title: '操作',
+            title: intl.formatMessage({
+              id: 'pages.protection.modelAccess.addresses.ops',
+              defaultMessage: '操作',
+            }),
             key: 'action',
             width: 88,
             fixed: 'right',
@@ -373,7 +579,10 @@ export default function AddressesTab({
                       onOpenAddress(entry);
                     }}
                   >
-                    查看规则
+                    {intl.formatMessage({
+                      id: 'pages.protection.modelAccess.addresses.viewRules',
+                      defaultMessage: '查看规则',
+                    })}
                   </Button>
                 );
               }
@@ -388,7 +597,10 @@ export default function AddressesTab({
                     onAddRule(entry);
                   }}
                 >
-                  添加阻断
+                  {intl.formatMessage({
+                    id: 'pages.protection.modelAccess.addresses.addBlock',
+                    defaultMessage: '添加阻断',
+                  })}
                 </Button>
               );
             },
@@ -397,7 +609,11 @@ export default function AddressesTab({
       />
       {truncated ? (
         <Typography.Text className={styles.cellNote}>
-          地址清单基于前 2000 个模型身份，可能不是完整清单。
+          {intl.formatMessage({
+            id: 'pages.protection.modelAccess.addresses.truncated',
+            defaultMessage:
+              '地址清单基于前 2000 个模型身份，可能不是完整清单。',
+          })}
         </Typography.Text>
       ) : null}
     </>

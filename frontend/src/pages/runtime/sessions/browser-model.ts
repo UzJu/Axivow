@@ -1,3 +1,4 @@
+import { getIntl, getLocale } from '@umijs/max';
 import {
   SESSION_MAX_PAGES,
   SESSION_PAGE_SIZES,
@@ -48,12 +49,38 @@ export const DEFAULT_SESSION_BROWSER_STATE: SessionBrowserState = {
   view: 'sessions',
 };
 
-export const RANGE_SHORT_LABELS: Record<SessionRange, string> = {
-  '1h': '近 1 小时',
-  '24h': '近 24 小时',
-  '7d': '近 7 天',
-  '30d': '近 30 天',
+export const RANGE_SHORT_LABEL_KEYS: Record<SessionRange, string> = {
+  '1h': 'pages.runtime.sessions.range.1h',
+  '24h': 'pages.runtime.sessions.range.24h',
+  '7d': 'pages.runtime.sessions.range.7d',
+  '30d': 'pages.runtime.sessions.range.30d',
 };
+
+const RANGE_SHORT_MESSAGES: Record<
+  SessionRange,
+  { id: string; defaultMessage: string }
+> = {
+  '1h': {
+    id: RANGE_SHORT_LABEL_KEYS['1h'],
+    defaultMessage: '近 1 小时',
+  },
+  '24h': {
+    id: RANGE_SHORT_LABEL_KEYS['24h'],
+    defaultMessage: '近 24 小时',
+  },
+  '7d': {
+    id: RANGE_SHORT_LABEL_KEYS['7d'],
+    defaultMessage: '近 7 天',
+  },
+  '30d': {
+    id: RANGE_SHORT_LABEL_KEYS['30d'],
+    defaultMessage: '近 30 天',
+  },
+};
+
+export function rangeShortLabel(range: SessionRange): string {
+  return getIntl().formatMessage(RANGE_SHORT_MESSAGES[range]);
+}
 
 export const WIDER_RANGE: Record<SessionRange, SessionRange> = {
   '1h': '24h',
@@ -201,13 +228,61 @@ function trimNumber(value: number): string {
   return Number(value.toFixed(1)).toString();
 }
 
-/** 大数用中文万/亿压缩；缺失值统一显示“—”。 */
+/** 大数用中文万/亿压缩，英文用 K/M/B；缺失值统一显示“—”。 */
 export function formatCount(value?: number | null): string {
   if (value == null || !Number.isFinite(value)) return '—';
+  const intl = getIntl();
+  const locale = getLocale();
   const abs = Math.abs(value);
-  if (abs >= 100_000_000) return `${trimNumber(value / 100_000_000)} 亿`;
-  if (abs >= 10_000) return `${trimNumber(value / 10_000)} 万`;
-  return new Intl.NumberFormat('zh-CN').format(value);
+  if (locale.startsWith('zh')) {
+    if (abs >= 100_000_000) {
+      return intl.formatMessage(
+        {
+          id: 'pages.runtime.sessions.model.countLarge',
+          defaultMessage: '{value} 亿',
+        },
+        { value: trimNumber(value / 100_000_000) },
+      );
+    }
+    if (abs >= 10_000) {
+      return intl.formatMessage(
+        {
+          id: 'pages.runtime.sessions.model.countMedium',
+          defaultMessage: '{value} 万',
+        },
+        { value: trimNumber(value / 10_000) },
+      );
+    }
+  } else {
+    if (abs >= 1_000_000_000) {
+      return intl.formatMessage(
+        {
+          id: 'pages.runtime.sessions.model.countLarge',
+          defaultMessage: '{value} 亿',
+        },
+        { value: trimNumber(value / 1_000_000_000) },
+      );
+    }
+    if (abs >= 1_000_000) {
+      return intl.formatMessage(
+        {
+          id: 'pages.runtime.sessions.model.countMedium',
+          defaultMessage: '{value} 万',
+        },
+        { value: trimNumber(value / 1_000_000) },
+      );
+    }
+    if (abs >= 1_000) {
+      return intl.formatMessage(
+        {
+          id: 'pages.runtime.sessions.model.countSmall',
+          defaultMessage: '{value} 千',
+        },
+        { value: trimNumber(value / 1_000) },
+      );
+    }
+  }
+  return new Intl.NumberFormat(locale).format(value);
 }
 
 export function shortId(value?: string): string {
@@ -217,40 +292,89 @@ export function shortId(value?: string): string {
 
 export function sessionTitle(item: SessionPageItem): string {
   const title = item.title?.trim();
-  return title || item.native_session_id || `会话 ${shortId(item.id)}`;
+  if (title) return title;
+  if (item.native_session_id) return item.native_session_id;
+  return getIntl().formatMessage(
+    {
+      id: 'pages.runtime.sessions.model.sessionTitleFallback',
+      defaultMessage: '会话 {id}',
+    },
+    { id: shortId(item.id) },
+  );
 }
 
 export function fidelityLabel(item: Pick<SessionPageItem, 'fidelity'>): string {
-  return item.fidelity ?? '无画像';
+  return (
+    item.fidelity ??
+    getIntl().formatMessage({
+      id: 'pages.runtime.sessions.model.noFidelity',
+      defaultMessage: '无画像',
+    })
+  );
 }
 
 export function trustLabel(trust?: SessionPageItem['trust']): string {
+  const intl = getIntl();
   switch (trust) {
     case 'trusted':
-      return '可信';
+      return intl.formatMessage({
+        id: 'pages.runtime.sessions.model.trust.trusted',
+        defaultMessage: '可信',
+      });
     case 'untrusted':
-      return '不可信';
+      return intl.formatMessage({
+        id: 'pages.runtime.sessions.model.trust.untrusted',
+        defaultMessage: '不可信',
+      });
     case 'unknown':
-      return '未知';
+      return intl.formatMessage({
+        id: 'pages.runtime.sessions.model.trust.unknown',
+        defaultMessage: '未知',
+      });
     case 'not-required':
-      return '无需信任';
+      return intl.formatMessage({
+        id: 'pages.runtime.sessions.model.trust.notRequired',
+        defaultMessage: '无需信任',
+      });
     default:
-      return '未知';
+      return intl.formatMessage({
+        id: 'pages.runtime.sessions.model.trust.unknown',
+        defaultMessage: '未知',
+      });
   }
 }
 
 export function sessionStatusLabel(status?: string): string {
+  const intl = getIntl();
   switch (status) {
     case 'active':
-      return '进行中';
+      return intl.formatMessage({
+        id: 'pages.runtime.sessions.model.status.active',
+        defaultMessage: '进行中',
+      });
     case 'resumed':
-      return '已恢复';
+      return intl.formatMessage({
+        id: 'pages.runtime.sessions.model.status.resumed',
+        defaultMessage: '已恢复',
+      });
     case 'ended':
-      return '已结束';
+      return intl.formatMessage({
+        id: 'pages.runtime.sessions.model.status.ended',
+        defaultMessage: '已结束',
+      });
     case 'stale':
-      return '已过期';
+      return intl.formatMessage({
+        id: 'pages.runtime.sessions.model.status.stale',
+        defaultMessage: '已过期',
+      });
     default:
-      return status || '未知';
+      return (
+        status ||
+        intl.formatMessage({
+          id: 'pages.runtime.sessions.model.status.unknown',
+          defaultMessage: '未知',
+        })
+      );
   }
 }
 
@@ -298,6 +422,7 @@ export function formatRelativeTime(
   value: string | undefined,
   now: Date = new Date(),
 ): string {
+  const intl = getIntl();
   const time = parseTime(value);
   if (time == null) return '—';
   const diff = now.getTime() - time;
@@ -305,15 +430,40 @@ export function formatRelativeTime(
     const date = new Date(time);
     return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
   }
-  if (diff < 60_000) return '刚刚';
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 60_000) {
+    return intl.formatMessage({
+      id: 'pages.runtime.sessions.model.time.justNow',
+      defaultMessage: '刚刚',
+    });
+  }
+  if (diff < 3_600_000) {
+    return intl.formatMessage(
+      {
+        id: 'pages.runtime.sessions.model.time.minutesAgo',
+        defaultMessage: '{minutes} 分钟前',
+      },
+      { minutes: Math.floor(diff / 60_000) },
+    );
+  }
 
   const date = new Date(time);
   if (dayStart(date) === dayStart(now)) {
-    return `${Math.floor(diff / 3_600_000)} 小时前`;
+    return intl.formatMessage(
+      {
+        id: 'pages.runtime.sessions.model.time.hoursAgo',
+        defaultMessage: '{hours} 小时前',
+      },
+      { hours: Math.floor(diff / 3_600_000) },
+    );
   }
   if (isYesterday(date, now)) {
-    return `昨天 ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    return intl.formatMessage(
+      {
+        id: 'pages.runtime.sessions.model.time.yesterday',
+        defaultMessage: '昨天 {time}',
+      },
+      { time: `${pad(date.getHours())}:${pad(date.getMinutes())}` },
+    );
   }
   if (date.getFullYear() === now.getFullYear()) {
     return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
@@ -332,18 +482,63 @@ export function formatDuration(
   const to = endedAt ? parseTime(endedAt) : now.getTime();
   if (to == null || !Number.isFinite(to)) return '—';
   const duration = Math.max(0, to - from);
-  if (duration < 1000) return `${Math.round(duration)} 毫秒`;
-  if (duration < 60_000) return `${trimNumber(duration / 1000)} 秒`;
+  const intl = getIntl();
+  if (duration < 1000) {
+    return intl.formatMessage(
+      {
+        id: 'pages.runtime.sessions.model.duration.milliseconds',
+        defaultMessage: '{value} 毫秒',
+      },
+      { value: Math.round(duration) },
+    );
+  }
+  if (duration < 60_000) {
+    return intl.formatMessage(
+      {
+        id: 'pages.runtime.sessions.model.duration.seconds',
+        defaultMessage: '{value} 秒',
+      },
+      { value: trimNumber(duration / 1000) },
+    );
+  }
 
   const totalSeconds = Math.floor(duration / 1000);
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
   const seconds = totalSeconds % 60;
-  if (hours > 0) return `${hours} 小时 ${minutes} 分`;
-  if (minutes > 0) {
-    return seconds > 0 ? `${minutes} 分 ${seconds} 秒` : `${minutes} 分`;
+  if (hours > 0) {
+    return intl.formatMessage(
+      {
+        id: 'pages.runtime.sessions.model.duration.hoursMinutes',
+        defaultMessage: '{hours} 小时 {minutes} 分',
+      },
+      { hours, minutes },
+    );
   }
-  return `${seconds} 秒`;
+  if (minutes > 0) {
+    return seconds > 0
+      ? intl.formatMessage(
+          {
+            id: 'pages.runtime.sessions.model.duration.minutesSeconds',
+            defaultMessage: '{minutes} 分 {seconds} 秒',
+          },
+          { minutes, seconds },
+        )
+      : intl.formatMessage(
+          {
+            id: 'pages.runtime.sessions.model.duration.minutes',
+            defaultMessage: '{minutes} 分',
+          },
+          { minutes },
+        );
+  }
+  return intl.formatMessage(
+    {
+      id: 'pages.runtime.sessions.model.duration.secondsOnly',
+      defaultMessage: '{seconds} 秒',
+    },
+    { seconds },
+  );
 }
 
 export type SessionGroupKey = 'active' | 'today' | 'yesterday' | 'earlier';
@@ -354,12 +549,31 @@ export type SessionGroup = {
   items: SessionPageItem[];
 };
 
-const GROUP_LABELS: Record<SessionGroupKey, string> = {
-  active: '进行中',
-  today: '今天',
-  yesterday: '昨天',
-  earlier: '更早',
+const GROUP_LABEL_MESSAGES: Record<
+  SessionGroupKey,
+  { id: string; defaultMessage: string }
+> = {
+  active: {
+    id: 'pages.runtime.sessions.model.group.active',
+    defaultMessage: '进行中',
+  },
+  today: {
+    id: 'pages.runtime.sessions.model.group.today',
+    defaultMessage: '今天',
+  },
+  yesterday: {
+    id: 'pages.runtime.sessions.model.group.yesterday',
+    defaultMessage: '昨天',
+  },
+  earlier: {
+    id: 'pages.runtime.sessions.model.group.earlier',
+    defaultMessage: '更早',
+  },
 };
+
+function groupLabel(key: SessionGroupKey): string {
+  return getIntl().formatMessage(GROUP_LABEL_MESSAGES[key]);
+}
 
 const GROUP_ORDER: SessionGroupKey[] = [
   'active',
@@ -411,7 +625,7 @@ export function groupSessions(
 
   return GROUP_ORDER.map((key) => ({
     key,
-    label: GROUP_LABELS[key],
+    label: groupLabel(key),
     items: buckets[key],
   })).filter((group) => group.items.length > 0);
 }

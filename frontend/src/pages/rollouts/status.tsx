@@ -13,9 +13,11 @@ import type {
   WaveStatus,
 } from '@/services/axivow/rollouts';
 import {
-  ROLLOUT_STATUS_LABELS,
-  TARGET_STATUS_LABELS,
-  WAVE_STATUS_LABELS,
+  rolloutStatusLabel,
+  targetStageLabel,
+  targetStatusLabel,
+  type TargetStageGroup,
+  waveStatusLabel,
 } from './model';
 
 const ROLLOUT_ICONS: Record<RolloutStatus, ReactNode> = {
@@ -58,23 +60,30 @@ const TARGET_COLORS: Record<TargetStatus, string> = {
 export function RolloutStatusTag({ status }: { status: RolloutStatus }) {
   return (
     <Tag color={ROLLOUT_COLORS[status]} icon={ROLLOUT_ICONS[status]}>
-      {ROLLOUT_STATUS_LABELS[status] ?? status}
+      {rolloutStatusLabel(status)}
     </Tag>
   );
 }
 
 export function WaveStatusTag({ status }: { status: WaveStatus }) {
-  return (
-    <Tag color={WAVE_COLORS[status]}>
-      {WAVE_STATUS_LABELS[status] ?? status}
-    </Tag>
-  );
+  return <Tag color={WAVE_COLORS[status]}>{waveStatusLabel(status)}</Tag>;
 }
 
 export function TargetStatusTag({ status }: { status: TargetStatus }) {
-  return (
-    <Tag color={TARGET_COLORS[status]}>
-      {TARGET_STATUS_LABELS[status] ?? status}
-    </Tag>
-  );
+  return <Tag color={TARGET_COLORS[status]}>{targetStatusLabel(status)}</Tag>;
+}
+
+const STAGE_COLORS: Record<TargetStageGroup, string> = {
+  pending: 'default',
+  offered: 'blue',
+  executing: 'gold',
+  restarted: 'purple',
+  verified: 'green',
+  failed: 'red',
+  rolled_back: 'magenta',
+  skipped: 'default',
+};
+
+export function TargetStageTag({ stage }: { stage: TargetStageGroup }) {
+  return <Tag color={STAGE_COLORS[stage]}>{targetStageLabel(stage)}</Tag>;
 }

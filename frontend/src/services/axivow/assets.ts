@@ -8,7 +8,14 @@ import type { Asset, AssetVersion } from '@/services/ant-design-pro/api';
  * `observations` is capped at 50 and `observation_count` carries the total.
  */
 
-export type CatalogAsset = Asset & { agent_product?: string };
+export type CatalogAsset = Asset & {
+  agent_product?: string;
+  /** Latest purpose description collected from observations (SKILL.md front matter). */
+  description?: string;
+  /** Distinct endpoints currently observing the asset; not a usage count. */
+  observation_endpoint_count?: number;
+  last_observed_at?: string | null;
+};
 
 export type AssetObservation = {
   endpoint_id: string;

@@ -17,12 +17,30 @@ const api = vi.hoisted(() => ({
   getTraceContent: vi.fn(),
 }));
 
+const intl = {
+  formatMessage: (
+    descriptor: { id: string; defaultMessage?: string },
+    values?: Record<string, string | number>,
+  ) => {
+    let text = descriptor.defaultMessage ?? descriptor.id;
+    if (values) {
+      for (const [key, value] of Object.entries(values)) {
+        text = text.replaceAll(`{${key}}`, String(value));
+      }
+    }
+    return text;
+  },
+};
+
 vi.mock('@umijs/max', () => ({
   history: { push: vi.fn(), replace: vi.fn() },
   useNavigate: () => vi.fn(),
   useSearchParams: () => [new URLSearchParams(), vi.fn()],
   request: vi.fn(),
   Link: ({ children }: { children: unknown }) => children,
+  useIntl: () => intl,
+  getIntl: () => intl,
+  getLocale: () => 'zh-CN',
 }));
 vi.mock('@/services/axivow/gateway', () => ({
   listTraces: api.listTraces,
