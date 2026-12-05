@@ -1,6 +1,6 @@
 # Backend 开发约定
 
-本目录只实现 Axivow 自托管 Control Plane 和异步 Worker。产品目标与通用安全约定继承根目录 `CLAUDE.md`；组件技术栈、通信和容器部署见 `docs/architecture/backend-stack.md` 与 [`docs/architecture/deployment.md`](../docs/architecture/deployment.md)。
+本目录只实现 Axivow 自托管 Control Plane 和异步 Worker。产品目标与通用安全约定继承根目录 `CLAUDE.md`；组件技术栈与通信的早期选型记录见 `docs/architecture/backend-stack.md`（历史参考，当前约定以本文档和代码为准）；容器部署见 [`docs/architecture/deployment.md`](../docs/architecture/deployment.md)。
 
 ## 配置与协作约束
 
@@ -77,7 +77,7 @@
 
 ## 实现与运行约束
 
-- 实现状态、入口清单与配置默认值见 [`README.md`](README.md) 的当前状态段；本节只保留跨实现长期有效的约束。
+- 实现状态与入口清单见 [`README.md`](README.md) 的当前状态段；配置默认值以 `configs/backend.yaml` 和校验代码为准。本节只保留跨实现长期有效的约束。
 - `/healthz` 与 `/api/v1/health` 仅返回进程存活，不得作为数据库可用或 Agent 服务就绪的探针。
 - 异步队列必须基于 PostgreSQL 租约（`FOR UPDATE SKIP LOCKED`），不引入 River 等外部队列。
 - `api/proto/axivow/agent/v1/` 为协议源，`api/gen/agent/v1/` 为生成代码（不得手工编辑）；`api/openapi/axivow.yaml` 是管理 API 契约源，HTTP handler 手写；新增 HTTP 路由必须放在 transport 层并通过 app 装配。
@@ -88,7 +88,7 @@
 ## Skill 静态扫描与检测模型配置
 
 - 静态扫描器 `static-0.8.0` 按完整归档执行，限制单文件 4MiB、文件总量 32MiB、条目 2048；非法路径/重复路径/链接/特殊文件/损坏归档使任务失败，二进制或非 UTF-8 文件返回 inconclusive，不输出安全结论。关键词规则仅供复核。
-- 每条 finding 带 `rule_id`、`quote`、`column_start`/`column_end`、`evidence_redacted`；密钥证据只保存 `secrets` 包输出的掩码值。隐藏字符按行与风险等级聚合，全角/同形字/零宽绕过在 delineated、skeleton 归一化视图上复跑规则并映射回原文行列；AST 检测（Python/JS/TS，tree-sitter）已接入，解析失败会记录 `coverage.ast` 缺口。构建启用 CGO，需要 C 工具链，运行镜像不携带编译器。
+- 每条 finding 带 `rule_id`、`quote`、`column_start`/`column_end`、`evidence_redacted`；密钥证据只保存 `secrets` 包输出的掩码值。隐藏字符按行与风险等级聚合，全角/同形字/零宽绕过在 delineated、skeleton 归一化视图上复跑规则并映射回原文行列；AST 检测必须覆盖 Python/JS/TS（tree-sitter），解析失败记录 `coverage.ast` 缺口。构建启用 CGO，需要 C 工具链，运行镜像不携带编译器。
 - 归档级 AST（`astscan.AnalyzeArchive`）是生产静态阶段的权威结果：`ScanAndCorrelate` 一次解压后先做跨文件 import/require 与参数/返回值传播，再把结果注入逐文件检测，同一文件不再重复 AST 解析；来源证据写入落库 trace 的 source 节点（`OriginFile`/`OriginLine`）。跨文件模块必须能解析到归档内相对路径，裸模块跳过、越界路径和无法解析的导入记录低严重度 `ast.cross-file-incomplete` 缺口，不猜测。
 - 每条 AST finding 生成有界数据流图（source→赋值/参数/返回/导入→sink）：节点 ≤50、标签 ≤200 字符、边去重，只保存类型/文件/行/列/标签/严重度，不含完整源码；标签收敛空白、掩码 URL 并截断。trace 存 `findings.trace jsonb NOT NULL DEFAULT '{}'`（与 finding 一一对应，列表查询不加载），并绑定 finding 的 `content_hash`；`GET /api/v1/findings/{id}/trace`（`findings:read`）按组织校验归属，返回 `{finding_id, content_hash, origin, truncated, nodes, edges}`。`origin=ast` 为 AST 数据流；没有 AST 数据流或存储 trace 已过期时，用 finding 的 file/line/quote/trigger/category 合成 `origin=evidence` 的三节点判定链路（证据→判定依据→结论，覆盖缺口只有结论节点），不读取或执行 Skill 内容，也不冒充运行时数据流。两种情况都绑定当前内容哈希，跨组织或内容版本不匹配时不会返回旧图。
 - 可视化端点均绑定任务的内容哈希、按组织校验任务归属，不跨版本、不执行 Skill：`GET /api/v1/skill-assessments/{id}/structure`（`findings:read`）用 `reference` 的归档内引用图与该 run 的 findings 构建结构图，节点 ≤100、标签 ≤200 字符、URL/密钥脱敏，只包含归档内成功解析的相对引用（越界/绝对路径不生成节点或边）；`GET /api/v1/skill-assessments/{id}/ast?file=&focus_line=&depth=`（`findings:read`）从归档文件解析有界 AST 子图，仅支持 py/js/mjs/cjs/ts/tsx，节点 ≤300、深度 ≤8、标签 ≤200 字符，围绕 focus_line 的节点优先，按 child/call/import 边连接且不返回完整源码。文件不在归档内返回 404，不支持语言/解析失败返回 422（`unsupported_language`/`parse_failed`），参数非法返回 400，均不返回 500；解析只读文本，不执行 Skill。
@@ -96,18 +96,18 @@
 - 跨文件引用图（`assessment/reference` + `assessment/correlation.go`）只在归档内解析：读取 Markdown frontmatter（name/description/allowed-tools）、Markdown 链接、行内代码与代码块中的相对路径，规范化后匹配归档文件；`..`、绝对路径、盘符/反斜杠与链接条目一律拒绝并以低严重度 `reference.unsafe-path` 记录，找不到目标只报 `reference.unresolved` 覆盖缺口，不做相似路径猜测。Worker 在逐文件扫描完成后调用 `assessment.CorrelateArchive`，把关联结果与既有 findings 按规则/位置去重合并。
 - 关联规则：文档指令（运行/安装/执行/部署，或解释器/`./` 命令位置）指向的脚本若存在动态执行、凭据访问或外传证据，产出 `correlation.instruction-executes-risky-script`，位置指向指令行，`trigger` 同时给出目标文件:行与规则 ID，置信度表示静态关联推断（0.65），严重度取目标 finding（至少 medium）。描述-行为一致性只在明显矛盾时产出 `behavior.mismatch`：声明为本地文本处理（发布说明/变更日志/格式化/文档等）却访问 `~/.ssh`、`~/.aws` 等凭据、上传到外部 URL 或执行 Shell，或显式 `allowed-tools` 未授权但存在执行/外传证据。缺少 description 或 allowed-tools 时不做权限推断；单纯网络或文件访问不触发。
 - 关联分析只解析文本，不执行 Skill 内容、不联网、不读取归档外文件；`quote` 会收敛空白、掩码 URL 的路径/查询部分并截断，避免把 webhook 令牌写入证据。静态关联不是动态验证，执行结果需由沙箱另行确认。
-- Shell 管线检测（`assessment/shellflow`，`mvdan.cc/sh/v3` 纯 Go 语法解析，只解析不执行）已在 `ScanFile` 中接入：覆盖 `.sh`/`.bash`/`.zsh`、带 Shell shebang 的无扩展名脚本，以及 Markdown 中明确标注 bash/sh 的代码块；识别下载→解释器管道、命令替换/变量进入 `eval`/`sh -c`、`base64 -d` 进 Shell 与破坏性命令（`rm -rf /`、`chmod 777 /`）。解析失败、文件超限或超时记录低严重度 `coverage.shell` 缺口，不能视为安全；shellflow 已覆盖的文件不再重复上报 `coverage.ast`，与规则引擎同类别同/重叠行命中按置信度跨规则去重。
+- Shell 管线检测（`assessment/shellflow`，`mvdan.cc/sh/v3` 纯 Go 语法解析，只解析不执行）必须在 `ScanFile` 中接入：覆盖 `.sh`/`.bash`/`.zsh`、带 Shell shebang 的无扩展名脚本，以及 Markdown 中明确标注 bash/sh 的代码块；识别下载→解释器管道、命令替换/变量进入 `eval`/`sh -c`、`base64 -d` 进 Shell 与破坏性命令（`rm -rf /`、`chmod 777 /`）。解析失败、文件超限或超时记录低严重度 `coverage.shell` 缺口，不能视为安全；shellflow 已覆盖的文件不再重复上报 `coverage.ast`，与规则引擎同类别同/重叠行命中按置信度跨规则去重。
 - OpenAI 兼容 Provider 默认用 `max_tokens` 传递 `max_output_tokens`；可通过 `max_tokens_field: max_completion_tokens` 适配只接受新字段的供应商。模型输出因上限被截断（finish_reason=length / stop_reason=max_tokens）记 `model_output_truncated`，不会误报为 `invalid_model_output`；提高 profile 的 `max_output_tokens`（上限 16384）或缩小分块后重试。
 - AI 阶段失败时执行详情额外记录 `ai_error`（截断到 200 字符）与上游 `ai_http_status`（有 HTTP 响应时），用于区分 429 限流、鉴权失败和 5xx；模型响应正文始终不落库、不写日志。推理模型单块调用通常需要 20–60 秒，`timeout_seconds` 上限为 120，建议不低于 90；超时或上游 5xx 先确认供应商状态与网络后重跑，不要改判定语义。
 - `models` 为可选 YAML 配置（见 `configs/backend.yaml` 注释示例）；Provider 支持 `openai_compatible`/`anthropic`，密钥从相对配置文件的 `secret_file` 加载，Unix 权限不得开放给组或其他用户；修改配置后重启。禁止环境变量覆盖。
 - AI 语义复核（`assessment/semantic.go`，检测器 `semantic-0.3.2`、提示词 `skill-review-004`）只在任务提交时绑定的模型配置执行。分块按字符类别加权的 token 预算（ASCII 约 4 字符/token、CJK/全角约 2 字符/token、其他非 ASCII 约 1 字符/token；单块 6000 token、总量 120000 token，最多 64 块），每块附带归档文件清单（路径/大小/语言，上限 4096 字符与 256 项，超限标记 `archive_list_truncated`）以减少跨文件盲区；清单计入块预算，不挤占正文。单行仍限制 24000 字符，超限明确不完整，不静默截断。预算仍为近似值，未接入供应商 tokenizer。提示词要求单块结论不超过 20 条；解析容忍 ```json 代码围栏或说明文字包裹的 JSON（仍严格校验结构、`findings` 必填与 100 条上限），结构无效仍为 `invalid_model_output`。模型返回的 trigger/impact/recommendation 在落库前用 secrets 包掩码，避免复制密钥原文；提示词要求这三项使用简体中文。校验通过的 quote 连同 rule_id 与字符列号随 finding 落库，供命中片段、证据高亮与判定链路使用（缺少 quote 时控制台无法对齐证据）。
 - 模型证据逐条校验 file/line/quote：只有精确匹配原文的条目落库，无效条目丢弃并累计 `rejected_evidence`，单条坏引文不再导致整段 inconclusive；模型 JSON 结构无效仍为 `invalid_model_output`，调用失败、文件覆盖不全或预算溢出才判 `evidence_incomplete`，超时/额度/不可用保持区分。执行详情 `ai` 记录 profile、model、config_revision、detector/prompt 版本、chunks、calls、input/output tokens 与 `rejected_evidence`；模型说明文本始终按不可信纯文本展示。
 - `GET /api/v1/model-configuration` 返回脱敏配置；`POST /api/v1/model-profiles/{id}/test` 使用固定合成提示验证模型返回，分别要求 `models:read`/`models:test`，首版仅 platform_admin。POST 沿用 session/CSRF，结果计入审计；测试可能产生供应商费用。
-- 当前模型底座提供受限调用/连通测试与用途绑定（含每日 token 预留/结算）；不得把连接成功或模型测试通过描述为语义检测已启用。AI 语义阶段仅在提交时绑定模型且配置未变更时执行，否则该阶段保持 inconclusive；沙箱未观察、超时、失败或 unsupported 必须计为覆盖缺口，按策略未触发不构成缺口，零沙箱发现不等于安全通过。
+- 模型底座只提供受限调用/连通测试与用途绑定（含每日 token 预留/结算）；不得把连接成功或模型测试通过描述为语义检测已启用。AI 语义阶段仅在提交时绑定模型且配置未变更时执行，否则该阶段保持 inconclusive；沙箱未观察、超时、失败或 unsupported 必须计为覆盖缺口，按策略未触发不构成缺口，零沙箱发现不等于安全通过。
 
 ### 全局模型配置修订
 
-模型目录是系统级共享能力，管理入口 `/system/settings`，规范 API 为 `/api/v1/system/model-configuration`。`default_profile` 替代开发中的 Skill 专属字段，各业务复用通用 Generate/ResolveProfile 接口。控制台使用结构化供应商/模型表单；API Key write-only 保存到 0600 Secret 文件，YAML 仍只保存引用。`models_file` 配置支持 API/Worker 自动读取新 revision。以上规则优先于前文初版仅只读/测试接口的状态描述。
+模型目录是系统级共享能力，管理入口 `/system/settings`，规范 API 为 `/api/v1/system/model-configuration`。`default_profile` 是默认模型的唯一字段，不得再引入 Skill 专属 profile 字段；各业务复用通用 Generate/ResolveProfile 接口。控制台使用结构化供应商/模型表单；API Key write-only 保存到 0600 Secret 文件，YAML 仍只保存引用。`models_file` 配置支持 API/Worker 自动读取新 revision。
 
 ### 跨模块引用目录
 
@@ -138,7 +138,7 @@
 - `runtime_session_memory_facets` 在摄入时增量维护 event_kind/tool/path/host 计数，digest 读取只做有界 top-N，不再每次研判扫描全部投影。`recent_window_events` 对连续研判生效（API 默认 20）。
 - 记忆写入按会话在 `IngestEvents` 末尾批量执行（单 savepoint + 批量 key/projection/facet），不再每事件创建 savepoint；相关性检索按当前动作的 tool/path/URL/command 维度和 PostgreSQL FTS（`runtime_session_memory_events.search` GIN）分别查索引后在 Go 合并，`relevance_limit` 控制上限。
 - P1 语义摘要由 `jobs.SessionMemoryWorker` 异步生成：严格 JSON、claim event_ids 必须属于本次段输入、source_hash 幂等、租约/退避、会话调用预算和空闲扫描（`EnqueueIdleSummaryJobs`，按组织 `idle_timeout_seconds`）；摘要只进入 `memory.summary` 作为索引，不进入 EventText，不能替代原始证据。Worker 的启用、模型 Profile、分段与调用预算按任务所属组织读取控制台设置；摘要仅在 `data_policy=redacted_excerpt` 时入队/执行，`metadata_only` 不生成空摘要。`GET .../memory/versions` 返回版本历史，`POST .../memory/rebuild`（`runtime:judgment_run`）只入队重建。
-- `data_policy=metadata_only` 时记忆只保存结构/计数，不保存 prompt、命令、路径或 URL 内容；`redacted_excerpt` 才保存脱敏摘录。记忆表已接入保留清理，不能比源事件保留更久。
+- `data_policy=metadata_only` 时记忆只保存结构/计数，不保存 prompt、命令、路径或 URL 内容；`redacted_excerpt` 才保存脱敏摘录。记忆表必须接入保留清理，且不能比源事件保留更久。
 - 会话对话读取按 `(organization, endpoint, agent_product, native_session_id)` 合并同原生会话的全部非 synthetic 内部片段（Hook/Mods 可能因身份字段不同被拆成多行），再按 `(observed_at, sequence, event_id)` 去重；`/sessions/{id}/conversation` 与 `/runtime/alerts/{id}/conversation` 共用此窗口。Mods 的 turn answer、session.append 消息和工具事件在 `conversation` 投影中补齐，正文仍受 `runtime:read_sensitive` 门控。
 - 同步 gRPC 研判和异步告警研判按组织读取 `profile_id`、`data_policy`、`max_events`、`max_input_tokens`、`shadow`；组织设置覆盖部署默认值。连续会话、告警和同步 gRPC 路径均优先使用有界会话记忆快照（同步路径按 native session 解析，当前事件仍来自请求，不伪造证据）；快照不可用时回退原事件窗口。
 - 上下文契约版本为 `runtime-context-3`，提示词为 `runtime-judge-004`。`signals.rule_match` 只放规则标识/枚举，`signals.rule_observation` 才放可能引用 prompt/工具输入的 reason/evidence；提示词必须把后者明确标为不可信，不能把规则 evidence 当 trusted metadata。

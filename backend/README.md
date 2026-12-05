@@ -12,7 +12,7 @@ Backend 治理通用 AI Agent 资产与运行时数据。首批客户端接入 C
 - `migrations/`：goose SQL 迁移。
 - `CLAUDE.md`：Backend 专属开发、安全和数据约定。
 
-浏览器使用 `api/openapi/axivow.yaml` 定义的管理 REST/JSON API；Agent 使用版本化 Protobuf/gRPC 通道，协议源在 `api/proto/axivow/agent/v1/`，生成代码在 `api/gen/agent/v1/`（不得手工编辑）。数据库、身份授权、策略决定和敏感数据访问均由 Backend 最终校验。整体技术栈见 [Backend 与 Agent 技术栈](../docs/architecture/backend-stack.md)。
+浏览器使用 `api/openapi/axivow.yaml` 定义的管理 REST/JSON API；Agent 使用版本化 Protobuf/gRPC 通道，协议源在 `api/proto/axivow/agent/v1/`，生成代码在 `api/gen/agent/v1/`（不得手工编辑）。数据库、身份授权、策略决定和敏感数据访问均由 Backend 最终校验。技术栈选型历史与当前实现对照见 [Backend 与 Agent 技术栈](../docs/architecture/backend-stack.md)；当前实现约定见 [`CLAUDE.md`](CLAUDE.md)。
 
 ## 当前状态
 

@@ -4,11 +4,15 @@ Language : [English](./README.md) | 简体中文
 
 Axivow 统一 AI 安全平台的控制台，基于 Ant Design Pro 6 模板改造，不是可直接复用的上游模板。请勿按上游 Ant Design Pro 文档 clone 模板，也不要执行 `npm run simple`。
 
+## 当前状态
+
+页面位于 `src/pages`，主要页面已接真实 Backend API；浏览器 E2E（`e2e/`）当前无 checked-in spec。技术栈与命令见下文，逐页能力与接口以代码和 `api/openapi/axivow.yaml` 为准。
+
 ## 技术栈
 
 - React 19 + TypeScript（strict）
 - Umi Max 4（路由与构建）、utoopack
-- Ant Design 6 + ProComponents 3
+- Ant Design 6 + ProComponents 3 + Ant Design X
 - TanStack Query
 - npm + `package-lock.json`；Node.js ≥ 22
 - Biome（lint/format）+ Vitest；提交前通过 `npx antd lint ./src`

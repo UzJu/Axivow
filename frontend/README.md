@@ -4,10 +4,15 @@ Axivow 统一 AI 安全平台的 Web 控制台。本目录基于 Ant Design Pro 
 
 > 本仓库是 Axivow 的正式控制台源码，不是 Ant Design Pro 上游模板的分发副本。请勿通过 clone `ant-design/ant-design-pro` 的方式获取本项目。
 
+## 当前状态
+
+控制台页面位于 `src/pages`，主要页面已接真实 Backend API；浏览器 E2E（`e2e/`）当前无 checked-in spec。技术栈与命令见下文，逐页能力与接口以代码和 `api/openapi/axivow.yaml` 为准。
+
 ## 技术栈
 
 - **框架**：Umi Max v4（`@umijs/max`）
 - **UI**：Ant Design 6（`antd`）、ProComponents 3（`@ant-design/pro-components`）、Ant Design X
+- **数据层**：TanStack Query（复杂服务端状态）
 - **运行时**：React 19
 - **样式**：Tailwind CSS v4 + antd-style
 - **包管理**：npm（提交并使用 `package-lock.json`，不使用 yarn / pnpm）

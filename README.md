@@ -8,9 +8,11 @@ Axivow is a unified AI security platform designed to protect agents, skills, MCP
 
 ## 当前状态
 
-- Go 基线为 Go 1.26.0，`go.mod` 以 `toolchain go1.26.10` 锁定工具链。Agent 已实现通用 adapter 注册及 claudecode、codex、cursor、kilocode、openclaw、qoder、workbuddy、hermes、deepseekharness 等 adapter，以及发现、事件上报、策略执行、升级/卸载和 OS 探针主链路；实机验证项以 `agent/CLAUDE.md` 为准。
-- Backend 已提供认证、用户/RBAC、端点、部门、资产、Skill 评估、策略、运行时、审计和 Gateway 等 `/api/v1` 业务路由，以及 Agent gRPC 服务、PostgreSQL 存储、异步 jobs 和 goose 数据库迁移；AI Gateway（`backend/internal/gateway`、`backend/cmd/axivow-gateway`）已实现 P0–P3。能力细节以 `backend/CLAUDE.md` 和代码为准。
-- Frontend 为 Ant Design Pro 6（Umi Max + antd 6 + ProComponents 3），使用 npm 与已提交的 `package-lock.json`，Node.js ≥ 22；页面位于 `frontend/src/pages`，已接真实 Backend API，开发态 `/api/` 经 `frontend/config/proxy.ts` 代理到 `http://localhost:8080`。浏览器 E2E（`frontend/e2e/`）暂无实际用例，Go 级端到端与集成测试见 `test/e2e/`、`test/integration/`。
+本节只给概览；逐产品、逐事件和逐接口能力以各模块 README 与代码为准。
+
+- Agent：Go 1.26.10 工具链；已接入多产品 adapter（Claude Code、Codex、Cline、Cursor、Kilo Code、OpenClaw、Qoder、WorkBuddy、Hermes、DeepSeek Harness）及发现、事件上报、策略执行、升级/卸载和 OS 探针主链路。逐项状态见 [agent/README.md](agent/README.md)。
+- Backend：`/api/v1` 业务路由、Agent gRPC 服务、PostgreSQL 存储、异步 jobs、goose 迁移与 AI Gateway P0–P3 已实现。能力与接口细节见 [backend/README.md](backend/README.md) 和代码。
+- Frontend：Ant Design Pro 6（Umi Max + antd 6 + ProComponents 3），npm 与已提交的 `package-lock.json`，Node.js ≥ 22；页面位于 `frontend/src/pages`，主要页面已接真实 Backend API，开发态 `/api/` 经 `frontend/config/proxy.ts` 代理到 `http://localhost:8080`，浏览器 E2E 暂无实际用例。技术栈、命令与 OpenAPI 约定见 [frontend/README.md](frontend/README.md)，Go 级端到端与集成测试见 `test/e2e/`、`test/integration/`。
 - 部署：`deployments/docker/` 提供 Docker Compose，含 web/api/worker/postgres，Gateway 为可选 `compose.gateway.yaml`；端点 Agent 为原生安装包，不可信评测使用独立 gVisor runner（不在 Compose 内）。
 
 ## 快速开始
