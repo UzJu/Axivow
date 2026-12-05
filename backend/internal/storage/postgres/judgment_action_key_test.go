@@ -36,11 +36,11 @@ func TestActionKeySharedByPrePhaseEntries(t *testing.T) {
 
 	// 任一身份变化都必须换键，不能把不同调用合并。
 	variants := map[string]runtime.Event{
-		"其他调用": func() runtime.Event { e := call; e.NativeToolID = "call-2"; return e }(),
+		"其他调用":   func() runtime.Event { e := call; e.NativeToolID = "call-2"; return e }(),
 		"其他 run": func() runtime.Event { e := call; e.SessionRunID = "run-2"; return e }(),
-		"其他安装":  func() runtime.Event { e := call; e.InstallationID = "install-2"; return e }(),
-		"其他实例":  func() runtime.Event { e := call; e.AgentInstanceID = "agent-instance-2"; return e }(),
-		"其他产品":  func() runtime.Event { e := call; e.AgentProduct = "codex"; return e }(),
+		"其他安装":   func() runtime.Event { e := call; e.InstallationID = "install-2"; return e }(),
+		"其他实例":   func() runtime.Event { e := call; e.AgentInstanceID = "agent-instance-2"; return e }(),
+		"其他产品":   func() runtime.Event { e := call; e.AgentProduct = "codex"; return e }(),
 	}
 	for name, event := range variants {
 		key, ok := actionKeyFor(event, "session-1")
@@ -58,10 +58,18 @@ func TestActionKeySharedByPrePhaseEntries(t *testing.T) {
 
 func TestActionKeyMissingIdentityFallsBack(t *testing.T) {
 	cases := map[string]runtime.Event{
-		"缺 call id":  harnessPreEvent("e1", "tool/call", "run-1", "", `{}`),
+		"缺 call id": harnessPreEvent("e1", "tool/call", "run-1", "", `{}`),
 		"缺 run id":  harnessPreEvent("e2", "tool/call", "", "call-1", `{}`),
-		"缺安装":       func() runtime.Event { e := harnessPreEvent("e3", "tool/call", "run-1", "call-1", `{}`); e.InstallationID = ""; return e }(),
-		"缺产品实例":     func() runtime.Event { e := harnessPreEvent("e4", "tool/call", "run-1", "call-1", `{}`); e.AgentInstanceID = ""; return e }(),
+		"缺安装": func() runtime.Event {
+			e := harnessPreEvent("e3", "tool/call", "run-1", "call-1", `{}`)
+			e.InstallationID = ""
+			return e
+		}(),
+		"缺产品实例": func() runtime.Event {
+			e := harnessPreEvent("e4", "tool/call", "run-1", "call-1", `{}`)
+			e.AgentInstanceID = ""
+			return e
+		}(),
 	}
 	for name, event := range cases {
 		if key, ok := actionKeyFor(event, "session-1"); ok || key != "" {

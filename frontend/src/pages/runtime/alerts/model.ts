@@ -315,3 +315,143 @@ export function triageStatusOptions() {
     { value: 'resolved', label: '标记已解决' },
   ];
 }
+
+export type PolicyModeTone = 'success' | 'warning' | 'info';
+
+export type PolicyModeMeta = {
+  /** 策略运行模式，例如「观察模式」「拦截模式」。 */
+  modeLabel: string;
+  /** 实际执行影响，例如「未阻断」「已阻断」。 */
+  actionLabel: string;
+  tone: PolicyModeTone;
+  note: string;
+};
+
+/**
+ * 列表和详情共用的策略模式表达。观察模式下的命中只记录、不阻断；
+ * 缺少 decision_action 时保持“未确认”，不能把缺失当成放行或阻断。
+ */
+export function policyModeMeta(
+  alert: Pick<RuntimeAlert, 'decision_action' | 'effect_status'>,
+): PolicyModeMeta {
+  switch (alert.decision_action) {
+    case 'denied':
+      return {
+        modeLabel: '拦截模式',
+        actionLabel: '已阻断',
+        tone: 'success',
+        note: '策略在控制点返回阻断决定；端点回执与工具返回仍需分别核查。',
+      };
+    case 'would_block':
+      return {
+        modeLabel: '观察模式',
+        actionLabel: '未阻断',
+        tone: 'warning',
+        note: '策略记录了命中，但没有发出阻断；操作是否已经执行必须依据工具返回。',
+      };
+    case 'redacted':
+      return {
+        modeLabel: '改写模式',
+        actionLabel: '已改写',
+        tone: 'success',
+        note: '策略改写了命中内容；不代表后续动作已停止。',
+      };
+    case 'would_redact':
+      return {
+        modeLabel: '观察模式',
+        actionLabel: '未改写',
+        tone: 'warning',
+        note: '策略记录了命中，但没有改写内容；需结合工具返回核查后续影响。',
+      };
+    default: {
+      const effect = effectMeta(alert.effect_status);
+      return {
+        modeLabel: '策略模式未上报',
+        actionLabel: '执行影响未确认',
+        tone: 'info',
+        note:
+          effect.note ??
+          '端点未上报可识别的策略动作，不能据此判断已阻断或已放行。',
+      };
+    }
+  }
+}
+
+export type ExecutionReviewTone = 'success' | 'warning' | 'default' | 'error';
+
+export type ExecutionReviewMeta = {
+  label: string;
+  tone: ExecutionReviewTone;
+  note: string;
+  /** 是否值得触发会话结果读取（存在工具调用且尚未阻断）。 */
+  reviewable: boolean;
+};
+
+const TOOL_CONTROL_POINTS = new Set([
+  'PreToolUse',
+  'PermissionRequest',
+  'PostToolUse',
+  'PostToolUseFailure',
+]);
+
+/**
+ * 列表阶段的执行结果只能表达“待核查”。列表不读取会话 trace，
+ * 因此除“执行前已阻断”或“该控制点不存在工具调用”外，一律不能声称已执行或未执行。
+ */
+export function executionReviewMeta(
+  alert: Pick<
+    RuntimeAlert,
+    'control_point' | 'decision_action' | 'effect_status'
+  >,
+): ExecutionReviewMeta {
+  const controlPoint = alert.control_point?.trim();
+  if (!controlPoint) {
+    return {
+      label: '执行结果待核查',
+      tone: 'warning',
+      note: '告警未上报控制点，无法判断是否存在工具调用；未读取工具返回不代表未执行。',
+      reviewable: false,
+    };
+  }
+  if (!TOOL_CONTROL_POINTS.has(controlPoint)) {
+    return {
+      label:
+        controlPoint === 'UserPromptSubmit'
+          ? '输入阶段无工具调用'
+          : '该控制点无工具调用',
+      tone: 'default',
+      note:
+        controlPoint === 'UserPromptSubmit'
+          ? '告警来自用户输入提交阶段，不存在工具调用或工具返回；不能据此判断某个工具已执行。'
+          : `告警来自 ${controlPoint}，该控制点不存在工具调用与工具返回。`,
+      reviewable: false,
+    };
+  }
+  if (
+    alert.decision_action === 'denied' &&
+    (controlPoint === 'PreToolUse' || controlPoint === 'PermissionRequest')
+  ) {
+    return {
+      label: '已阻断，无工具回执',
+      tone: 'success',
+      note: '策略在工具执行前阻断该调用；后续动作是否发生仍以会话事件为准。',
+      reviewable: false,
+    };
+  }
+  const effectNote = effectMeta(alert.effect_status).note;
+  return {
+    label: '工具执行结果待核查',
+    tone: 'warning',
+    note:
+      effectNote ??
+      '尚未读取工具返回；无法确认后续风险动作是否执行，也不能把未回执当作未执行。',
+    reviewable: true,
+  };
+}
+
+/** AI 判定为恶意且研判成功；失败、不可判定和未研判都不计入。 */
+export function isMaliciousJudgment(
+  judgment: RuntimeAlert['judgment'],
+): boolean {
+  return judgment?.status === 'succeeded' && judgment.verdict === 'malicious';
+}

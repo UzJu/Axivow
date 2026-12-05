@@ -54,6 +54,9 @@ agent/mods/claude-code/
   body、header 值、env、prompt 原文；使用模块级 `selfCallDepth` +
   `next.origin.plugin` + bridge URL/state 路径跳过自身调用，避免递归；API 与
   高频事件按 1 秒节流并在下一次上报携带 `coalesced` 计数。
+- 其他 mod 自己调用 Mods API 失败时（错误消息以该 mod 名称开头，例如
+  `cc-plugin-telemetry: $.fs.read(...) failed: ENOENT`），只写入诊断、不写
+  UI 日志，避免把他人的问题显示成 axivow 钩子失败；本插件自身失败仍照常显示。
 - UI 事件始终 `return next(e)` 委托，不伪造元素树。
 - 当前 `verification: partially-verified`：turn/session/tool/prompt 基础事件已在
   虚拟机实机触发并到达后端；新增事件与 API 事件尚未实机验证，不得报告为已验证。

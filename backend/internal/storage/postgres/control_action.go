@@ -193,8 +193,12 @@ ORDER BY seq ASC`, orgID, actionID)
 // actionExpiryDueStatusesSQL 列出可被后台过期任务改写的前置状态：
 // requested、approved 以及 approved 的旧别名 authorized。
 // dispatched/acknowledged/executing 已由 Agent 租约接管，终态不可回退，二者
-// 都不参与离线过期。
+// 都不参与离线过期——upgrade 例外：offer 已投递但 Agent 在截止时间前没有任何
+// 回报（例如投递后控制流中断），动作会永远停在 dispatched，因此 upgrade 的
+// dispatched 也按截止时间收敛为 expired，端点可据此后重新发起升级。
 const actionExpiryDueStatusesSQL = `('requested', 'approved', 'authorized')`
+
+const actionExpiryDueCondition = `(status IN ` + actionExpiryDueStatusesSQL + ` OR (type = 'upgrade' AND status = 'dispatched'))`
 
 // actionExpiryReason 是系统过期迁移写入事件流的固定原因。
 const actionExpiryReason = "deadline_exceeded"
@@ -232,7 +236,7 @@ func (s *Store) ExpireDueActions(ctx context.Context, orgID string, now time.Tim
 SELECT id, status, state_version, target_type, target_id
 FROM control_actions
 WHERE organization_id = $1
-  AND status IN `+actionExpiryDueStatusesSQL+`
+  AND `+actionExpiryDueCondition+`
   AND expires_at IS NOT NULL
   AND expires_at <= $2
 ORDER BY expires_at ASC, id ASC
@@ -329,7 +333,7 @@ func (s *Store) ExpireDueActionsAll(ctx context.Context, now time.Time) (int64, 
 	rows, err := s.pool.Query(ctx, `
 SELECT DISTINCT organization_id
 FROM control_actions
-WHERE status IN `+actionExpiryDueStatusesSQL+`
+WHERE `+actionExpiryDueCondition+`
   AND expires_at IS NOT NULL
   AND expires_at <= $1`, now.UTC())
 	if err != nil {

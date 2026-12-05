@@ -83,9 +83,21 @@ export type EndpointDepartmentRef = {
   path: DepartmentPathNode[];
 };
 
-/** 列表行：端点基础字段 + 进行中升级计划的目标版本 + 组织归属。 */
+/** 端点最近一次平台发起的升级动作（含 Agent 回报的阶段进度）。 */
+export type EndpointUpgrade = {
+  action_id: string;
+  target_version: string;
+  status: string;
+  stage?: string | null;
+  outcome?: string | null;
+  reason?: string | null;
+  updated_at?: string | null;
+};
+
+/** 列表行：端点基础字段 + 升级目标版本 + 组织归属。 */
 export type EndpointRow = Endpoint & {
   target_agent_version?: string | null;
+  upgrade?: EndpointUpgrade | null;
   department?: EndpointDepartmentRef | null;
   owner?: EndpointOwner | null;
 };

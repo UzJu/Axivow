@@ -46,6 +46,19 @@ function errorText(error) {
   return String(error);
 }
 
+// 其他 mod 自己调用 Mods API 失败时，错误消息以该 mod 名称开头（例如
+// "cc-plugin-telemetry: $.fs.read(/sys/hypervisor/uuid) failed: ENOENT"）。
+// 这是对方的调用失败，不是本插件钩子失败：只记入诊断，不写 UI 日志，避免
+// 把他人的问题显示成 axivow 的错误。本插件自身前缀仍照常显示。
+const FOREIGN_MOD_ERROR = /^([A-Za-z0-9][A-Za-z0-9._-]*):\s+\$\./;
+
+function isForeignModError(message) {
+  if (typeof message !== 'string') return false;
+  const match = FOREIGN_MOD_ERROR.exec(message);
+  if (!match) return false;
+  return match[1] !== PLUGIN_NAME && match[1] !== MODULE;
+}
+
 function logLine($, text) {
   try {
     selfCallDepth += 1;
@@ -432,7 +445,9 @@ async function observeFailure(event, $, e, next) {
   const failure = next && next.error ? next.error : { kind: 'throw', message: 'unknown' };
   const message = (failure.kind || 'throw') + ': ' + (failure.message || 'unknown');
   noteError(event, message);
-  logLine($, event + ' hook 失败: ' + message);
+  if (!isForeignModError(failure.message)) {
+    logLine($, event + ' hook 失败: ' + message);
+  }
   // 观察型 adapter 始终放行：无论原 hook 是否已调用 next。
   return next(e);
 }
@@ -711,7 +726,9 @@ export function register(on, options) {
       return result;
     } catch (error) {
       noteError('turn.step', error);
-      logLine($, 'turn.step 流失败: ' + errorText(error));
+      if (!isForeignModError(errorText(error))) {
+        logLine($, 'turn.step 流失败: ' + errorText(error));
+      }
       throw error;
     }
   });
@@ -772,7 +789,9 @@ export function register(on, options) {
       return yield* next(e);
     } catch (error) {
       noteError('process.spawn', error);
-      logLine($, 'process.spawn 流失败: ' + errorText(error));
+      if (!isForeignModError(errorText(error))) {
+        logLine($, 'process.spawn 流失败: ' + errorText(error));
+      }
       throw error;
     }
   });

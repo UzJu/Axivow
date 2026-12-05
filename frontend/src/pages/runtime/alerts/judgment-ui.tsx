@@ -1,4 +1,4 @@
-import { Tag, Tooltip, Typography } from 'antd';
+import { Flex, Tag, Tooltip, Typography } from 'antd';
 import type { ReactNode } from 'react';
 import type {
   AlertDetectionSource,
@@ -209,28 +209,31 @@ export function judgmentTooltip(
   const rationale =
     typeof forwardRationale === 'string' ? forwardRationale.trim() : '';
   return (
-    <div className="alert-judgment-tooltip">
-      <div>
-        <strong>{display.label}</strong>
-      </div>
-      <div>建议处置：{recommendedActionLabel(judgment.recommended_action)}</div>
+    <Flex vertical gap={2}>
+      <Typography.Text strong>{display.label}</Typography.Text>
+      <Typography.Text>
+        建议处置：{recommendedActionLabel(judgment.recommended_action)}
+      </Typography.Text>
       {rationale ? (
-        <div>
-          理由：
-          {clip(rationale)}
-        </div>
+        <Typography.Text>理由：{clip(rationale)}</Typography.Text>
       ) : null}
-      <div>
+      <Typography.Text>
         风险分 {judgment.risk_score}/100 · 置信度{' '}
         {formatConfidence(judgment.confidence)}
-      </div>
-      <div>研判时间：{formatAlertTime(judgment.created_at)}</div>
-      {display.errorCode ? <div>失败原因：{display.errorCode}</div> : null}
-      {judgment.stale ? (
-        <div>该研判早于最近一次命中，结论可能已过期。</div>
+      </Typography.Text>
+      <Typography.Text>
+        研判时间：{formatAlertTime(judgment.created_at)}
+      </Typography.Text>
+      {display.errorCode ? (
+        <Typography.Text>失败原因：{display.errorCode}</Typography.Text>
       ) : null}
-      <div>{display.note}</div>
-    </div>
+      {judgment.stale ? (
+        <Typography.Text>
+          该研判早于最近一次命中，结论可能已过期。
+        </Typography.Text>
+      ) : null}
+      <Typography.Text>{display.note}</Typography.Text>
+    </Flex>
   );
 }
 

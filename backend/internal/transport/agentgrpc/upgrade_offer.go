@@ -65,6 +65,16 @@ type rolloutOfferGuard interface {
 	GetRolloutTarget(ctx context.Context, orgID, rolloutID, endpointID string) (inventory.RolloutTarget, error)
 }
 
+// upgradeTargetVersion 返回 upgrade action 的目标版本。优先读创建时固化的
+// parameters.release_version；旧行动没有该参数时回退到 reason（早期版本把目标
+// 版本写在 reason，状态迁移会用新 reason 覆盖它）。
+func upgradeTargetVersion(a runtime.Action) string {
+	if v := strings.TrimSpace(a.Parameters["release_version"]); v != "" {
+		return v
+	}
+	return strings.TrimSpace(a.Reason)
+}
+
 // buildUpgradeOffer assembles and signs the offer for the endpoint's protocol
 // version. A non-empty withhold reason means the offer must not be sent: a
 // rollback (version downgrade) is only authorized by the v2 payload, so an

@@ -140,6 +140,9 @@ func ParseEgressPolicy(raw string) (EgressPolicy, error) {
 	if p.Rules == nil {
 		p.Rules = []EgressRuleSpec{}
 	}
+	// 旧修订可能仍带层级 observe。它从未落地任何规则，这里统一归并为 off
+	// 后再校验，避免历史文档因枚举收窄而无法解析或下发。
+	p = p.Normalize()
 	if err := p.Validate(); err != nil {
 		return EgressPolicy{}, err
 	}
@@ -209,7 +212,7 @@ func (e EgressEnforcement) Validate() error {
 		"config": e.Config, "dns": e.DNS, "ip_rules": e.IPRules, "proxy": e.Proxy,
 	} {
 		if !validLayerMode(value) {
-			return fmt.Errorf("egress.enforcement.%s 必须是 enforce、observe 或 off", name)
+			return fmt.Errorf("egress.enforcement.%s 必须是 enforce 或 off", name)
 		}
 	}
 	if e.FailMode != EgressFailHold && e.FailMode != EgressFailRevert {
@@ -321,6 +324,10 @@ func (p EgressPolicy) Clamp(mode Mode) EgressPolicy {
 // document is deterministic regardless of input order.
 func (p EgressPolicy) Normalize() EgressPolicy {
 	out := p
+	out.Enforcement.Config = normalizeLayerMode(p.Enforcement.Config)
+	out.Enforcement.DNS = normalizeLayerMode(p.Enforcement.DNS)
+	out.Enforcement.IPRules = normalizeLayerMode(p.Enforcement.IPRules)
+	out.Enforcement.Proxy = normalizeLayerMode(p.Enforcement.Proxy)
 	out.Rules = make([]EgressRuleSpec, len(p.Rules))
 	for i, rule := range p.Rules {
 		hosts := make([]string, 0, len(rule.Hosts))
@@ -366,7 +373,19 @@ func validEgressAction(value string) bool {
 }
 
 func validLayerMode(value string) bool {
-	return value == EgressEnforce || value == EgressObserve || value == EgressOff
+	// 层级只有“执行”与“关闭”。旧的层级 observe 从不安装规则（Agent 会显式
+	// 撤销），没有可保留的语义，由 Normalize 归并为 off。
+	return value == EgressEnforce || value == EgressOff
+}
+
+// normalizeLayerMode folds the removed layer-level "observe" into "off". The
+// agent already treated observe as "revert this layer", so folding keeps old
+// revisions parseable without changing what any endpoint does.
+func normalizeLayerMode(value string) string {
+	if value == EgressObserve {
+		return EgressOff
+	}
+	return value
 }
 
 // validateEgressHost accepts exact hostnames and a single leading "*." wildcard.

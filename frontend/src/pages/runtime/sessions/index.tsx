@@ -1,6 +1,6 @@
-import SessionBrowser from './SessionBrowser';
+import SessionWorkbench from './prototype/SessionWorkbench';
 
-/** Agent 会话浏览器入口；URL 中的 :id 深链也复用同一列表与工作区。 */
+/** Agent 会话入口：运行时安全 → Agent 会话（重设计原型，样例数据）。 */
 export default function RuntimeSessionsPage() {
-  return <SessionBrowser />;
+  return <SessionWorkbench />;
 }

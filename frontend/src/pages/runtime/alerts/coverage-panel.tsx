@@ -1,4 +1,4 @@
-import { Alert, Descriptions, Space, Tag, Typography } from 'antd';
+import { Alert, Descriptions, Flex, Space, Tag, Typography } from 'antd';
 import type { RuntimeJudgment } from '@/services/axivow/judgments';
 import { judgmentTriggerKindLabel } from '@/services/axivow/judgments';
 import { coverageStateColor, coverageStateLabel } from './judgment-ui';
@@ -296,49 +296,41 @@ export default function CoveragePanel({
         ]}
       />
       {Object.keys(view.visibility).length ? (
-        <div>
+        <Flex vertical gap={4}>
           <Typography.Text strong>内容可见性</Typography.Text>
-          <div style={{ marginTop: 8 }}>
-            <Space wrap>
-              {Object.entries(view.visibility).map(([key, value]) => (
-                <Tag
-                  key={key}
-                  color={
-                    String(value).includes('included') ? 'green' : 'default'
-                  }
-                >
-                  {key}: {String(value)}
-                </Tag>
-              ))}
-            </Space>
-          </div>
-        </div>
+          <Space wrap>
+            {Object.entries(view.visibility).map(([key, value]) => (
+              <Tag
+                key={key}
+                color={String(value).includes('included') ? 'green' : 'default'}
+              >
+                {key}: {String(value)}
+              </Tag>
+            ))}
+          </Space>
+        </Flex>
       ) : null}
       {view.missing.length ? (
-        <div>
+        <Flex vertical gap={4}>
           <Typography.Text strong>来源缺失</Typography.Text>
-          <div style={{ marginTop: 8 }}>
-            <Space wrap>
-              {view.missing.map((item) => (
-                <Tag key={item}>{item}</Tag>
-              ))}
-            </Space>
-          </div>
-        </div>
+          <Space wrap>
+            {view.missing.map((item) => (
+              <Tag key={item}>{item}</Tag>
+            ))}
+          </Space>
+        </Flex>
       ) : null}
       {view.modelMissing.length ? (
-        <div>
+        <Flex vertical gap={4}>
           <Typography.Text strong>模型自报缺口</Typography.Text>
-          <div style={{ marginTop: 8 }}>
-            <Space wrap>
-              {view.modelMissing.map((item) => (
-                <Tag key={item} color="orange">
-                  {item}
-                </Tag>
-              ))}
-            </Space>
-          </div>
-        </div>
+          <Space wrap>
+            {view.modelMissing.map((item) => (
+              <Tag key={item} color="orange">
+                {item}
+              </Tag>
+            ))}
+          </Space>
+        </Flex>
       ) : null}
     </Space>
   );

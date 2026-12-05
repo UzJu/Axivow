@@ -134,10 +134,10 @@ spec:
       processes: ["/usr/bin/curl"]     # 可选：仅代理层可归因
       reason: "未批准的模型中转站"
   enforcement:
-    config: enforce                  # enforce | observe | off
+    config: enforce                  # enforce | off（层级 observe 已移除，旧文档按 off 处理）
     dns: enforce
     ip_rules: enforce
-    proxy: observe
+    proxy: off
     fail_mode: hold                  # hold | revert（revert 为 fail-open，需显式确认）
 ```
 

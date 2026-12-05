@@ -16,14 +16,14 @@ export default function PoliciesPage() {
       dataIndex: 'name',
       render: (_, r) => <Link to={`/governance/policies/${r.id}`}>{r.name}</Link>,
     },
-    { title: '模式', dataIndex: 'mode', render: (_, r) => <Tag color={r.mode === 'block' ? 'red' : 'blue'}>{r.mode === 'block' ? 'Block' : 'Observe'}</Tag> },
+    { title: '模式', dataIndex: 'mode', render: (_, r) => <Tag color={r.mode === 'block' ? 'red' : 'blue'}>{r.mode === 'block' ? '拦截' : '观察'}</Tag> },
     { title: '状态', dataIndex: 'status', render: (_, r) => <Tag>{r.status}</Tag> },
     { title: '当前版本', dataIndex: 'current_revision', search: false },
   ];
 
   return (
     <ProTable<Policy>
-      headerTitle="策略 Observe/Block"
+      headerTitle="策略观察/拦截"
       actionRef={actionRef}
       rowKey="id"
       search={false}

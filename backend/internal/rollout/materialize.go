@@ -87,6 +87,9 @@ func (s *Service) materializeTarget(ctx context.Context, orgID string, r invento
 	parameters := map[string]string{
 		"rollout_id":        r.ID,
 		"rollout_target_id": target.ID,
+		// release_version keeps the target version stable even after a status
+		// transition overwrites the human-readable reason column.
+		"release_version": r.TargetVersion,
 	}
 	// 反向计划必须把 rollback="true" 传给投递层：只有携带该参数的 v2 offer
 	// 才被 Agent 的降级策略接受，普通 upgrade 仍拒绝降级。

@@ -455,17 +455,17 @@ pages/runtime/sessions/
 | 顶部操作 | `Segmented`、`Select`、`Button`、`Dropdown`、`Tooltip` | 会话/终端切换、时间范围、刷新/导出、更多操作、解释性提示 | `Segmented` 用 `options/value/onChange` |
 | 摘要 | `Statistic`、`Tag`、`Badge` | 会话总数/进行中/风险/缺口、状态徽标 | 近似值在 `title` 旁标“近似”，不要把 Tag 当唯一状态表达 |
 | 筛选 | `Input.Search`、`Select`、`Segmented`、`Tag` | 关键词、产品/状态/终端、快捷筛选、已选筛选 chip | 搜索防抖 300ms；`Input.Search` 的 `onSearch` 与 `allowClear` |
-| 会话列表 | `List`、`Pagination`、`Skeleton`、`Empty`、`Alert`、`Tooltip` | 富文本行、页码分页、首屏骨架、空态、上限/新会话提示、截断说明 | `List` 的 `pagination` 可关掉，底部单独放 `Pagination` |
+| 会话列表 | `List`、`Pagination`、`Skeleton`、`Empty`、`Typography`、`Tooltip` | 富文本行、页码分页、首屏骨架、空态、上限/新会话提示（辅助文字）、截断说明 | `List` 的 `pagination` 可关掉，底部单独放 `Pagination` |
 | 分页 | `Pagination` | 页码、上一页/下一页、每页条数、跳页 | `showTotal(total, range)`、`showSizeChanger`、`showQuickJumper`；窄屏用 `simple` |
 | 工作区 | `Tabs`、`Flex`、`Card` | 8 个一级视图、内容布局、内容面板 | `Tabs` 用 `items`；溢出默认收进 `more` 折叠菜单；分组分隔线需自定义 `renderTabBar` 或 tab 前置样式 |
-| 概览 | `Descriptions`、`Timeline`、`Statistic`、`Alert`、`Button`、`Tag` | 会话/画像字段、最近活动、风险分数、覆盖提示、跳转入口 | `Descriptions` 用 `items` + 响应式 `column` |
-| 对话 | `Typography`、`Collapse`、`Alert`、`Empty`、`Spin`、`Tag` | 消息正文、工具详情折叠、未采集/策略提示、空态、加载、状态 | 未采集正文用 `Alert` 或占位块，不伪造内容 |
-| 执行图 | 现有 React Flow `TraceCanvas`；`Button`、`Switch`、`Select`、`Dropdown`、`Tooltip`、`Tag`、`Alert`、`Empty` | 画布、适应画布、聚合开关、Run 选择、节点操作、状态、无画像降级 | 不新增图形库；沿用 `graph/` |
+| 概览 | `Descriptions`、`Timeline`、`Statistic`、`Typography`、`Button`、`Tag` | 会话/画像字段、最近活动、风险分数、覆盖提示（辅助文字）、跳转入口 | `Descriptions` 用 `items` + 响应式 `column` |
+| 对话 | `Typography`、`Collapse`、`Empty`、`Spin`、`Tag` | 消息正文、工具详情折叠、未采集/策略提示、空态、加载、状态 | 未采集正文用占位块或辅助文字，不伪造内容 |
+| 执行图 | 现有 React Flow `TraceCanvas`；`Button`、`Switch`、`Select`、`Dropdown`、`Tooltip`、`Tag`、`Empty` | 画布、适应画布、聚合开关、Run 选择、节点操作、状态、无画像降级 | 不新增图形库；沿用 `graph/` |
 | 瀑布 | 现有 `Waterfall`；`Tooltip`、`Tag` | 时间比例条、状态提示 | 保持现有派生数据与配色 |
 | 时间线 | `Timeline`、`Tag` | 事件摘要与状态 | `Timeline` 用 `items` |
 | 事件 | `Table`、`Tag`、`Typography`、`Tooltip` | 原始事件、字段、未知字段保留 | `Table` 用 `size="small"`、`scroll={{ x: ... }}`；不需要 `virtual` |
-| 策略 | `Table`、`Tag`、`Alert` | 动作、规则、控制点、执行状态 | 策略判定与实际执行分列表达 |
-| 覆盖 | `Table`、`Tag`、`Descriptions`、`Alert` | 事件矩阵、能力与信任、字段覆盖 | 表格放 `overflow-x:auto`；用 `Tag` 表达 supported/unknown/missing |
+| 策略 | `Table`、`Tag` | 动作、规则、控制点、执行状态 | 策略判定与实际执行分列表达 |
+| 覆盖 | `Table`、`Tag`、`Descriptions` | 事件矩阵、能力与信任、字段覆盖 | 表格放 `overflow-x:auto`；用 `Tag` 表达 supported/unknown/missing |
 | 上下文面板 | `Drawer`、`Tabs`、`Descriptions`、`Tag`、`Collapse`、`Empty`、`Button` | 窄屏抽屉、上下文/风险/检测/记忆、字段、空态 | `Drawer` 用 `destroyOnHidden`（`destroyOnClose` 已不推荐） |
 | 反馈 | `App.useApp()`、`Result`、`Skeleton`、`Spin` | message/modal、无权限/404、骨架、局部加载 | 用 `App` 上下文，避免静态 `message` 脱离主题/上下文 |
 | 空态/错误 | `Empty`、`Alert`、`Result` | 无会话、查询超限、快照失效、无权限 | `Alert` 用 `title`（`message` 已废弃） |

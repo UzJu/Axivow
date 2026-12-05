@@ -1,8 +1,19 @@
 import { ReloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
 import { useModel, useSearchParams } from '@umijs/max';
-import { Alert, Button, Input, Select, Space } from 'antd';
+import {
+  Alert,
+  Button,
+  Card,
+  Col,
+  Input,
+  Row,
+  Select,
+  Space,
+  Statistic,
+  Typography,
+} from 'antd';
 import { useCallback, useState } from 'react';
-import { SectionCard, StatStrip } from '@/components/SecurityPage';
+import { SectionCard } from '@/components/SecurityPage';
 import DetectionFindings, {
   type DetectionFindingsFilters,
   type DetectionFindingsSummary,
@@ -158,8 +169,8 @@ export default function RuntimeDetectionFindingsView({
 
   return (
     <>
-      <StatStrip
-        items={[
+      <Row gutter={[12, 12]}>
+        {[
           {
             key: 'total',
             label: '筛选结果 · 结论总数',
@@ -173,11 +184,13 @@ export default function RuntimeDetectionFindingsView({
             key: 'malicious',
             label: '已加载 · 恶意',
             value: canRead ? malicious : '—',
+            note: undefined,
           },
           {
             key: 'review',
             label: '已加载 · 待复核',
             value: canRead ? needsReview : '—',
+            note: undefined,
           },
           {
             key: 'coverage',
@@ -185,8 +198,27 @@ export default function RuntimeDetectionFindingsView({
             value: canRead ? incompleteCoverage : '—',
             note: '覆盖不足时结论不能当作安全通过',
           },
-        ]}
-      />
+        ].map((item) => (
+          <Col key={item.key} xs={24} sm={12} xl={6}>
+            <Card
+              size="small"
+              variant="outlined"
+              styles={{ body: { padding: 16 } }}
+            >
+              <Statistic
+                title={item.label}
+                value={item.value}
+                styles={{ content: { fontSize: 22 } }}
+              />
+              {item.note ? (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {item.note}
+                </Typography.Text>
+              ) : null}
+            </Card>
+          </Col>
+        ))}
+      </Row>
 
       {!canRead ? (
         <Alert

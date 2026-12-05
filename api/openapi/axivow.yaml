@@ -2003,6 +2003,52 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /model-endpoints/addresses/evidence:
+    get:
+      operationId: listModelAddressEvidence
+      summary: Per-terminal egress evidence for one host:port
+      description: >-
+        Returns one page of the newest egress row per terminal for one address
+        authority, plus whole-authority aggregates. A terminal is
+        (endpoint_id, agent_product); one terminal can report several canonical
+        URLs, but only its newest row is returned and counted. The aggregates
+        always describe every terminal, not just the page.
+      tags: [assets]
+      x-permission: assets:read
+      parameters:
+        - name: host
+          in: query
+          required: true
+          schema: { type: string }
+          description: Hostname exactly as it appears in host:port, without a scheme or path.
+        - name: port
+          in: query
+          required: true
+          schema: { type: integer, minimum: 1, maximum: 65535 }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Per-terminal egress evidence
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelAddressEvidence'
+        '400':
+          description: Invalid host or port
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503':
+          description: Egress state storage is not available
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /model-endpoints/egress-summary:
     get:
       operationId: getModelEgressSummary
@@ -7741,10 +7787,10 @@ components:
       type: object
       required: [config, dns, ip_rules, proxy, fail_mode]
       properties:
-        config: { type: string, enum: [enforce, observe, off] }
-        dns: { type: string, enum: [enforce, observe, off] }
-        ip_rules: { type: string, enum: [enforce, observe, off] }
-        proxy: { type: string, enum: [enforce, observe, off] }
+        config: { type: string, enum: [enforce, off] }
+        dns: { type: string, enum: [enforce, off] }
+        ip_rules: { type: string, enum: [enforce, off] }
+        proxy: { type: string, enum: [enforce, off] }
         fail_mode:
           type: string
           enum: [hold, revert]
@@ -7764,18 +7810,44 @@ components:
 
     EgressPolicyConfig:
       type: object
-      required: [policy_name, revision, status, mode, policy, yaml]
+      required: [policy_name, revision, published_revision, status, mode, policy, yaml]
       properties:
         policy_id: { type: string }
         policy_name: { type: string }
-        revision: { type: integer }
+        revision:
+          type: integer
+          description: Latest organization revision; may be an unpublished draft.
         hash: { type: string }
         status: { type: string }
         mode: { type: string, enum: [observe, block] }
+        published_revision:
+          type: integer
+          description: >-
+            Revision agents currently receive. 0 means this policy has never
+            been published.
+        published:
+          $ref: '#/components/schemas/EgressPublishedPolicy'
         policy: { $ref: '#/components/schemas/EgressPolicy' }
         yaml:
           type: string
           description: Canonical document the console edits.
+
+    EgressPublishedPolicy:
+      type: object
+      required: [revision, hash, status, mode, policy, yaml]
+      description: >-
+        The policy document behind published_revision. Omitted when the policy
+        has never been published. The console diffs and labels publish changes
+        against this document.
+      properties:
+        revision: { type: integer }
+        hash: { type: string }
+        status:
+          type: string
+          enum: [observe_published, block_published]
+        mode: { type: string, enum: [observe, block] }
+        policy: { $ref: '#/components/schemas/EgressPolicy' }
+        yaml: { type: string }
 
     EgressPolicySaveRequest:
       type: object
@@ -7955,6 +8027,101 @@ components:
           items: { type: string }
         observed_state: { type: string }
         observed_at: { type: string, format: date-time }
+
+    ModelAddressEvidence:
+      type: object
+      required:
+        - host
+        - port
+        - page
+        - limit
+        - endpoint_count
+        - row_count
+        - delivery
+        - execution
+        - policy_versions
+        - items
+      properties:
+        host: { type: string }
+        port: { type: integer }
+        page: { type: integer }
+        limit: { type: integer }
+        endpoint_count:
+          type: integer
+          description: >-
+            Distinct terminals behind the authority across every page, not the
+            number of items in this response.
+        row_count:
+          type: integer
+          description: >-
+            Raw egress rows before per-terminal deduplication; one terminal
+            can contribute several URL paths.
+        delivery:
+          $ref: '#/components/schemas/ModelEgressDeliveryCounts'
+        execution:
+          $ref: '#/components/schemas/ModelEgressExecutionCounts'
+        policy_versions:
+          type: array
+          items: { $ref: '#/components/schemas/ModelEgressVersionCount' }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ModelAddressEndpointEvidence' }
+
+    ModelEgressDeliveryCounts:
+      type: object
+      required: [delivered, withheld, not_applicable, unknown]
+      description: Distinct-terminal counts by agent-reported delivery state.
+      properties:
+        delivered: { type: integer }
+        withheld: { type: integer }
+        not_applicable: { type: integer }
+        unknown: { type: integer }
+
+    ModelEgressExecutionCounts:
+      type: object
+      required: [blocked, unenforced, observe, allowed, no_evidence]
+      description: >-
+        Distinct-terminal counts of observed execution evidence. no_evidence
+        includes withheld terminals; it is not a security verdict.
+      properties:
+        blocked: { type: integer }
+        unenforced: { type: integer }
+        observe: { type: integer }
+        allowed: { type: integer }
+        no_evidence: { type: integer }
+
+    ModelEgressVersionCount:
+      type: object
+      required: [version, count]
+      properties:
+        version: { type: string }
+        count: { type: integer }
+
+    ModelAddressEndpointEvidence:
+      allOf:
+        - $ref: '#/components/schemas/ModelEgressState'
+        - type: object
+          properties:
+            endpoint_hostname:
+              type: string
+              description: Empty when the endpoint no longer exists in inventory.
+            endpoint_os: { type: string }
+            endpoint_status:
+              type: string
+              enum:
+                - registered
+                - online
+                - offline
+                - degraded
+                - upgrade_pending
+                - upgrading
+                - upgrade_failed
+                - rollback
+                - revoked
+                - uninstalling
+            installation_id: { type: string }
+            agent_version: { type: string }
+            last_seen_at: { type: string, format: date-time }
 
     EndpointAddressClass:
       type: string
@@ -9757,6 +9924,28 @@ components:
             Whether the Agent uploads a truncated (max 512 bytes) plaintext
             sample for matched sensitive fields. Stored in the policy YAML;
             save and publish for the change to reach the endpoint.
+        published:
+          type: object
+          description: |
+            Latest published `sensitive_data` revision: the configuration the
+            Agent bundle and AI Gateway actually use. The top-level fields are
+            the current (possibly unpublished) draft revision. Omitted when no
+            revision has been published or the published revision cannot be
+            parsed by the current server.
+          required: [revision, mode, status, detectors, rules, capture_original]
+          properties:
+            revision: { type: integer }
+            mode: { $ref: '#/components/schemas/PolicyMode' }
+            status:
+              type: string
+              enum: [observe_published, block_published]
+            detectors:
+              type: array
+              items: { $ref: '#/components/schemas/DlpDetector' }
+            rules:
+              type: array
+              items: { $ref: '#/components/schemas/DlpRule' }
+            capture_original: { type: boolean }
 
     SensitiveProtectionSaveRequest:
       type: object

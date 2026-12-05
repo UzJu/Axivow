@@ -40,6 +40,28 @@ func TestParseEgressPolicy(t *testing.T) {
 	}
 }
 
+// 层级 observe 已从模型中移除：旧修订必须仍可解析，但统一归并为 off。
+func TestLegacyLayerObserveNormalizesToOff(t *testing.T) {
+	p, err := ParseEgressPolicy(validEgressYAML)
+	if err != nil {
+		t.Fatalf("旧修订的层级 observe 必须仍可解析: %v", err)
+	}
+	if p.Enforcement.Proxy != EgressOff {
+		t.Fatalf("proxy = %q，期望 observe 归并为 off", p.Enforcement.Proxy)
+	}
+	if p.Enforcement.DNS != EgressEnforce {
+		t.Fatalf("dns = %q，未规范化的层不应被改写", p.Enforcement.DNS)
+	}
+}
+
+func TestLayerObserveRejectedWithoutNormalize(t *testing.T) {
+	p := DefaultEgressPolicy()
+	p.Enforcement.Proxy = EgressObserve
+	if err := p.Validate(); err == nil {
+		t.Fatal("层级 observe 已移除，未规范化的文档必须校验失败")
+	}
+}
+
 func TestParseEgressPolicyRejectsUnknownField(t *testing.T) {
 	bad := strings.Replace(validEgressYAML, "  revision: \"3\"", "  revision: \"3\"\n  bogus: true", 1)
 	if _, err := ParseEgressPolicy(bad); err == nil {

@@ -102,7 +102,7 @@ export default function PolicyDetailPage() {
       const updated = await publishPolicy(id, mode, revision.hash);
       setPolicy(updated);
       message.success(
-        mode === 'block' ? '已发布 Block 策略' : '已发布 Observe 策略',
+        mode === 'block' ? '已发布拦截策略' : '已发布观察策略',
       );
     } catch (err) {
       message.error(err instanceof Error ? err.message : '发布失败');
@@ -138,7 +138,7 @@ export default function PolicyDetailPage() {
           subtitle={
             <Space size={8}>
               <Tag color={policy.mode === 'block' ? 'red' : 'blue'}>
-                {policy.mode === 'block' ? 'Block' : 'Observe'}
+                {policy.mode === 'block' ? '拦截' : '观察'}
               </Tag>
               <Tag color={statusColor[policy.status] ?? 'default'}>
                 {policy.status}
@@ -157,7 +157,7 @@ export default function PolicyDetailPage() {
               dataIndex: 'mode',
               render: (_, r) => (
                 <Tag color={r.mode === 'block' ? 'red' : 'blue'}>
-                  {r.mode === 'block' ? 'Block' : 'Observe'}
+                  {r.mode === 'block' ? '拦截' : '观察'}
                 </Tag>
               ),
             },
@@ -172,7 +172,7 @@ export default function PolicyDetailPage() {
           ]}
         />
         <Typography.Paragraph type="secondary" style={{ marginTop: 12 }}>
-          Observe 只记录不改变行为；Block
+          观察只记录、不改变行为；拦截
           仅在客户端实际支持的同步控制点执行。发布后 Agent
           需确认并应用，未确认不显示为已生效。
         </Typography.Paragraph>
@@ -212,7 +212,7 @@ export default function PolicyDetailPage() {
             loading={busy}
             disabled={!canPublishObserve}
           >
-            发布 Observe
+            发布观察
           </Button>
           <Button
             danger
@@ -220,7 +220,7 @@ export default function PolicyDetailPage() {
             loading={busy}
             disabled={!canPublishBlock}
           >
-            发布 Block
+            发布拦截
           </Button>
           {canRollback && (
             <>

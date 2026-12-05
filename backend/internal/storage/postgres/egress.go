@@ -114,18 +114,163 @@ func (s *Store) ListModelEgressByKeys(ctx context.Context, orgID string, keys []
 	if len(keys) > maxEgressKeysPerQuery {
 		keys = keys[:maxEgressKeysPerQuery]
 	}
+	return s.queryModelEgress(ctx, orgID, `address_key = ANY($2)`, keys)
+}
+
+// egressAuthorityLatest selects each terminal's newest row for one authority.
+// A terminal is (endpoint_id, agent_product); URL paths collapse to the newest
+// report so aggregates and paging count terminals, not rows.
+const egressAuthorityLatest = `WITH latest AS (
+	SELECT DISTINCT ON (endpoint_id, agent_product)
+		endpoint_id, agent_product, address_key, host, port,
+		policy_version, policy_revision, policy_source, delivery_state,
+		expectation, effective_action, enforcement, observed, drift,
+		snapshot_seq, observed_at,
+		EXISTS (
+			SELECT 1 FROM jsonb_array_elements(enforcement) layer
+			WHERE layer->>'state' IN ('applied', 'partial')
+		) AS applied
+	FROM model_endpoint_egress
+	WHERE organization_id = $1 AND host = $2 AND port = $3
+	ORDER BY endpoint_id, agent_product, observed_at DESC, address_key
+)`
+
+// PageModelEgressByAuthority pages one authority's newest row per terminal
+// and computes whole-authority aggregates, so a console never mistakes a page
+// for the full terminal set.
+func (s *Store) PageModelEgressByAuthority(ctx context.Context, orgID, host string, port, offset, limit int) ([]inventory.ModelEgressRecord, inventory.ModelEgressAuthorityAggregate, error) {
+	var aggregate inventory.ModelEgressAuthorityAggregate
+	rows, err := s.pool.Query(ctx, egressAuthorityLatest+`
+SELECT endpoint_id, agent_product, address_key, host, port,
+	policy_version, policy_revision, policy_source, delivery_state,
+	expectation, effective_action, enforcement, observed, drift,
+	snapshot_seq, observed_at
+FROM latest
+ORDER BY observed_at DESC, endpoint_id, agent_product
+LIMIT $4 OFFSET $5`, orgID, host, port, limit, offset)
+	if err != nil {
+		return nil, aggregate, fmt.Errorf("查询模型地址终端证据: %w", err)
+	}
+	items := make([]inventory.ModelEgressRecord, 0, limit)
+	for rows.Next() {
+		var rec inventory.ModelEgressRecord
+		if err := rows.Scan(
+			&rec.EndpointID, &rec.AgentProduct, &rec.AddressKey, &rec.Host, &rec.Port,
+			&rec.PolicyVersion, &rec.PolicyRevision, &rec.PolicySource, &rec.DeliveryState,
+			&rec.Expectation, &rec.EffectiveAction, &rec.Enforcement, &rec.Observed, &rec.Drift,
+			&rec.SnapshotSeq, &rec.ObservedAt,
+		); err != nil {
+			rows.Close()
+			return nil, aggregate, fmt.Errorf("读取模型地址终端证据: %w", err)
+		}
+		items = append(items, rec)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, aggregate, err
+	}
+	rows.Close()
+
+	countRows, err := s.pool.Query(ctx, egressAuthorityLatest+`
+SELECT delivery_state,
+	CASE
+		WHEN delivery_state = 'withheld' THEN 'no_evidence'
+		WHEN expectation = 'block' OR effective_action = 'block'
+			THEN CASE WHEN applied THEN 'blocked' ELSE 'unenforced' END
+		WHEN expectation = 'observe' THEN 'observe'
+		WHEN expectation = 'allow' THEN 'allowed'
+		ELSE 'no_evidence'
+	END AS execution,
+	count(*)
+FROM latest
+GROUP BY delivery_state, execution`, orgID, host, port)
+	if err != nil {
+		return nil, aggregate, fmt.Errorf("汇总模型地址终端证据: %w", err)
+	}
+	for countRows.Next() {
+		var delivery, execution string
+		var count int
+		if err := countRows.Scan(&delivery, &execution, &count); err != nil {
+			countRows.Close()
+			return nil, aggregate, fmt.Errorf("读取模型地址终端汇总: %w", err)
+		}
+		aggregate.EndpointCount += count
+		switch delivery {
+		case "delivered":
+			aggregate.Delivery.Delivered += count
+		case "withheld":
+			aggregate.Delivery.Withheld += count
+		case "not_applicable":
+			aggregate.Delivery.NotApplicable += count
+		default:
+			aggregate.Delivery.Unknown += count
+		}
+		switch execution {
+		case "blocked":
+			aggregate.Execution.Blocked += count
+		case "unenforced":
+			aggregate.Execution.Unenforced += count
+		case "observe":
+			aggregate.Execution.Observe += count
+		case "allowed":
+			aggregate.Execution.Allowed += count
+		default:
+			aggregate.Execution.NoEvidence += count
+		}
+	}
+	if err := countRows.Err(); err != nil {
+		countRows.Close()
+		return nil, aggregate, err
+	}
+	countRows.Close()
+
+	versionRows, err := s.pool.Query(ctx, egressAuthorityLatest+`
+SELECT COALESCE(NULLIF(policy_version, ''), NULLIF(policy_revision, ''), '') AS version,
+	count(*)
+FROM latest
+GROUP BY version
+ORDER BY count(*) DESC, version`, orgID, host, port)
+	if err != nil {
+		return nil, aggregate, fmt.Errorf("汇总终端策略版本: %w", err)
+	}
+	for versionRows.Next() {
+		var item inventory.ModelEgressVersionCount
+		if err := versionRows.Scan(&item.Version, &item.Count); err != nil {
+			versionRows.Close()
+			return nil, aggregate, fmt.Errorf("读取终端策略版本: %w", err)
+		}
+		aggregate.PolicyVersions = append(aggregate.PolicyVersions, item)
+	}
+	if err := versionRows.Err(); err != nil {
+		versionRows.Close()
+		return nil, aggregate, err
+	}
+	versionRows.Close()
+
+	if err := s.pool.QueryRow(ctx, `
+SELECT count(*) FROM model_endpoint_egress
+WHERE organization_id = $1 AND host = $2 AND port = $3`,
+		orgID, host, port).Scan(&aggregate.RowCount); err != nil {
+		return nil, aggregate, fmt.Errorf("统计模型地址证据行数: %w", err)
+	}
+	return items, aggregate, nil
+}
+
+func (s *Store) queryModelEgress(ctx context.Context, orgID, condition string, args ...any) ([]inventory.ModelEgressRecord, error) {
+	queryArgs := append([]any{orgID}, args...)
 	rows, err := s.pool.Query(ctx, `
 SELECT endpoint_id, agent_product, address_key, host, port,
        policy_version, policy_revision, policy_source, delivery_state,
        expectation, effective_action, enforcement, observed, drift,
        snapshot_seq, observed_at
 FROM model_endpoint_egress
-WHERE organization_id = $1 AND address_key = ANY($2)`, orgID, keys)
+WHERE organization_id = $1 AND `+condition+`
+ORDER BY observed_at DESC, endpoint_id ASC`, queryArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("查询模型地址出口状态: %w", err)
 	}
 	defer rows.Close()
-	out := make([]inventory.ModelEgressRecord, 0, len(keys))
+	out := make([]inventory.ModelEgressRecord, 0, 16)
 	for rows.Next() {
 		var rec inventory.ModelEgressRecord
 		if err := rows.Scan(

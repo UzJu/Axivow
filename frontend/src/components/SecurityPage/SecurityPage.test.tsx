@@ -13,13 +13,19 @@ describe('PageHeading', () => {
         subtitle="从电脑终端追踪 AI Agent"
       />,
     );
-    await expect.element(page.getByRole('heading', { level: 1 })).toHaveTextContent('终端资产');
-    await expect.element(page.getByText('从电脑终端追踪 AI Agent')).toBeVisible();
+    await expect
+      .element(page.getByRole('heading', { level: 1 }))
+      .toHaveTextContent('终端资产');
+    await expect
+      .element(page.getByText('从电脑终端追踪 AI Agent'))
+      .toBeVisible();
     await expect.element(page.getByTestId('heading-icon')).toBeVisible();
   });
 
   it('omits the aside when neither meta nor actions are given', async () => {
-    const { container } = await render(<PageHeading icon={<span>i</span>} title="无附加区" />);
+    const { container } = await render(
+      <PageHeading icon={<span>i</span>} title="无附加区" />,
+    );
     expect(container.querySelectorAll('header')).toHaveLength(1);
     expect(container.querySelector('header')?.children).toHaveLength(1);
   });
@@ -44,7 +50,9 @@ describe('PageHeading', () => {
   });
 
   it('does not wrap the heading in a page container', async () => {
-    const { container } = await render(<PageHeading icon={<span>i</span>} title="仅页头" />);
+    const { container } = await render(
+      <PageHeading icon={<span>i</span>} title="仅页头" />,
+    );
     expect(container.querySelectorAll('header')).toHaveLength(1);
     // PageHeading 直接输出 header，不再套一层页面容器。
     expect(container.firstElementChild?.tagName).toBe('HEADER');
@@ -59,7 +67,9 @@ describe('SecurityPage', () => {
       </SecurityPage>,
     );
     expect(container.querySelectorAll('header')).toHaveLength(1);
-    await expect.element(page.getByRole('heading', { level: 1 })).toHaveTextContent('审计');
+    await expect
+      .element(page.getByRole('heading', { level: 1 }))
+      .toHaveTextContent('审计');
     await expect.element(page.getByTestId('page-body')).toBeVisible();
   });
 

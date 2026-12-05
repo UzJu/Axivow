@@ -596,7 +596,7 @@ func (s *Server) deliverPending(ctx context.Context, out *sendQueue, inst invent
 				}
 				releasesLoaded = true
 			}
-			release, ok := inventory.FindRelease(releases, a.Reason, osName, arch)
+			release, ok := inventory.FindRelease(releases, upgradeTargetVersion(a), osName, arch)
 			if !ok {
 				continue
 			}

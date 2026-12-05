@@ -1,6 +1,7 @@
 package httptransport
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -94,20 +95,56 @@ func (s *server) handleCreateUpgradeJob(w http.ResponseWriter, r *http.Request) 
 		ttl = defaultUpgradeActionTTL
 	}
 	expiresAt := time.Now().UTC().Add(ttl)
-	action, err := s.runtime.CreateAction(r.Context(), p.User.OrganizationID, runtime.Action{
-		Type:           "upgrade",
-		TargetType:     "endpoint",
-		TargetID:       endpointID,
-		Status:         runtime.ActionRequested,
-		Reason:         req.ReleaseVersion,
-		IdempotencyKey: "upgrade-" + endpointID + "-" + req.ReleaseVersion,
-		ExpiresAt:      &expiresAt,
-	})
+	key := "upgrade-" + endpointID + "-" + req.ReleaseVersion
+	action, err := s.createUpgradeAction(r.Context(), p.User.OrganizationID, endpointID, req.ReleaseVersion, key, expiresAt)
 	if err != nil {
 		writeError(w, r, http.StatusConflict, "duplicate_action", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusAccepted, action)
+}
+
+// createUpgradeAction creates the upgrade action under its version-scoped
+// idempotency key. A duplicate submission is only acceptable when the existing
+// attempt already reached a terminal state (failed, rolled back, expired,
+// cancelled): such an attempt must not block a retry, so the retry gets a
+// unique key. A still-running attempt returns a conflict describing its state.
+func (s *server) createUpgradeAction(ctx context.Context, orgID, endpointID, version, key string, expiresAt time.Time) (runtime.Action, error) {
+	action := runtime.Action{
+		Type:           "upgrade",
+		TargetType:     "endpoint",
+		TargetID:       endpointID,
+		Status:         runtime.ActionRequested,
+		Reason:         version,
+		IdempotencyKey: key,
+		Parameters:     map[string]string{"release_version": version},
+		ExpiresAt:      &expiresAt,
+	}
+	created, err := s.runtime.CreateAction(ctx, orgID, action)
+	if err == nil {
+		return created, nil
+	}
+	existing, lookupErr := s.runtime.ActionByIdempotencyKey(ctx, orgID, key)
+	if lookupErr != nil {
+		return runtime.Action{}, err
+	}
+	if !upgradeRetryableStatus(existing.Status) {
+		return runtime.Action{}, fmt.Errorf("该端点已有进行中的升级任务（状态 %s），请等待其结束", existing.Status)
+	}
+	action.IdempotencyKey = fmt.Sprintf("%s-retry-%d", key, time.Now().UnixNano())
+	return s.runtime.CreateAction(ctx, orgID, action)
+}
+
+// upgradeRetryableStatus reports whether an upgrade attempt is finished, so a
+// new attempt may be created instead of colliding with its idempotency key.
+func upgradeRetryableStatus(status runtime.ActionStatus) bool {
+	switch runtime.CanonicalActionStatus(status) {
+	case runtime.ActionSucceeded, runtime.ActionFailed, runtime.ActionRolledBack,
+		runtime.ActionExpired, runtime.ActionCancelled, runtime.ActionUnsupported:
+		return true
+	default:
+		return false
+	}
 }
 
 // evaluateEndpointUpgrade 是无副作用的人工升级门禁，与 plans 的
