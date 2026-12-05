@@ -672,11 +672,22 @@ func (s *Store) Handler(sig Signer) http.Handler {
 				reason = "signing_key_missing"
 			case errors.Is(err, ErrNonNumericRevisionVersion):
 				reason = "revision_version_invalid"
+			case errors.Is(err, ErrBlockRequiresStrictStreaming):
+				reason = "block_requires_strict_streaming"
 			}
 			ev.Decision = "deny"
 			s.recordControlAudit(r.Context(), ControlAuditEvent{Event: ev, Outcome: ControlOutcomeDenied, Reason: reason})
 			if errors.Is(err, ErrSigningKeyMissing) {
 				writeJSON(w, 400, map[string]string{"error": "signing_key_missing"})
+				return
+			}
+			if errors.Is(err, ErrBlockRequiresStrictStreaming) {
+				// The operator can fix this from the route editor; return the
+				// actionable constraint instead of a generic publish failure.
+				writeJSON(w, http.StatusConflict, map[string]string{
+					"error":   "block_requires_strict_streaming",
+					"message": err.Error(),
+				})
 				return
 			}
 			// The revision is only published once it is persisted; a store
@@ -1068,6 +1079,13 @@ func (s *Store) Handler(sig Signer) http.Handler {
 func (s *Store) publishRevision(ctx context.Context, sig Signer) (Revision, error) {
 	if sig == nil {
 		return Revision{}, ErrSigningKeyMissing
+	}
+	// Every bundle publish signs the current platform DLP policy. Without this
+	// refresh, a key create/disable that auto-publishes right after a policy
+	// change would re-sign the rules loaded at startup and could clear the
+	// pending-change flag while shipping a stale policy to the data plane.
+	if err := s.reloadPolicy(ctx, policyReloadQuiet); err != nil {
+		return Revision{}, fmt.Errorf("refresh policy: %w", err)
 	}
 	// A restarted process must resume from the persisted version instead of
 	// reusing labels the data plane may have already cached via ETag.

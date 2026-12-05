@@ -3,6 +3,7 @@ package httptransport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -113,6 +114,55 @@ func (f *fakeSensitivePolicyStore) PublishedSensitivePolicy(_ context.Context, _
 		return "", "", false, nil
 	}
 	return f.publishedYAML, f.publishedVersion, true, nil
+}
+
+func (f *fakeSensitivePolicyStore) PublishRevision(_ context.Context, _ string, policyID string, _ int, mode policy.Mode) (policy.Policy, error) {
+	pol := f.pol
+	pol.ID = policyID
+	pol.Mode = mode
+	if mode == policy.ModeBlock {
+		pol.Status = policy.StatusBlockPublished
+	} else {
+		pol.Status = policy.StatusObservePublished
+	}
+	return pol, nil
+}
+
+// TestPublishSensitiveProtectionSyncsGatewayPolicy 证明敏感策略发布后会把当前
+// 规则同步进 Gateway 控制面，使控制台能显示待发布的签名 Bundle。同步失败不能
+// 让已经提交的策略发布返回错误。
+func TestPublishSensitiveProtectionSyncsGatewayPolicy(t *testing.T) {
+	store := &fakeSensitivePolicyStore{
+		pol: policy.Policy{
+			ID: "p1", Name: "敏感信息防护", Category: policy.CategorySensitiveData,
+			Mode: policy.ModeObserve, CurrentRevision: 1,
+		},
+		revisions: map[int]policy.Revision{
+			1: {Revision: 1, PolicyYAML: sensitiveRuleYAML(dlp.ModeObserve, "")},
+		},
+	}
+	synced := 0
+	s := &server{policies: store, gatewayPolicySync: func(context.Context) error {
+		synced++
+		return nil
+	}}
+	rec := httptest.NewRecorder()
+	s.handlePublishSensitiveProtection(rec, sensitiveProtectionRequest(http.MethodPost, `{"mode":"observe"}`))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("发布敏感策略 status = %d，期望 202: %s", rec.Code, rec.Body.String())
+	}
+	if synced != 1 {
+		t.Fatalf("Gateway 策略同步次数 = %d，期望 1", synced)
+	}
+
+	s.gatewayPolicySync = func(context.Context) error {
+		return errors.New("policy source unavailable")
+	}
+	rec = httptest.NewRecorder()
+	s.handlePublishSensitiveProtection(rec, sensitiveProtectionRequest(http.MethodPost, `{"mode":"observe"}`))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("Gateway 同步失败时敏感策略发布 status = %d，期望 202: %s", rec.Code, rec.Body.String())
+	}
 }
 
 func sensitiveProtectionRequest(method, body string) *http.Request {

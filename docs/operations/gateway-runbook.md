@@ -268,7 +268,7 @@ openssl pkey -in deployments/docker/secrets/policy-signing-key.pem -pubout \
 ```
 
 4. `secrets.keyHMACFile` 必须指向与 Backend `policy_signing.key_file` 内容相同的文件（同一份密钥材料用于虚拟 Key 的 HMAC 校验）；不一致会导致所有虚拟 Key 校验失败。网关启动时校验该文件可读、权限 0600、非空，并在为 PEM ed25519 私钥时校对其公钥与 `bundlePublicKeyFile` 一致；任一项不满足即启动失败。
-5. 在控制台发布策略后，网关在 `pollInterval` 内拉取 `/api/v1/gateway/bundles`；响应带 `ETag` 与 `X-Axivow-Signature`，网关校验签名后才应用。
+5. 修改并发布敏感信息防护策略后，Backend 只刷新网关规则快照并把控制台标记为「有未发布变更」；网关仍使用上一版签名 Bundle。必须在「AI Gateway → 模型与路由」发布一次，网关才会在 `pollInterval` 内拉取 `/api/v1/gateway/bundles`；响应带 `ETag` 与 `X-Axivow-Signature`，网关校验签名后才应用。Key 创建/禁用触发的自动发布同样会先刷新策略快照再签名。
 
 ### 服务令牌 scope
 

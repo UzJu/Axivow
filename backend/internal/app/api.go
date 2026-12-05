@@ -430,6 +430,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 
 	handler := httptransport.NewRouter(httptransport.Options{
 		GatewayAdmin:               gatewayAdmin,
+		GatewayPolicySync:          gwStore.SyncPolicy,
 		SandboxConfigured:          cfg.Sandbox.URL != "",
 		ModelManager:               modelManager,
 		ModelTests:                 store,
