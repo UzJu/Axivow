@@ -244,6 +244,16 @@
     if (!document.body) {
       return 'pending';
     }
+
+    // 样式始终注入：src/loading.tsx 在登录成功等过渡中复用同一套 .axv-boot 视觉，
+    // 即使本次跳过启动占位（应用已渲染）也要保证样式存在。
+    if (!document.getElementById(STYLE_ID)) {
+      const style = document.createElement('style');
+      style.id = STYLE_ID;
+      style.textContent = STYLE;
+      document.head.appendChild(style);
+    }
+
     if (document.getElementById(BOOT_ID)) {
       return 'done';
     }
@@ -251,13 +261,6 @@
     const root = document.querySelector('#root');
     if (root && root.innerHTML !== '') {
       return 'done';
-    }
-
-    if (!document.getElementById(STYLE_ID)) {
-      const style = document.createElement('style');
-      style.id = STYLE_ID;
-      style.textContent = STYLE;
-      document.head.appendChild(style);
     }
 
     const boot = document.createElement('div');
