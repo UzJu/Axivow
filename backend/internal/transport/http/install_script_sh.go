@@ -459,8 +459,9 @@ RuntimeDirectory=axivow
 RuntimeDirectoryMode=0755
 # Optional or possibly missing paths must use the "-" prefix: systemd ignores missing
 # entries instead of refusing to start with 226/NAMESPACE. The installer creates
-# /var/lib/axivow, /etc/axivow and $INSTALL_DIR; /etc/hosts is provided by the system.
-ReadWritePaths=/var/lib/axivow /etc/axivow /etc/hosts -/etc/resolv.conf -/etc/systemd/resolved.conf.d $INSTALL_DIR
+# /var/lib/axivow, /etc/axivow and $INSTALL_DIR; /etc/codex only exists when Codex system
+# hooks are installed; /etc/hosts is provided by the system.
+ReadWritePaths=/var/lib/axivow /etc/axivow /etc/hosts -/etc/resolv.conf -/etc/systemd/resolved.conf.d -/etc/codex $INSTALL_DIR
 MemoryMax=1G
 
 [Install]
@@ -479,6 +480,14 @@ UNIT
     say "Error: axivow-agent.service is not active; run systemctl status axivow-agent for details."
   fi
 fi
+
+# System-managed Codex hooks (integrations.codex.scope=system) are loaded by
+# Codex as managed and need no per-user TUI trust, including 'codex exec'.
+# system-install exits 0 when scope is not system and never touches user-level
+# hooks; a failure only warns because the Agent itself is installed.
+say "==> Configuring system-managed Codex hooks"
+"$INSTALL_DIR/axivow-agent" system-install --config /etc/axivow/agent.yaml || \
+  say "Warning: system-managed Codex hooks were not installed; set integrations.codex.scope=system and run $INSTALL_DIR/axivow-agent system-install --config /etc/axivow/agent.yaml"
 
 # Resolve the real user who invoked sudo. Under sudo, $HOME belongs to root and cannot
 # locate the user's home.

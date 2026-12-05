@@ -42,10 +42,12 @@ func TestSystemdUnitHardening(t *testing.T) {
 		"RuntimeDirectory=axivow",
 		"RuntimeDirectoryMode=0755",
 		// 可选/可能不存在的路径必须带 "-" 前缀，否则 systemd 以 226/NAMESPACE
-		// 拒绝启动（Ubuntu 24.04 stock 无 /etc/systemd/resolved.conf.d）。
-		"ReadWritePaths=/var/lib/axivow /etc/axivow /etc/hosts -/etc/resolv.conf -/etc/systemd/resolved.conf.d $INSTALL_DIR",
+		// 拒绝启动（Ubuntu 24.04 stock 无 /etc/systemd/resolved.conf.d，首次安装
+		// 也通常没有 /etc/codex）。
+		"ReadWritePaths=/var/lib/axivow /etc/axivow /etc/hosts -/etc/resolv.conf -/etc/systemd/resolved.conf.d -/etc/codex $INSTALL_DIR",
 		"-/etc/resolv.conf",
 		"-/etc/systemd/resolved.conf.d",
+		"-/etc/codex",
 	}
 	for _, want := range required {
 		if !strings.Contains(sh, want) {
@@ -56,6 +58,7 @@ func TestSystemdUnitHardening(t *testing.T) {
 	for _, bad := range []string{
 		"ReadWritePaths=/var/lib/axivow /etc/axivow /etc/hosts /etc/resolv.conf",
 		"ReadWritePaths=/var/lib/axivow /etc/axivow /etc/hosts /etc/resolv.conf /etc/systemd/resolved.conf.d",
+		"ReadWritePaths=/var/lib/axivow /etc/axivow /etc/hosts -/etc/resolv.conf -/etc/systemd/resolved.conf.d /etc/codex",
 	} {
 		if strings.Contains(sh, bad) {
 			t.Errorf("systemd 单元不应包含无 \"-\" 前缀的可选路径 %q", bad)
@@ -140,6 +143,10 @@ func TestInstallScriptMachineServiceUserIntegration(t *testing.T) {
 		`printf '%s' "$CODE"`,
 		// 旧单元进入 StartLimit failed 后 restart 会被拒绝，必须先 reset-failed。
 		"systemctl reset-failed axivow-agent.service || true",
+		// 系统托管 Codex hooks：systemd 必须允许写 /etc/codex（可能不存在），
+		// 并在服务注册后执行 system-install。
+		"-/etc/codex",
+		"system-install --config /etc/axivow/agent.yaml",
 	}
 	for _, want := range required {
 		if !strings.Contains(sh, want) {

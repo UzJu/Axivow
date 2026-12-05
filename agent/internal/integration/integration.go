@@ -90,6 +90,10 @@ type InstallOptions struct {
 	// more than one (Cline: global or workspace). Empty selects the adapter
 	// default.
 	InstallScope string
+	// CodexScope selects Codex hook installation scope ("user" or "system").
+	// It is separate from InstallScope because Cline's global/workspace scope
+	// has different semantics. Empty means the adapter default (user).
+	CodexScope string
 	// WorkspaceRoots are absolute project roots for workspace-scoped installs.
 	WorkspaceRoots []string
 	// ManageHooksEnabled lets an adapter enable the product's own hook switch
@@ -110,6 +114,9 @@ type UninstallOptions struct {
 	// that need them to locate their own install (DeepSeek Harness).
 	ProductProfile    string
 	ProductBinaryPath string
+	// CodexScope mirrors InstallOptions for Codex. Uninstall always removes
+	// user-level entries; the field keeps the install inputs symmetric.
+	CodexScope string
 }
 
 // Adapter is everything the Agent core needs from one AI Agent product.
@@ -156,6 +163,16 @@ type HookGapRecorder interface {
 func HookHandlerFor(a Adapter) (HookHandler, bool) {
 	h, ok := a.(HookHandler)
 	return h, ok
+}
+
+// InstallChecker is the optional ability to decide, read-only, whether a full
+// Install is actually needed. The per-user helper runs it every cycle so an
+// already up-to-date product costs a cheap fingerprint read instead of a full
+// install (Codex otherwise spawns `codex --version`). Implementations must not
+// write any file and must return true whenever they are unsure; the caller then
+// falls back to Install.
+type InstallChecker interface {
+	NeedsInstall(opts InstallOptions) bool
 }
 
 // HookGateInput is the context an adapter needs to decide whether one hook

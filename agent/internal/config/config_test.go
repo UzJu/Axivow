@@ -90,6 +90,33 @@ func TestLoadAppliesBoundedDefaults(t *testing.T) {
 	}
 }
 
+func TestEnsureIntervalDefaultsAndValidation(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Integrations.EnsureInterval(); got != 60 {
+		t.Fatalf("ensure_interval_seconds 默认值 = %d，期望 60", got)
+	}
+
+	for _, value := range []string{"30", "1800"} {
+		cfg, err := Load(writeConfig(t, minimalYAML+"integrations:\n  ensure_interval_seconds: "+value+"\n"))
+		if err != nil {
+			t.Fatalf("边界值 %s 应被接受: %v", value, err)
+		}
+		if got, want := cfg.Integrations.EnsureInterval(), value; strconv.Itoa(got) != want {
+			t.Fatalf("ensure_interval_seconds = %d，期望 %s", got, want)
+		}
+	}
+
+	// 显式 0 不是“使用默认值”的写法：省略键才是。越界值同样必须启动失败。
+	for _, value := range []string{"0", "-1", "29", "1801"} {
+		if _, err := Load(writeConfig(t, minimalYAML+"integrations:\n  ensure_interval_seconds: "+value+"\n")); err == nil {
+			t.Fatalf("ensure_interval_seconds=%s 应被拒绝", value)
+		}
+	}
+}
+
 func TestDeepSeekHarnessDefaults(t *testing.T) {
 	cfg := validConfig(t)
 	dsh := cfg.Integrations.DeepSeekHarness
@@ -357,6 +384,48 @@ func TestIntegrationsCodexRejectsOutOfRange(t *testing.T) {
 		if _, err := Load(writeConfig(t, body)); err == nil {
 			t.Fatalf("%s 应被拒绝", name)
 		}
+	}
+}
+
+func TestIntegrationsCodexScope(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Integrations.Codex.Scope != "user" {
+		t.Fatalf("scope 默认值 = %q，期望 user", cfg.Integrations.Codex.Scope)
+	}
+
+	body := minimalYAML + `integrations:
+  codex:
+    scope: system
+`
+	cfg, err = Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("scope=system 应被接受: %v", err)
+	}
+	if cfg.Integrations.Codex.Scope != "system" {
+		t.Fatalf("scope = %q，期望 system", cfg.Integrations.Codex.Scope)
+	}
+
+	both := minimalYAML + `integrations:
+  codex:
+    scope: both
+`
+	if _, err := Load(writeConfig(t, both)); err == nil {
+		t.Fatal("scope=both 必须被拒绝")
+	} else if !strings.Contains(err.Error(), "执行两次") || !strings.Contains(err.Error(), "both") {
+		t.Fatalf("scope=both 错误文案应说明重复执行，实际: %v", err)
+	}
+
+	invalid := minimalYAML + `integrations:
+  codex:
+    scope: project
+`
+	if _, err := Load(writeConfig(t, invalid)); err == nil {
+		t.Fatal("未知 scope 必须被拒绝")
+	} else if !strings.Contains(err.Error(), "user 或 system") {
+		t.Fatalf("未知 scope 错误文案不明确: %v", err)
 	}
 }
 

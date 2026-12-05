@@ -61,6 +61,9 @@ func main() {
 		case "install", "uninstall":
 			runManageCommand(os.Args[1], os.Args[2:])
 			return
+		case "system-install", "system-uninstall":
+			runSystemCommand(os.Args[1], os.Args[2:])
+			return
 		case "enroll":
 			runEnrollCommand(os.Args[2:])
 			return
@@ -441,6 +444,7 @@ func runHelperCommand(args []string) {
 	registry := integration.DefaultAdapters()
 	applyCursorSettings(registry, cfg)
 	applyDeepSeekHarnessSettings(registry, cfg)
+	integration.ConfigureCodex(registry, cfg.Integrations.Codex.Scope)
 	home, _ := os.UserHomeDir()
 	statePath := helper.StatePath(cfg.EventSpoolPath())
 	state, err := helper.LoadOrCreateState(statePath)
@@ -487,7 +491,10 @@ func runHelperCommand(args []string) {
 		// Integration repair runs after the server is ready: a slow or
 		// permission-blocked product install (for example macOS TCC gating a
 		// user data directory) must not keep hooks on the local fallback path.
-		go ensureUserIntegrations(registry, cfg, agents, *all, home, *configPath)
+		// The pass repeats every integrations.ensure_interval_seconds so a
+		// product the user installs later is picked up without restarting the
+		// helper. It exits with ctx on SIGTERM/SIGINT.
+		go runUserIntegrationEnsure(ctx, cfg, registry, agents, *all, home, *configPath)
 	}
 	<-ctx.Done()
 }
@@ -541,40 +548,6 @@ func installAdapterWithOwnership(agentAdapter integration.Adapter, opts integrat
 	// scripts or an install outcome); refresh the managed list before restoring.
 	managed = integration.ManagedInstallPaths(agentAdapter, opts, paths)
 	return ownership.Restore(managed...), nil
-}
-
-// ensureUserIntegrations installs or repairs every enabled product integration
-// for the helper's user. Failures degrade only that product's integration and
-// never stop the helper from serving hook decisions.
-func ensureUserIntegrations(registry *integration.Registry, cfg config.Config, agents agentList, all bool, home, configPath string) {
-	selected, err := selectedAdapters(registry, agents, all)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "Axivow Helper：", err)
-		return
-	}
-	exe, _ := os.Executable()
-	configAbs, _ := filepath.Abs(configPath)
-	// The helper runs as the user; integration state must stay in that user's
-	// ~/.axivow, not the root-owned shared state directory.
-	stateDir := filepath.Join(home, ".axivow")
-	for _, agentAdapter := range selected {
-		if skipInstallReason(&cfg, agentAdapter) != "" {
-			continue
-		}
-		paths := adapterPathsFor(agentAdapter, &cfg, home, stateDir)
-		ownershipFixes, err := installAdapterWithOwnership(
-			agentAdapter,
-			installOptionsFor(agentAdapter, &cfg, home, exe, configAbs, paths),
-			paths,
-		)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Axivow Helper：安装 %s 用户集成失败：%v\n", agentAdapter.Descriptor().ID, err)
-			continue
-		}
-		for _, fix := range ownershipFixes {
-			fmt.Fprintf(os.Stderr, "Axivow Helper：恢复 %s 用户文件所有权失败：%v\n", agentAdapter.Descriptor().ID, fix)
-		}
-	}
 }
 
 // agentList accepts repeated --agent flags and comma-separated values.
@@ -793,6 +766,9 @@ func installOptionsFor(agentAdapter integration.Adapter, cfg *config.Config, hom
 	switch agentAdapter.Descriptor().ID {
 	case adapter.ProductID("codex"):
 		opts.HookTimeoutSeconds, opts.HookTimeoutShortSeconds = hookTimeouts(cfg, adapter.ProductID("codex"))
+		if cfg != nil {
+			opts.CodexScope = cfg.Integrations.Codex.Scope
+		}
 	case adapter.ProductID("openclaw"):
 		if cfg != nil {
 			opts.HookTimeoutSeconds = cfg.Integrations.OpenClaw.HookTimeoutSeconds
@@ -929,6 +905,7 @@ func runManageCommand(cmd string, args []string) {
 	if cfg != nil {
 		applyCursorSettings(registry, *cfg)
 		applyDeepSeekHarnessSettings(registry, *cfg)
+		integration.ConfigureCodex(registry, cfg.Integrations.Codex.Scope)
 	}
 	selected, err := selectedAdapters(registry, agents, *all)
 	if err != nil {
@@ -975,6 +952,7 @@ func runManageCommand(cmd string, args []string) {
 				if cfg != nil {
 					options.ProductProfile = cfg.Integrations.DeepSeekHarness.Profile
 					options.ProductBinaryPath = cfg.Integrations.DeepSeekHarness.BinaryPath
+					options.CodexScope = cfg.Integrations.Codex.Scope
 				}
 				err = agentAdapter.Uninstall(options)
 			}

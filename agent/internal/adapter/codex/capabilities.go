@@ -89,12 +89,45 @@ type capabilityResult struct {
 	Reason string
 }
 
-// Capabilities 报告 Codex adapter 对某个用户 home 的真实能力。缺少 hooks.json、
-// 未安装或缺少运行状态文件时仍返回完整能力表，用 unknown/unsupported + reason
-// 表达，不 panic、不返回空表。
+// Capabilities 报告 Codex adapter 对某个用户 home 的真实能力（默认 user
+// scope）。缺少 hooks.json、未安装或缺少运行状态文件时仍返回完整能力表，用
+// unknown/unsupported + reason 表达，不 panic、不返回空表。
 func Capabilities(home string) []adapter.Capability {
+	return CapabilitiesWithScope(home, ScopeUser)
+}
+
+// CapabilitiesWithScope 按 integrations.codex.scope 报告能力。系统托管
+// hooks 的 source=system/isManaged=true/trustStatus=managed 由 Codex 判定，
+// 不需要用户信任；因此系统文件含 Axivow 标记时 hook:trust 直接 supported。
+func CapabilitiesWithScope(home, scope string) []adapter.Capability {
 	version, versionReason := DetectVersion(home)
-	return capabilitiesFor(home, version, versionReason, probeHookPolicy(home))
+	return capabilitiesForScope(home, version, versionReason, probeHookPolicy(home), normalizeScope(scope), probeSystemHooks())
+}
+
+func normalizeScope(scope string) string {
+	if strings.TrimSpace(scope) == ScopeSystem {
+		return ScopeSystem
+	}
+	return ScopeUser
+}
+
+// systemHookStatus 是只读的系统托管 hooks 探测结果。helper 以普通用户运行，
+// 可读取 0644 的 /etc/codex/hooks.json。
+type systemHookStatus struct {
+	Path    string
+	Managed bool
+	Err     error
+}
+
+// probeSystemHooks 探测当前 OS 的系统 hooks 文件。Windows 返回
+// ErrProductUnsupported，能力上报据此说明不支持而不是宣称可用。
+func probeSystemHooks() systemHookStatus {
+	path, err := SystemHooksPath()
+	if err != nil {
+		return systemHookStatus{Err: err}
+	}
+	managed, err := SystemHooksManaged(path)
+	return systemHookStatus{Path: path, Managed: managed, Err: err}
 }
 
 // probeHookPolicy 读取用户 config.toml 与托管 requirements 判定 hooks 是否被
@@ -112,11 +145,47 @@ func probeHookPolicy(home string) hookPolicyState {
 }
 
 // capabilitiesFor 是能力表的可注入实现；version 与 policy 由调用方给出，
-// 测试不需要真实 Codex CLI 或宿主机 /etc/codex 策略文件。
+// 测试不需要真实 Codex CLI 或宿主机 /etc/codex 策略文件。默认按 user scope
+// 且不读取系统 hooks；系统托管场景使用 capabilitiesForScope。
 func capabilitiesFor(home, version, versionReason string, policy hookPolicyState) []adapter.Capability {
+	return capabilitiesForScope(home, version, versionReason, policy, ScopeUser, systemHookStatus{})
+}
+
+func capabilitiesForScope(home, version, versionReason string, policy hookPolicyState, scope string, system systemHookStatus) []adapter.Capability {
 	runtimeState, stateErr := ReadRuntimeState(home)
 	integrity := evaluateIntegrity(home, runtimeState, stateErr)
 	trust := evaluateTrust(home, integrity)
+
+	// 系统托管 hooks 由 Codex 标记为 managed，不需要用户信任。System scope
+	// 下系统文件缺失时保持 pending_review，并提示重新运行安装器；不得回退成
+	// “用户级已安装”或宣称受保护。
+	switch {
+	case system.Managed:
+		integrity = capabilityResult{
+			State:  adapter.CapabilitySupported,
+			Reason: "系统托管 hooks：" + system.Path + " 含 Axivow 标记条目",
+		}
+		trust = capabilityResult{
+			State:  adapter.CapabilitySupported,
+			Reason: "系统托管 hooks（managed），无需用户信任",
+		}
+	case scope == ScopeSystem && system.Err != nil:
+		integrity = capabilityResult{State: adapter.CapabilityUnknown, Reason: "系统托管 hooks 不可读，无法确认完整性：" + system.Err.Error()}
+		trust = capabilityResult{State: adapter.CapabilityUnknown, Reason: "system scope 下无法确认系统托管 hooks：" + system.Err.Error()}
+	case scope == ScopeSystem:
+		path := system.Path
+		if path == "" {
+			path = systemHooksFile
+		}
+		integrity = capabilityResult{
+			State:  adapter.CapabilityUnsupported,
+			Reason: "pending_review：system scope 下 " + path + " 未安装 Axivow 系统 hooks",
+		}
+		trust = capabilityResult{
+			State:  adapter.CapabilityUnsupported,
+			Reason: "pending_review：integrations.codex.scope=system 但系统托管 hooks 未安装；请以 root 重新运行 Axivow 安装器或 `axivow-agent system-install --config /etc/axivow/agent.yaml`",
+		}
+	}
 
 	caps := make([]adapter.Capability, 0, 24)
 	versionState := adapter.CapabilityUnknown
