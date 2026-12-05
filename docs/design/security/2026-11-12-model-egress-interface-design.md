@@ -130,7 +130,7 @@ spec:
       hosts: [api.deepseek.com, "*.relay.example.com"]
       ports: [443]
       address_classes: [relay, aggregator, unknown]
-      products: [claudecode, codex, openclaw, cursor]
+      products: [claude-code, codex, openclaw, cursor]
       endpoints: ["ea72e636-819d-4802-aa22-c10d2428d4ed"]  # 安装 ID；留空=全部终端
       processes: ["/usr/bin/curl"]     # 可选：仅代理层可归因
       reason: "未批准的模型中转站"

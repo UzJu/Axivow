@@ -105,7 +105,7 @@
 | organization_id | 组织 |
 | name | 展示名称 |
 | prefix | 可展示前缀 |
-| secret_hash | SHA-256，用于注册查找 |
+| token_hash | SHA-256，用于注册查找 |
 | secret_ciphertext | 加密后的完整密钥（控制台展示用） |
 | created_by / created_at | 创建信息 |
 | rotated_at / revoked_at | 轮换/吊销 |

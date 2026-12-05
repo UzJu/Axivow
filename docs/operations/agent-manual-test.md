@@ -134,18 +134,23 @@ axivow-agent install --config ~/.axivow/agent.yaml \
 | 离线 | 停止服务 90 秒后控制台显示 `offline`，不是 `uninstalled` |
 | 资产 | Skill/MCP/Plugin/Prompt/Hook/模型端点；多用户机器应出现各用户资产 |
 
-## 5. 策略观察 / 拦截（Observe / Block）
+## 5. 策略下发与本地执行边界
+
+> 2026-12-05 现状：Agent 本地同步门禁只执行 always-on 自保护，不再评估平台策略中的通用规则；DLP 检测器仍用于事件脱敏。不要把“发布 block 策略”当作本地拦截证据。
 
 1. 控制台创建策略 → 编辑 YAML → 发布 `observe`。
 2. 在线 Agent 应在 5 秒轮询内应用新版本（日志出现「已应用平台策略 version=...」），
    无需重连。
-3. 触发命中规则的事件（例如在 Prompt 中输入测试密钥形态字符串）。
-4. **观察预期**：Claude Code 行为不变；Session Trace 出现
-   `would_block`/`would_redact` 决定。
-5. 发布 `block`（拦截）后重复：仅 `UserPromptSubmit` / `PreToolUse` 生效，
-   其他事件显示「不支持同步阻断」。
-6. 人工验证过期：把策略 `expiresAt` 设为过去时间，确认 `failureMode=open`
-   时放行并告警、`closed` 时在同步控制点拒绝。
+3. 触发 DLP 检测（例如在 Prompt 中输入测试密钥形态字符串）。**预期**：Claude Code
+   行为不变；上报事件中的命中字段已脱敏，并带 `_axivow_dlp` 命中元数据；本地规则
+   不产生 `would_block` 决定。
+4. **自保护拦截**：让 Claude 尝试修改 Axivow 的 Hook、插件、服务或配置。预期
+   `PreToolUse` 被 `self-protection` 拒绝，与策略 mode 无关；其他事件不声称可阻断。
+5. **AI 研判拦截**（仅在已配置语义检测与模型时）：非 shadow、`effective_action=block`
+   且 `enforceable` 的结论可在同步控制点拒绝；shadow 结论只记录，不阻断。未配置时
+   明确记录该项未执行。
+6. **策略签名/过期**：把策略 `expiresAt` 设为过去时间，Agent 必须拒绝该版本并保留
+   当前缓存，不得显示为已应用。
 
 ## 6. 升级与回滚
 

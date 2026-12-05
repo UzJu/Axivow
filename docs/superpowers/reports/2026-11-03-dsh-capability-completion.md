@@ -1,6 +1,6 @@
 # DeepSeek Harness 能力补全：实施与验证报告
 
-> **追记（2026-12-05）**：文中的 `integration/ruleexec`、`rulepack`、`product_support.go` 与 v2 评估回执等规则执行链已在提交 `bce2394` 中删除；相关章节只作历史记录。DSH 当前同步门禁只执行 always-on 自保护联锁，其余发现/SSE/Skill 调用部分仍有效。
+> **追记（2026-12-05）**：文中的 `integration/ruleexec`、`rulepack`、`product_support.go` 与 v2 评估回执等规则执行链已在提交 `bce2394` 中删除；相关章节只作历史记录。DSH 当前同步门禁只执行 always-on 自保护联锁，其余发现/SSE/Skill 调用部分仍有效。开头“未做 E3”仅描述正文 E0/E1/E2 段落撰写时的状态；§4/§5 记录的三平台 E3 为后续补充结果。
 
 日期：2026-11-03
 基线：`36e45c7`（phase-1-detailed-plans）+ 本次工作区改动

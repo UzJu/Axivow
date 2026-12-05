@@ -103,6 +103,8 @@ spec:
     captureOriginal: false
 ```
 
+> 2026-12-05 注：上面的 `sensitive.rules` 为历史设计示例。当前 `RenderPolicyBundle` 只渲染 detectors、captureOriginal、mode 与 scope，不下发 rules；Agent 严格解析 bundle，遇到 `rules` 字段会拒绝。`rules` 仍可保存在 Backend 策略记录中，但不会到达端点。
+
 - `runtime.mode` 与 `sensitive.mode` 独立。
 - 旧格式 `kind: RuntimePolicy` 必须继续被接受：视为两个 section 共用同一 mode 的兼容快照。
 - 外层 `PolicySnapshot.PolicyVersion` 是 bundle version；任一分类发布后必须变化。

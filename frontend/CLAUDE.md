@@ -1,8 +1,8 @@
-# CLAUDE.md
+# Frontend 开发约定
 
 ## Project
 
-Ant Design Pro — React enterprise boilerplate on Umi Max v4, antd v6, ProComponents v3.
+Axivow Console — React enterprise console built from the Ant Design Pro 6 template on Umi Max v4, antd v6, ProComponents v3. This repository is the Axivow console source, not a distribution of the upstream Ant Design Pro template.
 
 ## Commands
 

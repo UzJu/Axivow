@@ -72,3 +72,7 @@ deployments/docker/agent-releases/
 
 # 生成的产品文档 HTML（由 docs/product/*.md 生成，不提交）
 docs/product/*.html
+
+# 本地 UI 验证截图（仅保留在开发机，不提交）
+/*.png
+/frontend/*.png

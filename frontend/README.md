@@ -18,7 +18,7 @@ Axivow 统一 AI 安全平台的 Web 控制台。本目录基于 Ant Design Pro 
 - **包管理**：npm（提交并使用 `package-lock.json`，不使用 yarn / pnpm）
 - **Node.js**：≥ 22
 - **Lint / 类型**：Biome + TypeScript（严格模式）
-- **测试**：Vitest（单元）/ Playwright（e2e）；`frontend/e2e/` 当前无 checked-in spec
+- **测试**：Vitest（单元）/ Playwright（e2e）
 
 ## 环境要求
 

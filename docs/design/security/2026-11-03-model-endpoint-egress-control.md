@@ -24,7 +24,7 @@ spec:
           hosts: ["*.relay.example.com", "api.deepseek.com"]
           ports: [443]
           address_classes: [relay, aggregator, unknown]
-          products: [claudecode, codex, openclaw, cursor]
+          products: [claude-code, codex, openclaw, cursor]
           reason: "未批准的模型中转站"
       unknown_class_action: observe
     enforcement:
