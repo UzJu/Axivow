@@ -192,3 +192,57 @@ func TestDiscoverSnapshotMetadata(t *testing.T) {
 		t.Fatalf("ObservedAt = %v", snap.ObservedAt)
 	}
 }
+
+func scopeByKey(snap inventory.Snapshot, key string) (inventory.ScopeResult, bool) {
+	for _, s := range snap.Scopes {
+		if s.ScopeKey == key {
+			return s, true
+		}
+	}
+	return inventory.ScopeResult{}, false
+}
+
+func TestDiscoverScopeOutcomesWithoutProductEvidence(t *testing.T) {
+	home := t.TempDir()
+	opts := testOptions(home)
+	opts.GOOS = "windows"
+	snap := discoverWith(context.Background(), opts)
+
+	desktop, ok := scopeByKey(snap, "cline-desktop")
+	if !ok {
+		t.Fatal("非 darwin 应产生 cline-desktop scope")
+	}
+	if desktop.Outcome != inventory.ScopeOutcomeNotApplicable {
+		t.Fatalf("未安装 cline 时 desktop outcome = %q, want not_applicable", desktop.Outcome)
+	}
+	documents, ok := scopeByKey(snap, "cline-documents")
+	if !ok {
+		t.Fatal("Windows 无 Documents 目录时应产生 cline-documents scope")
+	}
+	if documents.Outcome != inventory.ScopeOutcomeNotApplicable {
+		t.Fatalf("未安装 cline 时 documents outcome = %q, want not_applicable", documents.Outcome)
+	}
+}
+
+func TestDiscoverScopeOutcomesWithUsageEvidence(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, filepath.Join(home, ".cline", "data", "globalState.json"), `{"hooksEnabled":true}`, 0o600)
+	opts := testOptions(home)
+	opts.GOOS = "windows"
+	snap := discoverWith(context.Background(), opts)
+
+	desktop, ok := scopeByKey(snap, "cline-desktop")
+	if !ok {
+		t.Fatal("非 darwin 应产生 cline-desktop scope")
+	}
+	if desktop.Outcome != inventory.ScopeOutcomeUnsupported {
+		t.Fatalf("产品在用但平台不支持时 desktop outcome = %q, want unsupported", desktop.Outcome)
+	}
+	documents, ok := scopeByKey(snap, "cline-documents")
+	if !ok {
+		t.Fatal("Windows 无 Documents 目录时应产生 cline-documents scope")
+	}
+	if documents.Outcome != inventory.ScopeOutcomePartial {
+		t.Fatalf("产品在用但定位不到 Documents 时 outcome = %q, want partial", documents.Outcome)
+	}
+}
