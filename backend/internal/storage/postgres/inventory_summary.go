@@ -26,7 +26,7 @@ WHERE o.organization_id = $1 AND o.endpoint_id = ANY($2::uuid[]) AND o.state = '
 ORDER BY o.endpoint_id, a.asset_type, a.name, o.source_scope, o.source_key`
 
 const endpointInventoryScopesQuery = `
-SELECT endpoint_id, agent_product, scope_key, kind, path, complete, asset_count, reason, observed_at
+SELECT endpoint_id, agent_product, scope_key, kind, path, complete, outcome, asset_count, reason, observed_at
 FROM endpoint_discovery_scopes
 WHERE organization_id = $1 AND endpoint_id = ANY($2::uuid[])
 ORDER BY endpoint_id, kind ASC, path ASC, agent_product ASC`
@@ -85,7 +85,7 @@ func (s *Store) EndpointInventorySummaries(ctx context.Context, orgID string, en
 		var endpointID string
 		var scope inventory.DiscoveryScope
 		if err := rows.Scan(&endpointID, &scope.AgentProduct, &scope.ScopeKey, &scope.Kind, &scope.Path,
-			&scope.Complete, &scope.AssetCount, &scope.Reason, &scope.ObservedAt); err != nil {
+			&scope.Complete, &scope.Outcome, &scope.AssetCount, &scope.Reason, &scope.ObservedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
