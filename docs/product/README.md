@@ -4,6 +4,7 @@
 
 - [Axivow 整体产品规划](product-roadmap.md)
 - [Axivow 产品功能展示](axivow-product-guide.md)：带 2026-12 开发环境截图的页面级功能展示。
+- [Axivow 管理员操作手册](axivow-admin-guide.md)：按任务组织的控制台操作、端点接入、检测处置、Gateway 与日常巡检。
 - [首阶段开发范围设计](phase-1-development-design.md)
 - [首阶段产品闭环实施计划](../superpowers/plans/2026-10-31-axivow-phase-1-implementation-plan.md)
 - [首阶段功能实现细节索引](../architecture/phase-1-implementation-details.md)：包含每个开发 Task 的独立详细设计链接。
