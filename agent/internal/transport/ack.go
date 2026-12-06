@@ -45,6 +45,9 @@ func (c *Client) handleAck(ack *agentv1.AgentAck) {
 	if ack == nil {
 		return
 	}
+	// 窗口按后端已处理到的最高序号释放；安全 spool 游标可能在 rejected
+	// 事件处停留，不能用来释放窗口，否则会永久卡住发送。
+	c.acknowledgeInflight(ack.GetAcknowledgedThroughSequence())
 	maxSeq := ack.GetAcknowledgedThroughSequence()
 	accepted := make(map[string]struct{}, len(ack.GetAcceptedEventIds()))
 	for _, id := range ack.GetAcceptedEventIds() {

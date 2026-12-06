@@ -88,6 +88,12 @@ type Client struct {
 	// sentCount 统计进程启动后真正写入控制流的事件数，供健康快照使用。
 	sentCount atomic.Uint64
 
+	// inflightMu 保护已发但未 ACK 的批次窗口（见 inflight.go），把重连后的
+	// 洪泛限制为有界流水线。
+	inflightMu    sync.Mutex
+	inflight      []inflightBatch
+	inflightBytes int64
+
 	streamGen atomic.Uint64
 
 	// upgradeBusy 标记升级 worker 正在执行：单飞语义不能只靠队列容量，
@@ -423,6 +429,10 @@ func (c *Client) Run(ctx context.Context) error {
 		c.log().Info("重连时丢弃上一代连接的易失帧", "frames", n)
 	}
 
+	// 上一代流的未确认批次永远不会再被 ACK，必须在新流开始时丢弃窗口，
+	// 否则首次 flush 会被旧窗口挡住。
+	c.resetInflight()
+
 	sr := &streamRun{stream: stream, gen: c.streamGen.Add(1)}
 	// 新流建立即刷新接收时间，让看门狗从本流开始计时，而不是上一流的旧值。
 	c.noteRecv()
@@ -509,6 +519,9 @@ const (
 // records remain, so the caller can drain the spool without waiting for a new
 // event to arrive.
 func (c *Client) flush(stream agentv1.AgentControlService_ConnectClient, after uint64) (uint64, bool, error) {
+	if !c.canSendBatch() {
+		return after, false, nil
+	}
 	if lastAcked := c.spool.LastAcked(); lastAcked > after {
 		after = lastAcked
 	}
@@ -578,6 +591,7 @@ func (c *Client) flush(stream agentv1.AgentControlService_ConnectClient, after u
 		c.maybeRetirePoisonBatch(batch.Events[0].GetSequence(), err)
 		return cursor, more, err
 	}
+	c.recordInflight(sentMax, int64(proto.Size(batch)))
 	// 只有真正发出的 spool 序号才算“已发未确认”；本地 Retire 的损坏序号不影响看门狗。
 	c.lastSentEvents.Store(sentMax)
 	return cursor, more || retired > 0, nil
