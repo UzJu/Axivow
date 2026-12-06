@@ -205,6 +205,30 @@ func TestProductSummaryAggregatesAcrossEndpoints(t *testing.T) {
 			EndpointID: hostA, AgentProduct: "codex", SourceScope: "user-settings",
 			SourceKey: "skill-codex", PermissionState: "observed",
 		})
+	seedInventoryObservation(t, store, ctx, orgID,
+		inventory.Asset{ID: "00000000-0000-4000-8000-000000000322", AssetType: inventory.AssetTypeAgent,
+			Name: "Codex", AgentProduct: "codex", Observed: true},
+		inventory.EndpointAssetObservation{
+			EndpointID: hostA, AgentProduct: "codex", SourceScope: "installations",
+			SourceKey: "cli", PermissionState: "observed",
+			Metadata: map[string]any{"surface": "cli", "product_version": "0.174.0"},
+		})
+	// Config-only and not_found-only products are not installed Agents and must
+	// not appear in the product view, even though their assets are observed.
+	seedInventoryObservation(t, store, ctx, orgID,
+		inventory.Asset{ID: "00000000-0000-4000-8000-000000000323", AssetType: inventory.AssetTypePrompt,
+			Name: "shared AGENTS.md", AgentProduct: "cline", Observed: true},
+		inventory.EndpointAssetObservation{
+			EndpointID: hostA, AgentProduct: "cline", SourceScope: "user-settings",
+			SourceKey: "cline-config", PermissionState: "observed",
+		})
+	seedInventoryObservation(t, store, ctx, orgID,
+		inventory.Asset{ID: "00000000-0000-4000-8000-000000000324", AssetType: inventory.AssetTypeAgent,
+			Name: "Kiro", AgentProduct: "kiro", Observed: true},
+		inventory.EndpointAssetObservation{
+			EndpointID: hostA, AgentProduct: "kiro", SourceScope: "installations",
+			SourceKey: "declared-cli", PermissionState: "not_found",
+		})
 	// Product-less observation feeds the unattributed stat, not the product view.
 	seedInventoryObservation(t, store, ctx, orgID,
 		inventory.Asset{ID: "00000000-0000-4000-8000-000000000331", AssetType: inventory.AssetTypeSkill,
@@ -252,7 +276,7 @@ func TestProductSummaryAggregatesAcrossEndpoints(t *testing.T) {
 	if !reflect.DeepEqual(claude, wantClaude) {
 		t.Fatalf("claude-code summary = %+v\n期望 %+v", claude, wantClaude)
 	}
-	if products[1].AgentProduct != "codex" || products[1].EndpointCount != 1 || products[1].AssetCount != 1 {
+	if products[1].AgentProduct != "codex" || products[1].EndpointCount != 1 || products[1].AssetCount != 2 {
 		t.Fatalf("codex summary = %+v", products[1])
 	}
 

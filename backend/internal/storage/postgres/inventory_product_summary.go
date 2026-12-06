@@ -20,6 +20,31 @@ const productRiskAssetLimit = 200
 
 func productFilterWhere(query, endpointID string, args *[]any) string {
 	where := `o.organization_id = $1 AND o.agent_product <> '' AND o.state = 'observed'`
+	// The product view is the AI Agent view. A product belongs here only when at
+	// least one observed Agent asset carries installation evidence (readable, or
+	// unreadable permission_denied/unsupported). Configuration, prompt or Skill
+	// assets alone mean the product was never detected on the endpoint; a shared
+	// AGENTS.md attributed to several adapters must not create product rows.
+	// This mirrors observedAgentProducts, which drives the stats card.
+	endpointArg := 0
+	if endpointID != "" {
+		*args = append(*args, endpointID)
+		endpointArg = len(*args)
+	}
+	evidence := `p.organization_id = $1
+		AND pa.asset_type = 'agent'
+		AND p.state = 'observed'
+		AND (p.permission_state = 'observed' OR p.permission_state = ''
+		     OR p.permission_state = 'permission_denied'
+		     OR p.permission_state = 'unsupported')`
+	if endpointArg > 0 {
+		evidence += fmt.Sprintf(` AND p.endpoint_id = $%d`, endpointArg)
+	}
+	where += fmt.Sprintf(` AND o.agent_product IN (
+		SELECT p.agent_product
+		FROM endpoint_asset_observations p
+		JOIN assets pa ON pa.id = p.asset_id AND pa.organization_id = p.organization_id
+		WHERE %s)`, evidence)
 	if query != "" {
 		*args = append(*args, "%"+query+"%")
 		pattern := len(*args)
@@ -30,12 +55,11 @@ func productFilterWhere(query, endpointID string, args *[]any) string {
 			WHERE qa.organization_id = $1 AND qa.name ILIKE $%d))`,
 			pattern, pattern)
 	}
-	if endpointID != "" {
-		*args = append(*args, endpointID)
+	if endpointArg > 0 {
 		where += fmt.Sprintf(` AND o.agent_product IN (
 			SELECT p.agent_product FROM endpoint_asset_observations p
 			WHERE p.organization_id = $1 AND p.endpoint_id = $%d)`,
-			len(*args))
+			endpointArg)
 	}
 	return where
 }
