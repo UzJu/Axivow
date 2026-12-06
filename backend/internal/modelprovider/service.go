@@ -127,17 +127,6 @@ func (s *Service) View() ConfigurationView {
 // Generate is the shared model invocation entry point for all server features. Callers enforce organization/data
 // authorization before supplying any content. No automatic retries/fallbacks.
 func (s *Service) Generate(ctx context.Context, profileID, system, input string) (Result, error) {
-	return s.generate(ctx, profileID, system, input, 0)
-}
-
-// GenerateLimited applies a per-call completion cap without changing the
-// shared profile. The synchronous judgment uses it to bound generation time;
-// maxOutputTokens <= 0 keeps the profile value.
-func (s *Service) GenerateLimited(ctx context.Context, profileID, system, input string, maxOutputTokens int) (Result, error) {
-	return s.generate(ctx, profileID, system, input, maxOutputTokens)
-}
-
-func (s *Service) generate(ctx context.Context, profileID, system, input string, maxOutputTokens int) (Result, error) {
 	if s == nil {
 		return Result{}, ErrNotConfigured
 	}
@@ -159,15 +148,11 @@ func (s *Service) generate(ctx context.Context, profileID, system, input string,
 	}
 	ctx, cancel := context.WithTimeout(ctx, p.profile.Timeout())
 	defer cancel()
-	outputLimit := p.profile.MaxOutputTokens
-	if maxOutputTokens > 0 && maxOutputTokens < outputLimit {
-		outputLimit = maxOutputTokens
-	}
 	body := map[string]any{"model": p.profile.Model, "stream": false}
 	route := "/chat/completions"
 	if p.provider.Protocol == "anthropic" {
 		route = "/messages"
-		body["max_tokens"] = outputLimit
+		body["max_tokens"] = p.profile.MaxOutputTokens
 		body["system"] = system
 		body["messages"] = []map[string]string{{"role": "user", "content": input}}
 	} else {
@@ -175,10 +160,10 @@ func (s *Service) generate(ctx context.Context, profileID, system, input string,
 		if field == "" {
 			field = "max_tokens"
 		}
-		body[field] = outputLimit
+		body[field] = p.profile.MaxOutputTokens
 		body["messages"] = []map[string]string{{"role": "system", "content": system}, {"role": "user", "content": input}}
 	}
-	settle, err := s.reserve(ctx, p, len(system)+len(input), outputLimit)
+	settle, err := s.reserve(ctx, p, len(system)+len(input))
 	if err != nil {
 		return Result{}, err
 	}
@@ -210,15 +195,7 @@ func (s *Service) generate(ctx context.Context, profileID, system, input string,
 		return Result{}, newUpstreamStatusError(resp.StatusCode, resp.Body)
 	} // Never return provider bodies or credential-bearing errors.
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
-	if err != nil {
-		// A deadline or client cancellation during the body read is a timeout,
-		// not invalid model output; masking it hides the real failure class.
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return Result{}, ctxErr
-		}
-		return Result{}, ErrUnavailable
-	}
-	if len(raw) > 1<<20 {
+	if err != nil || len(raw) > 1<<20 {
 		return Result{}, ErrInvalidOutput
 	}
 	var wire struct {
