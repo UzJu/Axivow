@@ -17,7 +17,17 @@ type parsedEvent struct {
 	role        string
 	messageRole string
 	endStatus   string
-	fields      map[string]any
+	// aliasOf marks a supplementary tool event (Cursor before*/after* hooks)
+	// that describes the same native call as the named generic event.
+	aliasOf string
+	// aliasStart is the alias start event an alias end belongs to (for example
+	// afterShellExecution closes beforeShellExecution), resolved from the
+	// profile's pair_with relation.
+	aliasStart string
+	// toolNameHint is the profile-declared display name for tool events whose
+	// payload carries no tool_name.
+	toolNameHint string
+	fields       map[string]any
 	// payload is only populated for sensitive callers.
 	payload map[string]any
 	// modsAppend marks a Mods session.append event. Its user/assistant role and
@@ -27,6 +37,17 @@ type parsedEvent struct {
 }
 
 func parseEvents(events []runtime.StoredEvent, profiles []runtime.TraceProfile, sensitive bool) []parsedEvent {
+	// aliasEndOf maps an alias end event to the alias start event it closes
+	// (afterShellExecution -> beforeShellExecution). The profile declares the
+	// reverse direction through pair_with on the start event.
+	aliasEndOf := map[string]string{}
+	for _, profile := range profiles {
+		for _, declared := range profile.Events {
+			if declared.Role == runtime.RoleToolStart && declared.AliasOf != "" && declared.PairWith != "" {
+				aliasEndOf[declared.PairWith] = declared.Name
+			}
+		}
+	}
 	out := make([]parsedEvent, 0, len(events))
 	for i, event := range events {
 		parsed := parsedEvent{
@@ -42,6 +63,14 @@ func parseEvents(events []runtime.StoredEvent, profiles []runtime.TraceProfile, 
 			parsed.role = declared.Role
 			parsed.messageRole = declared.MessageRole
 			parsed.endStatus = declared.EndStatus
+			parsed.aliasOf = declared.AliasOf
+			parsed.toolNameHint = declared.ToolName
+			if declared.AliasOf != "" && declared.Role == runtime.RoleToolEnd {
+				parsed.aliasStart = aliasEndOf[event.NativeEventName]
+				if parsed.aliasStart == "" {
+					parsed.aliasStart = event.NativeEventName
+				}
+			}
 		}
 		applyModsSemantics(&parsed, sensitive)
 		out = append(out, parsed)
@@ -317,7 +346,7 @@ func toolName(p parsedEvent) string {
 	if value, ok := nestedField(p.payload, "tool_name", 2); ok {
 		return asText(value)
 	}
-	return ""
+	return p.toolNameHint
 }
 
 func toolInput(p parsedEvent) (string, bool, bool) {
