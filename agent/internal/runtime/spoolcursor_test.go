@@ -116,6 +116,11 @@ func TestReclaimUserSpoolSegmentRejectsReplacedFile(t *testing.T) {
 	if err := os.WriteFile(segment, []byte("new\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// 旧段删除后 inode 可能被立即复用；用修改时间模拟一个明确的新段。
+	later := info.ModTime().Add(time.Minute)
+	if err := os.Chtimes(segment, later, later); err != nil {
+		t.Fatal(err)
+	}
 	removed, err := ReclaimUserSpoolSegment(stateDir, segment)
 	if err != nil || removed {
 		t.Fatalf("替换后的文件被删除: %v, %v", removed, err)
