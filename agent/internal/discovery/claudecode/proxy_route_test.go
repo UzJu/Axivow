@@ -42,6 +42,8 @@ func activeProxyRoute() localproxy.Route {
 		ProviderName:     "DeepSeek",
 		ProviderCategory: "cn_official",
 		Role:             localproxy.RolePrimary,
+		InUse:            true,
+		Configured:       true,
 		SourcePath:       "/tmp/cc-switch/config.json",
 		Provenance:       []string{"providers"},
 	}
@@ -161,9 +163,10 @@ func TestDiscoverKeepsEndpointWhenProxyPortDoesNotMatch(t *testing.T) {
 	}
 }
 
-// TestDiscoverIgnoresDetachedProxyRoute 验证代理未附加到客户端（attached=false）
-// 时既不替换回环资产，也不产出上游资产。
-func TestDiscoverIgnoresDetachedProxyRoute(t *testing.T) {
+// TestDiscoverDetachedProxyRouteDoesNotReplaceLoopback 验证代理未附加到客户端
+// （attached=false）时：已配置供应商仍作为上游资产上报（in_use=true），但不会
+// 替换客户端回环端点。
+func TestDiscoverDetachedProxyRouteDoesNotReplaceLoopback(t *testing.T) {
 	home := t.TempDir()
 	writeProxySettings(t, home, testProxyEndpoint)
 	detached := activeProxyRoute()
@@ -176,13 +179,12 @@ func TestDiscoverIgnoresDetachedProxyRoute(t *testing.T) {
 	if _, ok := findModelEndpoint(snapshot, testProxyEndpoint); !ok {
 		t.Fatal("代理未生效时回环端点资产应保留")
 	}
-	if _, ok := findModelEndpoint(snapshot, testProxyUpstream); ok {
-		t.Fatal("代理未生效时不应产出上游资产")
+	upstream, ok := findModelEndpoint(snapshot, testProxyUpstream)
+	if !ok {
+		t.Fatal("已配置供应商仍应产出上游资产")
 	}
-	for _, a := range snapshot.Assets {
-		if source, _ := a.Metadata["source"].(string); source == "cc-switch" {
-			t.Fatalf("代理未生效时不应产出 cc-switch 资产：%s", a.SourceKey)
-		}
+	if got := upstream.Metadata["in_use"]; got != true {
+		t.Errorf("in_use = %v，期望 true", got)
 	}
 	if !snapshot.Complete {
 		t.Fatal("代理未生效且覆盖完整时不应标记 incomplete")
@@ -264,5 +266,97 @@ func TestDiscoverProxyRoutesDedupeByProvider(t *testing.T) {
 	}
 	if _, ok := findModelEndpoint(snapshot, testProxyUpstream); !ok {
 		t.Fatal("缺少上游资产")
+	}
+}
+
+// desktopProxyRoute 返回一条当前生效的 Claude Desktop 路由，端点带
+// /claude-desktop 路径，与 Claude Code 共用端口。
+func desktopProxyRoute() localproxy.Route {
+	return localproxy.Route{
+		App:              localproxy.AppClaudeDesktop,
+		Mode:             localproxy.ModeProxy,
+		Attached:         true,
+		ProxyEnabled:     true,
+		Listen:           "127.0.0.1:15721",
+		Endpoint:         testProxyEndpoint + "/claude-desktop",
+		Upstream:         "https://desktop-upstream.example.com/claude",
+		ProviderID:       "desktop-p1",
+		ProviderName:     "Desktop Gateway",
+		ProviderCategory: "third_party",
+		Role:             localproxy.RolePrimary,
+		InUse:            true,
+		Configured:       true,
+		SourcePath:       "/tmp/cc-switch/cc-switch.db",
+		Provenance:       []string{"cc-switch/live-state.json"},
+	}
+}
+
+// TestDiscoverClaudeRouteDoesNotMatchDesktopPath 验证 Claude Code 路由不匹配
+// /claude-desktop 端点，两个共享端口的应用不会互相替换。
+func TestDiscoverClaudeRouteDoesNotMatchDesktopPath(t *testing.T) {
+	home := t.TempDir()
+	const desktopSettingsEndpoint = testProxyEndpoint + "/claude-desktop"
+	writeProxySettings(t, home, desktopSettingsEndpoint)
+	opts := withProxyRoutes(testOptions(home), []localproxy.Route{activeProxyRoute()},
+		localproxy.Coverage{Installed: true, Complete: true})
+
+	snapshot := Discover(context.Background(), opts)
+
+	if _, ok := findModelEndpoint(snapshot, desktopSettingsEndpoint); !ok {
+		t.Fatal("Claude Code 路由不应删除 /claude-desktop 端点资产")
+	}
+}
+
+// TestDiscoverConfiguredRouteDoesNotReplaceLoopback 验证已配置但未在用
+// （in_use=false）的路由仍上报上游资产，但不替换客户端回环端点。
+func TestDiscoverConfiguredRouteDoesNotReplaceLoopback(t *testing.T) {
+	home := t.TempDir()
+	writeProxySettings(t, home, testProxyEndpoint)
+	configured := activeProxyRoute()
+	configured.InUse = false
+	configured.Role = localproxy.RoleConfigured
+	opts := withProxyRoutes(testOptions(home), []localproxy.Route{configured},
+		localproxy.Coverage{Installed: true, Complete: true})
+
+	snapshot := Discover(context.Background(), opts)
+
+	if _, ok := findModelEndpoint(snapshot, testProxyEndpoint); !ok {
+		t.Fatal("非在用路由不应删除回环端点资产")
+	}
+	upstream, ok := findModelEndpoint(snapshot, testProxyUpstream)
+	if !ok {
+		t.Fatal("已配置供应商仍应产出上游资产")
+	}
+	if got := upstream.Metadata["in_use"]; got != false {
+		t.Errorf("in_use = %v，期望 false", got)
+	}
+	if got := upstream.Metadata["route_role"]; got != string(localproxy.RoleConfigured) {
+		t.Errorf("route_role = %v", got)
+	}
+}
+
+// TestDiscoverDesktopRouteReplacesDesktopPath 验证 Claude Desktop 路由只替换
+// 带 /claude-desktop 路径的端点，且上游资产不带 env_var。
+func TestDiscoverDesktopRouteReplacesDesktopPath(t *testing.T) {
+	home := t.TempDir()
+	const desktopSettingsEndpoint = testProxyEndpoint + "/claude-desktop"
+	writeProxySettings(t, home, desktopSettingsEndpoint)
+	opts := withProxyRoutes(testOptions(home), []localproxy.Route{desktopProxyRoute()},
+		localproxy.Coverage{Installed: true, Complete: true})
+
+	snapshot := Discover(context.Background(), opts)
+
+	upstream, ok := findModelEndpoint(snapshot, "https://desktop-upstream.example.com/claude")
+	if !ok {
+		t.Fatal("未产出 Claude Desktop 上游资产")
+	}
+	if _, ok := findModelEndpoint(snapshot, desktopSettingsEndpoint); ok {
+		t.Fatal("Claude Desktop 路由应删除 /claude-desktop 端点资产")
+	}
+	if _, ok := upstream.Metadata["env_var"]; ok {
+		t.Fatal("Claude Desktop 上游资产不应带 env_var")
+	}
+	if got := upstream.Metadata["client_config_key"]; got != "inferenceGatewayBaseUrl" {
+		t.Errorf("client_config_key = %v", got)
 	}
 }

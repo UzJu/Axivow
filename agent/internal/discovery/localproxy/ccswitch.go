@@ -56,8 +56,17 @@ func (g *ccGaps) coverage() Coverage {
 	return Coverage{Installed: true, Complete: g.reason == "", Reason: g.reason}
 }
 
-// resolve 实现 Resolve。只读取 CC Switch 的 Claude Code 相关配置，
-// 任何失败都通过 Coverage.Reason 表达，不返回错误。
+// ccAppInput 是待解析应用的输入：live-state 状态与 settings 中的直连供应商指针。
+type ccAppInput struct {
+	app             string
+	live            ccLiveApp
+	currentProvider string
+}
+
+// resolve 实现 Resolve。只读取 CC Switch 的 Claude Code 与 Claude Desktop 相关
+// 配置，任何失败都通过 Coverage.Reason 表达，不返回错误。两个应用共用代理进程
+// 与监听端口，但各自维护模式、供应商与客户端端点路径。无论是否经过本机代理，
+// 数据库中的全部已配置供应商都会上报，只有当前供应商标记 InUse。
 func resolve(ctx context.Context, home string) ([]Route, Coverage) {
 	home = strings.TrimSpace(home)
 	if home == "" {
@@ -77,29 +86,15 @@ func resolve(ctx context.Context, home string) ([]Route, Coverage) {
 
 	gaps := &ccGaps{}
 
-	// live-state 决定模式、attached 与主路由供应商。无法解析时不能可靠判断
-	// 是否处于代理模式，因此不产生路由，只上报缺口。
+	// live-state 决定每个应用的模式、attached 与主路由供应商。无法解析时不能
+	// 可靠判断是否处于代理模式，因此不产生路由，只上报缺口。
 	state, statePresent, stateErr := readCCLiveState(livePath)
 	if statePresent && stateErr != nil {
 		gaps.mark(ccReasonLiveStateInvalid)
 		return nil, gaps.coverage()
 	}
 
-	mode := ModeDirect
-	attached := true
-	proxyRoute := ""
-	var stack *ccStack
-	if statePresent {
-		mode = state.mode
-		if mode == "" {
-			mode = ModeDirect
-		}
-		attached = state.attached
-		proxyRoute = state.proxyRoute
-		stack = state.stack
-	}
-
-	// settings 提供客户端侧主机覆盖与直连供应商。解析失败只影响这两项，
+	// settings 提供客户端侧主机覆盖与各应用的直连供应商。解析失败只影响这两项，
 	// 仍按监听地址与 is_current 继续，但覆盖标记为不完整。
 	settings, settingsPresent, settingsErr := readCCSettings(settingsPath)
 	if settingsPresent && settingsErr != nil {
@@ -107,23 +102,44 @@ func resolve(ctx context.Context, home string) ([]Route, Coverage) {
 		settings = ccSettings{}
 	}
 
-	if mode != ModeProxy && mode != ModeStack {
-		// 直连或 v3 不经过本机代理，没有可还原的路由。
-		return nil, gaps.coverage()
+	inputs := []ccAppInput{
+		{app: AppClaude, live: state.claude, currentProvider: settings.currentProviderClaude},
+		{app: AppClaudeDesktop, live: state.desktop, currentProvider: settings.currentProviderClaudeDesktop},
+	}
+
+	hasActive := false
+	for _, in := range inputs {
+		if in.live.mode == ModeProxy || in.live.mode == ModeStack {
+			hasActive = true
+			break
+		}
 	}
 
 	if !ccFileExists(dbPath) {
-		gaps.mark(ccReasonProviderMissing)
+		// 没有数据库就没有可上报的已配置供应商。代理模式下这意味着无法还原
+		// 客户端回环端点，属于覆盖缺口；直连模式只是没有资产。
+		if hasActive {
+			gaps.mark(ccReasonProviderMissing)
+		}
 		return nil, gaps.coverage()
 	}
 
-	members, membersUnparsed := ccStackMembers(stack)
-	db, dbErr := readCCDB(ctx, dbPath, ccDBQuery{
-		proxyRoute:      proxyRoute,
-		currentProvider: settings.currentProviderClaude,
-		stackEnabled:    stack != nil && stack.enabled,
-		stackMembers:    members,
-	})
+	// 两个应用都查询全部供应商行；stack 成员与故障转移按各自 app_type 解析。
+	queries := make([]ccAppQuery, 0, len(inputs))
+	memberUnparsed := make(map[string]bool, len(inputs))
+	for _, in := range inputs {
+		members, unparsed := ccStackMembers(in.live.stack)
+		memberUnparsed[in.app] = unparsed
+		queries = append(queries, ccAppQuery{
+			app:             in.app,
+			proxyRoute:      in.live.proxyRoute,
+			currentProvider: in.currentProvider,
+			stackEnabled:    in.live.stack != nil && in.live.stack.enabled,
+			stackMembers:    members,
+		})
+	}
+
+	db, dbErr := readCCDB(ctx, dbPath, queries)
 	if dbErr != nil {
 		gaps.mark(ccReasonDBUnreadable)
 		return nil, gaps.coverage()
@@ -132,35 +148,24 @@ func resolve(ctx context.Context, home string) ([]Route, Coverage) {
 		gaps.mark(ccReasonSchemaUnsupported)
 		return nil, gaps.coverage()
 	}
-	if db.proxyMissing || !db.candidateFound {
+	if hasActive && db.proxyMissing {
+		// 监听地址与 proxy_enabled 来自共享的 app_type='claude' 行；缺失时无法
+		// 确定客户端端点。
 		gaps.mark(ccReasonProviderMissing)
 		return nil, gaps.coverage()
 	}
-	if membersUnparsed || db.memberMissing {
-		gaps.mark(ccReasonStackPartial)
-	}
-
-	if db.proxy.listenPort <= 0 {
+	if hasActive && db.proxy.listenPort <= 0 {
 		gaps.mark(ccReasonDynamicPort)
 		return nil, gaps.coverage()
 	}
 
-	endpointHost := ccClientHost(settings.proxyClientHost)
-	if endpointHost == "" {
-		endpointHost = ccListenHost(db.proxy.listenAddress)
-	}
-	listen := net.JoinHostPort(endpointHost, strconv.Itoa(db.proxy.listenPort))
-	endpoint := "http://" + listen
-
-	primaryUpstream := normalizeBase(db.candidate.upstream)
-	if primaryUpstream == "" {
-		// 官方供应商通常没有第三方上游，这不是覆盖缺口；其他供应商的上游
-		// 为空说明无法还原真实端点。
-		if db.candidate.official() {
-			return nil, gaps.coverage()
+	var listen string
+	if hasActive {
+		endpointHost := ccClientHost(settings.proxyClientHost)
+		if endpointHost == "" {
+			endpointHost = ccListenHost(db.proxy.listenAddress)
 		}
-		gaps.mark(ccReasonUpstreamMissing)
-		return nil, gaps.coverage()
+		listen = net.JoinHostPort(endpointHost, strconv.Itoa(db.proxy.listenPort))
 	}
 
 	provenance := []string{"cc-switch/live-state.json", "cc-switch/cc-switch.db"}
@@ -168,45 +173,98 @@ func resolve(ctx context.Context, home string) ([]Route, Coverage) {
 		provenance = append(provenance, "cc-switch/settings.json")
 	}
 
-	base := Route{
-		App:              AppClaude,
-		Mode:             mode,
-		Attached:         attached,
-		Listen:           listen,
-		Endpoint:         endpoint,
-		ProviderCategory: db.candidate.category,
-		ProxyEnabled:     db.proxy.proxyEnabled,
-		SourcePath:       dbPath,
-		Provenance:       provenance,
-	}
+	var routes []Route
+	for _, in := range inputs {
+		appDB := db.apps[in.app]
+		if memberUnparsed[in.app] || appDB.memberMissing {
+			gaps.mark(ccReasonStackPartial)
+		}
+		proxied := in.live.mode == ModeProxy || in.live.mode == ModeStack
+		switch {
+		case !appDB.candidateFound:
+			// 代理/Stack 模式缺少当前供应商时无法还原在用端点；直连模式仍可
+			// 上报其余已配置供应商。
+			if proxied {
+				gaps.mark(ccReasonProviderMissing)
+			}
+		case normalizeBase(appDB.candidate.upstream) == "" &&
+			!appDB.candidate.officialFor(in.app):
+			// 非官方当前供应商上游为空，无法还原真实端点。
+			gaps.mark(ccReasonUpstreamMissing)
+		}
 
-	routes := []Route{ccRouteFor(base, db.candidate, primaryUpstream, RolePrimary)}
-	for _, member := range db.members {
-		upstream := normalizeBase(member.upstream)
-		if upstream == "" {
-			continue
+		appListen := ""
+		endpoint := ""
+		if proxied {
+			appListen = listen
+			endpoint = "http://" + listen
+			if in.app == AppClaudeDesktop {
+				// Claude Desktop 的 3p 网关入口在共享端口的 /claude-desktop 路径。
+				endpoint += "/claude-desktop"
+			}
 		}
-		routes = append(routes, ccRouteFor(base, member, upstream, RoleStackMember))
-	}
-	for _, extra := range db.failover {
-		upstream := normalizeBase(extra.upstream)
-		if upstream == "" {
-			continue
-		}
-		routes = append(routes, ccRouteFor(base, extra, upstream, RoleFailover))
+
+		routes = append(routes, ccRoutesForApp(
+			in, appDB, appListen, endpoint, db.proxy.proxyEnabled, dbPath, provenance,
+		)...)
 	}
 	return routes, gaps.coverage()
 }
 
-// ccRouteFor 复制共享字段并填入单个供应商与角色。
-func ccRouteFor(base Route, provider ccProvider, upstream string, role Role) Route {
-	route := base
-	route.Upstream = upstream
-	route.ProviderID = provider.id
-	route.ProviderName = provider.name
-	route.ProviderCategory = provider.category
-	route.Role = role
-	return route
+// ccRoutesForApp 为一个应用产出全部供应商路由：当前供应商为 primary/InUse，
+// stack 成员与故障转移保持各自角色，其余有上游的已配置供应商为 configured。
+// 同一供应商 id 只产出一条路由，按 primary → stack_member → failover →
+// configured 的顺序保留第一个角色。
+func ccRoutesForApp(in ccAppInput, appDB ccAppState, listen, endpoint string, proxyEnabled bool, sourcePath string, provenance []string) []Route {
+	base := Route{
+		App:          in.app,
+		Mode:         in.live.mode,
+		Attached:     in.live.attached,
+		Listen:       listen,
+		Endpoint:     endpoint,
+		ProxyEnabled: proxyEnabled,
+		SourcePath:   sourcePath,
+		Provenance:   provenance,
+	}
+
+	seen := make(map[string]bool, len(appDB.all))
+	var routes []Route
+	add := func(provider ccProvider, role Role, inUse bool) {
+		if provider.id != "" {
+			if seen[provider.id] {
+				return
+			}
+			seen[provider.id] = true
+		}
+		upstream := normalizeBase(provider.upstream)
+		if upstream == "" {
+			return
+		}
+		route := base
+		route.Upstream = upstream
+		route.ProviderID = provider.id
+		route.ProviderName = provider.name
+		route.ProviderCategory = provider.category
+		route.Role = role
+		route.InUse = inUse
+		route.Configured = true
+		route.Models = append([]string(nil), provider.models...)
+		routes = append(routes, route)
+	}
+
+	if appDB.candidateFound {
+		add(appDB.candidate, RolePrimary, true)
+	}
+	for _, member := range appDB.members {
+		add(member, RoleStackMember, false)
+	}
+	for _, extra := range appDB.failover {
+		add(extra, RoleFailover, false)
+	}
+	for _, provider := range appDB.all {
+		add(provider, RoleConfigured, false)
+	}
+	return routes
 }
 
 func ccFileExists(path string) bool {

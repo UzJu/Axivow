@@ -55,12 +55,18 @@ func ccTestSchema(t *testing.T, db *sql.DB) {
 
 func ccTestProvider(t *testing.T, db *sql.DB, id, name, settingsConfig, category string, isCurrent, inFailover int) {
 	t.Helper()
+	ccTestProviderForApp(t, db, AppClaude, id, name, settingsConfig, category, isCurrent, inFailover)
+}
+
+// ccTestProviderForApp 为指定应用（claude / claude-desktop）插入供应商。
+func ccTestProviderForApp(t *testing.T, db *sql.DB, app, id, name, settingsConfig, category string, isCurrent, inFailover int) {
+	t.Helper()
 	_, err := db.Exec(
-		`INSERT INTO providers (id, app_type, name, settings_config, category, is_current, in_failover_queue) VALUES (?, 'claude', ?, ?, ?, ?, ?)`,
-		id, name, settingsConfig, category, isCurrent, inFailover,
+		`INSERT INTO providers (id, app_type, name, settings_config, category, is_current, in_failover_queue) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		id, app, name, settingsConfig, category, isCurrent, inFailover,
 	)
 	if err != nil {
-		t.Fatalf("insert provider %s: %v", id, err)
+		t.Fatalf("insert provider %s/%s: %v", app, id, err)
 	}
 }
 
