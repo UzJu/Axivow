@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -76,11 +77,43 @@ func (s *Service) Fingerprint(id string) (string, bool) {
 
 // UpstreamHTTPStatus exposes the provider HTTP status recorded by Generate so
 // callers can classify rate limiting, credential rejection and upstream
-// failures without reading the response body.
+// failures without parsing the response body.
 func UpstreamHTTPStatus(err error) int {
 	var target *upstreamStatusError
 	if errors.As(err, &target) {
 		return target.status
 	}
 	return 0
+}
+
+// restrictionMarkers are phrases providers use when a request is denied by
+// access control (IP allowlists, key restrictions) rather than by an invalid
+// or expired credential.
+var restrictionMarkers = []string{
+	"ip access denied",
+	"ip whitelist",
+	"ip_whitelist",
+	"ip restriction",
+	"whitelist",
+	"access_denied",
+	"accessdenied",
+	"not allowed from",
+	"白名单",
+}
+
+// UpstreamRestriction reports whether the provider rejected the request
+// because of an access restriction (typically an IP allowlist on the API key)
+// instead of bad credentials. Callers use it only to choose a clearer error
+// message; the raw body is never surfaced.
+func UpstreamRestriction(err error) bool {
+	var target *upstreamStatusError
+	if !errors.As(err, &target) {
+		return false
+	}
+	for _, marker := range restrictionMarkers {
+		if strings.Contains(target.detail, marker) {
+			return true
+		}
+	}
+	return false
 }

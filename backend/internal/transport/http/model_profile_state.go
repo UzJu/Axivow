@@ -137,18 +137,32 @@ func classifyModelTestError(err error) (code string, status int, message string)
 		return "model_timeout", http.StatusGatewayTimeout, "模型调用超时；检查网络或提高超时设置"
 	}
 	if upstream := modelprovider.UpstreamHTTPStatus(err); upstream != 0 {
-		switch {
-		case upstream == http.StatusUnauthorized || upstream == http.StatusForbidden:
-			return "model_unauthorized", http.StatusBadGateway, "供应商拒绝了模型凭据（HTTP 401/403）；检查 API Key 是否有效"
-		case upstream == http.StatusTooManyRequests:
-			return "model_rate_limited", http.StatusBadGateway, "供应商限流（HTTP 429）；稍后重试"
-		case upstream >= 500:
-			return "model_upstream_error", http.StatusBadGateway, fmt.Sprintf("供应商服务异常（HTTP %d）；稍后重试", upstream)
-		case upstream >= 400:
-			return "model_request_rejected", http.StatusBadGateway, fmt.Sprintf("供应商拒绝了请求（HTTP %d）；检查 API 地址与模型 ID", upstream)
-		}
+		return classifyUpstreamStatus(upstream, modelprovider.UpstreamRestriction(err))
 	}
 	return "model_unavailable", http.StatusBadGateway, "模型不可用；检查网络、API 地址与模型 ID"
+}
+
+// classifyUpstreamStatus maps a provider HTTP status to a stable API code and
+// an actionable message. restricted reports that the provider's error body
+// names an access restriction (for example an IP allowlist on the API key),
+// which is a different fix from an invalid credential.
+func classifyUpstreamStatus(upstream int, restricted bool) (code string, status int, message string) {
+	switch {
+	case upstream == http.StatusUnauthorized:
+		return "model_unauthorized", http.StatusBadGateway, "供应商拒绝了模型凭据（HTTP 401）；检查 API Key 是否有效或已过期"
+	case upstream == http.StatusForbidden:
+		if restricted {
+			return "model_access_denied", http.StatusBadGateway, "供应商拒绝访问（HTTP 403，命中访问限制）；API Key 可能配置了 IP 白名单或来源限制，请在供应商控制台检查后重试"
+		}
+		return "model_access_denied", http.StatusBadGateway, "供应商拒绝访问（HTTP 403）；检查 API Key 的权限、IP 白名单与模型访问范围"
+	case upstream == http.StatusTooManyRequests:
+		return "model_rate_limited", http.StatusBadGateway, "供应商限流（HTTP 429）；稍后重试"
+	case upstream >= 500:
+		return "model_upstream_error", http.StatusBadGateway, fmt.Sprintf("供应商服务异常（HTTP %d）；稍后重试", upstream)
+	case upstream >= 400:
+		return "model_request_rejected", http.StatusBadGateway, fmt.Sprintf("供应商拒绝了请求（HTTP %d）；检查 API 地址与模型 ID", upstream)
+	}
+	return "", 0, ""
 }
 
 // modelProfileUsageMap resolves every platform setting that currently

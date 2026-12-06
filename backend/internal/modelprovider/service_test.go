@@ -142,6 +142,34 @@ func TestProviderUpstreamStatusPreserved(t *testing.T) {
 	}
 }
 
+func TestProviderAccessRestrictionDetected(t *testing.T) {
+	s, _ := New(testConfig())
+	p := s.profiles["review"]
+	p.client = mockClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"code":"AccessDenied","message":"IP access denied by API-Key restriction."}}`))
+	}))
+	_, err := s.Test(context.Background(), "review")
+	if UpstreamHTTPStatus(err) != http.StatusForbidden || !UpstreamRestriction(err) {
+		t.Fatalf("access restriction not detected: %v", err)
+	}
+	if strings.Contains(err.Error(), "AccessDenied") {
+		t.Fatal("error text leaked upstream body")
+	}
+
+	p.client = mockClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"message":"model not found"}}`))
+	}))
+	_, err = s.Generate(context.Background(), "review", "system", "input")
+	if UpstreamHTTPStatus(err) != http.StatusForbidden || UpstreamRestriction(err) {
+		t.Fatalf("generic 403 must not look like a restriction: %v", err)
+	}
+	if UpstreamRestriction(ErrUnavailable) {
+		t.Fatal("plain unavailable is not a restriction")
+	}
+}
+
 // In-memory upstream keeps protocol tests independent of socket permissions.
 func mockClient(handler http.Handler) *http.Client {
 	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
