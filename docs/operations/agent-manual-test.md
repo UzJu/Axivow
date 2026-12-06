@@ -189,6 +189,12 @@ axivow-agent install --config ~/.axivow/agent.yaml \
 4. 人工验证回滚：人为让新版本启动失败（例如替换损坏二进制），重启后应恢复
    `.previous` 并回报 `rolled_back`。
 5. Windows 升级下发需实机验证；在验证前不得把升级状态显示或表述为成功。
+6. **macOS 完全磁盘访问权限跨升级保持**（专用 VM）：升级前在系统设置中为
+   `/opt/axivow/axivow-agent` 授予完全磁盘访问权限，并确认日志出现
+   `full_disk_access_granted`；升级后不做任何重新授权，日志仍应为 granted，
+   `codesign -d -r- /opt/axivow/axivow-agent` 的指定要求应为证书/identifier
+   而不是 cdhash。升级后出现 `full_disk_access_denied` 说明发布制品未用稳定
+   身份签名，属于发布缺陷。
 
 ### Offer 载荷与拒绝路径（v1/v2/v3）
 
