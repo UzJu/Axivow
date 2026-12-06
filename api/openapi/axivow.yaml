@@ -7697,11 +7697,15 @@ components:
       properties:
         agent_product: { type: string }
         scope_key: { type: string }
-        kind: { type: string, enum: [home, project] }
+        kind: { type: string, enum: [home, project, activity, install, mcp_tool] }
         path: { type: string }
         complete: { type: boolean }
         asset_count: { type: integer }
         reason: { type: string }
+        outcome:
+          type: string
+          enum: [complete, partial, unsupported, not_applicable]
+          description: 缺失表示旧 Agent/旧数据，消费方按 complete 解释
         observed_at: { type: string, format: date-time }
 
     EndpointInventorySummary:
