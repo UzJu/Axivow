@@ -230,8 +230,8 @@ describe('EndpointsPage coverage column', () => {
       </AntApp>,
     );
     const row = page.getByRole('row', { name: /mac-studio-1/ });
-    await expect.element(row.getByText(/完整/)).toBeVisible();
-    await expect.element(row.getByText('（1 项限制）')).toBeVisible();
+    await expect.element(row.getByText(/覆盖完成/)).toBeVisible();
+    await expect.element(row.getByText('（1 项平台限制）')).toBeVisible();
   });
 
   it('shows partial when a real gap is reported', async () => {

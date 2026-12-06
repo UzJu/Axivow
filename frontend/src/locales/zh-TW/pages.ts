@@ -5,7 +5,8 @@ export default {
   'component.aiInventory.scope.limited': '項限制',
   'component.aiInventory.scopeStatus.notApplicable': '不適用',
   'component.aiInventory.scopeStatus.unsupported': '平台不支援',
-  'pages.endpoints.coverage.limitedSuffix': '（{count} 項限制）',
+  'pages.endpoints.coverage.limited': '覆蓋完成',
+  'pages.endpoints.coverage.limitedSuffix': '（{count} 項平台限制）',
   'pages.endpoints.coverage.limitedTooltip':
     '{count} 項平台限制，不是漏掃：{reason}',
   'pages.endpoints.coverage.partialTooltip': '{incomplete} 個範圍未完成：{reason}',
