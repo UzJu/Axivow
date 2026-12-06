@@ -840,6 +840,7 @@ export default {
   'pages.runtime.sessions.workbench.agentProduct': 'Agent product',
   'pages.runtime.sessions.workbench.allAgents': 'All agents',
   'pages.runtime.sessions.workbench.allTerminals': 'All endpoints',
+  'pages.runtime.sessions.workbench.allTime': 'All time',
   'pages.runtime.sessions.workbench.allUsers': 'All users',
   'pages.runtime.sessions.workbench.blockedCount': 'Blocked {count}',
   'pages.runtime.sessions.workbench.clearFilters': 'Clear filters',
