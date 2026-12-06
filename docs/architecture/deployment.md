@@ -20,7 +20,7 @@ Axivow 自有 Go 服务配置统一使用严格校验的 YAML。NGINX/PostgreSQL
 
 | Compose 服务/执行边界 | 镜像与职责 | 网络和数据边界 |
 | --- | --- | --- |
-| `web` | Umi Max 构建静态产物，复制到 NGINX Unprivileged 镜像；单一 Web 入口，提供 Console，并将 `/api/v1/` 转发给 API | 运行非 root；发布宿主机 8081 映射容器 8080；不接数据库 |
+| `web` | Umi Max 构建静态产物，复制到 NGINX Unprivileged 镜像；单一 Web 入口，提供 Console，并将 `/api/v1/` 转发给 API | 运行非 root；发布宿主机 80 映射容器 8080；不接数据库 |
 | `api` | `axivow/backend` 镜像中的 Go API Server；提供管理 REST 和 Agent gRPC | REST 只允许 `web` 内网访问（容器 8080，不发布宿主机）；Agent gRPC 发布 9443，每个 RPC 以每 Agent Bearer 令牌认证；不挂 Docker Socket |
 | `worker` | 与 API 共用同一 `axivow/backend` 镜像，以独立命令和容器启动 Go Worker；启动时同样执行 goose 迁移 | 无公开入站端口；连接 PostgreSQL 和受控评测服务；绝不直接执行不可信 Skill/Agent 内容 |
 | `gateway`（独立 `compose.gateway.yaml`） | 同一 Backend 源码和发布版本中的独立 Gateway 进程/容器；仅企业选择 Gateway 接入时启动，暴露 8443 | 独立模型流量入口和受控上游出口；凭证按 secret 单独授权；不与管理 REST 共用外部路由 |
@@ -59,7 +59,7 @@ Gateway 另有 `gateway-state` 卷保存 Bundle 等运行状态。
 5. Sandbox 默认无互联网出口。确需访问模型或依赖源的 Sandbox 必须经 Worker nftables 与 Egress Gateway 的白名单代理；不把生产凭证交给被测 Agent/Skill。
 6. 端点 Agent 不在 Docker 中运行；按 macOS、Windows、Linux 原生安装包部署，连接企业发布的 gRPC 入口。
 
-本地端口约定：直接运行进程时 Backend HTTP 8080、Agent gRPC 9444、控制台 8000；Docker Compose 中 web 发布 8081（映射容器 8080）、api 仅发布 gRPC 9443（REST 8080 只在 Compose 内网由 `web` 反代）。
+本地端口约定：直接运行进程时 Backend HTTP 8080、Agent gRPC 9444、控制台 8000；Docker Compose 中 web 发布 80（映射容器 8080）、api 仅发布 gRPC 9443（REST 8080 只在 Compose 内网由 `web` 反代）。
 
 本地 Compose 默认是 HTTP，`deployments/docker/backend.yaml` 当前设置 `session.cookies_secure: false`，否则浏览器不会回传 Secure Cookie。生产必须启用 TLS（NGINX 或前置负载均衡终止），并把 `cookies_secure` 改为 `true`；`grpc_tls` 同样纳入部署验收。
 
@@ -77,13 +77,13 @@ Gateway 另有 `gateway-state` 卷保存 Bundle 等运行状态。
 
 ### 边缘负载均衡（CLB/ALB）
 
-典型生产拓扑是域名 → CLB（HTTPS 监听）→ ECS 的 web 容器，CLB 终止浏览器侧 TLS；Agent gRPC 使用独立 TCP 监听透传到 api 的 9443，由后端 `grpc_tls` 终止 TLS。web 的 NGINX 必须把 `X-Forwarded-Proto` 透传给后端，安装脚本据此生成 `https://<域名>` 的一键安装命令；安装脚本的 gRPC 地址取自控制台 Host，因此 gRPC 证书 SAN 必须包含该域名。ECS 安全组只允许负载均衡访问 8081/9443，避免公网直连绕过协议校验。
+典型生产拓扑是域名 → CLB（HTTPS 监听）→ ECS 的 web 容器，CLB 终止浏览器侧 TLS；Agent gRPC 使用独立 TCP 监听透传到 api 的 9443，由后端 `grpc_tls` 终止 TLS。web 的 NGINX 必须把 `X-Forwarded-Proto` 透传给后端，安装脚本据此生成 `https://<域名>` 的一键安装命令；安装脚本的 gRPC 地址取自控制台 Host，因此 gRPC 证书 SAN 必须包含该域名。ECS 安全组只允许负载均衡访问 80/9443，避免公网直连绕过协议校验。
 
 ### Agent 制品交付
 
 控制面镜像不包含端点 Agent 制品；安装页依赖 `agent_releases.dir` 中的 `release-index.yaml` 与制品。发布部署必须同时交付制品，否则一键安装不可用：
 
-- 随部署交付：发布流水线构建并签名全平台制品（`scripts/package-agent.sh`），用 `scripts/package-agent-bundle.sh` 打成发布包随发行物提供；`deploy-local.sh --with-agent` 构建全部目标平台，`--agent-bundle` 导入发布包并校验每个制品的 SHA-256。
+- 随部署交付：发布流水线构建并签名全平台制品（`scripts/package-agent.sh`），用 `scripts/package-agent-bundle.sh` 打成发布包随发行物提供；`deploy-local.sh` 默认自动同步仓库根目录 `agent-releases/` 的最新构建（没有制品且本机有 Go 工具链时自动构建），`--with-agent` 强制从源码构建全部目标平台，`--agent-bundle` 导入发布包并校验每个制品的 SHA-256。
 - 控制台上传：`POST /api/v1/agent-releases`（`agent_releases:write`，仅 platform_admin）接收 tar.gz 发布包，校验包结构、每个制品的 SHA-256 及（配置公钥时的）签名，全部通过后才原子写入独立的可写卷（`agent_releases.uploads_dir`，即 `release_uploads`）；同一 version/os/arch 覆盖只读目录条目。制品下载仍是公开只读资源。
 - 签名：生产制品必须携带 `file_signature`，部署配置 `agent_releases.public_key_file`；安装脚本与控制台上传都会拒绝缺失或不匹配的签名（支持 RSA/ECDSA 公钥）。
 

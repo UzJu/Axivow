@@ -9,6 +9,7 @@ COMPOSE_FILE="$ROOT/deployments/docker/compose.yaml"
 GATEWAY_FILE="$ROOT/deployments/docker/compose.gateway.yaml"
 
 PROJECT="axivow"
+WEB_PORT=80
 MODE="build"
 
 usage() {
@@ -60,12 +61,12 @@ else
 fi
 
 for i in $(seq 1 60); do
-  if curl -fsS -o /dev/null "http://localhost:8081/api/v1/health" 2>/dev/null; then
+  if curl -fsS -o /dev/null "http://localhost:${WEB_PORT}/api/v1/health" 2>/dev/null; then
     break
   fi
   sleep 2
 done
-curl -fsS -o /dev/null "http://localhost:8081/api/v1/health" 2>/dev/null ||
+curl -fsS -o /dev/null "http://localhost:${WEB_PORT}/api/v1/health" 2>/dev/null ||
   { compose ps; die "升级后 120 秒内未通过健康检查"; }
 
 states="$(compose ps --format '{{.Service}}={{.State}}' 2>/dev/null || true)"

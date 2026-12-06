@@ -13,6 +13,7 @@ SECRETS_DIR="$COMPOSE_DIR/secrets"
 RELEASES_DIR="$COMPOSE_DIR/agent-releases"
 
 PROJECT="axivow"
+WEB_PORT=80
 WITH_AGENT=0
 WITH_GATEWAY=0
 AGENT_BUNDLE=""
@@ -24,7 +25,8 @@ usage() {
 用法: scripts/deploy-local.sh [选项]
 
   --project NAME        Compose 项目名（默认 axivow）
-  --with-agent          构建全平台 Agent 制品到 agent-releases/（需要 Go 工具链）
+  --with-agent          从当前源码构建全平台 Agent 制品到 agent-releases/ 并同步
+                        （默认会自动同步仓库根目录 agent-releases/ 的最新构建）
   --with-gateway        生成 Gateway secret 并启动可选 AI Security Gateway
   --agent-bundle PATH   导入已构建的发布包（tar.gz 或目录，含 release-index.yaml
                         与制品）；存在 PATH.sha256 时先校验发布包完整性
@@ -36,7 +38,7 @@ usage() {
   deployments/docker/secrets/postgres-password       随机数据库密码
   deployments/docker/secrets/policy-signing-key.pem  ed25519 策略签名私钥
 
-启动后控制台: http://localhost:8081（全新数据库首次登录 admin/123456 并强制改密）。
+启动后控制台: http://localhost（80 端口；全新数据库首次登录 admin/123456 并强制改密）。
 EOF
 }
 
@@ -272,6 +274,55 @@ import_agent_bundle() {
   say "已导入 Agent 发布制品到 $RELEASES_DIR"
 }
 
+# auto_sync_local_releases 在未指定 --with-agent/--agent-bundle 时，自动把仓库
+# 根目录 agent-releases/（package-agent.sh 的默认输出）同步到部署目录，并按
+# version/os/arch 合并索引。这样首次部署无需手动导入即可安装最新 Agent；
+# 索引中排除 -test 变体，避免测试构建被安装脚本当成最新版本。
+auto_sync_local_releases() {
+  local src="$ROOT/agent-releases"
+  [ -s "$src/release-index.yaml" ] || return 0
+  say "检测到本地 Agent 构建目录，自动同步最新制品：$src"
+  validate_releases_dir "$src"
+  mkdir -p "$RELEASES_DIR"
+  cp -f "$src"/axivow-agent-* "$RELEASES_DIR"/ 2>/dev/null || true
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' >/dev/null 2>&1; then
+    python3 - "$RELEASES_DIR/release-index.yaml" "$src/release-index.yaml" <<'PY'
+import sys
+import yaml
+
+dst_path, src_path = sys.argv[1], sys.argv[2]
+try:
+    with open(dst_path) as fh:
+        base = yaml.safe_load(fh).get("releases") or []
+except FileNotFoundError:
+    base = []
+with open(src_path) as fh:
+    new = yaml.safe_load(fh).get("releases") or []
+
+def key(e):
+    return (str(e["version"]), str(e["os"]), str(e["arch"]))
+
+merged = {key(e): e for e in new if "-test" not in str(e["version"])}
+for e in base:
+    merged.setdefault(key(e), e)
+
+ordered, seen = [], set()
+for e in base + new:
+    k = key(e)
+    if k in merged and k not in seen:
+        ordered.append(merged[k])
+        seen.add(k)
+with open(dst_path, "w") as fh:
+    yaml.safe_dump({"releases": ordered}, fh, sort_keys=False, allow_unicode=True)
+PY
+  else
+    cp -f "$src/release-index.yaml" "$RELEASES_DIR/release-index.yaml"
+    say "警告：缺少 python3/PyYAML，已直接覆盖发布索引（旧版本条目可能不再展示）"
+  fi
+  validate_releases_dir "$RELEASES_DIR"
+  say "已同步最新 Agent 制品到 $RELEASES_DIR"
+}
+
 prepare_secret_ownership() {
   # API/Worker 以 distroless nonroot（uid 65532）运行。Linux 上 bind mount 保留
   # 宿主机属主：secret 为部署用户的 0600 时容器读不到并启动失败。macOS Docker
@@ -294,7 +345,7 @@ wait_for_health() {
   local i
   for i in $(seq 1 60); do
     # NGINX 只反代 /api/；/healthz 会命中 SPA 回退并返回 200，不能作为探针。
-    if curl -fsS -o /dev/null "http://localhost:8081/api/v1/health" 2>/dev/null; then
+    if curl -fsS -o /dev/null "http://localhost:${WEB_PORT}/api/v1/health" 2>/dev/null; then
       return 0
     fi
     sleep 2
@@ -352,7 +403,7 @@ if [ "$WITH_GATEWAY" = 1 ]; then
   prepare_gateway_secrets
 fi
 prepare_secret_ownership
-check_port 8081
+check_port "$WEB_PORT"
 check_port 9443
 if [ "$WITH_GATEWAY" = 1 ]; then
   check_port 8443
@@ -365,9 +416,19 @@ if [ "$WITH_AGENT" = 1 ]; then
   package_agent
 elif [ -n "$AGENT_BUNDLE" ]; then
   import_agent_bundle "$AGENT_BUNDLE"
-elif [ ! -s "$RELEASES_DIR/release-index.yaml" ]; then
-  say "提示：agent-releases 为空，控制台的 Agent 安装会提示“尚未发布制品”；"
-  say "      可加 --with-agent 构建全平台制品，或用 --agent-bundle 导入发布包（也可在控制台上传）"
+else
+  # 默认自动保持最新：优先同步本机 agent-releases/ 的最新构建；完全没有制品
+  # 且构建工具可用时，从当前源码自动构建，避免首次部署后还要手动导入。
+  auto_sync_local_releases
+  if [ ! -s "$RELEASES_DIR/release-index.yaml" ]; then
+    if command -v go >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+      say "未发现本地 Agent 制品，自动从当前源码构建全平台发布"
+      package_agent
+    else
+      say "提示：未发现 Agent 制品且缺少 go/python3，无法自动构建；控制台的 Agent 安装会提示“尚未发布制品”。"
+      say "      可在构建机执行 make deploy-local-agent，或用 --agent-bundle 导入发布包（也可在控制台上传）"
+    fi
+  fi
 fi
 
 say "构建并启动 Control Plane（首次构建需要数分钟）"
@@ -382,7 +443,7 @@ if [ "$WITH_GATEWAY" = 1 ]; then
 fi
 
 say "部署完成"
-printf '  - 控制台: http://localhost:8081\n'
+printf '  - 控制台: http://localhost:%s\n' "$WEB_PORT"
 printf '  - 首次登录（全新数据卷）: admin / 123456，会强制改密；已初始化的数据卷请用既有管理员账号\n'
 if [ "$WITH_GATEWAY" = 1 ]; then
   printf '  - AI Gateway: http://localhost:8443（/readyz 就绪需要 Backend 已发布策略 Bundle）\n'

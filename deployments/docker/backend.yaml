@@ -26,7 +26,7 @@ database:
 session:
   idle_timeout: "30m"
   absolute_timeout: "12h"
-  # 本地 Compose 只提供明文 HTTP（http://localhost:8081），Cookie 不能设 Secure，
+  # 本地 Compose 只提供明文 HTTP（http://localhost:80），Cookie 不能设 Secure，
   # 否则浏览器不会回传会话 Cookie，登录后立即掉线。
   # 生产必须启用 TLS（NGINX 或前端 CLB 终止），并改回 true。
   cookies_secure: false
