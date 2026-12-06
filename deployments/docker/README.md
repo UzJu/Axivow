@@ -50,6 +50,8 @@ bash scripts/deploy-local.sh --with-gateway
 
 脚本启动时会按本次部署实际需要的依赖逐项检查；在 Debian/Ubuntu 上缺失项会直接用 `apt-get` 安装（Docker、Compose v2、`openssl`、`curl`、`zip`、`python3`/PyYAML，需要打包 Agent 时还包括 Go 1.26.10），安装后自动启动 Docker。其他发行版只报告缺失清单，不修改系统。`--no-install-deps` 只检查不安装，`--check-deps` 检查后直接退出。
 
+Go module 下载默认使用回退链 `goproxy.cn → mirrors.aliyun.com/goproxy → proxy.golang.org → direct`（`|` 分隔，任一源出错会尝试下一个）：`package-agent.sh` 仅在未显式配置 `GOPROXY` 时启用；后端镜像构建用同一链条作为 `GOPROXY_VALUE` 默认值，可用 `--build-arg GOPROXY_VALUE=...` 覆盖。
+
 也可以导入发布流水线产物：
 
 ```bash
