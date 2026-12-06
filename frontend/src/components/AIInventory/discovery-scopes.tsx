@@ -1,23 +1,14 @@
 import { SearchOutlined } from '@ant-design/icons';
 import { Input, Space, Table, Tag } from 'antd';
 import { useState } from 'react';
-import type { DiscoveryScope } from '@/pages/endpoints/service';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+import type { DiscoveryScope } from '@/pages/endpoints/service';
 import { productLabel } from './model';
-
-function productClass(product?: string) {
-  return product
-    ? `is-${product.replace(/[^a-z0-9-]/gi, '-')}`
-    : 'is-unattributed';
-}
+import { ProductTag } from './product-tag';
 
 function ScopeProduct({ product }: { product: string }) {
   if (!product) return <span className="inventory-muted">未归属</span>;
-  return (
-    <span className={`inventory-product-tag ${productClass(product)}`}>
-      <span className="inventory-product-label">{productLabel(product)}</span>
-    </span>
-  );
+  return <ProductTag product={product} />;
 }
 
 function ScopeStatus({ complete }: { complete: boolean }) {
@@ -88,7 +79,7 @@ export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
         rowKey={(scope) => `${scope.agent_product}:${scope.scope_key}`}
         dataSource={rows}
         pagination={{ pageSize: 12, showSizeChanger: true }}
-        scroll={{ x: 1180 }}
+        scroll={{ x: 980 }}
         tableLayout="fixed"
         locale={{
           emptyText:
@@ -97,7 +88,7 @@ export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
         columns={[
           {
             title: '范围',
-            width: 420,
+            width: 320,
             ellipsis: true,
             render: (_, scope) => (
               <span className="inventory-scope-cell">
@@ -112,26 +103,26 @@ export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
           },
           {
             title: 'AI 产品',
-            width: 160,
+            width: 150,
             render: (_, scope) => (
               <ScopeProduct product={scope.agent_product} />
             ),
           },
           {
             title: '状态',
-            width: 100,
+            width: 84,
             render: (_, scope) => <ScopeStatus complete={scope.complete} />,
           },
           {
             title: '资产数',
-            width: 90,
+            width: 76,
             render: (_, scope) => (
               <span className="inventory-mono">{scope.asset_count}</span>
             ),
           },
           {
             title: '最近扫描',
-            width: 180,
+            width: 160,
             render: (_, scope) => (
               <span className="inventory-mono inventory-time">
                 {scope.observed_at}
@@ -140,7 +131,7 @@ export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
           },
           {
             title: '说明',
-            width: 220,
+            width: 190,
             ellipsis: true,
             render: (_, scope) =>
               scope.reason ? (

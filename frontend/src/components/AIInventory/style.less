@@ -203,6 +203,17 @@ button.inventory-plate:focus-visible {
 .inventory-plate.is-codex {
   --product-accent: #3155d9;
 }
+.inventory-plate.is-antigravity {
+  --product-accent: #2563eb;
+}
+.inventory-plate.is-deepseek-harness {
+  --product-accent: #1f6feb;
+}
+.inventory-plate.is-config-only {
+  border-style: dashed;
+  background: #fafbfc;
+  --product-accent: #9aa3ad;
+}
 .inventory-plate.is-unattributed {
   border-style: dashed;
   --product-accent: #a8b0b9;
@@ -228,6 +239,30 @@ button.inventory-plate:focus-visible {
   color: #616b76;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.inventory-plate-versions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 8px;
+}
+.inventory-plate-config-only {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 4px;
+  border: 1px dashed #c9ced6;
+  background: #f4f5f7;
+  color: #616b76;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.inventory-plate-surface-paths {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: #8a929c;
 }
 .inventory-plate-meta {
   font-size: 12px;
@@ -432,6 +467,32 @@ button.inventory-plate:hover .inventory-plate-action > span {
 .inventory-product-tag.is-codex {
   background: #eceffc;
   color: #2a47b8;
+}
+.inventory-product-tag.is-antigravity {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.inventory-product-tag.is-deepseek-harness {
+  background: #eef5ff;
+  color: #1f6feb;
+}
+.inventory-product-tag.is-config-only {
+  background: #f6f7f9;
+  color: #616b76;
+  border: 1px dashed #cfd5dc;
+}
+.inventory-product-tag.is-install-unreadable {
+  background: #fff8eb;
+  color: #9a5b00;
+  border: 1px dashed #e6c58a;
+}
+.inventory-product-state {
+  font-size: 10px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(31, 35, 41, 0.06);
+  color: inherit;
+  line-height: 15px;
 }
 .inventory-product-tag.is-unattributed {
   background: #f4f5f7;

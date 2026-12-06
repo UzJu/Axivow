@@ -127,6 +127,7 @@ const productOptions = [
   { value: 'hermes', label: 'Hermes' },
   { value: 'deepseek-harness', label: 'DeepSeek Harness' },
   { value: 'workbuddy', label: 'WorkBuddy' },
+  { value: 'antigravity', label: 'Antigravity' },
 ];
 
 const productLabels = Object.fromEntries(

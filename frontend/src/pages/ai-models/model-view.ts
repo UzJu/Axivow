@@ -25,6 +25,7 @@ const productColors: Record<string, string> = {
   codex: '#3155d9',
   cursor: '#4b5560',
   'gemini-cli': '#2f6f6a',
+  antigravity: '#2563eb',
   openclaw: '#6b5bd2',
   'deepseek-harness': '#1f6feb',
   hermes: '#8a6d3b',

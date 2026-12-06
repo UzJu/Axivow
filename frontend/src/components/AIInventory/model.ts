@@ -31,6 +31,7 @@ export const productNames: Record<string, string> = {
   'qoder-cn': 'Qoder CLI（国内版）',
   cursor: 'Cursor',
   'gemini-cli': 'Gemini CLI',
+  antigravity: 'Antigravity',
   openclaw: 'OpenClaw',
   'deepseek-harness': 'DeepSeek Harness',
   hermes: 'Hermes',
@@ -172,6 +173,22 @@ const scopeNames: Record<string, string> = {
   'qoder-cn-mcp': 'Qoder CLI（国内版）MCP',
   'qoder-cn-plugin': 'Qoder CLI（国内版）插件',
   'qoder-cn-skill': 'Qoder CLI（国内版）Skills',
+  'antigravity-install': 'Antigravity 安装',
+  'antigravity-config': 'Antigravity 配置',
+  'antigravity-mcp': 'Antigravity MCP',
+  'antigravity-skills': 'Antigravity Skills',
+  'antigravity-plugins': 'Antigravity 插件',
+  'antigravity-hooks': 'Antigravity Hook',
+  'antigravity-models': 'Antigravity 模型',
+  'antigravity-prompts': 'Antigravity 指令',
+  'deepseek-harness-install': 'DeepSeek Harness 安装',
+  'deepseek-harness-config': 'DeepSeek Harness 配置',
+  'deepseek-harness-mcp': 'DeepSeek Harness MCP',
+  'deepseek-harness-skills': 'DeepSeek Harness Skills',
+  'deepseek-harness-plugins': 'DeepSeek Harness 插件',
+  'deepseek-harness-hooks': 'DeepSeek Harness Hook',
+  'deepseek-harness-models': 'DeepSeek Harness 模型',
+  'deepseek-harness-prompts': 'DeepSeek Harness 指令',
 };
 
 /** Human label for a source scope such as `user-skills:/Users/kye`. */
@@ -183,6 +200,8 @@ export function scopeLabel(scope?: string): string {
   if (prefix.startsWith('codex-')) return 'Codex';
   if (prefix.startsWith('qoder-cn-')) return 'Qoder CLI（国内版）';
   if (prefix.startsWith('qoder-')) return 'Qoder CLI';
+  if (prefix.startsWith('antigravity-')) return 'Antigravity';
+  if (prefix.startsWith('deepseek-harness-')) return 'DeepSeek Harness';
   if (prefix.startsWith('project-')) return '项目';
   return prefix;
 }
@@ -656,6 +675,51 @@ export function groupInstallationSurfaces(
       count,
     }))
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+}
+
+export type SurfaceVersion = {
+  surface: string;
+  surfaceLabel: string;
+  version: string;
+  path: string;
+};
+
+/**
+ * Per-surface installed versions for one product group (e.g. CLI v1.5.25 and
+ * Desktop v44.9.1). Falls back to summary.product_version when no observed
+ * installation surfaces exist.
+ */
+export function groupSurfaceVersions(group: AgentGroup): SurfaceVersion[] {
+  if (group.installations.length === 0) {
+    const summaryVersion = group.summary?.product_version?.trim();
+    return summaryVersion
+      ? [
+          {
+            surface: '',
+            surfaceLabel: '安装',
+            version: summaryVersion,
+            path: '',
+          },
+        ]
+      : [];
+  }
+  const seen = new Set<string>();
+  const result: SurfaceVersion[] = [];
+  for (const asset of group.installations) {
+    const surface = installationSurfaceOf(asset);
+    const version = assetProductVersion(asset);
+    const path = asset.source_path?.trim() ?? '';
+    const key = `${surface}|${version}|${path}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({
+      surface,
+      surfaceLabel: surface ? installationSurfaceLabel(surface) : '安装',
+      version,
+      path,
+    });
+  }
+  return result;
 }
 
 export function groupComponentCount(group: AgentGroup): number {
