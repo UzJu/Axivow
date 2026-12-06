@@ -44,9 +44,48 @@ func TestDiscoveryScopeOutcomeRoundTrip(t *testing.T) {
 	if len(summaries) != 1 {
 		t.Fatalf("summaries = %d, want 1", len(summaries))
 	}
+	var foundDesktop, foundHome bool
 	for _, s := range summaries[0].Scopes {
-		if s.ScopeKey == "cline-desktop" && s.Outcome != "unsupported" {
-			t.Fatalf("summary outcome = %q, want unsupported", s.Outcome)
+		switch s.ScopeKey {
+		case "cline-desktop":
+			foundDesktop = true
+			if s.Outcome != "unsupported" {
+				t.Fatalf("summary cline-desktop outcome = %q, want unsupported", s.Outcome)
+			}
+		case "home:/home/u":
+			foundHome = true
+			if s.Outcome != "" {
+				t.Fatalf("summary home:/home/u outcome = %q, want empty", s.Outcome)
+			}
 		}
+	}
+	if !foundDesktop {
+		t.Fatal("summary 缺少 cline-desktop scope")
+	}
+	if !foundHome {
+		t.Fatal("summary 缺少 home:/home/u scope")
+	}
+
+	// 二次上报改写 outcome，验证 ON CONFLICT DO UPDATE 真正生效。
+	err = store.ReplaceDiscoveryScopes(ctx, orgID, endpointID, "cline", []inventory.DiscoveryScope{
+		{ScopeKey: "cline-desktop", Kind: "install", Complete: false, Outcome: "partial", Reason: "documents unknown"},
+		{ScopeKey: "home:/home/u", Kind: "home", Complete: true, Outcome: "complete"},
+	}, true)
+	if err != nil {
+		t.Fatalf("ReplaceDiscoveryScopes (second): %v", err)
+	}
+	scopes, err = store.ListDiscoveryScopes(ctx, orgID, endpointID)
+	if err != nil {
+		t.Fatalf("ListDiscoveryScopes (second): %v", err)
+	}
+	updated := map[string]string{}
+	for _, s := range scopes {
+		updated[s.ScopeKey] = s.Outcome
+	}
+	if updated["cline-desktop"] != "partial" {
+		t.Fatalf("二次上报后 cline-desktop outcome = %q, want partial", updated["cline-desktop"])
+	}
+	if updated["home:/home/u"] != "complete" {
+		t.Fatalf("二次上报后 home:/home/u outcome = %q, want complete", updated["home:/home/u"])
 	}
 }

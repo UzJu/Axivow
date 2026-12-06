@@ -130,7 +130,7 @@ message AssetSnapshot {
 message ScanScope {
   // Stable key, for example "home:/Users/alice" or "project:/repo/app".
   string scope_key = 1;
-  // "home" or "project".
+  // "home", "project", "activity", "install", or "mcp_tool".
   string kind = 2;
   string path = 3;
   bool complete = 4;

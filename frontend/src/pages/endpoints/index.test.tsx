@@ -252,4 +252,24 @@ describe('EndpointsPage coverage column', () => {
     const row = page.getByRole('row', { name: /mac-studio-1/ });
     await expect.element(row.getByText('部分')).toBeVisible();
   });
+
+  it('keeps old agent data without outcome as partial', async () => {
+    // 旧 Agent 不上报 outcome；complete=false 仍按保守语义判为缺口。
+    api.listEndpointInventorySummaries.mockResolvedValue(
+      summaryWith([
+        {
+          agent_product: 'cline', scope_key: 'home:/Users/me', kind: 'home',
+          path: '/Users/me', complete: false, asset_count: 0,
+          reason: 'read failed', observed_at: '2026-12-06T00:00:00Z',
+        },
+      ]),
+    );
+    await render(
+      <AntApp>
+        <EndpointsPage />
+      </AntApp>,
+    );
+    const row = page.getByRole('row', { name: /mac-studio-1/ });
+    await expect.element(row.getByText('部分')).toBeVisible();
+  });
 });

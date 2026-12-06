@@ -981,8 +981,8 @@ export type ScopeOutcomeState =
 
 /**
  * Resolves one scope's status. Known limitations are honoured even when the
- * agent also reported complete=false; missing outcome falls back to complete,
- * so old agents keep the conservative "incomplete means gap" behaviour.
+ * agent also reported complete=false; missing outcome falls back to the complete
+ * flag, so old agents keep the conservative "incomplete means gap" behaviour.
  */
 export function scopeOutcomeState(scope: DiscoveryScope): ScopeOutcomeState {
   if (scope.outcome === 'unsupported') return 'unsupported';
@@ -1008,9 +1008,11 @@ export type EndpointCoverageOverview = {
 };
 
 /**
- * Explain a partial coverage state: how many scanned roots are incomplete and
- * why. The first reported reason is shown verbatim; an incomplete scope with
- * no reason still counts and falls back to an explicit placeholder.
+ * Explain a partial coverage state: how many scanned roots are real gaps
+ * (outcome partial) and why. Platform limitations (unsupported) and
+ * not_applicable scopes are excluded because they are not fixable gaps. The
+ * first reported reason is shown verbatim; a gap with no reason still counts
+ * and falls back to an explicit placeholder.
  */
 export function endpointCoverageOverview(
   scopes: DiscoveryScope[] | undefined,

@@ -20,20 +20,42 @@ function scope(overrides: Partial<DiscoveryScope>): DiscoveryScope {
 }
 
 describe('DiscoveryScopeTable outcome labels', () => {
+  const scopes = [
+    scope({ scope_key: 'a', outcome: 'unsupported', complete: false, reason: 'platform' }),
+    scope({ scope_key: 'b', outcome: 'not_applicable', complete: false, reason: 'not installed' }),
+    scope({ scope_key: 'c', complete: false, reason: 'read failed' }),
+    scope({ scope_key: 'd', complete: true }),
+  ];
+
   it('renders platform limitations and gaps separately', async () => {
     await render(
       <AntApp>
-        <DiscoveryScopeTable
-          scopes={[
-            scope({ scope_key: 'a', outcome: 'unsupported', complete: false, reason: 'platform' }),
-            scope({ scope_key: 'b', outcome: 'not_applicable', complete: false, reason: 'not installed' }),
-            scope({ scope_key: 'c', complete: false, reason: 'read failed' }),
-          ]}
-        />
+        <DiscoveryScopeTable scopes={scopes} />
       </AntApp>,
     );
-    await expect.element(page.getByText('平台不支持')).toBeVisible();
-    await expect.element(page.getByText('不适用')).toBeVisible();
-    await expect.element(page.getByText('部分')).toBeVisible();
+    await expect.element(page.getByText('平台不支持', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('不适用', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('部分', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('完整', { exact: true })).toBeVisible();
+  });
+
+  it('uses a neutral signal for platform limitations instead of the gap warning', async () => {
+    await render(
+      <AntApp>
+        <DiscoveryScopeTable scopes={scopes} />
+      </AntApp>,
+    );
+    const unsupported = page.getByText('平台不支持', { exact: true }).element() as HTMLElement;
+    const unsupportedSignal = unsupported.closest('.inventory-signal') as HTMLElement | null;
+    expect(unsupportedSignal?.className).toContain('is-neutral');
+    expect(unsupportedSignal?.className).not.toContain('is-gap');
+
+    const partial = page.getByText('部分', { exact: true }).element() as HTMLElement;
+    const partialSignal = partial.closest('.inventory-signal') as HTMLElement | null;
+    expect(partialSignal?.className).toContain('is-gap');
+
+    const complete = page.getByText('完整', { exact: true }).element() as HTMLElement;
+    const completeSignal = complete.closest('.inventory-signal') as HTMLElement | null;
+    expect(completeSignal?.className).toContain('is-ok');
   });
 });
