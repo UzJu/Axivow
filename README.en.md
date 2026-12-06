@@ -306,6 +306,27 @@ The Gateway needs to pull a signed Bundle from the Backend. Check that `deployme
 
 </details>
 
+## Tech stack
+
+### Frontend (Console)
+- React 19 + TypeScript
+- Ant Design Pro 6 / Umi Max 4 (`@umijs/max`)
+- Ant Design 6 + ProComponents 3 + Ant Design X 2
+- TanStack Query 5
+- Tailwind CSS 4
+- React Bits (GridScan visual component, ported source; see [THIRD_PARTY_NOTICES](frontend/THIRD_PARTY_NOTICES.md))
+- d3, @xyflow/react, and @ant-design/plots (charts, relationship graphs, and topology)
+- Biome, Vitest, and Playwright (linting, unit tests, and end-to-end tests)
+
+### Backend and data
+- Go 1.26.10: gRPC/Protobuf, pgx/v5, goose, tree-sitter
+- PostgreSQL 18
+- Docker Engine + Compose v2
+- Nginx Unprivileged (console static assets and reverse proxy)
+
+### Endpoint agent
+- Native Go service (macOS / Windows / Linux)
+
 ## License
 
 [MIT](LICENSE) © 2026 Axivow
