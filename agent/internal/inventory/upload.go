@@ -1,12 +1,11 @@
 // Package inventory 的 Skill 上传：把确定性归档经 HTTPS 上传到 Backend 的
-// PUT /api/v1/agent/skill-contents/{sha256}，带 Bearer 令牌、Idempotency-Key、
-// 声明长度以及 base64 编码的 X-Axivow-Manifest 头。
+// PUT /api/v1/agent/skill-contents/{sha256}，带 Bearer 令牌、Idempotency-Key
+// 和声明长度。文件清单由 Backend 从归档中重建，不走请求头。
 package inventory
 
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -64,10 +63,6 @@ func UploadSkillWithOptions(ctx context.Context, client *http.Client, baseURL, a
 		delay = defaultUploadBackoff
 	}
 	endpoint := strings.TrimRight(baseURL, "/") + "/api/v1/agent/skill-contents/" + archive.SHA256
-	manifestHeader := ""
-	if len(archive.Manifest) > 0 {
-		manifestHeader = base64.StdEncoding.EncodeToString(archive.Manifest)
-	}
 
 	var lastErr error
 	for attempt := 1; attempt <= attempts; attempt++ {
@@ -78,9 +73,6 @@ func UploadSkillWithOptions(ctx context.Context, client *http.Client, baseURL, a
 		req.Header.Set("Content-Type", "application/gzip")
 		req.Header.Set("Idempotency-Key", archive.SHA256)
 		req.Header.Set("Authorization", "Bearer "+agentToken)
-		if manifestHeader != "" {
-			req.Header.Set("X-Axivow-Manifest", manifestHeader)
-		}
 		req.ContentLength = int64(len(archive.Archive))
 
 		resp, err := client.Do(req)

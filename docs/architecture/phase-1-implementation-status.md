@@ -88,7 +88,7 @@
 - 发现：Claude Code 安装资产（路径/版本/表面）、用户与项目 settings、MCP、Skill（含插件内 `skills/**/SKILL.md`）、Plugin manifest/组件、Prompt、模型端点（settings 与已知 env）。
 - 凭证边界：MCP env/header 只记键名与存在性；args 中明显凭证参数脱敏；不读取认证库。
 - 多用户：用户级 SourceKey/AssetID 含 home，项目级含 workspace；多 home 合并后按 AssetID 去重。
-- Skill 归档：确定性 tar.gz、50 MiB 上限（`too_large`）、SHA-256、manifest 头、最多 3 次重试；同 hash 幂等。发布脚本把 Mods 源码树摘要写入 `mods_bundle_sha256`。
+- Skill 归档：确定性 tar.gz、50 MiB 上限（`too_large`）、SHA-256、服务端从归档重建 manifest、最多 3 次重试；同 hash 幂等。发布脚本把 Mods 源码树摘要写入 `mods_bundle_sha256`。
 - 缺口：单快照 `complete` 仍无法表达逐 scope 完整性；插件 manifest 自定义 `skills` 路径只计数量，实际扫描 `<pluginRoot>/skills`。
 
 ### 9. Runtime Session/Trace/策略/DLP — 已贯通（覆盖有限）
