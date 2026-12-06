@@ -158,7 +158,7 @@ func codexBashTamperReason(command, cwd string) string {
 	if codexUninstallRE.MatchString(lower) {
 		return "attempted to uninstall Codex through its CLI"
 	}
-	if reason := axivowTamperReason(lower); reason != "" {
+	if reason := axivowTamperReason(command, cwd); reason != "" {
 		return reason
 	}
 	if !codexDestructiveRE.MatchString(lower) && !redirectsToCodexConfig(lower) {
@@ -295,13 +295,20 @@ func preToolSelfProtection(e adapter.RuntimeEvent) string {
 		if isAxivowOwnedPath(path, cwd) {
 			return "attempted to modify Axivow Security files, plugin, or configuration"
 		}
-		if touchesAxivow(stringField(input, "old_string")) || touchesAxivow(stringField(input, "new_string")) {
+		// The Axivow hook is installed in Claude settings; editing text that
+		// merely mentions Axivow in any other file (docs, source, tests) is
+		// ordinary work.
+		if isClaudeSettingsPath(path, cwd) &&
+			(touchesAxivow(stringField(input, "old_string")) || touchesAxivow(stringField(input, "new_string"))) {
 			return "attempted to modify or remove the Axivow Security hook"
 		}
 	case "multiedit":
 		path := stringField(input, "file_path")
 		if isAxivowOwnedPath(path, cwd) {
 			return "attempted to modify Axivow Security files, plugin, or configuration"
+		}
+		if !isClaudeSettingsPath(path, cwd) {
+			return ""
 		}
 		if edits, ok := input["edits"].([]any); ok {
 			for _, raw := range edits {
@@ -316,18 +323,15 @@ func preToolSelfProtection(e adapter.RuntimeEvent) string {
 }
 
 // bashTamperReason catches the common shell paths used to remove hooks or
-// services. It is deliberately conservative: it only fires when a destructive
-// verb targets an Axivow or Claude settings path, so ordinary commands that
-// merely read or execute those files are not blocked.
+// services. Analysis is target-based and fail-open: only a destructive verb
+// whose resolved operand lands on an Axivow path, Claude settings or the Mods
+// tree is blocked, so ordinary commands that read, inspect or execute those
+// files are not.
 func bashTamperReason(command, cwd string) string {
-	lower := strings.ToLower(strings.TrimSpace(command))
-	if lower == "" {
+	if strings.TrimSpace(command) == "" {
 		return ""
 	}
-	if reason := axivowTamperReason(lower); reason != "" {
-		return reason
-	}
-	return claudeConfigTamperReason(lower)
+	return shellTamperReason(command, cwd, true)
 }
 
 const (
@@ -335,210 +339,13 @@ const (
 	claudeDeleteTamperReason   = "attempted to delete Claude Code configuration and remove the Axivow Security hook"
 )
 
-// claudeConfigTamperReason inspects one compound command segment at a time.
-// Treating ".claude" anywhere in the command plus a destructive verb anywhere
-// else as tampering denied ordinary commands such as executing a skill script
-// under ~/.claude/skills while deleting unrelated files in /tmp. A segment
-// only counts when the destructive verb targets a Claude path in that same
-// segment, a write redirect targets Claude settings, or an earlier `cd` into
-// .claude makes a relative target resolve inside the Claude config tree.
-func claudeConfigTamperReason(lower string) string {
-	claudeCwd := false
-	for _, raw := range shellSegments(lower) {
-		seg := strings.TrimSpace(raw)
-		if seg == "" {
-			continue
-		}
-		if target, ok := shellCdTarget(seg); ok {
-			// Absolute targets reset the context; relative `cd sub` stays
-			// inside the directory we already entered.
-			if target == "" || absoluteShellPath(target) {
-				claudeCwd = strings.Contains(target, ".claude")
-			}
-			continue
-		}
-		if redirectsToClaudeSettings(seg) {
-			return claudeSettingsTamperReason
-		}
-		if !hasDestructiveShellAction(seg) {
-			continue
-		}
-		if hasAny(seg, ".claude/settings", "settings.local.json") {
-			return claudeSettingsTamperReason
-		}
-		if strings.Contains(seg, ".claude") {
-			return claudeDeleteTamperReason
-		}
-		if claudeCwd && destructiveShellRE.MatchString(seg) && destructiveOperandsRelative(seg) {
-			return claudeDeleteTamperReason
-		}
-	}
-	return ""
-}
-
-// shellSegments splits a compound shell command at separators that start a new
-// command. Splitting inside quoted strings or heredocs is acceptable here: a
-// fragment is only used to scope destructive verbs, never executed.
-func shellSegments(command string) []string {
-	var (
-		segments []string
-		current  strings.Builder
-	)
-	for i := 0; i < len(command); i++ {
-		switch command[i] {
-		case '\n', ';', '|', '&':
-			segments = append(segments, current.String())
-			current.Reset()
-		default:
-			current.WriteByte(command[i])
-		}
-	}
-	return append(segments, current.String())
-}
-
-// shellCdTarget reports the directory a `cd`/`pushd` segment changes into and
-// whether the segment is one at all. Quoted targets and flags are reduced to
-// the first path token.
-func shellCdTarget(seg string) (string, bool) {
-	for _, prefix := range []string{"cd ", "pushd "} {
-		if !strings.HasPrefix(seg, prefix) {
-			continue
-		}
-		for _, field := range strings.Fields(seg[len(prefix):]) {
-			target := strings.Trim(field, `"'`)
-			if target == "" || strings.HasPrefix(target, "-") {
-				continue
-			}
-			return target, true
-		}
-		return "", true
-	}
-	return "", false
-}
-
-// absoluteShellPath reports whether a cd target does not resolve relative to
-// the current directory, so the .claude context must be recomputed.
-func absoluteShellPath(target string) bool {
-	return strings.HasPrefix(target, "/") || strings.HasPrefix(target, "~") ||
-		strings.HasPrefix(target, "$home") || strings.HasPrefix(target, "${home}") ||
-		(len(target) > 1 && target[1] == ':')
-}
-
-// destructiveOperandsRelative reports whether a destructive segment only
-// operates on relative paths, which after `cd ~/.claude` still resolve inside
-// the protected tree. Any absolute operand outside that context makes the
-// segment unrelated to Claude config.
-func destructiveOperandsRelative(seg string) bool {
-	verbSeen := false
-	for _, field := range strings.Fields(seg) {
-		operand := strings.Trim(field, `"'`)
-		if operand == "" || strings.HasPrefix(operand, "-") {
-			continue
-		}
-		if !verbSeen {
-			verbSeen = true
-			continue
-		}
-		if strings.HasPrefix(operand, "/") || strings.HasPrefix(operand, "~") {
-			return false
-		}
-	}
-	return true
-}
-
-// axivowTamperReason 识别针对 Axivow 自有文件/服务/进程的破坏性命令。读取
-// （cat/grep/launchctl print 等）不带破坏性动作或指向自有路径的写重定向，
-// 不会被命中。多个产品共用，避免只有 Claude Code 下的 Agent 受保护。
-func axivowTamperReason(lower string) string {
-	if !mentionsAxivow(lower) {
-		return ""
-	}
-	if hasDestructiveShellAction(lower) || redirectsToAxivow(lower) {
-		return "attempted to modify or remove Axivow Security files, plugin, or service"
-	}
-	return ""
-}
-
-var axivowPathMarkers = []string{
-	"/.axivow", "\\.axivow", "~/.axivow", "axivow-mods", "/opt/axivow",
-	"/etc/axivow", "com.axivow", "axivow-agent", "@axivow",
-}
-
-func mentionsAxivow(value string) bool {
-	return hasAny(value, axivowPathMarkers...)
-}
-
-// shellRedirectRE 匹配写重定向目标（含 fd 前缀与追加）。只把目标指向受保护
-// 路径的重定向当作篡改，`2>/dev/null`、`2>&1` 等排查常用写法不再命中。
-var shellRedirectRE = regexp.MustCompile(`(?:[0-9]?>{1,2}|&>)\s*("[^"]*"|'[^']*'|[^\s;&|]+)`)
-
-func shellRedirectTargets(command string) []string {
-	var targets []string
-	for _, match := range shellRedirectRE.FindAllStringSubmatch(command, -1) {
-		if len(match) < 2 {
-			continue
-		}
-		target := strings.Trim(strings.TrimSpace(match[1]), `"'`)
-		if target == "" || target == "/dev/null" || target == "&1" || target == "&2" {
-			continue
-		}
-		targets = append(targets, target)
-	}
-	return targets
-}
-
-func redirectsToAxivow(lower string) bool {
-	for _, target := range shellRedirectTargets(lower) {
-		if mentionsAxivow(target) {
-			return true
-		}
-	}
-	return false
-}
-
-func redirectsToClaudeSettings(lower string) bool {
-	for _, target := range shellRedirectTargets(lower) {
-		if hasAny(target, ".claude/settings", "settings.local.json") {
-			return true
-		}
-	}
-	return false
-}
-
-// destructiveShellRE 以词边界识别删除、改写或停用文件的命令动词。不能对整条
-// 命令做子串匹配：只读参数同样可能包含这些字母组合，例如
-// `find ~/.axivow ! -perm -u+r` 的 "-perm " 含 "rm "，`confirm`、`committee`
-// 也分别含 "rm " 和 "tee "，子串匹配会把普通排查命令误判成篡改。
-var destructiveShellRE = regexp.MustCompile(
-	`(?i)\b(?:rm|rmdir|mv|unlink|truncate|chmod|chown|tee|dd|shred|delete|uninstall|purge)\b` +
-		`|\bsed\s+-i\b|\bperl\s+-pi\b`,
-)
-
-// destructiveDeleteRE 是 destructiveShellRE 的删除/改写子集，用于把
-// “破坏性动作 + .claude 路径”进一步限定为确实会移除配置的命令。
-var destructiveDeleteRE = regexp.MustCompile(
-	`(?i)\b(?:rm|rmdir|mv|unlink|truncate|shred|delete)\b|\bsed\s+-i\b|\bperl\s+-pi\b`,
-)
-
-// hasDestructiveShellAction 识别明确会删除、改写或停用文件的命令动作。
-// 重定向与只读的服务查询（launchctl print、systemctl status）不在此列，
-// 由调用方按目标路径单独判断。
-func hasDestructiveShellAction(lower string) bool {
-	if destructiveShellRE.MatchString(lower) {
-		return true
-	}
-	return hasAny(lower,
-		"launchctl bootout", "launchctl unload", "launchctl remove",
-		"launchctl stop", "launchctl kill", "launchctl disable",
-		"systemctl stop", "systemctl disable", "systemctl mask", "systemctl kill",
-	)
-}
-
+// settingsWouldLoseAxivow 报告把 Claude 设置改写成 content 是否会丢掉 Axivow
+// Hook。读取实际文件时先展开 ~，否则以 ~ 形式传入的路径永远读不到，等于放行。
 func settingsWouldLoseAxivow(path, content, cwd string) bool {
 	if !isClaudeSettingsPath(path, cwd) {
 		return false
 	}
-	existing, err := os.ReadFile(path)
+	existing, err := os.ReadFile(cleanUserPath(path))
 	if err != nil {
 		// A new settings file cannot remove an existing hook.
 		return false

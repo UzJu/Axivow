@@ -33,7 +33,7 @@ func kiloToolTamperReason(e adapter.RuntimeEvent) string {
 	path := resolveEventPath(firstStringField(input, "file_path", "filePath", "path"), roots)
 	switch tool {
 	case "bash":
-		return kiloShellTamperReason(stringField(input, "command"))
+		return kiloShellTamperReason(stringField(input, "command"), roots)
 	case "write", "edit", "patch":
 		if path != "" && isKiloPluginPath(path) {
 			return "attempted to modify the Axivow Kilo Code plugin"
@@ -51,13 +51,13 @@ func kiloToolTamperReason(e adapter.RuntimeEvent) string {
 
 // kiloShellTamperReason 只阻断删除/覆盖 Axivow 自有插件或服务，不干涉用户
 // 插件与 Kilo 自身配置。
-func kiloShellTamperReason(command string) string {
+func kiloShellTamperReason(command string, roots []string) string {
 	original := strings.TrimSpace(command)
 	lower := strings.ToLower(original)
 	if lower == "" {
 		return ""
 	}
-	if reason := axivowTamperReason(lower); reason != "" {
+	if reason := axivowTamperReason(original, firstRoot(roots)); reason != "" {
 		return reason
 	}
 	if !codexDestructiveRE.MatchString(lower) && !hasRedirectToKiloPlugin(original) {
