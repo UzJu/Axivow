@@ -1,10 +1,200 @@
+<div align="center">
+
+<img src="frontend/public/logo.svg" width="96" alt="Axivow logo">
+
 # Axivow
 
-Axivow is a unified AI security platform designed to protect agents, skills, MCP integrations, and prompts. It combines security assessment, access control, threat detection, and an AI security gateway to help teams identify unsafe components, prevent prompt injection and data leakage, and govern AI interactions from development through deployment.
+### 面向 AI Agent 生态的统一安全平台
+
+**保护 Agent、Skill、MCP 集成与 Prompt：安全评估、访问控制、威胁检测、AI 安全网关与审计治理，从开发到部署运行的一体化管控。**
+
+Axivow is a unified AI security platform designed to protect agents, skills, MCP integrations, and prompts.
+
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Go](https://img.shields.io/badge/Go-1.26.10-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A5%2022-339933?logo=node.js&logoColor=white)](frontend/package.json)
+[![Docker Compose](https://img.shields.io/badge/Docker%20Compose-v2-2496ED?logo=docker&logoColor=white)](deployments/docker/compose.yaml)
+[![Agent](https://img.shields.io/badge/Agent-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#支持的产品)
+
+**[界面预览](#界面预览) · [核心能力](#核心能力) · [快速开始](#快速开始) · [部署](#部署) · [架构](#架构) · [文档](#文档) · [FAQ](#faq)**
+
+</div>
+
+## 为什么选择 Axivow
+
+AI Agent 正在接管开发与运维，但 Agent、Skill、MCP 与 Prompt 缺少统一的安全边界。Axivow 把这些组件的发现、评估、运行时防护与治理放进同一个 Control Plane，同时保留每个产品原生的接入方式。
+
+- **统一 Control Plane，Agent 无关** — 资产、会话、事件、策略、DLP 与审计使用通用领域模型；首批适配 Claude Code，同时支持 Codex、Cursor、Cline、Kilo Code、OpenClaw、Qoder、WorkBuddy、Hermes、DeepSeek Harness。
+- **端点与网关双层防护** — 端点 Agent 采集运行时事件并执行策略；AI Security Gateway 对经过它的模型请求/响应执行完整 DLP，控制台明确展示各自的可见范围。
+- **覆盖缺口如实呈现** — 不可见字段标记为未知/未检查；策略下发、网关确认与端点实际执行分别记录，不把观察表述为阻断成功。
+- **可治理的评估链路** — Skill 静态与 AI 检测、沙箱运行证据（runc 或 Kata）绑定内容哈希，人工复核与审计贯通。
+- **自托管优先** — Docker Compose 一键拉起 Control Plane；服务配置全部为严格校验的 YAML，密钥只通过受控 Secret 文件引用，不从环境变量注入。
+
+## 界面预览
+
+<table>
+<tr>
+<td align="center" width="50%"><img src="docs/product/screenshots/2026-12/02-overview.jpg" alt="安全概览" width="420"><br>安全概览</td>
+<td align="center" width="50%"><img src="docs/product/screenshots/2026-12/04-assets.jpg" alt="AI Agent 资产" width="420"><br>AI Agent 资产（AI BOM）</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/product/screenshots/2026-12/08-runtime-sessions.jpg" alt="运行时会话回放" width="420"><br>运行时会话回放</td>
+<td align="center"><img src="docs/product/screenshots/2026-12/13-detection-skills.jpg" alt="Skill 安全检测" width="420"><br>Skill 安全检测</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/product/screenshots/2026-12/19-protection-runtime.jpg" alt="运行时 AI 研判" width="420"><br>运行时 AI 研判</td>
+<td align="center"><img src="docs/product/screenshots/2026-12/21-gateway-apps.jpg" alt="AI Gateway" width="420"><br>AI Security Gateway</td>
+</tr>
+</table>
+
+更多页面级截图与说明见[产品功能展示](docs/product/axivow-product-guide.md)。
+
+## 核心能力
+
+| 能力 | 说明 | 控制台入口 |
+| --- | --- | --- |
+| 安全概览 | 汇总 AI Agent 资产、风险、运行中会话、评估任务与待处理响应，所有卡片可下钻 | `/overview` |
+| AI BOM | 终端、Agent 发布、AI Agent、Skill、MCP 与 AI 模型六类资产的发现、归属与风险治理 | `/inventory` |
+| 运行时安全 | 会话回放、告警、敏感数据事件、可观测性与响应动作 | `/runtime` |
+| 安全检测 | Skill 与 MCP 检测、静态/AI 阶段、沙箱运行时与证据 | `/detection` |
+| 安全防护 | 敏感信息识别、运行时 AI 研判、模型访问控制 | `/protection` |
+| AI Gateway | 模型流量接入、路由、请求记录、可观测与用量；可选独立部署 | `/gateway` |
+| 系统管理 | 用户与角色、OpenAPI 密钥、系统配置、审计日志 | `/system` |
+
+## 支持的产品
+
+| Agent 产品 | 接入方式 |
+| --- | --- |
+| Claude Code | Settings Hooks + Mods 插件 |
+| Codex | `hooks.json` |
+| Cursor | `hooks.json` |
+| Cline | 文件式 Hook 脚本 |
+| Kilo Code | 插件 / Hook 接入 |
+| OpenClaw | 插件与版本能力协商 |
+| Qoder、WorkBuddy、Hermes | 产品 adapter |
+| DeepSeek Harness | 产品 adapter |
+
+逐产品、逐事件的能力与验证范围以 [agent/README.md](agent/README.md) 和对应 adapter 文档为准；Axivow 不是 Claude Code 专用产品，通用策略、资产与事件核心不依赖任一产品的专属字段。
+
+## 快速开始
+
+### 一键部署（推荐）
+
+前置要求：Docker Engine + Docker Compose v2、`openssl`、`curl`。
+
+```bash
+git clone https://github.com/UzJu/Axivow.git axivow
+cd axivow
+
+bash scripts/deploy-local.sh        # 或 make deploy-local
+```
+
+脚本会自动完成：
+
+1. 生成缺失的 secret（数据库密码、策略签名私钥），已存在的文件不会覆盖；
+2. 构建并启动 `web`、`api`、`worker`、`postgres`；
+3. 等待 API 健康检查通过后输出控制台地址。
+
+启动后访问 **http://localhost:8081**。全新数据卷首次登录使用 `admin / 123456`，登录后强制修改密码；已有数据卷请使用既有管理员账号。
+
+| 服务 | 宿主机端口 | 说明 |
+| --- | --- | --- |
+| `web` | `8081` → 容器 `8080` | 控制台入口（NGINX），管理 API 同源反代 |
+| `api` | `9443` | Agent gRPC（每 Agent Bearer 令牌认证） |
+| `postgres` | 不发布 | 仅 Compose 内部网络可用 |
+| `gateway`（可选） | `8443` | 叠加 `compose.gateway.yaml` 时存在 |
+
+停止部署（保留数据卷）：
+
+```bash
+bash scripts/deploy-local.sh --down
+```
+
+脚本还支持 `--project NAME`、`--with-agent`（构建全平台 Agent 制品）、`--agent-bundle PATH`（导入已构建的发布包）、`--agent-version VER`，完整说明见 [deployments/docker/README.md](deployments/docker/README.md)。
+
+> 默认 Compose 为明文 HTTP/gRPC，只适合本机或受控内网。对外暴露前必须启用 TLS，并将 `deployments/docker/backend.yaml` 的 `session.cookies_secure` 改为 `true`。
+
+### 安装端点 Agent
+
+控制台「资产与端点 → 端点 → 注册并安装 Agent」会生成一次性注册码并显示安装命令：
+
+```bash
+curl -fsSL http://localhost:8081/api/v1/install/agent.sh | sudo sh
+```
+
+安装前需要控制面已发布该平台的 Agent 制品，三种方式任选：`deploy-local.sh --with-agent`、`--agent-bundle` 导入发布包，或在控制台上传发布包。制品是公开只读资源，注册码只从终端读取，不进入 URL、环境变量或命令行参数。
+
+### 本地开发
+
+前置要求：Go 1.26.10、Node.js ≥ 22（npm）。本地开发固定端口为 Backend HTTP `8080`、Agent gRPC `9444`、控制台 `8000`。
+
+```bash
+make frontend-install        # 首次安装前端依赖（npm ci）
+make build                   # 构建 Agent、Backend、Worker 和前端
+
+cd frontend && npm run dev   # 开发服务器 http://localhost:8000；npm start 启用 Pro mock
+go run ./agent/cmd/axivow-agent --config configs/agent.yaml
+go run ./backend/cmd/axivow-backend --config configs/backend.yaml
+```
+
+## 部署
+
+- **本地 / 受控内网**：使用上文一键脚本，控制台 `http://localhost:8081`。
+- **生产**：推荐域名 → CLB/反向代理（HTTPS 终止）→ `web:8081`，Agent gRPC `9443` 使用 TCP 透传并由后端 `grpc_tls` 终止 TLS。安全组只允许负载均衡访问 `8081`/`9443`；NGINX 会透传 `X-Forwarded-Proto`，安装命令据此生成 `https://<域名>`。
+- **Linux secret 权限**：API/Worker 以 distroless nonroot（uid `65532`）运行，bind mount 的 secret 需 `chown -R 65532:65532 deployments/docker/secrets`。
+- **可选 Gateway**：
+
+  ```bash
+  docker compose -p axivow -f deployments/docker/compose.yaml \
+    -f deployments/docker/compose.gateway.yaml --profile gateway up -d gateway
+  ```
+
+  启动前需按 [deployments/docker/README.md](deployments/docker/README.md) 的 Gateway 一节准备 `gateway-control-token`、`bundle.pub` 等 secret。
+- **不可信评测**：Sandbox Manager/Worker 部署在独立隔离节点（默认 runc，可显式选择 Kata），不在 Control Plane Compose 内，见 [Sandbox Runtime 运维手册](docs/operations/sandbox-runtime.md)。
+
+生产发布前仍需完成镜像版本/digest 锁定、TLS 与备份/回滚验收，完整拓扑、端口边界、Secret、升级与备份流程见[自托管容器部署架构](docs/architecture/deployment.md)。
+
+## 架构
+
+```text
+端点 Agent（macOS / Windows / Linux 原生服务）
+  ├─ 每用户 helper（本机回环 HTTP，Hook 同步决策）
+  ├─ 产品 adapter（Claude Code / Codex / Cursor / …）
+  ├─ 本地状态（加密事件队列、身份、健康快照）
+  └─ gRPC 控制流（事件上报、ACK、策略/命令下发）
+        │
+Backend Control Plane（Go）
+  ├─ REST API（浏览器控制台）
+  ├─ Agent gRPC（注册、事件流、策略分发、升级、同步研判）
+  ├─ Worker（异步评估、研判、清理等任务）
+  ├─ Gateway（模型请求/响应安全代理，可选）
+  └─ PostgreSQL（元数据、事件、策略、审计）
+        │
+Sandbox Manager / Worker（独立隔离节点）
+  ├─ Manager：生命周期、调度、心跳对账
+  └─ Worker：runc 容器或 Kata 微虚拟机；默认无网络
+        │
+Web Console（React + Ant Design Pro）
+```
+
+Agent 与 Backend 独立运行、构建和发布，只通过 `api/` 中的版本化协议协作；Axivow 自有服务只读取严格校验的 YAML 配置，不从环境变量读取或覆盖。
 
 ## 项目结构
 
-仓库采用 Agent、Backend 与前端分区的 Monorepo 布局：端点 Go 探针位于 `agent/`，自托管 Go Control Plane 和 Worker 位于 `backend/`，企业 Web 控制台位于 `frontend/`。Agent 与 Backend 独立构建和部署，通过 `api/proto/`、`api/openapi/` 等版本化契约通信。Go 技术栈与模块边界见 [backend/CLAUDE.md](backend/CLAUDE.md)、[agent/CLAUDE.md](agent/CLAUDE.md)，前端技术栈见 [frontend/CLAUDE.md](frontend/CLAUDE.md)；[Backend 与 Agent 技术栈](docs/architecture/backend-stack.md) 和 [前端技术栈](docs/architecture/frontend-stack.md) 属早期选型记录，不代表当前实现。全仓边界与开发约定见 [CLAUDE.md](CLAUDE.md)。
+```text
+Axivow/
+├── agent/          # 端点 Agent：adapter、发现、运行时、事件上报、平台探针
+├── backend/        # Control Plane：REST API、Agent gRPC、Worker、Gateway、存储
+├── api/            # 版本化协议：Protobuf/gRPC、OpenAPI、共享事件 Schema
+├── frontend/       # Ant Design Pro 6 控制台（Umi Max + antd 6）
+├── deployments/    # 自托管 Docker Compose 部署定义与部署配置
+├── configs/        # 本地开发配置样例
+├── docs/           # 产品、架构、设计、运维与前端文档
+├── scripts/        # 构建、打包、部署与验证脚本
+└── test/           # Agent-Backend/Gateway/Assessment 集成验证
+```
+
+模块边界与开发约定见 [CLAUDE.md](CLAUDE.md)、[agent/CLAUDE.md](agent/CLAUDE.md)、[backend/CLAUDE.md](backend/CLAUDE.md)、[frontend/CLAUDE.md](frontend/CLAUDE.md)。
 
 ## 当前状态
 
@@ -13,28 +203,79 @@ Axivow is a unified AI security platform designed to protect agents, skills, MCP
 - Agent：Go 1.26.10 工具链；已接入多产品 adapter（Claude Code、Codex、Cline、Cursor、Kilo Code、OpenClaw、Qoder、WorkBuddy、Hermes、DeepSeek Harness）及发现、事件上报、策略执行、升级/卸载和 OS 探针主链路。逐项状态见 [agent/README.md](agent/README.md)。
 - Backend：`/api/v1` 业务路由、Agent gRPC 服务、PostgreSQL 存储、异步 jobs、goose 迁移与 AI Gateway P0–P3 已实现。能力与接口细节见 [backend/README.md](backend/README.md) 和代码。
 - Frontend：Ant Design Pro 6（Umi Max + antd 6 + ProComponents 3），npm 与已提交的 `package-lock.json`，Node.js ≥ 22；页面位于 `frontend/src/pages`，主要页面已接真实 Backend API，开发态 `/api/` 经 `frontend/config/proxy.ts` 代理到 `http://localhost:8080`，浏览器 E2E 暂无实际用例。技术栈、命令与 OpenAPI 约定见 [frontend/README.md](frontend/README.md)，Go 级端到端与集成测试见 `test/e2e/`、`test/integration/`。
-- 部署：`deployments/docker/` 提供 Docker Compose，含 web/api/worker/postgres，Gateway 为可选 `compose.gateway.yaml`；端点 Agent 为原生安装包，不可信评测使用独立 gVisor runner（不在 Compose 内）。
+- 部署：`deployments/docker/` 提供 Docker Compose，含 web/api/worker/postgres，Gateway 为可选 `compose.gateway.yaml`；端点 Agent 为原生安装包，不可信评测使用独立 Sandbox Manager/Worker 节点（默认普通 Docker 容器 runc，可显式选择 Kata；不在 Compose 内）。控制台提供 `/sandbox`、`/sandbox/workers`、`/sandbox/egress`，运维与验收见 [Sandbox Runtime 运维手册](docs/operations/sandbox-runtime.md)；各 Phase 的代码完成度与未验证项见 [Phase 1](docs/architecture/sandbox-runtime-phase-1-status.md)、[Phase 2](docs/architecture/sandbox-runtime-phase-2-status.md)、[Phase 3](docs/architecture/sandbox-runtime-phase-3-status.md) 状态记录。
 
-## 快速开始
+## 文档
 
-本地固定端口为 Backend HTTP `8080`、Agent gRPC `9444`、控制台 `8000`；`make deploy-local` 启动的 Compose 使用 web `8081`、api gRPC `9443`。
+| 文档 | 内容 |
+| --- | --- |
+| [产品功能展示](docs/product/axivow-product-guide.md) | 带 2026-12 真实控制台截图的页面级功能展示 |
+| [产品文档索引](docs/product/README.md) | 产品规划、首阶段范围、市场调研与交互规范 |
+| [产品规划](docs/product/product-roadmap.md) | 路线图与阶段目标 |
+| [性能报告](docs/product/axivow-performance-report.md) | 容量压测与 24h soak 结果 |
+| [自托管容器部署架构](docs/architecture/deployment.md) | 拓扑、镜像基线、网络、Secret、升级与备份 |
+| [Docker 部署操作](deployments/docker/README.md) | 一键脚本、端口、CLB 拓扑、Agent 制品与 Gateway |
+| [Agent 人工验收](docs/operations/agent-manual-test.md) | 三平台安装、权限、升级/卸载与探针行为 |
+| [Gateway 运维](docs/operations/gateway-runbook.md) | Bundle/LKG、凭证与 KEK 运维 |
+| [Sandbox Runtime 运维](docs/operations/sandbox-runtime.md) | 节点准备、故障处理、升级与扩容 |
+| [开发协作流程](docs/architecture/development-workflow.md) | 文件所有权、接口先行与集成约定 |
 
-```sh
-make frontend-install        # 首次安装前端依赖（npm ci）
-make build                   # 构建 Agent、Backend、Worker 和前端
-make build-agent build-backend build-worker   # 只构建 Go 入口
+## 安全说明
 
-cd frontend && npm run dev   # 开发服务器 http://localhost:8000；npm start 启用 Pro mock
+- Axivow 自有服务只读取严格校验的 YAML 配置，不使用环境变量、`.env` 或 Compose `environment:` 注入业务配置；真实 secret 文件不入库。
+- 不要将 `8081`、`9443` 直接暴露到公网：`8081` 可被绕过协议校验伪造 `X-Forwarded-Proto`，`9443` 明文部署需在边界终止 TLS。
+- Agent/Probe 无法观察的字段标记为未知或覆盖缺口；策略下发成功、Gateway 确认与端点实际执行分别记录，不得把观察结果表述为阻断成功。
+- Skill、Prompt、Agent 名称、工具参数与事件正文均视为不可信内容；不可信代码只在具备隔离、资源限制与清理机制的沙箱中执行。
 
-go run ./agent/cmd/axivow-agent --config configs/agent.yaml
-go run ./backend/cmd/axivow-backend --config configs/backend.yaml
+## FAQ
 
-bash scripts/deploy-local.sh            # 或 make deploy-local；加 --with-agent 同时打包 Agent 制品
-bash scripts/deploy-local.sh --down
+<details>
+<summary><b>启动时提示端口被占用</b></summary>
+
+`deploy-local.sh` 会在构建前检查 `8081` 与 `9443`。先停止占用端口的容器；如果占用者是另一个 Compose 项目，可用 `--project NAME` 指定独立项目名。
+
+</details>
+
+<details>
+<summary><b>登录失败 / 忘记密码</b></summary>
+
+全新数据卷首次登录为 `admin / 123456`，登录后强制改密；已有数据卷请使用既有管理员账号。连续 5 次失败会触发登录限流（10 分钟窗口，锁定 15 分钟），等待窗口结束或由其他管理员处理，不要直接改数据库里的密码。
+
+</details>
+
+<details>
+<summary><b>控制台提示“尚未发布 Agent 制品”</b></summary>
+
+一键部署只负责控制面。重新执行 `bash scripts/deploy-local.sh --with-agent` 构建全平台制品，或用 `--agent-bundle PATH` 导入发布包，也可以在控制台“上传发布包”；同一 version/os/arch 的制品会覆盖旧条目。
+
+</details>
+
+<details>
+<summary><b>Linux 上 API 启动失败，日志提示读取 secret 失败</b></summary>
+
+API/Worker 以 uid `65532` 运行，bind mount 会保留宿主机属主：
+
+```bash
+sudo chown -R 65532:65532 deployments/docker/secrets
+sudo chmod 600 deployments/docker/secrets/postgres-password deployments/docker/secrets/policy-signing-key.pem
 ```
 
-各模块的实现边界和验证要求见根目录及 `agent/`、`backend/`、`frontend/` 下的 `CLAUDE.md`。
+</details>
 
-Control Plane 的目标容器拓扑、镜像基线、网络边界、Secret、升级与备份流程见[自托管容器部署架构](docs/architecture/deployment.md)。`deployments/docker/` 提供可运行的 Compose 编排，本地一键启动（自动生成缺失 secret）执行 `bash scripts/deploy-local.sh`，细节见 [deployments/docker/README.md](deployments/docker/README.md)。
+<details>
+<summary><b>部署脚本显示完成后如何确认服务状态</b></summary>
 
-首阶段目标与实施记录见[范围设计](docs/product/phase-1-development-design.md)、[首阶段开发计划](docs/superpowers/plans/2026-10-31-axivow-phase-1-implementation-plan.md)和[首阶段功能实现细节](docs/architecture/phase-1-implementation-details.md)；当前实际能力以代码和各模块 README 的当前状态段为准。
+脚本通过 `http://localhost:8081/api/v1/health` 等待 API 就绪；该端点只表示进程存活，不代表数据库或 Agent 链路已可用。使用 `docker compose -p axivow ps` 查看容器状态，`docker compose -p axivow logs -f api worker` 查看日志。Worker 没有健康检查，若其反复重启，控制台的异步评估/研判会缺少结果。
+
+</details>
+
+<details>
+<summary><b>Gateway 启动后 <code>/readyz</code> 持续 503</b></summary>
+
+Gateway 需要从 Backend 拉取签名 Bundle。检查 `deployments/docker/secrets/gateway-control-token` 与 Backend 的 `gateway.token_file` 是否一致、`bundle.pub` 是否由 `policy-signing-key.pem` 导出，以及 Backend 是否已完成策略发布。缺少 Bundle 时不要把它当作 Gateway 已可用。
+
+</details>
+
+## 许可证
+
+[MIT](LICENSE) © 2026 UzJu
