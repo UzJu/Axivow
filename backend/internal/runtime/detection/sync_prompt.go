@@ -20,7 +20,10 @@ const (
 )
 
 // ActivePromptVersion returns the prompt version that produced one pass.
-func ActivePromptVersion(sync bool) string {
+func ActivePromptVersion(sync, incremental bool) string {
+	if incremental {
+		return IncrementalPromptVersion
+	}
 	if sync {
 		return SyncPromptVersion
 	}

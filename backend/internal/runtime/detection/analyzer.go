@@ -55,6 +55,16 @@ func DefaultAnalyzerConfig() AnalyzerConfig {
 	}
 }
 
+func passMode(sync, incremental bool) string {
+	if incremental {
+		return "incremental"
+	}
+	if sync {
+		return "sync"
+	}
+	return "full"
+}
+
 // Analyzer performs one model call over a bounded fact/graph/state packet and
 // returns family-scoped findings. It never executes tools and never trusts the
 // context as instructions.
@@ -70,6 +80,10 @@ type Analyzer struct {
 	// MaxOutputTokens caps the synchronous call even when the resolved profile
 	// allows more. Zero keeps the profile value.
 	MaxOutputTokens int
+	// Incremental marks a delta pass: facts contain only new events and
+	// PriorState carries the previous conclusions.
+	Incremental bool
+	PriorState  *SemanticState
 }
 
 // AnalyzeResult is the validated semantic result plus usage metadata.
@@ -91,6 +105,7 @@ type AnalyzeResult struct {
 type analyzerDoc struct {
 	SchemaVersion string           `json:"schema_version"`
 	RequestID     string           `json:"request_id"`
+	PassMode      string           `json:"pass_mode"`
 	Session       analyzerSession  `json:"session"`
 	State         SemanticState    `json:"state"`
 	Facts         []factView       `json:"facts"`
@@ -153,6 +168,7 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 	if err != nil {
 		return AnalyzeResult{}, fmt.Errorf("model_unavailable: %w", err)
 	}
+	mode := passMode(a.Sync, a.Incremental)
 	facts, selectionDropped := selectFacts(allFacts, currentEventID, plan.MaxFactsFor(pass))
 	// 选择与打分在原始事实上进行（本地计算）；任何进入模型或派生区的数据
 	// 必须走 projectFactsForModel，它是正文外发的唯一投影点。
@@ -165,6 +181,11 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 	flowOpts.Embedder = a.Embedder
 	flows := ComputeFlowsContext(ctx, modelFacts, flowOpts)
 	state := DeriveStateWithVisibility(sessionID, modelAllFacts, flows, a.Config.AllowPrompt)
+	if a.Incremental && a.PriorState != nil {
+		state = a.PriorState.ModelView()
+		state.BuiltFromEvents += len(modelAllFacts)
+		state.LastAnalyzedEvent = currentEventID
+	}
 	currentFactID := ""
 	for _, fact := range facts {
 		if fact.RawEventID == currentEventID {
@@ -185,6 +206,7 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 	doc := analyzerDoc{
 		SchemaVersion: ContextVersion,
 		RequestID:     currentEventID,
+		PassMode:      mode,
 		Session: analyzerSession{
 			ID: sessionID, CurrentEvent: currentEventID, Pass: string(pass),
 		},
@@ -222,6 +244,8 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 	prompt := analyzerSystemPrompt()
 	if a.Sync {
 		prompt = syncSystemPrompt()
+	} else if a.Incremental {
+		prompt = incrementalSystemPrompt()
 	}
 	start := time.Now()
 	var result ModelResult
@@ -273,6 +297,13 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 		// by the asynchronous deep pass so a short reply cannot rewrite it.
 		state = ApplyStateUpdateWithVisibility(state, update, modelFacts, a.Config.AllowPrompt)
 	}
+	if a.Incremental && a.PriorState != nil {
+		ids := make([]string, 0, len(modelAllFacts))
+		for _, fact := range modelAllFacts {
+			ids = append(ids, fact.ID)
+		}
+		state.Version = shortHash(a.PriorState.Version + "," + strings.Join(ids, ","))
+	}
 	coverage = applyParseCoverage(coverage, stats)
 	for i := range findings {
 		findings[i].StateVersion = state.Version
@@ -280,7 +311,7 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 		findings[i].SessionID = sessionID
 		findings[i].ModelName = result.ModelName
 		findings[i].ModelProfile = a.Config.ProfileID
-		findings[i].PromptVersion = ActivePromptVersion(a.Sync)
+		findings[i].PromptVersion = ActivePromptVersion(a.Sync, a.Incremental)
 		findings[i].ContextVersion = ContextVersion
 	}
 	return AnalyzeResult{

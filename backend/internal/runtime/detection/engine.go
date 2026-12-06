@@ -59,12 +59,25 @@ type SessionResult struct {
 	// BudgetRoute records degradation applied by the caller's rolling session
 	// budget. It is observability only and never changes a verdict.
 	BudgetRoute []string `json:"budget_route,omitempty"`
+	// PassMode, DeltaEvents and PriorStateUsed make an incremental pass
+	// explicit so it can never be mistaken for full-window coverage.
+	PassMode       string        `json:"pass_mode,omitempty"`
+	DeltaEvents    int           `json:"delta_events,omitempty"`
+	PriorStateUsed bool          `json:"prior_state,omitempty"`
+	State          SemanticState `json:"-"`
 }
 
 // AnalyzeSession runs detection over the supplied stored events. The caller
 // owns event loading and authorization.
 func (e *Engine) AnalyzeSession(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string) (SessionResult, error) {
-	return e.analyzeSession(ctx, orgID, sessionID, currentEventID, events, trigger, false)
+	return e.analyzeSession(ctx, orgID, sessionID, currentEventID, events, trigger, false, nil)
+}
+
+// AnalyzeSessionIncremental runs one delta pass: only events after the cursor
+// are extracted into facts, and the persisted state is the starting point for
+// goals/constraints/hypotheses. Prior state is never treated as evidence.
+func (e *Engine) AnalyzeSessionIncremental(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string, prior SemanticState) (SessionResult, error) {
+	return e.analyzeSession(ctx, orgID, sessionID, currentEventID, events, trigger, false, &prior)
 }
 
 // AnalyzeSessionSync runs the compact synchronous pass: the same fact, graph,
@@ -72,12 +85,18 @@ func (e *Engine) AnalyzeSession(ctx context.Context, orgID, sessionID, currentEv
 // or state persistence. State and full evidence remain owned by the
 // asynchronous deep pass.
 func (e *Engine) AnalyzeSessionSync(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string) (SessionResult, error) {
-	return e.analyzeSession(ctx, orgID, sessionID, currentEventID, events, trigger, true)
+	return e.analyzeSession(ctx, orgID, sessionID, currentEventID, events, trigger, true, nil)
 }
 
-func (e *Engine) analyzeSession(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string, sync bool) (SessionResult, error) {
+func (e *Engine) analyzeSession(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string, sync bool, prior *SemanticState) (SessionResult, error) {
 	if e.Analyzer == nil {
 		return SessionResult{}, errors.New("analyzer_missing")
+	}
+	mode := "full"
+	if sync {
+		mode = "sync"
+	} else if prior != nil {
+		mode = "incremental"
 	}
 	facts, reasons := ExtractFacts(sessionID, events, e.Plan.MaxFactsFor(PassDeep))
 	result := SessionResult{Facts: len(facts)}
@@ -104,7 +123,10 @@ func (e *Engine) analyzeSession(ctx context.Context, orgID, sessionID, currentEv
 	factsForPass, _ := selectFacts(facts, currentEventID, e.Plan.MaxFactsFor(e.Plan.SelectPass(trigger)))
 	graph := BuildGraph(sessionID, factsForPass, DefaultMaxGraphNodes, DefaultMaxGraphEdges)
 	result.GraphNodes, result.GraphEdges = len(graph.Nodes), len(graph.Edges)
-	if e.Store != nil {
+	// SaveSessionGraph overwrites the session graph. An incremental pass only
+	// holds the delta, so writing it would replace the full graph with a
+	// partial one; the graph is still built and used for this pass.
+	if mode != "incremental" && e.Store != nil {
 		if err := e.Store.SaveSessionGraph(ctx, orgID, sessionID, factsForPass, graph); err != nil {
 			if e.Logger != nil {
 				e.Logger.Warn("保存会话检测图失败", "session", sessionID, "error", err)
@@ -121,6 +143,10 @@ func (e *Engine) analyzeSession(ctx context.Context, orgID, sessionID, currentEv
 	analyzer := *e.Analyzer
 	analyzer.Sync = sync
 	analyzer.Embedder = e.Embedder
+	if mode == "incremental" {
+		analyzer.Incremental = true
+		analyzer.PriorState = prior
+	}
 	analysis, err := analyzer.Analyze(ctx, orgID, sessionID, currentEventID, pass, facts, e.Plan, reasons)
 	result.Pass = pass
 	result.Coverage = analysis.Coverage
@@ -129,13 +155,30 @@ func (e *Engine) analyzeSession(ctx context.Context, orgID, sessionID, currentEv
 	result.LatencyMS = analysis.LatencyMS
 	result.ModelName = analysis.ModelName
 	result.ModelProfile = analyzer.Config.ProfileID
-	result.PromptVersion = ActivePromptVersion(sync)
+	result.PromptVersion = ActivePromptVersion(sync, mode == "incremental")
 	result.ContextHash = analysis.ContextHash
 	result.Dropped = analysis.Dropped
 	result.Analyzed = true
 	if err != nil {
 		return result, err
 	}
+	if mode == "incremental" {
+		analysis.Coverage.TruncationReasons = appendUniqueString(analysis.Coverage.TruncationReasons, "incremental_delta")
+		result.Coverage = analysis.Coverage
+	}
+	if !sync {
+		advanceStateCursor(&analysis.State, events)
+		if mode == "incremental" && prior != nil {
+			analysis.State.EventsSinceFullPass = prior.EventsSinceFullPass + len(events)
+		} else {
+			analysis.State.LastFullPassAt = e.now()
+			analysis.State.EventsSinceFullPass = 0
+		}
+	}
+	result.State = analysis.State
+	result.PassMode = mode
+	result.DeltaEvents = len(events)
+	result.PriorStateUsed = mode == "incremental"
 	if e.Store != nil && analysis.State.Version != "" {
 		if err := e.Store.SaveSemanticState(ctx, orgID, sessionID, analysis.State); err != nil && e.Logger != nil {
 			e.Logger.Warn("保存语义状态失败", "session", sessionID, "error", err)
