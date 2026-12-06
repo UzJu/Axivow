@@ -872,18 +872,7 @@ paths:
                   discovery_scopes:
                     type: array
                     description: Roots the Agent actually scanned, including project roots with no assets.
-                    items:
-                      type: object
-                      required: [agent_product, scope_key, kind, path, complete, asset_count, observed_at]
-                      properties:
-                        agent_product: { type: string }
-                        scope_key: { type: string }
-                        kind: { type: string, enum: [home, project] }
-                        path: { type: string }
-                        complete: { type: boolean }
-                        asset_count: { type: integer }
-                        reason: { type: string }
-                        observed_at: { type: string, format: date-time }
+                    items: { $ref: '#/components/schemas/DiscoveryScope' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
