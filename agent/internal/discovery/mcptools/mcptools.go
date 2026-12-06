@@ -307,11 +307,16 @@ func (r Result) ScopeResult(path string) inventory.ScopeResult {
 	if path != "" {
 		key = SourceScopePrefix + ":" + filepath.ToSlash(filepath.Clean(path))
 	}
+	outcome := inventory.ScopeOutcomeUnsupported
+	if r.Incomplete {
+		outcome = inventory.ScopeOutcomePartial
+	}
 	return inventory.ScopeResult{
 		ScopeKey:   key,
 		Kind:       ScopeKind,
 		Path:       path,
 		Complete:   false,
+		Outcome:    outcome,
 		AssetCount: len(r.Assets),
 		Reason:     r.scopeReason(),
 	}
