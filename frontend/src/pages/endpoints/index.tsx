@@ -41,6 +41,7 @@ import {
 } from '@/components/AIInventory/address-class';
 import {
   assetRisksOf,
+  endpointCoverageLimitations,
   endpointCoverageOverview,
   endpointCoverageState,
   groupAgents,
@@ -707,6 +708,36 @@ export default function EndpointsPage() {
               })}
             </Typography.Text>
           );
+        if (state === 'limited') {
+          const limits = endpointCoverageLimitations(host?.scopes);
+          return (
+            <Tooltip
+              title={intl.formatMessage(
+                {
+                  id: 'pages.endpoints.coverage.limitedTooltip',
+                  defaultMessage: '{count} 项平台限制，不是漏扫：{reason}',
+                },
+                { count: limits.count, reason: limits.firstReason },
+              )}
+            >
+              <Typography.Text>
+                {intl.formatMessage({
+                  id: 'pages.endpoints.coverage.complete',
+                  defaultMessage: '完整',
+                })}
+                <Typography.Text type="secondary">
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.endpoints.coverage.limitedSuffix',
+                      defaultMessage: '（{count} 项限制）',
+                    },
+                    { count: limits.count },
+                  )}
+                </Typography.Text>
+              </Typography.Text>
+            </Tooltip>
+          );
+        }
         if (state === 'partial') {
           const overview = endpointCoverageOverview(host?.scopes);
           return (
@@ -714,11 +745,10 @@ export default function EndpointsPage() {
               title={intl.formatMessage(
                 {
                   id: 'pages.endpoints.coverage.partialTooltip',
-                  defaultMessage: '{incomplete}/{total} 个范围未完成：{reason}',
+                  defaultMessage: '{incomplete} 个范围未完成：{reason}',
                 },
                 {
                   incomplete: overview.incomplete,
-                  total: overview.total,
                   reason: overview.firstReason,
                 },
               )}

@@ -4,7 +4,7 @@ import { Input, Space, Table, Tag } from 'antd';
 import { useState } from 'react';
 import type { DiscoveryScope } from '@/pages/endpoints/service';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
-import { productLabel } from './model';
+import { productLabel, scopeOutcomeState } from './model';
 
 function productClass(product?: string) {
   return product
@@ -30,23 +30,25 @@ function ScopeProduct({ product }: { product: string }) {
   );
 }
 
-function ScopeStatus({ complete }: { complete: boolean }) {
+function ScopeStatus({ scope }: { scope: DiscoveryScope }) {
   const intl = useIntl();
-  return complete ? (
-    <span className="inventory-signal is-ok">
+  const state = scopeOutcomeState(scope);
+  const label =
+    state === 'complete'
+      ? { id: 'component.aiInventory.scopeStatus.complete', defaultMessage: '完整' }
+      : state === 'unsupported'
+        ? { id: 'component.aiInventory.scopeStatus.unsupported', defaultMessage: '平台不支持' }
+        : state === 'not_applicable'
+          ? { id: 'component.aiInventory.scopeStatus.notApplicable', defaultMessage: '不适用' }
+          : { id: 'component.aiInventory.scopeStatus.partial', defaultMessage: '部分' };
+  const className =
+    state === 'complete' || state === 'not_applicable'
+      ? 'inventory-signal is-ok'
+      : 'inventory-signal is-gap';
+  return (
+    <span className={className}>
       <i />
-      {intl.formatMessage({
-        id: 'component.aiInventory.scopeStatus.complete',
-        defaultMessage: '完整',
-      })}
-    </span>
-  ) : (
-    <span className="inventory-signal is-gap">
-      <i />
-      {intl.formatMessage({
-        id: 'component.aiInventory.scopeStatus.partial',
-        defaultMessage: '部分',
-      })}
+      {intl.formatMessage(label)}
     </span>
   );
 }
@@ -84,7 +86,9 @@ export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
   const projectCount = rows.filter(
     (scope) => scope.kind === 'project',
   ).length;
-  const completeCount = rows.filter((scope) => scope.complete).length;
+  const completeCount = rows.filter((scope) => scopeOutcomeState(scope) === 'complete').length;
+  const gapCount = rows.filter((scope) => scopeOutcomeState(scope) === 'partial').length;
+  const limitedCount = rows.filter((scope) => scopeOutcomeState(scope) === 'unsupported').length;
   return (
     <div className="inventory-scope-panel">
       <Space wrap style={{ marginBottom: 8 }}>
@@ -124,6 +128,20 @@ export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
           {intl.formatMessage({
             id: 'component.aiInventory.scope.complete',
             defaultMessage: '个完整',
+          })}
+        </span>
+        <span>
+          <b>{gapCount}</b>{' '}
+          {intl.formatMessage({
+            id: 'component.aiInventory.scope.gap',
+            defaultMessage: '个未完成',
+          })}
+        </span>
+        <span>
+          <b>{limitedCount}</b>{' '}
+          {intl.formatMessage({
+            id: 'component.aiInventory.scope.limited',
+            defaultMessage: '项限制',
           })}
         </span>
       </div>
@@ -176,7 +194,7 @@ export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
               defaultMessage: '状态',
             }),
             width: 100,
-            render: (_, scope) => <ScopeStatus complete={scope.complete} />,
+            render: (_, scope) => <ScopeStatus scope={scope} />,
           },
           {
             title: intl.formatMessage({

@@ -147,7 +147,9 @@ export default {
   'component.aiInventory.scope.complete': '个完整',
   'component.aiInventory.scope.empty':
     '尚无发现范围记录；Agent 上报后会显示用户目录与项目目录的扫描结果',
+  'component.aiInventory.scope.gap': '个未完成',
   'component.aiInventory.scope.install': 'CLI 安装',
+  'component.aiInventory.scope.limited': '项限制',
   'component.aiInventory.scope.project': '项目',
   'component.aiInventory.scope.projectDirs': '个项目目录',
   'component.aiInventory.scope.qoder': 'Qoder CLI',
@@ -176,7 +178,9 @@ export default {
   'component.aiInventory.scopeKind.project': '项目',
   'component.aiInventory.scopeProduct.unattributed': '未归属',
   'component.aiInventory.scopeStatus.complete': '完整',
+  'component.aiInventory.scopeStatus.notApplicable': '不适用',
   'component.aiInventory.scopeStatus.partial': '部分',
+  'component.aiInventory.scopeStatus.unsupported': '平台不支持',
   'component.aiInventory.skillPreview.binary': '二进制',
   'component.aiInventory.skillPreview.binaryNoPreview': '二进制文件不支持预览',
   'component.aiInventory.skillPreview.empty':
