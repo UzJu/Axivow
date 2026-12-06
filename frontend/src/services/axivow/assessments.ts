@@ -1,6 +1,7 @@
 import { request } from '@umijs/max';
 import type { ControlAction, Finding } from '@/services/ant-design-pro/api';
 import { mutationHeaders } from '@/services/axivow/mutations';
+import { randomUUID } from '@/utils/uuid';
 export type RunOrigin = 'manual' | 'auto' | 'backfill';
 export type Run = {
   id: string;
@@ -61,7 +62,7 @@ export async function createAssessment(body: {
   return request<Run>('/api/v1/assessments', {
     method: 'POST',
     headers: await mutationHeaders(),
-    data: { ...body, idempotency_key: crypto.randomUUID() },
+    data: { ...body, idempotency_key: randomUUID() },
   });
 }
 export async function cancelAssessment(id: string) {
@@ -377,6 +378,6 @@ export async function disposeSkill(body: SkillDispositionBody) {
   return request<ControlAction>('/api/v1/actions/skill-disposition', {
     method: 'POST',
     headers: await mutationHeaders(),
-    data: { ...body, idempotency_key: crypto.randomUUID() },
+    data: { ...body, idempotency_key: randomUUID() },
   });
 }
