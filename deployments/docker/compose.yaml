@@ -55,10 +55,9 @@ services:
   # 同一镜像，只切换入口；配置全部来自同一只读 YAML 与 Secret 文件。
   worker:
     container_name: axivow-worker
+    # 只引用 api 构建出的同一镜像，不再单独声明 build：两个服务并行构建并导出
+    # 同一 tag 时，BuildKit 会因 “image ... already exists” 竞态失败。
     image: axivow/backend:1.0.0
-    build:
-      context: ../..
-      dockerfile: deployments/docker/Dockerfile.backend
     entrypoint: ["/usr/local/bin/axivow-worker"]
     command: ["--config", "/etc/axivow/backend.yaml"]
     restart: unless-stopped
