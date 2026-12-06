@@ -1,5 +1,7 @@
 <div align="center">
 
+[中文](README.md) · [English](README.en.md)
+
 <img src="frontend/public/logo-mark.webp" width="88" alt="Axivow">
 
 # Axivow
