@@ -318,6 +318,7 @@ func (a *App) Run(ctx context.Context) error {
 	// W6b 维护清理器：启动立即清理一次，之后按 maintenance_interval_seconds 周期执行。
 	// 健康快照每 30 秒原子写入 state.health_file；两者都不阻塞事件路径。
 	launch(func() { a.runMaintenance(ctx) })
+	launch(func() { a.runUserRepair(ctx) })
 	launch(func() { a.runHealthLoop(ctx) })
 
 	// Mods bridge: a loopback-only HTTP endpoint that the installed Claude Code
@@ -603,6 +604,13 @@ func (a *App) runOffline(ctx context.Context) error {
 	go func() {
 		defer bg.Done()
 		a.discoveryLoop(ctx, nil)
+	}()
+	// 离线模式同样要维持每用户接入：本机安装/修复不依赖 Control Plane。
+	// Linux 的 runUserRepair 是 no-op，由独立 systemd timer 执行。
+	bg.Add(1)
+	go func() {
+		defer bg.Done()
+		a.runUserRepair(ctx)
 	}()
 	a.logger.Info("Agent 以离线模式运行：不连接 Backend；资产写入 assets-snapshot.json，事件写入本地 spool",
 		"installation_id", id, "event_spool", a.config.EventSpoolPath())

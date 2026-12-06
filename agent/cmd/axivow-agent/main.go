@@ -535,6 +535,18 @@ func runHelperCommand(args []string) {
 		fmt.Fprintln(os.Stderr, "Axivow Helper：", err)
 		os.Exit(2)
 	}
+	// 计划任务/LaunchAgent 与手动启动可能同时拉起 helper；后者静默退出，
+	// 避免两个进程争抢同一份 helper.json。锁不可用不应阻断 Hook 决策。
+	lockPath := filepath.Join(filepath.Dir(*configPath), "helper.lock")
+	release, locked, lockErr := helper.AcquireSingleInstance(lockPath)
+	if lockErr != nil {
+		fmt.Fprintln(os.Stderr, "Axivow Helper：单实例锁不可用：", lockErr)
+	} else if !locked {
+		fmt.Println("Axivow Helper 已在运行，本实例退出")
+		return
+	} else {
+		defer release()
+	}
 	registry := integration.DefaultAdapters()
 	applyCursorSettings(registry, cfg)
 	applyDeepSeekHarnessSettings(registry, cfg)
@@ -958,6 +970,8 @@ func runManageCommand(cmd string, args []string) {
 	var agents agentList
 	fs.Var(&agents, "agent", "只处理指定产品（可重复或逗号分隔；默认全部）")
 	all := fs.Bool("all", false, "处理全部已知产品")
+	allUsers := fs.Bool("all-users", false, "以机器服务身份为所有已检测用户安装/修复集成（需要 root/管理员）")
+	ifDue := fs.Bool("if-due", false, "配合 --all-users：未到 integrations.user_repair_interval_seconds 时直接退出")
 	if err := fs.Parse(args); err != nil {
 		os.Exit(2)
 	}
@@ -1004,6 +1018,22 @@ func runManageCommand(cmd string, args []string) {
 	selected, err := selectedAdapters(registry, agents, *all)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Axivow:", err)
+		os.Exit(2)
+	}
+	if *allUsers {
+		if cmd != "install" {
+			fmt.Fprintln(os.Stderr, "Axivow: --all-users 只用于 install")
+			os.Exit(2)
+		}
+		if *settings != "" || *modsState != "" {
+			fmt.Fprintln(os.Stderr, "Axivow: --all-users 不能与 --settings/--mods-state 单用户覆盖同时使用")
+			os.Exit(2)
+		}
+		runAllUsersInstall(cfg, selected, exePath, *ifDue)
+		return
+	}
+	if *ifDue {
+		fmt.Fprintln(os.Stderr, "Axivow: --if-due 只能与 --all-users 一起使用")
 		os.Exit(2)
 	}
 	failures := 0
@@ -1260,6 +1290,7 @@ func runPurgeCommand(args []string) {
 	// 产品集成撤销与本地 purge 共用同一循环；每个 home 的失败只影响该用户。
 	opts.UninstallAdapters = func(targetHome string) error {
 		var errs []error
+		applied := false
 		stateDir := filepath.Join(targetHome, ".axivow")
 		for _, agentAdapter := range selected {
 			paths := adapterPathsFor(agentAdapter, cfg, targetHome, stateDir)
@@ -1278,10 +1309,23 @@ func runPurgeCommand(args []string) {
 				options.ProductBinaryPath = cfg.Integrations.DeepSeekHarness.BinaryPath
 			}
 			if err := agentAdapter.Uninstall(options); err != nil {
+				// 某个产品 CLI 不存在不等于整个 home 卸载失败：其他产品（例如
+				// 文件式 Hook）已经清理成功，不能被合并错误掩盖。
+				if integration.IsMissingProductError(err) {
+					continue
+				}
 				errs = append(errs, fmt.Errorf("%s: %w", agentAdapter.Descriptor().ID, err))
+				continue
 			}
+			applied = true
 		}
-		return errors.Join(errs...)
+		if len(errs) > 0 {
+			return errors.Join(errs...)
+		}
+		if !applied {
+			return integration.ErrProductNotInstalled
+		}
+		return nil
 	}
 	report := app.Purge(context.Background(), opts)
 	report.Print(os.Stdout)

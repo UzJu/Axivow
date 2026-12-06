@@ -225,6 +225,50 @@ func installedHookEvents(settingsPath string) map[string]bool {
 	return installed
 }
 
+// HooksNeedInstall reports whether the settings file is missing any managed
+// hook command, or holds a stale command/path after an upgrade or config move.
+// It is read-only and returns true on any parse or read error so callers fall
+// back to the idempotent Install instead of assuming the integration is intact.
+func HooksNeedInstall(settingsPath, exePath, configPath string) bool {
+	data, err := os.ReadFile(settingsPath)
+	if err != nil {
+		return true
+	}
+	var root struct {
+		Hooks map[string][]struct {
+			Matcher string `json:"matcher"`
+			Hooks   []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if json.Unmarshal(data, &root) != nil {
+		return true
+	}
+	for _, event := range managedEvents {
+		want := hookCommand(exePath, configPath, event)
+		found := false
+		for _, group := range root.Hooks[event] {
+			if event == "FileChanged" && group.Matcher != fileChangedMatcher {
+				continue
+			}
+			for _, handler := range group.Hooks {
+				if handler.Command == want {
+					found = true
+					break
+				}
+			}
+			if found {
+				break
+			}
+		}
+		if !found {
+			return true
+		}
+	}
+	return false
+}
+
 func manageHooks(path, exePath, configPath string, install bool) error {
 	return installfile.Update(path, func(data []byte) ([]byte, error) {
 		if data == nil {

@@ -27,7 +27,6 @@ $InstallDir = 'C:\Program Files\Axivow'
 $StateDir = 'C:\ProgramData\Axivow'
 $ExePath = Join-Path $InstallDir 'axivow-agent.exe'
 $MachineConfig = Join-Path $StateDir 'agent.yaml'
-$UserConfig = Join-Path $env:USERPROFILE '.axivow\agent.yaml'
 
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -98,21 +97,6 @@ foreach ($task in @('AxivowAgentHelper', 'AxivowAgentBoot')) {
 
 $ExeAvailable = Test-Path -LiteralPath $ExePath
 
-Write-Host '==> 移除当前用户的 Claude Code Hook/Mods 集成'
-try {
-  if ((Test-Path -LiteralPath $UserConfig) -and $ExeAvailable) {
-    & $ExePath uninstall --config $UserConfig
-    if ($LASTEXITCODE -ne 0) { throw "axivow-agent uninstall 退出码 $LASTEXITCODE" }
-    Write-Host '  已移除当前用户的 Hook/Mods 集成'
-  } elseif (-not $ExeAvailable) {
-    Write-Host '  Agent 二进制缺失，跳过 CLI 撤销；下面按白名单清理 Axivow 自有文件'
-  } else {
-    Write-Host '  当前用户未找到用户级配置，跳过'
-  }
-} catch {
-  Add-AxivowFailure '移除当前用户 Hook/Mods 集成' $_.Exception.Message
-}
-
 Write-Host '==> 执行 purge 清理身份、队列、缓存并恢复防火墙/DNS/代理/hosts'
 if ($ExeAvailable) {
   try {
@@ -156,6 +140,14 @@ if ($ExeAvailable) {
   }
   try { ipconfig /flushdns | Out-Null } catch { }
   Add-AxivowFailure '恢复主机 DNS/代理/hosts' 'Agent 二进制缺失，无法读取并回滚本地 DNS/代理/hosts 状态；请重新安装 Agent 后执行 purge，或按原配置手工恢复'
+  # 兜底：purge 不可用时才按白名单清理当前用户 Axivow 自有文件。不递归删除
+  # .axivow，也不删除用户自建文件或未带管理标记的 agent.yaml。
+  try {
+    Remove-AxivowUserFiles $env:USERPROFILE
+    Write-Host '  已按白名单清理当前用户 Axivow 自有文件（保留 .axivow 目录本身与未知/用户自建文件）'
+  } catch {
+    Add-AxivowFailure '清理当前用户 Axivow 文件' $_.Exception.Message
+  }
 }
 
 foreach ($dir in @($InstallDir, $StateDir)) {
@@ -173,21 +165,12 @@ foreach ($dir in @($InstallDir, $StateDir)) {
   }
 }
 
-Write-Host "==> 按白名单清理当前用户 Axivow 自有文件 $(Join-Path $env:USERPROFILE '.axivow')"
-try {
-  Remove-AxivowUserFiles $env:USERPROFILE
-  Write-Host '  已清理（保留 .axivow 目录本身与未知/用户自建文件）'
-} catch {
-  Add-AxivowFailure '清理当前用户 Axivow 文件' $_.Exception.Message
-}
-
 Write-Host ''
-Write-Host '其他用户需各自在其会话中执行：'
-Write-Host '  axivow-agent.exe uninstall --config "$env:USERPROFILE\.axivow\agent.yaml"'
-Write-Host '  并按 Axivow 自有文件白名单清理 %USERPROFILE%\.axivow（不要递归删除整个目录）。'
+Write-Host '说明：purge 已按所有用户 home 枚举清理 Axivow 自有文件；其他用户无需再单独执行 uninstall。'
+Write-Host '  如某个用户仍有残留，可按白名单手工清理 %USERPROFILE%\.axivow（不要递归删除整个目录）。'
 Write-Host ''
 if ($script:Failures.Count -eq 0) {
-  Write-Host '卸载完成：服务、计划任务、当前用户 Hook/Mods、身份与缓存已清理。'
+  Write-Host '卸载完成：服务、计划任务、用户 Hook/Mods、身份与缓存已清理。'
 } else {
   Write-Warning ("卸载完成，但有 {0} 项失败：" -f $script:Failures.Count)
   foreach ($failure in $script:Failures) { Write-Host "  - $failure" }

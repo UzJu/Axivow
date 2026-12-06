@@ -33,6 +33,17 @@ func renderInstallScriptsWith(agentBase, grpcAddr, grpcTLSMode string) (sh, ps1 
 
 func TestSystemdUnitHardening(t *testing.T) {
 	sh, _ := renderInstallScripts()
+	// 只校验常驻 axivow-agent.service；独立的 per-user repair 单元必须能写 /home，
+	// 不能套用常驻服务的 ProtectHome=read-only 限制。
+	start := strings.Index(sh, "Description=Axivow Endpoint Agent")
+	if start < 0 {
+		t.Fatal("缺少 axivow-agent.service 单元")
+	}
+	end := strings.Index(sh[start:], "\nUNIT\n")
+	if end < 0 {
+		t.Fatal("axivow-agent.service 单元未闭合")
+	}
+	unit := sh[start : start+end]
 	required := []string{
 		"StartLimitIntervalSec=300",
 		"StartLimitBurst=10",
@@ -50,7 +61,7 @@ func TestSystemdUnitHardening(t *testing.T) {
 		"-/etc/codex",
 	}
 	for _, want := range required {
-		if !strings.Contains(sh, want) {
+		if !strings.Contains(unit, want) {
 			t.Errorf("systemd 单元缺少 %q", want)
 		}
 	}
@@ -60,12 +71,15 @@ func TestSystemdUnitHardening(t *testing.T) {
 		"ReadWritePaths=/var/lib/axivow /etc/axivow /etc/hosts /etc/resolv.conf /etc/systemd/resolved.conf.d",
 		"ReadWritePaths=/var/lib/axivow /etc/axivow /etc/hosts -/etc/resolv.conf -/etc/systemd/resolved.conf.d /etc/codex",
 	} {
-		if strings.Contains(sh, bad) {
+		if strings.Contains(unit, bad) {
 			t.Errorf("systemd 单元不应包含无 \"-\" 前缀的可选路径 %q", bad)
 		}
 	}
-	if strings.Contains(sh, "ReadWritePaths=/home") || strings.Contains(sh, "ReadWritePaths=/ /") {
-		t.Error("ReadWritePaths 不得包含 /home 或根目录")
+	if strings.Contains(unit, "ReadWritePaths=/home") || strings.Contains(unit, "ReadWritePaths=/ /") {
+		t.Error("常驻 agent.service 的 ReadWritePaths 不得包含 /home 或根目录")
+	}
+	if strings.Contains(unit, "ProtectHome=false") {
+		t.Error("常驻 agent.service 必须保持 ProtectHome=read-only")
 	}
 }
 
@@ -74,8 +88,8 @@ func TestInstallScriptRestartsService(t *testing.T) {
 	if !strings.Contains(sh, "systemctl restart axivow-agent.service") {
 		t.Error("安装脚本必须使用 systemctl restart 让升级真正生效")
 	}
-	if strings.Contains(sh, "systemctl enable --now") {
-		t.Error("安装脚本不应再使用 systemctl enable --now")
+	if strings.Contains(sh, "systemctl enable --now axivow-agent.service") {
+		t.Error("安装脚本不应再使用 systemctl enable --now 启动主服务")
 	}
 	if !strings.Contains(sh, "systemctl is-active --quiet axivow-agent.service") {
 		t.Error("安装脚本应校验服务 active 状态")
@@ -86,6 +100,41 @@ func TestInstallScriptMacOSKickstart(t *testing.T) {
 	sh, _ := renderInstallScripts()
 	if !strings.Contains(sh, "launchctl kickstart -k system/com.axivow.agent") {
 		t.Error("macOS 安装段应追加 launchctl kickstart -k")
+	}
+}
+
+// TestInstallScriptLinuxUserRepairTimer 校验 Linux 独立的 per-user 修复 timer：
+// 必须遍历 /home、按 if-due 限制频率，并且启用失败不能使安装失败。
+func TestInstallScriptLinuxUserRepairTimer(t *testing.T) {
+	sh, _ := renderInstallScripts()
+	required := []string{
+		"/etc/systemd/system/axivow-agent-users.service",
+		"/etc/systemd/system/axivow-agent-users.timer",
+		"Description=Axivow per-user integration repair",
+		"Type=oneshot",
+		"ExecStart=\"$INSTALL_DIR/axivow-agent\" install --all-users --if-due --config /etc/axivow/agent.yaml",
+		"ProtectSystem=strict",
+		"ProtectHome=false",
+		"ReadWritePaths=/home /var/lib/axivow $INSTALL_DIR",
+		"NoNewPrivileges=false",
+		"OnBootSec=60",
+		"OnUnitActiveSec=60",
+		"AccuracySec=1s",
+		"WantedBy=timers.target",
+		"systemctl enable --now axivow-agent-users.timer",
+	}
+	for _, want := range required {
+		if !strings.Contains(sh, want) {
+			t.Errorf("Linux per-user 修复 timer 缺少 %q", want)
+		}
+	}
+	// timer 的失败只告警，不能影响安装结果。
+	if !strings.Contains(sh, "systemctl enable --now axivow-agent-users.timer ||") {
+		t.Error("启用 axivow-agent-users.timer 失败应仅告警")
+	}
+	// 机器配置必须开启 all-users，否则周期任务不会覆盖新用户。
+	if !strings.Contains(sh, "integrations:\n  install_all_users: true") {
+		t.Error("新建机器配置必须包含 integrations.install_all_users: true")
 	}
 }
 
@@ -147,6 +196,11 @@ func TestInstallScriptMachineServiceUserIntegration(t *testing.T) {
 		// 并在服务注册后执行 system-install。
 		"-/etc/codex",
 		"system-install --config /etc/axivow/agent.yaml",
+		// 安装器对所有检测到的用户执行一次 all-users 集成，机器配置开启周期补齐。
+		"install --all-users --config /etc/axivow/agent.yaml",
+		"install --all-users --if-due --config /etc/axivow/agent.yaml",
+		"integrations:\n  install_all_users: true",
+		"All-users integration pass completed",
 	}
 	for _, want := range required {
 		if !strings.Contains(sh, want) {
@@ -163,6 +217,8 @@ func TestInstallScriptMachineServiceUserIntegration(t *testing.T) {
 		`CODE="${1`,
 		"sh -s --",
 		"AXIVOW_ENROLLMENT_CODE",
+		// 已改为安装器与周期任务自动补齐，不能再提示用户自行运行 install。
+		"Other users can enable their integrations after login",
 	}
 	for _, bad := range banned {
 		if strings.Contains(sh, bad) {
@@ -193,8 +249,11 @@ func TestInstallScriptPS1MachineServiceUserIntegration(t *testing.T) {
 		"$env:USERPROFILE",
 		"New-AxivowUserConfig",
 		"install --config $currentConfig",
-		// 其他用户需各自执行 install。
+		// 其他已存在用户由 Agent 的 all-users 通道生成配置并安装，机器配置开启周期补齐。
 		"Other users",
+		"install --all-users --config $ConfigPath",
+		"All-users integration pass returned",
+		"integrations:\n  install_all_users: true",
 		// 签名能力如实表述。
 		"SHA-256",
 		"production deployments should add release signature verification",
@@ -235,6 +294,8 @@ func TestInstallScriptPS1MachineServiceUserIntegration(t *testing.T) {
 		"install --config $ConfigPath",
 		"AXIVOW_ENROLLMENT_CODE",
 		"$env:AXIVOW",
+		// 已改为安装器与周期任务自动补齐，不能再提示其他用户自行运行 install。
+		"Other users can enable their integrations after login",
 	}
 	for _, bad := range banned {
 		if strings.Contains(ps1, bad) {
@@ -609,8 +670,7 @@ func TestUninstallScriptPS1(t *testing.T) {
 		"AxivowAgentHelper",
 		"AxivowAgentBoot",
 		"Unregister-ScheduledTask",
-		// 当前用户与机器级清理。
-		"uninstall --config $UserConfig",
+		// purge 是权威卸载入口，按所有用户 home 枚举；不再只清理当前用户。
 		"purge --config $MachineConfig",
 		`C:\Program Files\Axivow`,
 		`C:\ProgramData\Axivow`,
@@ -645,6 +705,8 @@ func TestUninstallScriptPS1(t *testing.T) {
 	for _, bad := range []string{
 		"机器级配置或 Agent 二进制不存在，跳过 purge",
 		"$dir in @($InstallDir, $StateDir, (Join-Path $env:USERPROFILE '.axivow'))",
+		// 只覆盖当前用户的 uninstall 段已移除，统一交给 purge 枚举所有 home。
+		"uninstall --config $UserConfig",
 	} {
 		if strings.Contains(uninstallScriptPS1, bad) {
 			t.Errorf("uninstallScriptPS1 不应包含 %q", bad)

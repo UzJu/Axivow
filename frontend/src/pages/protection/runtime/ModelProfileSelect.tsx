@@ -13,22 +13,26 @@ import {
  * 读取失败时降级为自由输入，避免已有配置无法保存。
  */
 
-const cache = new Map<'text' | 'embedding', Promise<ModelProfileReference[]>>();
+/**
+ * 只合并同一时刻的并发请求，不跨挂载缓存结果：模型配置可能在页面打开后
+ * 才保存，长期缓存会让下拉一直显示旧列表，只有整页刷新才能恢复。
+ */
+const inflight = new Map<
+  'text' | 'embedding',
+  Promise<ModelProfileReference[]>
+>();
 
 function loadProfiles(
   kind: 'text' | 'embedding',
 ): Promise<ModelProfileReference[]> {
-  let promise = cache.get(kind);
-  if (!promise) {
-    promise = listModelProfileReferences(kind, { silent: true })
-      .then((page) => page.items ?? [])
-      .catch((error: unknown) => {
-        // 失败不缓存，下次挂载重试。
-        cache.delete(kind);
-        throw error;
-      });
-    cache.set(kind, promise);
+  const pending = inflight.get(kind);
+  if (pending) {
+    return pending;
   }
+  const promise = listModelProfileReferences(kind, { silent: true })
+    .then((page) => page.items ?? [])
+    .finally(() => inflight.delete(kind));
+  inflight.set(kind, promise);
   return promise;
 }
 

@@ -151,6 +151,15 @@ integrations:
   # 重启 helper 即可接入。已是最新的产品走只读快速路径，不重写 hooks.json；
   # 单个产品安装失败按指数退避重试（基础间隔起翻倍，上限 10 分钟）。
   ensure_interval_seconds: 60
+  # 机器服务（root/SYSTEM）是否为所有真实用户 home 安装/修复产品接入。
+  # 只处理已检测到 Claude Code（或对应产品）的用户，不会给不使用产品的员工
+  # 创建配置目录。安装脚本新装时写 true；已有部署升级默认 false，需管理员
+  # 显式开启。普通用户手动 install 不受该字段影响。
+  install_all_users: false
+  # 全用户修复周期（秒，60–3600，默认 300）。macOS/Windows 由机器服务后台
+  # 循环触发；Linux 由 axivow-agent-users.timer 每分钟以 --if-due 触发。
+  # 周期修复只重装 Axivow 自有条目，保留用户 Hook 与其他配置。
+  user_repair_interval_seconds: 300
   claudecode:
     # Claude Code 同步 Hook 决策预算（毫秒）。安装器不写每条 Hook 的 timeout，
     # 客户端按自身默认放行；最紧的同步控制点 UserPromptSubmit 默认 30s。

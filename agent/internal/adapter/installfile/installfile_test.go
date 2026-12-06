@@ -301,3 +301,17 @@ func TestRemoveOwnedBackupsOnlyRemovesOwnFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateIfExistsDoesNotCreateMissingTarget(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "missing")
+	path := filepath.Join(dir, "settings.json")
+	err := UpdateIfExists(path, func([]byte) ([]byte, error) {
+		return []byte("{}"), nil
+	})
+	if err != nil {
+		t.Fatalf("UpdateIfExists: %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("目标不存在时不应创建父目录: %v", err)
+	}
+}

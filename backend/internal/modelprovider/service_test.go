@@ -170,6 +170,24 @@ func TestProviderAccessRestrictionDetected(t *testing.T) {
 	}
 }
 
+func TestUpstreamNonAPIResponseDetected(t *testing.T) {
+	html := newUpstreamStatusError(http.StatusTooManyRequests,
+		strings.NewReader("<!DOCTYPE html><html><title>Error - Request Blocked</title></html>"),
+		"text/html; charset=utf-8")
+	if !UpstreamNonAPIResponse(html) {
+		t.Fatal("HTML upstream response must be reported as non-API")
+	}
+	json := newUpstreamStatusError(http.StatusTooManyRequests,
+		strings.NewReader(`{"error":{"message":"rate limit exceeded"}}`),
+		"application/json")
+	if UpstreamNonAPIResponse(json) {
+		t.Fatal("JSON rate-limit response must not be reported as non-API")
+	}
+	if UpstreamNonAPIResponse(ErrUnavailable) {
+		t.Fatal("plain unavailable is not a non-API response")
+	}
+}
+
 // In-memory upstream keeps protocol tests independent of socket permissions.
 func mockClient(handler http.Handler) *http.Client {
 	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
