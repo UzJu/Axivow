@@ -148,6 +148,10 @@ irm https://<control-plane>/api/v1/install/agent.ps1 | iex
    “上传发布包”。服务端校验包结构、每个制品的 SHA-256（部署配置发布公钥时还验签），
    全部通过后才原子写入可写卷 `release_uploads`；同一 version/os/arch 覆盖只读目录
    中的条目，无需重启。上传上限 512 MiB。
+5. **构建后自动上传**：设置 `AXIVOW_API_URL` 与 `AXIVOW_API_KEY`（或指向 0600 文件的
+   `AXIVOW_API_KEY_FILE`）后再执行 `scripts/package-agent-bundle.sh`，构建完成会直接
+   调用 `POST /api/v1/agent-releases` 上传；密钥需为带 `agent_releases:write` scope 的
+   OpenAPI 密钥。未设置时只产出发布包，不发起网络请求。
 
 只读制品目录是 `deployments/docker/agent-releases/`（compose 以 `:ro` 挂载）；
 控制台上传写入命名卷 `axivow_release_uploads`（容器内 `/var/lib/axivow/agent-releases`，
