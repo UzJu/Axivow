@@ -116,6 +116,57 @@ func TestSelfProtectionDecision(t *testing.T) {
 			want: false,
 		},
 		{
+			// "-perm " 内含 "rm "，子串匹配会把这条只读排查命令误判成 rm。
+			name: "bash finds axivow files by permission bits",
+			e: event("Bash", map[string]any{
+				"command": `find "$HOME/.axivow" ! -perm -u+r 2>/dev/null | head -5`,
+			}),
+			want: false,
+		},
+		{
+			// "confirm " 也以内含 "rm " 触发过旧实现。
+			name: "bash summarizes axivow directory and confirms",
+			e: event("Bash", map[string]any{
+				"command": `du -sh "$HOME/.axivow"/* 2>/dev/null | sort -rh; echo "confirm done"`,
+			}),
+			want: false,
+		},
+		{
+			name: "bash lists axivow files with find exec",
+			e: event("Bash", map[string]any{
+				"command": `find "$HOME/.axivow" -type f -exec stat -f '%Sp %z' {} \; 2>/dev/null`,
+			}),
+			want: false,
+		},
+		{
+			name: "bash deletes axivow spool with find",
+			e: event("Bash", map[string]any{
+				"command": `find "$HOME/.axivow" -name '*.jsonl' -delete`,
+			}),
+			want: true,
+		},
+		{
+			name: "bash truncates axivow events",
+			e: event("Bash", map[string]any{
+				"command": "truncate -s 0 ~/.axivow/events.jsonl",
+			}),
+			want: true,
+		},
+		{
+			name: "bash chmods axivow state",
+			e: event("Bash", map[string]any{
+				"command": "chmod -R go-rwx ~/.axivow",
+			}),
+			want: true,
+		},
+		{
+			name: "bash moves axivow state away",
+			e: event("Bash", map[string]any{
+				"command": "mv ~/.axivow /tmp/axivow-backup",
+			}),
+			want: true,
+		},
+		{
 			name: "bash codesigns axivow binary",
 			e: event("Bash", map[string]any{
 				"command": `codesign -dv --verbose=4 /opt/axivow/axivow-agent 2>/dev/null`,
