@@ -4,7 +4,10 @@
 
 ## 部署
 
-- `deploy-local.sh`：本地一键部署 Control Plane（生成缺失 secret → `docker compose up --build` → 健康检查）。前置：Docker Engine + Compose v2。选项：`--with-agent`（打包全平台 Agent 制品，需 Go 工具链、`zip`、`tar`、`shasum`/`sha256sum`、`awk` 和 `python3`（PyYAML））、`--agent-bundle PATH`（导入已有发布包）、`--down`（停止并移除容器与网络，保留数据卷）、`--project NAME`、`--agent-version VER`。示例：`bash scripts/deploy-local.sh --with-agent`。
+- `deploy-local.sh`：本地一键部署 Control Plane（生成缺失 secret → `docker compose up --build` → 健康检查 → 检查 api/worker/web/postgres 运行状态）。前置：Docker Engine + Compose v2。选项：`--with-agent`（打包全平台 Agent 制品，需 Go 工具链、`zip`、`tar`、`shasum`/`sha256sum`、`awk` 和 `python3`（PyYAML））、`--with-gateway`（生成 `gateway-control-token`、导出 `bundle.pub` 并启动可选 AI Security Gateway）、`--agent-bundle PATH`（导入已有发布包）、`--down`（停止并移除容器与网络，保留数据卷）、`--project NAME`、`--agent-version VER`。示例：`bash scripts/deploy-local.sh --with-agent`。
+- `backup-control-plane.sh`：导出 PostgreSQL 自定义格式 dump 到 `out/backups/`（0600 + SHA-256）；`secrets/` 与 `install_state` 卷需单独备份。示例：`bash scripts/backup-control-plane.sh --project axivow`。
+- `restore-control-plane.sh`：停止 api/worker/web，`pg_restore --clean` 后重启并检查健康；必须显式传 `--yes`。示例：`bash scripts/restore-control-plane.sh --file out/backups/axivow-postgres-<时间戳>.dump --yes`。
+- `upgrade-control-plane.sh`：先备份，再重建（默认 `--build`）或拉取（`--pull`）镜像并重启，最后检查服务状态；数据库迁移由 API/Worker 启动时自动执行。
 
 ## Agent 打包与发布
 

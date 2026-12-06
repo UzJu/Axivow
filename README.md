@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="frontend/public/logo.svg" width="96" alt="Axivow logo">
+<img src="frontend/public/logo-mark.webp" width="88" alt="Axivow">
 
 # Axivow
 
@@ -9,6 +9,8 @@
 **保护 Agent、Skill、MCP 集成与 Prompt：安全评估、访问控制、威胁检测、AI 安全网关与审计治理，从开发到部署运行的一体化管控。**
 
 Axivow is a unified AI security platform designed to protect agents, skills, MCP integrations, and prompts.
+
+### 🌐 官网：**[axivow.io](https://axivow.io)**
 
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26.10-00ADD8?logo=go&logoColor=white)](go.mod)
@@ -142,17 +144,31 @@ go run ./backend/cmd/axivow-backend --config configs/backend.yaml
 - **本地 / 受控内网**：使用上文一键脚本，控制台 `http://localhost:8081`。
 - **生产**：推荐域名 → CLB/反向代理（HTTPS 终止）→ `web:8081`，Agent gRPC `9443` 使用 TCP 透传并由后端 `grpc_tls` 终止 TLS。安全组只允许负载均衡访问 `8081`/`9443`；NGINX 会透传 `X-Forwarded-Proto`，安装命令据此生成 `https://<域名>`。
 - **Linux secret 权限**：API/Worker 以 distroless nonroot（uid `65532`）运行，bind mount 的 secret 需 `chown -R 65532:65532 deployments/docker/secrets`。
-- **可选 Gateway**：
+- **可选 Gateway**：`bash scripts/deploy-local.sh --with-gateway` 会生成 `gateway-control-token`、导出 `bundle.pub` 并随 Control Plane 一起启动 Gateway。手动叠加时：
 
   ```bash
   docker compose -p axivow -f deployments/docker/compose.yaml \
     -f deployments/docker/compose.gateway.yaml --profile gateway up -d gateway
   ```
 
-  启动前需按 [deployments/docker/README.md](deployments/docker/README.md) 的 Gateway 一节准备 `gateway-control-token`、`bundle.pub` 等 secret。
+  手动启动前需按 [deployments/docker/README.md](deployments/docker/README.md) 的 Gateway 一节准备 `gateway-control-token`、`bundle.pub` 等 secret。
+- **生产加固**：叠加 [`compose.production.yaml`](deployments/docker/compose.production.yaml)，为 api/worker/web 启用 `no-new-privileges`、`cap_drop: ALL` 与日志轮转：
+
+  ```bash
+  docker compose -p axivow -f deployments/docker/compose.yaml \
+    -f deployments/docker/compose.production.yaml up -d
+  ```
+- **备份与升级**：
+
+  ```bash
+  bash scripts/backup-control-plane.sh     # pg_dump 自定义格式，默认写入 out/backups
+  bash scripts/upgrade-control-plane.sh    # 备份后重建并重启，检查服务状态
+  ```
+
+  恢复使用 `scripts/restore-control-plane.sh --file <备份>`；`deployments/docker/secrets/` 与 `install_state` 卷需按部署文档单独备份。
 - **不可信评测**：Sandbox Manager/Worker 部署在独立隔离节点（默认 runc，可显式选择 Kata），不在 Control Plane Compose 内，见 [Sandbox Runtime 运维手册](docs/operations/sandbox-runtime.md)。
 
-生产发布前仍需完成镜像版本/digest 锁定、TLS 与备份/回滚验收，完整拓扑、端口边界、Secret、升级与备份流程见[自托管容器部署架构](docs/architecture/deployment.md)。
+生产发布前仍需按发布流水线锁定镜像 digest（后端镜像需由发布仓库提供 digest 引用）；TLS、备份/回滚与升级验收的完整拓扑、端口边界与 Secret 流程见[自托管容器部署架构](docs/architecture/deployment.md)。
 
 ## 架构
 
@@ -265,7 +281,7 @@ sudo chmod 600 deployments/docker/secrets/postgres-password deployments/docker/s
 <details>
 <summary><b>部署脚本显示完成后如何确认服务状态</b></summary>
 
-脚本通过 `http://localhost:8081/api/v1/health` 等待 API 就绪；该端点只表示进程存活，不代表数据库或 Agent 链路已可用。使用 `docker compose -p axivow ps` 查看容器状态，`docker compose -p axivow logs -f api worker` 查看日志。Worker 没有健康检查，若其反复重启，控制台的异步评估/研判会缺少结果。
+脚本通过 `http://localhost:8081/api/v1/health` 等待 API 就绪，并在结束前检查 `api`、`worker`、`web`、`postgres` 四个容器均处于 running；任一服务反复重启会直接报错并提示查看日志。健康端点只表示 API 进程存活，数据库与 Agent 链路仍需按部署文档验收。日常排查使用 `docker compose -p axivow ps` 与 `docker compose -p axivow logs -f api worker`。
 
 </details>
 
@@ -278,4 +294,4 @@ Gateway 需要从 Backend 拉取签名 Bundle。检查 `deployments/docker/secre
 
 ## 许可证
 
-[MIT](LICENSE) © 2026 UzJu
+[MIT](LICENSE) © 2026 Axivow

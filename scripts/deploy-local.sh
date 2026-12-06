@@ -8,11 +8,13 @@ trap 'printf "部署失败：第 %s 行退出\n" "$LINENO" >&2' ERR
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSE_DIR="$ROOT/deployments/docker"
 COMPOSE_FILE="$COMPOSE_DIR/compose.yaml"
+GATEWAY_FILE="$COMPOSE_DIR/compose.gateway.yaml"
 SECRETS_DIR="$COMPOSE_DIR/secrets"
 RELEASES_DIR="$COMPOSE_DIR/agent-releases"
 
 PROJECT="axivow"
 WITH_AGENT=0
+WITH_GATEWAY=0
 AGENT_BUNDLE=""
 AGENT_VERSION="$(date +%Y.%m.%d)"
 ACTION="up"
@@ -23,6 +25,7 @@ usage() {
 
   --project NAME        Compose 项目名（默认 axivow）
   --with-agent          构建全平台 Agent 制品到 agent-releases/（需要 Go 工具链）
+  --with-gateway        生成 Gateway secret 并启动可选 AI Security Gateway
   --agent-bundle PATH   导入已构建的发布包（tar.gz 或目录，含 release-index.yaml
                         与制品）；存在 PATH.sha256 时先校验发布包完整性
   --agent-version VER   配合 --with-agent 指定制品版本（默认当天日期）
@@ -49,6 +52,10 @@ while [ $# -gt 0 ]; do
       ;;
     --with-agent)
       WITH_AGENT=1
+      shift
+      ;;
+    --with-gateway)
+      WITH_GATEWAY=1
       shift
       ;;
     --agent-bundle)
@@ -82,7 +89,7 @@ need_cmd openssl
 docker compose version >/dev/null 2>&1 || die "需要 Docker Compose v2（docker compose）"
 docker info >/dev/null 2>&1 || die "Docker 守护进程未运行，或当前用户无权访问"
 
-compose() { docker compose -f "$COMPOSE_FILE" -p "$PROJECT" "$@"; }
+compose() { docker compose -f "$COMPOSE_FILE" -f "$GATEWAY_FILE" -p "$PROJECT" "$@"; }
 
 prepare_password_secret() {
   local file="$SECRETS_DIR/postgres-password"
@@ -117,6 +124,29 @@ prepare_signing_key() {
     die "生成的私钥无法被 openssl 解析，已删除：$file"
   }
   say "已生成策略签名私钥：$file"
+}
+
+# prepare_gateway_secrets 只在 --with-gateway 时调用：生成 Backend/Gateway 共用的
+# 控制令牌，并从策略签名私钥导出 Bundle 校验公钥。已存在的文件不覆盖。
+prepare_gateway_secrets() {
+  local token="$SECRETS_DIR/gateway-control-token"
+  local pub="$SECRETS_DIR/bundle.pub"
+  if [ -s "$token" ]; then
+    say "复用现有 Gateway 控制令牌：$token"
+  else
+    mkdir -p "$SECRETS_DIR"
+    (umask 077 && openssl rand -hex 32 >"$token")
+    chmod 600 "$token"
+    say "已生成 Gateway 控制令牌：$token"
+  fi
+  if [ -s "$pub" ]; then
+    say "复用现有 Gateway Bundle 公钥：$pub"
+  else
+    openssl pkey -in "$SECRETS_DIR/policy-signing-key.pem" -pubout -out "$pub" 2>/dev/null ||
+      die "无法从策略签名私钥导出 Gateway Bundle 公钥：$SECRETS_DIR/policy-signing-key.pem"
+    chmod 644 "$pub"
+    say "已导出 Gateway Bundle 公钥：$pub"
+  fi
 }
 
 check_port() {
@@ -270,7 +300,44 @@ wait_for_health() {
     sleep 2
   done
   compose ps
-  die "120 秒内未通过健康检查；查看日志：docker compose -f $COMPOSE_FILE -p $PROJECT logs api"
+  die "120 秒内未通过健康检查；查看日志：docker compose -f $COMPOSE_FILE -f $GATEWAY_FILE -p $PROJECT logs api"
+}
+
+# check_services 在健康检查通过后确认四个常驻服务都在运行。Worker 没有 HTTP
+# 健康端点，只能以容器状态判断；配置错误导致的 crash-loop 会在重试窗口后报错。
+check_services() {
+  local attempt states missing svc
+  for attempt in $(seq 1 20); do
+    states="$(compose ps --format '{{.Service}}={{.State}}' 2>/dev/null || true)"
+    missing=""
+    for svc in api worker web postgres; do
+      printf '%s\n' "$states" | grep -qx "$svc=running" || missing="$missing $svc"
+    done
+    if [ -z "$missing" ]; then
+      say "服务状态检查通过：api、worker、web、postgres 均在运行"
+      return 0
+    fi
+    sleep 1
+  done
+  compose ps >&2 || true
+  printf '以下服务未保持运行：%s\n' "$missing" >&2
+  printf '查看日志：docker compose -f %s -f %s -p %s logs --tail 100 %s\n' \
+    "$COMPOSE_FILE" "$GATEWAY_FILE" "$PROJECT" "${missing# }" >&2
+  die "服务启动失败：$missing"
+}
+
+wait_for_gateway() {
+  need_cmd curl
+  say "等待 Gateway 就绪（最多 120 秒）"
+  local i
+  for i in $(seq 1 60); do
+    if curl -fsS -o /dev/null "http://localhost:8443/livez" 2>/dev/null; then
+      return 0
+    fi
+    sleep 2
+  done
+  compose ps
+  die "Gateway 120 秒内未通过 /livez；查看日志：docker compose -f $COMPOSE_FILE -f $GATEWAY_FILE -p $PROJECT logs gateway"
 }
 
 if [ "$ACTION" = "down" ]; then
@@ -281,9 +348,15 @@ fi
 
 prepare_password_secret
 prepare_signing_key
+if [ "$WITH_GATEWAY" = 1 ]; then
+  prepare_gateway_secrets
+fi
 prepare_secret_ownership
 check_port 8081
 check_port 9443
+if [ "$WITH_GATEWAY" = 1 ]; then
+  check_port 8443
+fi
 
 if [ "$WITH_AGENT" = 1 ] && [ -n "$AGENT_BUNDLE" ]; then
   die "--with-agent 与 --agent-bundle 只能选择一个"
@@ -300,11 +373,21 @@ fi
 say "构建并启动 Control Plane（首次构建需要数分钟）"
 compose up -d --build
 wait_for_health
+check_services
+
+if [ "$WITH_GATEWAY" = 1 ]; then
+  say "启动可选 AI Security Gateway"
+  compose --profile gateway up -d --build gateway
+  wait_for_gateway
+fi
 
 say "部署完成"
 printf '  - 控制台: http://localhost:8081\n'
 printf '  - 首次登录（全新数据卷）: admin / 123456，会强制改密；已初始化的数据卷请用既有管理员账号\n'
-printf '  - 日志: docker compose -f %s -p %s logs -f api\n' "$COMPOSE_FILE" "$PROJECT"
+if [ "$WITH_GATEWAY" = 1 ]; then
+  printf '  - AI Gateway: http://localhost:8443（/readyz 就绪需要 Backend 已发布策略 Bundle）\n'
+fi
+printf '  - 日志: docker compose -f %s -f %s -p %s logs -f api\n' "$COMPOSE_FILE" "$GATEWAY_FILE" "$PROJECT"
 printf '  - 停止: bash %s/deploy-local.sh --project %s --down\n' "$ROOT/scripts" "$PROJECT"
 if [ -s "$RELEASES_DIR/release-index.yaml" ]; then
   printf '  - Agent 安装: 控制台「资产与端点 → 端点 → 注册并安装 Agent」\n'
