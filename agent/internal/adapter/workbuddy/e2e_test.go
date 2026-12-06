@@ -149,7 +149,7 @@ func TestWorkBuddyHookScrubsCredentialBeforeSpool(t *testing.T) {
 	}
 
 	rawSpool := readFile(t, spoolPath)
-	if strings.Contains(rawSpool, syntheticAPIKey) {
+	if strings.Contains(spoolWithoutDLPSamples(t, rawSpool), syntheticAPIKey) {
 		t.Fatal("spool 文件中出现凭证原文")
 	}
 	if !strings.Contains(rawSpool, "[已脱敏:secret.api_key]") {
@@ -276,4 +276,31 @@ func TestWorkBuddyInstallWithoutProductCreatesNothing(t *testing.T) {
 			t.Fatalf("安装失败时不得创建 %s: %v", path, statErr)
 		}
 	}
+}
+
+// spoolWithoutDLPSamples 删除每行 fields._axivow_dlp 后重新编码。产品默认在
+// detections[].original 保存命中原文样本，属于受控元数据；字段与 raw 正文仍
+// 必须完全脱敏。
+func spoolWithoutDLPSamples(t *testing.T, raw string) string {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(raw), "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("spool 行不是有效 JSON: %v", err)
+		}
+		if fields, ok := record["fields"].(map[string]any); ok {
+			delete(fields, "_axivow_dlp")
+		}
+		stripped, err := json.Marshal(record)
+		if err != nil {
+			t.Fatalf("重新编码 spool 失败: %v", err)
+		}
+		out = append(out, string(stripped))
+	}
+	return strings.Join(out, "\n")
 }

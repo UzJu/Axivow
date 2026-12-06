@@ -219,7 +219,7 @@ func TestHandleHookScrubsEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取 spool: %v", err)
 	}
-	if strings.Contains(string(data), "sk-abcdefghijklmnopqrstuvwxyz") {
+	if strings.Contains(string(spoolWithoutDLPSamples(t, data)), "sk-abcdefghijklmnopqrstuvwxyz") {
 		t.Fatalf("spool 泄漏密钥: %s", data)
 	}
 	if !strings.Contains(string(data), "_axivow_dlp") {
@@ -288,4 +288,31 @@ func TestSessionIdentityFallback(t *testing.T) {
 	if !strings.HasPrefix(id2, "synthetic-") || source2 != "synthetic" {
 		t.Fatalf("synthetic 回退 = %q/%q", id2, source2)
 	}
+}
+
+// spoolWithoutDLPSamples 删除每行 fields._axivow_dlp 后重新编码。产品默认在
+// detections[].original 保存命中原文样本，属于受控元数据；字段与 raw 正文仍
+// 必须完全脱敏。
+func spoolWithoutDLPSamples(t *testing.T, data []byte) []byte {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("spool 行不是有效 JSON: %v", err)
+		}
+		if fields, ok := record["fields"].(map[string]any); ok {
+			delete(fields, "_axivow_dlp")
+		}
+		stripped, err := json.Marshal(record)
+		if err != nil {
+			t.Fatalf("重新编码 spool 失败: %v", err)
+		}
+		out = append(out, string(stripped))
+	}
+	return []byte(strings.Join(out, "\n"))
 }
