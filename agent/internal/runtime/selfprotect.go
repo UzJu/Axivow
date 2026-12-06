@@ -338,7 +338,7 @@ func bashTamperReason(command, cwd string) string {
 		return "attempted to modify Claude Code settings and remove the Axivow Security hook"
 	}
 	if destructive && strings.Contains(lower, ".claude") &&
-		hasAny(lower, "rm ", "rm -", "rmdir", "mv ", "sed -i", "perl -pi", "truncate", "delete") {
+		destructiveDeleteRE.MatchString(lower) {
 		return "attempted to delete Claude Code configuration and remove the Axivow Security hook"
 	}
 	return ""
@@ -403,11 +403,26 @@ func redirectsToClaudeSettings(lower string) bool {
 	return false
 }
 
+// destructiveShellRE 以词边界识别删除、改写或停用文件的命令动词。不能对整条
+// 命令做子串匹配：只读参数同样可能包含这些字母组合，例如
+// `find ~/.axivow ! -perm -u+r` 的 "-perm " 含 "rm "，`confirm`、`committee`
+// 也分别含 "rm " 和 "tee "，子串匹配会把普通排查命令误判成篡改。
+var destructiveShellRE = regexp.MustCompile(
+	`(?i)\b(?:rm|rmdir|mv|unlink|truncate|chmod|chown|tee|dd|shred|delete|uninstall|purge)\b` +
+		`|\bsed\s+-i\b|\bperl\s+-pi\b`,
+)
+
+// destructiveDeleteRE 是 destructiveShellRE 的删除/改写子集，用于把
+// “破坏性动作 + .claude 路径”进一步限定为确实会移除配置的命令。
+var destructiveDeleteRE = regexp.MustCompile(
+	`(?i)\b(?:rm|rmdir|mv|unlink|truncate|shred|delete)\b|\bsed\s+-i\b|\bperl\s+-pi\b`,
+)
+
 // hasDestructiveShellAction 识别明确会删除、改写或停用文件的命令动作。
 // 重定向与只读的服务查询（launchctl print、systemctl status）不在此列，
 // 由调用方按目标路径单独判断。
 func hasDestructiveShellAction(lower string) bool {
-	if hasAny(lower, "rm ", "rm -", "rmdir", "mv ", "sed -i", "perl -pi", "truncate", "chmod", "chown", "delete", "uninstall", "purge", "tee ") {
+	if destructiveShellRE.MatchString(lower) {
 		return true
 	}
 	return hasAny(lower,
