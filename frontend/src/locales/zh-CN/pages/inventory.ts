@@ -103,9 +103,12 @@ export default {
     '卸载任务已下发，端点回报前不会变成已卸载',
   'pages.endpoints.confirm.uninstallFailed': '卸载任务下发失败',
   'pages.endpoints.coverage.complete': '完整',
+  'pages.endpoints.coverage.limitedSuffix': '（{count} 项限制）',
+  'pages.endpoints.coverage.limitedTooltip':
+    '{count} 项平台限制，不是漏扫：{reason}',
   'pages.endpoints.coverage.partial': '部分',
   'pages.endpoints.coverage.partialTooltip':
-    '{incomplete}/{total} 个范围未完成：{reason}',
+    '{incomplete} 个范围未完成：{reason}',
   'pages.endpoints.coverage.unknown': '未上报',
   'pages.endpoints.delete.body':
     '将永久删除「{hostname}」及其观测到的资产、会话和运行时事件，无法恢复；审计与操作历史会保留。',

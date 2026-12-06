@@ -157,7 +157,9 @@ export default {
   'component.aiInventory.scope.complete': ' complete',
   'component.aiInventory.scope.empty':
     'No discovery scope records yet; user and project directory scan results will appear after the Agent reports them',
+  'component.aiInventory.scope.gap': 'incomplete',
   'component.aiInventory.scope.install': 'CLI installation',
+  'component.aiInventory.scope.limited': 'limitations',
   'component.aiInventory.scope.project': 'Project',
   'component.aiInventory.scope.projectDirs': ' project directories',
   'component.aiInventory.scope.qoder': 'Qoder CLI',
@@ -189,7 +191,9 @@ export default {
   'component.aiInventory.scopeKind.project': 'Project',
   'component.aiInventory.scopeProduct.unattributed': 'Unassigned',
   'component.aiInventory.scopeStatus.complete': 'Complete',
+  'component.aiInventory.scopeStatus.notApplicable': 'Not applicable',
   'component.aiInventory.scopeStatus.partial': 'Partial',
+  'component.aiInventory.scopeStatus.unsupported': 'Unsupported',
   'component.aiInventory.skillPreview.binary': 'Binary',
   'component.aiInventory.skillPreview.binaryNoPreview':
     'Binary files cannot be previewed',
