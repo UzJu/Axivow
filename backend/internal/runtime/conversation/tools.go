@@ -13,6 +13,7 @@ type toolRecord struct {
 	toolID        string
 	startID       string
 	endID         string
+	alsoStartIDs  []string
 	input         string
 	output        string
 	hasInput      bool
@@ -31,6 +32,9 @@ func (b *itemBuilder) toolItems() []orderedItem {
 	records := make([]*toolRecord, 0)
 	openByID := map[string][]int{}
 	openByName := map[string][]int{}
+	// latestByID also indexes closed records: a Mods fragment can reach the
+	// projection after the Hook result already closed the call.
+	latestByID := map[string]int{}
 
 	// popOpen removes the newest still-open record from one stack. Closing via
 	// the native id leaves the record in the name stack; the closed flag makes
@@ -62,10 +66,23 @@ func (b *itemBuilder) toolItems() []orderedItem {
 				record.truncated = record.truncated || cut
 				record.redacted = record.redacted || hasDLPMarker(p.fields)
 			}
+			// Hook PreToolUse and the observe-only Mods tool.call report the same
+			// native invocation. Only the Hook family receives a result, so a
+			// second item would stay "unpaired" forever.
+			if index, ok := duplicateToolStart(records, openByID, openByName, latestByID, record); ok {
+				adoptID := records[index].toolID == "" && record.toolID != ""
+				mergeToolStart(records[index], record)
+				if adoptID {
+					openByID[record.toolID] = append(openByID[record.toolID], index)
+					latestByID[record.toolID] = index
+				}
+				continue
+			}
 			records = append(records, record)
 			index := len(records) - 1
 			if record.toolID != "" {
 				openByID[record.toolID] = append(openByID[record.toolID], index)
+				latestByID[record.toolID] = index
 			}
 			openByName[record.name] = append(openByName[record.name], index)
 		case runtime.RoleToolEnd:
@@ -99,6 +116,9 @@ func (b *itemBuilder) toolItems() []orderedItem {
 					record.redacted = record.redacted || hasDLPMarker(p.fields)
 				}
 				records = append(records, record)
+				if record.toolID != "" {
+					latestByID[record.toolID] = len(records) - 1
+				}
 				continue
 			}
 			record := records[index]
@@ -125,6 +145,78 @@ func (b *itemBuilder) toolItems() []orderedItem {
 	return out
 }
 
+// duplicateToolStart finds the open record a tool start should fold into
+// instead of opening a second item. The native tool id is authoritative; the
+// name is a fallback for Mods fragments that carry no id and for older events
+// stored before the id was extracted. Name matching never crosses two records
+// of the same event family and never overrides a contradicting known id, so
+// two consecutive calls of the same tool stay separate.
+func duplicateToolStart(records []*toolRecord, openByID, openByName map[string][]int, latestByID map[string]int, start *toolRecord) (int, bool) {
+	if start.toolID != "" {
+		if index, ok := newestOpen(records, openByID[start.toolID]); ok {
+			return index, true
+		}
+		if index, ok := latestByID[start.toolID]; ok {
+			return index, true
+		}
+	}
+	if start.name == "" {
+		return 0, false
+	}
+	stack := openByName[start.name]
+	for pos := len(stack) - 1; pos >= 0; pos-- {
+		index := stack[pos]
+		candidate := records[index]
+		if candidate.closed || candidate.modsEvent == start.modsEvent {
+			continue
+		}
+		if candidate.toolID != "" && start.toolID != "" && candidate.toolID != start.toolID {
+			continue
+		}
+		return index, true
+	}
+	return 0, false
+}
+
+func newestOpen(records []*toolRecord, stack []int) (int, bool) {
+	for pos := len(stack) - 1; pos >= 0; pos-- {
+		index := stack[pos]
+		if !records[index].closed {
+			return index, true
+		}
+	}
+	return 0, false
+}
+
+// mergeToolStart folds a second fragment of the same native call into the
+// record. The Hook fragment becomes the primary event because it carries
+// tool_input, prompt_id and cwd; the Mods fragment remains as an additional
+// source event on the same item.
+func mergeToolStart(record, start *toolRecord) {
+	if record.modsEvent && !start.modsEvent {
+		if record.startID != "" {
+			record.alsoStartIDs = append(record.alsoStartIDs, record.startID)
+		}
+		record.startID = start.startID
+		record.observedAt = start.observedAt
+		record.modsEvent = false
+		record.modsEventName = ""
+	} else if start.startID != "" {
+		record.alsoStartIDs = append(record.alsoStartIDs, start.startID)
+	}
+	if record.toolID == "" {
+		record.toolID = start.toolID
+	}
+	if record.name == "" {
+		record.name = start.name
+	}
+	if !record.hasInput && start.hasInput {
+		record.input, record.hasInput = start.input, start.hasInput
+	}
+	record.truncated = record.truncated || start.truncated
+	record.redacted = record.redacted || start.redacted
+}
+
 func (b *itemBuilder) toolItem(record *toolRecord) Item {
 	tool := &ToolInfo{Name: record.name, Status: record.status}
 	state := TextNotObserved
@@ -144,8 +236,8 @@ func (b *itemBuilder) toolItem(record *toolRecord) Item {
 		}
 	}
 	id := "tool:" + record.toolID
-	// The event id keeps the item unique when Hook and Mods fragments report
-	// the same native tool id.
+	// The event id keeps the item unique when the native id is empty or two
+	// fragments reported the same call before they were merged.
 	if record.startID != "" {
 		id += ":" + record.startID
 	}
@@ -162,6 +254,10 @@ func (b *itemBuilder) toolItem(record *toolRecord) Item {
 	if record.modsEvent && record.modsEventName != "" {
 		attrs["native_event_name"] = record.modsEventName
 	}
+	eventIDs := make([]string, 0, len(record.alsoStartIDs)+2)
+	eventIDs = append(eventIDs, record.startID)
+	eventIDs = append(eventIDs, record.alsoStartIDs...)
+	eventIDs = append(eventIDs, record.endID)
 	return Item{
 		ID:         id,
 		Kind:       KindToolCall,
@@ -170,7 +266,7 @@ func (b *itemBuilder) toolItem(record *toolRecord) Item {
 		ObservedAt: record.observedAt,
 		TextState:  state,
 		Source:     SourceNormalized,
-		EventIDs:   uniqueStrings([]string{record.startID, record.endID}),
+		EventIDs:   uniqueStrings(eventIDs),
 		Tool:       tool,
 		Attrs:      attrsOrNil(attrs),
 	}
