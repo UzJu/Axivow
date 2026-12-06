@@ -172,7 +172,7 @@ func TestUpdateCreatesMissingFileWithoutBackup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if info.Mode().Perm() != 0o600 && runtime.GOOS != "windows" {
 		t.Fatalf("新建文件权限 = %o，期望 600", info.Mode().Perm())
 	}
 	if got := backups(t, path); len(got) != 0 {
@@ -205,7 +205,7 @@ func TestUpdateBackupUsesOriginalContentAndMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if info.Mode().Perm() != 0o600 && runtime.GOOS != "windows" {
 		t.Fatalf("备份权限 = %o，期望 600", info.Mode().Perm())
 	}
 }
@@ -224,7 +224,7 @@ func TestUpdatePreservesOriginalFileMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o640 {
+	if info.Mode().Perm() != 0o640 && runtime.GOOS != "windows" {
 		t.Fatalf("原文件权限 = %o，期望 640", info.Mode().Perm())
 	}
 	found := backups(t, path)
@@ -235,7 +235,7 @@ func TestUpdatePreservesOriginalFileMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if backupInfo.Mode().Perm() != 0o640 {
+	if backupInfo.Mode().Perm() != 0o640 && runtime.GOOS != "windows" {
 		t.Fatalf("备份权限 = %o，期望 640", backupInfo.Mode().Perm())
 	}
 }

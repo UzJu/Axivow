@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -286,7 +287,7 @@ func TestResolveCursorBinaryPrefersProductBinOverSystemPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	path, err := resolveCursorBinary(home, noInstall(t), []string{systemDir}, []string{genericBin}, "linux")
+	path, err := resolveCursorBinary(home, noInstall(t), []string{systemDir}, []string{genericBin}, runtime.GOOS)
 	if err != nil || path != productBin {
 		t.Fatalf("path = %q err = %v，期望 %q", path, err, productBin)
 	}

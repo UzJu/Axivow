@@ -215,7 +215,11 @@ func TestE2EFixtureHookChain(t *testing.T) {
 func TestE2EInstallUninstallRoundTrip(t *testing.T) {
 	home := e2eSetHome(t)
 	configPath := hermes.ConfigPath(home)
-	if got, want := configPath, filepath.Join(home, ".hermes", "config.yaml"); got != want {
+	wantConfigPath := filepath.Join(home, ".hermes", "config.yaml")
+	if goruntime.GOOS == "windows" {
+		wantConfigPath = filepath.Join(home, "AppData", "Local", "hermes", "config.yaml")
+	}
+	if got, want := configPath, wantConfigPath; got != want {
 		t.Fatalf("配置路径 = %q，期望 %q", got, want)
 	}
 
@@ -250,7 +254,7 @@ hooks:
 
 	// 安装器沿用原文件权限，不自行收紧 config.yaml：0644 的用例必须仍是 0644，
 	// 只有安装器自有的备份被收紧到 0600。
-	if mode := e2eFileMode(t, configPath); mode != 0o644 {
+	if mode := e2eFileMode(t, configPath); goruntime.GOOS != "windows" && mode != 0o644 {
 		t.Fatalf("config.yaml 权限 = %o，期望沿用原权限 0644", mode)
 	}
 	// 安装器绝不创建或写入 Hermes 的 consent allowlist。
@@ -311,7 +315,7 @@ hooks:
 		t.Fatal("安装应留下 0600 备份")
 	}
 	for _, backup := range backups {
-		if mode := e2eFileMode(t, backup); mode != 0o600 {
+		if mode := e2eFileMode(t, backup); goruntime.GOOS != "windows" && mode != 0o600 {
 			t.Fatalf("备份 %s 权限 = %o，期望 0600", backup, mode)
 		}
 	}
@@ -328,10 +332,10 @@ hooks:
 	if err := hermes.WriteIntegrationState(statePath, home); err != nil {
 		t.Fatalf("写入集成状态失败: %v", err)
 	}
-	if mode := e2eFileMode(t, statePath); mode != 0o600 {
+	if mode := e2eFileMode(t, statePath); goruntime.GOOS != "windows" && mode != 0o600 {
 		t.Fatalf("状态文件权限 = %o，期望 0600", mode)
 	}
-	if mode := e2eFileMode(t, filepath.Dir(statePath)); mode != 0o700 {
+	if mode := e2eFileMode(t, filepath.Dir(statePath)); goruntime.GOOS != "windows" && mode != 0o700 {
 		t.Fatalf("状态目录权限 = %o，期望 0700", mode)
 	}
 	state, err := hermes.ReadIntegrationState(statePath)
@@ -379,7 +383,7 @@ hooks:
 		t.Fatalf("卸载 Hermes Hook 失败: %v", err)
 	}
 
-	if mode := e2eFileMode(t, configPath); mode != 0o644 {
+	if mode := e2eFileMode(t, configPath); goruntime.GOOS != "windows" && mode != 0o644 {
 		t.Fatalf("卸载后 config.yaml 权限 = %o，期望保持原权限 0644", mode)
 	}
 	uninstalledDoc := e2eDecodeConfig(t, e2eReadFile(t, configPath))
@@ -866,6 +870,7 @@ func e2eSetHome(t *testing.T, dirs ...string) string {
 	t.Setenv("TERM_PROGRAM", "")
 	if goruntime.GOOS == "windows" {
 		t.Setenv("USERPROFILE", home)
+		t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 	}
 	return home
 }

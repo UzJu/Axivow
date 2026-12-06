@@ -169,10 +169,20 @@ func TestPurgeReportsPartialFailures(t *testing.T) {
 	f := newPurgeFixture(t)
 	locked := filepath.Join(f.installDir, "locked")
 	writeFile(t, filepath.Join(locked, "secret"), "x")
-	if err := os.Chmod(locked, 0o500); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS == "windows" {
+		// Windows 不实现 Unix 权限位；改为持有未共享删除的文件句柄，使删除返回
+		// sharing violation。
+		held, err := os.OpenFile(filepath.Join(locked, "secret"), os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Close()
+	} else {
+		if err := os.Chmod(locked, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(locked, 0o700)
 	}
-	defer os.Chmod(locked, 0o700)
 	report := Purge(context.Background(), f.options(
 		func() error { return nil },
 		func() error { return nil },
@@ -197,13 +207,18 @@ func TestPurgeRunsWithCorruptConfigAndDefaultPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 使用平台默认状态目录（加测试前缀），验证配置不可读时仍能清理。
-	defaultState := filepath.Join(f.prefix, strings.TrimPrefix(platform.DefaultStateDir(), string(filepath.Separator)))
+	defaultState := platform.DefaultStateDir()
+	if vol := filepath.VolumeName(defaultState); vol != "" {
+		defaultState = strings.TrimPrefix(defaultState, vol)
+	}
+	defaultState = filepath.Join(f.prefix, strings.TrimPrefix(defaultState, string(filepath.Separator)))
 	writeFile(t, filepath.Join(defaultState, "policy-cache.json"), "{}")
 	writeFile(t, filepath.Join(defaultState, "identity", "agent_token"), "token")
 	opts := PurgeOptions{
 		Prefix:         f.prefix,
 		ConfigPath:     f.configPath,
 		Homes:          []string{f.home},
+		ExePath:        filepath.Join(f.prefix, "opt", "axivow", "axivow-agent"),
 		RemoveService:  func() error { return nil },
 		RemoveHelpers:  func([]string) error { return nil },
 		RestoreNetwork: func(context.Context) error { return nil },

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -76,7 +77,7 @@ func TestSessionRiskPollerWritesCacheAndSendsAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o644 {
+	if perm := info.Mode().Perm(); perm != 0o644 && runtime.GOOS != "windows" {
 		t.Fatalf("缓存权限 = %o，期望 644（helper 需要读取）", perm)
 	}
 }

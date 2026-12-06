@@ -3,6 +3,7 @@ package remediation
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -126,6 +127,10 @@ func TestRejectsSymlinkedSkill(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(real, sourcePath); err != nil {
+		if runtime.GOOS == "windows" {
+			// 普通 Windows 用户默认没有 SeCreateSymbolicLinkPrivilege。
+			t.Skipf("当前用户无法创建符号链接: %v", err)
+		}
 		t.Fatal(err)
 	}
 	result := Quarantine(Options{

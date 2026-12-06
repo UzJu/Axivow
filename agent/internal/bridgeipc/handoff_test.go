@@ -3,6 +3,7 @@ package bridgeipc
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/judgebridge"
@@ -28,14 +29,14 @@ func TestWriteReadHandoffIs0600AndChowned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if info.Mode().Perm() != 0o600 && runtime.GOOS != "windows" {
 		t.Fatalf("handoff 权限 = %o，期望 600", info.Mode().Perm())
 	}
 	dirInfo, err := os.Stat(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dirInfo.Mode().Perm() != 0o755 {
+	if dirInfo.Mode().Perm() != 0o755 && runtime.GOOS != "windows" {
 		t.Fatalf("handoff 目录权限 = %o，期望 755", dirInfo.Mode().Perm())
 	}
 	state, err := Read(root, home)
@@ -75,7 +76,7 @@ func TestSyncOnceWritesHomeFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if info.Mode().Perm() != 0o600 && runtime.GOOS != "windows" {
 		t.Fatalf("mods-bridge.json 权限 = %o，期望 600", info.Mode().Perm())
 	}
 	judgePath := judgebridge.StatePath(home)

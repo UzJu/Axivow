@@ -48,6 +48,9 @@ func TestInstanceIDIsStableAndProductScoped(t *testing.T) {
 
 func TestHooksDirUnderDocuments(t *testing.T) {
 	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "Documents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	dir, err := HooksDir(home)
 	if err != nil {
 		t.Fatalf("HooksDir: %v", err)

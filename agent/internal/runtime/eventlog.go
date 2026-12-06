@@ -318,7 +318,7 @@ func ReadEventRecordsWindow(path string, offset, windowBytes int64) ([]EventReco
 // 原因分类的缺口统计，供调用方上报 reason 与各类计数。
 func ReadEventRecordsWindowStats(path string, offset, windowBytes int64) ([]EventRecord, int64, EventReadStats, error) {
 	var stats EventReadStats
-	f, err := os.Open(path)
+	f, err := openEventLogForRead(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, offset, stats, nil

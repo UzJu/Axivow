@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -15,7 +16,7 @@ import (
 // 权威来源：bundled/custodian/plugin 与本地 SKILL.md 都会成为 Skill 资产，
 // 且与 config entry、目录证据按名称合并而不是重复上报。
 func TestDiscoverEnumeratesSkillsFromCLI(t *testing.T) {
-	opts := fixtureOptions(t, configFixture(t))
+	opts := fixtureOptions(t, newConfigFixture(t).cfg)
 	opts.RunSkills = func(context.Context, string, string) ([]byte, error) {
 		return []byte(`{
 			"workspaceDir": "/home/spike/.openclaw/workspace",
@@ -63,7 +64,7 @@ func TestDiscoverEnumeratesSkillsFromCLI(t *testing.T) {
 	if reviewer == nil {
 		t.Fatal("缺少 reviewer")
 	}
-	if reviewer.SourcePath == "" || !strings.HasSuffix(reviewer.SourcePath, "reviewer/SKILL.md") {
+	if reviewer.SourcePath == "" || !strings.HasSuffix(reviewer.SourcePath, filepath.Join("reviewer", "SKILL.md")) {
 		t.Fatalf("reviewer 应合并本地 SKILL.md 路径: %+v", reviewer)
 	}
 	reviewers := 0
@@ -86,7 +87,7 @@ func TestDiscoverEnumeratesSkillsFromCLI(t *testing.T) {
 // 安装包目录补齐 SKILL.md 路径。`skills list --json` 只给名称不给路径，缺少
 // 这一步这些资产就没有 SourcePath，内容永远不会被上传。
 func TestDiscoverMergesPackageSkillDirs(t *testing.T) {
-	opts := fixtureOptions(t, configFixture(t))
+	opts := fixtureOptions(t, newConfigFixture(t).cfg)
 	home := opts.Home
 	pkg := filepath.Join(home, ".npm-global", "lib", "node_modules", "openclaw")
 	writeSkill := func(dir string) {
@@ -113,6 +114,10 @@ func TestDiscoverMergesPackageSkillDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(entry, bin); err != nil {
+		if runtime.GOOS == "windows" {
+			// 普通 Windows 用户默认没有 SeCreateSymbolicLinkPrivilege。
+			t.Skipf("当前用户无法创建符号链接: %v", err)
+		}
 		t.Fatal(err)
 	}
 	opts.LookPath = func(string) (string, error) { return bin, nil }
@@ -142,7 +147,7 @@ func TestDiscoverMergesPackageSkillDirs(t *testing.T) {
 // TestDiscoverSkillListFailureMarksIncomplete 验证清单读取失败不能当作空清单，
 // 且 config entry 与目录证据仍然上报。
 func TestDiscoverSkillListFailureMarksIncomplete(t *testing.T) {
-	opts := fixtureOptions(t, configFixture(t))
+	opts := fixtureOptions(t, newConfigFixture(t).cfg)
 	opts.RunSkills = func(context.Context, string, string) ([]byte, error) {
 		return nil, errors.New("openclaw skills list failed")
 	}

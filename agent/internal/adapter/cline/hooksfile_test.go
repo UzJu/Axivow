@@ -42,6 +42,10 @@ func assertManagedMarker(t *testing.T, path string) {
 func newTestHome(t *testing.T) (home, stateDir string) {
 	t.Helper()
 	home = t.TempDir()
+	// Windows 的 Cline 全局 Hook 目录要求 Documents 实际存在；Unix 也保持同一夹具。
+	if err := os.MkdirAll(filepath.Join(home, "Documents"), 0o700); err != nil {
+		t.Fatalf("创建 Documents: %v", err)
+	}
 	stateDir = filepath.Join(home, ".axivow")
 	return home, stateDir
 }
@@ -125,7 +129,7 @@ func TestInstallHooksCreatesTheWiredScripts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if info.Mode().Perm() != 0o600 && runtime.GOOS != "windows" {
 		t.Fatalf("manifest 权限 = %v，期望 0600", info.Mode().Perm())
 	}
 }

@@ -6,13 +6,20 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
-func configFixture(t *testing.T) map[string]string {
+type configFixture struct {
+	cfg        map[string]string
+	pluginPath string
+	workspace  string
+}
+
+func newConfigFixture(t *testing.T) configFixture {
 	t.Helper()
 	skillRoot := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(skillRoot, "reviewer"), 0o755); err != nil {
@@ -24,14 +31,26 @@ func configFixture(t *testing.T) map[string]string {
 	if err := os.WriteFile(filepath.Join(skillRoot, "SKILL.md"), []byte("# root\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return map[string]string{
-		"agents":   `{"defaults":{"workspace":"/home/spike/.openclaw/workspace"},"entries":{"main":{},"ops":{"workspace":"/srv/ops","model":"mock/mock-tool"}}}`,
-		"channels": `{"telegram":{"enabled":true,"accounts":{"default":{},"ops":{}}},"slack":{"enabled":false}}`,
-		"plugins":  `{"enabled":true,"allow":["axivow-security"],"load":{"paths":["/home/spike/.openclaw/plugins"]},"entries":{"axivow-security":{"enabled":true,"hooks":{"allowConversationAccess":true,"allowPromptInjection":false}},"other":{"enabled":false}}}`,
-		"mcp":      `{"servers":{"docs":{"command":"uvx","args":["mcp-server-fetch","--token","secret-arg"]},"remote":{"url":"https://user:pass@example.com/mcp","transport":"streamable-http","toolFilter":{"exclude":["admin_*"]}}}}`,
-		"skills":   `{"entries":{"summarizer":{"enabled":true}},"load":{"extraDirs":["` + skillRoot + `"]}}`,
-		"models":   `{"mode":"merge","providers":{"mock":{"baseUrl":"https://user:secret@api.example.com/v1","api":"openai-completions","models":[{"id":"m1","name":"One"},{"id":"m2","name":"Two"}]}}}`,
-		"hooks":    `{"internal":{"enabled":true,"entries":{"logger":{"enabled":true}}}}`,
+	home := t.TempDir()
+	workspace := filepath.Join(home, ".openclaw", "workspace")
+	plugins := filepath.Join(home, ".openclaw", "plugins")
+	for _, dir := range []string{workspace, plugins} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return configFixture{
+		pluginPath: plugins,
+		workspace:  workspace,
+		cfg: map[string]string{
+			"agents":   `{"defaults":{"workspace":` + strconv.Quote(workspace) + `},"entries":{"main":{},"ops":{"workspace":"/srv/ops","model":"mock/mock-tool"}}}`,
+			"channels": `{"telegram":{"enabled":true,"accounts":{"default":{},"ops":{}}},"slack":{"enabled":false}}`,
+			"plugins":  `{"enabled":true,"allow":["axivow-security"],"load":{"paths":[` + strconv.Quote(plugins) + `]},"entries":{"axivow-security":{"enabled":true,"hooks":{"allowConversationAccess":true,"allowPromptInjection":false}},"other":{"enabled":false}}}`,
+			"mcp":      `{"servers":{"docs":{"command":"uvx","args":["mcp-server-fetch","--token","secret-arg"]},"remote":{"url":"https://user:pass@example.com/mcp","transport":"streamable-http","toolFilter":{"exclude":["admin_*"]}}}}`,
+			"skills":   `{"entries":{"summarizer":{"enabled":true}},"load":{"extraDirs":[` + strconv.Quote(skillRoot) + `]}}`,
+			"models":   `{"mode":"merge","providers":{"mock":{"baseUrl":"https://user:secret@api.example.com/v1","api":"openai-completions","models":[{"id":"m1","name":"One"},{"id":"m2","name":"Two"}]}}}`,
+			"hooks":    `{"internal":{"enabled":true,"entries":{"logger":{"enabled":true}}}}`,
+		},
 	}
 }
 
@@ -74,7 +93,8 @@ func assetByKey(snap inventory.Snapshot, key string) *inventory.Asset {
 // base name (which panics on an empty field list) and must not be recorded as
 // stdio evidence.
 func TestDiscoverMCPToleratesWhitespaceOnlyCommand(t *testing.T) {
-	cfg := configFixture(t)
+	fx := newConfigFixture(t)
+	cfg := fx.cfg
 	cfg["mcp"] = `{"servers":{"blank":{"command":"   "}}}`
 	snap := Discover(context.Background(), fixtureOptions(t, cfg))
 
@@ -91,7 +111,8 @@ func TestDiscoverMCPToleratesWhitespaceOnlyCommand(t *testing.T) {
 }
 
 func TestDiscoverMapsAssetsWithoutSecrets(t *testing.T) {
-	opts := fixtureOptions(t, configFixture(t))
+	fx := newConfigFixture(t)
+	opts := fixtureOptions(t, fx.cfg)
 	snap := Discover(context.Background(), opts)
 	if !snap.Complete {
 		t.Fatal("完整夹具应产生完整快照")
@@ -107,7 +128,7 @@ func TestDiscoverMapsAssetsWithoutSecrets(t *testing.T) {
 		"openclaw:agent:main", "openclaw:agent:ops",
 		"openclaw:channel:telegram", "openclaw:channel:slack",
 		"openclaw:plugin:axivow-security", "openclaw:plugin:other",
-		"openclaw:plugin-path:" + shortFingerprint("/home/spike/.openclaw/plugins"),
+		"openclaw:plugin-path:" + shortFingerprint(fx.pluginPath),
 		"openclaw:skill:summarizer",
 		"openclaw:mcp:docs", "openclaw:mcp:remote",
 		"openclaw:model:mock",
@@ -175,7 +196,7 @@ func TestDiscoverMissingPathsAreComplete(t *testing.T) {
 }
 
 func TestDiscoverReadFailureMarksIncomplete(t *testing.T) {
-	opts := fixtureOptions(t, configFixture(t))
+	opts := fixtureOptions(t, newConfigFixture(t).cfg)
 	base := opts.ReadConfig
 	opts.ReadConfig = func(ctx context.Context, exe, home, path string) ([]byte, error) {
 		if path == "mcp" {

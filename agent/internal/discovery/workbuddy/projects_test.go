@@ -64,8 +64,10 @@ func TestFirstTranscriptCWDStopsAtFirstRecord(t *testing.T) {
 
 func TestMergeWorkspacesDropsHomeAndDuplicates(t *testing.T) {
 	home := t.TempDir()
+	a := filepath.Clean(filepath.FromSlash("/tmp/a"))
+	b := filepath.Clean(filepath.FromSlash("/tmp/b"))
 	got := mergeWorkspaces(home, []string{home, "/tmp/a", "/tmp/a"}, []string{"/tmp/b"})
-	if len(got) != 2 || got[0] != "/tmp/a" || got[1] != "/tmp/b" {
+	if len(got) != 2 || got[0] != a || got[1] != b {
 		t.Fatalf("mergeWorkspaces = %#v", got)
 	}
 }

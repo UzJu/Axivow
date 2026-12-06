@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -19,8 +20,9 @@ func testInstallOptions(t *testing.T) InstallOptions {
 	stateDir := filepath.Join(home, ".axivow")
 	return InstallOptions{
 		Home:              home,
-		ExePath:           "/opt/axivow/axivow-agent",
-		ConfigPath:        "/etc/axivow/agent.yaml",
+		ExePath:           filepath.Join(home, "bin", "axivow-agent"),
+		ConfigPath:        filepath.Join(home, "etc", "agent.yaml"),
+		PluginDir:         filepath.Join(home, "kilo-plugin"),
 		HelperStatePath:   filepath.Join(stateDir, "helper.json"),
 		ProductStatePath:  filepath.Join(stateDir, installStateFileName),
 		ProductVersion:    "7.8.18",
@@ -97,7 +99,7 @@ func TestInstallWritesOwnedPlugin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat 插件: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
+	if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 		t.Fatalf("插件权限 = %o，期望 0600", perm)
 	}
 
@@ -129,7 +131,7 @@ func TestInstallWritesOwnedPlugin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat 安装状态: %v", err)
 	}
-	if perm := stateInfo.Mode().Perm(); perm != 0o600 {
+	if perm := stateInfo.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 		t.Fatalf("安装状态权限 = %o，期望 0600", perm)
 	}
 }
@@ -215,6 +217,7 @@ func TestInstallUnknownVersionRequiresEvidence(t *testing.T) {
 	// 未知版本且无 plugin_dir、无 Kilo 配置目录：拒绝。
 	opts := testInstallOptions(t)
 	opts.ProductVersion = ""
+	opts.PluginDir = ""
 	if err := Install(opts); !errors.Is(err, ErrUnsupportedVersion) {
 		t.Fatalf("Install 错误 = %v，期望 ErrUnsupportedVersion", err)
 	}
@@ -222,6 +225,7 @@ func TestInstallUnknownVersionRequiresEvidence(t *testing.T) {
 	// 已存在的 ~/.config/kilo：允许安装并报告 unknown runtime。
 	opts = testInstallOptions(t)
 	opts.ProductVersion = ""
+	opts.PluginDir = ""
 	if err := os.MkdirAll(filepath.Join(opts.Home, ".config", "kilo"), 0o700); err != nil {
 		t.Fatalf("创建 Kilo 配置目录: %v", err)
 	}
@@ -380,7 +384,7 @@ func TestInstallTightensExistingMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat 插件: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
+	if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 		t.Fatalf("重复安装后权限 = %o，期望 0600", perm)
 	}
 }
