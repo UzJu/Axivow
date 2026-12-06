@@ -43,10 +43,18 @@ AI Agent 正在接管开发与运维，但 Agent、Skill、MCP 与 Prompt 缺少
 </tr>
 <tr>
 <td align="center"><img src="docs/product/screenshots/2026-12/08-runtime-sessions.jpg" alt="运行时会话回放" width="420"><br>运行时会话回放</td>
-<td align="center"><img src="docs/product/screenshots/2026-12/13-detection-skills.jpg" alt="Skill 安全检测" width="420"><br>Skill 安全检测</td>
+<td align="center"><img src="docs/product/screenshots/2026-12/09-runtime-alerts.jpg" alt="运行时告警" width="420"><br>运行时告警</td>
 </tr>
 <tr>
+<td align="center"><img src="docs/product/screenshots/2026-12/18-protection-sensitive-data.jpg" alt="敏感信息防护" width="420"><br>敏感信息防护</td>
 <td align="center"><img src="docs/product/screenshots/2026-12/19-protection-runtime.jpg" alt="运行时 AI 研判" width="420"><br>运行时 AI 研判</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/product/screenshots/2026-12/10b-data-event-evidence.jpg" alt="敏感数据事件" width="420"><br>敏感数据事件</td>
+<td align="center"><img src="docs/product/screenshots/2026-12/14-detection-mcp.jpg" alt="MCP 安全检测" width="420"><br>MCP 安全检测</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/product/screenshots/2026-12/13-detection-skills.jpg" alt="Skill 安全检测" width="420"><br>Skill 安全检测</td>
 <td align="center"><img src="docs/product/screenshots/2026-12/21-gateway-apps.jpg" alt="AI Gateway" width="420"><br>AI Security Gateway</td>
 </tr>
 </table>
