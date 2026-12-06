@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/inventory"
+	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
 
 func TestBuildScopeResultsCountsHomesAndProjects(t *testing.T) {
@@ -38,5 +39,31 @@ func TestAddScopeAggregatesCompleteness(t *testing.T) {
 	addScope(scopes, "home:/Users/a", "home", "/Users/a", false)
 	if scopes["home:/Users/a"].complete {
 		t.Fatal("any failed pass must mark the scope partial")
+	}
+}
+
+func TestToProtoSnapshotScopeOutcome(t *testing.T) {
+	snap := inventory.Snapshot{
+		ScanID: "scan-1",
+		Scopes: []inventory.ScopeResult{
+			{ScopeKey: "home:/a", Complete: true},
+			{ScopeKey: "home:/b", Complete: false},
+			{ScopeKey: "cline-desktop", Complete: false, Outcome: inventory.ScopeOutcomeUnsupported},
+			{ScopeKey: "cline-documents", Complete: false, Outcome: inventory.ScopeOutcomeNotApplicable},
+			{ScopeKey: "mcp-tool:/x", Complete: false, Outcome: inventory.ScopeOutcomePartial},
+		},
+	}
+	out := toProtoSnapshot(snap)
+	want := map[string]agentv1.ScanScopeOutcome{
+		"home:/a":         agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_COMPLETE,
+		"home:/b":         agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_PARTIAL,
+		"cline-desktop":   agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_UNSUPPORTED,
+		"cline-documents": agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_NOT_APPLICABLE,
+		"mcp-tool:/x":     agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_PARTIAL,
+	}
+	for _, scope := range out.Scopes {
+		if got := scope.GetOutcome(); got != want[scope.GetScopeKey()] {
+			t.Fatalf("%s outcome = %v, want %v", scope.GetScopeKey(), got, want[scope.GetScopeKey()])
+		}
 	}
 }
