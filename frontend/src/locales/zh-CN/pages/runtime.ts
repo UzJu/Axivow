@@ -770,6 +770,7 @@ export default {
   'pages.runtime.sessions.workbench.agentProduct': 'Agent 产品',
   'pages.runtime.sessions.workbench.allAgents': '全部 Agent',
   'pages.runtime.sessions.workbench.allTerminals': '全部终端',
+  'pages.runtime.sessions.workbench.allTime': '全部时间',
   'pages.runtime.sessions.workbench.allUsers': '全部用户',
   'pages.runtime.sessions.workbench.blockedCount': '阻断 {count}',
   'pages.runtime.sessions.workbench.clearFilters': '清除筛选',

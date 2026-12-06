@@ -719,10 +719,9 @@ export default function SessionWorkbench() {
   const initialSession = route.id || searchParams.get('session') || '';
   const initialEvent = searchParams.get('event') ?? undefined;
 
-  const [range, setRange] = useState<[Dayjs, Dayjs]>([
-    dayjs().subtract(24, 'hour'),
-    dayjs(),
-  ]);
+  // null 表示不按时间筛选（全部时间）。时间窗口的默认上界不能固定在
+  // 页面打开时刻，否则之后产生的新会话永远落在窗口之外。
+  const [range, setRange] = useState<[Dayjs, Dayjs] | null>(null);
   const [terminalId, setTerminalId] = useState('');
   const [product, setProduct] = useState<AgentProduct | ''>('');
   const [userId, setUserId] = useState('');
@@ -769,13 +768,17 @@ export default function SessionWorkbench() {
     [endpoints],
   );
 
-  const query = useMemo<SessionQuery>(
-    () => ({
+  const query = useMemo<SessionQuery>(() => {
+    // 未选择时间范围时不传 from/to：下界由 useSessionPage 按 range 推导，
+    // 上界交给后端取快照 as_of（服务端当前时间），刷新后即可看到最新会话。
+    // '30d' 只是后端允许的最大窗口。
+    const rangeKey: SessionRange = range ? rangeKeyOf(range) : '30d';
+    return {
       page,
       pageSize: PAGE_SIZE,
-      range: rangeKeyOf(range),
-      from: range[0].toISOString(),
-      to: range[1].toISOString(),
+      range: rangeKey,
+      from: range?.[0].toISOString(),
+      to: range?.[1].toISOString(),
       endpointId: terminalId || undefined,
       agentProduct: product || undefined,
       osUserId: userId || undefined,
@@ -784,9 +787,8 @@ export default function SessionWorkbench() {
       risk: quick === 'risky' ? 'risk' : quick === 'anomaly' ? 'gap' : 'all',
       order: 'recent',
       search: search || undefined,
-    }),
-    [page, range, terminalId, product, userId, quick, search],
-  );
+    };
+  }, [page, range, terminalId, product, userId, quick, search]);
 
   const summaryQuery = useMemo(
     () => ({
@@ -974,7 +976,12 @@ export default function SessionWorkbench() {
 
   const handleRangeChange = (values?: [Dayjs | null, Dayjs | null] | null) => {
     const [from, to] = values ?? [];
-    if (!from || !to) return;
+    if (!from || !to) {
+      // 清除时间范围即回到“全部会话”，不再按时间筛选。
+      setRange(null);
+      setPage(1);
+      return;
+    }
     if (to.diff(from, 'day', true) > 30) {
       message.warning(
         intl.formatMessage({
@@ -989,7 +996,7 @@ export default function SessionWorkbench() {
   };
 
   const clearFilters = () => {
-    setRange([dayjs().subtract(24, 'hour'), dayjs()]);
+    setRange(null);
     setTerminalId('');
     setProduct('');
     setUserId('');
@@ -1000,6 +1007,7 @@ export default function SessionWorkbench() {
   };
 
   const widenRange = () => {
+    if (!range) return;
     setRange([dayjs().subtract(30, 'day'), range[1]]);
     setPage(1);
   };
@@ -1034,7 +1042,7 @@ export default function SessionWorkbench() {
             </Button>
             <Button
               size="small"
-              disabled={range[1].diff(range[0], 'day', true) >= 30}
+              disabled={!range || range[1].diff(range[0], 'day', true) >= 30}
               onClick={widenRange}
             >
               {intl.formatMessage({
@@ -1153,7 +1161,17 @@ export default function SessionWorkbench() {
           <DatePicker.RangePicker
             showTime={{ format: 'HH:mm' }}
             format="MM-DD HH:mm"
-            allowClear={false}
+            allowClear
+            placeholder={[
+              intl.formatMessage({
+                id: 'pages.runtime.sessions.workbench.allTime',
+                defaultMessage: '全部时间',
+              }),
+              intl.formatMessage({
+                id: 'pages.runtime.sessions.workbench.allTime',
+                defaultMessage: '全部时间',
+              }),
+            ]}
             value={range}
             presets={[
               {
@@ -1331,9 +1349,18 @@ export default function SessionWorkbench() {
               defaultMessage: '当前筛选',
             })}
           </span>
-          <Tag color="blue">{`${range[0].format(
-            'MM-DD HH:mm',
-          )} – ${range[1].format('MM-DD HH:mm')}`}</Tag>
+          {range ? (
+            <Tag color="blue">{`${range[0].format(
+              'MM-DD HH:mm',
+            )} – ${range[1].format('MM-DD HH:mm')}`}</Tag>
+          ) : (
+            <Tag color="blue">
+              {intl.formatMessage({
+                id: 'pages.runtime.sessions.workbench.allTime',
+                defaultMessage: '全部时间',
+              })}
+            </Tag>
+          )}
           {activeFilterChips}
           {quick !== 'all' ? (
             <Tag color="blue">
