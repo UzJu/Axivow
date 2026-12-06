@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -126,6 +127,9 @@ func TestDiscoverMemoryOversizedIsIncomplete(t *testing.T) {
 func TestDiscoverMemoryPermissionDenied(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root 不受文件权限限制，跳过")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows chmod 不提供 Unix 不可读目录语义")
 	}
 	home := t.TempDir()
 	rules := filepath.Join(home, ".claude", "rules")

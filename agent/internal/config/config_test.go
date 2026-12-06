@@ -478,11 +478,13 @@ func TestIntegrationsWorkBuddyDefaults(t *testing.T) {
 }
 
 func TestIntegrationsKilocodeExplicitValues(t *testing.T) {
+	pluginDir := filepath.Join(t.TempDir(), "kilo-plugin")
+	binaryPath := filepath.Join(t.TempDir(), "kilo")
 	body := minimalYAML + `integrations:
   kilocode:
     enabled: false
-    plugin_dir: "/opt/kilo/plugin"
-    binary_path: "/opt/kilo/bin/kilo"
+    plugin_dir: ` + strconv.Quote(pluginDir) + `
+    binary_path: ` + strconv.Quote(binaryPath) + `
     hook_timeout_ms: 250
     fallback_timeout_ms: 800
     observe_throttle_ms: 0
@@ -495,7 +497,7 @@ func TestIntegrationsKilocodeExplicitValues(t *testing.T) {
 	if kilo.IsEnabled() {
 		t.Fatal("enabled=false 应被读取")
 	}
-	if kilo.PluginDir != "/opt/kilo/plugin" || kilo.BinaryPath != "/opt/kilo/bin/kilo" {
+	if kilo.PluginDir != pluginDir || kilo.BinaryPath != binaryPath {
 		t.Fatalf("路径字段 = %+v", kilo)
 	}
 	if kilo.HookTimeoutMS != 250 || kilo.FallbackTimeoutMS != 800 {
@@ -657,7 +659,7 @@ func TestClineIntegrationValidation(t *testing.T) {
 
 func TestClineIntegrationAcceptsWorkspaceScope(t *testing.T) {
 	root := t.TempDir()
-	body := minimalYAML + "integrations:\n  cline:\n    enabled: false\n    install_scope: workspace\n    workspace_roots: [\"" + root + "\"]\n    manage_hooks_enabled: true\n"
+	body := minimalYAML + "integrations:\n  cline:\n    enabled: false\n    install_scope: workspace\n    workspace_roots: [" + strconv.Quote(root) + "]\n    manage_hooks_enabled: true\n"
 	cfg, err := Load(writeConfig(t, body))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -992,7 +994,7 @@ func TestStateCapacityZeroRejectedByValidate(t *testing.T) {
 
 func TestStateHealthFileAcceptsAbsolutePath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "health.json")
-	cfg, err := Load(writeConfig(t, minimalYAML+"  health_file: \""+path+"\"\n"))
+	cfg, err := Load(writeConfig(t, minimalYAML+"  health_file: "+strconv.Quote(path)+"\n"))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -1239,12 +1241,13 @@ state:
 
 func TestGRPCTLSCAFileCheckedOnlyWhenEffective(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing-ca.pem")
+	quotedMissing := strconv.Quote(missing)
 	loopback := `backend:
   endpoint: "http://127.0.0.1:8080"
   grpc_addr: "127.0.0.1:9443"
   grpc_tls:
     enabled: false
-    ca_file: "` + missing + `"
+    ca_file: ` + quotedMissing + `
 state:
   identity_dir: "identity"
   policy_cache_file: "policy.json"
@@ -1258,7 +1261,7 @@ state:
   grpc_addr: "127.0.0.1:9443"
   grpc_tls:
     enabled: true
-    ca_file: "` + missing + `"
+    ca_file: ` + quotedMissing + `
 state:
   identity_dir: "identity"
   policy_cache_file: "policy.json"

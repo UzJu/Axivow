@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -246,6 +247,9 @@ func shellPreToolInput(t *testing.T, command, version string) string {
 func TestHandleHookSelfProtectionCursorHooks(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	if goruntime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+	}
 	hooksPath := filepath.Join(home, ".cursor", "hooks.json")
 	if err := os.MkdirAll(filepath.Dir(hooksPath), 0o700); err != nil {
 		t.Fatal(err)
@@ -276,6 +280,9 @@ func TestHandleHookSelfProtectionCursorHooks(t *testing.T) {
 func TestHandleHookCursorDoesNotMisjudgeNonProductPaths(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	if goruntime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+	}
 	spoolPath := filepath.Join(t.TempDir(), "events.jsonl")
 	input := shellPreToolInput(t, "rm -rf ~/.codex", "3.2.16")
 	out, err := runCursorHook(t, runtime.Policy{Version: "1", Mode: runtime.ModeObserve}, input, spoolPath)

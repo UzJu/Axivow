@@ -12,6 +12,19 @@ import (
 
 func writeScript(t *testing.T, dir, name, body string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		// Windows 通过 PATHEXT 查找可执行文件；把测试桩写成 .cmd，
+		// 并只保留原 shell 桩里的 echo 行。
+		name += ".cmd"
+		var lines []string
+		for _, line := range strings.Split(body, "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "echo ") {
+				lines = append(lines, line)
+			}
+		}
+		body = "@echo off\r\n" + strings.Join(lines, "\r\n") + "\r\n"
+	}
 	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
 		t.Fatalf("写入测试脚本: %v", err)

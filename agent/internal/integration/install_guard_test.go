@@ -40,7 +40,7 @@ func TestClineInstallSkipsAbsentProduct(t *testing.T) {
 }
 
 func TestClineInstallRemovesOwnedHooksWhenProductGone(t *testing.T) {
-	home := t.TempDir()
+	home := clineTestHome(t)
 	extDir := filepath.Join(home, ".vscode", "extensions", "saoudrizwan.claude-dev-4.1.26")
 	if err := os.MkdirAll(extDir, 0o700); err != nil {
 		t.Fatal(err)

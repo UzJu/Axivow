@@ -93,7 +93,7 @@ func countManaged(t *testing.T, hooks map[string][]map[string]any, event string)
 		for _, h := range handlers {
 			m, _ := h.(map[string]any)
 			cmd, _ := m["command"].(string)
-			if strings.Contains(cmd, ManagedHookMarker) {
+			if isAxivowHookCommand(cmd) {
 				n++
 			}
 		}
@@ -108,7 +108,7 @@ func managedCommand(t *testing.T, hooks map[string][]map[string]any, event strin
 		for _, h := range handlers {
 			m, _ := h.(map[string]any)
 			cmd, _ := m["command"].(string)
-			if strings.Contains(cmd, ManagedHookMarker) {
+			if isAxivowHookCommand(cmd) {
 				return cmd
 			}
 		}
@@ -134,7 +134,7 @@ func TestInstallToolEventsMatchAllTools(t *testing.T) {
 			for _, h := range handlers {
 				handler, _ := h.(map[string]any)
 				cmd, _ := handler["command"].(string)
-				if !strings.Contains(cmd, ManagedHookMarker) {
+				if !isAxivowHookCommand(cmd) {
 					continue
 				}
 				found = true

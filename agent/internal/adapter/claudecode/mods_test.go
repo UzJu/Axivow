@@ -42,6 +42,15 @@ func readJSONFile[T any](t *testing.T, path string) T {
 	return value
 }
 
+func jsString(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatalf("编码 JS 字符串: %v", err)
+	}
+	return string(b)
+}
+
 func assertPerm(t *testing.T, path string, want os.FileMode) {
 	t.Helper()
 	if goruntime.GOOS == "windows" {
@@ -185,7 +194,7 @@ func TestInstallModsUsesOfficialSkillsDirLayout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{bridge.URL, bridge.Capability, bridge.StatePath} {
+	for _, want := range []string{bridge.URL, bridge.Capability, jsString(t, bridge.StatePath)} {
 		if !strings.Contains(string(bridgeJS), want) {
 			t.Fatalf("bridge.js 缺少 %q", want)
 		}
@@ -388,7 +397,7 @@ func TestInstallModsFromStateUsesBridgeProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{state.URL, state.Capability, statePath} {
+	for _, want := range []string{state.URL, state.Capability, jsString(t, statePath)} {
 		if !strings.Contains(string(bridgeJS), want) {
 			t.Fatalf("bridge.js 未包含 state 中的 %q: %s", want, bridgeJS)
 		}
@@ -428,7 +437,7 @@ func TestInstallModsFromStateBootstrapsBeforeAgentStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(bridgeJS), statePath) {
+	if !strings.Contains(string(bridgeJS), jsString(t, statePath)) {
 		t.Fatal("bootstrap bridge.js 必须携带绝对 state 路径")
 	}
 	if !strings.Contains(string(bridgeJS), `url: ""`) || !strings.Contains(string(bridgeJS), `capability: ""`) {

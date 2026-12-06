@@ -558,6 +558,9 @@ func TestScanDanglingPluginSymlinkIsBroken(t *testing.T) {
 }
 
 func TestScanUnreadablePluginDirProducesEvidence(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 的 ReadDir 文件路径错误不使用 ENOTDIR 语义")
+	}
 	workspace := t.TempDir()
 	// 把插件目录位置写成普通文件：ReadDir 失败，但必须留下证据而不是静默跳过。
 	writeTestFile(t, filepath.Join(workspace, ".kilo", "plugin"), "not a directory")

@@ -178,7 +178,7 @@ func TestLinuxEnsureHelperForUserActiveSessionFailureReportsError(t *testing.T) 
 	})
 
 	res, err := EnsureHelperForUser(home, "/opt/axivow/axivow-agent", filepath.Join(home, ".axivow", "agent.yaml"))
-	if err == nil || !strings.Contains(err.Error(), "enable") {
+	if err == nil || !strings.Contains(err.Error(), "启用") {
 		t.Fatalf("期望可诊断的启用错误，实际 %v", err)
 	}
 	if res.Started {

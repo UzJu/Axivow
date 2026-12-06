@@ -3,6 +3,7 @@ package cline
 import (
 	"context"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -91,7 +92,7 @@ func TestDiscoverHookScriptsInventory(t *testing.T) {
 	if !ok {
 		t.Fatalf("缺少 workspace hook 资产: %+v", snap.Assets)
 	}
-	if pre.AssetType != inventory.AssetHook || pre.Metadata["executable"] != true {
+	if pre.AssetType != inventory.AssetHook || (runtime.GOOS != "windows" && pre.Metadata["executable"] != true) {
 		t.Fatalf("PreToolUse 应标记为可执行 hook: %+v", pre)
 	}
 	if pre.Metadata["size"] != int64(len(script)) {
@@ -135,6 +136,9 @@ func TestDiscoverHookScriptsInventory(t *testing.T) {
 }
 
 func TestDiscoverHookDirectoryReadFailureIsIncomplete(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 的 ReadDir 文件路径错误不使用 ENOTDIR 语义")
+	}
 	home := t.TempDir()
 	// 把本该是目录的路径放成普通文件，ReadDir 会稳定返回 ENOTDIR。
 	writeFile(t, filepath.Join(home, ".cline", "hooks"), "not a directory", 0o600)
@@ -192,6 +196,9 @@ func TestDiscoverWorkspaceMissingIsComplete(t *testing.T) {
 }
 
 func TestDiscoverRulesStatFailureIsIncomplete(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 的 Stat 文件路径错误不使用 ENOTDIR 语义")
+	}
 	home := t.TempDir()
 	// 工作区路径本身是普通文件时，Stat(<ws>/.clinerules) 返回 ENOTDIR 而不是 ENOENT。
 	ws := filepath.Join(t.TempDir(), "not-a-directory")

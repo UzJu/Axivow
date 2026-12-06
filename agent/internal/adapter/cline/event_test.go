@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -229,6 +230,9 @@ func clinePreToolPayload(command, version string) string {
 func TestHandleHookSelfProtectionClineHook(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	if goruntime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+	}
 	hooksDir := filepath.Join(home, "Documents", "Cline", "Hooks")
 	if err := os.MkdirAll(hooksDir, 0o700); err != nil {
 		t.Fatal(err)

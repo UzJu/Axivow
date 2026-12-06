@@ -407,6 +407,12 @@ func TestIngestModsIdentityMatchesHookPath(t *testing.T) {
 		t.Fatalf("Hook 与 Mods 实例 ID 不一致: got %q want %q", record.AgentInstanceID, want)
 	}
 	if runtime.GOOS == "windows" {
+		if want, ok := homeOwnerOSUserID(home); ok {
+			if record.OSUserID != want {
+				t.Fatalf("OS 用户应取 home 属主 SID: got %q want %q", record.OSUserID, want)
+			}
+			return
+		}
 		if record.OSUserID != "" {
 			t.Fatalf("Windows 无法从 home 推导 SID 时不得回退守护进程 SID: %q", record.OSUserID)
 		}

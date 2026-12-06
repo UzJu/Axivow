@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"runtime"
 )
 
 // File 是 Agent 状态层实际使用的 *os.File 子集。FaultFS 返回的句柄实现该
@@ -82,10 +83,18 @@ func (OSFS) CreateTemp(dir, pattern string) (File, error) { return os.CreateTemp
 func (OSFS) SyncDir(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
+		if runtime.GOOS == "windows" {
+			return nil
+		}
 		return err
 	}
 	defer f.Close()
-	return f.Sync()
+	err = f.Sync()
+	if err != nil && runtime.GOOS == "windows" {
+		// Windows 不支持目录句柄 fsync。
+		return nil
+	}
+	return err
 }
 
 // 编译期断言：*os.File 满足 File。
