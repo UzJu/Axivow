@@ -777,7 +777,9 @@ func productForProcess(process string) string {
 		return "kilocode"
 	case strings.HasPrefix(base, "workbuddy"):
 		return "workbuddy"
-	case strings.HasPrefix(base, "dsh"), strings.HasPrefix(base, "deepseek"):
+	case base == "agy" || base == "antigravity":
+		return "antigravity"
+	case base == "dsh" || base == "deepseek harness" || base == "deepseek-harness":
 		return "deepseek-harness"
 	default:
 		return ""

@@ -123,11 +123,16 @@ func normalize(event BridgeEvent) adapter.RuntimeEvent {
 	if event.BridgeV2() {
 		id = event.EventID
 	}
+	surface := event.RuntimeSurface
+	if surface != "cli" && surface != "desktop" {
+		surface = runtime.DetectSurfaceFor(productID)
+	}
 	return adapter.RuntimeEvent{
 		ID:                  id,
 		Product:             productID,
 		AdapterVersion:      adapterVersion,
-		Surface:             adapter.Surface(runtime.DetectSurfaceFor(productID)),
+		Surface:             adapter.Surface(surface),
+		ProductVersion:      runtime.VersionText(event.RuntimeVersion),
 		NativeEventName:     event.EventName,
 		NativeSchemaVersion: event.NativeSchemaVersion(),
 		NativeSessionID:     sessionID,
@@ -353,13 +358,18 @@ func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.
 		})
 	}
 
+	versionSource := ""
+	if normalized.ProductVersion != "" {
+		versionSource = "dsh-runtime-manifest"
+	}
 	observation := runtime.EventRecord{
 		EventID:             normalized.ID,
 		NativeEventName:     normalized.NativeEventName,
 		AgentProduct:        productID,
 		ProductVersion:      normalized.ProductVersion,
+		VersionSource:       versionSource,
 		AdapterVersion:      adapterVersion,
-		Surface:             runtime.DetectSurfaceFor(productID),
+		Surface:             string(normalized.Surface),
 		NativeSessionID:     normalized.NativeSessionID,
 		SessionSource:       normalized.SessionSource,
 		SessionRunID:        normalized.SessionRunID,
@@ -384,8 +394,9 @@ func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.
 		NativeEventName:     policyDecisionEventName,
 		AgentProduct:        productID,
 		ProductVersion:      normalized.ProductVersion,
+		VersionSource:       versionSource,
 		AdapterVersion:      adapterVersion,
-		Surface:             runtime.DetectSurfaceFor(productID),
+		Surface:             string(normalized.Surface),
 		NativeSessionID:     normalized.NativeSessionID,
 		SessionSource:       normalized.SessionSource,
 		SessionRunID:        normalized.SessionRunID,

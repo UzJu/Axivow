@@ -52,7 +52,9 @@ func versionText(value string) bool {
 func (o *Observation) Validate() {
 	if !versionText(o.Version) || (o.Product != "claude-code" || o.Source != "claude-hook-tool-transcript") &&
 		(o.Product != "codex" || o.Source != "codex-session-meta") &&
-		(o.Product != "cursor" || o.Source != "cursor-hook") && (o.Product != "cline" || o.Source != "cline-hook") {
+		(o.Product != "cursor" || o.Source != "cursor-hook") && (o.Product != "cline" || o.Source != "cline-hook") &&
+		(o.Product != "deepseek-harness" || o.Source != "dsh-runtime-manifest") &&
+		(o.Product != "antigravity" || o.Source != "antigravity-hook" && o.Source != "antigravity-runtime-executable") {
 		o.Source, o.Version = "", ""
 	}
 }

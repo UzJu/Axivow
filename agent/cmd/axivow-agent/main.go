@@ -644,6 +644,7 @@ func shouldInstall(install bool, cfg *config.Config, agentAdapter integration.Ad
 			adapter.ProductID("qoder"),
 			adapter.ProductID("qoder-cn"),
 			adapter.ProductID("hermes"),
+			adapter.ProductID("antigravity"),
 			adapter.ProductID("deepseek-harness"):
 			return false
 		default:
@@ -664,6 +665,8 @@ func shouldInstall(install bool, cfg *config.Config, agentAdapter integration.Ad
 	case adapter.ProductID("hermes"):
 		// Hermes shell hooks 是显式 opt-in：enabled 默认 false。
 		return cfg.Integrations.Hermes.IsEnabled()
+	case adapter.ProductID("antigravity"):
+		return cfg.Integrations.Antigravity.Enabled
 	case adapter.ProductID("cline"):
 		return cfg.Integrations.Cline.IsEnabled()
 	case adapter.ProductID("deepseek-harness"):
@@ -737,6 +740,7 @@ func skipInstallReason(cfg *config.Config, agentAdapter integration.Adapter) str
 			adapter.ProductID("qoder"),
 			adapter.ProductID("qoder-cn"),
 			adapter.ProductID("hermes"),
+			adapter.ProductID("antigravity"),
 			adapter.ProductID("deepseek-harness"):
 			return fmt.Sprintf("未加载配置，无法确认 integrations.%s.enabled", integrationConfigKey(agentAdapter.Descriptor().ID))
 		default:
@@ -798,6 +802,11 @@ func installOptionsFor(agentAdapter integration.Adapter, cfg *config.Config, hom
 		}
 	}
 	switch agentAdapter.Descriptor().ID {
+	case adapter.ProductID("antigravity"):
+		opts.Hooks = integration.HookSettings{}
+		if cfg != nil {
+			opts.Hooks.Enabled = cfg.Integrations.Antigravity.Enabled
+		}
 	case adapter.ProductID("codex"):
 		opts.HookTimeoutSeconds, opts.HookTimeoutShortSeconds = hookTimeouts(cfg, adapter.ProductID("codex"))
 	case adapter.ProductID("openclaw"):

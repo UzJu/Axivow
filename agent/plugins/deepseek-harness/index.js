@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createControlController } from "./control.js";
@@ -46,6 +46,36 @@ function loadJSON(path) {
   }
 }
 
+// Locate the running distribution from its actual entry point. A bridge.json
+// written at install time is not evidence of the version currently running.
+function runtimeDistribution() {
+  try {
+    const entry = realpathSync(process.argv[1]);
+    const desktop = typeof process.versions.electron === "string" ||
+      /[\\/]resources[\\/]app[\\/]dsh[\\/]/i.test(entry);
+    let dir = dirname(entry);
+    for (let depth = 0; depth < 8; depth++) {
+      const path = join(dir, "package.json");
+      try {
+        const stat = statSync(path);
+        const pkg = stat.isFile() && stat.size <= 128 * 1024 ? loadJSON(path) : null;
+        if (pkg?.name === "@deepseek-ai/dsh" || pkg?.name === "@deepseek-ai/dsh-desktop") {
+          return { version: str(pkg.version), surface: desktop ? "desktop" : "cli" };
+        }
+      } catch {
+        // Bundled entry points can sit multiple levels below their manifest.
+      }
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch {
+    // The embedding process may not expose a filesystem entry point.
+  }
+  return { version: "", surface: "" };
+}
+
+const distribution = runtimeDistribution();
 const bridge = loadJSON(join(HERE, "bridge.json")) ?? {};
 const sessions = createSessionTracker();
 const INVENTORY_EVENT = "AxivowInventoryObservation";
@@ -237,6 +267,8 @@ function boundedEnvelope(eventName, event, ctx, eventID) {
     event_id: eventID ?? randomUUID(),
     event_name: eventName,
     harness_version: str(bridge.harnessVersion),
+    runtime_version: distribution.version,
+    runtime_surface: distribution.surface,
     plugin_version: PLUGIN_VERSION,
     profile: str(bridge.profile),
     received_at_ms: Date.now(),
@@ -416,6 +448,8 @@ async function sendInventory(partText) {
     event_id: randomUUID(),
     event_name: INVENTORY_EVENT,
     harness_version: str(bridge.harnessVersion),
+    runtime_version: distribution.version,
+    runtime_surface: distribution.surface,
     plugin_version: PLUGIN_VERSION,
     profile: str(bridge.profile),
     received_at_ms: Date.now(),
@@ -793,6 +827,17 @@ export function apply(ctx) {
     try {
       const agent = agentFrom(payload);
       const context = bridgeContext(sessions.agentCreated(agent));
+      if (inventory && agent) {
+        const commands = typeof ctx.get === "function" ? ctx.get("commands") : undefined;
+        if (typeof commands?.list === "function") {
+          try {
+            inventory.setCommands(commands.list(agent));
+            inventory.schedule(ctx);
+          } catch {
+            // An unavailable agent-specific view is not proof of an empty registry.
+          }
+        }
+      }
       if (bridge.controlEnabled === true && context?.session_id && context?.run_id) {
         liveAgents.set(agentKey(context.session_id, context.run_id), {
           agent,
@@ -870,6 +915,7 @@ export function apply(ctx) {
   // MCP server。没有服务或读取失败由 coverage 说明，不伪造空目录。
   if (inventory) {
     inventory.setRuntimeID(str(bridge.runtimeId));
+    inventory.setHooks([...GATE_EVENTS, ...OBSERVED_SESSION_EVENTS, "agent/created", "agent/disposed", "session/disposed"]);
     const schedule = () => {
       try {
         inventory.schedule(ctx);

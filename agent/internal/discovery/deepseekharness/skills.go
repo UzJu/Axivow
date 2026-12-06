@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/UzJu/Axivow/agent/internal/adapter/deepseekharness"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 	"go.yaml.in/yaml/v3"
 )
@@ -202,4 +203,43 @@ func parseSkillFrontmatter(data []byte) (skillMeta, bool) {
 		meta.userInvocable = &value
 	}
 	return meta, true
+}
+
+// Configured static roots may point into a user, workspace, or discovered
+// installation. Expressions are never evaluated to derive additional roots.
+func addSkillRoots(opts *Options, rows []configRow) {
+	var allowed []string
+	allowed = append(allowed, opts.Home, opts.HarnessHome)
+	allowed = append(allowed, opts.Workspaces...)
+	for _, install := range opts.installs {
+		if install.anchor != "" {
+			allowed = append(allowed, filepath.Dir(install.anchor))
+		}
+	}
+	for _, row := range rows {
+		if row.Disabled || row.Name != "@deepseek-ai/dsh-skill-filesystem" {
+			continue
+		}
+		for _, path := range append(append([]string(nil), row.SkillDirs...), row.BundledSkillDir) {
+			if !filepath.IsAbs(path) {
+				continue
+			}
+			resolved, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				continue
+			}
+			for _, root := range allowed {
+				physical, err := filepath.EvalSymlinks(root)
+				if err != nil || !deepseekharness.Within(physical, resolved) {
+					continue
+				}
+				if path == row.BundledSkillDir && opts.BundledSkillDir == "" {
+					opts.BundledSkillDir = resolved
+				} else if path != row.BundledSkillDir {
+					opts.CustomSkillDirs = append(opts.CustomSkillDirs, resolved)
+				}
+				break
+			}
+		}
+	}
 }

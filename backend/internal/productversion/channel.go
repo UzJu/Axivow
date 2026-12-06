@@ -53,6 +53,9 @@ func sources(os, arch string) []source {
 		npm("qoder", "cli", "@qoder-ai/qodercli", "latest"),
 		npm("qoder-cn", "cli", "@qodercn-ai/qoderclicn", "latest"),
 		npm("deepseek-harness", "cli", "@deepseek-ai/dsh", "latest"),
+		{"deepseek-harness", "desktop", "official", "", ""},
+		{"antigravity", "cli", "official", "", ""},
+		{"antigravity", "desktop", "official", "", ""},
 		{"workbuddy", "desktop", "official", "", "https://www.workbuddy.ai/"},
 		{"cursor", "cli", "installer", "cursor-cli", "https://cursor.com/install"},
 	}

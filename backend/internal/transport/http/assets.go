@@ -338,6 +338,8 @@ func (s *server) handleUploadSkillContent(w http.ResponseWriter, r *http.Request
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	// Derive the manifest from the verified gzip body. Older Agents may still
+	// send X-Axivow-Manifest, which is intentionally ignored.
 	manifest, err := inventory.BuildArchiveManifest(data)
 	if err != nil {
 		writeError(w, r, http.StatusUnprocessableEntity, "invalid_archive", "Skill 归档无法解析")

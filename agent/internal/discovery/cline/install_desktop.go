@@ -3,12 +3,11 @@ package cline
 import (
 	"bytes"
 	"encoding/json"
-	"encoding/xml"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
 	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
@@ -100,7 +99,7 @@ func inspectDesktopBundle(bundle string) (desktopInfo, bool) {
 			info.plistFormat = "binary"
 		} else {
 			info.plistFormat = "xml"
-			pairs, parseErr := parsePlistStrings(data)
+			pairs, parseErr := execpaths.PlistStrings(data)
 			if parseErr != nil {
 				complete = false
 			} else {
@@ -139,54 +138,4 @@ func readAppPackageVersion(bundle string) (string, bool) {
 		return "", false
 	}
 	return pkg.Version, true
-}
-
-// parsePlistStrings 解析 XML plist 顶层 <dict> 的 key/string 对。只接受 root dict
-// 的直接子项，避免把嵌套配置里的同名键误当作 bundle 标识或版本。
-func parsePlistStrings(data []byte) (map[string]string, error) {
-	decoder := xml.NewDecoder(bytes.NewReader(data))
-	pairs := make(map[string]string)
-	currentKey := ""
-	depth := 0
-	for {
-		token, err := decoder.Token()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		switch element := token.(type) {
-		case xml.StartElement:
-			depth++
-			// plist(1) > dict(2) > key/string(3)
-			if depth != 3 {
-				continue
-			}
-			switch element.Name.Local {
-			case "key":
-				var value string
-				if err := decoder.DecodeElement(&value, &element); err != nil {
-					return nil, err
-				}
-				currentKey = value
-				depth--
-			case "string":
-				var value string
-				if err := decoder.DecodeElement(&value, &element); err != nil {
-					return nil, err
-				}
-				if currentKey != "" {
-					if _, seen := pairs[currentKey]; !seen {
-						pairs[currentKey] = value
-					}
-					currentKey = ""
-				}
-				depth--
-			}
-		case xml.EndElement:
-			depth--
-		}
-	}
-	return pairs, nil
 }

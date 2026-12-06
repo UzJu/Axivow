@@ -126,11 +126,19 @@ type EndpointAsset struct {
 // aggregated from observed assets and coverage gaps; observations without an
 // agent_product are excluded because their ownership is unknown.
 type EndpointProduct struct {
-	AgentProduct   string `json:"agent_product"`
-	ProductVersion string `json:"product_version"`
-	AdapterVersion string `json:"adapter_version"`
-	AssetCount     int64  `json:"asset_count"`
-	CoverageCount  int64  `json:"coverage_count"`
+	AgentProduct   string                        `json:"agent_product"`
+	ProductVersion string                        `json:"product_version"`
+	AdapterVersion string                        `json:"adapter_version"`
+	AssetCount     int64                         `json:"asset_count"`
+	CoverageCount  int64                         `json:"coverage_count"`
+	Installations  []EndpointProductInstallation `json:"installations,omitempty"`
+}
+
+// EndpointProductInstallation is one currently observed physical distribution.
+type EndpointProductInstallation struct {
+	Surface     string `json:"surface"`
+	Version     string `json:"version"`
+	InstallPath string `json:"install_path"`
 }
 
 // AssetFilter narrows the asset listing. AgentProduct and EndpointID match via

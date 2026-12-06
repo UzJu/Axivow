@@ -4,7 +4,7 @@ package deepseekharness
 // 且不执行、不取值。env/header 只采集键名，绝不读取或上报值。
 
 import (
-	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,78 +15,128 @@ import (
 
 // configRow 是配置里的一行插件定义。只保留与资产发现相关的非秘密字段。
 type configRow struct {
-	Name       string
-	ConfigKeys []string
-	Transport  string
-	Command    string
-	URL        string
-	Model      string
-	Provider   string
-	BaseURL    string
-	Endpoint   string
-	EnvKeys    []string
-	HeaderKeys []string
-	Dynamic    bool
-	SourcePath string
+	ServerName                      string
+	SkillDirs                       []string
+	BundledSkillDir                 string
+	parent                          string
+	ID, Profile, ProfileDir, Bundle string
+	Disabled                        bool
+	node                            *yaml.Node
+	inserted                        bool
+	Name                            string
+	ConfigKeys                      []string
+	Transport                       string
+	Command                         string
+	URL                             string
+	Model                           string
+	Provider                        string
+	BaseURL                         string
+	Endpoint                        string
+	EnvKeys                         []string
+	HeaderKeys                      []string
+	Dynamic                         bool
+	SourcePath                      string
 }
 
-// profileConfigRows 汇总 profile 自身与每个选中 bundle 的 patch 行。
-// complete=false 表示至少一个配置来源存在但无法解析。
-func profileConfigRows(opts Options, profileDir string, profile profileManifest) ([]configRow, bool, []string) {
-	complete := true
+// profileConfigRows composes static entries in declaration order. Dynamic
+// config is retained as unknown evidence and never evaluated.
+func profileConfigRows(opts Options, profileDir string, bundles []configRow) ([]configRow, []string) {
 	var unresolved []string
-	var rows []configRow
-	paths := []string{
+	var layers []configRow
+	for i, path := range []string{
 		filepath.Join(profileDir, "cordis.yml"),
 		filepath.Join(profileDir, "cordis.patch.yml"),
-	}
-	for _, name := range profile.DSH.Profile.Bundles {
-		name = strings.TrimSpace(name)
-		if !safePackageName(name) {
-			continue
-		}
-		bundleDir := filepath.Join(profileDir, "node_modules", filepath.FromSlash(name))
-		data, err := opts.ReadFile(filepath.Join(bundleDir, "package.json"))
-		if err != nil {
-			continue
-		}
-		var manifest bundleManifest
-		if err := json.Unmarshal(data, &manifest); err != nil {
-			complete = false
-			unresolved = append(unresolved, "bundle manifest 无法解析："+name)
-			continue
-		}
-		patch := firstPatch(manifest.DSH.Bundle.Patch)
-		if patch == "" || !safeRelativePath(patch) {
-			continue
-		}
-		paths = append(paths, filepath.Join(bundleDir, filepath.FromSlash(patch)))
-	}
-	for _, path := range paths {
+		filepath.Join(opts.HarnessHome, "cordis.patch.yml"),
+	} {
 		data, err := opts.ReadFile(path)
-		if err != nil {
-			if !os.IsNotExist(err) {
-				complete = false
-				unresolved = append(unresolved, "配置不可读："+path)
+		if os.IsNotExist(err) {
+			if i == 0 {
+				layers = append(layers, bundles...)
 			}
 			continue
 		}
-		parsed, err := parseConfigRows(data)
 		if err != nil {
-			complete = false
-			unresolved = append(unresolved, "配置无法解析："+path)
+			unresolved = append(unresolved, readFailure(err, "patch_unreadable")+": "+path)
+		} else if entries, err := readConfigLayer(data, path, ""); err != nil {
+			unresolved = append(unresolved, "patch_parse_failed: "+path)
+		} else {
+			layers = append(layers, entries...)
+		}
+		if i == 0 {
+			layers = append(layers, bundles...)
+		}
+	}
+	var ids []string
+	byID := map[string]configRow{}
+	for _, op := range layers {
+		id := op.ID
+		if op.inserted || (mappingValue(op.node, "name") != nil && op.Bundle == "" && byID[id].node == nil) {
+			if op.parent != "" {
+				parent := byID[op.parent]
+				if parent.node == nil || scalarString(mappingValue(parent.node, "group")) != "true" {
+					continue
+				}
+			}
+			if id == "" {
+				id = fmt.Sprintf("row-%d", len(ids)+1)
+			}
+			if _, exists := byID[id]; !exists {
+				ids = append(ids, id)
+			} else {
+				continue
+			}
+			op.ID = id
+			byID[id] = op
 			continue
 		}
-		for i := range parsed {
-			parsed[i].SourcePath = path
+		current, exists := byID[id]
+		if !exists {
+			continue
+		} // upstream allows one overlay shared by several surfaces
+		if scalarString(mappingValue(op.node, "remove")) == "true" {
+			current.node = nil
+			byID[id] = current
+			continue
 		}
-		rows = append(rows, parsed...)
+		if current.node == nil {
+			continue
+		}
+		if name := scalarString(mappingValue(op.node, "name")); name != "" && name != scalarString(mappingValue(current.node, "name")) {
+			continue
+		}
+		if replacement := mappingValue(op.node, "replace"); replacement != nil && replacement.Kind == yaml.MappingNode {
+			current.node = replacement
+		} else {
+			current.node = mergeRow(current.node, op.node)
+		}
+		current.SourcePath = op.SourcePath
+		if op.Bundle != "" {
+			current.Bundle = op.Bundle
+		}
+		byID[id] = current
 	}
-	return rows, complete, unresolved
+	var rows []configRow
+	for _, id := range ids {
+		op := byID[id]
+		if op.node == nil {
+			continue
+		}
+		if row, ok := parseConfigRow(op.node); ok {
+			for parent := op.parent; parent != ""; parent = byID[parent].parent {
+				ancestor := byID[parent]
+				if ancestor.node == nil || scalarString(mappingValue(ancestor.node, "disabled")) == "true" {
+					row.Disabled = true
+					break
+				}
+			}
+			row.ID, row.Profile, row.ProfileDir, row.Bundle, row.SourcePath = id, filepath.Base(profileDir), profileDir, op.Bundle, op.SourcePath
+			rows = append(rows, row)
+		}
+	}
+	return rows, unresolved
 }
 
-// parseConfigRows 读取顶层行与 `insert` 行。值为 `!!js` 的整行标记 dynamic。
-func parseConfigRows(data []byte) ([]configRow, error) {
+func readConfigLayer(data []byte, path, bundle string) ([]configRow, error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal(data, &root); err != nil {
 		return nil, err
@@ -96,26 +146,61 @@ func parseConfigRows(data []byte) ([]configRow, error) {
 	}
 	doc := root.Content[0]
 	if doc.Kind != yaml.SequenceNode {
-		return nil, nil
+		return nil, fmt.Errorf("expected patch sequence")
 	}
 	var rows []configRow
-	for _, item := range doc.Content {
-		if item.Kind != yaml.MappingNode {
-			continue
+	var add func(*yaml.Node, bool, string)
+	add = func(node *yaml.Node, inserted bool, parent string) {
+		id := scalarString(mappingValue(node, "id"))
+		if id == "" && scalarString(mappingValue(node, "group")) == "true" {
+			id = fmt.Sprintf("@group:%s:%d", path, len(rows)+1)
 		}
-		if insert := mappingValue(item, "insert"); insert != nil && insert.Kind == yaml.SequenceNode {
-			for _, entry := range insert.Content {
-				if row, ok := parseConfigRow(entry); ok {
-					rows = append(rows, row)
-				}
+		rows = append(rows, configRow{ID: id, SourcePath: path, Bundle: bundle, node: node, inserted: inserted, parent: parent})
+		if children := mappingValue(node, "config"); scalarString(mappingValue(node, "group")) == "true" && children != nil && children.Kind == yaml.SequenceNode {
+			for _, child := range children.Content {
+				add(child, true, id)
 			}
-			continue
 		}
-		if row, ok := parseConfigRow(item); ok {
-			rows = append(rows, row)
+	}
+	for _, node := range doc.Content {
+		if node.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("expected patch mapping")
+		}
+		if insert := mappingValue(node, "insert"); insert != nil {
+			if insert.Kind != yaml.SequenceNode {
+				return nil, fmt.Errorf("expected insert sequence")
+			}
+			for _, item := range insert.Content {
+				add(item, true, scalarString(mappingValue(node, "id")))
+			}
+		} else {
+			add(node, false, "")
 		}
 	}
 	return rows, nil
+}
+
+// mergeRow applies top-level overrides without evaluating YAML tags.
+func mergeRow(base, patch *yaml.Node) *yaml.Node {
+	out := *base
+	out.Content = append([]*yaml.Node(nil), base.Content...)
+	for i := 0; i+1 < len(patch.Content); i += 2 {
+		key, value := patch.Content[i], patch.Content[i+1]
+		found := false
+		for j := 0; j+1 < len(out.Content); j += 2 {
+			if out.Content[j].Value != key.Value {
+				continue
+			}
+
+			out.Content[j+1] = value
+			found = true
+			break
+		}
+		if !found {
+			out.Content = append(out.Content, key, value)
+		}
+	}
+	return &out
 }
 
 func parseConfigRow(node *yaml.Node) (configRow, bool) {
@@ -128,6 +213,8 @@ func parseConfigRow(node *yaml.Node) (configRow, bool) {
 		switch key {
 		case "name":
 			row.Name = strings.TrimSpace(value.Value)
+		case "disabled":
+			row.Disabled = value.Value == "true"
 		case "config":
 			if value.Kind != yaml.MappingNode {
 				row.Dynamic = nodeHasJSTag(value)
@@ -141,6 +228,18 @@ func parseConfigRow(node *yaml.Node) (configRow, bool) {
 					continue
 				}
 				switch strings.ToLower(configKey) {
+				case "servername":
+					row.ServerName = scalarString(configValue)
+				case "customskilldirs":
+					if configValue.Kind == yaml.SequenceNode {
+						for _, value := range configValue.Content {
+							if !nodeHasJSTag(value) {
+								row.SkillDirs = append(row.SkillDirs, scalarString(value))
+							}
+						}
+					}
+				case "bundledskilldir":
+					row.BundledSkillDir = scalarString(configValue)
 				case "transport":
 					row.Transport = scalarString(configValue)
 				case "command":

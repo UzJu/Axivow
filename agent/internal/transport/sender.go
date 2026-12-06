@@ -88,6 +88,17 @@ func (c *Client) sendLoop(ctx context.Context, sr *streamRun, sentThrough uint64
 	defer heartbeat.Stop()
 	budget := outboxBurst
 	for {
+		// A ready heartbeat takes priority over replay and volatile snapshots.
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-heartbeat.C:
+			if err := c.heartbeatTick(sr, interval); err != nil {
+				return err
+			}
+			budget = outboxBurst
+		default:
+		}
 		if budget == 0 {
 			// 预算耗尽：优先处理积压事件（非阻塞），否则放行一帧或处理心跳。
 			select {

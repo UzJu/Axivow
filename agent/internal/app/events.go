@@ -276,8 +276,12 @@ func skillNameFromJSONObject(data []byte) string {
 func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
 	// Older spool records used the Axivow plugin version or install-time bridge metadata.
 	switch rec.AgentProduct {
-	case "kilocode", "openclaw", "deepseek-harness":
+	case "kilocode", "openclaw":
 		rec.ProductVersion, rec.VersionSource = "", ""
+	case "deepseek-harness":
+		if rec.VersionSource != "dsh-runtime-manifest" {
+			rec.ProductVersion, rec.VersionSource = "", ""
+		}
 	}
 	fields, err := structpb.NewStruct(rec.Fields)
 	if err != nil {

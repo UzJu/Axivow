@@ -2,9 +2,11 @@ package postgres
 
 import (
 	"context"
+
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/UzJu/Axivow/internal/inventorywire"
 
 	"github.com/jackc/pgx/v5"
 
@@ -287,6 +289,33 @@ product_versions AS (
       AND COALESCE(o.metadata->>'product_version', '') <> ''
     GROUP BY o.agent_product
 ),
+install_rows AS (
+    SELECT o.agent_product, o.metadata->>'surface' AS surface,
+           COALESCE(NULLIF(o.metadata->>'canonical_install_path', ''), NULLIF(o.metadata->>'install_path',''), o.source_path) AS install_path,
+           CASE WHEN COALESCE(o.metadata->>'install_version_conflict', 'false') = 'true' THEN ''
+                ELSE COALESCE(o.metadata->>'product_version','') END AS version
+    FROM endpoint_asset_observations o
+    JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
+    WHERE o.organization_id = $1 AND o.endpoint_id = $2 AND o.agent_product <> ''
+      AND a.asset_type = 'agent' AND o.state = 'observed'
+      AND (o.permission_state = 'observed' OR o.permission_state = '')
+      AND COALESCE(o.metadata->>'install_evidence','true') <> 'false'
+      AND o.metadata->>'surface' IN ('cli', 'desktop')
+),
+canonical_installs AS (
+    SELECT agent_product, surface, install_path,
+           CASE WHEN count(DISTINCT NULLIF(version,'')) = 1
+                THEN max(version) ELSE '' END AS version
+    FROM install_rows
+    WHERE install_path <> ''
+    GROUP BY agent_product, surface, install_path
+),
+installations AS (
+    SELECT agent_product,
+           jsonb_agg(jsonb_build_object('surface',surface,'version',version,'install_path',install_path)
+                     ORDER BY surface,install_path) AS entries
+    FROM canonical_installs GROUP BY agent_product
+),
 adapter_versions AS (
     SELECT DISTINCT ON (o.agent_product)
            o.agent_product,
@@ -304,10 +333,12 @@ SELECT c.agent_product,
        COALESCE(pv.product_version, ''),
        COALESCE(av.adapter_version, ''),
        c.asset_count,
-       c.coverage_count
+       c.coverage_count,
+       i.entries
 FROM counted c
 LEFT JOIN product_versions pv ON pv.agent_product = c.agent_product
 LEFT JOIN adapter_versions av ON av.agent_product = c.agent_product
+LEFT JOIN installations i ON i.agent_product = c.agent_product
 ORDER BY c.agent_product`, orgID, endpointID)
 	if err != nil {
 		return nil, err
@@ -316,8 +347,14 @@ ORDER BY c.agent_product`, orgID, endpointID)
 	var out []inventory.EndpointProduct
 	for rows.Next() {
 		var p inventory.EndpointProduct
-		if err := rows.Scan(&p.AgentProduct, &p.ProductVersion, &p.AdapterVersion, &p.AssetCount, &p.CoverageCount); err != nil {
+		var installations []byte
+		if err := rows.Scan(&p.AgentProduct, &p.ProductVersion, &p.AdapterVersion, &p.AssetCount, &p.CoverageCount, &installations); err != nil {
 			return nil, err
+		}
+		if len(installations) > 0 {
+			if err := json.Unmarshal(installations, &p.Installations); err != nil {
+				return nil, err
+			}
 		}
 		out = append(out, p)
 	}
@@ -370,6 +407,17 @@ WHERE organization_id = $3 AND id = $4`, approved, ownerID, orgID, assetID)
 // (endpoint_id, agent_product, source_scope, source_key), so the same scope/key
 // can coexist for different AI products.
 func (s *Store) UpsertAssetObservation(ctx context.Context, orgID string, asset inventory.Asset, version inventory.AssetVersion, obs inventory.EndpointAssetObservation) error {
+	if !inventorywire.ValidText(orgID, asset.ID, asset.Name, string(asset.AssetType), asset.AgentProduct,
+		obs.EndpointID, obs.AgentProduct, obs.SourceScope, obs.SourceKey, obs.SourcePath, obs.PermissionState,
+		version.Version, version.ContentHash, version.SourceHash, version.ContentState) ||
+		(asset.OwnerID != nil && !inventorywire.ValidText(*asset.OwnerID)) {
+		return inventorywire.ErrInvalidText
+	}
+	metadata, err := inventorywire.MetadataJSON(obs.Metadata)
+	if err != nil {
+		return err
+	}
+
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -449,13 +497,6 @@ WHERE v.id = $1 AND sc.organization_id = $2 AND sc.sha256 = $3`,
 	var versionArg *string
 	if versionID != "" {
 		versionArg = &versionID
-	}
-	metadata, err := json.Marshal(obs.Metadata)
-	if err != nil {
-		return err
-	}
-	if len(metadata) == 0 {
-		metadata = []byte("{}")
 	}
 	_, err = tx.Exec(ctx, `
 INSERT INTO endpoint_asset_observations

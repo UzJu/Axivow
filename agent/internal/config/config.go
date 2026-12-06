@@ -28,17 +28,23 @@ type Config struct {
 // switches. Product adapters are the only consumers; core discovery, inventory
 // and policy stay product-agnostic.
 type IntegrationsConfig struct {
-	Cursor    CursorIntegrationConfig    `yaml:"cursor"`
-	Codex     CodexIntegrationConfig     `yaml:"codex"`
-	Kilocode  KilocodeIntegrationConfig  `yaml:"kilocode"`
-	OpenClaw  OpenClawIntegrationConfig  `yaml:"openclaw"`
-	Qoder     QoderIntegrationConfig     `yaml:"qoder"`
-	QoderCN   QoderIntegrationConfig     `yaml:"qoder_cn"`
-	WorkBuddy WorkBuddyIntegrationConfig `yaml:"workbuddy"`
-	Hermes    HermesIntegrationConfig    `yaml:"hermes"`
-	Cline     ClineIntegrationConfig     `yaml:"cline"`
+	Antigravity AntigravityIntegrationConfig `yaml:"antigravity"`
+	Cursor      CursorIntegrationConfig      `yaml:"cursor"`
+	Codex       CodexIntegrationConfig       `yaml:"codex"`
+	Kilocode    KilocodeIntegrationConfig    `yaml:"kilocode"`
+	OpenClaw    OpenClawIntegrationConfig    `yaml:"openclaw"`
+	Qoder       QoderIntegrationConfig       `yaml:"qoder"`
+	QoderCN     QoderIntegrationConfig       `yaml:"qoder_cn"`
+	WorkBuddy   WorkBuddyIntegrationConfig   `yaml:"workbuddy"`
+	Hermes      HermesIntegrationConfig      `yaml:"hermes"`
+	Cline       ClineIntegrationConfig       `yaml:"cline"`
 
 	DeepSeekHarness DeepSeekHarnessIntegrationConfig `yaml:"deepseek_harness"`
+}
+
+// AntigravityIntegrationConfig enables the managed observation hooks.
+type AntigravityIntegrationConfig struct {
+	Enabled bool `yaml:"enabled"`
 }
 
 // DeepSeekHarnessIntegrationConfig controls the Axivow Cordis bundle installed

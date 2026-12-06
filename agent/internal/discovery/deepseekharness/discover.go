@@ -20,8 +20,9 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter/deepseekharness"
-	"github.com/UzJu/Axivow/agent/internal/discovery/packagejson"
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
+	"github.com/UzJu/Axivow/internal/inventorywire"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -52,6 +53,7 @@ type Options struct {
 	ResolveDSH  func(string, string) (string, string)
 	DetectDSH   func(string, string) (string, string)
 	NowFunction func() time.Time
+	installs    []installation
 }
 
 type profileManifest struct {
@@ -85,31 +87,26 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 	now := opts.NowFunction()
 	complete := true
 	var assets []inventory.Asset
+	var scopes []inventory.ScopeResult
 
-	exe, reason := opts.ResolveDSH(opts.Home, opts.BinaryPath)
+	installs, reason := discoverInstallations(opts)
+	opts.installs = installs
 	version := ""
-	if exe != "" {
-		if opts.DetectDSH != nil {
-			version, _ = opts.DetectDSH(opts.Home, opts.BinaryPath)
-		} else {
-			version, _, _ = packagejson.VersionFromBinary(exe, "@deepseek-ai/dsh")
+	seenInstalls := map[string]bool{}
+	for _, install := range opts.installs {
+		if seenInstalls[install.key] {
+			continue
 		}
-		install := newAsset(inventory.AssetAgent, scopedScope("deepseek-harness-install", opts.Home), "deepseek-harness:install:cli")
-		install.SourcePath = exe
-		install.ProductVersion = version
-		install.Metadata = map[string]any{"surface": "cli", "command": "dsh", "install_path": exe}
-		if version != "" {
-			install.Metadata["version_source"] = "npm-manifest"
-		} else {
-			install.Metadata["version_error"] = "缺少与入口关联的 DSH 包清单"
-			install.Confidence = 0.5
+		seenInstalls[install.key] = true
+		assets = append(assets, installAsset(install))
+		if version == "" && install.surface == "cli" {
+			version = install.version
 		}
-		assets = append(assets, install)
-	} else {
-		install := newAsset(inventory.AssetAgent, scopedScope("deepseek-harness-install", opts.Home), "deepseek-harness:install:cli")
+	}
+	if !seenSurface(opts.installs, "cli") {
+		install := newAsset(inventory.AssetAgent, "deepseek-harness-install", "deepseek-harness:install:cli:missing")
 		install.PermissionState = inventory.PermissionNotFound
-		install.Confidence = 0.9
-		install.Metadata = map[string]any{"command": "dsh", "reason": reason}
+		install.Metadata = map[string]any{"command": "dsh", "surface": "cli", "reason": reason}
 		assets = append(assets, install)
 	}
 
@@ -118,8 +115,9 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 	entries, err := opts.ReadDir(profilesDir)
 	switch {
 	case os.IsNotExist(err):
-		// Harness home is absent or not initialized: a successful empty scan.
+		scopes = append(scopes, inventory.ScopeResult{ScopeKey: scopedScope("deepseek-harness-profiles", profilesDir), Kind: "profiles", Path: profilesDir, Complete: true, Reason: "uninitialized"})
 	case err != nil:
+		scopes = append(scopes, inventory.ScopeResult{ScopeKey: scopedScope("deepseek-harness-profiles", profilesDir), Kind: "profiles", Path: profilesDir, Reason: readFailure(err, "profiles_unreadable")})
 		complete = false
 	default:
 		for _, entry := range entries {
@@ -127,8 +125,27 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 				continue
 			}
 			profileNames = append(profileNames, entry.Name())
-			profileAssets, profileComplete := discoverProfile(opts, entry.Name(), version)
+			profileAssets, profileComplete, rows := discoverProfile(opts, entry.Name(), version)
+			addSkillRoots(&opts, rows)
 			assets = append(assets, profileAssets...)
+			dir := filepath.Join(profilesDir, entry.Name())
+			scope := inventory.ScopeResult{ScopeKey: scopedScope("deepseek-harness-profile", dir), Kind: "profile",
+				Path: dir, Complete: profileComplete, AssetCount: len(profileAssets)}
+			if len(profileAssets) > 0 {
+				scope.Reason, _ = profileAssets[0].Metadata["reason"].(string)
+				if scope.Reason == "" && !profileComplete {
+					for _, asset := range profileAssets[1:] {
+						if reason, ok := asset.Metadata["reason"].(string); ok {
+							scope.Reason = reason
+							break
+						}
+					}
+					if scope.Reason == "" {
+						scope.Reason = "config_patch_incomplete"
+					}
+				}
+			}
+			scopes = append(scopes, scope)
 			if !profileComplete {
 				complete = false
 			}
@@ -196,7 +213,17 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 		assets[i].Metadata["surface_coverage"] = surfaces
 	}
 
-	assets = dedupeAssets(assets)
+	clean := assets[:0]
+	for _, asset := range assets {
+		_, err := inventorywire.MetadataJSON(asset.Metadata)
+		if err != nil || !inventorywire.ValidText(asset.SourceKey, asset.SourceScope, asset.SourcePath, asset.Version, asset.ProductVersion) {
+			complete = false
+			scopes = append(scopes, inventory.ScopeResult{ScopeKey: "deepseek-harness-invalid-asset", Kind: "inventory", Reason: "invalid_asset_text"})
+			continue
+		}
+		clean = append(clean, asset)
+	}
+	assets = dedupeAssets(clean)
 	sortAssets(assets)
 	for i := range assets {
 		assets[i].ObservedAt = now
@@ -207,6 +234,7 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 		AgentProduct: productID,
 		Complete:     complete,
 		Assets:       assets,
+		Scopes:       scopes,
 		ObservedAt:   now,
 	}
 }
@@ -224,11 +252,8 @@ func withDefaults(opts Options) Options {
 	if opts.StateDir == "" {
 		opts.StateDir = filepath.Join(opts.Home, ".axivow")
 	}
-	if opts.ResolveDSH == nil {
-		opts.ResolveDSH = deepseekharness.ResolveBinary
-	}
 	if opts.ReadFile == nil {
-		opts.ReadFile = os.ReadFile
+		opts.ReadFile = func(path string) ([]byte, error) { return fsread.ReadFileLimit(path, 4<<20) }
 	}
 	if opts.ReadDir == nil {
 		opts.ReadDir = os.ReadDir
@@ -239,23 +264,29 @@ func withDefaults(opts Options) Options {
 	return opts
 }
 
-func discoverProfile(opts Options, profile, version string) ([]inventory.Asset, bool) {
+func discoverProfile(opts Options, profile, version string) ([]inventory.Asset, bool, []configRow) {
 	profileDir := filepath.Join(opts.HarnessHome, "profiles", profile)
+	scope := scopedScope("deepseek-harness-profile", profileDir)
 	data, err := opts.ReadFile(filepath.Join(profileDir, "package.json"))
-	if err != nil {
-		// A directory without a manifest is not an initialized profile.
-		return nil, true
-	}
 	var manifest profileManifest
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		return nil, false
+	reason := ""
+	switch {
+	case os.IsNotExist(err):
+		reason = "profile_uninitialized"
+	case err != nil:
+		reason = readFailure(err, "profile_unreadable")
+	case json.Unmarshal(data, &manifest) != nil:
+		reason = "invalid_profile_manifest"
+	}
+	if reason != "" {
+		asset := newAsset(inventory.AssetAgent, scope, "deepseek-harness:profile:"+profile)
+		asset.SourcePath = profileDir
+		asset.PermissionState = reasonPermission(reason)
+		asset.Metadata = map[string]any{"profile": profile, "reason": reason, "install_evidence": false}
+		return []inventory.Asset{asset}, reason == "profile_uninitialized", nil
 	}
 	complete := true
-	scope := scopedScope("deepseek-harness-profile", profileDir)
 	selected := map[string]bool{}
-	for _, name := range manifest.DSH.Profile.Bundles {
-		selected[strings.TrimSpace(name)] = true
-	}
 
 	profileAsset := newAsset(inventory.AssetAgent, scope, "deepseek-harness:profile:"+profile)
 	profileAsset.SourcePath = profileDir
@@ -264,19 +295,19 @@ func discoverProfile(opts Options, profile, version string) ([]inventory.Asset, 
 		"profile":          profile,
 		"manifest_name":    manifest.Name,
 		"manifest_ver":     manifest.Version,
-		"bundles":          len(selected),
+		"bundles":          len(manifest.DSH.Profile.Bundles),
 		"install_evidence": false,
 	}
 	assets := []inventory.Asset{profileAsset}
 
-	names := make([]string, 0, len(selected))
-	for name := range selected {
-		if name != "" {
-			names = append(names, name)
+	var configs []configRow
+	var unresolved []string
+	for _, name := range manifest.DSH.Profile.Bundles {
+		name = strings.TrimSpace(name)
+		if selected[name] {
+			continue
 		}
-	}
-	sort.Strings(names)
-	for _, name := range names {
+		selected[name] = true
 		if !safePackageName(name) {
 			// A bundle name is user-controlled package data; it must not be able
 			// to escape the profile's node_modules when joined into a path.
@@ -287,15 +318,17 @@ func discoverProfile(opts Options, profile, version string) ([]inventory.Asset, 
 			complete = false
 			continue
 		}
-		bundle, rows, ok := readBundle(opts, profileDir, name)
+		bundle, rows, reason := readBundle(opts, profileDir, name, profile)
 		asset := newAsset(inventory.AssetPlugin, scope, "deepseek-harness:bundle:"+name)
 		asset.Metadata = map[string]any{
 			"kind":     "bundle",
 			"bundle":   name,
 			"selected": true,
 		}
-		if !ok {
-			asset.PermissionState = inventory.PermissionNotFound
+		if reason != "" {
+			asset.PermissionState = reasonPermission(reason)
+			asset.Metadata["reason"] = reason
+			asset.SourcePath = firstPath(bundle.Dir, profileDir)
 			asset.Confidence = 0.7
 			assets = append(assets, asset)
 			complete = false
@@ -303,32 +336,27 @@ func discoverProfile(opts Options, profile, version string) ([]inventory.Asset, 
 		}
 		asset.Version = bundle.Version
 		asset.SourcePath = bundle.Dir
+		asset.Metadata["patch_layer_count"] = len(bundle.Layers)
 		asset.Metadata["row_count"] = len(rows)
 		if bundle.Dynamic {
 			asset.Metadata["dynamic_config"] = true
 		}
 		assets = append(assets, asset)
-		for _, row := range rows {
-			rowAsset := newAsset(inventory.AssetPlugin, scope, "deepseek-harness:plugin:"+name+":"+row.ID)
-			rowAsset.SourcePath = bundle.PatchPath
-			rowAsset.Metadata = map[string]any{
-				"kind":           "plugin_row",
-				"bundle":         name,
-				"plugin_id":      row.ID,
-				"module":         row.Name,
-				"inject":         row.Inject,
-				"config_keys":    row.ConfigKeys,
-				"dynamic_config": row.Dynamic,
-				"disabled":       row.Disabled,
-			}
-			assets = append(assets, rowAsset)
-		}
+		configs = append(configs, bundle.Layers...)
 	}
 
-	// MCP server 与模型端点只从静态配置读取；动态表达式不执行、不取值。
-	configRows, rowsComplete, unresolved := profileConfigRows(opts, profileDir, manifest)
-	if !rowsComplete {
-		complete = false
+	configRows, unresolved := profileConfigRows(opts, profileDir, configs)
+	complete = complete && len(unresolved) == 0
+	for _, row := range configRows {
+		key := "deepseek-harness:plugin:" + keyOfRow(row)
+		rowAsset := newAsset(inventory.AssetPlugin, scope, key)
+		rowAsset.SourcePath = row.SourcePath
+		rowAsset.Metadata = map[string]any{
+			"kind": "plugin_row", "name": row.Name, "bundle": row.Bundle, "plugin_id": row.ID,
+			"profile": row.Profile, "config_keys": row.ConfigKeys, "dynamic_config": row.Dynamic,
+			"disabled": row.Disabled,
+		}
+		assets = append(assets, rowAsset)
 	}
 	mcpAssets, mcpCoverage := discoverMCPServers(configRows, opts.NowFunction())
 	modelAssets, modelCoverage := discoverModelEndpoints(configRows, opts.NowFunction())
@@ -352,7 +380,7 @@ func discoverProfile(opts Options, profile, version string) ([]inventory.Asset, 
 		profileAsset.Metadata["config_unresolved"] = unresolved
 	}
 	profileAsset.Metadata["surface_coverage"] = surfaceCoverage
-	return assets, complete
+	return assets, complete, configRows
 }
 
 func coverageLabel(reason, fallback string) string {
@@ -367,6 +395,7 @@ type bundleInfo struct {
 	Version   string
 	PatchPath string
 	Dynamic   bool
+	Layers    []configRow
 }
 
 type patchRow struct {
@@ -378,45 +407,125 @@ type patchRow struct {
 	Dynamic    bool
 }
 
-func readBundle(opts Options, profileDir, name string) (bundleInfo, []patchRow, bool) {
-	bundleDir := filepath.Join(profileDir, "node_modules", filepath.FromSlash(name))
-	data, err := opts.ReadFile(filepath.Join(bundleDir, "package.json"))
+func readBundle(opts Options, profileDir, name, profile string) (bundleInfo, []patchRow, string) {
+	var info bundleInfo
+	var data []byte
+	var err error
+	for _, root := range bundleRoots(opts, profileDir, profile) {
+		info.Dir = filepath.Join(root, filepath.FromSlash(name))
+		data, err = opts.ReadFile(filepath.Join(info.Dir, "package.json"))
+		if !os.IsNotExist(err) {
+			break
+		}
+	}
 	if err != nil {
-		return bundleInfo{}, nil, false
+		if os.IsNotExist(err) {
+			return info, nil, "missing_bundle"
+		}
+		return info, nil, readFailure(err, "bundle_unreadable")
 	}
 	var manifest bundleManifest
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		return bundleInfo{Dir: bundleDir}, nil, false
+	if json.Unmarshal(data, &manifest) != nil || (manifest.Name != "" && manifest.Name != name) {
+		return info, nil, "invalid_bundle_manifest"
 	}
-	patch := firstPatch(manifest.DSH.Bundle.Patch)
-	if patch == "" || !safeRelativePath(patch) {
-		return bundleInfo{Dir: bundleDir, Version: manifest.Version}, nil, false
+	info.Version = manifest.Version
+	paths := patchPaths(manifest.DSH.Bundle.Patch)
+	if len(paths) == 0 {
+		return info, nil, "invalid_patch_declaration"
 	}
-	patchPath := filepath.Join(bundleDir, filepath.FromSlash(patch))
-	patchData, err := opts.ReadFile(patchPath)
-	if err != nil {
-		return bundleInfo{Dir: bundleDir, Version: manifest.Version, PatchPath: patchPath}, nil, false
+	var all []patchRow
+	for _, patch := range paths {
+		if !safeRelativePath(patch) {
+			return info, nil, "invalid_patch_path"
+		}
+		path := filepath.Join(info.Dir, filepath.FromSlash(patch))
+		patchData, err := opts.ReadFile(path)
+		if err != nil {
+			return info, nil, readFailure(err, "patch_unreadable")
+		}
+		rows, dynamic, err := parsePatch(patchData)
+		layer, layerErr := readConfigLayer(patchData, path, name)
+		if err != nil || layerErr != nil {
+			return info, nil, "patch_parse_failed"
+		}
+		info.PatchPath = path
+		info.Dynamic = info.Dynamic || dynamic
+		info.Layers = append(info.Layers, layer...)
+		all = append(all, rows...)
 	}
-	rows, dynamic, err := parsePatch(patchData)
-	if err != nil {
-		return bundleInfo{Dir: bundleDir, Version: manifest.Version, PatchPath: patchPath, Dynamic: dynamic}, nil, false
-	}
-	return bundleInfo{Dir: bundleDir, Version: manifest.Version, PatchPath: patchPath, Dynamic: dynamic}, rows, true
+	return info, all, ""
 }
 
-// firstPatch accepts either one patch path or an ordered list.
-func firstPatch(value any) string {
+func patchPaths(value any) []string {
 	switch v := value.(type) {
 	case string:
-		return strings.TrimSpace(v)
+		return []string{strings.TrimSpace(v)}
 	case []any:
+		paths := make([]string, 0, len(v))
 		for _, item := range v {
-			if path, ok := item.(string); ok && strings.TrimSpace(path) != "" {
-				return strings.TrimSpace(path)
+			path, ok := item.(string)
+			if !ok {
+				return nil
+			}
+			paths = append(paths, strings.TrimSpace(path))
+		}
+		return paths
+	}
+	return nil
+}
+
+func bundleRoots(opts Options, profileDir, profile string) []string {
+	var roots []string
+	preferred := "cli"
+	if profile == "desktop" {
+		preferred = "desktop"
+	}
+	for _, surface := range []string{preferred, map[string]string{"cli": "desktop", "desktop": "cli"}[preferred]} {
+		for _, install := range opts.installs {
+			if install.anchor == "" || install.surface != surface {
+				continue
+			}
+			for dir := filepath.Dir(install.anchor); ; dir = filepath.Dir(dir) {
+				roots = append(roots, filepath.Join(dir, "node_modules"))
+				if filepath.Base(dir) == "node_modules" || filepath.Dir(dir) == dir {
+					break
+				}
 			}
 		}
 	}
-	return ""
+	return append(roots, filepath.Join(profileDir, "node_modules"), filepath.Join(filepath.Dir(profileDir), "node_modules"))
+}
+
+func seenSurface(installs []installation, surface string) bool {
+	for _, item := range installs {
+		if item.surface == surface {
+			return true
+		}
+	}
+	return false
+}
+
+func readFailure(err error, fallback string) string {
+	if os.IsPermission(err) {
+		return "permission_denied"
+	}
+	return fallback
+}
+func reasonPermission(reason string) inventory.PermissionState {
+	switch reason {
+	case "permission_denied":
+		return inventory.PermissionDenied
+	case "profile_uninitialized", "missing_bundle":
+		return inventory.PermissionNotFound
+	default:
+		return inventory.PermissionUnsupported
+	}
+}
+func firstPath(path, fallback string) string {
+	if path != "" {
+		return path
+	}
+	return fallback
 }
 
 // parsePatch reads only the structure of a bundle layer: inserted row ids,
