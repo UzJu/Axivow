@@ -585,3 +585,55 @@ func findStep(report PurgeReport, name string) *PurgeStepResult {
 	}
 	return nil
 }
+
+func TestPurgeUserFilesRemovesAxivowOwnedRuntimeArtifacts(t *testing.T) {
+	home := t.TempDir()
+	base := filepath.Join(home, ".axivow")
+	if err := os.MkdirAll(filepath.Join(base, "openclaw-plugin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	owned := []string{
+		"events.jsonl.1",
+		"events.jsonl.lock",
+		"helper.lock",
+		"agent.yaml.axivow.20261206T000000.bak",
+		"agent.yaml.bak-20261205",
+		"cursor-integration.json",
+		"openclaw-config-backup.json",
+		".openclaw-set-1.json",
+	}
+	for _, name := range owned {
+		writeFile(t, filepath.Join(base, name), "{}")
+	}
+	unknown := filepath.Join(base, "user-notes.txt")
+	writeFile(t, unknown, "keep")
+
+	steps := PurgeUserFiles(home, false)
+	if len(steps) != 1 || steps[0].Status != PurgeOK {
+		t.Fatalf("用户文件步骤 = %+v", steps)
+	}
+	for _, name := range owned {
+		if _, err := os.Lstat(filepath.Join(base, name)); !os.IsNotExist(err) {
+			t.Errorf("Axivow 自有文件未删除: %s (err=%v)", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(base, "openclaw-plugin")); !os.IsNotExist(err) {
+		t.Errorf("openclaw-plugin 目录未删除: %v", err)
+	}
+	if _, err := os.Stat(unknown); err != nil {
+		t.Fatalf("未知用户文件必须保留: %v", err)
+	}
+}
+
+func TestPurgeUserFilesRemovesEmptyStateDir(t *testing.T) {
+	home := t.TempDir()
+	base := filepath.Join(home, ".axivow")
+	writeFile(t, filepath.Join(base, ".axivow-managed.json"), "{}")
+	writeFile(t, filepath.Join(base, "events.jsonl.lock"), "")
+	if steps := PurgeUserFiles(home, false); steps[0].Status != PurgeOK {
+		t.Fatalf("用户文件步骤 = %+v", steps)
+	}
+	if _, err := os.Stat(base); !os.IsNotExist(err) {
+		t.Fatalf("仅含 Axivow 文件时 .axivow 目录应删除: %v", err)
+	}
+}

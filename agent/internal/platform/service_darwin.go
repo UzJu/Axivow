@@ -20,6 +20,11 @@ var runServiceCommand = func(name string, args ...string) error {
 	return exec.Command(name, args...).Run()
 }
 
+// runServiceCommandOutput 采集命令输出（launchctl print 的作业状态），可在测试中替换。
+var runServiceCommandOutput = func(name string, args ...string) ([]byte, error) {
+	return exec.Command(name, args...).Output()
+}
+
 const (
 	launchDaemonPlist = "/Library/LaunchDaemons/com.axivow.agent.plist"
 	darwinStateDir    = "/Library/Application Support/Axivow"
@@ -95,6 +100,10 @@ func RemoveHelperTasks(homes []string) error {
 	}
 	return nil
 }
+
+// RemoveUserRepairTimer 在 macOS 上没有对应的 timer 单元，机器服务以子进程
+// 循环修复，因此是 no-op。
+func RemoveUserRepairTimer() error { return nil }
 
 // DefaultStateDir 返回 macOS 机器级状态目录。
 func DefaultStateDir() string { return darwinStateDir }

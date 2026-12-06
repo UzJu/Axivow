@@ -79,6 +79,11 @@
 ### 4.3 批量安装
 
 - 所有设备使用同一条部署命令和同一个安装密钥；每台设备生成各自的 installation_id 与设备令牌。
+- 桌管以 root / LocalSystem 无人值守执行时，安装脚本在注册后调用机器级
+  `install --all-users`：遍历真实用户 home，只为检测到 Claude Code 的用户安装
+  Hook/Mods 并注册该用户的 helper。未登录用户在下一次登录时由 LaunchAgent/systemd
+  user unit/计划任务拉起 helper；机器服务按修复间隔补装缺失接入。测试前不得假设
+  所有用户已验证，需在专用 VM 上逐个用户核对 Hook 与事件上报。
 - 安装密钥不限制台数；注册接口按密钥和来源 IP 限流，防止滥用。
 - 失败重试幂等：同一 installation_id 重复注册只刷新令牌，不新增设备。
 

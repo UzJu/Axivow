@@ -183,7 +183,7 @@ func applyDesiredHandlers(doc *hooksDocument, desired map[string]hookHandler) ([
 // UninstallHooks 只移除命令含 Axivow 标记的 handler；组空删组、事件空删事件，
 // 保留 description、用户条目与其他顶层字段。文件不存在时不做任何事。
 func UninstallHooks(path string) error {
-	if err := installfile.Update(path, func(original []byte) ([]byte, error) {
+	if err := installfile.UpdateIfExists(path, func(original []byte) ([]byte, error) {
 		if len(bytes.TrimSpace(original)) == 0 {
 			return nil, nil
 		}

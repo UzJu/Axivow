@@ -25,11 +25,12 @@ var (
 )
 
 // upstreamStatusError 保留模型服务的 HTTP 状态码，用于区分限流、鉴权失败和
-// 上游故障。非 2xx 时读取有限正文片段，仅用于识别 IP 白名单等访问受限原因；
+// 上游故障。非 2xx 时读取有限正文片段，仅用于识别 IP 白名单与网页/WAF 响应；
 // 错误文本与日志只包含状态码，不包含响应正文。
 type upstreamStatusError struct {
-	status int
-	detail string
+	status      int
+	detail      string
+	contentType string
 }
 
 func (e *upstreamStatusError) Error() string { return fmt.Sprintf("model_http_status_%d", e.status) }
@@ -43,9 +44,9 @@ func (e *upstreamStatusError) HTTPStatus() int { return e.status }
 // access-control error markers. The snippet never leaves this package.
 const upstreamBodyLimit = 2 << 10
 
-func newUpstreamStatusError(status int, body io.Reader) *upstreamStatusError {
+func newUpstreamStatusError(status int, body io.Reader, contentType string) *upstreamStatusError {
 	raw, _ := io.ReadAll(io.LimitReader(body, upstreamBodyLimit))
-	return &upstreamStatusError{status: status, detail: strings.ToLower(string(raw))}
+	return &upstreamStatusError{status: status, detail: strings.ToLower(string(raw)), contentType: strings.ToLower(contentType)}
 }
 
 type profileClient struct {
@@ -207,7 +208,7 @@ func (s *Service) generate(ctx context.Context, profileID, system, input string,
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return Result{}, newUpstreamStatusError(resp.StatusCode, resp.Body)
+		return Result{}, newUpstreamStatusError(resp.StatusCode, resp.Body, resp.Header.Get("Content-Type"))
 	} // Never return provider bodies or credential-bearing errors.
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	if err != nil {

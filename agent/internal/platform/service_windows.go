@@ -3,13 +3,16 @@
 package platform
 
 import (
+	"encoding/csv"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -49,10 +52,31 @@ func RemoveService() error {
 			errs = append(errs, fmt.Errorf("停止服务 %s: %v: %s", serviceName, err, strings.TrimSpace(message)))
 		}
 	}
+	// 停止是异步的：服务进程在 STOP_PENDING 期间仍持有 queue.lock 等状态文件，
+	// 立即删除服务并清理状态会失败。等待 STOPPED（或服务消失）后再删除。
+	waitServiceStopped()
 	if out, err := exec.Command("sc.exe", "delete", serviceName).CombinedOutput(); err != nil {
 		errs = append(errs, fmt.Errorf("删除服务 %s: %v: %s", serviceName, err, strings.TrimSpace(string(out))))
 	}
 	return errors.Join(errs...)
+}
+
+// waitServiceStopped polls the service state until STOPPED, the service is
+// gone, or the timeout elapses. It never fails the uninstall: a service that
+// ignores the stop request is reported by the following delete step.
+func waitServiceStopped() {
+	deadline := time.Now().Add(90 * time.Second)
+	for time.Now().Before(deadline) {
+		out, err := exec.Command("sc.exe", "query", serviceName).CombinedOutput()
+		if err != nil {
+			return
+		}
+		state := strings.ToUpper(string(out))
+		if strings.Contains(state, "STOPPED") {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 }
 
 // RemoveHelperTask 删除每用户登录 helper 与启动兜底计划任务；不存在时返回
@@ -61,20 +85,29 @@ func RemoveHelperTask() error {
 	return RemoveHelperTasks(nil)
 }
 
-// RemoveHelperTasks 删除 Axivow 自有的计划任务。任务名是固定的 Axivow 名称，
-// 不按 home 变化；homes 参数保留以匹配跨平台接口。
+// RemoveHelperTasks 删除每个 home 对应的 AxivowAgentHelper-<SID> 任务，并清理
+// 旧版固定名称任务（AxivowAgentHelper、AxivowAgentBoot）。无法解析属主的 home
+// 会被跳过；任务不存在视为已清理。若所有任务都不存在，返回 ErrNotInstalled。
 func RemoveHelperTasks(homes []string) error {
 	var errs []error
 	removed := false
-	for _, name := range []string{helperTaskName, bootTaskName} {
+	for _, name := range helperTaskNamesForHomes(homes) {
 		if err := runServiceCommand("schtasks.exe", "/Query", "/TN", name); err != nil {
 			continue
 		}
 		removed = true
+		// Delete alone does not terminate a running instance; /End stops it so
+		// the per-user helper releases helper.lock before files are removed.
+		_ = runServiceCommand("schtasks.exe", "/End", "/TN", name)
 		if err := runServiceCommand("schtasks.exe", "/Delete", "/TN", name, "/F"); err != nil {
 			errs = append(errs, fmt.Errorf("删除计划任务 %s: %w", name, err))
+			continue
 		}
+		// A missing bookkeeping file is not an error; the task is gone and the
+		// next EnsureHelperForUser rewrites it.
+		_ = os.Remove(helperTaskStateFile(name))
 	}
+	terminateHelperProcesses()
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
@@ -83,6 +116,52 @@ func RemoveHelperTasks(homes []string) error {
 	}
 	return nil
 }
+
+// terminateHelperProcesses stops helper instances that outlive their launcher
+// task: /End terminates wscript.exe, but the helper it spawned keeps running
+// and holds helper.lock. Only axivow-agent.exe processes outside the Services
+// session and this process are targeted, so the machine service and the
+// running purge command are never hit. Replaced in tests to avoid touching a
+// developer machine's installed helpers.
+var terminateHelperProcesses = stopHelperProcesses
+
+func stopHelperProcesses() {
+	const image = "axivow-agent.exe"
+	for attempt := 0; attempt < 20; attempt++ {
+		out, err := exec.Command("tasklist.exe", "/FI", "IMAGENAME eq "+image, "/FO", "CSV", "/NH").Output()
+		if err != nil {
+			return
+		}
+		reader := csv.NewReader(strings.NewReader(string(out)))
+		active := false
+		for {
+			rec, readErr := reader.Read()
+			if readErr != nil {
+				break
+			}
+			if len(rec) < 3 || !strings.EqualFold(strings.TrimSpace(rec[0]), image) {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(rec[2]), "Services") {
+				continue
+			}
+			pid := strings.TrimSpace(rec[1])
+			if pid == "" || pid == strconv.Itoa(os.Getpid()) {
+				continue
+			}
+			active = true
+			_ = exec.Command("taskkill.exe", "/PID", pid, "/F").Run()
+		}
+		if !active {
+			return
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// RemoveUserRepairTimer 是跨平台卸载接口的一部分。Windows 由机器服务自身的
+// 修复循环（--all-users --if-due）触发，不注册独立计划任务，因此无需清理。
+func RemoveUserRepairTimer() error { return nil }
 
 // RemoveMachineStateDir deletes C:\ProgramData\Axivow, but only the fixed
 // Axivow-owned location, never an arbitrary configured path.

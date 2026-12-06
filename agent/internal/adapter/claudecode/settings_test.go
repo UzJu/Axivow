@@ -351,3 +351,57 @@ func TestInstallTargetsClaudeConfigDir(t *testing.T) {
 		t.Fatalf("CLAUDE_CONFIG_DIR 中 Axivow Hook 数 = %d", n)
 	}
 }
+
+func TestHooksNeedInstallDetectsMissingAndStaleEntries(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "settings.json")
+	configPath := filepath.Join(dir, ".axivow", "agent.yaml")
+
+	if !HooksNeedInstall(settings, exePath, configPath) {
+		t.Fatalf("缺少 settings.json 时应判定需要安装")
+	}
+	if err := manageHooks(settings, exePath, configPath, true); err != nil {
+		t.Fatalf("manageHooks install: %v", err)
+	}
+	if HooksNeedInstall(settings, exePath, configPath) {
+		t.Fatalf("完整安装后不应判定需要重装")
+	}
+
+	// 删除一个受管事件后必须触发重装。
+	data, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(data, &root); err != nil {
+		t.Fatal(err)
+	}
+	hooks, _ := root["hooks"].(map[string]any)
+	delete(hooks, "PreToolUse")
+	trimmed, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, trimmed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !HooksNeedInstall(settings, exePath, configPath) {
+		t.Fatalf("删除 PreToolUse 后应判定需要重装")
+	}
+
+	// 配置路径漂移（升级/迁移）同样触发重装。
+	if err := manageHooks(settings, exePath, configPath, true); err != nil {
+		t.Fatal(err)
+	}
+	if !HooksNeedInstall(settings, exePath, configPath+".old") {
+		t.Fatalf("Hook 指向旧配置路径时应判定需要重装")
+	}
+
+	// 损坏 JSON 不能当作已安装。
+	if err := os.WriteFile(settings, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !HooksNeedInstall(settings, exePath, configPath) {
+		t.Fatalf("损坏的 settings.json 应判定需要重装")
+	}
+}

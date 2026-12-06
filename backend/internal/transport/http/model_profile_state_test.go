@@ -121,20 +121,22 @@ func TestClassifyUpstreamStatusDistinguishesAccessRestriction(t *testing.T) {
 		name       string
 		upstream   int
 		restricted bool
+		nonAPI     bool
 		code       string
 		contains   string
 		excludes   string
 	}{
-		{"invalid credential", http.StatusUnauthorized, false, "model_unauthorized", "检查 API Key", ""},
-		{"ip restriction", http.StatusForbidden, true, "model_access_denied", "IP 白名单", ""},
-		{"generic forbidden", http.StatusForbidden, false, "model_access_denied", "权限", "命中访问限制"},
-		{"rate limited", http.StatusTooManyRequests, false, "model_rate_limited", "429", ""},
-		{"upstream error", http.StatusBadGateway, false, "model_upstream_error", "502", ""},
-		{"request rejected", http.StatusNotFound, false, "model_request_rejected", "404", ""},
+		{"invalid credential", http.StatusUnauthorized, false, false, "model_unauthorized", "检查 API Key", ""},
+		{"ip restriction", http.StatusForbidden, true, false, "model_access_denied", "IP 白名单", ""},
+		{"generic forbidden", http.StatusForbidden, false, false, "model_access_denied", "权限", "命中访问限制"},
+		{"rate limited", http.StatusTooManyRequests, false, false, "model_rate_limited", "429", ""},
+		{"web page instead of api", http.StatusTooManyRequests, false, true, "model_endpoint_not_api", "网页", "限流"},
+		{"upstream error", http.StatusBadGateway, false, false, "model_upstream_error", "502", ""},
+		{"request rejected", http.StatusNotFound, false, false, "model_request_rejected", "404", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			code, status, message := classifyUpstreamStatus(tc.upstream, tc.restricted)
+			code, status, message := classifyUpstreamStatus(tc.upstream, tc.restricted, tc.nonAPI)
 			if code != tc.code || status != http.StatusBadGateway {
 				t.Fatalf("unexpected classification: %s %d", code, status)
 			}

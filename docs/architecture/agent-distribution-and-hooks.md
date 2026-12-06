@@ -60,6 +60,17 @@ Go 官方每个主版本在出现两个更新主版本前持续获得关键修�
 | Windows | 已签名 MSI；面向部署系统提供静默安装参数 | Windows Service Control Manager |
 | Linux | 自托管安装器下载签名包；提供 `.deb`/`.rpm` 及可审阅通用包 | `systemd` service；非 systemd 发行版是否支持需单独列明 |
 
+### 多用户批量安装（桌管无人值守）
+
+桌管通常以 root/LocalSystem 无人值守执行，没有 `SUDO_USER`，也不能依赖员工手动运行 `install`。Agent 提供 `install --all-users --config <机器配置>` 作为机器服务入口：
+
+- 遍历 `app.DiscoveryHomes` 的真实用户 home，跳过 symlink home 与未检测到产品的用户；Claude Code 通过 `PresenceChecker` 只在已安装/已使用该产品的用户 home 创建接入，不给不使用产品的员工生成 `~/.claude`。机器服务账户（root / SYSTEM 等）自身的 home 显式跳过；按进程身份识别（Unix `euid==0`、Windows 进程令牌 SID），不按 home 属主，因为 Windows 普通用户目录属主也可能是 SYSTEM。机器级 CLI 安装会让服务账户 home 也通过 presence 检查，但它没有交互会话，注册 per-user helper 必然失败。
+- 每个用户生成独立的 `~/.axivow/agent.yaml`、spool 和 helper 状态；Hook 命令的 `--config` 指向该用户配置，不写机器凭证。root/SYSTEM 写入的用户文件在 Unix 上 chown、Windows 上补 DACL 给 home 属主。
+- 每个已安装用户注册 per-user helper：macOS LaunchAgent、Linux systemd user unit、Windows `AxivowAgentHelper-<SID>` 交互式计划任务（`InteractiveToken`，不需要保存其他用户密码）。helper 以 `~/.axivow/helper.lock` 单实例互斥（Unix `flock`、Windows `LockFileEx`），计划任务与手动启动重复拉起时后启动进程退出 0。
+- `integrations.install_all_users`（默认 false，安装器新装写 true）开启周期修复；`integrations.user_repair_interval_seconds`（默认 300）控制间隔。macOS/Windows 由机器服务子进程执行；Linux 因主服务 `ProtectHome=read-only`，由独立 `axivow-agent-users.timer/service` 执行，主服务权限不扩大。
+- 修复 pass 只重装 Axivow 自有 Hook/helper/配置，不覆盖用户其他 Hook；缺失或失败以 `AxivowCoverageGap` 上报，事件 detail 只含产品、阶段与 home 哈希。
+- 完整 per-user 能力上报（proto/Backend/Console）尚未落地；当前 Agent 对多个 home 按最差状态聚合并写明 N/M 用户已安装，不把单个用户的成功当成全部覆盖。WSL、容器、以及服务账户无法看到的 `CLAUDE_CONFIG_DIR` 自定义位置不在覆盖范围。
+
 ### 远程升级
 
 远程升级由 Control Plane 策略控制、Agent 本机执行，不能把“收到升级命令”误报为“升级成功”：

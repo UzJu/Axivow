@@ -25,7 +25,9 @@ func userRuntimePaths(home string) []string {
 	base := filepath.Join(home, ".axivow")
 	return []string{
 		filepath.Join(base, "events.jsonl"),
+		filepath.Join(base, "events.jsonl.lock"),
 		filepath.Join(base, "helper.log"),
+		filepath.Join(base, "helper.lock"),
 		filepath.Join(base, "sessions"),
 		filepath.Join(base, "identity"),
 		filepath.Join(base, "helper.json"),
@@ -86,11 +88,27 @@ func PurgeUserFiles(home string, dryRun bool) []PurgeStepResult {
 	base := filepath.Join(home, ".axivow")
 	paths := userRuntimePaths(home)
 	// 安装器拥有 agent.yaml；只有管理标记存在时才视为 Axivow 自有文件。
-	if hasUserStateMarker(base) {
+	hadMarker := hasUserStateMarker(base)
+	if hadMarker {
 		paths = append(paths, filepath.Join(base, "agent.yaml"))
 	}
 	if backups, err := filepath.Glob(filepath.Join(base, "agent.yaml.bak.*")); err == nil {
 		paths = append(paths, backups...)
+	}
+	// userconfig 与安装器创建的其他备份/轮转/状态文件；只删除 Axivow 自己
+	// 写出的命名模式，未知文件仍然保留。
+	for _, pattern := range []string{
+		"events.jsonl.*",
+		"agent.yaml.axivow.*.bak",
+		"agent.yaml.bak-*",
+		"*-integration.json",
+		"mods-install.json",
+		"openclaw-*",
+		".openclaw-*",
+	} {
+		if matches, err := filepath.Glob(filepath.Join(base, pattern)); err == nil {
+			paths = append(paths, matches...)
+		}
 	}
 	paths = append(paths, filepath.Join(base, userStateMarker))
 
@@ -110,6 +128,12 @@ func PurgeUserFiles(home string, dryRun bool) []PurgeStepResult {
 		}
 		if err := os.RemoveAll(path); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", path, err))
+		}
+	}
+	// 白名单清空后不留空目录；仍有未知文件时保留（用户可能自己放了内容）。
+	if !dryRun && hadMarker {
+		if entries, err := os.ReadDir(base); err == nil && len(entries) == 0 {
+			_ = os.Remove(base)
 		}
 	}
 	switch {

@@ -40,7 +40,7 @@ func SavePolicyBundle(path string, b PolicyBundle) error {
 
 // writePolicyFile 以临时文件 + rename 原子替换缓存文件。
 func writePolicyFile(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), policyDirMode); err != nil {
+	if err := ensurePolicyDir(filepath.Dir(path)); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".policy-*")
@@ -61,6 +61,26 @@ func writePolicyFile(path string, data []byte) error {
 		return err
 	}
 	return os.Rename(tmpName, path)
+}
+
+// ensurePolicyDir 保证缓存目录可被非 root 的用户级 Hook 遍历。MkdirAll 不会
+// 修正已存在目录的权限：机器服务若先以 0700 创建状态目录（例如身份目录的
+// 父目录），用户 helper 会读不到策略并静默按 Observe 放行。
+func ensurePolicyDir(dir string) error {
+	if err := os.MkdirAll(dir, policyDirMode); err != nil {
+		return err
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm() == policyDirMode {
+		return nil
+	}
+	if err := os.Chmod(dir, policyDirMode); err != nil {
+		return fmt.Errorf("放开策略缓存目录权限: %w", err)
+	}
+	return nil
 }
 
 // LoadPolicy 读取旧的单段策略缓存，并在加载时判定策略是否过期。

@@ -226,17 +226,29 @@ func (p *purger) helperStep() PurgeStepResult {
 	name := "删除每用户 Helper 单元"
 	if p.opts.DryRun {
 		return PurgeStepResult{Name: name, Status: PurgeSkipped,
-			Artifacts: []string{fmt.Sprintf("dry-run 未执行：将删除 %d 个 helper 单元", len(p.homes()))}}
+			Artifacts: []string{fmt.Sprintf("dry-run 未执行：将删除 %d 个 helper 单元与全用户修复 timer", len(p.homes()))}}
 	}
 	remove := p.opts.RemoveHelpers
 	if remove == nil {
 		remove = platform.RemoveHelperTasks
 	}
+	var errs []error
+	helpersRemoved := false
 	if err := remove(p.homes()); err != nil {
-		if errors.Is(err, platform.ErrNotInstalled) {
-			return PurgeStepResult{Name: name, Status: PurgeSkipped}
+		if !errors.Is(err, platform.ErrNotInstalled) {
+			errs = append(errs, err)
 		}
-		return PurgeStepResult{Name: name, Status: PurgeFailed, Err: err}
+	} else {
+		helpersRemoved = true
+	}
+	if err := platform.RemoveUserRepairTimer(); err != nil {
+		errs = append(errs, err)
+	}
+	if len(errs) > 0 {
+		return PurgeStepResult{Name: name, Status: PurgeFailed, Err: errors.Join(errs...)}
+	}
+	if !helpersRemoved {
+		return PurgeStepResult{Name: name, Status: PurgeSkipped}
 	}
 	return PurgeStepResult{Name: name, Status: PurgeOK}
 }
@@ -450,6 +462,7 @@ func (p *purger) machineStatePaths() []string {
 	cacheDir := filepath.Dir(policyCache)
 	paths := []string{
 		identity,
+		filepath.Join(stateDir, "user-integrations.json"),
 		filepath.Join(cacheDir, "queue"),
 		policyCache,
 		spool,
@@ -506,6 +519,12 @@ func stateFilePatterns() []string {
 		"health.json",
 		"skill-upload-cache.json",
 		"session-risk.json",
+		"user-integrations.json",
+		"codex-system-integration.json",
+		"agent.log",
+		"helper-hidden.vbs",
+		"AxivowAgentHelper-*.xml",
+		"userstate",
 		"command-journal.json",
 		"blocked-targets.json",
 		"mcp-tools.json",

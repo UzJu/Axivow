@@ -137,7 +137,7 @@ func classifyModelTestError(err error) (code string, status int, message string)
 		return "model_timeout", http.StatusGatewayTimeout, "模型调用超时；检查网络或提高超时设置"
 	}
 	if upstream := modelprovider.UpstreamHTTPStatus(err); upstream != 0 {
-		return classifyUpstreamStatus(upstream, modelprovider.UpstreamRestriction(err))
+		return classifyUpstreamStatus(upstream, modelprovider.UpstreamRestriction(err), modelprovider.UpstreamNonAPIResponse(err))
 	}
 	return "model_unavailable", http.StatusBadGateway, "模型不可用；检查网络、API 地址与模型 ID"
 }
@@ -145,8 +145,14 @@ func classifyModelTestError(err error) (code string, status int, message string)
 // classifyUpstreamStatus maps a provider HTTP status to a stable API code and
 // an actionable message. restricted reports that the provider's error body
 // names an access restriction (for example an IP allowlist on the API key),
-// which is a different fix from an invalid credential.
-func classifyUpstreamStatus(upstream int, restricted bool) (code string, status int, message string) {
+// which is a different fix from an invalid credential. nonAPI reports that the
+// response was a web page (HTML/WAF) rather than an API error document, which
+// usually means the Base URL points at a console or marketing site.
+func classifyUpstreamStatus(upstream int, restricted, nonAPI bool) (code string, status int, message string) {
+	if nonAPI {
+		return "model_endpoint_not_api", http.StatusBadGateway,
+			fmt.Sprintf("请求地址返回了网页而不是 API 响应（HTTP %d）；Base URL 可能指向供应商官网或控制台，请改为供应商文档给出的 API 地址", upstream)
+	}
 	switch {
 	case upstream == http.StatusUnauthorized:
 		return "model_unauthorized", http.StatusBadGateway, "供应商拒绝了模型凭据（HTTP 401）；检查 API Key 是否有效或已过期"

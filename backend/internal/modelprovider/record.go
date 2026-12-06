@@ -117,3 +117,20 @@ func UpstreamRestriction(err error) bool {
 	}
 	return false
 }
+
+// UpstreamNonAPIResponse reports whether a non-2xx response is a web page
+// (HTML/WAF block) instead of a provider API error document. A Base URL that
+// points at a console or marketing site often returns such pages, and the WAF
+// status must not be explained as provider rate limiting.
+func UpstreamNonAPIResponse(err error) bool {
+	var target *upstreamStatusError
+	if !errors.As(err, &target) {
+		return false
+	}
+	ct := target.contentType
+	if strings.Contains(ct, "text/html") || strings.Contains(ct, "application/xhtml") {
+		return true
+	}
+	body := strings.TrimSpace(target.detail)
+	return strings.HasPrefix(body, "<!doctype html") || strings.HasPrefix(body, "<html")
+}

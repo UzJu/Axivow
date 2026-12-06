@@ -57,6 +57,26 @@ func ConfigureQoder(registry *Registry, qoderConfigDir, qoderCNConfigDir string)
 
 func (q *Qoder) Descriptor() adapter.Descriptor { return qoderadapter.New(q.Variant).Descriptor() }
 
+// InstallPerUser preserves the existing per-home install behavior for both
+// Qoder variants.
+func (*Qoder) InstallPerUser() bool { return true }
+
+// Present reports whether this user has the variant installed or an existing
+// config directory. An explicit config_dir override is treated as present so
+// the configured single-directory install still runs.
+func (q *Qoder) Present(home string) bool {
+	if home == "" {
+		return false
+	}
+	if path, _ := qoderadapter.BinaryPathForHome(home, q.Variant); path != "" {
+		return true
+	}
+	if _, err := os.Stat(qoderadapter.ConfigDir(home, q.configDir, q.Variant)); err == nil {
+		return true
+	}
+	return false
+}
+
 func (q *Qoder) InstanceID(home string) string { return qoderadapter.InstanceID(home, q.Variant) }
 
 func (q *Qoder) Capabilities(home string) []adapter.Capability {
