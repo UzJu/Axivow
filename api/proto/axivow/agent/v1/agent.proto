@@ -136,6 +136,18 @@ message ScanScope {
   bool complete = 4;
   int64 asset_count = 5;
   string reason = 6;
+  // 本次扫描的结果性质。UNSPECIFIED 表示旧 Agent 未上报，消费方按 complete 解释。
+  ScanScopeOutcome outcome = 7;
+}
+
+// ScanScopeOutcome 区分「扫描完成」「本次真实缺口」「平台不支持」与「不适用」，
+// 让消费方不再把永久限制当成可修复的采集缺口。
+enum ScanScopeOutcome {
+  SCAN_SCOPE_OUTCOME_UNSPECIFIED = 0;
+  SCAN_SCOPE_OUTCOME_COMPLETE = 1;
+  SCAN_SCOPE_OUTCOME_PARTIAL = 2;
+  SCAN_SCOPE_OUTCOME_UNSUPPORTED = 3;
+  SCAN_SCOPE_OUTCOME_NOT_APPLICABLE = 4;
 }
 
 enum SnapshotType {
