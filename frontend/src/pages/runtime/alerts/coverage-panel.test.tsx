@@ -115,4 +115,21 @@ describe('coverageView', () => {
     expect(view.complete).toBe(false);
     expect(view.missing).toEqual([]);
   });
+
+  it('reads incremental pass mode and budget route', () => {
+    const view = coverageView(
+      judgment({
+        schema_version: 'coverage-3',
+        coverage: { state: 'complete' },
+        pass_mode: 'incremental',
+        delta_events: 3,
+        prior_state: true,
+        budget_route: ['soft_limit', 'fast_only'],
+      }),
+    );
+
+    expect(view.passMode).toBe('incremental');
+    expect(view.deltaEvents).toBe(3);
+    expect(view.budgetRoute).toEqual(['soft_limit', 'fast_only']);
+  });
 });

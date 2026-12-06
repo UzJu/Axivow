@@ -88,6 +88,11 @@ export default {
   'pages.runtime.alerts.coverage.notReportedInfo':
     '本次研判未上报上下文覆盖信息。',
   'pages.runtime.alerts.coverage.pass': '检测通道',
+  'pages.runtime.alerts.coverage.passMode': '分析模式',
+  'pages.runtime.alerts.coverage.passModeDelta': '{mode}（增量事件 {count}）',
+  'pages.runtime.alerts.coverage.passModeTag': '分析模式：{mode}',
+  'pages.runtime.alerts.coverage.budgetRoute': '预算降载',
+  'pages.runtime.alerts.coverage.budgetRouteTag': '预算降载：{items}',
   'pages.runtime.alerts.coverage.passTag': '检测通道：{pass}',
   'pages.runtime.alerts.coverage.path': '检测路径',
   'pages.runtime.alerts.coverage.pathTag': '检测路径：{path}',

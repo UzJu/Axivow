@@ -56,6 +56,9 @@ export type CoverageView = {
   dropped?: number;
   path?: string;
   pass?: string;
+  passMode?: string;
+  deltaEvents?: number;
+  budgetRoute: string[];
   trigger?: string;
   selected?: unknown;
   total?: unknown;
@@ -106,6 +109,9 @@ export function coverageView(judgment: RuntimeJudgment): CoverageView {
     dropped: numberOf(raw.dropped_evidence_or_findings),
     path: textOf(raw.path),
     pass: textOf(raw.pass),
+    passMode: textOf(raw.pass_mode),
+    deltaEvents: numberOf(raw.delta_events),
+    budgetRoute: strings(raw.budget_route),
     trigger: textOf(raw.trigger),
     selected: raw.events_selected ?? raw.event_window,
     total: raw.events_total,
@@ -317,6 +323,35 @@ export function CoverageSummary({
             { trigger: triggerText(view.trigger) },
           )}
         </Tag>
+        {view.passMode ? (
+          <Tag color={view.passMode === 'incremental' ? 'geekblue' : 'default'}>
+            {intl.formatMessage(
+              {
+                id: 'pages.runtime.alerts.coverage.passModeTag',
+                defaultMessage: '分析模式：{mode}',
+              },
+              { mode: view.passMode },
+            )}
+          </Tag>
+        ) : null}
+        {view.budgetRoute.length ? (
+          <Tag color="gold">
+            {intl.formatMessage(
+              {
+                id: 'pages.runtime.alerts.coverage.budgetRouteTag',
+                defaultMessage: '预算降载：{items}',
+              },
+              {
+                items: view.budgetRoute.join(
+                  intl.formatMessage({
+                    id: 'pages.runtime.alerts.coverage.listSeparator',
+                    defaultMessage: '、',
+                  }),
+                ),
+              },
+            )}
+          </Tag>
+        ) : null}
       </Space>
       {view.modelMissing.length ? (
         <Typography.Text type="warning">
@@ -480,6 +515,34 @@ export default function CoveragePanel({
               defaultMessage: '检测通道',
             }),
             children: view.pass ?? notReported,
+          },
+          {
+            key: 'passMode',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.coverage.passMode',
+              defaultMessage: '分析模式',
+            }),
+            children: view.passMode
+              ? view.deltaEvents !== undefined
+                ? intl.formatMessage(
+                    {
+                      id: 'pages.runtime.alerts.coverage.passModeDelta',
+                      defaultMessage: '{mode}（增量事件 {count}）',
+                    },
+                    { mode: view.passMode, count: view.deltaEvents },
+                  )
+                : view.passMode
+              : notReported,
+          },
+          {
+            key: 'budgetRoute',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.coverage.budgetRoute',
+              defaultMessage: '预算降载',
+            }),
+            children: view.budgetRoute.length
+              ? view.budgetRoute.join(separator)
+              : none,
           },
           {
             key: 'trigger',

@@ -86,3 +86,6 @@ docs/product/*.html
 # 本地 UI 验证截图（仅保留在开发机，不提交）
 /*.png
 /frontend/*.png
+
+# E2E 部署产物、记录与截图（本机验收，不提交）
+/.e2e/

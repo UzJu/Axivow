@@ -706,6 +706,15 @@ export function SemanticTab({
 
   return (
     <Flex vertical gap={16}>
+      {/* 语义总开关由三个用户开关派生，页面不直接编辑；隐藏注册保证
+          Form.useWatch 与保存载荷始终携带该字段。 */}
+      <Form.Item
+        name="semantic_detection_enabled"
+        valuePropName="checked"
+        hidden
+      >
+        <Switch />
+      </Form.Item>
       <SectionCard
         title={intl.formatMessage({
           id: 'pages.protection.runtime.semantic.statusTitle',
