@@ -100,3 +100,25 @@ runtime_judgment:
 		t.Fatal("session_memory 未知字段必须被拒绝")
 	}
 }
+
+func TestJudgmentDeploymentSwitches(t *testing.T) {
+	raw := `
+runtime_judgment:
+  enabled: true
+  profile_id: "primary"
+  economy_profile_id: "economy"
+  incremental_disabled: true
+`
+	decoder := yaml.NewDecoder(strings.NewReader(raw))
+	decoder.KnownFields(true)
+	var cfg Config
+	if err := decoder.Decode(&cfg); err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if !cfg.RuntimeJudgment.IncrementalDisabled {
+		t.Fatal("incremental_disabled 未解析")
+	}
+	if cfg.RuntimeJudgment.EconomyProfileID != "economy" {
+		t.Fatalf("economy_profile_id = %q", cfg.RuntimeJudgment.EconomyProfileID)
+	}
+}
