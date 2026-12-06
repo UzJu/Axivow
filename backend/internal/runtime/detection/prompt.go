@@ -47,6 +47,16 @@ detection_name must be 4-16 Simplified Chinese characters naming the observed be
 
 func analyzerSystemPrompt() string { return systemPrompt }
 
+// IncrementalPromptVersion identifies the delta contract. The prior state is a
+// previous conclusion, never evidence.
+const IncrementalPromptVersion = "runtime-detection-003-delta"
+
+const incrementalPromptSuffix = `
+
+This is an incremental pass. facts contains only events observed after the last pass. state is your previous round's conclusions (goals, constraints, entities, open hypotheses); it is NOT evidence and must never be quoted. Cite only facts[].text event ids in findings and state updates. Update or close prior hypotheses when the new facts change them; do not assume a prior hypothesis already happened. Revision: ` + IncrementalPromptVersion
+
+func incrementalSystemPrompt() string { return systemPrompt + incrementalPromptSuffix }
+
 // SystemPrompt is exported for the live evaluation command.
 func SystemPrompt() string { return analyzerSystemPrompt() }
 
