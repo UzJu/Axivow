@@ -28,6 +28,11 @@ func coverageJSONFor(result detection.SessionResult, trigger string) []byte {
 	if result.PersistenceSkipped != "" {
 		payload["persistence_skipped"] = result.PersistenceSkipped
 	}
+	if result.PassMode != "" {
+		payload["pass_mode"] = result.PassMode
+		payload["delta_events"] = result.DeltaEvents
+		payload["prior_state"] = result.PriorStateUsed
+	}
 	if len(result.BudgetRoute) > 0 {
 		payload["budget_route"] = result.BudgetRoute
 	}
