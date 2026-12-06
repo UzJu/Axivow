@@ -19,6 +19,7 @@ WITH_GATEWAY=0
 AGENT_BUNDLE=""
 AGENT_VERSION="$(date +%Y.%m.%d)"
 GRPC_TLS=0
+BACKEND_GRPC_TLS=0
 SECURE_COOKIES=0
 INSTALL_DEPS=1
 CHECK_DEPS=0
@@ -39,6 +40,9 @@ usage() {
   --agent-version VER   配合 --with-agent 指定制品版本（默认当天日期）
   --grpc-tls            声明 Agent 经 CLB/前置代理以 TLS 访问 gRPC（证书在代理终止，
                         后端 gRPC 保持明文；安装脚本会为 Agent 生成 TLS 配置）
+  --backend-grpc-tls    由后端 gRPC 监听直接终止 TLS（适用于 CLB 9443 为 TCP 透传）：
+                        证书与私钥须放在 deployments/docker/secrets/grpc-tls-cert.pem
+                        与 grpc-tls-key.pem；安装脚本会为 Agent 生成 TLS 配置
   --secure-cookies      设置 session.cookies_secure: true（仅当浏览器经 HTTPS 访问控制台）
   --no-install-deps     只检查宿主机依赖，不尝试自动安装（Debian/Ubuntu 默认用 apt 安装
                         Docker、Compose v2、Go、zip、python3 等缺失项）
@@ -232,6 +236,10 @@ while [ $# -gt 0 ]; do
       GRPC_TLS=1
       shift
       ;;
+    --backend-grpc-tls)
+      BACKEND_GRPC_TLS=1
+      shift
+      ;;
     --secure-cookies)
       SECURE_COOKIES=1
       shift
@@ -317,16 +325,30 @@ prepare_signing_key() {
 # 删除旧生成物，避免上一次的 TLS 配置悄悄继续生效。
 write_runtime_config() {
   rm -f "$RUNTIME_CONFIG" "$RUNTIME_OVERRIDE"
-  if [ "$GRPC_TLS" = 0 ] && [ "$SECURE_COOKIES" = 0 ]; then
+  if [ "$GRPC_TLS" = 0 ] && [ "$BACKEND_GRPC_TLS" = 0 ] && [ "$SECURE_COOKIES" = 0 ]; then
     return 0
+  fi
+  if [ "$GRPC_TLS" = 1 ] && [ "$BACKEND_GRPC_TLS" = 1 ]; then
+    die "--grpc-tls 与 --backend-grpc-tls 互斥：前者假设代理终止 TLS，后者由后端终止"
+  fi
+  if [ "$BACKEND_GRPC_TLS" = 1 ]; then
+    local cert="$SECRETS_DIR/grpc-tls-cert.pem"
+    local key="$SECRETS_DIR/grpc-tls-key.pem"
+    [ -s "$cert" ] || die "缺少后端 gRPC TLS 证书：$cert（放置含完整链的 PEM）"
+    [ -s "$key" ] || die "缺少后端 gRPC TLS 私钥：$key"
+    openssl x509 -in "$cert" -noout >/dev/null 2>&1 ||
+      die "无法解析后端 gRPC TLS 证书：$cert"
+    openssl pkey -in "$key" -noout >/dev/null 2>&1 ||
+      die "无法解析后端 gRPC TLS 私钥：$key"
+    chmod 600 "$key" 2>/dev/null || true
   fi
   need_cmd python3
   python3 -c 'import yaml' >/dev/null 2>&1 ||
-    die "启用 --grpc-tls/--secure-cookies 需要 python3 与 PyYAML（pip install pyyaml 或发行版包）"
+    die "启用 --grpc-tls/--backend-grpc-tls/--secure-cookies 需要 python3 与 PyYAML（pip install pyyaml 或发行版包）"
   python3 - "$COMPOSE_DIR/backend.yaml" "$RUNTIME_CONFIG" "$GRPC_TLS" \
-    "$SECURE_COOKIES" <<'PY'
+    "$BACKEND_GRPC_TLS" "$SECURE_COOKIES" <<'PY'
 import os, sys, yaml
-src, dst, grpc, cookies = sys.argv[1:5]
+src, dst, grpc, backend_grpc, cookies = sys.argv[1:6]
 with open(src, encoding="utf-8") as fh:
     cfg = yaml.safe_load(fh) or {}
 if grpc == "1":
@@ -335,6 +357,14 @@ if grpc == "1":
     section = cfg.get("installer") or {}
     section["external_grpc_tls"] = True
     cfg["installer"] = section
+if backend_grpc == "1":
+    # CLB 9443 为 TCP 透传时由后端监听终止 TLS。路径相对配置文件解析为容器内
+    # /etc/axivow/secrets/ 的只读挂载；安装脚本据 grpc_tls.enabled 下发 TLS 配置。
+    cfg["grpc_tls"] = {
+        "enabled": True,
+        "cert_file": "secrets/grpc-tls-cert.pem",
+        "key_file": "secrets/grpc-tls-key.pem",
+    }
 if cookies == "1":
     section = cfg.get("session") or {}
     section["cookies_secure"] = True
