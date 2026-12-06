@@ -285,4 +285,26 @@ describe('AIInventory agy & UX enhancements', () => {
     await expect.element(page.getByRole('button', { name: 'agy-host' })).toBeVisible();
     await expect.element(page.getByText('+1')).toBeVisible();
   });
+
+  it('renders DiscoveryScopeTable with localized invalid_asset_text reason', async () => {
+    render(
+      <App>
+        <DiscoveryScopeTable
+          scopes={[
+            {
+              agent_product: 'deepseek-harness',
+              scope_key: 'deepseek-harness-profile:C:/dsh/profiles/default',
+              kind: 'profile',
+              path: 'C:/dsh/profiles/default',
+              complete: false,
+              asset_count: 1,
+              reason: 'invalid_asset_text',
+              observed_at: '2026-12-06T00:00:00Z',
+            },
+          ]}
+        />
+      </App>,
+    );
+    await expect.element(page.getByText('部分资产文本含非法字符')).toBeVisible();
+  });
 });

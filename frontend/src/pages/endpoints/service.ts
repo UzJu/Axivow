@@ -37,6 +37,13 @@ export type ProbeEvent = {
   observed_at: string;
 };
 
+/** Physical distribution entry returned inside InventoryProduct.installations. */
+export type InventoryProductInstallation = {
+  surface: string;
+  version: string;
+  install_path: string;
+};
+
 /** Per-product inventory summary returned by the endpoint inventory API. */
 export type InventoryProduct = {
   agent_product: string;
@@ -44,6 +51,7 @@ export type InventoryProduct = {
   adapter_version?: string;
   asset_count?: number;
   coverage_count?: number;
+  installations?: InventoryProductInstallation[];
 };
 
 /** One scanned root (user home or project) reported by the Agent. */

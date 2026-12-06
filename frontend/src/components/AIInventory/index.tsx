@@ -337,8 +337,9 @@ export function AgentGroupCard({
             ? '已检测到安装，但未上报产品版本'
             : undefined);
   const modelStatus = modelAddressStatus(group.assets);
+  const installCount = surfaces.reduce((sum, s) => sum + s.count, 0);
   const surfaceText = surfaces.length
-    ? `${group.installations.length} 个安装位置 · ${surfaces
+    ? `${installCount} 个安装位置 · ${surfaces
         .map((surface) => `${surface.label} ${surface.count}`)
         .join(' · ')}`
     : installState === 'install-unreadable'

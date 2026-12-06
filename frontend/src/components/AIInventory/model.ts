@@ -175,6 +175,8 @@ const scopeNames: Record<string, string> = {
   'qoder-cn-skill': 'Qoder CLI（国内版）Skills',
   'antigravity-install': 'Antigravity 安装',
   'antigravity-config': 'Antigravity 配置',
+  'antigravity-surface': 'Antigravity 运行表面',
+  'antigravity-project': 'Antigravity 项目',
   'antigravity-mcp': 'Antigravity MCP',
   'antigravity-skills': 'Antigravity Skills',
   'antigravity-plugins': 'Antigravity 插件',
@@ -183,6 +185,12 @@ const scopeNames: Record<string, string> = {
   'antigravity-prompts': 'Antigravity 指令',
   'deepseek-harness-install': 'DeepSeek Harness 安装',
   'deepseek-harness-config': 'DeepSeek Harness 配置',
+  'deepseek-harness-profiles': 'DeepSeek Harness 配置档案',
+  'deepseek-harness-profile': 'DeepSeek Harness 配置档案',
+  'deepseek-harness-home': 'DeepSeek Harness 主目录',
+  'deepseek-harness-invalid-asset': 'DeepSeek Harness 异常资产',
+  'deepseek-harness-instructions': 'DeepSeek Harness 指令',
+  'deepseek-harness-runtime': 'DeepSeek Harness 运行时',
   'deepseek-harness-mcp': 'DeepSeek Harness MCP',
   'deepseek-harness-skills': 'DeepSeek Harness Skills',
   'deepseek-harness-plugins': 'DeepSeek Harness 插件',
@@ -190,6 +198,24 @@ const scopeNames: Record<string, string> = {
   'deepseek-harness-models': 'DeepSeek Harness 模型',
   'deepseek-harness-prompts': 'DeepSeek Harness 指令',
 };
+
+const scopeReasonNames: Record<string, string> = {
+  invalid_asset_text: '部分资产文本含非法字符',
+  uninitialized: '未初始化',
+  permission_denied: '无权限读取',
+  unreadable: '无法读取',
+  invalid_directory: '目录无效',
+  entry_limit: '目录条目超出上限',
+  invalid_json: 'JSON 配置解析失败',
+  cancelled: '扫描已取消',
+  profiles_unreadable: '配置档案目录不可读',
+};
+
+export function scopeReasonLabel(reason?: string): string {
+  const trimmed = reason?.trim() ?? '';
+  if (!trimmed) return '';
+  return scopeReasonNames[trimmed] ?? trimmed;
+}
 
 /** Human label for a source scope such as `user-skills:/Users/kye`. */
 export function scopeLabel(scope?: string): string {
@@ -347,21 +373,41 @@ const metadataLabels: Record<string, string> = {
   adapter_version: '适配器版本',
   agent_product: 'AI 产品',
   base_url: '基础地址',
+  candidate: '候选配置',
+  canonical_install_path: '规范安装路径',
   command: '启动命令',
+  configured: '已配置',
+  disabled: '已禁用',
   endpoint: '端点地址',
   env_key: '凭证变量',
   env_var: '环境变量',
+  install_evidence: '安装证据',
   install_path: '安装路径',
+  installed_on_disk: '磁盘已安装',
   kind: '记录类型',
+  layer: '配置层级',
+  loaded: '已加载',
+  mcp_source: '工具归属来源',
   model: '模型',
   model_provider: '提供方',
   name: '名称',
+  process_agent_product: '进程所属产品',
+  process_surface: '进程运行表面',
   product_version: '产品版本',
+  profile: '配置档案',
   provider: '提供方',
   reason: '说明',
+  runtime_provider: '运行时提供方',
+  runtime_source: '运行时来源',
+  runtime_visible: '运行时可见',
+  server: 'MCP 服务器',
+  server_source_key: '所属服务器标识',
   source: '采集方式',
+  source_confidence: '归属置信度',
   surface: '运行表面',
+  tool: '工具名称',
   version_error: '版本错误',
+  version_source: '版本来源',
   wire_api: '协议',
 };
 
@@ -593,6 +639,9 @@ export function groupAgents(
     ensure(id).summary = summary;
   }
   for (const group of groups.values()) {
+    const summaryInstallVersions = (group.summary?.installations ?? [])
+      .map((item) => item.version?.trim())
+      .filter((v): v is string => Boolean(v));
     const summaryVersion = group.summary?.product_version?.trim();
     const derived = [
       ...new Set(
@@ -601,8 +650,19 @@ export function groupAgents(
           .filter(Boolean),
       ),
     ];
-    group.versions =
-      group.installations.length || !summaryVersion ? derived : [summaryVersion];
+    if (derived.length > 0) {
+      group.versions = derived;
+    } else if (summaryInstallVersions.length > 0) {
+      group.versions = [...new Set(summaryInstallVersions)];
+    } else if (
+      group.installations.length === 0 &&
+      (group.summary?.installations?.length ?? 0) === 0 &&
+      summaryVersion
+    ) {
+      group.versions = [summaryVersion];
+    } else {
+      group.versions = [];
+    }
   }
   return [...groups.values()].sort(
     (a, b) => groupRank(a) - groupRank(b) || a.id.localeCompare(b.id),
@@ -646,7 +706,10 @@ export type GroupInstallState =
  * state implied by the installations.
  */
 export function groupInstallState(group: AgentGroup): GroupInstallState {
-  if (group.installations.length > 0) {
+  if (
+    group.installations.length > 0 ||
+    (group.summary?.installations?.length ?? 0) > 0
+  ) {
     return group.versions.length ? 'installed' : 'version-unknown';
   }
   const unreadable = group.coverage.some(
@@ -664,9 +727,22 @@ export function groupInstallationSurfaces(
   group: AgentGroup,
 ): { key: string; label: string; count: number }[] {
   const counts = new Map<string, number>();
-  for (const asset of group.installations) {
-    const key = installationSurfaceOf(asset) || 'unknown';
-    counts.set(key, (counts.get(key) ?? 0) + 1);
+  const summaryInstallations = group.summary?.installations ?? [];
+  if (summaryInstallations.length > 0) {
+    const seen = new Set<string>();
+    for (const item of summaryInstallations) {
+      const key = item.surface?.trim() || 'unknown';
+      const path = item.install_path?.trim() ?? '';
+      const dedupeKey = `${key}|${path}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  } else {
+    for (const asset of group.installations) {
+      const key = installationSurfaceOf(asset) || 'unknown';
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
   }
   return [...counts.entries()]
     .map(([key, count]) => ({
@@ -686,10 +762,30 @@ export type SurfaceVersion = {
 
 /**
  * Per-surface installed versions for one product group (e.g. CLI v1.5.25 and
- * Desktop v44.9.1). Falls back to summary.product_version when no observed
- * installation surfaces exist.
+ * Desktop v44.9.1). Prefers backend `products[].installations` when present,
+ * falling back to observed installation assets and then `summary.product_version`.
  */
 export function groupSurfaceVersions(group: AgentGroup): SurfaceVersion[] {
+  const summaryInstallations = group.summary?.installations ?? [];
+  if (summaryInstallations.length > 0) {
+    const seen = new Set<string>();
+    const result: SurfaceVersion[] = [];
+    for (const item of summaryInstallations) {
+      const surface = item.surface?.trim() ?? '';
+      const version = item.version?.trim() ?? '';
+      const path = item.install_path?.trim() ?? '';
+      const key = `${surface}|${version}|${path}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push({
+        surface,
+        surfaceLabel: surface ? installationSurfaceLabel(surface) : '安装',
+        version,
+        path,
+      });
+    }
+    return result;
+  }
   if (group.installations.length === 0) {
     const summaryVersion = group.summary?.product_version?.trim();
     return summaryVersion

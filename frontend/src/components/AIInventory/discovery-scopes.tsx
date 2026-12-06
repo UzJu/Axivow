@@ -3,7 +3,7 @@ import { Input, Space, Table, Tag } from 'antd';
 import { useState } from 'react';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import type { DiscoveryScope } from '@/pages/endpoints/service';
-import { productLabel } from './model';
+import { productLabel, scopeReasonLabel } from './model';
 import { ProductTag } from './product-tag';
 
 function ScopeProduct({ product }: { product: string }) {
@@ -40,6 +40,7 @@ export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
           scope.path,
           productLabel(scope.agent_product),
           scope.reason,
+          scopeReasonLabel(scope.reason),
         ]
           .join(' ')
           .toLowerCase()
@@ -133,14 +134,16 @@ export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
             title: '说明',
             width: 190,
             ellipsis: true,
-            render: (_, scope) =>
-              scope.reason ? (
-                <span className="inventory-ellipsis" title={scope.reason}>
-                  {scope.reason}
+            render: (_, scope) => {
+              const reason = scopeReasonLabel(scope.reason);
+              return reason ? (
+                <span className="inventory-ellipsis" title={reason}>
+                  {reason}
                 </span>
               ) : (
                 <span className="inventory-muted">—</span>
-              ),
+              );
+            },
           },
         ]}
       />
