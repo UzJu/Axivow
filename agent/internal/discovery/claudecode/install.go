@@ -79,10 +79,25 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 		case evidence != "":
 			a := newAgentAsset(scope, "claude:"+probe.Surface)
 			a.SourcePath = evidence
-			a.Metadata = map[string]any{
+			metadata := map[string]any{
 				"surface":      probe.Surface,
 				"install_path": evidence,
 			}
+			if probe.Surface == "desktop" {
+				// ProductVersion 必须是 Desktop 内置 Claude Code 引擎版本；
+				// app bundle 的 Info.plist 只是桌面应用版本，单独记录。
+				if appVersion, appSource := adapterclaudecode.DesktopVersionFromPath(evidence); appVersion != "" {
+					metadata["app_version"] = appVersion
+					metadata["app_version_source"] = appSource
+				}
+				if runtimeVersion, _ := adapterclaudecode.DesktopRuntimeVersion(opts.Home); runtimeVersion != "" {
+					a.ProductVersion = runtimeVersion
+					metadata["version_source"] = "runtime_dir"
+				} else {
+					metadata["version_unparsed"] = true
+				}
+			}
+			a.Metadata = metadata
 			assets = append(assets, a)
 		default:
 			// 没有找到该运行表面的安装证据：属于成功扫描且没有该资产，
@@ -145,13 +160,8 @@ func parseVersionOutput(out string) string {
 func defaultSurfaceProbes(home string) []surfaceProbe {
 	return []surfaceProbe{
 		{
-			Surface: "desktop",
-			Patterns: []string{
-				"/Applications/Claude.app",
-				filepath.Join(home, "Applications", "Claude.app"),
-				filepath.Join(home, "AppData", "Local", "Programs", "Claude"),
-				filepath.Join(home, ".local", "share", "applications", "claude.desktop"),
-			},
+			Surface:  "desktop",
+			Patterns: adapterclaudecode.DesktopAppCandidates(home),
 		},
 		{
 			Surface: "vs-code",

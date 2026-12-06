@@ -133,8 +133,12 @@ func Capabilities(home string) []adapter.Capability {
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
-	version, versionReason := DetectVersion(home)
-	return capabilitiesFor(SettingsPath(home), version, versionReason, runtime.DetectSurface(), filepath.Join(home, ".axivow"))
+	installs := InstalledSurfaces(home)
+	if len(installs) == 0 {
+		version, versionReason := DetectVersion(home)
+		installs = []SurfaceInstall{{Surface: runtime.DetectSurface(), Version: version, VersionReason: versionReason}}
+	}
+	return capabilitiesForInstalls(SettingsPath(home), installs, filepath.Join(home, ".axivow"))
 }
 
 // capabilitiesFor is the settings-aware part of Capabilities. Installed Axivow

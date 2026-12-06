@@ -18,21 +18,38 @@ func MCPServerSourceKey(name string) string {
 	return "mcp:" + name
 }
 
-// discoverMCP 解析 ~/.claude.json 与项目 .mcp.json 的 mcpServers。
-// server 的 env/headers 值绝不采集，只记录键名与存在性；args 中明显的凭证参数脱敏。
+// discoverMCP 解析 ~/.claude.json、Claude Desktop 的 claude_desktop_config.json
+// 与项目 .mcp.json 的 mcpServers。server 的 env/headers 值绝不采集，只记录键名
+// 与存在性；args 中明显的凭证参数脱敏。
 func discoverMCP(opts Options) ([]inventory.Asset, bool) {
 	type source struct {
-		path  string
-		scope string
+		path   string
+		scope  string
+		source string
 	}
-	sources := []source{{claudecode.ConfigJSONPath(opts.Home), scopedScope("user-mcp", opts.Home)}}
+	sources := []source{{path: claudecode.ConfigJSONPath(opts.Home), scope: scopedScope("user-mcp", opts.Home)}}
+	if desktopPath := DesktopMCPConfigPath(opts.Home); desktopPath != "" {
+		sources = append(sources, source{
+			path:   desktopPath,
+			scope:  scopedScope("desktop-mcp", opts.Home),
+			source: "desktop-config",
+		})
+	}
 	for _, ws := range opts.Workspaces {
-		sources = append(sources, source{filepath.Join(ws, ".mcp.json"), scopedScope("project-mcp", ws)})
+		sources = append(sources, source{path: filepath.Join(ws, ".mcp.json"), scope: scopedScope("project-mcp", ws)})
 	}
 	complete := true
 	var assets []inventory.Asset
 	for _, s := range sources {
 		got, ok := parseMCP(s.path, s.scope)
+		if s.source != "" {
+			for i := range got {
+				if got[i].Metadata == nil {
+					got[i].Metadata = make(map[string]any)
+				}
+				got[i].Metadata["source"] = s.source
+			}
+		}
 		assets = append(assets, got...)
 		if !ok {
 			complete = false

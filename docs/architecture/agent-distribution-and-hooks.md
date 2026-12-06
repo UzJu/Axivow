@@ -135,7 +135,16 @@ Claude Code Hook / OS Probe ──运行时事件 DLP──> 本机事件缓冲 
 
 **自动加载位置：** Axivow 安装到 `~/.claude/skills/axivow-mods/`。含 `.claude-plugin/plugin.json` 的 `~/.claude/skills/<name>/` 或项目 `.claude/skills/<name>/` 目录会被 Claude Code 作为 skills-dir 插件加载（origin 为 `@skills-dir`），不需要 `--plugin-dir`、`CLAUDE_CODE_PLUGIN_DIRS` 或 marketplace；`~/.claude/plugins/` 不会被扫描。依据：[Plugin loading reference](https://code.claude.com/docs/en/plugins/loading#find-where-a-plugin-came-from)、[Create a mod](https://code.claude.com/docs/en/plugins/mods/create)。管理员可用 `strictPluginOnlyCustomization`、`strictKnownMarketplaces` 或 `blockedMarketplaces` 跳过 skills-dir 插件，此时安装状态必须报告不可用，不能宣称已接入。
 
-**最低版本：** Mods 需要终端/CLI `2.1.287+`、Desktop `2.1.286+`；VS Code 扩展保守取 `2.1.299+`。安装器按 `runtime.DetectSurface()` 选择门槛；版本未探测到、无法解析或低于门槛时返回 `unsupported`，不安装、不静默降级为“已可用”，并把结果写入 `<axivow-state-dir>/mods-install.json`（0600）。Hook 安装不因 Mods 失败而中断。
+**最低版本：** Mods 需要终端/CLI `2.1.287+`、Desktop `2.1.286+`；VS Code 扩展保守取 `2.1.299+`。安装器按已安装表面选择门槛：Hook 进程内已识别为 Desktop/VS Code 时优先该运行表面，否则按 CLI → Desktop → VS Code 选择；版本也按表面读取（CLI 执行 `claude --version`，Desktop 读内置引擎目录，VS Code 读扩展 `package.json`）。Desktop 应用 bundle 的 Info.plist 版本只是桌面应用版本，记录为 `app_version`，不用于 Mods 门槛。版本未探测到、无法解析或低于门槛时返回 `unsupported`，不安装、不静默降级为“已可用”，并把结果写入 `<axivow-state-dir>/mods-install.json`（0600）。Hook 安装不因 Mods 失败而中断。
+
+### Claude Desktop 采集与能力归属
+
+Claude Desktop 的 Code 会话使用同一份 `~/.claude/settings.json`，因此 Axivow 的 Settings Hooks 对所有表面共享；Hook 进程按 `CLAUDE_CODE_ENTRYPOINT` 标记实际运行表面。为避免把“已安装”误报成“已验证”，能力按已检测到的安装表面分别上报：
+
+- **安装版本：** Desktop 的 Claude Code 引擎位于 `<support>/claude-code/<version>/<hash>/`（macOS 为 `~/Library/Application Support/Claude[-3p]/claude-code`），只有找到对应可执行文件才采信版本；`/Applications/Claude.app` 的 Info.plist 版本作为 `app_version` 单独记录。
+- **MCP：** 除 `~/.claude.json` 与项目 `.mcp.json` 外，发现层还解析 Claude Desktop 的 `claude_desktop_config.json`（macOS `~/Library/Application Support/Claude/`、Windows `%APPDATA%\Claude\`、Linux `~/.config/Claude/`），来源范围标记为 `desktop-mcp`，MCP 的 env/header 值仍只记录键名与存在性。
+- **能力：** CLI、Desktop、VS Code 各自上报 `hook:<event>` 能力与表面版本；共享 settings 中未安装的 Hook 仍报告 unknown。Mods 能力只归到 `mods-install.json` 记录的安装表面，其他表面不继承其状态。
+- **未覆盖：** Claude Desktop 的 3p 网关配置（`Claude-3p/configLibrary/`）与 CC Switch 的 `claude-desktop` 路由尚未纳入模型端点归属；Desktop Hook 的逐事件行为仍需专用 VM 实机验证。
 
 官方 Mods 参考涵盖：
 
