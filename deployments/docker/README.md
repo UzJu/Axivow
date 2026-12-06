@@ -48,6 +48,8 @@ bash scripts/deploy-local.sh --with-gateway
 - `--agent-bundle`：`tar`、`shasum`/`sha256sum`（存在 `PATH.sha256` 时先校验发布包，再逐个校验制品）。
 - 运行 `deploy-local.sh` 本身：Docker Engine、Compose v2、`openssl`、`curl`（健康检查）。
 
+脚本启动时会按本次部署实际需要的依赖逐项检查；在 Debian/Ubuntu 上缺失项会直接用 `apt-get` 安装（Docker、Compose v2、`openssl`、`curl`、`zip`、`python3`/PyYAML，需要打包 Agent 时还包括 Go 1.26.10），安装后自动启动 Docker。其他发行版只报告缺失清单，不修改系统。`--no-install-deps` 只检查不安装，`--check-deps` 检查后直接退出。
+
 也可以导入发布流水线产物：
 
 ```bash

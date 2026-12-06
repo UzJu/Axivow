@@ -82,7 +82,7 @@ AI Agent 正在接管开发与运维，但 Agent、Skill、MCP 与 Prompt 缺少
 
 ### 一键部署（推荐）
 
-前置要求：Docker Engine + Docker Compose v2、`openssl`、`curl`。
+前置要求：Docker Engine + Docker Compose v2、`openssl`、`curl`。在 Debian/Ubuntu 上脚本会自动检查并用 apt 安装缺失依赖（含打包 Agent 时的 Go 1.26.10），也可用 `--no-install-deps` 关闭自动安装、`--check-deps` 只检查。
 
 ```bash
 git clone https://github.com/UzJu/Axivow.git axivow

@@ -20,6 +20,8 @@ AGENT_BUNDLE=""
 AGENT_VERSION="$(date +%Y.%m.%d)"
 GRPC_TLS=0
 SECURE_COOKIES=0
+INSTALL_DEPS=1
+CHECK_DEPS=0
 RUNTIME_CONFIG="$COMPOSE_DIR/backend.runtime.yaml"
 RUNTIME_OVERRIDE="$COMPOSE_DIR/compose.runtime.yaml"
 ACTION="up"
@@ -38,6 +40,9 @@ usage() {
   --grpc-tls            声明 Agent 经 CLB/前置代理以 TLS 访问 gRPC（证书在代理终止，
                         后端 gRPC 保持明文；安装脚本会为 Agent 生成 TLS 配置）
   --secure-cookies      设置 session.cookies_secure: true（仅当浏览器经 HTTPS 访问控制台）
+  --no-install-deps     只检查宿主机依赖，不尝试自动安装（Debian/Ubuntu 默认用 apt 安装
+                        Docker、Compose v2、Go、zip、python3 等缺失项）
+  --check-deps          检查依赖后立即退出，不执行部署
   --down                停止并移除本次部署的容器与网络（保留数据卷）
   -h, --help            显示帮助
 
@@ -56,6 +61,150 @@ EOF
 die() { printf '错误：%s\n' "$*" >&2; exit 1; }
 say() { printf '==> %s\n' "$*"; }
 need_cmd() { command -v "$1" >/dev/null 2>&1 || die "需要 $1，请先安装"; }
+
+# privileged 统一处理需要 root 的安装步骤：已是 root 直接执行，否则走 sudo。
+privileged() {
+  if [ "$(id -u)" -eq 0 ]; then
+    "$@"
+    return
+  fi
+  command -v sudo >/dev/null 2>&1 \
+    || die "安装依赖需要 root 权限：请用 root 运行，或先手动安装缺失依赖"
+  sudo "$@"
+}
+
+# agent_build_needed 与主流程的自动打包条件保持一致：显式 --with-agent，或两个
+# 制品目录都没有发布索引（会走“从当前源码自动构建”）。--agent-bundle 不需要 Go。
+agent_build_needed() {
+  [ "$ACTION" = "down" ] && return 1
+  [ "$WITH_AGENT" = 1 ] && return 0
+  [ -n "$AGENT_BUNDLE" ] && return 1
+  [ -s "$ROOT/agent-releases/release-index.yaml" ] && return 1
+  [ -s "$RELEASES_DIR/release-index.yaml" ] && return 1
+  return 0
+}
+
+# agent_release_needed 判断本次部署是否会读取/校验 Agent 发布索引或发布包。
+agent_release_needed() {
+  [ "$ACTION" = "down" ] && return 1
+  [ "$WITH_AGENT" = 1 ] && return 0
+  [ -n "$AGENT_BUNDLE" ] && return 0
+  [ -s "$ROOT/agent-releases/release-index.yaml" ] && return 0
+  [ -s "$RELEASES_DIR/release-index.yaml" ] && return 0
+  return 1
+}
+
+# go_version_ok 接受 >= 1.21 的 Go：package-agent.sh 通过 GOTOOLCHAIN 固定
+# go1.26.10，1.21 起支持工具链自动切换；更旧的版本需要直接安装锁定版本。
+go_version_ok() {
+  command -v go >/dev/null 2>&1 || return 1
+  local version major minor
+  version="$(go version 2>/dev/null | awk '{print $3}' | sed 's/^go//')"
+  major="${version%%.*}"
+  minor="${version#*.}"
+  minor="${minor%%.*}"
+  [ "$major" -ge 1 ] 2>/dev/null || return 1
+  [ "$major" -gt 1 ] || [ "$minor" -ge 21 ] 2>/dev/null || return 1
+  return 0
+}
+
+# install_go_toolchain 安装与 go.mod 锁定的 Go 1.26.10 一致的官方工具链。
+install_go_toolchain() {
+  local arch tmp
+  case "$(uname -m)" in
+    x86_64|amd64) arch=amd64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) die "不支持的架构 $(uname -m)，请手动安装 Go 1.26.10" ;;
+  esac
+  say "安装 Go 1.26.10（linux/$arch）"
+  tmp="$(mktemp -d)"
+  if ! curl -fsSL "https://go.dev/dl/go1.26.10.linux-${arch}.tar.gz" -o "$tmp/go.tgz"; then
+    say "go.dev 下载失败，改用阿里云镜像"
+    curl -fsSL "https://mirrors.aliyun.com/golang/go1.26.10.linux-${arch}.tar.gz" \
+      -o "$tmp/go.tgz" \
+      || die "Go 工具链下载失败，请手动安装 Go 1.26.10 后重试"
+  fi
+  privileged rm -rf /usr/local/go
+  privileged tar -C /usr/local -xzf "$tmp/go.tgz"
+  privileged ln -sf /usr/local/go/bin/go /usr/local/bin/go
+  privileged ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
+  export PATH="/usr/local/bin:$PATH"
+  rm -rf "$tmp"
+  command -v go >/dev/null 2>&1 || die "Go 已解压但 PATH 中不可用，请把 /usr/local/bin 加入 PATH"
+  say "Go 已安装：$(go version)"
+}
+
+ensure_docker_running() {
+  docker info >/dev/null 2>&1 && return 0
+  say "Docker 守护进程未运行，尝试启动"
+  if command -v systemctl >/dev/null 2>&1; then
+    privileged systemctl enable --now docker >/dev/null 2>&1 || true
+  fi
+  docker info >/dev/null 2>&1 \
+    || die "Docker 守护进程未运行，或当前用户无权访问（可执行 systemctl start docker）"
+}
+
+# ensure_dependencies 按本次部署实际需要的依赖逐项检查，Debian/Ubuntu 上缺失项
+# 直接用 apt 安装；其他发行版只报缺失清单，不尝试修改系统。
+ensure_dependencies() {
+  local missing=() packages=()
+
+  command -v docker >/dev/null 2>&1 || { missing+=(Docker); packages+=(docker.io); }
+  command -v openssl >/dev/null 2>&1 || { missing+=(openssl); packages+=(openssl); }
+  command -v curl >/dev/null 2>&1 || { missing+=(curl); packages+=(curl); }
+  command -v awk >/dev/null 2>&1 || { missing+=(awk); packages+=(gawk); }
+  command -v tar >/dev/null 2>&1 || { missing+=(tar); packages+=(tar); }
+  if command -v docker >/dev/null 2>&1 && ! docker compose version >/dev/null 2>&1; then
+    missing+=(Compose-v2)
+    packages+=(docker-compose-v2)
+  fi
+
+  if agent_release_needed; then
+    if command -v python3 >/dev/null 2>&1; then
+      python3 -c 'import yaml' >/dev/null 2>&1 \
+        || { missing+=(PyYAML); packages+=(python3-yaml); }
+    else
+      missing+=(python3)
+      packages+=(python3 python3-yaml)
+    fi
+    command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 \
+      || { missing+=(sha256sum); packages+=(coreutils); }
+  fi
+  if agent_build_needed; then
+    command -v zip >/dev/null 2>&1 || { missing+=(zip); packages+=(zip); }
+    go_version_ok || missing+=(Go)
+  fi
+
+  if [ "${#missing[@]}" -gt 0 ]; then
+    if [ "$INSTALL_DEPS" = 0 ]; then
+      die "缺少依赖：${missing[*]}；已指定 --no-install-deps，请手动安装后重试"
+    fi
+    command -v apt-get >/dev/null 2>&1 \
+      || die "缺少依赖：${missing[*]}；当前系统没有 apt-get，请手动安装后重试"
+    say "安装缺失依赖：${missing[*]}"
+    privileged env DEBIAN_FRONTEND=noninteractive apt-get update \
+      || die "apt-get update 失败，请检查软件源和网络"
+    if [ "${#packages[@]}" -gt 0 ]; then
+      privileged env DEBIAN_FRONTEND=noninteractive \
+        apt-get install -y --no-install-recommends "${packages[@]}" \
+        || die "依赖安装失败：${packages[*]}"
+    fi
+    case " ${missing[*]} " in
+      *" Go "*) install_go_toolchain ;;
+    esac
+  fi
+
+  if agent_release_needed; then
+    command -v python3 >/dev/null 2>&1 || die "python3 安装后仍不可用"
+    python3 -c 'import yaml' >/dev/null 2>&1 \
+      || die "python3 无法导入 yaml；请安装 python3-yaml（或 PyYAML）后重试"
+  fi
+
+  command -v docker >/dev/null 2>&1 || die "Docker 安装后仍不可用"
+  docker compose version >/dev/null 2>&1 \
+    || die "需要 Docker Compose v2（docker compose）。Ubuntu 24.04 可执行：apt-get install -y docker-compose-v2"
+  ensure_docker_running
+}
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -87,6 +236,14 @@ while [ $# -gt 0 ]; do
       SECURE_COOKIES=1
       shift
       ;;
+    --no-install-deps)
+      INSTALL_DEPS=0
+      shift
+      ;;
+    --check-deps)
+      CHECK_DEPS=1
+      shift
+      ;;
     --down)
       ACTION="down"
       shift
@@ -105,10 +262,12 @@ done
 
 [[ "$PROJECT" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "项目名只能包含小写字母、数字、- 和 _：$PROJECT"
 
-need_cmd docker
-need_cmd openssl
-docker compose version >/dev/null 2>&1 || die "需要 Docker Compose v2（docker compose）"
-docker info >/dev/null 2>&1 || die "Docker 守护进程未运行，或当前用户无权访问"
+ensure_dependencies
+
+if [ "$CHECK_DEPS" = 1 ]; then
+  say "依赖检查通过（未执行部署）"
+  exit 0
+fi
 
 compose() {
   local files=(-f "$COMPOSE_FILE" -f "$GATEWAY_FILE")
