@@ -56,6 +56,10 @@ configs/secrets/*
 deployments/docker/secrets/*
 !deployments/docker/secrets/*.example
 
+# 部署脚本按 --grpc-tls/--secure-cookies 生成的运行时配置，不入库
+deployments/docker/backend.runtime.yaml
+deployments/docker/compose.runtime.yaml
+
 # 本地 Agent 发布制品（由 scripts/package-agent.sh 生成，不提交）
 /agent-releases/
 configs/agent-releases/

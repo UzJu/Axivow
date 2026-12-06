@@ -69,6 +69,9 @@ installer:
   # 安装密钥加密封装密钥（32 字节，0600）。首次启动自动生成；必须位于可写目录。
   # 省略时使用配置文件目录下的 install-key-secret。
   # secret_file: "secrets/install-key-secret"
+  # 仅当 Agent 经 CLB/反向代理以 TLS 访问 gRPC（证书在代理终止）时设为 true。
+  # 后端 gRPC 监听仍为明文；安装脚本据此为 Agent 生成 grpc_tls.enabled=true。
+  external_grpc_tls: false
 policy_signing:
   # 平台策略快照签名密钥（ed25519，首次启动生成，权限 0600）。
   # AI Security Gateway 校验 Bundle 使用同一公钥（与 Agent 策略公钥一致）。

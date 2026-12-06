@@ -37,6 +37,7 @@ Compose 持久卷：
 | `pgdata` | PostgreSQL 数据目录 |
 | `release_uploads` | 控制台上传的 Agent 发布包（`release-index.yaml` 与制品）；API 可写，Worker 只读 |
 | `install_state` | 安装密钥封装密钥（首次启动自动生成 32 字节 0600 文件） |
+| `models_config` | 控制台可编辑的全局模型配置 `models.yaml` 与 0600 凭据；镜像首次挂载预置合法空配置，API/Worker 共享并热加载 |
 
 Gateway 另有 `gateway-state` 卷保存 Bundle 等运行状态。
 
@@ -54,14 +55,14 @@ Gateway 另有 `gateway-state` 卷保存 Bundle 等运行状态。
 
 1. 当前 `compose.yaml` 使用 Docker Compose 默认网络，未显式划分 `edge`/`control`/`database`；PostgreSQL 不映射宿主机端口。生产设计需要按前述网络分段落地，属于发布前 TODO。
 2. 生产 Web 的 HTTPS 应由 NGINX Unprivileged 挂载证书 Secret 或企业已有反向代理终止；浏览器 REST 请求只经 Web 入口转发到 API，不向浏览器公开 Backend 内部监听地址。当前本地 `nginx.conf` 只做 HTTP 反代，TLS 属发布前 TODO。
-3. Agent gRPC 是独立接入端口（Compose 发布 9443），每个 RPC 以每 Agent Bearer 令牌认证；不使用 CA 或客户端证书。如直接对端点暴露，须在部署边界终止 TLS，HTTP/2 和代理透传必须纳入部署验收。
+3. Agent gRPC 是独立接入端口（Compose 发布 9443），每个 RPC 以每 Agent Bearer 令牌认证；不使用 CA 或客户端证书。如直接对端点暴露，须在部署边界终止 TLS，HTTP/2 和代理透传必须纳入部署验收。证书在 CLB/前置代理终止时，设置 `installer.external_grpc_tls: true`（`deploy-local.sh --grpc-tls` 会写入运行时配置）：后端 gRPC 监听保持明文，安装脚本为 Agent 生成 `grpc_tls.enabled: true`。证书/私钥不进入 Axivow 配置或卷。
 4. Gateway 启用时发布独立模型流量入口（示例端口 8443）；上游访问按组织配置的模型端点 allowlist 出站。本地 `compose.gateway.yaml` 使用 `deployments/docker/gateway.yaml`（明文 8443，仅本机/受控内网联调）；生产必须由外部 TLS 终止，或在 `gateway.yaml` 启用 `listen.tls` 并只读挂载证书。Gateway 不改变 Agent 本机 Hook 的可见范围定义。
 5. Sandbox 默认无互联网出口。确需访问模型或依赖源的 Sandbox 必须经 Worker nftables 与 Egress Gateway 的白名单代理；不把生产凭证交给被测 Agent/Skill。
 6. 端点 Agent 不在 Docker 中运行；按 macOS、Windows、Linux 原生安装包部署，连接企业发布的 gRPC 入口。
 
 本地端口约定：直接运行进程时 Backend HTTP 8080、Agent gRPC 9444、控制台 8000；Docker Compose 中 web 发布 80（映射容器 8080）、api 仅发布 gRPC 9443（REST 8080 只在 Compose 内网由 `web` 反代）。
 
-本地 Compose 默认是 HTTP，`deployments/docker/backend.yaml` 当前设置 `session.cookies_secure: false`，否则浏览器不会回传 Secure Cookie。生产必须启用 TLS（NGINX 或前置负载均衡终止），并把 `cookies_secure` 改为 `true`；`grpc_tls` 同样纳入部署验收。
+本地 Compose 默认是 HTTP，`deployments/docker/backend.yaml` 当前设置 `session.cookies_secure: false`，否则浏览器不会回传 Secure Cookie。生产必须启用 TLS（CLB、NGINX 或前置负载均衡终止），并用 `deploy-local.sh --secure-cookies`（或直接把 `cookies_secure` 改为 `true`）启用安全 Cookie；Agent gRPC 的对外 TLS 由 `--grpc-tls` 声明，证书仍由部署边界管理。
 
 ## Compose 发布与运维流程
 
@@ -70,7 +71,7 @@ Gateway 另有 `gateway-state` 卷保存 Bundle 等运行状态。
 发布安装顺序：
 
 1. 准备支持 Docker Engine、Compose v2 和持久卷的 Linux 主机；为 YAML、证书与 secret 源文件设置最小文件权限。
-2. 将非秘密服务配置放到 `/etc/axivow/`（Compose 从 `deployments/docker/backend.yaml` 只读挂载），将凭证和证书放入受控 secret 目录（Compose 挂载 `deployments/docker/secrets/` 到 `/etc/axivow/secrets`）；不提交真实文件到仓库。
+2. 将非秘密服务配置放到 `/etc/axivow/`（Compose 从 `deployments/docker/backend.yaml` 只读挂载），将凭证和证书放入受控 secret 目录（Compose 挂载 `deployments/docker/secrets/` 到 `/etc/axivow/secrets`）；不提交真实文件到仓库。全局模型配置是控制台管理的运行期状态，保存在 `models_config` 卷（`/var/lib/axivow/models/`），不写入只读配置目录。
 3. 获取并校验发布镜像的签名、SBOM 和 digest；离线部署通过企业镜像仓库导入相同 digest。
 4. 运行 `docker compose -p axivow -f compose.yaml config --quiet` 校验 Compose，然后启动 `web`、`api`、`worker`（API/Worker 启动时自动迁移）；Gateway 按需执行 `docker compose -p axivow -f compose.yaml -f compose.gateway.yaml --profile gateway up -d gateway`。待 `compose.production.yaml` 落地后，再以 `-f compose.yaml -f compose.production.yaml` 叠加生产覆盖。
 5. 验证 Web/API 健康状态、Agent gRPC Bearer 认证与连接（若 9443 直接暴露，同时验证部署边界 TLS）、数据库持久化、策略和事件链路；首次配置阶段不得把健康探针成功误报为业务功能可用。

@@ -78,8 +78,9 @@ type Options struct {
 	PolicySigner       *identity.PolicySigner
 	InstallerAgentPort int
 	InstallerGRPCPort  int
-	// InstallerGRPCTLS mirrors backend.grpc_tls.enabled so generated install
-	// scripts request TLS only when the Agent gRPC listener actually serves it.
+	// InstallerGRPCTLS reports that Agents must use TLS for the gRPC control
+	// stream: either the backend listener serves TLS, or a load balancer in
+	// front of it terminates TLS (installer.external_grpc_tls).
 	InstallerGRPCTLS   bool
 	LoginMaxFailures   int
 	LoginFailureWindow time.Duration

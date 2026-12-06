@@ -20,7 +20,7 @@
 bash scripts/deploy-local.sh
 ```
 
-脚本使用 Compose 项目名 `axivow`（可用 `--project` 覆盖），因此命名卷为 `axivow_pgdata`、`axivow_release_uploads` 等；手动执行 `docker compose` 时请显式加 `-p axivow`，否则项目名会取目录名 `docker`，卷和容器名都会不同。
+脚本使用 Compose 项目名 `axivow`（可用 `--project` 覆盖），因此命名卷为 `axivow_pgdata`、`axivow_release_uploads` 等；手动执行 `docker compose` 时请显式加 `-p axivow`，否则项目名会取目录名 `docker`，卷名都会不同。容器名固定为 `axivow-frontend`、`axivow-backend`、`axivow-worker`、`axivow-postgres`（Gateway 为 `axivow-gateway`），便于在 Docker Desktop 中识别；固定名称意味着同一宿主机只能运行一个 Axivow Compose 项目。
 
 默认部署会自动同步仓库根目录 `agent-releases/`（`package-agent.sh` 的默认输出）
 中的最新本地构建，并合并到部署制品目录；部署目录没有任何制品且本机具备 Go 工具链时，
@@ -56,6 +56,26 @@ bash scripts/package-agent-bundle.sh <version>
 # 部署时导入并校验
 bash scripts/deploy-local.sh --agent-bundle configs/agent-releases/axivow-agent-releases-<version>.tar.gz
 ```
+
+### 前置代理终止 TLS（CLB / NGINX）
+
+证书由 CLB 或前置代理管理，Axivow 不保存证书或私钥。代理把 HTTPS 443 回源到
+Compose 的 80，并把 gRPC 9443 以 TLS 对外、以明文回源时，使用：
+
+```bash
+bash scripts/deploy-local.sh --grpc-tls --secure-cookies
+```
+
+- `--grpc-tls` 只声明“Agent 经代理使用 TLS”：后端 gRPC 监听保持明文，安装脚本
+  会为 Agent 生成 `grpc_tls.enabled: true`，不要求 ECS 侧配置证书。
+- `--secure-cookies` 设置 `session.cookies_secure: true`，让会话 Cookie 只在
+  HTTPS 下回传；纯 HTTP 本地访问不要启用，否则无法保持登录。
+- 两个参数会生成 `deployments/docker/backend.runtime.yaml` 与
+  `compose.runtime.yaml`（均不入库），只读的 `backend.yaml` 不会被修改。不带
+  这两个参数重新部署会删除生成物并恢复默认明文配置。
+- 代理证书必须覆盖 Agent 实际连接的域名；gRPC 监听应采用“TLS 终止后明文转发”。
+  如果代理只做 TCP 透传，则 ECS 侧必须自行提供证书并设置 `grpc_tls`，当前部署
+  脚本不生成证书。
 
 停止：
 
@@ -192,6 +212,7 @@ curl -fsSL http://<控制台地址>/api/v1/install/agent.sh | sudo sh -s -- --in
 - `postgres` 是第三方组件，使用其原生 `POSTGRES_PASSWORD_FILE` 引导（读同一 secret 文件）。
 - 真实 secret 文件不入库；仓库只提交 `*.example`。
 - `secrets/` 以只读方式挂载：`secrets/policy-signing-key.pem`（ed25519 私钥 PEM）必须在首次启动前预置，进程无法在只读目录中自动生成；缺失会导致 API 启动失败。
+- 全局模型配置默认可在控制台「系统设置 → AI 模型」编辑：`backend.yaml` 的 `models_file` 指向命名卷 `models_config`（容器内 `/var/lib/axivow/models/models.yaml`），镜像首次挂载时预置合法的空配置，控制台保存的新 revision 会原子替换该文件，API/Worker 按内容哈希热加载。控制台添加供应商时生成的 API Key 文件也保存在该卷的 `secrets/` 子目录（0600）；备份此卷，删除后会丢失模型配置与凭据。
 - 端口边界：`web` 发布 80；`api` 的 8080 只在内网由 NGINX 反代（管理 API、Agent 注册与 Skill 上传同源）；`api` 发布 9443 作为 Agent gRPC 入口，使用每 Agent Bearer 令牌认证。如 9443 直接对端点暴露，须由部署边界终止 TLS。
 
 ## Gateway（可选，独立 compose 文件）
@@ -220,7 +241,7 @@ docker compose -p axivow -f deployments/docker/compose.yaml \
 ## 生产加固、备份与升级
 
 - **生产加固**：叠加 `compose.production.yaml`，为 api/worker 启用 `no-new-privileges` 并丢弃 capabilities，为 web 启用 `no-new-privileges`，并统一日志轮转；不改变端口、卷与 Axivow 配置。容器运行边界仍需在目标主机验收。
-- **备份**：`bash scripts/backup-control-plane.sh --project axivow` 导出 PostgreSQL 自定义格式 dump 到 `out/backups/`（0600，附 SHA-256）。`deployments/docker/secrets/` 与命名卷 `axivow_install_state` 不在 dump 内，需要单独备份。
+- **备份**：`bash scripts/backup-control-plane.sh --project axivow` 导出 PostgreSQL 自定义格式 dump 到 `out/backups/`（0600，附 SHA-256）。`deployments/docker/secrets/` 与命名卷 `axivow_install_state`、`axivow_models_config` 不在 dump 内，需要单独备份。
 - **恢复**：`bash scripts/restore-control-plane.sh --project axivow --file <dump> --yes` 会停止 api/worker/web，`pg_restore --clean` 后重新启动并检查健康。
 - **升级**：`bash scripts/upgrade-control-plane.sh --project axivow`（默认 `--build`；使用镜像仓库时加 `--pull`）先备份，再重建/拉取并重启，最后检查服务状态。
 - **镜像 digest**：第三方镜像与 `axivow/backend` 的 digest 锁定需在发布流水线完成；发布镜像必须提供可复现的 `image@sha256:` 引用。

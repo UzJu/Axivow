@@ -476,9 +476,10 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		// 管理与 Agent API 共用同一监听，安装器不再需要独立的 Agent 端口。
 		InstallerAgentPort: 0,
 		InstallerGRPCPort:  portOf(cfg.GRPCAddr),
-		// 安装脚本按真实监听配置决定是否生成 grpc_tls，避免后端未启用 TLS
-		// 时安装出永远连不上的 Agent。
-		InstallerGRPCTLS:    cfg.GRPCTLS.Enabled,
+		// 安装脚本按真实对外链路决定是否生成 grpc_tls：后端自身启用 TLS，
+		// 或证书在 CLB/反向代理终止（external_grpc_tls）时，Agent 都必须
+		// 使用 TLS；否则生成明文配置，避免安装出永远连不上的 Agent。
+		InstallerGRPCTLS:    cfg.GRPCTLS.Enabled || cfg.Installer.ExternalGRPCTLS,
 		LoginMaxFailures:    cfg.Auth.LoginMaxFailures,
 		LoginFailureWindow:  cfg.Auth.LoginFailureWindow.D(),
 		LoginLockDuration:   cfg.Auth.LoginLockDuration.D(),
