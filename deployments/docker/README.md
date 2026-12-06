@@ -2,6 +2,8 @@
 
 本目录提供 Control Plane 的本地 Compose 部署定义：`web`（静态控制台 + NGINX）、`api`（Backend API 与 Agent gRPC）、`worker`（异步评估/审计/保留期等任务，与 api 共用镜像、切换入口）、`postgres`（PostgreSQL 18）。Gateway 是可选能力，通过独立的 `compose.gateway.yaml` 叠加启动；Sandbox Manager/Worker/Egress Gateway 是独立隔离主机上的进程，不在本 Compose 中。
 
+生产部署的完整步骤（含 `--secure-cookies`、探针签名与 macOS 完全磁盘访问授权）见 [生产部署手册](../../docs/operations/production-deployment.md)。
+
 ## 端口
 
 | 服务 | 宿主机端口 | 说明 |
