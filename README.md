@@ -217,6 +217,7 @@ Axivow/
 | 文档 | 内容 |
 | --- | --- |
 | [产品功能展示](docs/product/axivow-product-guide.md) | 带 2026-12 真实控制台截图的页面级功能展示 |
+| [管理员操作手册](docs/product/axivow-admin-guide.md) | 按任务组织的控制台操作、端点接入、检测处置、Gateway 与日常巡检 |
 | [产品文档索引](docs/product/README.md) | 产品规划、首阶段范围、市场调研与交互规范 |
 | [产品规划](docs/product/product-roadmap.md) | 路线图与阶段目标 |
 | [性能报告](docs/product/axivow-performance-report.md) | 容量压测与 24h soak 结果 |
