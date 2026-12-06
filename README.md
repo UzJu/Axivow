@@ -298,6 +298,27 @@ Gateway 需要从 Backend 拉取签名 Bundle。检查 `deployments/docker/secre
 
 </details>
 
+## 技术栈
+
+### 前端（Console）
+- React 19 + TypeScript
+- Ant Design Pro 6 / Umi Max 4（`@umijs/max`）
+- Ant Design 6 + ProComponents 3 + Ant Design X 2
+- TanStack Query 5
+- Tailwind CSS 4
+- React Bits（GridScan 视觉组件，源码移植，见 [THIRD_PARTY_NOTICES](frontend/THIRD_PARTY_NOTICES.md)）
+- d3、@xyflow/react、@ant-design/plots（图表、关系图与拓扑）
+- Biome、Vitest、Playwright（Lint、单元与端到端测试）
+
+### 后端与数据
+- Go 1.26.10：gRPC/Protobuf、pgx/v5、goose、tree-sitter
+- PostgreSQL 18
+- Docker Engine + Compose v2
+- Nginx Unprivileged（Console 静态资源与反向代理）
+
+### 端点 Agent
+- Go 原生服务（macOS / Windows / Linux）
+
 ## 许可证
 
 [MIT](LICENSE) © 2026 Axivow
