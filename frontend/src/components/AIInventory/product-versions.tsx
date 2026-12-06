@@ -30,6 +30,11 @@ const sourceLabels: Record<string, string> = {
   'unverified-claude-native-layout': 'Claude 安装目录，身份未验证',
   'claude-signed-pe': 'Anthropic 签名的 Claude 可执行文件',
   'adapter-install-discovery': '适配器安装发现',
+  'agy-version': 'Antigravity CLI 版本命令',
+  'desktop-version-file': '桌面端版本文件',
+  'info-plist': 'macOS Info.plist',
+  'uninstall-registry': 'Windows 卸载注册表',
+  'package.json': 'package.json 清单',
 };
 
 const channelStatus: Record<ChannelVersion['status'], string> = {
@@ -292,7 +297,12 @@ export function ProductVersions({
         pagination={{ pageSize: 10 }}
         columns={[
           { title: '产品', render: (_, row) => productName(row.agent_product) },
-          { title: '分发方式', dataIndex: 'distribution' },
+          {
+            title: '分发方式',
+            dataIndex: 'distribution',
+            render: (value) =>
+              value ? installationSurfaceLabel(value) : '未知',
+          },
           {
             title: '渠道',
             render: (_, row) =>

@@ -14,6 +14,7 @@ import {
   isInstallationSurface,
   productName,
   scopeLabel,
+  scopeReasonLabel,
 } from './model';
 
 function asset(overrides: Partial<EndpointAsset>): EndpointAsset {
@@ -332,5 +333,81 @@ describe('antigravity & multi-surface support', () => {
         path: 'C:/Users/demo/AppData/Local/Programs/antigravity/Antigravity.exe',
       },
     ]);
+  });
+
+  it('consumes products[].installations from backend inventory summary', () => {
+    const groups = groupAgents(
+      [
+        asset({
+          asset_id: 'agy-skill',
+          asset_type: 'skill',
+          name: 'pptx',
+          agent_product: 'antigravity',
+          source_path: 'C:/Users/demo/.gemini/antigravity-cli/skills/pptx/SKILL.md',
+          metadata: {},
+        }),
+      ],
+      [],
+      [
+        {
+          agent_product: 'antigravity',
+          product_version: '1.5.25',
+          asset_count: 3,
+          coverage_count: 0,
+          installations: [
+            {
+              surface: 'cli',
+              version: '1.5.25',
+              install_path: 'C:/Users/demo/AppData/Local/agy/bin/agy.exe',
+            },
+            {
+              surface: 'desktop',
+              version: '44.9.1',
+              install_path:
+                'C:/Users/demo/AppData/Local/Programs/antigravity/Antigravity.exe',
+            },
+          ],
+        },
+      ],
+    );
+    const agy = groups.find((g) => g.id === 'antigravity');
+    if (!agy) throw new Error('expected antigravity group');
+    expect(groupInstallState(agy)).toBe('installed');
+    expect(groupInstallationSurfaces(agy)).toEqual([
+      { key: 'desktop', label: '桌面', count: 1 },
+      { key: 'cli', label: 'CLI', count: 1 },
+    ]);
+    expect(groupSurfaceVersions(agy)).toEqual([
+      {
+        surface: 'cli',
+        surfaceLabel: 'CLI',
+        version: '1.5.25',
+        path: 'C:/Users/demo/AppData/Local/agy/bin/agy.exe',
+      },
+      {
+        surface: 'desktop',
+        surfaceLabel: '桌面',
+        version: '44.9.1',
+        path: 'C:/Users/demo/AppData/Local/Programs/antigravity/Antigravity.exe',
+      },
+    ]);
+  });
+
+  it('maps all antigravity/dsh scopes and scope reason codes', () => {
+    expect(scopeLabel('antigravity-surface:cli:C:/agy')).toBe(
+      'Antigravity 运行表面',
+    );
+    expect(scopeLabel('antigravity-project:workspace:C:/repo')).toBe(
+      'Antigravity 项目',
+    );
+    expect(scopeLabel('deepseek-harness-profiles:C:/dsh')).toBe(
+      'DeepSeek Harness 配置档案',
+    );
+    expect(scopeLabel('deepseek-harness-runtime:inst1')).toBe(
+      'DeepSeek Harness 运行时',
+    );
+    expect(scopeReasonLabel('invalid_asset_text')).toBe(
+      '部分资产文本含非法字符',
+    );
   });
 });
