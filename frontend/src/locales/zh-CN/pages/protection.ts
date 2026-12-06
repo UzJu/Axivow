@@ -924,6 +924,8 @@ export default {
   'pages.protection.runtime.execution.shadowCanBlock': '关闭，可参与阻断',
   'pages.protection.runtime.execution.shadowDescription':
     '影子模式会照常记录模型结论，但结果不具备可执行性；同步阻断、失败关闭与 会话风险阻断都不会改变真实动作。灰度只决定哪些事件进入同步模型调用。',
+  'pages.protection.runtime.execution.shadowHelp':
+    '影子模式是执行语义开关，与同步/异步无关：开启后同步与异步研判都会照常记录结论，但任何结论都不会改变真实动作。',
   'pages.protection.runtime.execution.shadowLabel': '影子模式',
   'pages.protection.runtime.execution.shadowOff': '实际执行',
   'pages.protection.runtime.execution.shadowOn': '影子开启',

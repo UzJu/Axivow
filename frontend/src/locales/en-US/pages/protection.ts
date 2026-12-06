@@ -1025,6 +1025,8 @@ export default {
     'Off, can participate in blocking',
   'pages.protection.runtime.execution.shadowDescription':
     'Shadow mode still records model conclusions, but results are not actionable; sync blocking, fail closed, and session risk blocking do not change real actions. Canary only decides which events enter synchronous model calls.',
+  'pages.protection.runtime.execution.shadowHelp':
+    'Shadow mode is an execution-semantics switch, independent of sync or async: when on, both sync and async judgments still record conclusions, but no conclusion changes real actions.',
   'pages.protection.runtime.execution.shadowLabel': 'Shadow mode',
   'pages.protection.runtime.execution.shadowOff': 'Enforce',
   'pages.protection.runtime.execution.shadowOn': 'Shadow on',
