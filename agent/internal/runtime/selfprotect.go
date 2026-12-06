@@ -313,7 +313,9 @@ func bashTamperReason(command, cwd string) string {
 	if reason := axivowTamperReason(lower); reason != "" {
 		return reason
 	}
-	if !hasAny(lower, "rm ", "rm -", "rmdir", "mv ", "sed -i", "perl -pi", "truncate", ">", ">>", "chmod", "chown", "delete", "launchctl", "systemctl", "uninstall", "purge", "jq ", "tee ") {
+	destructive := hasDestructiveShellAction(lower)
+	claudeWrite := redirectsToClaudeSettings(lower)
+	if !destructive && !claudeWrite {
 		return ""
 	}
 	if hasAny(lower, ".claude/settings", "settings.local.json") {
@@ -321,24 +323,84 @@ func bashTamperReason(command, cwd string) string {
 		// entries. The ConfigChange hook is the second line of defense.
 		return "attempted to modify Claude Code settings and remove the Axivow Security hook"
 	}
-	if strings.Contains(lower, ".claude") &&
-		hasAny(lower, "rm ", "rm -", "rmdir", "mv ", "sed -i", "perl -pi", "truncate", ">", ">>", "delete") {
+	if destructive && strings.Contains(lower, ".claude") &&
+		hasAny(lower, "rm ", "rm -", "rmdir", "mv ", "sed -i", "perl -pi", "truncate", "delete") {
 		return "attempted to delete Claude Code configuration and remove the Axivow Security hook"
 	}
 	return ""
 }
 
 // axivowTamperReason 识别针对 Axivow 自有文件/服务/进程的破坏性命令。读取
-// （cat/grep 等）不带破坏性动词，不会被命中。多个产品共用，避免只有 Claude
-// Code 下的 Agent 受保护。
+// （cat/grep/launchctl print 等）不带破坏性动作或指向自有路径的写重定向，
+// 不会被命中。多个产品共用，避免只有 Claude Code 下的 Agent 受保护。
 func axivowTamperReason(lower string) string {
-	if !hasAny(lower, "rm ", "rm -", "rmdir", "mv ", "sed -i", "perl -pi", "truncate", ">", ">>", "chmod", "chown", "delete", "launchctl", "systemctl", "uninstall", "purge", "jq ", "tee ") {
+	if !mentionsAxivow(lower) {
 		return ""
 	}
-	if hasAny(lower, "/.axivow", "\\.axivow", "~/.axivow", "axivow-mods", "/opt/axivow", "/etc/axivow", "com.axivow", "axivow-agent", "@axivow") {
+	if hasDestructiveShellAction(lower) || redirectsToAxivow(lower) {
 		return "attempted to modify or remove Axivow Security files, plugin, or service"
 	}
 	return ""
+}
+
+var axivowPathMarkers = []string{
+	"/.axivow", "\\.axivow", "~/.axivow", "axivow-mods", "/opt/axivow",
+	"/etc/axivow", "com.axivow", "axivow-agent", "@axivow",
+}
+
+func mentionsAxivow(value string) bool {
+	return hasAny(value, axivowPathMarkers...)
+}
+
+// shellRedirectRE 匹配写重定向目标（含 fd 前缀与追加）。只把目标指向受保护
+// 路径的重定向当作篡改，`2>/dev/null`、`2>&1` 等排查常用写法不再命中。
+var shellRedirectRE = regexp.MustCompile(`(?:[0-9]?>{1,2}|&>)\s*("[^"]*"|'[^']*'|[^\s;&|]+)`)
+
+func shellRedirectTargets(command string) []string {
+	var targets []string
+	for _, match := range shellRedirectRE.FindAllStringSubmatch(command, -1) {
+		if len(match) < 2 {
+			continue
+		}
+		target := strings.Trim(strings.TrimSpace(match[1]), `"'`)
+		if target == "" || target == "/dev/null" || target == "&1" || target == "&2" {
+			continue
+		}
+		targets = append(targets, target)
+	}
+	return targets
+}
+
+func redirectsToAxivow(lower string) bool {
+	for _, target := range shellRedirectTargets(lower) {
+		if mentionsAxivow(target) {
+			return true
+		}
+	}
+	return false
+}
+
+func redirectsToClaudeSettings(lower string) bool {
+	for _, target := range shellRedirectTargets(lower) {
+		if hasAny(target, ".claude/settings", "settings.local.json") {
+			return true
+		}
+	}
+	return false
+}
+
+// hasDestructiveShellAction 识别明确会删除、改写或停用文件的命令动作。
+// 重定向与只读的服务查询（launchctl print、systemctl status）不在此列，
+// 由调用方按目标路径单独判断。
+func hasDestructiveShellAction(lower string) bool {
+	if hasAny(lower, "rm ", "rm -", "rmdir", "mv ", "sed -i", "perl -pi", "truncate", "chmod", "chown", "delete", "uninstall", "purge", "tee ") {
+		return true
+	}
+	return hasAny(lower,
+		"launchctl bootout", "launchctl unload", "launchctl remove",
+		"launchctl stop", "launchctl kill", "launchctl disable",
+		"systemctl stop", "systemctl disable", "systemctl mask", "systemctl kill",
+	)
 }
 
 func settingsWouldLoseAxivow(path, content, cwd string) bool {

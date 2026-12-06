@@ -109,6 +109,62 @@ func TestSelfProtectionDecision(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "bash inspects axivow files with stderr redirect",
+			e: event("Bash", map[string]any{
+				"command": `ls -la /opt/axivow /etc/axivow ~/.axivow 2>/dev/null; file /opt/axivow/axivow-agent`,
+			}),
+			want: false,
+		},
+		{
+			name: "bash codesigns axivow binary",
+			e: event("Bash", map[string]any{
+				"command": `codesign -dv --verbose=4 /opt/axivow/axivow-agent 2>/dev/null`,
+			}),
+			want: false,
+		},
+		{
+			name: "bash prints axivow service state",
+			e: event("Bash", map[string]any{
+				"command": `sudo launchctl print system/com.axivow.agent`,
+			}),
+			want: false,
+		},
+		{
+			name: "bash reads claude settings with stderr redirect",
+			e: event("Bash", map[string]any{
+				"command": `grep -n axivow ~/.claude/settings.json 2>/dev/null`,
+			}),
+			want: false,
+		},
+		{
+			name: "bash filters axivow state with jq",
+			e: event("Bash", map[string]any{
+				"command": `cat ~/.axivow/helper.json 2>/dev/null | jq .`,
+			}),
+			want: false,
+		},
+		{
+			name: "bash redirects output into axivow binary",
+			e: event("Bash", map[string]any{
+				"command": `echo tampered > /opt/axivow/axivow-agent`,
+			}),
+			want: true,
+		},
+		{
+			name: "bash redirects stderr into axivow config",
+			e: event("Bash", map[string]any{
+				"command": `probe 2> /etc/axivow/agent.yaml`,
+			}),
+			want: true,
+		},
+		{
+			name: "bash overwrites claude settings",
+			e: event("Bash", map[string]any{
+				"command": `echo '{}' > ~/.claude/settings.json`,
+			}),
+			want: true,
+		},
+		{
 			name: "bash normal command",
 			e: event("Bash", map[string]any{
 				"command": "echo hello",
