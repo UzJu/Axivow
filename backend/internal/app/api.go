@@ -256,18 +256,8 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		Store:           store,
 		Models:          func() (judgment.Model, error) { return modelManager.Current() },
 		EmbeddingSource: embeddingSource(modelManager),
-		Config: judgment.Config{
-			ProfileID:                   cfg.RuntimeJudgment.ProfileID,
-			DataPolicy:                  judgment.DataPolicy(cfg.RuntimeJudgment.DataPolicy),
-			MaxEvents:                   cfg.RuntimeJudgment.MaxEvents,
-			MaxInputTokens:              cfg.RuntimeJudgment.MaxInputTokens,
-			Shadow:                      cfg.RuntimeJudgment.Shadow,
-			SessionMemoryEnabled:        cfg.RuntimeJudgment.SessionMemory.Enabled,
-			RecentWindowEvents:          cfg.RuntimeJudgment.SessionMemory.RecentWindowEvents,
-			RelevanceLimit:              cfg.RuntimeJudgment.SessionMemory.RelevanceLimit,
-			SessionMemoryMaxInputTokens: cfg.RuntimeJudgment.SessionMemory.MaxInputTokens,
-		},
-		Logger: logger,
+		Config:          judgmentConfigFrom(cfg),
+		Logger:          logger,
 	}
 	gwSecret, _ := os.ReadFile(cfg.PolicySigning.KeyPath)
 	if len(gwSecret) == 0 {
@@ -975,17 +965,7 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 	// control plane and no restart is needed after a toggle.
 	judgmentWorker := jobs.NewJudgmentWorker(logger, store, func() (judgment.Model, error) {
 		return models.Current()
-	}, judgment.Config{
-		ProfileID:                   cfg.RuntimeJudgment.ProfileID,
-		DataPolicy:                  judgment.DataPolicy(cfg.RuntimeJudgment.DataPolicy),
-		MaxEvents:                   cfg.RuntimeJudgment.MaxEvents,
-		MaxInputTokens:              cfg.RuntimeJudgment.MaxInputTokens,
-		Shadow:                      cfg.RuntimeJudgment.Shadow,
-		SessionMemoryEnabled:        cfg.RuntimeJudgment.SessionMemory.Enabled,
-		RecentWindowEvents:          cfg.RuntimeJudgment.SessionMemory.RecentWindowEvents,
-		RelevanceLimit:              cfg.RuntimeJudgment.SessionMemory.RelevanceLimit,
-		SessionMemoryMaxInputTokens: cfg.RuntimeJudgment.SessionMemory.MaxInputTokens,
-	}, time.Duration(cfg.RuntimeJudgment.IntervalSeconds)*time.Second).WithEmbeddingSource(embeddingSource(models)).WithConcurrency(2)
+	}, judgmentConfigFrom(cfg), time.Duration(cfg.RuntimeJudgment.IntervalSeconds)*time.Second).WithEmbeddingSource(embeddingSource(models)).WithConcurrency(2)
 	go func() {
 		if err := judgmentWorker.Run(ctx); err != nil && ctx.Err() == nil {
 			logger.Error("研判 Worker 退出", "error", err)

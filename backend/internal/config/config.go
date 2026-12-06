@@ -106,6 +106,12 @@ type JudgmentConfig struct {
 	// session memory snapshot. Disabled by default; enable after shadow
 	// validation. Alert adjudication keeps the event-window path.
 	SessionMemory SessionMemoryConfig `yaml:"session_memory"`
+	// EconomyProfileID is used only when a session's rolling detection budget
+	// is exhausted. Empty keeps the primary profile and stops at the hard cap.
+	EconomyProfileID string `yaml:"economy_profile_id"`
+	// IncrementalDisabled is the deployment rollback switch for stateful delta
+	// passes. It does not change the rolling budget behavior.
+	IncrementalDisabled bool `yaml:"incremental_disabled"`
 }
 
 // SessionMemoryConfig bounds the memory context used by continuous session
