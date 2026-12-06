@@ -946,10 +946,6 @@ export default {
     'SSO, webhooks, messaging channels, detection engines, and third-party integrations are not available yet; local accounts, roles, and built-in detectors are available now.',
   'pages.planned.integrations.usersRoles': 'Users and roles',
   'pages.planned.integrations.sensitiveData': 'Sensitive data protection',
-  'pages.planned.retention.title': 'Data and retention',
-  'pages.planned.retention.description':
-    'Retention, export, and deletion policies for events, Skill content, and audit data are not available yet; audit logs are already searchable.',
-  'pages.planned.retention.auditLog': 'Audit log',
 
   'component.userMenu.changePassword': 'Change password',
   'component.userMenu.logout': 'Sign out',

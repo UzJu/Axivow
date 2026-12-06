@@ -881,10 +881,6 @@ export default {
     'SSO、Webhook、消息渠道、检测引擎与第三方集成尚未开放；当前本地账号、角色与内置检测器已可用。',
   'pages.planned.integrations.usersRoles': '用户与角色',
   'pages.planned.integrations.sensitiveData': '敏感信息防护',
-  'pages.planned.retention.title': '数据与留存',
-  'pages.planned.retention.description':
-    '事件、Skill 内容与审计数据的保留、导出和删除策略尚未开放；审计日志已可查询。',
-  'pages.planned.retention.auditLog': '审计日志',
 
   'component.userMenu.changePassword': '修改密码',
   'component.userMenu.logout': '退出登录',

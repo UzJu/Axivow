@@ -138,26 +138,6 @@ const entries: Record<string, PlannedEntry> = {
       },
     ],
   },
-  '/system/retention': {
-    title: {
-      id: 'pages.planned.retention.title',
-      defaultMessage: '数据与留存',
-    },
-    description: {
-      id: 'pages.planned.retention.description',
-      defaultMessage:
-        '事件、Skill 内容与审计数据的保留、导出和删除策略尚未开放；审计日志已可查询。',
-    },
-    available: [
-      {
-        label: {
-          id: 'pages.planned.retention.auditLog',
-          defaultMessage: '审计日志',
-        },
-        to: '/system/audit',
-      },
-    ],
-  },
 };
 
 export default function PlannedPage() {
