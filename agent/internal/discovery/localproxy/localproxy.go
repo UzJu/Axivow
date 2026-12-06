@@ -12,12 +12,31 @@ import (
 	"strings"
 )
 
-// AppClaude 是 Claude Code 在 CC Switch 中的应用标识。
-const AppClaude = "claude"
-
-// AppClaudeDesktop 是 Claude Desktop 在 CC Switch 中的应用标识。它与 Claude
-// Code 共用同一个代理监听端口，客户端端点路径为 /claude-desktop。
-const AppClaudeDesktop = "claude-desktop"
+// CC Switch 的 app_type。解析器对所有应用一视同仁；调用方按应用决定资产
+// 归属的产品。
+const (
+	// AppClaude 是 Claude Code 在 CC Switch 中的应用标识。
+	AppClaude = "claude"
+	// AppClaudeDesktop 是 Claude Desktop 的应用标识。它与 Claude Code 共用
+	// 代理监听端口，客户端端点路径为 /claude-desktop。
+	AppClaudeDesktop = "claude-desktop"
+	AppCodex         = "codex"
+	AppGemini        = "gemini"
+	AppGrokBuild     = "grokbuild"
+	AppHermes        = "hermes"
+	AppOpenClaw      = "openclaw"
+	AppOpenCode      = "opencode"
+	AppWorkBuddy     = "workbuddy"
+	AppDeepSeekDSH   = "dsh"
+	AppPi            = "pi"
+	AppMiniMaxCode   = "mcode"
+	AppKimiCode      = "kimi"
+	AppAntigravity   = "agy"
+	AppOhMyPi        = "omp"
+	AppCopilot       = "copilot"
+	AppCodeBuddy     = "codebuddy"
+	AppZCode         = "zcode"
+)
 
 // Mode 是本机代理对某个应用的运行模式。
 type Mode string
@@ -60,9 +79,12 @@ type Route struct {
 	InUse            bool
 	Configured       bool
 	Models           []string
-	ProxyEnabled     bool
-	SourcePath       string
-	Provenance       []string
+	// UpstreamField 记录真实上游来自 settings_config 的哪个字段，例如
+	// env.ANTHROPIC_BASE_URL；仅用于证据元数据，不含字段值以外的配置内容。
+	UpstreamField string
+	ProxyEnabled  bool
+	SourcePath    string
+	Provenance    []string
 }
 
 // Active 表示该路由当前确实承载应用流量且经过本地代理。只有 Active 路由参与
@@ -91,6 +113,26 @@ func (r Route) MatchesEndpoint(endpoint string) bool {
 		return false
 	}
 	return sameEndpoint(r.Endpoint, endpoint)
+}
+
+// MatchesEndpointHost 只比较 scheme、主机与端口，忽略路径。用于没有多个
+// 应用共享同一端口的场景（例如 Codex 的 config.toml base_url 路径由客户端
+// 决定），避免因客户端拼接路径差异漏掉回环端点替换。
+func (r Route) MatchesEndpointHost(endpoint string) bool {
+	if !r.Active() {
+		return false
+	}
+	ua, ok := parseBase(r.Endpoint)
+	if !ok {
+		return false
+	}
+	ub, ok := parseBase(endpoint)
+	if !ok {
+		return false
+	}
+	return ua.scheme == ub.scheme &&
+		canonicalHost(ua.host) == canonicalHost(ub.host) &&
+		ua.port == ub.port
 }
 
 // Coverage 描述代理配置的读取覆盖情况。产品未安装不算缺口（Complete 为 true）；
