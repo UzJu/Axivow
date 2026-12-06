@@ -32,6 +32,16 @@ fi
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # 发布制品必须使用 go.mod 声明的工具链，避免本机更新的 Go 抬高 macOS 最低版本。
 export GOTOOLCHAIN=go1.26.10
+# 中国大陆网络通常无法直连 proxy.golang.org。仅在调用方没有显式设置（环境变量
+# 与 go env 都是默认值）时切换到带 | 回退的代理链：任意错误都会尝试下一个源，
+# 海外环境仍可回退到官方代理。
+if [ -z "${GOPROXY:-}" ]; then
+  case "$(go env GOPROXY 2>/dev/null || true)" in
+    ""|"https://proxy.golang.org,direct"|"https://proxy.golang.org")
+      export GOPROXY="https://goproxy.cn|https://mirrors.aliyun.com/goproxy/|https://proxy.golang.org|direct"
+      ;;
+  esac
+fi
 VERSION="${1:-$(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo 0.1.0)}"
 OUT_DIR="${AXIVOW_RELEASE_DIR:-$ROOT/agent-releases}"
 SIGNING_IDENTITY="${AXIVOW_SIGNING_IDENTITY:-local-unsigned}"

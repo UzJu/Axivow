@@ -11,7 +11,7 @@
 
 ## Agent 打包与发布
 
-- `package-agent.sh [version]`：交叉构建 darwin/amd64、darwin/arm64、linux/amd64、linux/arm64、windows/amd64 制品，写入仓库根目录 `agent-releases/release-index.yaml`（`deploy-local.sh` 默认同步该目录）。固定 `GOTOOLCHAIN=go1.26.10`；需要 Go 工具链、`zip`、`tar`、`shasum`（优先）或 `sha256sum`（回退）、`awk` 和 `python3`（PyYAML）。设置 `AXIVOW_RELEASE_SIGNING_KEY`（PEM 私钥）时用 `openssl` 生成 detached 签名；`AXIVOW_TARGETS`、`AXIVOW_RELEASE_DIR` 可覆盖目标与输出目录。
+- `package-agent.sh [version]`：交叉构建 darwin/amd64、darwin/arm64、linux/amd64、linux/arm64、windows/amd64 制品，写入仓库根目录 `agent-releases/release-index.yaml`（`deploy-local.sh` 默认同步该目录）。固定 `GOTOOLCHAIN=go1.26.10`；未显式配置 `GOPROXY` 时使用 `goproxy.cn → 阿里云 goproxy → 官方代理` 的回退链；需要 Go 工具链、`zip`、`tar`、`shasum`（优先）或 `sha256sum`（回退）、`awk` 和 `python3`（PyYAML）。设置 `AXIVOW_RELEASE_SIGNING_KEY`（PEM 私钥）时用 `openssl` 生成 detached 签名；`AXIVOW_TARGETS`、`AXIVOW_RELEASE_DIR` 可覆盖目标与输出目录。
 - `package-agent-bundle.sh [version] [out_dir]`：调用 `package-agent.sh` 构建全平台制品并打包为 `axivow-agent-releases-<version>.tar.gz`（附 `.sha256`），供 `deploy-local.sh --agent-bundle` 导入或控制台上传。需要 Go 工具链、`tar`、`shasum`、`python3`（PyYAML）。示例：`bash scripts/package-agent-bundle.sh 1.0.0`。
 
 ## 验证与演练
