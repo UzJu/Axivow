@@ -6,8 +6,9 @@ import (
 	"strings"
 )
 
-// ccLiveApp 是 live-state.json 中单个应用（claude / claude-desktop）的解析结果。
-// 两个应用共用代理进程，但各自维护模式、attached、主路由与 stack。
+// ccLiveApp 是 live-state.json 中单个应用（claude、claude-desktop、codex、
+// gemini 等）的解析结果。应用共用代理进程，但各自维护模式、attached、主路由
+// 与 stack。
 type ccLiveApp struct {
 	mode       Mode
 	attached   bool
@@ -15,11 +16,27 @@ type ccLiveApp struct {
 	stack      *ccStack
 }
 
-// ccLiveState 是 live-state.json 中 Claude Code 与 Claude Desktop 两个应用的
-// 解析结果。其余应用与字段（尤其 contract）一律忽略。
+// ccLiveState 是 live-state.json 中全部应用的解析结果。未出现的应用按直连
+// 处理；contract 等其他字段一律忽略。
 type ccLiveState struct {
-	claude  ccLiveApp
-	desktop ccLiveApp
+	apps map[string]ccLiveApp
+}
+
+// app 返回指定应用的状态；live-state 未记录的应用视为直连且 attached=true。
+func (s ccLiveState) app(name string) ccLiveApp {
+	if a, ok := s.apps[name]; ok {
+		return a
+	}
+	return ccLiveApp{mode: ModeDirect, attached: true}
+}
+
+// names 返回 live-state 中出现过的应用名称。
+func (s ccLiveState) names() []string {
+	names := make([]string, 0, len(s.apps))
+	for name := range s.apps {
+		names = append(names, name)
+	}
+	return names
 }
 
 type ccStack struct {
@@ -49,18 +66,19 @@ func readCCLiveState(path string) (ccLiveState, bool, error) {
 		return ccLiveState{}, true, err
 	}
 	var doc struct {
-		Apps struct {
-			Claude        ccLiveAppDoc `json:"claude"`
-			ClaudeDesktop ccLiveAppDoc `json:"claude-desktop"`
-		} `json:"apps"`
+		Apps map[string]ccLiveAppDoc `json:"apps"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return ccLiveState{}, true, err
 	}
-	return ccLiveState{
-		claude:  ccLiveAppFromDoc(doc.Apps.Claude),
-		desktop: ccLiveAppFromDoc(doc.Apps.ClaudeDesktop),
-	}, true, nil
+	apps := make(map[string]ccLiveApp, len(doc.Apps))
+	for name, appDoc := range doc.Apps {
+		if name = strings.TrimSpace(name); name == "" {
+			continue
+		}
+		apps[name] = ccLiveAppFromDoc(appDoc)
+	}
+	return ccLiveState{apps: apps}, true, nil
 }
 
 // ccLiveAppFromDoc 归一化单个应用的状态：attached 缺省为 true（与 CC Switch
@@ -83,15 +101,16 @@ func ccLiveAppFromDoc(doc ccLiveAppDoc) ccLiveApp {
 	return app
 }
 
-// ccSettings 是 settings.json 中与路由解析相关的设备设置。
+// ccSettings 是 settings.json 中与路由解析相关的设备设置。currentProviders
+// 以应用名（claude、codex 等）为键，值来自 currentProvider<App> 字段。
 type ccSettings struct {
-	proxyClientHost              string
-	currentProviderClaude        string
-	currentProviderClaudeDesktop string
+	proxyClientHost  string
+	currentProviders map[string]string
 }
 
 // readCCSettings 读取 settings.json。present 表示文件存在；解析失败只使
-// 主机覆盖与直连供应商不可用，调用方据此降级但仍可继续。
+// 主机覆盖与直连供应商不可用，调用方据此降级但仍可继续。只读取
+// proxyClientHost 与 currentProvider* 字段，其余设置（含凭据）不进入结构体。
 func readCCSettings(path string) (ccSettings, bool, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -100,19 +119,52 @@ func readCCSettings(path string) (ccSettings, bool, error) {
 		}
 		return ccSettings{}, true, err
 	}
-	var doc struct {
-		ProxyClientHost              string `json:"proxyClientHost"`
-		CurrentProviderClaude        string `json:"currentProviderClaude"`
-		CurrentProviderClaudeDesktop string `json:"currentProviderClaudeDesktop"`
-	}
+	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return ccSettings{}, true, err
 	}
-	return ccSettings{
-		proxyClientHost:              strings.TrimSpace(doc.ProxyClientHost),
-		currentProviderClaude:        strings.TrimSpace(doc.CurrentProviderClaude),
-		currentProviderClaudeDesktop: strings.TrimSpace(doc.CurrentProviderClaudeDesktop),
-	}, true, nil
+	settings := ccSettings{currentProviders: map[string]string{}}
+	if value, ok := doc["proxyClientHost"]; ok {
+		var host string
+		if json.Unmarshal(value, &host) == nil {
+			settings.proxyClientHost = strings.TrimSpace(host)
+		}
+	}
+	for key, value := range doc {
+		if !strings.HasPrefix(key, "currentProvider") {
+			continue
+		}
+		app := ccAppFromProviderField(strings.TrimPrefix(key, "currentProvider"))
+		if app == "" {
+			continue
+		}
+		var id string
+		if json.Unmarshal(value, &id) == nil {
+			settings.currentProviders[app] = strings.TrimSpace(id)
+		}
+	}
+	return settings, true, nil
+}
+
+// ccAppFromProviderField 把 settings.json 的 currentProvider<App> 后缀转为
+// CC Switch 的 app_type：Claude→claude，ClaudeDesktop→claude-desktop，
+// Codex→codex。
+func ccAppFromProviderField(suffix string) string {
+	if suffix == "" {
+		return ""
+	}
+	var out []rune
+	for i, r := range suffix {
+		if r >= 'A' && r <= 'Z' {
+			if i > 0 {
+				out = append(out, '-')
+			}
+			out = append(out, r-'A'+'a')
+			continue
+		}
+		out = append(out, r)
+	}
+	return string(out)
 }
 
 // ccStackMembers 提取 stack.members 中的供应商 id。成员可能是字符串，

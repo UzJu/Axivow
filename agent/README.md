@@ -17,7 +17,7 @@
 本节只给概览；逐产品、逐事件和逐路径能力以代码、测试和实机记录为准。
 
 - 主链路已接入：资产发现、Hook/Mods 事件采集、本地 DLP、策略执行、有界 spool 与 Backend gRPC 通信。
-- 模型端点发现会只读解析 CC Switch 的本机代理路由，把 Claude Code 与 Claude Desktop 配置里的回环地址还原为真实上游，并上报两个应用的全部已配置供应商（当前在用项标记 `in_use=true`）；未安装或未启用代理时行为不变。契约见 [`docs/architecture/model-endpoint-local-proxy.md`](../docs/architecture/model-endpoint-local-proxy.md)。
+- 模型端点发现会只读解析 CC Switch 的本机代理路由，把 Claude Code 与 Claude Desktop 配置里的回环地址还原为真实上游，并上报 CC Switch 中所有应用（Claude、Codex、Gemini、Grok、Hermes 等）的全部已配置供应商（当前在用项标记 `in_use=true`）；未安装或未启用代理时行为不变。契约见 [`docs/architecture/model-endpoint-local-proxy.md`](../docs/architecture/model-endpoint-local-proxy.md)。
 - 内置 adapter：Claude Code（Settings/command Hook 与 Mods 双入口）、Codex（`hooks.json` command handler）、Cline（文件式 Hook，生命周期 `preview`）、Cursor、Kilo Code、OpenClaw、Qoder（国际版/国内版）、WorkBuddy、Hermes、DeepSeek Harness；后续产品按各自 adapter 契约接入。
 - 未在专用 VM 实机验证的路径（如 Mods sandbox、Windows 服务与升级、部分产品 Hook 表面）不得宣称已验证。`docs/architecture/phase-1-implementation-status.md` 仅为 2026-10-31 历史快照，不作状态依据。
 - Go 依赖由仓库根 `go.mod` 管理，工具链 Go 1.26.10；跨进程协议使用根 `api/` 的版本化契约；Agent 不得导入 `backend/internal/`。
