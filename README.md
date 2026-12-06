@@ -152,7 +152,7 @@ go run ./backend/cmd/axivow-backend --config configs/backend.yaml
   ```
 
   手动启动前需按 [deployments/docker/README.md](deployments/docker/README.md) 的 Gateway 一节准备 `gateway-control-token`、`bundle.pub` 等 secret。
-- **生产加固**：叠加 [`compose.production.yaml`](deployments/docker/compose.production.yaml)，为 api/worker/web 启用 `no-new-privileges`、`cap_drop: ALL` 与日志轮转：
+- **生产加固**：叠加 [`compose.production.yaml`](deployments/docker/compose.production.yaml)，为 api/worker 启用 `no-new-privileges` 与 `cap_drop: ALL`，为 web 启用 `no-new-privileges`，并统一日志轮转：
 
   ```bash
   docker compose -p axivow -f deployments/docker/compose.yaml \
