@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -210,5 +211,49 @@ func TestEventReadGapEventClassifiesReasons(t *testing.T) {
 	}
 	if ev := eventReadGapEvent("x", agentruntime.EventReadStats{}); ev != nil {
 		t.Fatal("空统计不应产生缺口事件")
+	}
+}
+
+// TestCursorForPathFollowsRotatedSegment 断言活动段轮转为 .1 后，守护进程
+// 沿用同一 inode 的已读偏移，不再把整段重新读取/上传。
+func TestCursorForPathFollowsRotatedSegment(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "events.jsonl")
+	rec := agentruntime.EventRecord{
+		EventID: "e1", NativeEventName: "PreToolUse",
+		ObservedAt: time.Now().UTC(),
+	}
+	if err := agentruntime.AppendEventRecord(base, rec); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := agentruntime.ReadEventBatch(base, agentruntime.EventCursor{}, 0)
+	if err != nil || batch == nil || len(batch.Records) != 1 {
+		t.Fatalf("初始读取 = %+v, %v", batch, err)
+	}
+	rotated := base + agentruntime.EventSegmentSuffix
+	if err := os.Rename(base, rotated); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(base, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cursors := map[string]agentruntime.EventCursor{base: batch.Cursor()}
+	got := cursorForPath(cursors, rotated)
+	info, err := os.Stat(rotated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.SameFile(info) {
+		t.Fatal("游标未迁移到轮转段")
+	}
+	if got.Offset() != batch.Cursor().Offset() {
+		t.Fatalf("迁移偏移 = %d，期望 %d", got.Offset(), batch.Cursor().Offset())
+	}
+	next, err := agentruntime.ReadEventBatch(rotated, got, 0)
+	if err != nil || next == nil {
+		t.Fatalf("读取轮转段 = %+v, %v", next, err)
+	}
+	if len(next.Records) != 0 {
+		t.Fatalf("轮转段被重复读取 %d 条", len(next.Records))
 	}
 }
