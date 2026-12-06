@@ -3132,6 +3132,31 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
+  /runtime/judgments/status:
+    get:
+      operationId: getRuntimeJudgmentStatus
+      summary: Summarize recent AI judgment activity
+      tags: [runtime]
+      x-permission: runtime:judgment_read
+      parameters:
+        - name: window_hours
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 168, default: 24 }
+      responses:
+        '200':
+          description: Judgment activity summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeJudgmentStatus' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503':
+          description: Judgment service not enabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /runtime/judgments/{judgmentID}:
     parameters:
       - name: judgmentID
@@ -10089,6 +10114,19 @@ components:
           type: array
           items: { $ref: '#/components/schemas/RuntimeJudgment' }
 
+    RuntimeJudgmentStatus:
+      type: object
+      required: [window_hours, total, succeeded, failed, undetermined, budget_paused, skipped_other]
+      properties:
+        window_hours: { type: integer }
+        total: { type: integer }
+        succeeded: { type: integer }
+        failed: { type: integer }
+        undetermined: { type: integer }
+        budget_paused: { type: integer }
+        skipped_other: { type: integer }
+        latest_at: { type: string, format: date-time, nullable: true }
+
     SessionJudgmentList:
       type: object
       description: |
@@ -11023,7 +11061,13 @@ components:
         metadata_critic: { type: boolean }
         behavior_baseline: { type: boolean }
         max_model_calls_per_turn: { type: integer, minimum: 1 }
-        max_tokens_per_session: { type: integer, minimum: 1 }
+        max_tokens_per_session:
+          type: integer
+          minimum: 1
+          description: |
+            Rolling one-hour token budget for one session. Above it, passes
+            degrade to fast incremental analysis; session_end is exempt; the
+            window resets automatically.
         sampling_percent: { type: integer, minimum: 0, maximum: 100 }
 
     RuntimeJudgmentSettings:

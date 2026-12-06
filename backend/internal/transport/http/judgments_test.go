@@ -248,3 +248,38 @@ func TestListSessionJudgmentsCrossOrganizationNotFound(t *testing.T) {
 		t.Fatalf("本组织访问 status=%d body=%s，期望 200", rec.Code, rec.Body.String())
 	}
 }
+
+func TestGetJudgmentStatus(t *testing.T) {
+	_, store, _ := newTestServer(t)
+	ctx := context.Background()
+	orgID, endpointID := seedAlertTestData(t, store)
+	seedAlertFixtures(t, store, orgID, endpointID)
+
+	base := time.Now().UTC().Add(-time.Minute)
+	if _, err := store.SaveDirect(ctx, judgment.Judgment{
+		OrganizationID: orgID, EventID: "status-ok",
+		Status: judgment.StatusSucceeded, Verdict: judgment.VerdictBenign,
+		TriggerKind: judgment.TriggerSessionEvent, CreatedAt: base, UpdatedAt: base,
+	}); err != nil {
+		t.Fatalf("SaveDirect: %v", err)
+	}
+
+	srv := &server{runtime: store, judgments: store}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/runtime/judgments/status?window_hours=24", nil)
+	req = req.WithContext(withPrincipal(req.Context(), principal{User: identity.User{
+		ID: "admin-principal", OrganizationID: orgID, Role: identity.RolePlatformAdmin,
+	}}))
+	rec := httptest.NewRecorder()
+	srv.handleJudgmentStatus(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var got judgment.StatusSummary
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if got.WindowHours != 24 || got.Succeeded < 1 {
+		t.Fatalf("summary = %+v", got)
+	}
+}

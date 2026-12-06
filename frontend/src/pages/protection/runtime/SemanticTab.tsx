@@ -575,6 +575,11 @@ export function SemanticTab({
                   }),
                 },
               ]}
+              extra={intl.formatMessage({
+                id: 'pages.protection.runtime.semantic.scene.sessionTokenBudgetHint',
+                defaultMessage:
+                  '按滚动一小时计算；超过后自动降为增量快速研判，会话结束的收尾研判不受影响，窗口结束自动恢复。',
+              })}
             >
               <InputNumber
                 min={1000}
@@ -712,26 +717,17 @@ export function SemanticTab({
             'AI 语义全链路检测；结论是否进入执行链路由运行模式决定',
         })}
         extra={
-          <Form.Item
-            name="semantic_detection_enabled"
-            valuePropName="checked"
-            noStyle
-          >
-            <Switch
-              checkedChildren={intl.formatMessage({
-                id: 'pages.protection.runtime.execution.on',
-                defaultMessage: '开启',
-              })}
-              unCheckedChildren={intl.formatMessage({
-                id: 'pages.protection.runtime.execution.off',
-                defaultMessage: '关闭',
-              })}
-              aria-label={intl.formatMessage({
-                id: 'pages.protection.runtime.semantic.aria',
-                defaultMessage: '语义检测',
-              })}
-            />
-          </Form.Item>
+          <Tag color={enabled ? 'green' : undefined}>
+            {enabled
+              ? intl.formatMessage({
+                  id: 'pages.protection.runtime.execution.on',
+                  defaultMessage: '开启',
+                })
+              : intl.formatMessage({
+                  id: 'pages.protection.runtime.execution.off',
+                  defaultMessage: '关闭',
+                })}
+          </Tag>
         }
       >
         <div className={styles.fieldGrid} style={{ marginBottom: 16 }}>

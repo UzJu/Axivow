@@ -82,6 +82,28 @@ WHERE organization_id = $1 AND session_id::text = $2 AND created_at >= $3`,
 	return total, err
 }
 
+// JudgmentStatusSummary aggregates recent judgments for one organization. Only
+// budget-related skips count as budget_paused; gate/sampling skips stay in
+// skipped_other so the console never overstates budget protection.
+func (s *Store) JudgmentStatusSummary(ctx context.Context, orgID string, since time.Time) (judgment.StatusSummary, error) {
+	var summary judgment.StatusSummary
+	err := s.pool.QueryRow(ctx, `
+SELECT COUNT(*),
+       COUNT(*) FILTER (WHERE status = 'succeeded'),
+       COUNT(*) FILTER (WHERE status = 'failed'),
+       COUNT(*) FILTER (WHERE status = 'undetermined'),
+       COUNT(*) FILTER (WHERE status = 'skipped_budget'
+                         AND error_code IN ('session_token_budget','budget_exceeded')),
+       COUNT(*) FILTER (WHERE status = 'skipped_budget'
+                         AND error_code NOT IN ('session_token_budget','budget_exceeded')),
+       MAX(created_at)
+FROM runtime_judgments
+WHERE organization_id = $1 AND created_at >= $2`, orgID, since).
+		Scan(&summary.Total, &summary.Succeeded, &summary.Failed, &summary.Undetermined,
+			&summary.BudgetPaused, &summary.SkippedOther, &summary.LatestAt)
+	return summary, err
+}
+
 func (s *Store) ClaimJob(ctx context.Context) (judgment.Job, error) {
 	var job judgment.Job
 	err := s.pool.QueryRow(ctx, `

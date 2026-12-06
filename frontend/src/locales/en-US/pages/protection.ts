@@ -1213,6 +1213,26 @@ export default {
     'No embedding Profile yet; add one under "System settings → Model configuration"',
   'pages.protection.runtime.modelProfile.noText':
     'No text model Profile yet; add one under "System settings → Model configuration"',
+  'pages.protection.runtime.overview.activity':
+    'Last {hours} h: {succeeded} judgments, {paused} paused by budget protection, {failed} failed',
+  'pages.protection.runtime.overview.async': 'Async judgment',
+  'pages.protection.runtime.overview.blocking': 'Automatic blocking',
+  'pages.protection.runtime.overview.budgetNote':
+    'Some sessions hit budget protection and judgment is degraded; it recovers automatically when the window ends, no action needed.',
+  'pages.protection.runtime.overview.latest': 'Latest: {time}',
+  'pages.protection.runtime.overview.latencyHint':
+    'Async detection never blocks actions; synchronous judgment calls the model before the action runs, adding latency and bounded by the judgment timeout; automatic blocking requires synchronous judgment.',
+  'pages.protection.runtime.overview.state.async': 'Detecting · async only',
+  'pages.protection.runtime.overview.state.off': 'Not enabled',
+  'pages.protection.runtime.overview.state.protect':
+    'Detecting · automatic blocking',
+  'pages.protection.runtime.overview.state.sync': 'Detecting · sync only',
+  'pages.protection.runtime.overview.state.sync_async':
+    'Detecting · sync + async',
+  'pages.protection.runtime.overview.subtitle':
+    'Three switches: async judgment, synchronous judgment before actions, and automatic blocking on detected risk. Everything else is in advanced settings and rarely needs changes.',
+  'pages.protection.runtime.overview.sync': 'Synchronous judgment',
+  'pages.protection.runtime.overview.title': 'Protection status',
   'pages.protection.runtime.preview.actionCanBlock':
     'Can block when conditions are met',
   'pages.protection.runtime.preview.actionNoChange':
@@ -1428,6 +1448,8 @@ export default {
     'Detection sampling ratio',
   'pages.protection.runtime.semantic.scene.sessionTokenBudget':
     'Session token budget',
+  'pages.protection.runtime.semantic.scene.sessionTokenBudgetHint':
+    'Measured over a rolling one hour; above it, passes degrade to fast incremental analysis. The session_end pass is exempt and the window recovers automatically.',
   'pages.protection.runtime.semantic.scene.taintExtra':
     'L0/L1 are deterministic analysis and do not depend on the model.',
   'pages.protection.runtime.semantic.scene.taintName': 'Semantic taint',
@@ -1525,6 +1547,8 @@ export default {
   'pages.protection.runtime.summary.subtitle':
     'Generated asynchronously by the Worker as an index of session memory',
   'pages.protection.runtime.summary.title': 'Summary generation',
+  'pages.protection.runtime.workspace.advanced':
+    'Advanced settings (usually no changes needed)',
   'pages.protection.runtime.workspace.asyncJudgment': 'Async judgment {state}',
   'pages.protection.runtime.workspace.backToCheck': 'Back to review',
   'pages.protection.runtime.workspace.change': 'Change',
