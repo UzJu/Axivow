@@ -725,15 +725,6 @@ export default function EndpointsPage() {
                   id: 'pages.endpoints.coverage.limited',
                   defaultMessage: '覆盖完成',
                 })}
-                <Typography.Text type="secondary">
-                  {intl.formatMessage(
-                    {
-                      id: 'pages.endpoints.coverage.limitedSuffix',
-                      defaultMessage: '（{count} 项平台限制）',
-                    },
-                    { count: limits.count },
-                  )}
-                </Typography.Text>
               </Typography.Text>
             </Tooltip>
           );

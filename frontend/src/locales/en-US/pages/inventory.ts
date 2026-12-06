@@ -114,7 +114,6 @@ export default {
     'Failed to dispatch uninstall task',
   'pages.endpoints.coverage.complete': 'Complete',
   'pages.endpoints.coverage.limited': 'Coverage complete',
-  'pages.endpoints.coverage.limitedSuffix': ' ({count} platform limitations)',
   'pages.endpoints.coverage.limitedTooltip':
     '{count} platform limitations, not missed scans: {reason}',
   'pages.endpoints.coverage.partial': 'Partial',
