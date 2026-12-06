@@ -1,0 +1,3 @@
+listen: "0.0.0.0:8000"
+static_dir: "./console"
+api_origin: "http://127.0.0.1:8080"

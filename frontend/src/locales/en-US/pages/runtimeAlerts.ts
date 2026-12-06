@@ -92,6 +92,12 @@ export default {
   'pages.runtime.alerts.coverage.notReportedInfo':
     'This judgment did not report context coverage information.',
   'pages.runtime.alerts.coverage.pass': 'Detection channel',
+  'pages.runtime.alerts.coverage.passMode': 'Analysis mode',
+  'pages.runtime.alerts.coverage.passModeDelta':
+    '{mode} ({count} delta events)',
+  'pages.runtime.alerts.coverage.passModeTag': 'Analysis mode: {mode}',
+  'pages.runtime.alerts.coverage.budgetRoute': 'Budget degradation',
+  'pages.runtime.alerts.coverage.budgetRouteTag': 'Budget degradation: {items}',
   'pages.runtime.alerts.coverage.passTag': 'Detection channel: {pass}',
   'pages.runtime.alerts.coverage.path': 'Detection path',
   'pages.runtime.alerts.coverage.pathTag': 'Detection path: {path}',
