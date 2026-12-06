@@ -25,5 +25,5 @@
 ## 约束
 
 - Claude Code 由 Go 负责经典 Settings Hooks；`classic.<Event>` 仅逐项作为 Go Hook 不可用时的回退，避免重复采集。Mods 使用 Claude Code 自带的受限 runtime，不要求端点安装 Node.js。
-- 按 Claude Code 版本和 CLI/Desktop/VS Code 表面逐个事件协商能力；不支持项单独报告，其他可用事件继续工作。
+- 按 Claude Code 版本和 CLI/Desktop/VS Code 表面逐个事件协商能力；不支持项单独报告，其他可用事件继续工作。Desktop 会读取内置 Claude Code 引擎版本并采集 `claude_desktop_config.json` 的 MCP，应用 bundle 版本只作为 `app_version` 记录。
 - 配置只从 `--config` 指定的 YAML 读取，禁止环境变量注入。开发与安全约定见 [`CLAUDE.md`](CLAUDE.md)。
