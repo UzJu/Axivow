@@ -231,7 +231,9 @@ describe('EndpointsPage coverage column', () => {
     );
     const row = page.getByRole('row', { name: /mac-studio-1/ });
     await expect.element(row.getByText(/覆盖完成/)).toBeVisible();
-    await expect.element(row.getByText('（1 项平台限制）')).toBeVisible();
+    await expect
+      .element(row.getByText(/项平台限制/))
+      .not.toBeInTheDocument();
   });
 
   it('shows partial when a real gap is reported', async () => {

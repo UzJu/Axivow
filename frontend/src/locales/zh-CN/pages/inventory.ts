@@ -104,7 +104,6 @@ export default {
   'pages.endpoints.confirm.uninstallFailed': '卸载任务下发失败',
   'pages.endpoints.coverage.complete': '完整',
   'pages.endpoints.coverage.limited': '覆盖完成',
-  'pages.endpoints.coverage.limitedSuffix': '（{count} 项平台限制）',
   'pages.endpoints.coverage.limitedTooltip':
     '{count} 项平台限制，不是漏扫：{reason}',
   'pages.endpoints.coverage.partial': '部分',
