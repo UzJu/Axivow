@@ -36,8 +36,8 @@ Windows 脚本注册 SCM 服务 `AxivowAgent`。若已安装的服务需要更�
 脚本会删除该回退任务。
 
 脚本自动完成：下载制品 → 校验 SHA-256 → 安装二进制与配置 → 安装系统服务 →
-提示粘贴注册码并注册 → 为真实登录用户安装 Claude Code Hook（若存在
-`mods-bridge.json` 同时安装 Mods 插件）。
+提示粘贴注册码并注册 → 以机器服务身份执行 `install --all-users`，为每个检测到
+Claude Code 的真实用户安装 Hook/Mods 并注册该用户的 helper（其余用户不创建目录）。
 
 重跑安装脚本时，若本机已有身份，脚本先执行 `axivow-agent verify --config <path>`
 校验令牌：有效则只做升级；被控制面拒绝（401）时提示重新输入一次性注册码，把旧
@@ -50,7 +50,11 @@ Windows 脚本注册 SCM 服务 `AxivowAgent`。若已安装的服务需要更�
   `<state>/policy-cache.json`（0644），并配置 `state.event_spool_glob`
   与 `discovery.user_homes_glob`。
 - 用户配置 `~/.axivow/agent.yaml`（0600）读取同一策略缓存，事件写入
-  `~/.axivow/events.jsonl`。
+  `~/.axivow/events.jsonl`；由机器服务生成，Hook 命令的 `--config` 指向它。
+- 机器级 ledger `<state>/user-integrations.json`（0600）记录每个 home 的检测、
+  安装与 helper 状态；`integrations.install_all_users=true` 时机器服务按
+  `integrations.user_repair_interval_seconds` 周期修复（Linux 由独立
+  `axivow-agent-users.timer` 执行）。
 - 服务按 glob 汇总各用户事件；**不要**把机器服务配置当作用户 Hook 配置。
 
 **人工验收重点**：注册码只从终端读取；服务启动后控制台显示 online；Hook 生效；
@@ -88,8 +92,8 @@ macOS/Linux 需自行放置二进制、写配置并注册 launchd/systemd；Wind
    `succeeded`。
 8. **卸载**：管理员 PowerShell 执行
    `irm https://<control-plane>/api/v1/install/uninstall-agent.ps1 | iex`。
-   预期服务、`AxivowAgentHelper`/`AxivowAgentBoot`、当前用户 Hook/Mods、身份与
-   数据目录被清理，失败项汇总提示；运行中的 exe 需重启后删除。
+   预期服务、`AxivowAgentHelper-<SID>`/`AxivowAgentBoot`、所有已检测用户的
+   Hook/Mods、身份与数据目录被清理，失败项汇总提示；运行中的 exe 需重启后删除。
 
 ## 2. 注册
 
@@ -112,6 +116,27 @@ sudo /opt/axivow/axivow-agent verify --config /etc/axivow/agent.yaml
 ```
 
 ## 3. 用户级 Claude Code 集成（每个登录用户）
+
+### 3.1 机器服务批量安装（桌管/无人值守场景，优先验证）
+
+安装器新装会把 `integrations.install_all_users` 写成 `true`。管理员也可手动以
+root/SYSTEM 执行：
+
+```bash
+sudo /opt/axivow/axivow-agent install --all-users --config /etc/axivow/agent.yaml
+```
+
+**预期**：只为已检测到 Claude Code 的 home 生成 `~/.axivow/agent.yaml`、写入
+`~/.claude/settings.json` 的 Axivow Hook，并注册该用户 helper（macOS LaunchAgent、
+Linux systemd user unit、Windows `AxivowAgentHelper-<SID>` 计划任务）。未检测到产品
+的用户目录不被创建。删除某用户的某个 Hook 或 helper 注册后，最多一个
+`user_repair_interval_seconds` 内应被修复；覆盖缺口以 `AxivowCoverageGap` 上报
+（detail 只含产品、阶段与 home 哈希）。
+
+`--if-due` 只在上次执行已超过修复间隔时运行，供 timer 或服务循环调用；重复执行
+`install --all-users` 必须幂等，不重复注册 helper、不改写未变化的用户配置。
+
+### 3.2 单用户手动安装（调试/回退）
 
 ```bash
 # 以该登录用户身份执行（不要 sudo）
@@ -289,12 +314,11 @@ Windows 本机卸载（管理员 PowerShell）：
 irm https://<control-plane>/api/v1/install/uninstall-agent.ps1 | iex
 ```
 
-脚本逐个处理服务、`AxivowAgentHelper`/`AxivowAgentBoot` 计划任务、当前用户
-Hook/Mods 集成、`purge` 与安装/数据目录，单项失败不中断并汇总提示；其他用户仍需
-各自执行
-`axivow-agent.exe uninstall --config "%USERPROFILE%\.axivow\agent.yaml"` 并删除
-自己的 `%USERPROFILE%\.axivow` 目录。正在使用的 exe 若无法立即删除，按脚本说明
-重启后处理。
+脚本逐个处理服务、`AxivowAgentHelper-<SID>`/`AxivowAgentBoot` 计划任务、所有已检测
+用户的 Hook/Mods 集成、`purge` 与安装/数据目录，单项失败不中断并汇总提示；不再要求
+其他用户各自执行
+`axivow-agent.exe uninstall --config "%USERPROFILE%\.axivow\agent.yaml"`。正在使用的
+exe 若无法立即删除，按脚本说明重启后处理。
 
 **预期**：服务、程序、令牌文件、spool、日志、Axivow 管理的 Hook/Mods 全部移除；
 其他插件、MCP、用户 Skill 与项目代码不受影响。远程卸载在回报后清理身份/队列/

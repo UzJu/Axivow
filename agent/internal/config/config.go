@@ -34,6 +34,15 @@ type IntegrationsConfig struct {
 	// default; an explicit value must stay within 30..1800 seconds.
 	EnsureIntervalSeconds *int `yaml:"ensure_interval_seconds"`
 
+	// InstallAllUsers makes the machine service install/repair per-user
+	// integrations for every detected real user home. New installations write
+	// true; existing deployments keep false until an administrator opts in.
+	InstallAllUsers bool `yaml:"install_all_users"`
+
+	// UserRepairIntervalSeconds is the all-users repair cadence. Nil selects
+	// 300 seconds; an explicit value must stay within 60..3600 seconds.
+	UserRepairIntervalSeconds *int `yaml:"user_repair_interval_seconds"`
+
 	ClaudeCode ClaudeCodeIntegrationConfig `yaml:"claudecode"`
 	Cursor     CursorIntegrationConfig     `yaml:"cursor"`
 	Codex      CodexIntegrationConfig      `yaml:"codex"`
@@ -55,6 +64,15 @@ func (c IntegrationsConfig) EnsureInterval() int {
 		return 60
 	}
 	return *c.EnsureIntervalSeconds
+}
+
+// UserRepairInterval reports the effective all-users repair interval in seconds
+// (default 300).
+func (c IntegrationsConfig) UserRepairInterval() int {
+	if c.UserRepairIntervalSeconds == nil {
+		return 300
+	}
+	return *c.UserRepairIntervalSeconds
 }
 
 // ClaudeCodeIntegrationConfig controls the Claude Code adapter's synchronous
@@ -951,6 +969,9 @@ func (c Config) Validate() error {
 		}
 	}
 	if err := validateRange("integrations.ensure_interval_seconds", c.Integrations.EnsureInterval(), 30, 1800); err != nil {
+		return err
+	}
+	if err := validateRange("integrations.user_repair_interval_seconds", c.Integrations.UserRepairInterval(), 60, 3600); err != nil {
 		return err
 	}
 	if err := validateRange("integrations.hermes.hook_timeout_seconds", c.Integrations.Hermes.HookTimeoutSeconds, 1, 120); err != nil {

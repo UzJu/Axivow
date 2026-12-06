@@ -175,6 +175,32 @@ type InstallChecker interface {
 	NeedsInstall(opts InstallOptions) bool
 }
 
+// PerUserInstaller marks products whose integration is installed into each
+// user's own home rather than only the account that invoked the installer. The
+// machine service uses this to enumerate real user homes; adapters without it
+// keep the single-home install semantics.
+type PerUserInstaller interface {
+	InstallPerUser() bool
+}
+
+// PresenceChecker is the optional ability to tell whether a product is
+// installed for one user home without writing anything. The all-users installer
+// uses it to avoid creating product config directories for employees who do not
+// use the product; adapters without it are installed for every enumerated home
+// and rely on their own install guard.
+type PresenceChecker interface {
+	Present(home string) bool
+}
+
+// HomePreparer is the optional ability to create product-owned directories in a
+// user home before Install writes into them. A root machine service must create
+// these directories with the user as owner; otherwise the atomic settings write
+// derives the wrong owner from a root-owned parent. Implementations must not
+// change the ownership of directories that already existed.
+type HomePreparer interface {
+	PrepareHome(home string) error
+}
+
 // HookGateInput is the context an adapter needs to decide whether one hook
 // invocation should run. EventName is the native event passed on the CLI;
 // SpoolPath receives a coverage gap when the gate denies.

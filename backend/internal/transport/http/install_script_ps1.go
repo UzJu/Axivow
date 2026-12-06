@@ -192,6 +192,10 @@ state:
   event_spool_glob: '$UserSpoolGlob'
 discovery:
   user_homes_glob: '$UserHomesGlob'
+# The installer applies integrations to every detected user profile; keep it on so the
+# periodic repair pass reaches users who install Claude Code/Qoder later.
+integrations:
+  install_all_users: true
 "@ | Set-Content -Path $ConfigPath -Encoding utf8
 }
 try {
@@ -383,22 +387,9 @@ sh.Run cmd, 0, False
   Write-Warning ('Failed to register the logon helper: {0}; the user can run axivow-agent.exe helper --config "{1}" --ensure-integration manually' -f $_.Exception.Message, $currentConfig)
 }
 
-Write-Host '==> Writing per-user configs for other existing profiles (no cross-user commands)'
-try { $profiles = Get-ChildItem -Path 'C:\Users' -Directory -ErrorAction Stop } catch { $profiles = @() }
-foreach ($prof in $profiles) {
-  if ($prof.Name -in @('Public', 'Default', 'Default User', 'All Users')) { continue }
-  if ($prof.FullName -eq $env:USERPROFILE) { continue }
-  try {
-    $owner = (Get-Acl -LiteralPath $prof.FullName).Owner
-    if (-not $owner) { continue }
-    $otherConfig = New-AxivowUserConfig $prof.FullName
-    icacls (Split-Path $otherConfig) /grant:r "${owner}:(OI)(CI)(R,W)" | Out-Null
-    icacls $otherConfig /grant:r "${owner}:(R,W)" | Out-Null
-    Write-Host "  Wrote $otherConfig; that user still needs to run install in their own session."
-  } catch {
-    Write-Warning "Skipped $($prof.Name): $($_.Exception.Message)"
-  }
-}
+Write-Host '==> Installing integrations for other detected users'
+& (Join-Path $InstallDir 'axivow-agent.exe') install --all-users --config $ConfigPath
+if ($LASTEXITCODE -ne 0) { Write-Warning "All-users integration pass returned $LASTEXITCODE; the repair timer/task will retry" }
 
 # If neither the service nor the boot fallback is available, fail instead of reporting
 # "installation complete".
@@ -445,5 +436,5 @@ Write-Host ("  Uninstall  irm {0}/api/v1/install/uninstall-agent.ps1 | iex" -f $
 Write-Host '  Verify     docs/operations/agent-manual-test.md'
 Write-Host ''
 Write-Host 'The endpoint should appear in Console > Assets & Endpoints > Endpoints with status online.'
-Write-Host 'Other users can enable their integrations after login: axivow-agent.exe install --config "$env:USERPROFILE\.axivow\agent.yaml"'
+Write-Host 'Other users with detected Claude Code/Qoder were configured automatically; users without it are picked up by the periodic repair task.'
 `

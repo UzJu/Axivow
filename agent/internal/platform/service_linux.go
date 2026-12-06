@@ -10,6 +10,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"sort"
+	"strconv"
 )
 
 // ErrNotInstalled 表示目标服务/单元不存在；卸载步骤应报告 skipped 而不是 failed。
@@ -25,6 +26,12 @@ const (
 	linuxStateDir   = "/var/lib/axivow"
 	linuxInstallDir = "/opt/axivow"
 	helperUnitName  = "axivow-agent-helper.service"
+)
+
+// 全用户修复定时单元路径；抽成变量以便测试注入临时路径。
+var (
+	userRepairTimerUnit   = "/etc/systemd/system/axivow-agent-users.timer"
+	userRepairServiceUnit = "/etc/systemd/system/axivow-agent-users.service"
 )
 
 // RemoveHelperTask 是 Windows 计划任务概念，Linux 使用每用户 systemd 单元。
@@ -79,15 +86,33 @@ func RemoveHelperTasks(homes []string) error {
 		if unitExists {
 			username := filepath.Base(home)
 			if account, err := user.Lookup(username); err == nil {
-				if err := runServiceCommand("runuser", "-u", username, "--", "env",
-					"XDG_RUNTIME_DIR=/run/user/"+account.Uid,
-					"systemctl", "--user", "disable", "--now", helperUnitName); err != nil {
-					errs = append(errs, fmt.Errorf("停止 %s 的 helper: %w", username, err))
+				// 没有活动 user manager（未登录用户没有 /run/user/<uid>）时
+				// systemctl --user 必然失败；单元文件仍要删除，但不计为错误。
+				if uid, uidErr := strconv.Atoi(account.Uid); uidErr == nil {
+					if _, statErr := os.Stat(userRuntimeDirPath(uid)); statErr == nil {
+						if err := runServiceCommand("runuser", "-u", username, "--", "env",
+							"XDG_RUNTIME_DIR=/run/user/"+account.Uid,
+							"systemctl", "--user", "disable", "--now", helperUnitName); err != nil {
+							errs = append(errs, fmt.Errorf("停止 %s 的 helper: %w", username, err))
+						}
+					}
 				}
 			}
 		}
 		if err := os.Remove(unit); err != nil && !os.IsNotExist(err) {
 			errs = append(errs, fmt.Errorf("删除 %s: %w", unit, err))
+		}
+		wantsLink := filepath.Join(filepath.Dir(unit), "default.target.wants", helperUnitName)
+		if err := os.Remove(wantsLink); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("删除 %s: %w", wantsLink, err))
+		}
+		if unitExists {
+			// 空的 default.target.wants 也是 Axivow 建出来的目录，一并清理；
+			// 用户其他单元仍在使用时 ReadDir 非空，保留。
+			wantsDir := filepath.Join(filepath.Dir(unit), "default.target.wants")
+			if entries, err := os.ReadDir(wantsDir); err == nil && len(entries) == 0 {
+				_ = os.Remove(wantsDir)
+			}
 		}
 	}
 	if len(errs) > 0 {
@@ -97,6 +122,34 @@ func RemoveHelperTasks(homes []string) error {
 		return ErrNotInstalled
 	}
 	return nil
+}
+
+// RemoveUserRepairTimer 删除全用户修复的 systemd timer/unit；未安装时返回 nil。
+func RemoveUserRepairTimer() error {
+	paths := []string{userRepairTimerUnit, userRepairServiceUnit}
+	found := false
+	for _, path := range paths {
+		if _, err := os.Stat(path); err == nil {
+			found = true
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("检查 %s: %w", path, err)
+		}
+	}
+	if !found {
+		return nil
+	}
+	// timer 可能尚未加载；disable 失败不阻止文件清理。
+	_ = runServiceCommand("systemctl", "disable", "--now", "axivow-agent-users.timer")
+	var errs []error
+	for _, path := range paths {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("删除 %s: %w", path, err))
+		}
+	}
+	if err := runServiceCommand("systemctl", "daemon-reload"); err != nil {
+		errs = append(errs, fmt.Errorf("systemctl daemon-reload: %w", err))
+	}
+	return errors.Join(errs...)
 }
 
 // DefaultStateDir 返回 Linux 机器级状态目录。

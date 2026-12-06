@@ -263,6 +263,10 @@ state:
   event_spool_glob: "$spool_glob"     # aggregate per-user Hook spools
 discovery:
   user_homes_glob: "$homes_glob"
+# The installer applies integrations to every real user home it detects; keep it on
+# so the periodic repair pass reaches users who install Claude Code/Qoder later.
+integrations:
+  install_all_users: true
 YAML
 fi
 chmod 0755 /etc/axivow
@@ -479,6 +483,39 @@ UNIT
     service_ok=0
     say "Error: axivow-agent.service is not active; run systemctl status axivow-agent for details."
   fi
+
+  # Independent repair timer. The Agent's install --all-users --if-due pass re-applies
+  # per-user integrations to every real home that shows Claude Code/Qoder and skips homes
+  # repaired recently (integrations.user_repair_interval_seconds). ProtectHome must stay
+  # off for this short-lived unit (unlike axivow-agent.service above) so the pass can
+  # traverse /home; the timer is best-effort and must not fail the installation.
+  users_unit=/etc/systemd/system/axivow-agent-users.service
+  cat > "$users_unit" <<USERS_UNIT
+[Unit]
+Description=Axivow per-user integration repair
+
+[Service]
+Type=oneshot
+ExecStart="$INSTALL_DIR/axivow-agent" install --all-users --if-due --config /etc/axivow/agent.yaml
+ProtectSystem=strict
+ProtectHome=false
+ReadWritePaths=/home /var/lib/axivow $INSTALL_DIR
+NoNewPrivileges=false
+USERS_UNIT
+  users_timer=/etc/systemd/system/axivow-agent-users.timer
+  cat > "$users_timer" <<USERS_TIMER
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=60
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+USERS_TIMER
+  chmod 0644 "$users_unit" "$users_timer"
+  systemctl daemon-reload
+  systemctl enable --now axivow-agent-users.timer || \
+    say "Warning: axivow-agent-users.timer could not be enabled; per-user integrations for newly detected users will not be repaired automatically until it is enabled."
 fi
 
 # System-managed Codex hooks (integrations.codex.scope=system) are loaded by
@@ -698,6 +735,16 @@ YAML
   fi
 fi
 
+# Apply integrations to every real user home now that the machine config and service
+# exist. This is best-effort: the installation result is still decided by the service
+# check below, and the periodic repair pass retries users that are still missing later.
+say "==> Installing integrations for all detected users"
+if "$INSTALL_DIR/axivow-agent" install --all-users --config /etc/axivow/agent.yaml; then
+  say "==> All-users integration pass completed"
+else
+  say "Warning: the all-users integration pass returned an error; detected users will be retried by the periodic repair pass."
+fi
+
 if [ "$os" = darwin ]; then
   fda_state=unknown
   i=0
@@ -748,5 +795,6 @@ say "             each user also runs: ${INSTALL_DIR}/axivow-agent uninstall --c
 say "  Verify     docs/operations/agent-manual-test.md"
 say ""
 say "The endpoint should appear in Console > Assets & Endpoints > Endpoints with status online."
-say "Other users can enable their integrations after login: ${INSTALL_DIR}/axivow-agent install --config ~/.axivow/agent.yaml"
+say "Integrations were installed automatically for users with detected Claude Code/Qoder;"
+say "users without it are picked up by the periodic repair pass after they install or start those products."
 `
