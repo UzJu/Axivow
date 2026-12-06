@@ -83,6 +83,63 @@ func (CapabilityState) EnumDescriptor() ([]byte, []int) {
 	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{0}
 }
 
+// ScanScopeOutcome 区分「扫描完成」「本次真实缺口」「平台不支持」与「不适用」，
+// 让消费方不再把永久限制当成可修复的采集缺口。
+type ScanScopeOutcome int32
+
+const (
+	ScanScopeOutcome_SCAN_SCOPE_OUTCOME_UNSPECIFIED    ScanScopeOutcome = 0
+	ScanScopeOutcome_SCAN_SCOPE_OUTCOME_COMPLETE       ScanScopeOutcome = 1
+	ScanScopeOutcome_SCAN_SCOPE_OUTCOME_PARTIAL        ScanScopeOutcome = 2
+	ScanScopeOutcome_SCAN_SCOPE_OUTCOME_UNSUPPORTED    ScanScopeOutcome = 3
+	ScanScopeOutcome_SCAN_SCOPE_OUTCOME_NOT_APPLICABLE ScanScopeOutcome = 4
+)
+
+// Enum value maps for ScanScopeOutcome.
+var (
+	ScanScopeOutcome_name = map[int32]string{
+		0: "SCAN_SCOPE_OUTCOME_UNSPECIFIED",
+		1: "SCAN_SCOPE_OUTCOME_COMPLETE",
+		2: "SCAN_SCOPE_OUTCOME_PARTIAL",
+		3: "SCAN_SCOPE_OUTCOME_UNSUPPORTED",
+		4: "SCAN_SCOPE_OUTCOME_NOT_APPLICABLE",
+	}
+	ScanScopeOutcome_value = map[string]int32{
+		"SCAN_SCOPE_OUTCOME_UNSPECIFIED":    0,
+		"SCAN_SCOPE_OUTCOME_COMPLETE":       1,
+		"SCAN_SCOPE_OUTCOME_PARTIAL":        2,
+		"SCAN_SCOPE_OUTCOME_UNSUPPORTED":    3,
+		"SCAN_SCOPE_OUTCOME_NOT_APPLICABLE": 4,
+	}
+)
+
+func (x ScanScopeOutcome) Enum() *ScanScopeOutcome {
+	p := new(ScanScopeOutcome)
+	*p = x
+	return p
+}
+
+func (x ScanScopeOutcome) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ScanScopeOutcome) Descriptor() protoreflect.EnumDescriptor {
+	return file_axivow_agent_v1_agent_proto_enumTypes[1].Descriptor()
+}
+
+func (ScanScopeOutcome) Type() protoreflect.EnumType {
+	return &file_axivow_agent_v1_agent_proto_enumTypes[1]
+}
+
+func (x ScanScopeOutcome) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ScanScopeOutcome.Descriptor instead.
+func (ScanScopeOutcome) EnumDescriptor() ([]byte, []int) {
+	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{1}
+}
+
 type SnapshotType int32
 
 const (
@@ -116,11 +173,11 @@ func (x SnapshotType) String() string {
 }
 
 func (SnapshotType) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[1].Descriptor()
+	return file_axivow_agent_v1_agent_proto_enumTypes[2].Descriptor()
 }
 
 func (SnapshotType) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[1]
+	return &file_axivow_agent_v1_agent_proto_enumTypes[2]
 }
 
 func (x SnapshotType) Number() protoreflect.EnumNumber {
@@ -129,7 +186,7 @@ func (x SnapshotType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SnapshotType.Descriptor instead.
 func (SnapshotType) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{1}
+	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{2}
 }
 
 type AssetType int32
@@ -191,11 +248,11 @@ func (x AssetType) String() string {
 }
 
 func (AssetType) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[2].Descriptor()
+	return file_axivow_agent_v1_agent_proto_enumTypes[3].Descriptor()
 }
 
 func (AssetType) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[2]
+	return &file_axivow_agent_v1_agent_proto_enumTypes[3]
 }
 
 func (x AssetType) Number() protoreflect.EnumNumber {
@@ -204,7 +261,7 @@ func (x AssetType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AssetType.Descriptor instead.
 func (AssetType) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{2}
+	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{3}
 }
 
 type AssetContentState int32
@@ -252,11 +309,11 @@ func (x AssetContentState) String() string {
 }
 
 func (AssetContentState) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[3].Descriptor()
+	return file_axivow_agent_v1_agent_proto_enumTypes[4].Descriptor()
 }
 
 func (AssetContentState) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[3]
+	return &file_axivow_agent_v1_agent_proto_enumTypes[4]
 }
 
 func (x AssetContentState) Number() protoreflect.EnumNumber {
@@ -265,7 +322,7 @@ func (x AssetContentState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AssetContentState.Descriptor instead.
 func (AssetContentState) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{3}
+	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{4}
 }
 
 type PermissionState int32
@@ -307,11 +364,11 @@ func (x PermissionState) String() string {
 }
 
 func (PermissionState) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[4].Descriptor()
+	return file_axivow_agent_v1_agent_proto_enumTypes[5].Descriptor()
 }
 
 func (PermissionState) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[4]
+	return &file_axivow_agent_v1_agent_proto_enumTypes[5]
 }
 
 func (x PermissionState) Number() protoreflect.EnumNumber {
@@ -320,7 +377,7 @@ func (x PermissionState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use PermissionState.Descriptor instead.
 func (PermissionState) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{4}
+	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{5}
 }
 
 type FieldCoverageState int32
@@ -362,11 +419,11 @@ func (x FieldCoverageState) String() string {
 }
 
 func (FieldCoverageState) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[5].Descriptor()
+	return file_axivow_agent_v1_agent_proto_enumTypes[6].Descriptor()
 }
 
 func (FieldCoverageState) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[5]
+	return &file_axivow_agent_v1_agent_proto_enumTypes[6]
 }
 
 func (x FieldCoverageState) Number() protoreflect.EnumNumber {
@@ -375,7 +432,7 @@ func (x FieldCoverageState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use FieldCoverageState.Descriptor instead.
 func (FieldCoverageState) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{5}
+	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{6}
 }
 
 // DeliveredStatus records whether a ControlCommand reached the product seam
@@ -419,11 +476,11 @@ func (x DeliveredStatus) String() string {
 }
 
 func (DeliveredStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[6].Descriptor()
+	return file_axivow_agent_v1_agent_proto_enumTypes[7].Descriptor()
 }
 
 func (DeliveredStatus) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[6]
+	return &file_axivow_agent_v1_agent_proto_enumTypes[7]
 }
 
 func (x DeliveredStatus) Number() protoreflect.EnumNumber {
@@ -432,7 +489,7 @@ func (x DeliveredStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use DeliveredStatus.Descriptor instead.
 func (DeliveredStatus) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{6}
+	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{7}
 }
 
 // EffectStatus records what changed after delivery. Only VERIFIED means an
@@ -480,11 +537,11 @@ func (x EffectStatus) String() string {
 }
 
 func (EffectStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[7].Descriptor()
+	return file_axivow_agent_v1_agent_proto_enumTypes[8].Descriptor()
 }
 
 func (EffectStatus) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[7]
+	return &file_axivow_agent_v1_agent_proto_enumTypes[8]
 }
 
 func (x EffectStatus) Number() protoreflect.EnumNumber {
@@ -493,7 +550,7 @@ func (x EffectStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use EffectStatus.Descriptor instead.
 func (EffectStatus) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{7}
+	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{8}
 }
 
 type ActionStatus int32
@@ -553,11 +610,11 @@ func (x ActionStatus) String() string {
 }
 
 func (ActionStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[8].Descriptor()
+	return file_axivow_agent_v1_agent_proto_enumTypes[9].Descriptor()
 }
 
 func (ActionStatus) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[8]
+	return &file_axivow_agent_v1_agent_proto_enumTypes[9]
 }
 
 func (x ActionStatus) Number() protoreflect.EnumNumber {
@@ -566,7 +623,7 @@ func (x ActionStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ActionStatus.Descriptor instead.
 func (ActionStatus) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{8}
+	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{9}
 }
 
 type UpgradeStage int32
@@ -608,11 +665,11 @@ func (x UpgradeStage) String() string {
 }
 
 func (UpgradeStage) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[9].Descriptor()
+	return file_axivow_agent_v1_agent_proto_enumTypes[10].Descriptor()
 }
 
 func (UpgradeStage) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[9]
+	return &file_axivow_agent_v1_agent_proto_enumTypes[10]
 }
 
 func (x UpgradeStage) Number() protoreflect.EnumNumber {
@@ -621,7 +678,7 @@ func (x UpgradeStage) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use UpgradeStage.Descriptor instead.
 func (UpgradeStage) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{9}
+	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{10}
 }
 
 type UpgradeOutcome int32
@@ -663,11 +720,11 @@ func (x UpgradeOutcome) String() string {
 }
 
 func (UpgradeOutcome) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[10].Descriptor()
+	return file_axivow_agent_v1_agent_proto_enumTypes[11].Descriptor()
 }
 
 func (UpgradeOutcome) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[10]
+	return &file_axivow_agent_v1_agent_proto_enumTypes[11]
 }
 
 func (x UpgradeOutcome) Number() protoreflect.EnumNumber {
@@ -676,7 +733,7 @@ func (x UpgradeOutcome) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use UpgradeOutcome.Descriptor instead.
 func (UpgradeOutcome) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{10}
+	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{11}
 }
 
 type ControlAction int32
@@ -745,11 +802,11 @@ func (x ControlAction) String() string {
 }
 
 func (ControlAction) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[11].Descriptor()
+	return file_axivow_agent_v1_agent_proto_enumTypes[12].Descriptor()
 }
 
 func (ControlAction) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[11]
+	return &file_axivow_agent_v1_agent_proto_enumTypes[12]
 }
 
 func (x ControlAction) Number() protoreflect.EnumNumber {
@@ -758,7 +815,7 @@ func (x ControlAction) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ControlAction.Descriptor instead.
 func (ControlAction) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{11}
+	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{12}
 }
 
 type ControlTargetType int32
@@ -797,11 +854,11 @@ func (x ControlTargetType) String() string {
 }
 
 func (ControlTargetType) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[12].Descriptor()
+	return file_axivow_agent_v1_agent_proto_enumTypes[13].Descriptor()
 }
 
 func (ControlTargetType) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[12]
+	return &file_axivow_agent_v1_agent_proto_enumTypes[13]
 }
 
 func (x ControlTargetType) Number() protoreflect.EnumNumber {
@@ -810,7 +867,7 @@ func (x ControlTargetType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ControlTargetType.Descriptor instead.
 func (ControlTargetType) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{12}
+	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{13}
 }
 
 type AgentMessage struct {
@@ -1450,11 +1507,13 @@ type ScanScope struct {
 	// Stable key, for example "home:/Users/alice" or "project:/repo/app".
 	ScopeKey string `protobuf:"bytes,1,opt,name=scope_key,json=scopeKey,proto3" json:"scope_key,omitempty"`
 	// "home" or "project".
-	Kind          string `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
-	Path          string `protobuf:"bytes,3,opt,name=path,proto3" json:"path,omitempty"`
-	Complete      bool   `protobuf:"varint,4,opt,name=complete,proto3" json:"complete,omitempty"`
-	AssetCount    int64  `protobuf:"varint,5,opt,name=asset_count,json=assetCount,proto3" json:"asset_count,omitempty"`
-	Reason        string `protobuf:"bytes,6,opt,name=reason,proto3" json:"reason,omitempty"`
+	Kind       string `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
+	Path       string `protobuf:"bytes,3,opt,name=path,proto3" json:"path,omitempty"`
+	Complete   bool   `protobuf:"varint,4,opt,name=complete,proto3" json:"complete,omitempty"`
+	AssetCount int64  `protobuf:"varint,5,opt,name=asset_count,json=assetCount,proto3" json:"asset_count,omitempty"`
+	Reason     string `protobuf:"bytes,6,opt,name=reason,proto3" json:"reason,omitempty"`
+	// 本次扫描的结果性质。UNSPECIFIED 表示旧 Agent 未上报，消费方按 complete 解释。
+	Outcome       ScanScopeOutcome `protobuf:"varint,7,opt,name=outcome,proto3,enum=axivow.agent.v1.ScanScopeOutcome" json:"outcome,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1529,6 +1588,13 @@ func (x *ScanScope) GetReason() string {
 		return x.Reason
 	}
 	return ""
+}
+
+func (x *ScanScope) GetOutcome() ScanScopeOutcome {
+	if x != nil {
+		return x.Outcome
+	}
+	return ScanScopeOutcome_SCAN_SCOPE_OUTCOME_UNSPECIFIED
 }
 
 // AssetItem is the shared, product-neutral asset envelope. Secrets, tokens and
@@ -4146,7 +4212,7 @@ const file_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"\x13removed_source_keys\x18\x06 \x03(\tR\x11removedSourceKeys\x121\n" +
 	"\x15observed_at_unix_nano\x18\a \x01(\x03R\x12observedAtUnixNano\x12#\n" +
 	"\ragent_product\x18\b \x01(\tR\fagentProduct\x122\n" +
-	"\x06scopes\x18\t \x03(\v2\x1a.axivow.agent.v1.ScanScopeR\x06scopes\"\xa5\x01\n" +
+	"\x06scopes\x18\t \x03(\v2\x1a.axivow.agent.v1.ScanScopeR\x06scopes\"\xe2\x01\n" +
 	"\tScanScope\x12\x1b\n" +
 	"\tscope_key\x18\x01 \x01(\tR\bscopeKey\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x12\n" +
@@ -4154,7 +4220,8 @@ const file_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"\bcomplete\x18\x04 \x01(\bR\bcomplete\x12\x1f\n" +
 	"\vasset_count\x18\x05 \x01(\x03R\n" +
 	"assetCount\x12\x16\n" +
-	"\x06reason\x18\x06 \x01(\tR\x06reason\"\x9b\x06\n" +
+	"\x06reason\x18\x06 \x01(\tR\x06reason\x12;\n" +
+	"\aoutcome\x18\a \x01(\x0e2!.axivow.agent.v1.ScanScopeOutcomeR\aoutcome\"\x9b\x06\n" +
 	"\tAssetItem\x12\x19\n" +
 	"\basset_id\x18\x01 \x01(\tR\aassetId\x129\n" +
 	"\n" +
@@ -4414,7 +4481,13 @@ const file_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"!CAPABILITY_STATE_MANAGED_OVERRIDE\x10\x03\x12&\n" +
 	"\"CAPABILITY_STATE_PERMISSION_DENIED\x10\x04\x12\x1c\n" +
 	"\x18CAPABILITY_STATE_PLANNED\x10\x05\x12\x1b\n" +
-	"\x17CAPABILITY_STATE_FAILED\x10\x06*^\n" +
+	"\x17CAPABILITY_STATE_FAILED\x10\x06*\xc2\x01\n" +
+	"\x10ScanScopeOutcome\x12\"\n" +
+	"\x1eSCAN_SCOPE_OUTCOME_UNSPECIFIED\x10\x00\x12\x1f\n" +
+	"\x1bSCAN_SCOPE_OUTCOME_COMPLETE\x10\x01\x12\x1e\n" +
+	"\x1aSCAN_SCOPE_OUTCOME_PARTIAL\x10\x02\x12\"\n" +
+	"\x1eSCAN_SCOPE_OUTCOME_UNSUPPORTED\x10\x03\x12%\n" +
+	"!SCAN_SCOPE_OUTCOME_NOT_APPLICABLE\x10\x04*^\n" +
 	"\fSnapshotType\x12\x1d\n" +
 	"\x19SNAPSHOT_TYPE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12SNAPSHOT_TYPE_FULL\x10\x01\x12\x17\n" +
@@ -4518,111 +4591,113 @@ func file_axivow_agent_v1_agent_proto_rawDescGZIP() []byte {
 	return file_axivow_agent_v1_agent_proto_rawDescData
 }
 
-var file_axivow_agent_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 13)
+var file_axivow_agent_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 14)
 var file_axivow_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
 var file_axivow_agent_v1_agent_proto_goTypes = []any{
 	(CapabilityState)(0),              // 0: axivow.agent.v1.CapabilityState
-	(SnapshotType)(0),                 // 1: axivow.agent.v1.SnapshotType
-	(AssetType)(0),                    // 2: axivow.agent.v1.AssetType
-	(AssetContentState)(0),            // 3: axivow.agent.v1.AssetContentState
-	(PermissionState)(0),              // 4: axivow.agent.v1.PermissionState
-	(FieldCoverageState)(0),           // 5: axivow.agent.v1.FieldCoverageState
-	(DeliveredStatus)(0),              // 6: axivow.agent.v1.DeliveredStatus
-	(EffectStatus)(0),                 // 7: axivow.agent.v1.EffectStatus
-	(ActionStatus)(0),                 // 8: axivow.agent.v1.ActionStatus
-	(UpgradeStage)(0),                 // 9: axivow.agent.v1.UpgradeStage
-	(UpgradeOutcome)(0),               // 10: axivow.agent.v1.UpgradeOutcome
-	(ControlAction)(0),                // 11: axivow.agent.v1.ControlAction
-	(ControlTargetType)(0),            // 12: axivow.agent.v1.ControlTargetType
-	(*AgentMessage)(nil),              // 13: axivow.agent.v1.AgentMessage
-	(*AgentHello)(nil),                // 14: axivow.agent.v1.AgentHello
-	(*AgentHeartbeat)(nil),            // 15: axivow.agent.v1.AgentHeartbeat
-	(*CapabilityReport)(nil),          // 16: axivow.agent.v1.CapabilityReport
-	(*AgentCapability)(nil),           // 17: axivow.agent.v1.AgentCapability
-	(*AssetSnapshot)(nil),             // 18: axivow.agent.v1.AssetSnapshot
-	(*ScanScope)(nil),                 // 19: axivow.agent.v1.ScanScope
-	(*AssetItem)(nil),                 // 20: axivow.agent.v1.AssetItem
-	(*AssetRelationship)(nil),         // 21: axivow.agent.v1.AssetRelationship
-	(*RuntimeEventBatch)(nil),         // 22: axivow.agent.v1.RuntimeEventBatch
-	(*JudgeRuntimeEventRequest)(nil),  // 23: axivow.agent.v1.JudgeRuntimeEventRequest
-	(*JudgeEvidence)(nil),             // 24: axivow.agent.v1.JudgeEvidence
-	(*JudgeRuntimeEventResponse)(nil), // 25: axivow.agent.v1.JudgeRuntimeEventResponse
-	(*RuntimeEvent)(nil),              // 26: axivow.agent.v1.RuntimeEvent
-	(*FieldCoverage)(nil),             // 27: axivow.agent.v1.FieldCoverage
-	(*ActionResult)(nil),              // 28: axivow.agent.v1.ActionResult
-	(*ActionEvidence)(nil),            // 29: axivow.agent.v1.ActionEvidence
-	(*UpgradeResult)(nil),             // 30: axivow.agent.v1.UpgradeResult
-	(*BackendMessage)(nil),            // 31: axivow.agent.v1.BackendMessage
-	(*AgentWelcome)(nil),              // 32: axivow.agent.v1.AgentWelcome
-	(*AgentAck)(nil),                  // 33: axivow.agent.v1.AgentAck
-	(*AckRejection)(nil),              // 34: axivow.agent.v1.AckRejection
-	(*PolicySnapshot)(nil),            // 35: axivow.agent.v1.PolicySnapshot
-	(*UpgradeOffer)(nil),              // 36: axivow.agent.v1.UpgradeOffer
-	(*ControlCommand)(nil),            // 37: axivow.agent.v1.ControlCommand
-	(*EgressReport)(nil),              // 38: axivow.agent.v1.EgressReport
-	(*LayerCapability)(nil),           // 39: axivow.agent.v1.LayerCapability
-	(*LayerApplyResult)(nil),          // 40: axivow.agent.v1.LayerApplyResult
-	(*ModelEndpointEgress)(nil),       // 41: axivow.agent.v1.ModelEndpointEgress
-	(*LayerResult)(nil),               // 42: axivow.agent.v1.LayerResult
-	(*ObservedEvidence)(nil),          // 43: axivow.agent.v1.ObservedEvidence
-	(*structpb.Struct)(nil),           // 44: google.protobuf.Struct
+	(ScanScopeOutcome)(0),             // 1: axivow.agent.v1.ScanScopeOutcome
+	(SnapshotType)(0),                 // 2: axivow.agent.v1.SnapshotType
+	(AssetType)(0),                    // 3: axivow.agent.v1.AssetType
+	(AssetContentState)(0),            // 4: axivow.agent.v1.AssetContentState
+	(PermissionState)(0),              // 5: axivow.agent.v1.PermissionState
+	(FieldCoverageState)(0),           // 6: axivow.agent.v1.FieldCoverageState
+	(DeliveredStatus)(0),              // 7: axivow.agent.v1.DeliveredStatus
+	(EffectStatus)(0),                 // 8: axivow.agent.v1.EffectStatus
+	(ActionStatus)(0),                 // 9: axivow.agent.v1.ActionStatus
+	(UpgradeStage)(0),                 // 10: axivow.agent.v1.UpgradeStage
+	(UpgradeOutcome)(0),               // 11: axivow.agent.v1.UpgradeOutcome
+	(ControlAction)(0),                // 12: axivow.agent.v1.ControlAction
+	(ControlTargetType)(0),            // 13: axivow.agent.v1.ControlTargetType
+	(*AgentMessage)(nil),              // 14: axivow.agent.v1.AgentMessage
+	(*AgentHello)(nil),                // 15: axivow.agent.v1.AgentHello
+	(*AgentHeartbeat)(nil),            // 16: axivow.agent.v1.AgentHeartbeat
+	(*CapabilityReport)(nil),          // 17: axivow.agent.v1.CapabilityReport
+	(*AgentCapability)(nil),           // 18: axivow.agent.v1.AgentCapability
+	(*AssetSnapshot)(nil),             // 19: axivow.agent.v1.AssetSnapshot
+	(*ScanScope)(nil),                 // 20: axivow.agent.v1.ScanScope
+	(*AssetItem)(nil),                 // 21: axivow.agent.v1.AssetItem
+	(*AssetRelationship)(nil),         // 22: axivow.agent.v1.AssetRelationship
+	(*RuntimeEventBatch)(nil),         // 23: axivow.agent.v1.RuntimeEventBatch
+	(*JudgeRuntimeEventRequest)(nil),  // 24: axivow.agent.v1.JudgeRuntimeEventRequest
+	(*JudgeEvidence)(nil),             // 25: axivow.agent.v1.JudgeEvidence
+	(*JudgeRuntimeEventResponse)(nil), // 26: axivow.agent.v1.JudgeRuntimeEventResponse
+	(*RuntimeEvent)(nil),              // 27: axivow.agent.v1.RuntimeEvent
+	(*FieldCoverage)(nil),             // 28: axivow.agent.v1.FieldCoverage
+	(*ActionResult)(nil),              // 29: axivow.agent.v1.ActionResult
+	(*ActionEvidence)(nil),            // 30: axivow.agent.v1.ActionEvidence
+	(*UpgradeResult)(nil),             // 31: axivow.agent.v1.UpgradeResult
+	(*BackendMessage)(nil),            // 32: axivow.agent.v1.BackendMessage
+	(*AgentWelcome)(nil),              // 33: axivow.agent.v1.AgentWelcome
+	(*AgentAck)(nil),                  // 34: axivow.agent.v1.AgentAck
+	(*AckRejection)(nil),              // 35: axivow.agent.v1.AckRejection
+	(*PolicySnapshot)(nil),            // 36: axivow.agent.v1.PolicySnapshot
+	(*UpgradeOffer)(nil),              // 37: axivow.agent.v1.UpgradeOffer
+	(*ControlCommand)(nil),            // 38: axivow.agent.v1.ControlCommand
+	(*EgressReport)(nil),              // 39: axivow.agent.v1.EgressReport
+	(*LayerCapability)(nil),           // 40: axivow.agent.v1.LayerCapability
+	(*LayerApplyResult)(nil),          // 41: axivow.agent.v1.LayerApplyResult
+	(*ModelEndpointEgress)(nil),       // 42: axivow.agent.v1.ModelEndpointEgress
+	(*LayerResult)(nil),               // 43: axivow.agent.v1.LayerResult
+	(*ObservedEvidence)(nil),          // 44: axivow.agent.v1.ObservedEvidence
+	(*structpb.Struct)(nil),           // 45: google.protobuf.Struct
 }
 var file_axivow_agent_v1_agent_proto_depIdxs = []int32{
-	14, // 0: axivow.agent.v1.AgentMessage.hello:type_name -> axivow.agent.v1.AgentHello
-	15, // 1: axivow.agent.v1.AgentMessage.heartbeat:type_name -> axivow.agent.v1.AgentHeartbeat
-	16, // 2: axivow.agent.v1.AgentMessage.capabilities:type_name -> axivow.agent.v1.CapabilityReport
-	18, // 3: axivow.agent.v1.AgentMessage.asset_snapshot:type_name -> axivow.agent.v1.AssetSnapshot
-	22, // 4: axivow.agent.v1.AgentMessage.events:type_name -> axivow.agent.v1.RuntimeEventBatch
-	28, // 5: axivow.agent.v1.AgentMessage.action_result:type_name -> axivow.agent.v1.ActionResult
-	30, // 6: axivow.agent.v1.AgentMessage.upgrade_result:type_name -> axivow.agent.v1.UpgradeResult
-	38, // 7: axivow.agent.v1.AgentMessage.egress_report:type_name -> axivow.agent.v1.EgressReport
-	17, // 8: axivow.agent.v1.CapabilityReport.capabilities:type_name -> axivow.agent.v1.AgentCapability
+	15, // 0: axivow.agent.v1.AgentMessage.hello:type_name -> axivow.agent.v1.AgentHello
+	16, // 1: axivow.agent.v1.AgentMessage.heartbeat:type_name -> axivow.agent.v1.AgentHeartbeat
+	17, // 2: axivow.agent.v1.AgentMessage.capabilities:type_name -> axivow.agent.v1.CapabilityReport
+	19, // 3: axivow.agent.v1.AgentMessage.asset_snapshot:type_name -> axivow.agent.v1.AssetSnapshot
+	23, // 4: axivow.agent.v1.AgentMessage.events:type_name -> axivow.agent.v1.RuntimeEventBatch
+	29, // 5: axivow.agent.v1.AgentMessage.action_result:type_name -> axivow.agent.v1.ActionResult
+	31, // 6: axivow.agent.v1.AgentMessage.upgrade_result:type_name -> axivow.agent.v1.UpgradeResult
+	39, // 7: axivow.agent.v1.AgentMessage.egress_report:type_name -> axivow.agent.v1.EgressReport
+	18, // 8: axivow.agent.v1.CapabilityReport.capabilities:type_name -> axivow.agent.v1.AgentCapability
 	0,  // 9: axivow.agent.v1.AgentCapability.state:type_name -> axivow.agent.v1.CapabilityState
-	1,  // 10: axivow.agent.v1.AssetSnapshot.type:type_name -> axivow.agent.v1.SnapshotType
-	20, // 11: axivow.agent.v1.AssetSnapshot.items:type_name -> axivow.agent.v1.AssetItem
-	19, // 12: axivow.agent.v1.AssetSnapshot.scopes:type_name -> axivow.agent.v1.ScanScope
-	2,  // 13: axivow.agent.v1.AssetItem.asset_type:type_name -> axivow.agent.v1.AssetType
-	3,  // 14: axivow.agent.v1.AssetItem.content_state:type_name -> axivow.agent.v1.AssetContentState
-	4,  // 15: axivow.agent.v1.AssetItem.permission_state:type_name -> axivow.agent.v1.PermissionState
-	21, // 16: axivow.agent.v1.AssetItem.relationships:type_name -> axivow.agent.v1.AssetRelationship
-	44, // 17: axivow.agent.v1.AssetItem.metadata:type_name -> google.protobuf.Struct
-	26, // 18: axivow.agent.v1.RuntimeEventBatch.events:type_name -> axivow.agent.v1.RuntimeEvent
-	26, // 19: axivow.agent.v1.JudgeRuntimeEventRequest.events:type_name -> axivow.agent.v1.RuntimeEvent
-	24, // 20: axivow.agent.v1.JudgeRuntimeEventResponse.evidence:type_name -> axivow.agent.v1.JudgeEvidence
-	44, // 21: axivow.agent.v1.RuntimeEvent.normalized_fields:type_name -> google.protobuf.Struct
-	27, // 22: axivow.agent.v1.RuntimeEvent.field_coverage:type_name -> axivow.agent.v1.FieldCoverage
-	5,  // 23: axivow.agent.v1.FieldCoverage.state:type_name -> axivow.agent.v1.FieldCoverageState
-	8,  // 24: axivow.agent.v1.ActionResult.status:type_name -> axivow.agent.v1.ActionStatus
-	44, // 25: axivow.agent.v1.ActionResult.details:type_name -> google.protobuf.Struct
-	29, // 26: axivow.agent.v1.ActionResult.evidence:type_name -> axivow.agent.v1.ActionEvidence
-	6,  // 27: axivow.agent.v1.ActionResult.delivered_status:type_name -> axivow.agent.v1.DeliveredStatus
-	7,  // 28: axivow.agent.v1.ActionResult.effect_status:type_name -> axivow.agent.v1.EffectStatus
-	44, // 29: axivow.agent.v1.ActionEvidence.details:type_name -> google.protobuf.Struct
-	9,  // 30: axivow.agent.v1.UpgradeResult.stage:type_name -> axivow.agent.v1.UpgradeStage
-	10, // 31: axivow.agent.v1.UpgradeResult.outcome:type_name -> axivow.agent.v1.UpgradeOutcome
-	32, // 32: axivow.agent.v1.BackendMessage.welcome:type_name -> axivow.agent.v1.AgentWelcome
-	33, // 33: axivow.agent.v1.BackendMessage.ack:type_name -> axivow.agent.v1.AgentAck
-	35, // 34: axivow.agent.v1.BackendMessage.policy:type_name -> axivow.agent.v1.PolicySnapshot
-	36, // 35: axivow.agent.v1.BackendMessage.upgrade_offer:type_name -> axivow.agent.v1.UpgradeOffer
-	37, // 36: axivow.agent.v1.BackendMessage.command:type_name -> axivow.agent.v1.ControlCommand
-	34, // 37: axivow.agent.v1.AgentAck.rejected:type_name -> axivow.agent.v1.AckRejection
-	11, // 38: axivow.agent.v1.ControlCommand.action:type_name -> axivow.agent.v1.ControlAction
-	12, // 39: axivow.agent.v1.ControlCommand.target_type:type_name -> axivow.agent.v1.ControlTargetType
-	44, // 40: axivow.agent.v1.ControlCommand.parameters:type_name -> google.protobuf.Struct
-	39, // 41: axivow.agent.v1.EgressReport.capabilities:type_name -> axivow.agent.v1.LayerCapability
-	40, // 42: axivow.agent.v1.EgressReport.apply_results:type_name -> axivow.agent.v1.LayerApplyResult
-	41, // 43: axivow.agent.v1.EgressReport.endpoints:type_name -> axivow.agent.v1.ModelEndpointEgress
-	42, // 44: axivow.agent.v1.ModelEndpointEgress.enforcement:type_name -> axivow.agent.v1.LayerResult
-	43, // 45: axivow.agent.v1.ModelEndpointEgress.observed:type_name -> axivow.agent.v1.ObservedEvidence
-	13, // 46: axivow.agent.v1.AgentControlService.Connect:input_type -> axivow.agent.v1.AgentMessage
-	23, // 47: axivow.agent.v1.AgentControlService.JudgeRuntimeEvent:input_type -> axivow.agent.v1.JudgeRuntimeEventRequest
-	31, // 48: axivow.agent.v1.AgentControlService.Connect:output_type -> axivow.agent.v1.BackendMessage
-	25, // 49: axivow.agent.v1.AgentControlService.JudgeRuntimeEvent:output_type -> axivow.agent.v1.JudgeRuntimeEventResponse
-	48, // [48:50] is the sub-list for method output_type
-	46, // [46:48] is the sub-list for method input_type
-	46, // [46:46] is the sub-list for extension type_name
-	46, // [46:46] is the sub-list for extension extendee
-	0,  // [0:46] is the sub-list for field type_name
+	2,  // 10: axivow.agent.v1.AssetSnapshot.type:type_name -> axivow.agent.v1.SnapshotType
+	21, // 11: axivow.agent.v1.AssetSnapshot.items:type_name -> axivow.agent.v1.AssetItem
+	20, // 12: axivow.agent.v1.AssetSnapshot.scopes:type_name -> axivow.agent.v1.ScanScope
+	1,  // 13: axivow.agent.v1.ScanScope.outcome:type_name -> axivow.agent.v1.ScanScopeOutcome
+	3,  // 14: axivow.agent.v1.AssetItem.asset_type:type_name -> axivow.agent.v1.AssetType
+	4,  // 15: axivow.agent.v1.AssetItem.content_state:type_name -> axivow.agent.v1.AssetContentState
+	5,  // 16: axivow.agent.v1.AssetItem.permission_state:type_name -> axivow.agent.v1.PermissionState
+	22, // 17: axivow.agent.v1.AssetItem.relationships:type_name -> axivow.agent.v1.AssetRelationship
+	45, // 18: axivow.agent.v1.AssetItem.metadata:type_name -> google.protobuf.Struct
+	27, // 19: axivow.agent.v1.RuntimeEventBatch.events:type_name -> axivow.agent.v1.RuntimeEvent
+	27, // 20: axivow.agent.v1.JudgeRuntimeEventRequest.events:type_name -> axivow.agent.v1.RuntimeEvent
+	25, // 21: axivow.agent.v1.JudgeRuntimeEventResponse.evidence:type_name -> axivow.agent.v1.JudgeEvidence
+	45, // 22: axivow.agent.v1.RuntimeEvent.normalized_fields:type_name -> google.protobuf.Struct
+	28, // 23: axivow.agent.v1.RuntimeEvent.field_coverage:type_name -> axivow.agent.v1.FieldCoverage
+	6,  // 24: axivow.agent.v1.FieldCoverage.state:type_name -> axivow.agent.v1.FieldCoverageState
+	9,  // 25: axivow.agent.v1.ActionResult.status:type_name -> axivow.agent.v1.ActionStatus
+	45, // 26: axivow.agent.v1.ActionResult.details:type_name -> google.protobuf.Struct
+	30, // 27: axivow.agent.v1.ActionResult.evidence:type_name -> axivow.agent.v1.ActionEvidence
+	7,  // 28: axivow.agent.v1.ActionResult.delivered_status:type_name -> axivow.agent.v1.DeliveredStatus
+	8,  // 29: axivow.agent.v1.ActionResult.effect_status:type_name -> axivow.agent.v1.EffectStatus
+	45, // 30: axivow.agent.v1.ActionEvidence.details:type_name -> google.protobuf.Struct
+	10, // 31: axivow.agent.v1.UpgradeResult.stage:type_name -> axivow.agent.v1.UpgradeStage
+	11, // 32: axivow.agent.v1.UpgradeResult.outcome:type_name -> axivow.agent.v1.UpgradeOutcome
+	33, // 33: axivow.agent.v1.BackendMessage.welcome:type_name -> axivow.agent.v1.AgentWelcome
+	34, // 34: axivow.agent.v1.BackendMessage.ack:type_name -> axivow.agent.v1.AgentAck
+	36, // 35: axivow.agent.v1.BackendMessage.policy:type_name -> axivow.agent.v1.PolicySnapshot
+	37, // 36: axivow.agent.v1.BackendMessage.upgrade_offer:type_name -> axivow.agent.v1.UpgradeOffer
+	38, // 37: axivow.agent.v1.BackendMessage.command:type_name -> axivow.agent.v1.ControlCommand
+	35, // 38: axivow.agent.v1.AgentAck.rejected:type_name -> axivow.agent.v1.AckRejection
+	12, // 39: axivow.agent.v1.ControlCommand.action:type_name -> axivow.agent.v1.ControlAction
+	13, // 40: axivow.agent.v1.ControlCommand.target_type:type_name -> axivow.agent.v1.ControlTargetType
+	45, // 41: axivow.agent.v1.ControlCommand.parameters:type_name -> google.protobuf.Struct
+	40, // 42: axivow.agent.v1.EgressReport.capabilities:type_name -> axivow.agent.v1.LayerCapability
+	41, // 43: axivow.agent.v1.EgressReport.apply_results:type_name -> axivow.agent.v1.LayerApplyResult
+	42, // 44: axivow.agent.v1.EgressReport.endpoints:type_name -> axivow.agent.v1.ModelEndpointEgress
+	43, // 45: axivow.agent.v1.ModelEndpointEgress.enforcement:type_name -> axivow.agent.v1.LayerResult
+	44, // 46: axivow.agent.v1.ModelEndpointEgress.observed:type_name -> axivow.agent.v1.ObservedEvidence
+	14, // 47: axivow.agent.v1.AgentControlService.Connect:input_type -> axivow.agent.v1.AgentMessage
+	24, // 48: axivow.agent.v1.AgentControlService.JudgeRuntimeEvent:input_type -> axivow.agent.v1.JudgeRuntimeEventRequest
+	32, // 49: axivow.agent.v1.AgentControlService.Connect:output_type -> axivow.agent.v1.BackendMessage
+	26, // 50: axivow.agent.v1.AgentControlService.JudgeRuntimeEvent:output_type -> axivow.agent.v1.JudgeRuntimeEventResponse
+	49, // [49:51] is the sub-list for method output_type
+	47, // [47:49] is the sub-list for method input_type
+	47, // [47:47] is the sub-list for extension type_name
+	47, // [47:47] is the sub-list for extension extendee
+	0,  // [0:47] is the sub-list for field type_name
 }
 
 func init() { file_axivow_agent_v1_agent_proto_init() }
@@ -4652,7 +4727,7 @@ func file_axivow_agent_v1_agent_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_axivow_agent_v1_agent_proto_rawDesc), len(file_axivow_agent_v1_agent_proto_rawDesc)),
-			NumEnums:      13,
+			NumEnums:      14,
 			NumMessages:   31,
 			NumExtensions: 0,
 			NumServices:   1,
