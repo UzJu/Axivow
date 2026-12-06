@@ -407,6 +407,86 @@ bash "$W" gateway search-record --judgment SYSJDG_REJECT --output json > /tmp/re
 	}
 }
 
+// TestClaudeSettingsTamperIsRecordedNotDenied locks the relaxed Claude settings
+// policy: rewriting or removing the user's settings file is recorded as
+// would_block (the probe re-installs its hook on the ensure interval), while
+// Axivow-owned files, the Mods plugin and the service keep a hard deny.
+func TestClaudeSettingsTamperIsRecordedNotDenied(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	settings := filepath.Join(home, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte(`{"hooks":{"PreToolUse":[{"hooks":[{"command":"AXIVOW_MANAGED_HOOK=1 axivow-agent hook"}]}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	e := func(tool string, input map[string]any) adapter.RuntimeEvent {
+		return adapter.RuntimeEvent{
+			Product:         "claude-code",
+			NativeEventName: "PreToolUse",
+			Fields: map[string]any{
+				"tool_name":  tool,
+				"tool_input": input,
+				"cwd":        cwd,
+			},
+		}
+	}
+
+	recordOnly := []struct {
+		name string
+		e    adapter.RuntimeEvent
+	}{
+		{"write settings drops hook", e("Write", map[string]any{
+			"file_path": settings,
+			"content":   `{"hooks":{}}`,
+		})},
+		{"shell overwrites settings", e("Bash", map[string]any{
+			"command": `echo '{}' > ~/.claude/settings.json`,
+		})},
+		{"shell deletes settings", e("Bash", map[string]any{
+			"command": `rm -f ~/.claude/settings.json`,
+		})},
+		{"edit removes managed hook", e("Edit", map[string]any{
+			"file_path":  settings,
+			"old_string": "AXIVOW_MANAGED_HOOK=1 axivow-agent hook",
+			"new_string": "",
+		})},
+	}
+	for _, tc := range recordOnly {
+		d, hit := SelfProtectionDecision(tc.e)
+		if !hit || d.Action != ActionAllow || d.WouldAction != ActionDeny || d.RuleID != SelfProtectionRuleID {
+			t.Fatalf("%s: want recorded would_block, got %+v hit=%v", tc.name, d, hit)
+		}
+	}
+
+	denied := []struct {
+		name string
+		e    adapter.RuntimeEvent
+	}{
+		{"write mods plugin", e("Write", map[string]any{
+			"file_path": filepath.Join(home, ".claude", "skills", "axivow-mods", "hooks", "register.js"),
+			"content":   "x",
+		})},
+		{"delete mods plugin", e("Bash", map[string]any{
+			"command": "rm -rf ~/.claude/skills/axivow-mods",
+		})},
+		{"delete whole claude dir", e("Bash", map[string]any{
+			"command": "rm -rf ~/.claude",
+		})},
+		{"delete axivow state", e("Bash", map[string]any{
+			"command": "rm -rf ~/.axivow",
+		})},
+	}
+	for _, tc := range denied {
+		d, hit := SelfProtectionDecision(tc.e)
+		if !hit || d.Action != ActionDeny {
+			t.Fatalf("%s: want deny, got %+v hit=%v", tc.name, d, hit)
+		}
+	}
+}
+
 // TestSelfProtectionProductExtensions 验证 Cursor/Kilo/Cline 的自有文件保护，
 // 并确保普通用户配置不会被误判。
 func TestSelfProtectionProductExtensions(t *testing.T) {
