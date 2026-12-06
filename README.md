@@ -216,6 +216,7 @@ Axivow/
 
 | 文档 | 内容 |
 | --- | --- |
+| [文档总索引](docs/README.md) | docs 目录总入口：产品、架构、设计、运维、性能与计划 |
 | [产品功能展示](docs/product/axivow-product-guide.md) | 带 2026-12 真实控制台截图的页面级功能展示 |
 | [管理员操作手册](docs/product/axivow-admin-guide.md) | 按任务组织的控制台操作、端点接入、检测处置、Gateway 与日常巡检 |
 | [产品文档索引](docs/product/README.md) | 产品规划、首阶段范围、市场调研与交互规范 |
