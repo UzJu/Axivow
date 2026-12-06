@@ -239,7 +239,7 @@ func TestResolveCCSwitch(t *testing.T) {
 			},
 		},
 		{
-			name: "dynamic port yields no route",
+			name: "dynamic port reports upstream without endpoint",
 			setup: func(t *testing.T) string {
 				env := newCCTestEnv(t)
 				env.writeFile(t, "live-state.json", `{"version":1,"apps":{"claude":{"mode":"proxy","attached":true,"proxy_route":"upper"}}}`)
@@ -252,7 +252,13 @@ func TestResolveCCSwitch(t *testing.T) {
 			},
 			check: func(t *testing.T, routes []Route, cov Coverage) {
 				requireCoverage(t, cov, true, false, "dynamic_port")
-				requireRoutes(t, routes, 0)
+				requireRoutes(t, routes, 1)
+				if routes[0].Endpoint != "" || routes[0].Active() {
+					t.Fatalf("系统分配端口不得虚构端点: %+v", routes[0])
+				}
+				if routes[0].Upstream != "https://upstream.example.com" || !routes[0].InUse {
+					t.Fatalf("已配置供应商仍应上报: %+v", routes[0])
+				}
 			},
 		},
 		{

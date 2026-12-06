@@ -195,7 +195,9 @@ func (a *App) discoverySnapshots(ctx context.Context, homes []string) []inventor
 		}
 		snapshots = append(snapshots, snap)
 	}
-	return snapshots
+	// CC Switch 的模型端点按应用归属到各产品快照；没有适配器的产品（例如
+	// Gemini、Grok）创建独立快照，确保所有已配置供应商都能上报。
+	return a.mergeCCSwitchDiscovery(ctx, homes, snapshots)
 }
 
 // collectMCPToolAssets 把端点 tool.describe 基线转换为 mcp_tool 资产并加入

@@ -72,6 +72,12 @@ type App struct {
 	snapshotMu    sync.Mutex
 	lastSnapshots []*agentv1.AssetSnapshot
 
+	// ccSwitchMu guards ccSwitchVirtualProducts, the products that received a
+	// CC Switch-only snapshot last cycle. When such a product disappears, one
+	// complete empty snapshot retires its observations in the Backend.
+	ccSwitchMu              sync.Mutex
+	ccSwitchVirtualProducts map[string]bool
+
 	// assetIndex resolves Skill tool events to assets discovered by
 	// discoveryLoop for the same product. Discovery replaces one product at a
 	// time; event conversion only reads it.

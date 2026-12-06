@@ -31,6 +31,11 @@ func applyLocalProxyRoutes(assets []inventory.Asset, routes []localproxy.Route, 
 	// 仍然上报，但不替换。
 	var active, reportable []localproxy.Route
 	for _, route := range routes {
+		// 本包只负责 Claude Code 与 Claude Desktop；其他应用的供应商由发现层
+		// 按各自产品上报。
+		if route.App != localproxy.AppClaude && route.App != localproxy.AppClaudeDesktop {
+			continue
+		}
 		if route.Upstream == "" {
 			continue
 		}
