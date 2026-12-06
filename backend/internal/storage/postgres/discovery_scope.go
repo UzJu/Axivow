@@ -21,18 +21,19 @@ func (s *Store) ReplaceDiscoveryScopes(ctx context.Context, orgID, endpointID, a
 		keys = append(keys, scope.ScopeKey)
 		if _, err := tx.Exec(ctx, `
 INSERT INTO endpoint_discovery_scopes
-  (organization_id, endpoint_id, agent_product, scope_key, kind, path, complete, asset_count, reason, observed_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+  (organization_id, endpoint_id, agent_product, scope_key, kind, path, complete, outcome, asset_count, reason, observed_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
 ON CONFLICT (endpoint_id, agent_product, scope_key) DO UPDATE
   SET organization_id = EXCLUDED.organization_id,
       kind = EXCLUDED.kind,
       path = EXCLUDED.path,
       complete = EXCLUDED.complete,
+      outcome = EXCLUDED.outcome,
       asset_count = EXCLUDED.asset_count,
       reason = EXCLUDED.reason,
       observed_at = now()`,
 			orgID, endpointID, agentProduct, scope.ScopeKey, scope.Kind, scope.Path,
-			scope.Complete, scope.AssetCount, scope.Reason); err != nil {
+			scope.Complete, scope.Outcome, scope.AssetCount, scope.Reason); err != nil {
 			return err
 		}
 	}
@@ -52,7 +53,7 @@ WHERE organization_id = $1 AND endpoint_id = $2 AND agent_product = $3
 
 func (s *Store) ListDiscoveryScopes(ctx context.Context, orgID, endpointID string) ([]inventory.DiscoveryScope, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT agent_product, scope_key, kind, path, complete, asset_count, reason, observed_at
+SELECT agent_product, scope_key, kind, path, complete, outcome, asset_count, reason, observed_at
 FROM endpoint_discovery_scopes
 WHERE organization_id = $1 AND endpoint_id = $2
 ORDER BY kind ASC, path ASC, agent_product ASC`, orgID, endpointID)
@@ -64,7 +65,7 @@ ORDER BY kind ASC, path ASC, agent_product ASC`, orgID, endpointID)
 	for rows.Next() {
 		var scope inventory.DiscoveryScope
 		if err := rows.Scan(&scope.AgentProduct, &scope.ScopeKey, &scope.Kind, &scope.Path,
-			&scope.Complete, &scope.AssetCount, &scope.Reason, &scope.ObservedAt); err != nil {
+			&scope.Complete, &scope.Outcome, &scope.AssetCount, &scope.Reason, &scope.ObservedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, scope)
