@@ -60,6 +60,55 @@ Go 官方每个主版本在出现两个更新主版本前持续获得关键修�
 | Windows | 已签名 MSI；面向部署系统提供静默安装参数 | Windows Service Control Manager |
 | Linux | 自托管安装器下载签名包；提供 `.deb`/`.rpm` 及可审阅通用包 | `systemd` service；非 systemd 发行版是否支持需单独列明 |
 
+### macOS 代码签名与 TCC 授权稳定性
+
+macOS 把完全磁盘访问等 TCC 授权绑定到二进制的代码签名指定要求（designated
+requirement）。Go 对 darwin/arm64 默认只做 linker ad-hoc 签名，指定要求是
+cdhash；每次重新构建都会改变 cdhash，升级替换二进制后已有授权不再匹配，用户
+必须手动重新授权。这是探针升级后 FDA 失效的根本原因，与 launchd 重新注册或
+配置文件无关。
+
+darwin 制品必须在生成归档前用固定的代码签名身份重签：
+
+- 身份来自 `AXIVOW_CODESIGN_IDENTITY`，可以是 `Developer ID Application`，也可以
+  是自托管/离线部署自有的稳定证书；identifier 固定为 `com.axivow.agent`。
+- 签名身份可放在专用 keychain 中，通过 `AXIVOW_CODESIGN_KEYCHAIN` 与
+  `AXIVOW_CODESIGN_KEYCHAIN_PASSWORD_FILE`（0600）提供；构建脚本先解锁再签名，
+  避免 codesign 在构建时弹出交互授权。
+- 构建机不是 macOS 时（例如 Linux/ECS 发布机），可用 `rcodesign`
+  （apple-codesign，验证基线 0.29.0）完成 Mach-O 签名：设置
+  `AXIVOW_CODESIGN_TOOL=rcodesign`、`AXIVOW_CODESIGN_P12_FILE` 与
+  `AXIVOW_CODESIGN_P12_PASSWORD_FILE`。它生成与 codesign 一致的证书型指定要求；
+  Developer ID 身份走 Apple 时间戳服务，自管证书默认禁用时间戳。rcodesign
+  需固定版本并校验发布包 SHA-256，最终仍应在 macOS/VM 上用 Apple 工具或 TCC
+  跨升级实测确认。
+- rcodesign 0.29.0 只能解密传统 PKCS#12 加密；OpenSSL 3 默认的 AES/PBES2
+  导出会报 “incorrect password”。请用 `openssl pkcs12 -export -legacy ...`
+  导出 p12。证书必须包含 `Extended Key Usage: Code Signing`，否则 macOS 的
+  `codesign --verify` 会报 `Invalid Key Usage for policy`。
+- hardened runtime 只对 Developer ID 启用；自管证书不要启用。实测 macOS 27
+  上自签名证书 + hardened runtime 的二进制会被执行系统直接 SIGKILL
+  （`codesign --verify` 通过但进程无法启动），脚本已按身份前缀区分。
+- 自管证书方案：生成一张长期有效的**单证书自签名**代码签名证书（RSA 3072、
+  EKU codeSigning、basicConstraints CA:false），用单证书 p12 在 ECS 上经
+  rcodesign 签名。其指定要求为 `identifier "com.axivow.agent" and
+  certificate root = H"<证书哈希>"`，与二进制内容无关。证书有效期需覆盖部署
+  周期；到期或私钥泄露只能换新证书，届时所有端点必须重新授权一次。
+- rcodesign 0.29.0 实测不能正确处理包含 CA 证书链的 p12（会产出 CMS 校验失败
+  的签名），因此“内部 CA + 叶子轮换”目前不可用；如需避免换证重新授权，需要
+  macOS codesign 签名机或后续版本另行验证。
+- 重签后的指定要求由证书/团队与 identifier 决定，与二进制内容无关；同一身份
+  签名的后续版本升级后，已授予的 TCC 权限继续有效。
+- `scripts/package-agent.sh` 会执行 `codesign --verify --strict`，并检查指定要求
+  不是 cdhash；发布流水线产出 ad-hoc 构建应视为发布缺陷。运维可用
+  `codesign -d -r- /opt/axivow/axivow-agent` 核对。
+- macOS 27 上禁止原地覆盖已签名可执行文件（同一 inode）：实测先用 `cp`
+  覆盖再启动，进程会以 `OS_REASON_CODESIGNING` 被 SIGKILL。升级必须写入
+  临时文件后用 `mv` 原子替换；Agent 自更新与安装脚本已按此实现。
+- 从 ad-hoc 构建迁移到稳定身份签名时，已授权条目需要用户重新授权一次；之后的
+  升级不再需要。Developer ID 身份配合 hardened runtime/时间戳为后续公证做准备；
+  签名私钥必须与构建和自托管运行环境分离。
+
 ### 多用户批量安装（桌管无人值守）
 
 桌管通常以 root/LocalSystem 无人值守执行，没有 `SUDO_USER`，也不能依赖员工手动运行 `install`。Agent 提供 `install --all-users --config <机器配置>` 作为机器服务入口：
