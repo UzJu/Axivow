@@ -78,8 +78,32 @@ bash scripts/deploy-local.sh --grpc-tls --secure-cookies
   `compose.runtime.yaml`（均不入库），只读的 `backend.yaml` 不会被修改。不带
   这两个参数重新部署会删除生成物并恢复默认明文配置。
 - 代理证书必须覆盖 Agent 实际连接的域名；gRPC 监听应采用“TLS 终止后明文转发”。
-  如果代理只做 TCP 透传，则 ECS 侧必须自行提供证书并设置 `grpc_tls`，当前部署
-  脚本不生成证书。
+  如果代理只做 TCP 透传，则链路上没有 TLS 终止点，需改用下文的
+  `--backend-grpc-tls` 由后端终止。
+
+### CLB 9443 为 TCP 透传时：后端终止 TLS
+
+如果 CLB 的 9443 是 TCP 监听（四层透传，不做 TLS 终止），Agent 的 TLS 握手会
+直接打到明文后端并失败（`grpcurl` 默认模式报 `first record does not look like
+a TLS handshake`，加 `-plaintext` 才能连上）。此时由后端 gRPC 监听终止 TLS：
+
+1. 从证书服务下载控制台域名的证书（PEM，含完整链）与私钥，放到
+   `deployments/docker/secrets/grpc-tls-cert.pem` 与 `grpc-tls-key.pem`
+   （私钥 0600；Linux 上属主需为 65532，见下文 secret 权限）。
+2. 用 `--backend-grpc-tls` 部署（与 `--grpc-tls` 互斥）：
+
+   ```bash
+   bash scripts/deploy-local.sh --backend-grpc-tls --secure-cookies
+   ```
+
+脚本会在运行时配置中启用 `grpc_tls`；安装脚本据 `grpc_tls.enabled` 为 Agent
+生成 TLS 配置，无需再声明 `external_grpc_tls`。证书 SAN 必须包含 Agent 实际
+连接的域名（控制台域名）。验证：
+
+```bash
+openssl s_client -connect <域名>:9443 -servername <域名> </dev/null
+grpcurl <域名>:9443 list   # 返回 gRPC 错误（Unauthenticated/reflection）即链路已通
+```
 
 停止：
 
@@ -184,6 +208,9 @@ irm https://<control-plane>/api/v1/install/agent.ps1 | iex
     cert_file: "secrets/grpc-tls-cert.pem"
     key_file: "secrets/grpc-tls-key.pem"
   ```
+
+  使用 `--backend-grpc-tls` 部署时脚本会自动写入上述配置（证书放在
+  `deployments/docker/secrets/`），无需手工编辑 `backend.yaml`。
 
   安装脚本用控制台的 Host 作为 gRPC 地址，所以证书 SAN 必须包含控制台域名，
   端点默认用系统根证书校验；私有 CA 需要在端点 `agent.yaml` 配置 `ca_file`。
