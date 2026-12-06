@@ -72,10 +72,73 @@ func TestTraceProfilesRolesAndPairs(t *testing.T) {
 					t.Fatalf("%s/%s: pair_with %q is not a profile event", product, event.Name, event.PairWith)
 				}
 			}
+			for _, event := range profile.Events {
+				if event.AliasOf == "" {
+					continue
+				}
+				target, ok := profileEventByName(profile, event.AliasOf)
+				if !ok {
+					t.Fatalf("%s/%s: alias_of %q is not a profile event", product, event.Name, event.AliasOf)
+				}
+				if event.Role != RoleToolStart && event.Role != RoleToolEnd {
+					t.Fatalf("%s/%s: only tool events may alias another event, got role %q", product, event.Name, event.Role)
+				}
+				if (event.Role == RoleToolStart) != (target.Role == RoleToolStart) {
+					t.Fatalf("%s/%s: alias_of %q has a different interval side", product, event.Name, event.AliasOf)
+				}
+			}
 		}
 	}
 	if got := ProfilesFor("unknown-product"); len(got) != 0 {
 		t.Fatalf("unknown product must return no profiles, got %+v", got)
+	}
+}
+
+func profileEventByName(profile TraceProfile, name string) (ProfileEvent, bool) {
+	for _, event := range profile.Events {
+		if event.Name == name {
+			return event, true
+		}
+	}
+	return ProfileEvent{}, false
+}
+
+// TestCursorProfileAliasEvents 确认 Cursor 的专用工具事件声明为通用调用的
+// 别名：一次调用即使同时触发 preToolUse 与 before*，也只投影一个工具项；
+// afterFileEdit 不再是读文件的结束事件。
+func TestCursorProfileAliasEvents(t *testing.T) {
+	profiles := ProfilesFor("cursor")
+	if len(profiles) != 1 {
+		t.Fatalf("cursor profiles = %d", len(profiles))
+	}
+	profile := profiles[0]
+	for _, tc := range []struct {
+		name    string
+		role    string
+		aliasOf string
+		tool    string
+	}{
+		{"beforeShellExecution", RoleToolStart, "preToolUse", "Shell"},
+		{"afterShellExecution", RoleToolEnd, "postToolUse", ""},
+		{"beforeMCPExecution", RoleToolStart, "preToolUse", ""},
+		{"afterMCPExecution", RoleToolEnd, "postToolUse", ""},
+		{"beforeReadFile", RoleToolStart, "preToolUse", "Read"},
+	} {
+		event, ok := profileEventByName(profile, tc.name)
+		if !ok {
+			t.Fatalf("%s missing", tc.name)
+		}
+		if event.Role != tc.role || event.AliasOf != tc.aliasOf || event.ToolName != tc.tool {
+			t.Fatalf("%s = %+v", tc.name, event)
+		}
+	}
+	edit, ok := profileEventByName(profile, "afterFileEdit")
+	if !ok || edit.Role != RolePoint {
+		t.Fatalf("afterFileEdit must stay a point event: %+v", edit)
+	}
+	read, _ := profileEventByName(profile, "beforeReadFile")
+	if read.PairWith != "" {
+		t.Fatalf("beforeReadFile must not pair with afterFileEdit: %+v", read)
 	}
 }
 
