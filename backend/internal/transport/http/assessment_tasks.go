@@ -22,11 +22,17 @@ func (s *server) handleSkillTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := principalFrom(r.Context())
-	filter := assessment.TaskFilter{Query: strings.TrimSpace(r.URL.Query().Get("q")), State: r.URL.Query().Get("state"), Mode: r.URL.Query().Get("mode"), Limit: 20}
+	filter := assessment.TaskFilter{Query: strings.TrimSpace(r.URL.Query().Get("q")), State: r.URL.Query().Get("state"), Mode: r.URL.Query().Get("mode"), Risk: r.URL.Query().Get("risk"), Limit: 20}
 	filter.Offset, _ = strconv.Atoi(r.URL.Query().Get("offset"))
 	filter.Days, _ = strconv.Atoi(r.URL.Query().Get("days"))
 	if len(filter.Query) > 200 || filter.Offset < 0 || filter.Offset > 1000000 || filter.Days < 0 || filter.Days > 365 {
 		writeError(w, r, 400, "invalid_request", "筛选条件无效")
+		return
+	}
+	switch filter.Risk {
+	case "", "has_risk", "critical", "high", "medium", "low":
+	default:
+		writeError(w, r, 400, "invalid_request", "风险筛选无效")
 		return
 	}
 	if filter.Mode != "" && filter.Mode != "ai" && filter.Mode != "static" {

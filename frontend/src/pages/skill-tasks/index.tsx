@@ -136,6 +136,54 @@ function modeOptions() {
   ];
 }
 
+function riskOptions() {
+  const intl = getIntl();
+  return [
+    {
+      value: '',
+      label: intl.formatMessage({
+        id: 'pages.skillTasks.filter.allRisks',
+        defaultMessage: '全部风险',
+      }),
+    },
+    {
+      value: 'has_risk',
+      label: intl.formatMessage({
+        id: 'pages.skillTasks.filter.hasRisk',
+        defaultMessage: '有风险',
+      }),
+    },
+    {
+      value: 'critical',
+      label: intl.formatMessage({
+        id: 'pages.skillTasks.filter.critical',
+        defaultMessage: '严重及以上',
+      }),
+    },
+    {
+      value: 'high',
+      label: intl.formatMessage({
+        id: 'pages.skillTasks.filter.high',
+        defaultMessage: '高危及以上',
+      }),
+    },
+    {
+      value: 'medium',
+      label: intl.formatMessage({
+        id: 'pages.skillTasks.filter.medium',
+        defaultMessage: '中危及以上',
+      }),
+    },
+    {
+      value: 'low',
+      label: intl.formatMessage({
+        id: 'pages.skillTasks.filter.low',
+        defaultMessage: '低危及以上',
+      }),
+    },
+  ];
+}
+
 function daysOptions() {
   const intl = getIntl();
   return [
@@ -726,6 +774,7 @@ export default function SkillTasksPage() {
   const [search, setSearch] = useState('');
   const [state, setState] = useState('');
   const [mode, setMode] = useState('');
+  const [risk, setRisk] = useState('');
   const [days, setDays] = useState(0);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [loading, setLoading] = useState(false);
@@ -752,6 +801,7 @@ export default function SkillTasksPage() {
             q: search,
             state,
             mode,
+            risk,
             days,
             offset: (page - 1) * PAGE_SIZE,
           }),
@@ -759,6 +809,7 @@ export default function SkillTasksPage() {
             q: search,
             state: 'running',
             mode,
+            risk,
             days,
             offset: 0,
           }),
@@ -766,6 +817,7 @@ export default function SkillTasksPage() {
             q: search,
             state: 'incomplete',
             mode,
+            risk,
             days,
             offset: 0,
           }),
@@ -795,7 +847,7 @@ export default function SkillTasksPage() {
         if (request === requestRef.current) setLoading(false);
       }
     },
-    [search, state, mode, days, page],
+    [search, state, mode, risk, days, page],
   );
 
   useEffect(() => {
@@ -843,12 +895,13 @@ export default function SkillTasksPage() {
     }
   };
 
-  const hasFilters = Boolean(query || search || state || mode || days);
+  const hasFilters = Boolean(query || search || state || mode || risk || days);
   const resetFilters = () => {
     setQuery('');
     setSearch('');
     setState('');
     setMode('');
+    setRisk('');
     setDays(0);
     setPage(1);
     setError('');
@@ -856,6 +909,7 @@ export default function SkillTasksPage() {
 
   const stateOptionList = stateOptions();
   const modeOptionList = modeOptions();
+  const riskOptionList = riskOptions();
   const daysOptionList = daysOptions();
 
   const emptyNode = (
@@ -879,7 +933,7 @@ export default function SkillTasksPage() {
           ? intl.formatMessage({
               id: 'pages.skillTasks.emptyFilteredDescription',
               defaultMessage:
-                '调整状态、检测方式或时间范围，也可以清除全部筛选后重新查看。',
+                '调整状态、检测方式、风险等级或时间范围，也可以清除全部筛选后重新查看。',
             })
           : intl.formatMessage({
               id: 'pages.skillTasks.emptyDescription',
@@ -1240,6 +1294,19 @@ export default function SkillTasksPage() {
               setPage(1);
             }}
             options={modeOptionList}
+          />
+          <Select
+            aria-label={intl.formatMessage({
+              id: 'pages.skillTasks.filter.riskAria',
+              defaultMessage: '风险等级',
+            })}
+            value={risk}
+            style={{ width: 140 }}
+            onChange={(value) => {
+              setRisk(value);
+              setPage(1);
+            }}
+            options={riskOptionList}
           />
           <Select
             aria-label={intl.formatMessage({

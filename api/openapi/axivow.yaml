@@ -5201,6 +5201,15 @@ paths:
         - { in: query, name: q, schema: { type: string, maxLength: 200 } }
         - { in: query, name: state, schema: { type: string } }
         - { in: query, name: mode, schema: { type: string, enum: [static, ai] } }
+        - name: risk
+          in: query
+          schema:
+            type: string
+            enum: [has_risk, critical, high, medium, low]
+          description: >-
+            按该任务的 finding 严重度筛选：has_risk 表示存在任意等级 finding；
+            critical/high/medium/low 表示存在该等级及以上的 finding。
+            口径与任务的 risks 统计一致（包含 info 与 coverage.* 覆盖缺口条目）。
         - { in: query, name: days, schema: { type: integer, minimum: 0, maximum: 365 } }
         - { in: query, name: offset, schema: { type: integer, minimum: 0 } }
       responses:
