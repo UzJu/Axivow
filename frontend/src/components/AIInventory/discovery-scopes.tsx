@@ -44,7 +44,9 @@ function ScopeStatus({ scope }: { scope: DiscoveryScope }) {
   const className =
     state === 'complete' || state === 'not_applicable'
       ? 'inventory-signal is-ok'
-      : 'inventory-signal is-gap';
+      : state === 'unsupported'
+        ? 'inventory-signal is-neutral'
+        : 'inventory-signal is-gap';
   return (
     <span className={className}>
       <i />

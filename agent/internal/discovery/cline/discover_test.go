@@ -224,6 +224,46 @@ func TestDiscoverScopeOutcomesWithoutProductEvidence(t *testing.T) {
 	}
 }
 
+func TestDiscoverScopeOutcomesWithInstallEvidence(t *testing.T) {
+	home := t.TempDir()
+	// 真实的扩展安装证据同样满足 hasEvidence，验证安装路径（而非仅 ~/.cline
+	// 使用证据）也能把平台限制与 Documents 缺口区分开。
+	writeFile(t, filepath.Join(home, ".vscode", "extensions", "saoudrizwan.claude-dev-4.1.26", "package.json"),
+		`{"version":"4.1.26"}`, 0o600)
+	opts := testOptions(home)
+	opts.GOOS = "windows"
+	snap := discoverWith(context.Background(), opts)
+
+	if !hasAgentInstallEvidence(snap.Assets) {
+		t.Fatalf("扩展安装应产生 cline: 前缀的 agent 资产: %+v", snap.Assets)
+	}
+	desktop, ok := scopeByKey(snap, "cline-desktop")
+	if !ok {
+		t.Fatal("非 darwin 应产生 cline-desktop scope")
+	}
+	if desktop.Outcome != inventory.ScopeOutcomeUnsupported {
+		t.Fatalf("有安装证据但平台不支持时 desktop outcome = %q, want unsupported", desktop.Outcome)
+	}
+	documents, ok := scopeByKey(snap, "cline-documents")
+	if !ok {
+		t.Fatal("Windows 无 Documents 目录时应产生 cline-documents scope")
+	}
+	if documents.Outcome != inventory.ScopeOutcomePartial {
+		t.Fatalf("有安装证据但定位不到 Documents 时 outcome = %q, want partial", documents.Outcome)
+	}
+}
+
+// hasAgentInstallEvidence 复述 discoverWith 的 hasEvidence 判据，用于断言测试
+// 输入确实构造出了安装证据，避免用例空转。
+func hasAgentInstallEvidence(assets []inventory.Asset) bool {
+	for _, a := range assets {
+		if a.AssetType == inventory.AssetAgent && strings.HasPrefix(a.SourceKey, "cline:install:") {
+			return true
+		}
+	}
+	return false
+}
+
 func TestDiscoverScopeOutcomesWithUsageEvidence(t *testing.T) {
 	home := t.TempDir()
 	writeFile(t, filepath.Join(home, ".cline", "data", "globalState.json"), `{"hooksEnabled":true}`, 0o600)

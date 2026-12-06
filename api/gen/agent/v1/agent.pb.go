@@ -1506,7 +1506,7 @@ type ScanScope struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Stable key, for example "home:/Users/alice" or "project:/repo/app".
 	ScopeKey string `protobuf:"bytes,1,opt,name=scope_key,json=scopeKey,proto3" json:"scope_key,omitempty"`
-	// "home" or "project".
+	// "home", "project", "activity", "install", or "mcp_tool".
 	Kind       string `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
 	Path       string `protobuf:"bytes,3,opt,name=path,proto3" json:"path,omitempty"`
 	Complete   bool   `protobuf:"varint,4,opt,name=complete,proto3" json:"complete,omitempty"`
