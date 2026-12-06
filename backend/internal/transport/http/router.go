@@ -451,6 +451,7 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("PATCH /api/v1/runtime/detection-findings/{detectionID}", s.wrap(s.handleTriageDetectionFinding, identity.PermRuntimeTriage))
 	mux.Handle("GET /api/v1/runtime/alerts/{alertID}/judgments", s.wrap(s.handleListAlertJudgments, identity.PermRuntimeJudgmentRead))
 	mux.Handle("POST /api/v1/runtime/alerts/{alertID}/judgments", s.wrap(s.handleRunAlertJudgment, identity.PermRuntimeJudgmentRun))
+	mux.Handle("GET /api/v1/runtime/judgments/status", s.wrap(s.handleJudgmentStatus, identity.PermRuntimeJudgmentRead))
 	mux.Handle("GET /api/v1/runtime/judgments/{judgmentID}", s.wrap(s.handleGetJudgment, identity.PermRuntimeJudgmentRead))
 	mux.Handle("POST /api/v1/runtime/judgments/{judgmentID}/feedback", s.wrap(s.handleJudgmentFeedback, identity.PermRuntimeTriage))
 	// Continuous session judgments and their risk summary.

@@ -159,6 +159,19 @@ type SessionJudgmentSummary struct {
 	LatestAt      *time.Time `json:"latest_at,omitempty"`
 }
 
+// StatusSummary is the bounded organization-level activity view used by the
+// console status line. It never contains event or prompt content.
+type StatusSummary struct {
+	WindowHours  int        `json:"window_hours"`
+	Total        int        `json:"total"`
+	Succeeded    int        `json:"succeeded"`
+	Failed       int        `json:"failed"`
+	Undetermined int        `json:"undetermined"`
+	BudgetPaused int        `json:"budget_paused"`
+	SkippedOther int        `json:"skipped_other"`
+	LatestAt     *time.Time `json:"latest_at,omitempty"`
+}
+
 // Feedback is an append-only human conclusion for one judgment.
 type Feedback struct {
 	ID             string    `json:"feedback_id"`

@@ -16,6 +16,7 @@ import {
   Button,
   Card,
   Col,
+  Collapse,
   Form,
   type FormInstance,
   Modal,
@@ -39,10 +40,13 @@ import {
   type RuntimeJudgmentSettings,
   saveJudgmentSettings,
 } from '@/services/axivow/judgment-settings';
+import type { JudgmentStatus } from '@/services/axivow/judgment-status';
+import { getJudgmentStatus } from '@/services/axivow/judgment-status';
 import { BehaviorPreview } from './BehaviorPreview';
 import { ContextTab } from './ContextTab';
 import { ExecutionTab } from './ExecutionTab';
 import { MemoryTab, SummaryTab } from './MemoryTabs';
+import { ProtectionOverview } from './ProtectionOverview';
 import { SemanticTab } from './SemanticTab';
 import {
   buildImpactChanges,
@@ -168,6 +172,7 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
     ContentSources | undefined
   >();
   const [updatedAt, setUpdatedAt] = useState<string | undefined>();
+  const [activity, setActivity] = useState<JudgmentStatus>();
   const [tab, setTab] = useState<TabKey>('execution');
   const [pendingSave, setPendingSave] = useState<PendingSave | null>(null);
 
@@ -185,6 +190,12 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
     [saved, watched],
   );
 
+  const loadActivity = useCallback(() => {
+    getJudgmentStatus(24)
+      .then(setActivity)
+      .catch(() => setActivity(undefined));
+  }, []);
+
   const load = useCallback(() => {
     setLoading(true);
     setLoadError('');
@@ -194,6 +205,7 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
         setSaved(item);
         setEffectiveSources(item.effective_content_sources);
         setUpdatedAt(item.updated_at);
+        loadActivity();
       })
       .catch((err: unknown) => {
         // 读取失败时保留表单现状并禁用保存：不能用默认值覆盖真实配置。
@@ -208,7 +220,7 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
         );
       })
       .finally(() => setLoading(false));
-  }, [form, intl]);
+  }, [form, intl, loadActivity]);
 
   useEffect(() => {
     load();
@@ -256,6 +268,7 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
         setUpdatedAt(result.updated_at);
         setPendingSave(null);
         setSaveError('');
+        loadActivity();
         message.success(
           intl.formatMessage({
             id: 'pages.protection.runtime.workspace.saved',
@@ -280,7 +293,7 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
         setSaving(false);
       }
     },
-    [form, message, intl],
+    [form, message, intl, loadActivity],
   );
 
   const requestSave = useCallback(async () => {
@@ -460,6 +473,14 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
         }
       />
 
+      <ProtectionOverview
+        values={values}
+        status={activity}
+        canEdit={canEdit}
+        loading={loading || Boolean(loadError)}
+        onChange={(patch) => form.setFieldsValue(patch)}
+      />
+
       {loadError ? (
         <Alert
           type="error"
@@ -519,80 +540,96 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
           className={styles.tabsCard}
           styles={{ body: { padding: 16 } }}
         >
-          <Tabs
-            activeKey={tab}
-            onChange={(key) => setTab(key as TabKey)}
+          <Collapse
             items={[
               {
-                key: 'execution',
+                key: 'advanced',
                 label: intl.formatMessage({
-                  id: 'pages.protection.runtime.workspace.tabExecution',
-                  defaultMessage: '研判与执行',
+                  id: 'pages.protection.runtime.workspace.advanced',
+                  defaultMessage: '高级设置（一般无需修改）',
                 }),
                 forceRender: true,
                 children: (
-                  <Row gutter={[16, 16]}>
-                    <Col xs={24} xl={15}>
-                      <ExecutionTab values={values} />
-                    </Col>
-                    <Col xs={24} xl={9}>
-                      <div className={styles.sticky}>
-                        <BehaviorPreview
-                          values={values}
-                          effectiveSources={effectiveSources}
-                          loading={loading}
-                        />
-                      </div>
-                    </Col>
-                  </Row>
-                ),
-              },
-              {
-                key: 'semantic',
-                label: intl.formatMessage({
-                  id: 'pages.protection.runtime.workspace.tabSemantic',
-                  defaultMessage: '语义检测',
-                }),
-                forceRender: true,
-                children: <SemanticTab values={values} canEdit={canEdit} />,
-              },
-              {
-                key: 'context',
-                label: intl.formatMessage({
-                  id: 'pages.protection.runtime.workspace.tabContext',
-                  defaultMessage: '模型与上下文',
-                }),
-                forceRender: true,
-                children: (
-                  <ContextTab
-                    values={values}
-                    effectiveSources={effectiveSources}
-                  />
-                ),
-              },
-              {
-                key: 'memory',
-                label: intl.formatMessage({
-                  id: 'pages.protection.runtime.workspace.tabMemory',
-                  defaultMessage: '会话记忆',
-                }),
-                forceRender: true,
-                children: <MemoryTab values={values} />,
-              },
-              {
-                key: 'summary',
-                label: intl.formatMessage({
-                  id: 'pages.protection.runtime.workspace.tabSummary',
-                  defaultMessage: '语义摘要',
-                }),
-                forceRender: true,
-                children: (
-                  <SummaryTab
-                    values={values}
-                    summaryAllowed={
-                      values.session_memory.enabled &&
-                      values.data_policy === 'redacted_excerpt'
-                    }
+                  <Tabs
+                    activeKey={tab}
+                    onChange={(key) => setTab(key as TabKey)}
+                    items={[
+                      {
+                        key: 'execution',
+                        label: intl.formatMessage({
+                          id: 'pages.protection.runtime.workspace.tabExecution',
+                          defaultMessage: '研判与执行',
+                        }),
+                        forceRender: true,
+                        children: (
+                          <Row gutter={[16, 16]}>
+                            <Col xs={24} xl={15}>
+                              <ExecutionTab values={values} />
+                            </Col>
+                            <Col xs={24} xl={9}>
+                              <div className={styles.sticky}>
+                                <BehaviorPreview
+                                  values={values}
+                                  effectiveSources={effectiveSources}
+                                  loading={loading}
+                                />
+                              </div>
+                            </Col>
+                          </Row>
+                        ),
+                      },
+                      {
+                        key: 'semantic',
+                        label: intl.formatMessage({
+                          id: 'pages.protection.runtime.workspace.tabSemantic',
+                          defaultMessage: '语义检测',
+                        }),
+                        forceRender: true,
+                        children: (
+                          <SemanticTab values={values} canEdit={canEdit} />
+                        ),
+                      },
+                      {
+                        key: 'context',
+                        label: intl.formatMessage({
+                          id: 'pages.protection.runtime.workspace.tabContext',
+                          defaultMessage: '模型与上下文',
+                        }),
+                        forceRender: true,
+                        children: (
+                          <ContextTab
+                            values={values}
+                            effectiveSources={effectiveSources}
+                          />
+                        ),
+                      },
+                      {
+                        key: 'memory',
+                        label: intl.formatMessage({
+                          id: 'pages.protection.runtime.workspace.tabMemory',
+                          defaultMessage: '会话记忆',
+                        }),
+                        forceRender: true,
+                        children: <MemoryTab values={values} />,
+                      },
+                      {
+                        key: 'summary',
+                        label: intl.formatMessage({
+                          id: 'pages.protection.runtime.workspace.tabSummary',
+                          defaultMessage: '语义摘要',
+                        }),
+                        forceRender: true,
+                        children: (
+                          <SummaryTab
+                            values={values}
+                            summaryAllowed={
+                              values.session_memory.enabled &&
+                              values.data_policy === 'redacted_excerpt'
+                            }
+                          />
+                        ),
+                      },
+                    ]}
                   />
                 ),
               },
