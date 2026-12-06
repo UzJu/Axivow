@@ -1,5 +1,5 @@
 import { BookOutlined } from '@ant-design/icons';
-import { history, useIntl } from '@umijs/max';
+import { useIntl } from '@umijs/max';
 import { Button, Tooltip } from 'antd';
 import React from 'react';
 import { LangDropdown } from './LangDropdown';
@@ -21,7 +21,11 @@ export const DocLink: React.FC = () => {
         icon={<BookOutlined />}
         aria-label={label}
         onClick={() => {
-          history.push('/welcome');
+          window.open(
+            'https://github.com/UzJu/Axivow/tree/main/docs',
+            '_blank',
+            'noopener,noreferrer',
+          );
         }}
       />
     </Tooltip>

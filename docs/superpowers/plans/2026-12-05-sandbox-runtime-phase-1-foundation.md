@@ -1,10 +1,14 @@
 # Axivow Sandbox Runtime Phase 1（执行底座）Implementation Plan
 
+> **执行修订（2026-12）：** 产品最终决定默认 `runtime=runc`（普通 Docker 容器），Kata 为显式可选项；Task/Session/Persistent 均允许两种 runtime，不自动降级。下文历史步骤中“Kata 默认 / Task 固定 Kata / `runc_enabled=false`”等描述已被此修订覆盖，以代码与 `docs/operations/sandbox-runtime.md` 为准。
+
+> **执行状态（2026-12-06）：** 代码、配置、API、前端与本地测试已完成；真实节点验收未执行。状态与偏差见 [Phase 1 状态](../../architecture/sandbox-runtime-phase-1-status.md)。本文件 checkbox 是设计步骤记录，不作为完成标记。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 删除旧 gVisor Runner 执行面，交付 Kata-only 的 Sandbox Manager、Sandbox Worker、Task Sandbox 生命周期、Kata 运行时强制校验，以及 Backend 只通过 Manager 执行评估。
+**Goal:** 删除旧 gVisor Runner 执行面，交付默认 runc、可选 Kata 的 Sandbox Manager、Sandbox Worker、Task Sandbox 生命周期与 runtime 校验；旧 Runner 不保留回退路径。
 
-**Architecture:** 新增三个独立进程入口中的两个（Manager、Worker），复用现有 PostgreSQL、mTLS、评估 Harness 与 `sandbox_runs` 证据路径。Worker 在部署时已准备好的 Linux KVM 节点上通过 Docker 创建 Kata 容器；Manager 负责生命周期、调度、心跳与对账。旧 `axivow-sandbox-runner` 进程、HTTP Server、Client、gVisor 队列执行路径与 `sandbox.executor` 开关全部删除，不存在回退分支。
+**Architecture:** 新增三个独立进程入口中的两个（Manager、Worker），复用现有 PostgreSQL、mTLS、评估 Harness 与 `sandbox_runs` 证据路径。Worker 在部署时已准备好的 Linux 节点上通过 Docker 创建容器：`kata` 需 KVM 节点，`runc` 可用普通 Linux ECS；Manager 负责生命周期、调度、心跳与对账。Skill 评估（Task）强制 Kata。旧 `axivow-sandbox-runner` 进程、HTTP Server、Client、gVisor 队列执行路径与 `sandbox.executor` 开关全部删除，不存在旧执行后端回退分支。
 
 **Tech Stack:** Go 1.26.10、PostgreSQL/pgx/goose、Docker Engine 26+（Kata 官方支持路径）、Kata Containers、QEMU/KVM、mTLS（TLS 1.3）、React/Umi Max（Phase 1 起）。
 
@@ -12,7 +16,7 @@
 
 ## 计划范围
 
-本计划只覆盖设计文档的 **Phase 1（基础执行面）**：Manager/Worker、Task 模式、Kata 强制校验、删除旧 Runner、控制台只读 API，以及 **Sandbox 列表/详情前端页面（进度、执行日志、生命周期）**。Session/Persistent、文件 API、Egress Gateway、Skill 检测页的 Runtime 扩展与完整安全/性能验收分别见 Phase 2/3 计划；执行前先完成本计划的协议与数据契约。
+本计划只覆盖设计文档的 **Phase 1（基础执行面）**：Manager/Worker、Task 模式、runtime 校验（Kata 默认，runc 基础设施）、删除旧 Runner、控制台只读 API，以及 **Sandbox 列表/详情前端页面（进度、执行日志、生命周期）**。Session/Persistent 的 runc 用户选择、文件 API、Egress Gateway、Skill 检测页的 Runtime 扩展与完整安全/性能验收分别见 Phase 2/3 计划；执行前先完成本计划的协议与数据契约。
 
 **为什么拆分**：Phase 1 可独立交付并验证（能创建 Kata Task Sandbox、能跑一次评估、控制台可查看）；Phase 2/3 依赖 Phase 1 的 `sandbox` schema、Worker 协议与权限模型。把所有内容塞进一份计划会产生无法逐任务验收的超大文档。
 
@@ -21,18 +25,18 @@
 - 工作目录固定为仓库根；**禁止 git worktree**。所有开发、测试、提交在当前目录完成。
 - **执行前必须由仓库负责人处理现有未提交改动**。当前工作区有大量无关改动；本计划的每个提交步骤只允许 `git add` 明确列出的文件，**禁止 `git add -A` / `git commit -a`**。若无法隔离，暂停并交回负责人。
 - 配置只用严格 YAML：`KnownFields(true)`、未知字段失败、禁止 `os.Getenv`/环境变量覆盖/dotenv/Compose `environment:` 注入。新增配置同步更新样例与文档。
-- 新 Sandbox 只允许 `runtime=kata`。任何路径都不得回退到 runc 或 gVisor；校验失败必须 `failed`/`unavailable`。
+- Sandbox 默认 `runtime=kata`；`runc` 只在请求显式指定且部署开关 `sandbox.runc_enabled=true` 时用于 Session/Persistent，Task/Skill 评估禁止 `runc`。任何路径都不得静默切换 runtime；请求的 runtime 不可用时直接 `failed`/`ErrNoCapacity`，不得回退到旧 Runner、gVisor 或另一种 runtime。
 - API/Worker/Manager 不访问 Docker；只有 Sandbox Worker 使用 Docker CLI。评测容器不得挂载 `/var/run/docker.sock`、宿主目录、设备或特权。
 - 所有新增 HTTP API 必须服务端鉴权：控制台 API 用会话/CSRF/RBAC；Manager/Worker 用 mTLS。前端参数不能映射为任意 Docker 参数。
 - 敏感数据（命令、环境、URL、凭证）落库前脱敏；不记录 Skill 原文、模型凭证或完整命令输出。
 - Go 代码 `gofmt`；常规验证 `go test ./...`、`go vet ./...`；DB 测试需要本地 `axivow_test` 库且会重建 schema，必须串行执行。
 - 文档默认中文；协议字段、代码标识符保留英文。
-- 没有 Linux KVM 节点时，所有 Kata 实机验收项标记"未验证"，不得声称通过。
+- 没有 Linux KVM 节点时，Kata 实机验收项标记“未验证”，不得声称通过；runc 基础用例可在普通 Linux 节点执行，但不能替代 Kata 结论。
 - **Sandbox Core 必须保持通用**：Manager/Worker/protocol 不依赖 Skill、AssessmentRun、findings 或 canary；这些只存在于 Backend 的 Skill 评估 adapter（`sandbox_tasks`/`sandbox_runs`/`worker.Harness`）与消费者视图中。
 
 ---
 
-### Task 1: Sandbox Runtime 配置（Kata-only，无执行后端开关）
+### Task 1: Sandbox Runtime 配置（Kata 默认，runc 受部署开关控制，无执行后端开关）
 
 **Files:**
 - Create: `backend/internal/config/sandbox_runtime.go`
@@ -173,11 +177,13 @@ func (c SandboxRuntimeConfig) EffectiveEvalRevision() string {
 
 // SandboxRuntimeConfig 只有 Manager 一个执行后端；EvalRevision 是 Backend 消费者修订号，
 // Manager/Worker 不读取；Skill adapter 用它参与 PolicyRevision。
+// RuncEnabled 控制用户是否可为 Session/Persistent 选择普通 Docker 容器；默认 false。
 type SandboxRuntimeConfig struct {
 	Manager         ManagerClientConfig `yaml:"manager"`
 	EvalRevision    string              `yaml:"eval_revision"`
 	EvalImageRef    string              `yaml:"eval_image_ref"`
 	EvalImageDigest string              `yaml:"eval_image_digest"`
+	RuncEnabled     bool                `yaml:"runc_enabled"`
 }
 
 func (c SandboxRuntimeConfig) Validate() error {
@@ -242,6 +248,7 @@ sandbox:
   eval_revision: "1"
   eval_image_ref: "registry.example/axivow/sandbox-eval"
   eval_image_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  runc_enabled: false
   manager:
     url: "https://127.0.0.1:9445"
     ca_file: "secrets/sandbox-ca.pem"
@@ -249,6 +256,8 @@ sandbox:
     key_file: "secrets/sandbox-client-key.pem"
     timeout_seconds: 420
 ```
+
+`runc_enabled` 默认 `false`：控制台与 API 拒绝 `runtime=runc`；设为 `true` 只放开 Session/Persistent，Skill 评估 Task 仍固定 Kata。
 
 样例中的全零 digest 只是格式占位，部署前必须替换为实际镜像 digest；启动校验拒绝 `latest`，验收脚本也拒绝全零占位。
 
@@ -295,10 +304,11 @@ git commit -m "feat(sandbox): replace legacy runner config with manager-only con
 - Produces（后续任务全部依赖这些名称）：
   - `protocol.SandboxType`（`SandboxTask/SandboxSession/SandboxPersistent`）
   - `protocol.SandboxState`（`StateRequested/StateScheduled/StateCreating/StateRunning/StateCompleted/StateFailed/StateTimedOut/StateCancelled/StateDestroying/StateDestroyed/StateDegraded`）
-  - `protocol.ResourceSpec`、`protocol.Owner`、`protocol.CreateSandboxRequest`、`protocol.Sandbox`
+  - `protocol.ResourceSpec`、`protocol.Owner`、`protocol.CreateSandboxRequest`（含 `Runtime` 与 `EffectiveRuntime()`）、`protocol.Sandbox`
   - `protocol.ExecRequest`、`protocol.ExecResult`、`protocol.AssessmentTask`
   - `protocol.RuntimeInfo`、`protocol.WorkerStatus`、`protocol.WorkerCreateResult`
   - `protocol.ValidateCreate(SandboxType, CreateSandboxRequest) error`、`protocol.ValidateExec(ExecRequest) error`
+  - `protocol.ValidateRuntime(t SandboxType, runtime string) error`：空值按 `kata`；`runc` 只允许 `session/persistent`，`task` 固定 `kata`；其他值拒绝。
 - 通用 Sandbox 核心只用 `CreateSandboxRequest`/`ExecRequest`/`ExecResult`/`Sandbox`；`protocol.AssessmentTask` 与 `sandbox.Observation` 是 Skill 评估 adapter 的 payload，不作为通用字段或必填条件。
 
 - [ ] **Step 1: 写失败测试**
@@ -344,6 +354,28 @@ func TestValidateCreate(t *testing.T) {
 				t.Fatalf("错误应包含 %q，实际 %v", tc.want, err)
 			}
 		})
+	}
+}
+
+func TestValidateRuntimeSelection(t *testing.T) {
+	task := validCreate()
+	task.Runtime = "runc"
+	if err := ValidateCreate(task); err == nil || !strings.Contains(err.Error(), "runc") {
+		t.Fatalf("task 必须拒绝 runc，实际 %v", err)
+	}
+	session := validCreate()
+	session.Type = SandboxSession
+	session.Owner.SessionID = "ses-1"
+	if got := session.EffectiveRuntime(); got != "kata" {
+		t.Fatalf("空 runtime 默认应为 kata，实际 %q", got)
+	}
+	session.Runtime = "runc"
+	if err := ValidateCreate(session); err != nil {
+		t.Fatalf("session 应允许 runc: %v", err)
+	}
+	session.Runtime = "gvisor"
+	if err := ValidateCreate(session); err == nil {
+		t.Fatal("未知 runtime 必须拒绝")
 	}
 }
 
@@ -421,6 +453,7 @@ type Owner struct {
 type CreateSandboxRequest struct {
 	OrganizationID string            `json:"organization_id"`
 	Type           SandboxType       `json:"type"`
+	Runtime        string            `json:"runtime,omitempty"` // kata（默认）| runc；task 只允许 kata
 	ImageRef       string            `json:"image_ref"`
 	ImageDigest    string            `json:"image_digest"`
 	Resources      ResourceSpec      `json:"resources"`
@@ -428,6 +461,13 @@ type CreateSandboxRequest struct {
 	TTLSeconds     int               `json:"ttl_seconds"`
 	Owner          Owner             `json:"owner"`
 	Labels         map[string]string `json:"labels,omitempty"`
+}
+
+func (r CreateSandboxRequest) EffectiveRuntime() string {
+	if r.Runtime == "" {
+		return "kata"
+	}
+	return r.Runtime
 }
 
 type Sandbox struct {
@@ -501,13 +541,14 @@ type RuntimeInfo struct {
 }
 
 type WorkerStatus struct {
-	ID              string      `json:"id"`
-	NodeName        string      `json:"node_name"`
-	Address         string      `json:"address"`
-	State           string      `json:"state"` // ready|unavailable|offline
-	Runtime         RuntimeInfo `json:"runtime"`
-	Capabilities    []string    `json:"capabilities,omitempty"` // task|session|persistent|egress
-	MaxSandboxes    int         `json:"max_sandboxes"`
+	ID              string                    `json:"id"`
+	NodeName        string                    `json:"node_name"`
+	Address         string                    `json:"address"`
+	State           string                    `json:"state"` // ready|unavailable|offline
+	Runtime         RuntimeInfo               `json:"runtime"`            // 主 runtime：kata 优先；仅 runc 时为 runc
+	Runtimes        map[string]RuntimeInfo    `json:"runtimes,omitempty"` // 本节点已验证的 runtime → 信息
+	Capabilities    []string                  `json:"capabilities,omitempty"` // task|session|persistent|egress|kata|runc
+	MaxSandboxes    int                       `json:"max_sandboxes"`
 	ActiveSandboxes int         `json:"active_sandboxes"`
 	LastHeartbeat   time.Time   `json:"last_heartbeat_at"`
 }
@@ -575,6 +616,9 @@ func ValidateCreate(req CreateSandboxRequest) error {
 	default:
 		return fmt.Errorf("type 必须是 task/session/persistent，实际 %q", req.Type)
 	}
+	if err := ValidateRuntime(req.Type, req.Runtime); err != nil {
+		return err
+	}
 	if req.ImageRef == "" || strings.Contains(req.ImageRef, ":latest") {
 		return errors.New("image_ref 必填且禁止 latest")
 	}
@@ -608,6 +652,23 @@ func ValidateCreate(req CreateSandboxRequest) error {
 		}
 	}
 	return nil
+}
+
+func ValidateRuntime(t SandboxType, runtime string) error {
+	if runtime == "" {
+		return nil
+	}
+	switch runtime {
+	case "kata":
+		return nil
+	case "runc":
+		if t != SandboxSession && t != SandboxPersistent {
+			return errors.New("runc 只允许 session/persistent；task 评估必须 kata")
+		}
+		return nil
+	default:
+		return fmt.Errorf("runtime 必须是 kata 或 runc，实际 %q", runtime)
+	}
 }
 
 func ValidateExec(req ExecRequest) error {
@@ -723,7 +784,7 @@ CREATE TABLE sandbox.sandboxes (
     state text NOT NULL CHECK (state IN (
         'requested','scheduled','creating','running','completed','failed',
         'timed_out','cancelled','destroying','destroyed','degraded')),
-    runtime text NOT NULL DEFAULT 'kata' CHECK (runtime = 'kata'),
+    runtime text NOT NULL DEFAULT 'kata' CHECK (runtime IN ('kata','runc') AND (type <> 'task' OR runtime = 'kata')),
     worker_id text NOT NULL DEFAULT '',
     image_ref text NOT NULL,
     image_digest text NOT NULL,
@@ -762,6 +823,7 @@ CREATE TABLE sandbox.sandbox_workers (
     cert_fingerprint text NOT NULL DEFAULT '',
     state text NOT NULL DEFAULT 'unknown',
     runtime text NOT NULL DEFAULT '',
+    runtimes jsonb NOT NULL DEFAULT '{}',
     kata_version text NOT NULL DEFAULT '',
     guest_kernel text NOT NULL DEFAULT '',
     docker_version text NOT NULL DEFAULT '',
@@ -986,17 +1048,17 @@ func (s *Store) CreateSandbox(ctx context.Context, req protocol.CreateSandboxReq
 	}
 	const q = `
 INSERT INTO sandbox.sandboxes (
-    organization_id, type, state, image_ref, image_digest,
+    organization_id, type, state, runtime, image_ref, image_digest,
     resource_profile, cpu_milli, memory_mb, pids_limit, disk_mb, timeout_seconds,
     network_policy_id, owner_user_id, owner_agent_id, session_id, labels,
     idempotency_key, expires_at
-) VALUES ($1,$2,'requested',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16,now()+make_interval(secs=>$17))
+) VALUES ($1,$2,'requested',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,now()+make_interval(secs=>$18))
 ON CONFLICT (organization_id, idempotency_key) DO UPDATE SET updated_at = sandbox.sandboxes.updated_at
 RETURNING id, organization_id, type, state, runtime, worker_id, image_ref, image_digest,
           guest_kernel, failure_reason, resource_profile, cpu_milli, memory_mb,
           pids_limit, disk_mb, timeout_seconds, labels,
           created_at, started_at, expires_at, stopped_at`
-	row := s.pool.QueryRow(ctx, q, req.OrganizationID, req.Type, req.ImageRef, req.ImageDigest,
+	row := s.pool.QueryRow(ctx, q, req.OrganizationID, req.Type, req.EffectiveRuntime(), req.ImageRef, req.ImageDigest,
 		req.Resources.Profile, req.Resources.CPUMilli, req.Resources.MemoryMB, req.Resources.PIDs,
 		req.Resources.DiskMB, req.Resources.TimeoutSeconds, req.NetworkPolicy, req.Owner.UserID,
 		req.Owner.AgentID, req.Owner.SessionID, labels, idempotencyKey, req.TTLSeconds)
@@ -1036,7 +1098,7 @@ RETURNING id`
 | --- | --- |
 | `GetSandbox` | `SELECT ... FROM sandbox.sandboxes WHERE organization_id=$1 AND id=$2`；无行返回 `ErrSandboxNotFound` |
 | `ListSandboxes` | 可选 `type=$3/state=$4/worker_id=$5`，`created_at < $6`，`ORDER BY created_at DESC LIMIT $7` |
-| `UpsertWorker` | `INSERT ... ON CONFLICT (id) DO UPDATE SET node_name,address,state,runtime,kata_version,guest_kernel,docker_version,qemu_version,kvm,nested_virt,capabilities,max_sandboxes,active_sandboxes,last_heartbeat_at,updated_at` |
+| `UpsertWorker` | `INSERT ... ON CONFLICT (id) DO UPDATE SET node_name,address,state,runtime,runtimes,kata_version,guest_kernel,docker_version,qemu_version,kvm,nested_virt,capabilities,max_sandboxes,active_sandboxes,last_heartbeat_at,updated_at` |
 | `ListWorkers` | `SELECT ... FROM sandbox.sandbox_workers ORDER BY id` |
 | `AppendLifecycleEvent` | `INSERT INTO sandbox.sandbox_lifecycle_events (organization_id,sandbox_id,event,actor,reason,detail) VALUES (...)` |
 | `ReapExpired` | `UPDATE sandbox.sandboxes SET state='timed_out',stopped_at=now(),updated_at=now() WHERE state='running' AND expires_at < $1 RETURNING ...` |
@@ -1047,11 +1109,11 @@ RETURNING id`
 
 无行时返回 `ErrSandboxNotFound`（包级变量），不得返回空结构冒充成功。
 - `ListSandboxes`：按 `type/state/worker` 可选过滤，`created_at < cursor`，`ORDER BY created_at DESC LIMIT`。
-- `UpsertWorker`：`INSERT ... ON CONFLICT (id) DO UPDATE`，写 runtime/capabilities/heartbeat。
+- `UpsertWorker`：`INSERT ... ON CONFLICT (id) DO UPDATE`，写 runtime/runtimes（各 runtime 的 `RuntimeInfo` JSONB）/capabilities/heartbeat；`runtime` 保存主 runtime（优先 kata），`runtimes` 保存完整映射。
 - `ListWorkers`：`ORDER BY id`。
 - `AppendLifecycleEvent`：插入 `detail` JSON。
 - `ReapExpired`：`UPDATE ... SET state='timed_out' WHERE state='running' AND expires_at < $1 RETURNING ...`（Task）；Session/Persistent 留 Phase 2。
-- `scanSandbox` 统一扫描函数；`labels` 由 JSONB 解码为 `map[string]string`，空对象返回 nil。Worker 扫描函数把 `capabilities` JSONB 数组解码为 `[]string`，空值返回 nil。
+- `scanSandbox` 统一扫描函数；`labels` 由 JSONB 解码为 `map[string]string`，空对象返回 nil。Worker 扫描函数把 `capabilities` JSONB 数组解码为 `[]string`、`runtimes` JSONB 解码为 `map[string]RuntimeInfo`，空值返回 nil。
 
 - [ ] **Step 4: 运行测试**
 
@@ -1079,7 +1141,7 @@ git commit -m "feat(sandbox): add postgres sandbox store with CAS transitions"
 - Produces:
   - `manager.CanTransition(from, to protocol.SandboxState) bool`
   - `manager.WorkerLostState(t protocol.SandboxType) protocol.SandboxState`
-  - `manager.SelectWorker(workers []protocol.WorkerStatus, need protocol.ResourceSpec) (protocol.WorkerStatus, error)`
+  - `manager.SelectWorker(workers []protocol.WorkerStatus, need protocol.ResourceSpec, runtime string) (protocol.WorkerStatus, error)`：先按 `Capabilities` 过滤 runtime，再选剩余槽位最多的节点。
   - 错误 `manager.ErrNoCapacity`、`manager.ErrNoWorker`
 
 - [ ] **Step 1: 写失败测试**
@@ -1132,19 +1194,22 @@ func TestTransitions(t *testing.T) {
 
 func TestSelectWorker(t *testing.T) {
 	workers := []protocol.WorkerStatus{
-		{ID: "w1", State: "ready", MaxSandboxes: 4, ActiveSandboxes: 1},
-		{ID: "w2", State: "ready", MaxSandboxes: 4, ActiveSandboxes: 3},
-		{ID: "w3", State: "unavailable", MaxSandboxes: 8},
+		{ID: "w1", State: "ready", MaxSandboxes: 4, ActiveSandboxes: 1, Capabilities: []string{"task", "kata"}},
+		{ID: "w2", State: "ready", MaxSandboxes: 4, ActiveSandboxes: 3, Capabilities: []string{"task", "kata"}},
+		{ID: "w3", State: "unavailable", MaxSandboxes: 8, Capabilities: []string{"task", "kata"}},
 	}
-	got, err := SelectWorker(workers, protocol.ResourceSpec{CPUMilli: 1000, MemoryMB: 512})
+	got, err := SelectWorker(workers, protocol.ResourceSpec{CPUMilli: 1000, MemoryMB: 512}, "kata")
 	if err != nil || got.ID != "w1" {
 		t.Fatalf("应选择负载最低的 w1，实际 %v %v", got.ID, err)
 	}
-	if _, err = SelectWorker(workers[2:], protocol.ResourceSpec{}); !errors.Is(err, ErrNoWorker) {
+	if _, err = SelectWorker(workers[2:], protocol.ResourceSpec{}, "kata"); !errors.Is(err, ErrNoWorker) {
 		t.Fatalf("应返回 ErrNoWorker，实际 %v", err)
 	}
-	full := []protocol.WorkerStatus{{ID: "w1", State: "ready", MaxSandboxes: 1, ActiveSandboxes: 1}}
-	if _, err = SelectWorker(full, protocol.ResourceSpec{}); !errors.Is(err, ErrNoCapacity) {
+	if _, err = SelectWorker(workers, protocol.ResourceSpec{}, "runc"); !errors.Is(err, ErrNoWorker) {
+		t.Fatalf("没有 runc 能力应返回 ErrNoWorker，实际 %v", err)
+	}
+	full := []protocol.WorkerStatus{{ID: "w1", State: "ready", MaxSandboxes: 1, ActiveSandboxes: 1, Capabilities: []string{"task", "kata"}}}
+	if _, err = SelectWorker(full, protocol.ResourceSpec{}, "kata"); !errors.Is(err, ErrNoCapacity) {
 		t.Fatalf("应返回 ErrNoCapacity，实际 %v", err)
 	}
 }
@@ -1201,6 +1266,7 @@ package manager
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/UzJu/Axivow/backend/internal/sandbox/protocol"
 )
@@ -1212,14 +1278,18 @@ var (
 	ErrAssessmentConflict = errors.New("评估尝试已在进行或已结束")
 )
 
-// SelectWorker 选择 ready 且剩余槽位最多的 Worker；并列时按 ID 稳定排序。
-func SelectWorker(workers []protocol.WorkerStatus, need protocol.ResourceSpec) (protocol.WorkerStatus, error) {
+// SelectWorker 先按 runtime 能力过滤，再选择 ready 且剩余槽位最多的 Worker；并列时按 ID 稳定排序。
+func SelectWorker(workers []protocol.WorkerStatus, need protocol.ResourceSpec, runtime string) (protocol.WorkerStatus, error) {
+	if runtime == "" {
+		runtime = "kata"
+	}
 	var best protocol.WorkerStatus
-	found := false
+	found, matched := false, false
 	for _, w := range workers {
-		if w.State != "ready" || w.MaxSandboxes <= 0 {
+		if w.State != "ready" || w.MaxSandboxes <= 0 || !slices.Contains(w.Capabilities, runtime) {
 			continue
 		}
+		matched = true
 		if w.ActiveSandboxes >= w.MaxSandboxes {
 			continue
 		}
@@ -1231,10 +1301,8 @@ func SelectWorker(workers []protocol.WorkerStatus, need protocol.ResourceSpec) (
 	if found {
 		return best, nil
 	}
-	for _, w := range workers {
-		if w.State == "ready" && w.MaxSandboxes > 0 {
-			return protocol.WorkerStatus{}, ErrNoCapacity
-		}
+	if matched {
+		return protocol.WorkerStatus{}, ErrNoCapacity
 	}
 	return protocol.WorkerStatus{}, ErrNoWorker
 }
@@ -1294,13 +1362,13 @@ type fakeStore struct {
 }
 
 func (f *fakeStore) CreateSandbox(_ context.Context, req protocol.CreateSandboxRequest, _ string) (protocol.Sandbox, error) {
-	f.created = protocol.Sandbox{ID: "sb-1", OrganizationID: req.OrganizationID, Type: req.Type, State: protocol.StateRequested}
+	f.created = protocol.Sandbox{ID: "sb-1", OrganizationID: req.OrganizationID, Type: req.Type, Runtime: req.EffectiveRuntime(), State: protocol.StateRequested}
 	return f.created, nil
 }
 func (f *fakeStore) GetSandbox(context.Context, string, string) (protocol.Sandbox, error) { return f.created, nil }
 func (f *fakeStore) ListSandboxes(context.Context, string, SandboxFilter) ([]protocol.Sandbox, error) { return []protocol.Sandbox{f.created}, nil }
 func (f *fakeStore) ListWorkers(context.Context) ([]protocol.WorkerStatus, error) {
-	return []protocol.WorkerStatus{{ID: "w1", State: "ready", MaxSandboxes: 2}}, nil
+	return []protocol.WorkerStatus{{ID: "w1", State: "ready", MaxSandboxes: 2, Capabilities: []string{"task", "kata"}}}, nil
 }
 func (f *fakeStore) TransitionSandbox(_ context.Context, _ string, _ string, _ []protocol.SandboxState, to protocol.SandboxState, fields TransitionFields) (bool, error) {
 	f.state = to
@@ -1325,7 +1393,7 @@ type fakePool struct{ createdID string }
 
 func (f *fakePool) Create(_ context.Context, workerID, sandboxID string, req protocol.CreateSandboxRequest) (protocol.WorkerCreateResult, error) {
 	f.createdID = workerID
-	return protocol.WorkerCreateResult{ContainerID: "c-1", Runtime: protocol.RuntimeInfo{Name: "kata", GuestKernel: "6.1.0"}}, nil
+	return protocol.WorkerCreateResult{ContainerID: "c-1", Runtime: protocol.RuntimeInfo{Name: req.EffectiveRuntime(), GuestKernel: "6.1.0"}}, nil
 }
 func (f *fakePool) Exec(context.Context, string, string, protocol.ExecRequest) (protocol.ExecResult, error) { return protocol.ExecResult{}, nil }
 func (f *fakePool) Destroy(context.Context, string, string) error { return nil }
@@ -1433,7 +1501,7 @@ func (s *Service) Create(ctx context.Context, req protocol.CreateSandboxRequest,
 	if err != nil {
 		return protocol.Sandbox{}, err
 	}
-	w, err := SelectWorker(workers, req.Resources)
+	w, err := SelectWorker(workers, req.Resources, req.EffectiveRuntime())
 	if err != nil {
 		_, _ = s.store.TransitionSandbox(ctx, sb.OrganizationID, sb.ID,
 			[]protocol.SandboxState{protocol.StateRequested}, protocol.StateFailed,
@@ -1461,6 +1529,13 @@ func (s *Service) Create(ctx context.Context, req protocol.CreateSandboxRequest,
 			Event: "failed", Reason: err.Error()})
 		return protocol.Sandbox{}, err
 	}
+	if created.Runtime.Name != req.EffectiveRuntime() {
+		_ = s.workers.Destroy(ctx, w.ID, sb.ID)
+		_, _ = s.store.TransitionSandbox(ctx, sb.OrganizationID, sb.ID,
+			[]protocol.SandboxState{protocol.StateCreating}, protocol.StateFailed,
+			protocol.TransitionFields{FailureReason: "runtime_mismatch"})
+		return protocol.Sandbox{}, fmt.Errorf("runtime_mismatch: 请求 %s，实际 %s", req.EffectiveRuntime(), created.Runtime.Name)
+	}
 	now := s.now()
 	_, _ = s.store.TransitionSandbox(ctx, sb.OrganizationID, sb.ID,
 		[]protocol.SandboxState{protocol.StateCreating}, protocol.StateRunning,
@@ -1474,7 +1549,7 @@ func (s *Service) Create(ctx context.Context, req protocol.CreateSandboxRequest,
 
 `Delete`：读取；若终态且不是 `timed_out` 直接返回；`timed_out` 仍需执行 `workers.Destroy` 清理残留容器；CAS 当前状态→`destroying`；调 `workers.Destroy`；CAS→`destroyed`；失败保持 `destroying` 并记录原因。
 
-`Assessment`：选择 Worker；用 `OrganizationID=task.OrganizationID`、`req.Type=task`、`ImageRef=task.ImageRef`、`ImageDigest=task.ImageDigest`、`Resources{Profile:"small",CPUMilli:1000,MemoryMB:512,PIDs:128,TimeoutSeconds:300}`、`Labels{"consumer":"skill-assessment","task_id":task.TaskID,"attempt":task.Attempt}` 创建记录（幂等键 `assessment-run-<taskID>-<attempt>`：同一 attempt 的重复 HTTP 请求命中同一行，不同 attempt 是独立执行，不复用上次 Sandbox）；若组织为空或 attempt≤0 直接拒绝，不得写入空组织行或 0 尝试；`CreateSandbox` 若返回已存在且状态不是 `requested` 的行（并发同 attempt 请求或历史残留），返回 `ErrAssessmentConflict`（HTTP 409），不得复用终态行重跑；随后依次 CAS `requested→scheduled`、`scheduled→creating`，任一步失败同样返回 `ErrAssessmentConflict`；创建一条 `sandbox_executions` 记录（`argv_summary="assessment harness"`）；调 `workers.Assessment(workerID, sandboxID, task)`，Worker Harness 必须在该 sandboxID 下创建并销毁容器；成功后用 Worker 的 `Runtime` 写入 `worker_id/runtime/guest_kernel` 并迁移 `creating→running→completed`（Phase 3 增加 `Observation.Evidence.Runtime` 后改为优先使用它），失败迁移 `failed`；用 `Observation.ExitCode/DurationMS` 与 `LogSummary` 结束该 execution；原样返回 `Observation`。
+`Assessment`：选择 Worker；用 `OrganizationID=task.OrganizationID`、`req.Type=task`、`Runtime="kata"`（Skill 评估禁止 runc）、`ImageRef=task.ImageRef`、`ImageDigest=task.ImageDigest`、`Resources{Profile:"small",CPUMilli:1000,MemoryMB:512,PIDs:128,TimeoutSeconds:300}`、`Labels{"consumer":"skill-assessment","task_id":task.TaskID,"attempt":task.Attempt}` 创建记录（幂等键 `assessment-run-<taskID>-<attempt>`：同一 attempt 的重复 HTTP 请求命中同一行，不同 attempt 是独立执行，不复用上次 Sandbox）；若组织为空或 attempt≤0 直接拒绝，不得写入空组织行或 0 尝试；`CreateSandbox` 若返回已存在且状态不是 `requested` 的行（并发同 attempt 请求或历史残留），返回 `ErrAssessmentConflict`（HTTP 409），不得复用终态行重跑；随后依次 CAS `requested→scheduled`、`scheduled→creating`，任一步失败同样返回 `ErrAssessmentConflict`；创建一条 `sandbox_executions` 记录（`argv_summary="assessment harness"`）；调 `workers.Assessment(workerID, sandboxID, task)`，Worker Harness 必须在该 sandboxID 下创建并销毁容器；成功后用 Worker 的 `Runtime` 写入 `worker_id/runtime/guest_kernel` 并迁移 `creating→running→completed`（Phase 3 增加 `Observation.Evidence.Runtime` 后改为优先使用它），失败迁移 `failed`；用 `Observation.ExitCode/DurationMS` 与 `LogSummary` 结束该 execution；原样返回 `Observation`。
 
 `Executions(ctx, orgID, sandboxID, limit)` / `Events(ctx, orgID, sandboxID, limit)`：校验 Sandbox 归属后读取；默认 50、上限 200。
 
@@ -1717,7 +1792,7 @@ git commit -m "feat(sandbox): add manager mTLS API and worker client"
 - Modify: `backend/internal/sandbox/validate.go`（`ValidateObservation` 限制 `LogSummary` ≤32 KiB）
 - Modify: `backend/README.md`（入口列表改为 Manager/Worker）
 - Modify: `configs/README.md`（移除 sandbox-runner 样例）
-- Modify: `README.md`（评测运行时改为 Kata）
+- Modify: `README.md`（评测运行时改为 Kata，注明 runc 仅用户工作区可选）
 - Modify: `docs/architecture/README.md`（审计文档标注为历史）
 - Modify: `docs/development/skill-static-model-configuration.md`（沙箱部署指向 Manager/Worker）
 - Modify: `docs/architecture/phase-1-implementation-details.md:84`（旧 Runner 链接改为 Kata 运维手册）
@@ -1743,7 +1818,7 @@ git mv backend/internal/sandbox/runner_test.go backend/internal/sandbox/worker/h
 ```
 
 - `package sandbox` 改为 `package worker`。
-- `NewRunner` 改名为 `NewHarness`，`Runner` 类型改名为 `Harness`；构造参数追加 `runtimeName`，空值或非 `kata` 直接报错，不默认 `runsc`。
+- `NewRunner` 改名为 `NewHarness`，`Runner` 类型改名为 `Harness`；构造参数追加 `runtimeName`，空值或非 `kata` 直接报错，不默认 `runsc`。Skill 评估固定 `kata`，不随 Worker `runtimes` 中是否启用 `runc` 改变。
 - 把 `runner.go` 中硬编码的 `--runtime=runsc` 改为 `--runtime=` + `h.runtime`。
 - Harness 仍是 Worker 内部的评估实现，只在本机 Docker 上创建 Kata 容器；不再提供 HTTP Server、独立二进制或 mTLS 客户端。容器镜像以 `AssessmentTask.ImageRef/ImageDigest` 为准，必须命中 Worker `image_allowlist`；缺失或不匹配直接失败，不得回退到配置 `image`。
 - `EvaluateInSandbox` 的容器名固定为 `axivow-sbx-<sandboxID>`，标签 `axivow.sandbox=true`、`axivow.sandbox.id=<sandboxID>`，结束/失败都按该 sandboxID 清理；只有 `Evaluate` 的单测路径在 sandboxID 为空时生成 `eval-<taskID>`，生产 Handler 拒绝空 id。
@@ -1762,11 +1837,11 @@ git rm -r deployments/sandbox-runner
 
 - [ ] **Step 2b: 同步仓库说明**
 
-- `backend/README.md`：删除 `cmd/axivow-sandbox-runner/` 条目，改为 `cmd/axivow-sandbox-manager/`（控制面生命周期与调度）与 `cmd/axivow-sandbox-worker/`（Kata 执行节点）。
+- `backend/README.md`：删除 `cmd/axivow-sandbox-runner/` 条目，改为 `cmd/axivow-sandbox-manager/`（控制面生命周期与调度）与 `cmd/axivow-sandbox-worker/`（Kata/runc 执行节点）。
 - `configs/README.md`：样例列表移除 `sandbox-runner.yaml`，改为 `sandbox-manager.yaml`、`sandbox-worker.yaml`（Task 10/11 创建）。
-- 根 `README.md`：把“不可信评测使用独立 gVisor runner”改为“不可信评测使用独立 Kata Sandbox Worker 节点（Docker + QEMU/KVM，不在 Control Plane Compose 内）”。
+- 根 `README.md`：把“不可信评测使用独立 gVisor runner”改为“不可信评测使用独立 Kata Sandbox Worker 节点（Docker + QEMU/KVM，不在 Control Plane Compose 内）；用户 Session/Persistent 可在部署开关下选择 runc 普通容器”。
 - `docs/architecture/README.md`：把 `sandbox-runtime-audit.md` 标为“历史审计（旧 gVisor Runner）”，当前目标以 `sandbox-runtime-architecture.md` 为准。
-- `docs/development/skill-static-model-configuration.md`：把“沙箱使用独立 Linux Runner（backend/cmd/axivow-sandbox-runner）”改为“沙箱使用独立 Kata Sandbox Worker 节点，由 Manager 调度；未部署或未通过真实 KVM 节点验证时不得宣称可生产运行”。
+- `docs/development/skill-static-model-configuration.md`：把“沙箱使用独立 Linux Runner（backend/cmd/axivow-sandbox-runner）”改为“沙箱使用独立 Sandbox Worker 节点（Kata 默认，runc 仅用户工作区可选），由 Manager 调度；未部署或未通过真实节点验证时不得宣称可生产运行”。
 - `docs/architecture/phase-1-implementation-details.md:84`：把 `docs/operations/sandbox-runner.md` 链接改为 `docs/operations/sandbox-runtime.md`，并把“gVisor runsc 专用 VM 验收”改为“Kata 节点验收”。
 
 - [ ] **Step 3: 写 Kata 校验测试**
@@ -1806,8 +1881,8 @@ func TestVerifyRuntimeReportsGuestKernel(t *testing.T) {
 }
 ```
 
-- `VerifyRuntime` 校验 Docker 已注册 `kata`、能启动 Kata 自检容器拿到 Guest Kernel、`/dev/kvm` 存在；任一项失败 Worker 启动失败。
-- `InspectRuntime` 校验容器实际 runtime 为 `kata`，用于创建后复核。
+- `VerifyRuntime` 按 runtime 名称校验：`kata` 校验 Docker 已注册 `kata`、能启动 Kata 自检容器拿到 Guest Kernel、`/dev/kvm` 存在；`runc` 校验 Docker 已注册 `runc`，返回 `RuntimeInfo{Name:"runc"}`，不要求 KVM。任一配置项失败只影响对应能力。
+- `InspectRuntime(ctx, docker, name, runtime)` 校验容器实际 runtime 等于请求值，用于创建后复核；`runc` 容器不得被记成 `kata`。
 
 - [ ] **Step 4: 保留日志摘要**
 
@@ -1838,7 +1913,8 @@ git commit -m "refactor(sandbox): delete legacy runner process and move harness 
 
 **Interfaces:**
 - Produces:
-  - `worker.NewExecutor(docker, runtimeName string, imageAllowlist []string) (*Executor, error)`
+  - `worker.NewExecutor(docker string, runtimes []string, imageAllowlist []string) (*Executor, error)`
+  - `(*Executor).SetRuntimeInfo(name string, info protocol.RuntimeInfo)`：Worker 启动校验后注入各 runtime 的 `RuntimeInfo`，创建结果按请求 runtime 返回。
   - `(*Executor).Create(ctx, sandboxID string, req protocol.CreateSandboxRequest) (protocol.WorkerCreateResult, error)`
   - `(*Executor).Exec(ctx, sandboxID string, req protocol.ExecRequest) (protocol.ExecResult, error)`
   - `(*Executor).Destroy(ctx, sandboxID string) error`
@@ -1848,13 +1924,50 @@ git commit -m "refactor(sandbox): delete legacy runner process and move harness 
 - [ ] **Step 1: 写失败测试**
 
 ```go
+func baseCreate() protocol.CreateSandboxRequest {
+	return protocol.CreateSandboxRequest{
+		OrganizationID: "org-1",
+		Type:           protocol.SandboxTask,
+		ImageRef:       "registry.example/runner",
+		ImageDigest:    "sha256:" + strings.Repeat("a", 64),
+		Resources:      protocol.ResourceSpec{CPUMilli: 1000, MemoryMB: 512, PIDs: 128, TimeoutSeconds: 300},
+	}
+}
+
+func writeRecordingDocker(t *testing.T, dir, argsFile string, outputs map[string]string) string {
+	t.Helper()
+	path := filepath.Join(dir, "docker")
+	var b strings.Builder
+	b.WriteString("#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' \"$*\" >> \"$AXIVOW_TEST_ARGS\"\ncase \"$*\" in\n")
+	for match, out := range outputs {
+		b.WriteString("  *\"" + match + "\"*) printf '%b' \"" + strings.ReplaceAll(out, "\"", "\\\"") + "\"; exit 0;;\n")
+	}
+	b.WriteString("  *\"inspect --format {{.Id}}\"*) echo c-1; exit 0;;\n")
+	b.WriteString("  *\"inspect -f {{.Id}}\"*) echo c-1; exit 0;;\n")
+	b.WriteString("esac\nexit 0\n")
+	if err := os.WriteFile(path, []byte(b.String()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AXIVOW_TEST_ARGS", argsFile)
+	return path
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 func TestExecutorCreateUsesKataAndSecurityFlags(t *testing.T) {
 	dir := t.TempDir()
 	argsFile := filepath.Join(dir, "args.txt")
 	docker := writeRecordingDocker(t, dir, argsFile, map[string]string{
 		"inspect --format {{.HostConfig.Runtime}}": "kata\n",
 	})
-	ex, err := NewExecutor(docker, "kata", []string{"registry.example/runner@sha256:" + strings.Repeat("a", 64)})
+	ex, err := NewExecutor(docker, []string{"kata"}, []string{"registry.example/runner@sha256:" + strings.Repeat("a", 64)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1877,10 +1990,43 @@ func TestExecutorCreateUsesKataAndSecurityFlags(t *testing.T) {
 }
 
 func TestExecutorRejectsImageOutsideAllowlist(t *testing.T) {
-	ex, _ := NewExecutor("/bin/true", "kata", []string{"other@sha256:" + strings.Repeat("a", 64)})
+	ex, _ := NewExecutor("/bin/true", []string{"kata"}, []string{"other@sha256:" + strings.Repeat("a", 64)})
 	_, err := ex.Create(context.Background(), "sb-1", baseCreate())
 	if err == nil {
 		t.Fatal("未授权镜像必须拒绝")
+	}
+}
+
+func TestExecutorRejectsRuncForTask(t *testing.T) {
+	ex, _ := NewExecutor("/bin/true", []string{"kata", "runc"}, []string{"registry.example/runner@sha256:" + strings.Repeat("a", 64)})
+	req := baseCreate()
+	req.Runtime = "runc"
+	if _, err := ex.Create(context.Background(), "sb-1", req); err == nil {
+		t.Fatal("task 不得使用 runc")
+	}
+}
+
+func TestExecutorCreateRuncSession(t *testing.T) {
+	dir := t.TempDir()
+	argsFile := filepath.Join(dir, "args.txt")
+	docker := writeRecordingDocker(t, dir, argsFile, map[string]string{
+		"inspect --format {{.HostConfig.Runtime}}": "runc\n",
+	})
+	ex, err := NewExecutor(docker, []string{"kata", "runc"}, []string{"registry.example/runner@sha256:" + strings.Repeat("a", 64)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := baseCreate()
+	req.Type = protocol.SandboxSession
+	req.Runtime = "runc"
+	if _, err := ex.Create(context.Background(), "sb-1", req); err != nil {
+		t.Fatal(err)
+	}
+	args := readFile(t, argsFile)
+	for _, want := range []string{"--runtime=runc", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges"} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("runc 容器参数缺少 %q：%s", want, args)
+		}
 	}
 }
 ```
@@ -1897,16 +2043,26 @@ Expected: FAIL
 ```go
 type Executor struct {
 	docker          string
-	runtime         string
+	runtimes        map[string]bool
+	runtimeInfo     map[string]protocol.RuntimeInfo
 	allowlist       map[string]bool
-	runtimeInfo     protocol.RuntimeInfo
 	seccompProfile  string
 	apparmorProfile string
 }
 
-func NewExecutor(docker, runtimeName string, imageAllowlist []string) (*Executor, error) {
-	if runtimeName != "kata" {
-		return nil, errors.New("只允许 kata runtime")
+func NewExecutor(docker string, runtimes []string, imageAllowlist []string) (*Executor, error) {
+	allowed := make(map[string]bool, len(runtimes))
+	for _, r := range runtimes {
+		if r != "kata" && r != "runc" {
+			return nil, fmt.Errorf("不支持的 runtime %q", r)
+		}
+		if allowed[r] {
+			return nil, fmt.Errorf("runtime %q 重复", r)
+		}
+		allowed[r] = true
+	}
+	if len(allowed) == 0 {
+		return nil, errors.New("runtimes 不能为空")
 	}
 	allow := make(map[string]bool, len(imageAllowlist))
 	for _, image := range imageAllowlist {
@@ -1915,38 +2071,29 @@ func NewExecutor(docker, runtimeName string, imageAllowlist []string) (*Executor
 	if len(allow) == 0 {
 		return nil, errors.New("image_allowlist 不能为空")
 	}
-	return &Executor{docker: docker, runtime: runtimeName, allowlist: allow}, nil
+	return &Executor{docker: docker, runtimes: allowed, runtimeInfo: map[string]protocol.RuntimeInfo{}, allowlist: allow}, nil
 }
 
-func (e *Executor) allowed(image string) bool { return e.allowlist[image] }
-```
+func (e *Executor) SetRuntimeInfo(name string, info protocol.RuntimeInfo) { e.runtimeInfo[name] = info }
+func (e *Executor) allowed(image string) bool                            { return e.allowlist[image] }
 
-```text
-docker run -d --name axivow-sbx-<id> --label axivow.sandbox=true --label axivow.sandbox.id=<id>
-  --runtime=kata --network=none --read-only --user=1000:1000
-  --cap-drop=ALL --security-opt=no-new-privileges
-  --security-opt=seccomp=<profile> --security-opt=apparmor=<profile>
-  --ulimit=nofile=1024:1024
-  --pids-limit=<pids> --memory=<mb>m --cpus=<cpu/1000>
-  --tmpfs=/workspace:rw,nosuid,nodev,size=64m,mode=1777
-  --tmpfs=/tmp:rw,nosuid,nodev,size=64m,mode=1777
-  --workdir=/workspace <image@digest> sleep 3600
-```
-
-- 创建后立即 `InspectRuntime`；不匹配 → `docker rm -f` + 错误。
-- Worker 配置 `seccomp_profile`、`apparmor_profile` 非空时追加 `--security-opt`；为空使用 Docker 默认，并在证据 `RuntimeInfo.Seccomp/AppArmor` 标记 `docker-default`，不得写成已启用自定义策略。
-
-```go
 func (e *Executor) Create(ctx context.Context, sandboxID string, req protocol.CreateSandboxRequest) (protocol.WorkerCreateResult, error) {
+	runtime := req.EffectiveRuntime()
+	if err := protocol.ValidateRuntime(req.Type, runtime); err != nil {
+		return protocol.WorkerCreateResult{}, err
+	}
+	if !e.runtimes[runtime] {
+		return protocol.WorkerCreateResult{}, fmt.Errorf("节点未启用 runtime %q", runtime)
+	}
 	image := req.ImageRef + "@" + req.ImageDigest
 	if !e.allowed(image) {
 		return protocol.WorkerCreateResult{}, errors.New("镜像不在 Worker allowlist")
 	}
 	name := "axivow-sbx-" + sandboxID
-	if _, err := e.command(ctx, nil, e.containerArgs(sandboxID, name, image, req.Resources)...); err != nil {
-		return protocol.WorkerCreateResult{}, fmt.Errorf("创建 Kata 容器失败: %w", err)
+	if _, err := e.command(ctx, nil, e.containerArgs(sandboxID, name, image, runtime, req.Resources)...); err != nil {
+		return protocol.WorkerCreateResult{}, fmt.Errorf("创建容器失败: %w", err)
 	}
-	if err := InspectRuntime(ctx, e.docker, name, e.runtime); err != nil {
+	if err := InspectRuntime(ctx, e.docker, name, runtime); err != nil {
 		_ = e.Destroy(ctx, sandboxID)
 		return protocol.WorkerCreateResult{}, err
 	}
@@ -1955,14 +2102,14 @@ func (e *Executor) Create(ctx context.Context, sandboxID string, req protocol.Cr
 		_ = e.Destroy(ctx, sandboxID)
 		return protocol.WorkerCreateResult{}, err
 	}
-	return protocol.WorkerCreateResult{ContainerID: containerID, Runtime: e.runtimeInfo}, nil
+	return protocol.WorkerCreateResult{ContainerID: containerID, Runtime: e.runtimeInfo[runtime]}, nil
 }
 
-func (e *Executor) containerArgs(sandboxID, name, image string, r protocol.ResourceSpec) []string {
+func (e *Executor) containerArgs(sandboxID, name, image, runtime string, r protocol.ResourceSpec) []string {
 	return []string{
 		"run", "-d", "--name", name,
 		"--label", "axivow.sandbox=true", "--label", "axivow.sandbox.id=" + sandboxID,
-		"--runtime=" + e.runtime, "--network=none", "--read-only", "--user=1000:1000",
+		"--runtime=" + runtime, "--network=none", "--read-only", "--user=1000:1000",
 		"--cap-drop=ALL", "--security-opt=no-new-privileges",
 		"--ulimit=nofile=1024:1024",
 		fmt.Sprintf("--pids-limit=%d", r.PIDs),
@@ -1974,6 +2121,24 @@ func (e *Executor) containerArgs(sandboxID, name, image string, r protocol.Resou
 	}
 }
 ```
+
+```text
+docker run -d --name axivow-sbx-<id> --label axivow.sandbox=true --label axivow.sandbox.id=<id>
+  --runtime=<kata|runc> --network=none --read-only --user=1000:1000
+  --cap-drop=ALL --security-opt=no-new-privileges
+  --security-opt=seccomp=<profile> --security-opt=apparmor=<profile>
+  --ulimit=nofile=1024:1024
+  --pids-limit=<pids> --memory=<mb>m --cpus=<cpu/1000>
+  --tmpfs=/workspace:rw,nosuid,nodev,size=64m,mode=1777
+  --tmpfs=/tmp:rw,nosuid,nodev,size=64m,mode=1777
+  --workdir=/workspace <image@digest> sleep 3600
+```
+
+`runc` 容器仍使用同一套加固参数（只读根、非 root、cap-drop、no-new-privileges、资源限制），只是共享宿主内核；证据中的 runtime 必须如实写 `runc`。
+
+- 创建后立即 `InspectRuntime`；实际 runtime 与请求不一致 → `docker rm -f` + 错误。
+- Worker 配置 `seccomp_profile`、`apparmor_profile` 非空时追加 `--security-opt`；为空使用 Docker 默认，并在证据 `RuntimeInfo.Seccomp/AppArmor` 标记 `docker-default`，不得写成已启用自定义策略。
+
 - `Exec`：`docker exec` + 超时；stdout/stderr 各截断 64 KiB，超限 `Truncated=true`。
 - `Destroy`：`docker rm -f`，忽略 not found。
 - 所有命令 stderr 不得 `io.Discard`，错误信息截断后返回。
@@ -2005,7 +2170,7 @@ git commit -m "feat(sandbox): add kata task executor"
 
 **Interfaces:**
 - Produces:
-  - `worker.NewHandler(logger, executor, evaluator Evaluator, health func(context.Context) (protocol.RuntimeInfo, error)) http.Handler`
+  - `worker.NewHandler(logger, executor, evaluator Evaluator, health func(context.Context) (protocol.WorkerStatus, error)) http.Handler`
   - `worker.Evaluator`：`EvaluateInSandbox(ctx context.Context, sandboxID string, task protocol.AssessmentTask) (sandbox.Observation, error)`；`*Harness` 实现该接口。
   - `worker.Register(ctx, client *http.Client, managerURL string, status protocol.WorkerStatus) error`（POST `/internal/v1/workers/register`）
   - 路由：`GET /healthz`、`POST /v1/sandboxes/{id}`、`POST /v1/sandboxes/{id}/exec`、`DELETE /v1/sandboxes/{id}`、`GET /v1/sandboxes/{id}/stats`、`POST /v1/sandboxes/{id}/assessment-tasks`
@@ -2013,15 +2178,15 @@ git commit -m "feat(sandbox): add kata task executor"
 - [ ] **Step 1: 写失败测试**
 
 ```go
-func TestWorkerHealthReportsUnavailableWithoutKata(t *testing.T) {
-	h := NewHandler(nil, nil, nil, func(context.Context) (protocol.RuntimeInfo, error) {
-		return protocol.RuntimeInfo{}, errors.New("kata unavailable")
+func TestWorkerHealthReportsUnavailableWithoutRuntime(t *testing.T) {
+	h := NewHandler(nil, nil, nil, func(context.Context) (protocol.WorkerStatus, error) {
+		return protocol.WorkerStatus{}, errors.New("no runtime available")
 	})
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 	res, _ := http.Get(srv.URL + "/healthz")
 	if res.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("Kata 不可用应返回 503，实际 %d", res.StatusCode)
+		t.Fatalf("没有可用 runtime 应返回 503，实际 %d", res.StatusCode)
 	}
 }
 
@@ -2053,8 +2218,13 @@ func TestRegisterPostsWorkerStatus(t *testing.T) {
 }
 
 func TestWorkerAssessmentRoute(t *testing.T) {
-	h := NewHandler(nil, nil, fakeWorkerEvaluator{}, func(context.Context) (protocol.RuntimeInfo, error) {
-		return protocol.RuntimeInfo{Name: "kata"}, nil
+	h := NewHandler(nil, nil, fakeWorkerEvaluator{}, func(context.Context) (protocol.WorkerStatus, error) {
+		return protocol.WorkerStatus{
+			State:        "ready",
+			Runtime:      protocol.RuntimeInfo{Name: "kata"},
+			Runtimes:     map[string]protocol.RuntimeInfo{"kata": {Name: "kata"}},
+			Capabilities: []string{"task", "kata"},
+		}, nil
 	})
 	srv := httptest.NewServer(h)
 	defer srv.Close()
@@ -2088,18 +2258,25 @@ Expected: FAIL
 
 ```go
 func NewHandler(logger *slog.Logger, executor *Executor, evaluator sandbox.Evaluator,
-	health func(context.Context) (protocol.RuntimeInfo, error)) http.Handler {
+	health func(context.Context) (protocol.WorkerStatus, error)) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
-		info, err := health(ctx)
+		status, err := health(ctx)
 		if err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-				"status": "unavailable", "runtime": "", "reason": err.Error()})
+				"status": "unavailable", "reason": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "runtime": info})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":           "ready",
+			"runtime":          status.Runtime,
+			"runtimes":         status.Runtimes,
+			"capabilities":     status.Capabilities,
+			"max_sandboxes":    status.MaxSandboxes,
+			"active_sandboxes": status.ActiveSandboxes,
+		})
 	})
 	mux.HandleFunc("POST /v1/sandboxes/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var req protocol.CreateSandboxRequest
@@ -2136,7 +2313,7 @@ func NewHandler(logger *slog.Logger, executor *Executor, evaluator sandbox.Evalu
 ```
 
 （`decodeJSON`、`writeJSON` 为本任务内的私有 helper；sandbox id 来自路径参数，由 Manager 在创建数据库记录后传入，Worker 不得自行生成或替换。）
-- `healthz`：调用注入的 `health`，5 秒超时；失败 503，返回 `status=unavailable` 与原因；成功 200，返回 runtime/guest kernel/容量。
+- `healthz`：调用注入的 `health`，5 秒超时；失败 503，返回 `status=unavailable` 与原因；成功 200，返回各 runtime/guest kernel/容量与能力。
 - `POST /v1/sandboxes/{id}`：`protocol.ValidateCreate`，`executor.Create`；ID 由 Manager 生成并从路径传入，Worker 不得自行生成或替换。
 - `POST /v1/sandboxes/{id}/assessment-tasks`：`protocol.AssessmentTask`，调用 `Evaluator.EvaluateInSandbox(ctx, id, task)`，容器名/标签/镜像都来自该 id 与 task；Worker 不得自行生成或替换 id。
 
@@ -2153,7 +2330,7 @@ type configuration struct {
 	WorkerID         string   `yaml:"worker_id"`
 	HeartbeatSeconds int      `yaml:"heartbeat_seconds"`
 	Docker           string   `yaml:"docker"`
-	Runtime          string   `yaml:"runtime"`
+	Runtimes         []string `yaml:"runtimes"`
 	Image            string   `yaml:"image"`
 	ModelsFile       string   `yaml:"models_file"`
 	ModelProfile     string   `yaml:"model_profile"`
@@ -2168,15 +2345,15 @@ type configuration struct {
 
 1. `runtime.GOOS == "linux"`；
 2. 严格解析 YAML；
-3. `VerifyRuntime`；
-4. `NewExecutor`（校验 allowlist 含 `image`）；
-5. `modelprovider.NewManager` + `worker.NewHarness(docker, image, profile, models, concurrency, "kata")`；
+3. 对 `runtimes` 中每一项执行 `VerifyRuntime`，至少一项通过；失败项不声明能力，全部失败则退出；
+4. `NewExecutor`（校验 `runtimes` 只含 `kata/runc`，且 allowlist 含 `image`）；
+5. `modelprovider.NewManager` + `worker.NewHarness(docker, image, profile, models, concurrency, "kata")`（Skill 评估固定 Kata，不受 `runtimes` 影响）；
 6. TLS 1.3 + `RequireAndVerifyClientCert` 启动 HTTP 服务（在 goroutine 中）；
-7. 立即向 Manager 注册，并每 `heartbeat_seconds` 重发 `WorkerStatus`（`State="ready"`，Phase 1 能力固定含 `task`；Phase 2 追加 `session/persistent/egress`）。`ActiveSandboxes` 每次心跳通过 `docker ps --filter label=axivow.sandbox=true --format '{{.ID}}'` 统计当前节点容器数，不使用内存计数器；统计失败保留上次值并记录日志，不伪报 0。注册失败只记录并重试。新节点在首次注册成功前不会被 Manager 调度；已有同 ID 记录的节点仍可接收 Manager 请求。
+7. 立即向 Manager 注册，并每 `heartbeat_seconds` 重发 `WorkerStatus`（`State="ready"`，能力包含已验证的 runtime 名 `kata`/`runc`；仅当 `kata` 验证通过时附带 `task`；`Runtime` 主值 kata 优先、仅 runc 时为 runc，`Runtimes` 含全部已验证项；Phase 2 追加 `session/persistent/egress`）。`ActiveSandboxes` 每次心跳通过 `docker ps --filter label=axivow.sandbox=true --format '{{.ID}}'` 统计当前节点容器数，不使用内存计数器；统计失败保留上次值并记录日志，不伪报 0。注册失败只记录并重试。新节点在首次注册成功前不会被 Manager 调度；已有同 ID 记录的节点仍可接收 Manager 请求。
 
-`runtime` 配置只允许空值（按 `kata`）或字面量 `kata`；任何其他值（包括 `runc`、`runsc`）在解析后立即报错退出，不做运行时替换。`configs/sandbox-worker.yaml` 样例显式写 `runtime: "kata"`。
+`runtimes` 必须是 `kata`/`runc` 的非空子集、不可重复；`kata` 缺 KVM 时该项验证失败但 `runc` 仍可用，反之亦然。没有任何可用 runtime 时拒绝启动。`configs/sandbox-worker.yaml` 样例写 `runtimes: ["kata"]`；纯 runc 节点写 `runtimes: ["runc"]`，同时具备 KVM 的节点可写 `["kata", "runc"]`。
 
-`configs/sandbox-worker.yaml` 样例字段与设计文档 11.5 一致（不含真实证书路径），并包含 `manager_url`、`advertise_url`、`worker_id`、`heartbeat_seconds` 与 `runtime: "kata"`。
+`configs/sandbox-worker.yaml` 样例字段与设计文档 11.5 一致（不含真实证书路径），并包含 `manager_url`、`advertise_url`、`worker_id`、`heartbeat_seconds` 与 `runtimes`。
 
 `Makefile` 增加：
 
@@ -2622,6 +2799,8 @@ export interface SandboxWorker {
   node_name: string;
   state: string;
   runtime: { name: string; guest_kernel: string; kvm: boolean };
+  runtimes?: Record<string, { name: string; guest_kernel: string; kvm: boolean; kata_version?: string }>;
+  capabilities?: string[];
   max_sandboxes: number;
   active_sandboxes: number;
   last_heartbeat_at: string;
@@ -2822,7 +3001,7 @@ Expected: FAIL
 
 - `PageHeading`：Sandbox 短 ID、类型、Runtime、状态 Tag、刷新。
 - `Steps`：已请求 → 已调度 → 创建中 → 运行中 → 完成/失败；`current` 由 `sandboxProgressIndex(state)` 决定，失败/超时显示 `status="error"`。
-- `Descriptions`：Worker、Guest Kernel、镜像 digest、资源档位、标签、创建/启动/到期时间、失败原因。
+- `Descriptions`：Runtime、Worker、内核（Kata Guest / runc 宿主）、镜像 digest、资源档位、标签、创建/启动/到期时间、失败原因。
 - `Tabs`：
   - 执行记录：`Table` 显示 `argv_summary`、退出码、耗时、截断标记；点击行打开日志 `Drawer`。
   - 日志：`Drawer` 调 `getExecutionLogs`，展示 `executionLogText` 结果；空态明确"无可用日志"。
@@ -2870,6 +3049,7 @@ git commit -m "feat(console): add sandbox detail with progress and logs"
 
 **Interfaces:**
 - 脚本输出 JSON 到 stdout；不可用时非零退出；任何缺项不得静默降级。
+- `scripts/sandbox-node-preflight.sh` 接受 `--profile kata|runc|all`（默认 `kata`）：`kata` 检查 `/dev/kvm`、Kata/QEMU；`runc` 跳过这些项，只要求 Docker 与 `runc` 注册；`all` 两者都要求。
 
 - [ ] **Step 1: 写前置检查脚本**
 
@@ -2879,36 +3059,63 @@ git commit -m "feat(console): add sandbox detail with progress and logs"
 #!/usr/bin/env bash
 set -euo pipefail
 
+profile=kata
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --profile) profile="${2:?--profile 需要 kata|runc|all}"; shift 2 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+case "$profile" in kata|runc|all) ;; *) echo "invalid profile: $profile" >&2; exit 2 ;; esac
+need_kata=1; need_runc=1
+[[ "$profile" == "runc" ]] && need_kata=0
+[[ "$profile" == "kata" ]] && need_runc=0
+
 fail=0
 json='{}'
 add() { json=$(printf '%s' "$json" | jq --arg k "$1" --arg v "$2" '. + {($k): $v}'); }
 
+add profile "$profile"
 arch=$(uname -m); add arch "$arch"
 kernel=$(uname -r); add kernel "$kernel"
-[[ -e /dev/kvm ]] && add kvm present || { add kvm missing; fail=1; }
-if [[ "$arch" == "x86_64" ]]; then
-  grep -qE 'vmx|svm' /proc/cpuinfo && add virt_cpu yes || { add virt_cpu no; fail=1; }
-  [[ -r /sys/module/kvm_intel/parameters/nested ]] && add nested "$(cat /sys/module/kvm_intel/parameters/nested)"
+if [[ "$need_kata" -eq 1 ]]; then
+  [[ -e /dev/kvm ]] && add kvm present || { add kvm missing; fail=1; }
+  if [[ "$arch" == "x86_64" ]]; then
+    grep -qE 'vmx|svm' /proc/cpuinfo && add virt_cpu yes || { add virt_cpu no; fail=1; }
+    [[ -r /sys/module/kvm_intel/parameters/nested ]] && add nested "$(cat /sys/module/kvm_intel/parameters/nested)"
+  fi
 fi
 docker_ver=$(docker version --format '{{.Server.Version}}' 2>/dev/null || true)
 [[ -n "$docker_ver" ]] && add docker "$docker_ver" || { add docker missing; fail=1; }
 runtimes=$(docker info --format '{{json .Runtimes}}' 2>/dev/null || true)
-echo "$runtimes" | jq -e 'has("kata")' >/dev/null 2>&1 && add kata_runtime registered || { add kata_runtime missing; fail=1; }
-kata_ver=$(/opt/kata/bin/kata-runtime --version 2>/dev/null | head -1 || true)
-[[ -n "$kata_ver" ]] && add kata "$kata_ver" || { add kata missing; fail=1; }
-qemu_ver=$(qemu-system-x86_64 --version 2>/dev/null | head -1 || true)
-[[ -n "$qemu_ver" ]] && add qemu "$qemu_ver" || add qemu missing
-df -Pk /var/lib | awk 'NR==2 {print $4}' | { read -r kb; [[ "$kb" -ge 20971520 ]] && add disk_free_kb "$kb" || { add disk_free_kb "$kb"; fail=1; }; }
+if [[ "$need_kata" -eq 1 ]]; then
+  echo "$runtimes" | jq -e 'has("kata")' >/dev/null 2>&1 && add kata_runtime registered || { add kata_runtime missing; fail=1; }
+  case "$arch" in
+    x86_64) qemu_bin=qemu-system-x86_64 ;;
+    aarch64|arm64) qemu_bin=qemu-system-aarch64 ;;
+    *) qemu_bin="" ;;
+  esac
+  kata_ver=$(/opt/kata/bin/kata-runtime --version 2>/dev/null | head -1 || true)
+  [[ -n "$kata_ver" ]] && add kata "$kata_ver" || { add kata missing; fail=1; }
+  qemu_ver=$([[ -n "$qemu_bin" ]] && "$qemu_bin" --version 2>/dev/null | head -1 || true)
+  [[ -n "$qemu_ver" ]] && add qemu "$qemu_ver" || { add qemu missing; fail=1; }
+fi
+if [[ "$need_runc" -eq 1 ]]; then
+  echo "$runtimes" | jq -e 'has("runc")' >/dev/null 2>&1 && add runc_runtime registered || { add runc_runtime missing; fail=1; }
+fi
+kb=$(df -Pk /var/lib | awk 'NR==2 {print $4}')
+add disk_free_kb "$kb"
+[[ "$kb" -ge 20971520 ]] || fail=1
 timedatectl show -p NTPSynchronized --value 2>/dev/null | grep -q yes && add ntp synced || add ntp unknown
 echo "$json"
 exit "$fail"
 ```
 
-（脚本依赖 `jq`；在 README 中声明。若仓库规范不允许新增依赖，可用纯 shell 拼接 JSON，但必须在脚本内自包含。）
+（脚本依赖 `jq`；在 README 中声明。若仓库规范不允许新增依赖，可用纯 shell 拼接 JSON，但必须在脚本内自包含。`--profile runc` 跳过 KVM/QEMU/Kata 项，只断言 Docker 与 `runc` 注册；`--profile all` 两组都检查；缺失项一律计入非零退出，不降级。）
 
 - [ ] **Step 2: Kata 安装脚本与 daemon 配置**
 
-- `install-kata.sh`：仅支持显式传入 Kata 版本与校验和；下载官方 release、校验、安装；不覆盖已有 `daemon.json`，使用 `jq` 合并 `runtimes.kata`；重启 Docker；运行 smoke test：
+- `install-kata.sh`：仅 Kata profile 需要；仅支持显式传入 Kata 版本与校验和；下载官方 release、校验、安装；不覆盖已有 `daemon.json`，使用 `jq` 合并 `runtimes.kata`；重启 Docker；运行 smoke test：
 
 ```bash
 docker run --rm --runtime kata busybox:1.36 uname -r
@@ -2938,7 +3145,7 @@ docker run --rm --runtime kata busybox:1.36 uname -r
 
 ```ini
 [Unit]
-Description=Axivow Sandbox Worker (Kata)
+Description=Axivow Sandbox Worker
 After=network-online.target docker.service
 Requires=docker.service
 
@@ -2956,9 +3163,13 @@ NoNewPrivileges=true
 WantedBy=multi-user.target
 ```
 
-`docs/operations/sandbox-runtime.md` 覆盖：节点准备、Kata 安装与验证、Worker 安装、Manager 部署、健康检查、指标、日志、故障处理、清理、回滚到上一 Kata 版本、横向扩容、未执行验收项清单。
+同一 unit 同时用于 Kata 与 runc 节点；能力由 `/etc/axivow/sandbox-worker.yaml` 的 `runtimes` 决定，Unit 名称与描述不区分 profile。
 
-Kata 安装是节点交付流程的一部分：节点在加入集群前完成 Docker + Kata + `/dev/kvm` 校验，Worker 启动时只做复核，不在首次任务时安装或切换 runtime。扩容时按同一流程新增 Worker 节点并注册能力，不修改 Manager 或 Backend 配置。
+`deployments/sandbox-node/README.md` 必须写清两类节点流程：Kata 节点 `preflight --profile kata` → `install-kata.sh` → 配置 `runtimes: ["kata"]`；runc 节点 `preflight --profile runc` → 跳过 Kata 安装 → 配置 `runtimes: ["runc"]`；混合节点用 `--profile all` 与 `["kata","runc"]`。
+
+`docs/operations/sandbox-runtime.md` 覆盖：节点准备（Kata/runc 两类 profile）、Kata 安装与验证（仅 Kata）、Worker 安装、Manager 部署、健康检查、指标、日志、故障处理、清理、回滚到上一发布版本、横向扩容、未执行验收项清单。
+
+节点准备在交付阶段完成：Kata 节点加入集群前完成 Docker + Kata + `/dev/kvm` 校验；runc 节点只需 Docker + `runc` 注册，无需 KVM。Worker 启动时只复核，不在首次任务时安装或切换 runtime。扩容时按同一流程新增对应 profile 的节点并注册能力，不修改 Manager 或 Backend 配置。
 
 - [ ] **Step 4: 验证脚本语法与构建**
 
@@ -2970,7 +3181,7 @@ Expected: PASS（无 KVM 节点，不执行安装）
 
 ```bash
 git add scripts/sandbox-node-preflight.sh deployments/sandbox-node docs/operations/sandbox-runtime.md docs/architecture/deployment.md
-git commit -m "docs(sandbox): add kata node preflight, install and runbook"
+git commit -m "docs(sandbox): add sandbox node preflight, kata install and runbook"
 ```
 
 ---
@@ -2997,7 +3208,7 @@ Expected: 全部 PASS；如缺 DB，记录跳过项。
 
 - [ ] **Step 2: 写状态文档**
 
-记录：已实现任务、测试结果、构建结果、**未验证项**（Kata 启动、隔离、逃逸、并发、性能）、所需节点条件与验收命令。明确"代码完成 ≠ 已验收"。
+记录：已实现任务、测试结果、构建结果、**未验证项**（Kata 启动、runc 容器启动、隔离、逃逸、并发、性能）、所需节点条件（Kata profile / runc profile）与验收命令。明确"代码完成 ≠ 已验收"。
 
 - [ ] **Step 3: 提交**
 
@@ -3014,12 +3225,12 @@ git commit -m "docs(sandbox): record phase 1 verification status"
 
 1. 旧 `axivow-sandbox-runner` 进程、HTTP Server、Client、gVisor 队列执行路径、`configs/sandbox-runner.yaml` 与 `deployments/sandbox-runner/` 已删除；仓库中不存在 `sandbox.executor` 或 `legacy_runner`。
 2. Backend 只经 Manager 调度 Worker 执行评估；证据仍写 `sandbox_runs`。
-3. Worker 启动强制校验 Kata；缺少 Kata/KVM 时拒绝运行。
-4. Task Sandbox 创建、执行、销毁的单元与假 Docker 集成测试通过。
+3. Worker 启动强制按配置 `runtimes` 逐项校验，至少一项可用；`kata` 缺 Kata/KVM 时该项失败，`runc` 只要求 Docker 注册；Task 创建只允许 `kata`。
+4. Task Sandbox 创建、执行、销毁的单元与假 Docker 集成测试通过；`runtime` 选择、能力过滤与 runtime mismatch 断言通过。
 5. 控制台只读 Sandbox API、执行记录/生命周期/日志接口与权限测试通过。
 6. 前端 Sandbox 列表与详情页可用：状态、进度步骤、执行记录、日志、生命周期均来自真实 API；空态不伪造数据。
-7. 新二进制可构建，YAML 严格校验，样例与文档齐全；节点部署文档包含 Kata 预装与横向扩容步骤。
-8. 未在真实 KVM 节点执行的项目在状态文档中逐项标记，未声称通过。
+7. 新二进制可构建，YAML 严格校验，样例与文档齐全；节点部署文档包含 Kata profile 与 runc profile 的预装、preflight 与横向扩容步骤。
+8. 未在真实节点执行的项目（Kata 需 KVM 节点，runc 需普通 Linux 节点）在状态文档中逐项标记，未声称通过。
 
 ## Phase 2/3 入口条件
 

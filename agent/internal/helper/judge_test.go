@@ -490,6 +490,54 @@ func TestJudgeSyncRequestCarriesSessionHistory(t *testing.T) {
 	}
 }
 
+// 同步研判的当前事件必须使用 adapter 写入 spool 的 observation 事件 ID；
+// 载荷哈希只能作为幂等 request_id，不能当作事件证据 ID，否则后端告警的
+// evidence_event_ids 会引用一个不存在的事件。
+func TestJudgeSyncUsesObservationEventID(t *testing.T) {
+	var captured judgebridge.Request
+	srv, err := judgebridge.Start(judgebridge.Options{
+		Handler: func(_ context.Context, req judgebridge.Request) (judgebridge.Response, error) {
+			captured = req
+			return judgebridge.Response{Verdict: "benign", Confidence: 0.9}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	home := t.TempDir()
+	if err := judgebridge.SaveState(judgebridge.StatePath(home), judgebridge.State{URL: srv.URL(), Capability: srv.Capability()}); err != nil {
+		t.Fatal(err)
+	}
+	policy := runtime.PolicyBundle{
+		Version: "p-1",
+		Runtime: runtime.Policy{
+			Mode: runtime.ModeBlock,
+			Judgment: &runtime.JudgmentPolicy{Sync: runtime.JudgmentSync{
+				Enabled: true, Events: []string{"PreToolUse"}, TimeoutMS: 1000,
+			}},
+		},
+	}
+	payload := []byte(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo hi"}}`)
+	out := judgeSyncWithBudget(context.Background(),
+		Options{Home: home, SpoolPath: filepath.Join(t.TempDir(), "events.jsonl")},
+		"claude-code", payload, policy, "inst-1", judgeHistory{},
+		Budget{ClientMS: 2000, WaitMS: 2000, JudgeMS: 2000, ObserveMS: 500}, "observation-event-1")
+	if len(out) != 0 {
+		t.Fatalf("benign 研判不得产生决策: %s", string(out))
+	}
+	if captured.CurrentEventID != "observation-event-1" {
+		t.Fatalf("current_event_id = %q，期望 observation-event-1", captured.CurrentEventID)
+	}
+	last := captured.Events[len(captured.Events)-1]
+	if last.EventID != "observation-event-1" {
+		t.Fatalf("当前事件 ID = %q，期望 observation-event-1", last.EventID)
+	}
+	if captured.RequestID == "observation-event-1" || captured.RequestID == "" {
+		t.Fatalf("request_id 应保持独立的幂等哈希，got %q", captured.RequestID)
+	}
+}
+
 // 历史读取失败只记录覆盖缺口，不能把“没读到历史”当成安全；研判仍在当前事件上执行。
 func TestJudgeSyncHistoryReadFailureRecordsGapAndStillJudges(t *testing.T) {
 	srv, err := judgebridge.Start(judgebridge.Options{

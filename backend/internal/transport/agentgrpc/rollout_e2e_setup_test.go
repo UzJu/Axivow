@@ -77,7 +77,7 @@ func newRolloutE2EStore(t *testing.T) (*postgres.Store, *sql.DB) {
 		t.Skipf("跳过：PostgreSQL 测试库不可用: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if _, err := db.ExecContext(context.Background(), `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
+	if _, err := db.ExecContext(context.Background(), `DROP SCHEMA IF EXISTS sandbox CASCADE; DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
 		t.Fatalf("重置测试库: %v", err)
 	}
 	if err := postgres.Migrate(cfg, "../../../migrations"); err != nil {

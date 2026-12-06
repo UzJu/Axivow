@@ -947,11 +947,35 @@ export default {
   'pages.runtime.dataEvents.categoriesOnly':
     'Only categories reported; no field-level excerpts',
 
+  'pages.runtime.dataEvents.category.cloudAliyunAccessKey':
+    'Alibaba Cloud AccessKey',
+  'pages.runtime.dataEvents.category.cloudAwsAccessKey': 'AWS access key ID',
   'pages.runtime.dataEvents.category.cloudAwsSecretKey': 'AWS key',
   'pages.runtime.dataEvents.category.cloudAzureStorageKey': 'Azure storage key',
+  'pages.runtime.dataEvents.category.cloudDigitaloceanToken':
+    'DigitalOcean token',
+  'pages.runtime.dataEvents.category.cloudGcpApiKey': 'Google Cloud API key',
+  'pages.runtime.dataEvents.category.cloudGcpOauthSecret':
+    'Google OAuth secret',
+  'pages.runtime.dataEvents.category.cloudGithubToken': 'GitHub token',
+  'pages.runtime.dataEvents.category.cloudGitlabToken': 'GitLab token',
+  'pages.runtime.dataEvents.category.cloudHuggingfaceToken':
+    'Hugging Face token',
+  'pages.runtime.dataEvents.category.cloudNpmToken': 'npm token',
+  'pages.runtime.dataEvents.category.cloudSendgridKey': 'SendGrid key',
+  'pages.runtime.dataEvents.category.cloudShopifyToken': 'Shopify token',
+  'pages.runtime.dataEvents.category.cloudSlackToken': 'Slack token',
   'pages.runtime.dataEvents.category.cloudStripeKey': 'Stripe key',
+  'pages.runtime.dataEvents.category.cloudTencentSecretId':
+    'Tencent Cloud SecretId',
+  'pages.runtime.dataEvents.category.cloudVolcengineAccessKey':
+    'Volcengine AccessKey',
   'pages.runtime.dataEvents.category.credentialPassword': 'Password',
   'pages.runtime.dataEvents.category.credentialToken': 'Token',
+  'pages.runtime.dataEvents.category.financeCryptoWallet':
+    'Crypto wallet address',
+  'pages.runtime.dataEvents.category.financeIban': 'IBAN',
+  'pages.runtime.dataEvents.category.financeSwiftBic': 'SWIFT/BIC',
   'pages.runtime.dataEvents.category.piiCnId': 'ID card number',
   'pages.runtime.dataEvents.category.piiCreditCard': 'Bank card number',
   'pages.runtime.dataEvents.category.piiEmail': 'Email',
@@ -959,8 +983,11 @@ export default {
   'pages.runtime.dataEvents.category.piiPhone': 'Phone number',
   'pages.runtime.dataEvents.category.piiUsSsn': 'US SSN',
   'pages.runtime.dataEvents.category.secretApiKey': 'API key',
+  'pages.runtime.dataEvents.category.secretBasicAuth': 'Basic auth header',
+  'pages.runtime.dataEvents.category.secretBearerToken': 'Bearer token',
   'pages.runtime.dataEvents.category.secretConnectionString':
     'Connection string',
+  'pages.runtime.dataEvents.category.secretJwt': 'JWT token',
   'pages.runtime.dataEvents.category.secretPrivateKey': 'Private key',
 
   'pages.runtime.dataEvents.column.action': 'Actions',

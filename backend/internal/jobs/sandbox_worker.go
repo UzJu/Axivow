@@ -240,7 +240,7 @@ func (w *SandboxWorker) processOne(ctx context.Context) {
 			}
 		}
 	}()
-	obs, err := w.runner.Evaluate(runCtx, sandboxRunName(task), task.ContentHash, archive)
+	obs, err := w.runner.Evaluate(runCtx, task.OrganizationID, task.ID, task.ContentHash, task.Attempt, archive)
 	cancelRun()
 	<-monitorDone
 	switch {
@@ -522,5 +522,9 @@ func sandboxSummary(obs sandbox.Observation) map[string]any {
 		"coverage":      obs.Coverage,
 		"evidence_hash": obs.EvidenceHash,
 		"usage":         obs.Usage,
+		"runtime":       obs.Evidence.Runtime,
+		"isolation":     obs.Evidence.Isolation,
+		"resources":     obs.Evidence.Resources,
+		"log_summary":   obs.LogSummary,
 	}
 }

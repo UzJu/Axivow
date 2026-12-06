@@ -436,8 +436,15 @@ func judgeSyncWithBudget(ctx context.Context, opts Options, product adapter.Prod
 			"policy 声明的研判超时超出本次请求预算，已截断到剩余预算")
 	}
 	requestID := hashPayload(payload)
+	// 当前事件的研判 ID 必须与 adapter 写入 spool 的 observation 一致，否则
+	// 后端按 current_event_id 关联告警证据时会引用一个不存在的事件。载荷哈希
+	// 只作为幂等 request_id，在没有 observation 时兜底。
+	currentID := strings.TrimSpace(targetEventID)
+	if currentID == "" {
+		currentID = requestID
+	}
 	current := judgebridge.Event{
-		EventID:         requestID,
+		EventID:         currentID,
 		AgentProduct:    string(product),
 		Surface:         runtime.DetectSurfaceFor(string(product)),
 		NativeEventName: eventName,
@@ -454,7 +461,7 @@ func judgeSyncWithBudget(ctx context.Context, opts Options, product adapter.Prod
 		RequestID:      requestID,
 		PolicyVersion:  policy.Version,
 		ControlPoint:   eventName,
-		CurrentEventID: requestID,
+		CurrentEventID: currentID,
 		DeadlineMS:     int(timeout / time.Millisecond),
 		Events:         events,
 	}

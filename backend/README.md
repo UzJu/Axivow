@@ -7,7 +7,10 @@ Backend 治理通用 AI Agent 资产与运行时数据。首批客户端接入 C
 - `cmd/axivow-backend/`：管理 REST API、Agent gRPC 服务及依赖装配；启动时执行 goose 迁移。
 - `cmd/axivow-worker/`：异步任务入口，消费评估、沙箱编排、保留清理、动作过期、灰度自动推进、审计与会话记忆等任务；与 API 共用 `backend.yaml`。
 - `cmd/axivow-gateway/`：可选 AI Security Gateway 数据面入口；控制面挂在管理 API 的 `/api/v1/gateway/`。
-- `cmd/axivow-sandbox-runner/`：独立部署的 Skill 沙箱 Runner，执行不可信内容。
+- `cmd/axivow-sandbox-manager/`：Sandbox 生命周期、调度与心跳对账，持有 `sandbox` schema 写权限。
+- `cmd/axivow-sandbox-worker/`：部署在专用 Linux 节点的执行器，默认创建普通 Docker 容器（runc），可选 Kata 微虚拟机。
+- `cmd/axivow-egress-gateway/`：默认拒绝的出站代理；按域名/端口白名单放行并阻止私网、链路本地与云元数据地址。
+- 各 Phase 的代码完成度、测试结果与未验证项见 `docs/architecture/sandbox-runtime-phase-{1,2,3}-status.md`。
 - `internal/`：身份、资产、评估、运行时、策略、Gateway、审计、存储、模型 Provider 和配置等领域实现。
 - `migrations/`：goose SQL 迁移。
 - `CLAUDE.md`：Backend 专属开发、安全和数据约定。
@@ -21,7 +24,7 @@ Backend 治理通用 AI Agent 资产与运行时数据。首批客户端接入 C
 - 异步任务由 `cmd/axivow-worker` 消费，队列基于 PostgreSQL 租约（`FOR UPDATE SKIP LOCKED`），未引入 River 等外部队列。Worker 任务覆盖快速阶段评估、沙箱编排、评估 Sweeper 与回填、保留期清理、控制动作过期、灰度自动推进与 offer 补物化、审计导出/保留、运行时研判和会话记忆摘要。
 - 已实现身份/RBAC、端点与设备组、资产/AI BOM、Skill 内容上传与静态/AI/沙箱评估、Session/Trace、策略签名与分发、Kill Switch、审计，以及 Gateway P0–P3。
 - Gateway 的保留期默认值、trace 分区维护、服务令牌拆分与审计写入路径见 [Gateway Runbook](../docs/operations/gateway-runbook.md)。
-- `deployments/docker/compose.yaml` 编排 postgres、api、worker、web；`compose.gateway.yaml` 以 Compose profile 启动可选 Gateway；沙箱 Runner 部署在独立隔离主机。
+- `deployments/docker/compose.yaml` 编排 postgres、api、worker、web；`compose.gateway.yaml` 以 Compose profile 启动可选 Gateway；Sandbox Manager/Worker/Egress Gateway 部署在独立隔离主机，默认 runc，Kata 可选，见 [Sandbox Runtime 运维手册](../docs/operations/sandbox-runtime.md)。
 
 ## 快速开始
 

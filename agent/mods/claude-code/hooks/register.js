@@ -41,6 +41,19 @@ const throttleState = Object.create(null);
 const failureNoticeState = Object.create(null);
 const FAILURE_NOTICE_MS = 15000;
 
+// 桥接不可达断路器。Agent 未运行、服务重启中或本机桥接异常时，对
+// 127.0.0.1 的 POST 会以 ECONNREFUSED/EHOSTUNREACH 等网络错误失败。若每个
+// 事件仍重试并打印错误，只会刷屏并消耗 Mods 运行时的事件预算，对用户没有
+// 任何价值。识别到网络类失败后进入静默期：期间上报直接丢弃（Go Hook 侧仍
+// 在独立采集），不写 UI 日志；静默期结束后的首个事件重新探测，收到任何
+// 响应（含非 2xx）即视为桥接可达并恢复。
+const BRIDGE_DOWN_BASE_MS = 30 * 1000;
+const BRIDGE_DOWN_MAX_MS = 5 * 60 * 1000;
+
+let bridgeDownUntil = 0;
+let bridgeDownBackoff = 0;
+let droppedWhileBridgeDown = 0;
+
 function errorText(error) {
   if (error && typeof error.message === 'string') return error.message;
   return String(error);
@@ -123,7 +136,12 @@ async function refreshBridgeState($) {
     }
     logLine($, 'bridge state 缺少有效的 loopback url/capability');
   } catch (error) {
-    logLine($, '读取 bridge state 失败: ' + errorText(error));
+    // Agent 未运行或尚未写入 state 时文件不存在：属于正常的未就绪状态，
+    // 静默退避等待即可，不能把 ENOENT 当成错误刷到 UI。其余失败
+    // （权限、内容非法）仍提示一次，便于发现异常安装。
+    if (!/ENOENT/i.test(errorText(error))) {
+      logLine($, '读取 bridge state 失败: ' + errorText(error));
+    }
   }
   return false;
 }
@@ -302,6 +320,14 @@ function shouldSkipApiEvent(next, event, payload) {
 
 async function postToBridge($, event, payload, extra) {
   await ensureFreshState($, false);
+  // 断路器静默期：直接丢弃，不发起请求、不写 UI。Go Hook 侧仍在采集。
+  if (bridgeDown(Date.now())) {
+    droppedWhileBridgeDown += 1;
+    return;
+  }
+  // 安装器可能只写了 statePath（首次安装、Agent 尚未启动）：此时 bridge URL
+  // 仍为空，按未接入静默跳过，避免每个事件都记录“不是 loopback”。
+  if (!bridgeState.url) return;
   // 原始事件只允许发往本机 loopback；state/bridge.js 被篡改时直接拒绝。
   if (!isLoopbackUrl(bridgeState.url)) {
     throw new Error('bridge URL 不是 loopback，已拒绝发送: ' + bridgeState.url);
@@ -322,6 +348,8 @@ async function postToBridge($, event, payload, extra) {
         },
         body: body,
       });
+      // 收到任何响应（含 401/503）都说明桥接可达，退出静默期。
+      markBridgeReachable();
       if (response.status === 401 && attempt === 0) {
         // Agent 重启后 capability 已轮换：强制重读 state 后重试一次。
         lastError = new Error('bridge 拒绝当前 capability（401）');
@@ -354,6 +382,11 @@ function send($, event, payload, extra) {
   // 不等待网络：本地桥接只做入队，上报失败由诊断记录，不阻断事件。
   postToBridge($, event, payload, extra).catch((error) => {
     noteError(event, error);
+    if (isBridgeUnreachable(error)) {
+      // Agent 未运行或桥接不可达：进入静默期。不写 UI，避免随每个事件刷屏。
+      markBridgeDown();
+      return;
+    }
     const now = Date.now();
     let notice = failureNoticeState[event];
     if (!notice) {
@@ -445,6 +478,11 @@ async function observeFailure(event, $, e, next) {
   const failure = next && next.error ? next.error : { kind: 'throw', message: 'unknown' };
   const message = (failure.kind || 'throw') + ': ' + (failure.message || 'unknown');
   noteError(event, message);
+  // 本插件自身对 bridge/state 的 API 调用失败不是用户的 hook 失败：桥接
+  // 不可达时由断路器静默处理，不写 UI，也不查询出口策略。
+  if (shouldSkipApiEvent(next, event, e)) {
+    return next(e);
+  }
   if (event === 'http.fetch' && (await explainEgressBlock($, e, failure))) {
     // 失败已归因为 Axivow 拦截：不再显示笼统的“hook 失败”。
     return next(e);
@@ -456,7 +494,32 @@ async function observeFailure(event, $, e, next) {
   return next(e);
 }
 
-const NETWORK_FAILURE_PATTERN = /ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ETIMEDOUT/i;
+const NETWORK_FAILURE_PATTERN = /ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT/i;
+
+function bridgeDown(now) {
+  return now < bridgeDownUntil;
+}
+
+// 指数退避，上限 5 分钟；期间完全不触碰网络。
+function markBridgeDown() {
+  bridgeDownBackoff =
+    bridgeDownBackoff === 0 ? BRIDGE_DOWN_BASE_MS : Math.min(bridgeDownBackoff * 2, BRIDGE_DOWN_MAX_MS);
+  bridgeDownUntil = Date.now() + bridgeDownBackoff;
+}
+
+function markBridgeReachable() {
+  if (bridgeDownBackoff !== 0 && droppedWhileBridgeDown > 0) {
+    // 恢复后把缺口记录进诊断，随下一次成功上报带回 Agent；不写 UI。
+    noteError('bridge', '离线期间跳过 ' + droppedWhileBridgeDown + ' 个事件');
+  }
+  droppedWhileBridgeDown = 0;
+  bridgeDownBackoff = 0;
+  bridgeDownUntil = 0;
+}
+
+function isBridgeUnreachable(error) {
+  return !!error && NETWORK_FAILURE_PATTERN.test(errorText(error));
+}
 
 function hostPortOfUrl(value) {
   if (typeof value !== 'string' || value === '') return null;
@@ -470,6 +533,8 @@ function hostPortOfUrl(value) {
 // 策略阻断。命中时用明确的拦截说明替代笼统的“hook 失败”，让用户知道这是
 // Axivow 策略造成的；查询失败或未命中时保持原有行为。
 async function explainEgressBlock($, event, failure) {
+  // 桥接静默期内无法确认拦截归因，且再发一次请求只会等待超时。
+  if (bridgeDown(Date.now())) return false;
   const text = String((failure && failure.message) || '');
   if (!NETWORK_FAILURE_PATTERN.test(text)) return false;
   const target = hostPortOfUrl(apiField(event, 'url'));
@@ -950,3 +1015,20 @@ export function register(on, options) {
     on('classic.ElicitationResult', async ($, e, next) => { send($, 'classic.ElicitationResult', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.ElicitationResult', $, e, next));
   }
 }
+
+// 仅供 Node 单元测试访问内部状态；Mods 运行时只读取 register 导出，本对象
+// 不参与插件行为。
+export const __testHooks = {
+  setBridge({ url, capability, statePath } = {}) {
+    bridgeState = { url: url || '', capability: capability || '', statePath: statePath || '' };
+    stateLoadedAt = Date.now();
+  },
+  circuit() {
+    return { open: bridgeDown(Date.now()), backoff: bridgeDownBackoff, dropped: droppedWhileBridgeDown };
+  },
+  resetCircuit() {
+    bridgeDownUntil = 0;
+    bridgeDownBackoff = 0;
+    droppedWhileBridgeDown = 0;
+  },
+};

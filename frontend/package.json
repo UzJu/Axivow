@@ -1,9 +1,9 @@
 {
-  "name": "ant-design-pro",
+  "name": "axivow-console",
   "version": "6.0.3",
   "private": true,
-  "description": "An out-of-box UI solution for enterprise applications",
-  "repository": "git@github.com:ant-design/ant-design-pro.git",
+  "description": "Axivow Console - web console for the Axivow AI security platform",
+  "repository": "git@github.com:UzJu/Axivow.git",
   "scripts": {
     "analyze": "cross-env ANALYZE=1 max build",
     "build": "max build",

@@ -60,7 +60,7 @@ func TestScrubURLUserinfoKeepsStructureWithoutSecret(t *testing.T) {
 			"url": "https://alice:s3cret@example.com/upload",
 		},
 	}
-	result := ScrubFields(fields)
+	result := ScrubFieldsWith(emailDetectorSet(t, false), fields)
 	url := result.Fields["tool_input"].(map[string]any)["url"].(string)
 	if strings.Contains(url, "s3cret") {
 		t.Fatalf("脱敏后仍含 URL 口令: %s", url)
@@ -489,7 +489,6 @@ func TestKnownDetectorCategories(t *testing.T) {
 		"credential.password":     true,
 		"finance.iban":            true,
 		"finance.crypto_wallet":   true,
-		"pii.email":               true,
 		"pii.phone":               true,
 		"pii.credit_card":         true,
 		"pii.cn_id":               true,
@@ -629,7 +628,7 @@ func TestHermesKnownFieldNames(t *testing.T) {
 func TestScrubURLUserinfoQuerySecretIsRedacted(t *testing.T) {
 	const input = "https://user:pass@example.com/fetch?api_key=sk-ant-abcdefgh12345678&x=1"
 	const want = "https://user:redacted@example.com/fetch?api_key=[已脱敏:secret.api_key]&x=1"
-	res := ScrubFieldsWith(DefaultDetectorSet(), map[string]any{"url": input})
+	res := ScrubFieldsWith(emailDetectorSet(t, false), map[string]any{"url": input})
 	got := res.Fields["url"].(string)
 	if got != want {
 		t.Fatalf("URL 脱敏结果不符\n got: %q\nwant: %q", got, want)
@@ -663,7 +662,7 @@ func TestScrubURLUserinfoMultipleQuerySecrets(t *testing.T) {
 // TestScrubURLUserinfoPathHits 覆盖 userinfo 之后 path 中的命中（普通替换）。
 func TestScrubURLUserinfoPathHits(t *testing.T) {
 	const input = "https://user:pass@example.com/contact/alice@internal.example.org?x=1"
-	got := ScrubFieldsWith(DefaultDetectorSet(), map[string]any{"url": input}).Fields["url"].(string)
+	got := ScrubFieldsWith(emailDetectorSet(t, false), map[string]any{"url": input}).Fields["url"].(string)
 	if strings.Contains(got, "alice@internal.example.org") || strings.Contains(got, "pass@") {
 		t.Fatalf("path 或 userinfo 命中残留: %q", got)
 	}
@@ -680,7 +679,7 @@ func TestScrubURLUserinfoPathHits(t *testing.T) {
 
 // TestScrubURLUserinfoPlainHitKeepsStructure 是原有场景的逐字回归。
 func TestScrubURLUserinfoPlainHitKeepsStructure(t *testing.T) {
-	got := ScrubFieldsWith(DefaultDetectorSet(), map[string]any{
+	got := ScrubFieldsWith(emailDetectorSet(t, false), map[string]any{
 		"url": "https://alice:s3cret@example.com/upload",
 	}).Fields["url"].(string)
 	if want := "https://alice:redacted@example.com/upload"; got != want {
@@ -691,7 +690,7 @@ func TestScrubURLUserinfoPlainHitKeepsStructure(t *testing.T) {
 // TestScrubJSONURLUserinfoQuerySecretIsRedacted 覆盖 raw 路径（native_payload.url）。
 func TestScrubJSONURLUserinfoQuerySecretIsRedacted(t *testing.T) {
 	raw := []byte(`{"tool_input":{"url":"https://user:pass@example.com/fetch?api_key=sk-ant-abcdefgh12345678&x=1"}}`)
-	out, detections, ok := ScrubJSONWith(DefaultDetectorSet(), raw)
+	out, detections, ok := ScrubJSONWith(emailDetectorSet(t, false), raw)
 	if !ok {
 		t.Fatal("有效 JSON 应解析成功")
 	}

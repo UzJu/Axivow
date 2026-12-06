@@ -694,8 +694,8 @@ func TestHookBudgetDerivedFromClientTimeout(t *testing.T) {
 		"qoder", "qoder-cn", "workbuddy", "hermes", "cline", "deepseek-harness",
 	}
 	for _, product := range products {
-		client := clientBudgetMS(cfg, product)
-		b := hookBudget(cfg, product)
+		client := clientBudgetMS(cfg, product, runtime.PolicyBundle{})
+		b := hookBudget(cfg, product, runtime.PolicyBundle{})
 		if b.WaitMS >= client {
 			t.Fatalf("%s: WaitMS=%d 必须小于客户端预算 %d", product, b.WaitMS, client)
 		}
@@ -713,7 +713,7 @@ func TestHookBudgetHonorsDecisionBudgetOverride(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Runtime.Hook.DecisionBudgetMS = 500
 	cfg.Runtime.Hook.ResponseReserveMS = 100
-	b := hookBudget(cfg, "claude-code")
+	b := hookBudget(cfg, "claude-code", runtime.PolicyBundle{})
 	if b.WaitMS >= 500 {
 		t.Fatalf("decision_budget_ms=500 时 WaitMS=%d 必须更小", b.WaitMS)
 	}
@@ -722,16 +722,102 @@ func TestHookBudgetHonorsDecisionBudgetOverride(t *testing.T) {
 	}
 }
 
-// Kilo 默认 1500ms 必须给同步研判留出足够时间。
+// TestHookBudgetKilocoverSlowJudgment 确认 Kilo 默认 1500ms 必须给同步研判留出足够时间。
 func TestHookBudgetKilocoverSlowJudgment(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Integrations.Kilocode.HookTimeoutMS = 1500
-	b := hookBudget(cfg, "kilocode")
+	b := hookBudget(cfg, "kilocode", runtime.PolicyBundle{})
 	if b.WaitMS >= 1500 {
 		t.Fatalf("WaitMS=%d 必须小于 1500", b.WaitMS)
 	}
 	if b.JudgeMS < 350 {
 		t.Fatalf("JudgeMS=%d 必须覆盖慢研判", b.JudgeMS)
+	}
+}
+
+func syncPolicy(timeoutMS int) runtime.PolicyBundle {
+	return runtime.PolicyBundle{Runtime: runtime.Policy{
+		Judgment: &runtime.JudgmentPolicy{Sync: runtime.JudgmentSync{Enabled: true, TimeoutMS: timeoutMS}},
+	}}
+}
+
+// Claude Code 安装器不写客户端 timeout。策略允许 15000ms 同步研判时，预算必须
+// 按策略对齐而不是停在 2000ms，同时严格低于客户端最紧的 30s 同步 Hook 上限。
+func TestHookBudgetClaudeCodeAlignsWithPolicyTimeout(t *testing.T) {
+	b := hookBudget(&config.Config{}, "claude-code", syncPolicy(15000))
+	if b.WaitMS >= claudeCodeMaxClientBudgetMS {
+		t.Fatalf("WaitMS=%d 必须严格小于客户端上限 %d", b.WaitMS, claudeCodeMaxClientBudgetMS)
+	}
+	if b.ClientMS <= defaultClientBudgetMS {
+		t.Fatalf("ClientMS=%d 必须按策略超时抬升", b.ClientMS)
+	}
+	// helper 等待上限为 15000ms，扣掉落盘预留后仍须覆盖 2.5s 以上的慢研判。
+	if b.JudgeMS < 14000 {
+		t.Fatalf("JudgeMS=%d 不足以覆盖策略允许的 15000ms 研判", b.JudgeMS)
+	}
+}
+
+// 策略超时再大也只能压到 29s 安全上限，内部等待仍受 helper 的 15s 上限约束。
+func TestHookBudgetClaudeCodeCapsPolicyTimeout(t *testing.T) {
+	b := hookBudget(&config.Config{}, "claude-code", syncPolicy(60000))
+	if b.ClientMS != claudeCodeMaxClientBudgetMS {
+		t.Fatalf("ClientMS=%d，期望安全上限 %d", b.ClientMS, claudeCodeMaxClientBudgetMS)
+	}
+	if b.WaitMS > helper.MaxWaitMS {
+		t.Fatalf("WaitMS=%d 超过 helper 等待上限 %d", b.WaitMS, helper.MaxWaitMS)
+	}
+	if b.WaitMS >= b.ClientMS {
+		t.Fatalf("WaitMS=%d 必须小于客户端预算 %d", b.WaitMS, b.ClientMS)
+	}
+}
+
+// 显式 integrations.claudecode.decision_budget_ms 优先于策略推导，且不影响其他产品。
+func TestHookBudgetClaudeCodeExplicitDecisionBudget(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Integrations.ClaudeCode.DecisionBudgetMS = 8000
+	b := hookBudget(cfg, "claude-code", syncPolicy(15000))
+	if b.ClientMS != 8000 {
+		t.Fatalf("ClientMS=%d，期望显式 8000", b.ClientMS)
+	}
+	if b.WaitMS >= 8000 {
+		t.Fatalf("WaitMS=%d 必须小于显式预算 8000", b.WaitMS)
+	}
+	if b.JudgeMS < 7000 {
+		t.Fatalf("JudgeMS=%d 未覆盖显式预算内的研判", b.JudgeMS)
+	}
+	// 显式小预算必须按原值生效，不被默认 2000ms 抬高。
+	cfg.Integrations.ClaudeCode.DecisionBudgetMS = 500
+	if small := hookBudget(cfg, "claude-code", runtime.PolicyBundle{}); small.ClientMS != 500 {
+		t.Fatalf("显式 500ms 预算被改为 %d", small.ClientMS)
+	}
+	cfg.Integrations.ClaudeCode.DecisionBudgetMS = 8000
+	plain := &config.Config{}
+	if got, want := hookBudget(cfg, "kilocode", syncPolicy(15000)), hookBudget(plain, "kilocode", runtime.PolicyBundle{}); got != want {
+		t.Fatalf("kilocode 预算受 Claude Code 字段影响: got %+v want %+v", got, want)
+	}
+}
+
+// 同步研判未启用时保持保守默认预算，不因策略文件存在而延长等待。
+func TestHookBudgetClaudeCodeDefaultsWithoutSync(t *testing.T) {
+	b := hookBudget(&config.Config{}, "claude-code", runtime.PolicyBundle{
+		Runtime: runtime.Policy{Judgment: &runtime.JudgmentPolicy{Sync: runtime.JudgmentSync{TimeoutMS: 15000}}},
+	})
+	if b.ClientMS != defaultClientBudgetMS {
+		t.Fatalf("ClientMS=%d，同步未启用时期望默认 %d", b.ClientMS, defaultClientBudgetMS)
+	}
+	if b.WaitMS >= defaultClientBudgetMS {
+		t.Fatalf("WaitMS=%d 必须小于默认预算", b.WaitMS)
+	}
+}
+
+// runtime.hook.decision_budget_ms 仍是所有产品（含 Claude Code）的最终覆盖。
+func TestHookBudgetGlobalOverrideBeatsClaudeCodeField(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Integrations.ClaudeCode.DecisionBudgetMS = 16000
+	cfg.Runtime.Hook.DecisionBudgetMS = 1000
+	b := hookBudget(cfg, "claude-code", syncPolicy(15000))
+	if b.ClientMS != 1000 {
+		t.Fatalf("ClientMS=%d，全局 decision_budget_ms 必须优先", b.ClientMS)
 	}
 }
 

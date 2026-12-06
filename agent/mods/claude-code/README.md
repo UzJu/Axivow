@@ -56,7 +56,13 @@ agent/mods/claude-code/
   高频事件按 1 秒节流并在下一次上报携带 `coalesced` 计数。
 - 其他 mod 自己调用 Mods API 失败时（错误消息以该 mod 名称开头，例如
   `cc-plugin-telemetry: $.fs.read(...) failed: ENOENT`），只写入诊断、不写
-  UI 日志，避免把他人的问题显示成 axivow 钩子失败；本插件自身失败仍照常显示。
+  UI 日志，避免把他人的问题显示成 axivow 钩子失败。
+- 桥接不可达（Agent 未运行、端口未监听、state 尚未写入）时静默降级，不影响
+  Claude Code 使用：本插件自身 bridge 上报的 `http.fetch`/`fs.read` 失败不写
+  UI 日志；网络类失败触发断路器，按 30 秒起步指数退避（上限 5 分钟）跳过
+  上报，期间事件直接丢弃，Go Hook 侧仍在独立采集。静默期结束后的首个事件
+  自动重新探测，收到任何响应即恢复，并在诊断中带回离线期间跳过的事件计数。
+  bridge 返回的非网络错误（如 4xx/5xx）与 state 内容异常仍按 15 秒节流提示。
 - UI 事件始终 `return next(e)` 委托，不伪造元素树。
 - 当前 `verification: partially-verified`：turn/session/tool/prompt 基础事件已在
   虚拟机实机触发并到达后端；新增事件与 API 事件尚未实机验证，不得报告为已验证。

@@ -1,5 +1,9 @@
 # Axivow Sandbox Runtime Phase 2（Session / Persistent / Egress）Implementation Plan
 
+> **执行修订（2026-12）：** 默认 `runtime=runc`；Kata 仅在请求显式指定且存在具备 KVM 的节点时使用。下文历史步骤中的“Kata 默认 / Task 禁止 runc”已被覆盖。
+
+> **执行状态（2026-12-06）：** 代码完成、真实验收阻塞。状态与偏差见 [Phase 2 状态](../../architecture/sandbox-runtime-phase-2-status.md)。本文件 checkbox 是设计步骤记录，不作为完成标记。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在 Phase 1 的 Manager/Worker 基础上，交付 Session 与 Persistent Sandbox、受控文件 API、每 Sandbox 网络命名空间、Egress Gateway 白名单出口，以及对应的控制台与前端能力。
@@ -26,7 +30,7 @@
 ## Global Constraints
 
 - 与 Phase 1 相同：禁止 worktree；执行前处理未提交改动；每个提交只 `git add` 本任务文件；禁止 `git add -A`。
-- 新 Sandbox 只允许 `runtime=kata`；没有 Kata/KVM 时拒绝运行，禁止回退。
+- 默认 `runtime=kata`；Session/Persistent 可由调用方显式选择 `runc`（受 Backend `sandbox.runc_enabled` 控制），Task/评估禁止 runc；请求的 runtime 没有匹配节点时失败，禁止自动切换或回退。
 - 网络默认拒绝；唯一出口是 Egress Gateway；不得仅依赖 Docker Network 实现管控。
 - 文件 API 只允许 `/workspace` 下路径；拒绝 `..`、绝对路径、符号链接逃逸、设备文件与超限传输。
 - 持久化数据与执行环境分离；容器销毁不得删除 Persistent 工作区，用户删除时才清理。
@@ -46,12 +50,13 @@
 **Interfaces:**
 - Produces（后续任务依赖）：
   - `protocol.StateStopped`（`"stopped"`）
+  - `CreateSandboxRequest.Runtime` 沿用 Phase 1；本阶段只对 Session/Persistent 放开 `runc`，Task 仍固定 `kata`
   - `CreateSandboxRequest.IdleTimeoutSeconds`、`WorkspaceMB`、`NetworkPolicyDoc`
   - `Sandbox.IdleTimeoutSeconds`、`Sandbox.WorkspaceMB`、`Sandbox.WorkspaceRef`、`Sandbox.LastActivityAt`
   - `Sandbox.NetworkPolicy`、`Sandbox.PolicyRevision`（Phase 1 表已有列，Phase 1 Go struct 未暴露）
   - `protocol.FileInfo`、`protocol.PutFileRequest`、`protocol.GetFileRequest`
   - `protocol.NetworkPolicy`、`protocol.NetworkRule`、`protocol.NetworkBinding`
-  - `protocol.WorkerStatus.Capabilities` 已在 Phase 1 定义；本阶段由 Worker 心跳填入 `task|session|persistent|egress`，用于按类型选节点
+  - `protocol.WorkerStatus.Capabilities` 已在 Phase 1 定义；本阶段由 Worker 心跳填入 `task|session|persistent|egress` 与已验证的 `kata|runc`，用于按类型和 runtime 选节点
   - `protocol.EgressEvent`
   - `protocol.ValidateFilePath(path string) error`
   - `protocol.ValidateNetworkPolicy(p NetworkPolicy) error`
@@ -92,6 +97,23 @@ func TestValidateCreateSessionAndPersistent(t *testing.T) {
 	badPersistent.WorkspaceMB = 0
 	if err := ValidateCreate(badPersistent); err == nil {
 		t.Fatal("Persistent 缺少 workspace_mb 必须拒绝")
+	}
+
+	sessionRunc := session
+	sessionRunc.Runtime = "runc"
+	if err := ValidateCreate(sessionRunc); err != nil {
+		t.Fatalf("Session 应允许 runc: %v", err)
+	}
+	persistentRunc := persistent
+	persistentRunc.Runtime = "runc"
+	if err := ValidateCreate(persistentRunc); err != nil {
+		t.Fatalf("Persistent 应允许 runc: %v", err)
+	}
+	taskRunc := validCreate()
+	taskRunc.Type = SandboxTask
+	taskRunc.Runtime = "runc"
+	if err := ValidateCreate(taskRunc); err == nil {
+		t.Fatal("Task 必须拒绝 runc")
 	}
 }
 
@@ -566,7 +588,7 @@ Expected: FAIL
 - `CreateSandbox` 的 INSERT/RETURNING 增加 `policy_revision`（来自 `req.PolicyRevision`）与 Phase 2 新列；`GetSandbox/ListSandboxes` 同步读取。
 - `SetWorkspace/GetWorkspace`：`UPDATE sandboxes SET workspace_ref=$3,workspace_mb=$4`。
 - `CountPersistent(ctx, organizationID string) (count int, workspaceMB int64, err error)`：`SELECT count(*), COALESCE(sum(workspace_mb),0) FROM sandbox.sandboxes WHERE organization_id=$1 AND type='persistent' AND state <> 'destroyed'`；已销毁行不占配额，Manager 组织配额以此为准。
-- `UpsertWorker/ListWorkers`：把 `WorkerStatus.Capabilities` 与 `sandbox.sandbox_workers.capabilities`（jsonb 数组）互转；空值读为空切片，不返回伪造能力。
+- `UpsertWorker/ListWorkers`：把 `WorkerStatus.Capabilities` 与 `sandbox.sandbox_workers.capabilities`（jsonb 数组）、`WorkerStatus.Runtimes` 与 `runtimes`（jsonb 对象）互转；空值读为空切片/空映射，不返回伪造能力。
 
 - [ ] **Step 4: 运行测试**
 
@@ -681,10 +703,10 @@ git commit -m "feat(sandbox): add session idle and persistent stop start states"
 
 **Interfaces:**
 - Consumes：Phase 1 `manager.Store`/`manager.WorkerPool` 与 `fakeStore`/`fakePool`；本任务先给假实现补齐新方法，否则接口扩展后编译失败：
-  - `fakeStore`：`UpdateSessionActivity/ListIdleSessions/CreateFile/GetFile/ListFiles/DeleteFile/AppendNetworkEvents/ListNetworkEvents/CreateEgressPolicy/GetEgressPolicy/ListEgressPolicies/SetWorkspace/GetWorkspace/CountPersistent`；`ListWorkers` 返回 `Capabilities: []string{"task","session","persistent","egress"}`；`CreateSandbox` 把 `PolicyRevision/WorkspaceMB/IdleTimeoutSeconds` 复制进 `f.created`；`CreateExecution` 递增 `f.executions`，`SetWorkspace` 写入 `f.created.WorkspaceRef`，`GetEgressPolicy` 仅当 `id == f.policy.ID` 时返回 `f.policy`、否则 not found；`CountPersistent` 返回 `f.persistentCount/f.persistentMB`；同时让 `TransitionSandbox` 更新 `f.created.State = to` 与 `LastActivityAt`，否则 `Exec` 读到的仍是 `requested`。
+  - `fakeStore`：`UpdateSessionActivity/ListIdleSessions/CreateFile/GetFile/ListFiles/DeleteFile/AppendNetworkEvents/ListNetworkEvents/CreateEgressPolicy/GetEgressPolicy/ListEgressPolicies/SetWorkspace/GetWorkspace/CountPersistent`；`ListWorkers` 返回 `Capabilities: []string{"task","session","persistent","egress","kata","runc"}`；`CreateSandbox` 把 `Runtime`（用 `req.EffectiveRuntime()` 归一，空值为 `kata`）/`PolicyRevision`/`WorkspaceMB`/`IdleTimeoutSeconds` 复制进 `f.created`；`CreateExecution` 递增 `f.executions`，`SetWorkspace` 写入 `f.created.WorkspaceRef`，`GetEgressPolicy` 仅当 `id == f.policy.ID` 时返回 `f.policy`、否则 not found；`CountPersistent` 返回 `f.persistentCount/f.persistentMB`；同时让 `TransitionSandbox` 更新 `f.created.State = to` 与 `LastActivityAt`，否则 `Exec` 读到的仍是 `requested`。
   - `fakePool`：`Start/Stop/PutFile/GetFile/ListFiles/DeleteFile`，补齐 Phase 1 新增的 `Remove`，并记录最后一次 `CreateSandboxRequest` 到 `f.lastCreate`。
 - Produces：
-  - `manager.SelectWorkerForType(workers []protocol.WorkerStatus, typ protocol.SandboxType, needEgress bool, r protocol.ResourceSpec) (protocol.WorkerStatus, error)`：先按 `Capabilities` 过滤，再复用 Phase 1 `SelectWorker`。
+  - `manager.SelectWorkerForType(workers []protocol.WorkerStatus, typ protocol.SandboxType, runtime string, needEgress bool, r protocol.ResourceSpec) (protocol.WorkerStatus, error)`：`runtime` 为空按 `kata`；先按类型能力与 `runtime` 能力过滤，再复用 Phase 1 `SelectWorker`。
   - `(*Service).ListEgressPolicies/SaveEgressPolicy/GetEgressPolicy`
   - `(*Service).CreateSession(ctx, req, idem) (protocol.Sandbox, error)`
   - `(*Service).CreatePersistent(ctx, req, idem) (protocol.Sandbox, error)`
@@ -789,13 +811,17 @@ func TestServiceCreateEmbedsNetworkPolicy(t *testing.T) {
 
 func TestSelectWorkerForTypeRejectsMissingCapability(t *testing.T) {
 	workers := []protocol.WorkerStatus{{
-		ID: "w1", State: "ready", MaxSandboxes: 1, Capabilities: []string{"task"},
+		ID: "w1", State: "ready", MaxSandboxes: 1, Capabilities: []string{"task", "kata"},
 	}}
-	if _, err := SelectWorkerForType(workers, protocol.SandboxSession, false, protocol.ResourceSpec{}); err == nil {
+	if _, err := SelectWorkerForType(workers, protocol.SandboxSession, "kata", false, protocol.ResourceSpec{}); err == nil {
 		t.Fatal("缺少 session 能力的节点不得承接 Session")
 	}
-	workers[0].Capabilities = []string{"session"}
-	if _, err := SelectWorkerForType(workers, protocol.SandboxSession, true, protocol.ResourceSpec{}); err == nil {
+	workers[0].Capabilities = []string{"session", "kata"}
+	if _, err := SelectWorkerForType(workers, protocol.SandboxSession, "runc", false, protocol.ResourceSpec{}); err == nil {
+		t.Fatal("缺少 runc 能力的节点不得承接 runc Session")
+	}
+	workers[0].Capabilities = []string{"session", "kata", "runc"}
+	if _, err := SelectWorkerForType(workers, protocol.SandboxSession, "runc", true, protocol.ResourceSpec{}); err == nil {
 		t.Fatal("需要 egress 时必须检查 egress 能力")
 	}
 }
@@ -811,15 +837,15 @@ Expected: FAIL
 关键规则：
 
 - `Options` 扩展：`MaxPersistentPerOrg int`、`MaxPersistentWorkspaceMBPerOrg int64`（单位 MiB）；`NewService` 对零值应用默认 10 与 102400，负值报错；`main.go` 从严格 YAML `max_persistent_per_org`（1–1000）/`max_persistent_workspace_mb_per_org`（128–1048576，MiB）读取并校验，`configs/sandbox-manager.yaml` 同步增加这两项与 `session_reap_interval_seconds: 30`。
-- `CreateSession`：强制 `Type=session`；`IdleTimeoutSeconds` 默认 1800；`WorkspaceMB` 未指定时默认 512，并必须在 `store.CreateSandbox` 前写入请求；创建后写 `workspace_ref=sandbox/<id>` 并把 `last_activity_at` 初始化为当前时间，否则空闲回收查询永远不会命中。
-- `CreatePersistent`：强制 `Type=persistent`；`workspace_mb` 必填；在创建任何记录或容器前调用 `store.CountPersistent(orgID)`，若 `count >= MaxPersistentPerOrg` 或 `workspaceMB + req.WorkspaceMB > MaxPersistentWorkspaceMBPerOrg` 返回 `ErrQuotaExceeded`（HTTP 409），配额参数 `Options.MaxPersistentPerOrg` 默认 10、`MaxPersistentWorkspaceMBPerOrg` 默认 102400（MiB），由 Manager 严格 YAML `max_persistent_per_org`/`max_persistent_workspace_mb_per_org` 注入；不设 TTL；创建后写 `workspace_ref=sandbox/<id>`。
+- `CreateSession`：强制 `Type=session`；`Runtime` 默认 `kata`，调用方可显式传 `runc`；`IdleTimeoutSeconds` 默认 1800；`WorkspaceMB` 未指定时默认 512，并必须在 `store.CreateSandbox` 前写入请求；创建后写 `workspace_ref=sandbox/<id>` 并把 `last_activity_at` 初始化为当前时间，否则空闲回收查询永远不会命中。
+- `CreatePersistent`：强制 `Type=persistent`；`Runtime` 默认 `kata`，调用方可显式传 `runc`（合法性由 `ValidateCreate` 与节点能力保证）；`workspace_mb` 必填；在创建任何记录或容器前调用 `store.CountPersistent(orgID)`，若 `count >= MaxPersistentPerOrg` 或 `workspaceMB + req.WorkspaceMB > MaxPersistentWorkspaceMBPerOrg` 返回 `ErrQuotaExceeded`（HTTP 409），配额参数 `Options.MaxPersistentPerOrg` 默认 10、`MaxPersistentWorkspaceMBPerOrg` 默认 102400（MiB），由 Manager 严格 YAML `max_persistent_per_org`/`max_persistent_workspace_mb_per_org` 注入；不设 TTL；创建后写 `workspace_ref=sandbox/<id>`。
 - `Exec`：校验 `protocol.ValidateExec`；确认 state=`running`；创建 `sandbox_executions`；调 `workers.Exec`；写回结果；更新 `last_activity_at`。
 - `Stop`：仅 Session/Persistent。Session 调用内部 `destroy`（CAS `running→destroying`、`workers.Destroy` 删除容器与 workspace、CAS→`destroyed`）；Persistent 调用 `workers.Stop` 只停容器并 CAS `running→stopped`，保留 workspace。Task 不允许 Stop（返回 409）。
-- `Start`：仅 Persistent 且 state=`stopped`/`degraded`；CAS→`running`；必须复用原 `sb.WorkerID` 节点（workspace 在本地磁盘），不得重新调度到其他节点；原节点离线返回 `ErrWorkerUnavailable`（503）并保持 `degraded`，只有用户删除后才清理。复用同一 `sandboxID` 调 `workers.Start`（Worker `Executor.Start` 内部复用 `Create` 路径并 `Ensure` 已有 workspace；`workspace_ref` 只是控制台元数据，不传给 Worker）；组装请求时从 Sandbox 行读取 `image_ref/image_digest/resources`，带上 `WorkspaceMB` 并解析当前 `NetworkPolicyDoc`，失败回 `stopped`。
+- `Start`：仅 Persistent 且 state=`stopped`/`degraded`；CAS→`running`；必须复用原 `sb.WorkerID` 节点（workspace 在本地磁盘），不得重新调度到其他节点；原节点离线返回 `ErrWorkerUnavailable`（503）并保持 `degraded`，只有用户删除后才清理。复用同一 `sandboxID` 调 `workers.Start`（Worker `Executor.Start` 内部复用 `Create` 路径并 `Ensure` 已有 workspace；`workspace_ref` 只是控制台元数据，不传给 Worker）；组装请求时从 Sandbox 行读取 `image_ref/image_digest/resources/runtime`，带上 `WorkspaceMB` 并解析当前 `NetworkPolicyDoc`，失败回 `stopped`；runtime 必须与创建时一致，不得在重启时切换。
 - `PutFile`：校验路径；确认 running；调 `workers.PutFile`；成功后写 `sandbox_files`。
 - `GetFile`：先查 metadata，再调 Worker 下载；哈希不匹配返回 `file_hash_mismatch`。
 - `DeleteFile`：先删 Worker 文件，再删 metadata；不存在返回 404。
-- `CreateSession/CreatePersistent`：设置类型、空闲/工作区与网络策略；`Service.Create` 在调用 `workers.Create` 前，用 `GetEgressPolicy` 解析规则放入 `CreateSandboxRequest.NetworkPolicyDoc`，并把当前 revision 写入 Sandbox；Worker 不得自行查库或接受调用方任意规则。请求指定 `network_policy_id` 时策略不存在返回 400，禁止无策略联网；未指定策略时容器保持 `--network=none`，不创建 netns。选节点必须调用 `SelectWorkerForType`：Session 需 `session`，Persistent 需 `persistent`，带网络策略还需 `egress`；没有匹配节点返回 `ErrNoCapacity`，不得降级。
+- `CreateSession/CreatePersistent`：设置类型、空闲/工作区、runtime 与网络策略；`Service.Create` 在调用 `workers.Create` 前，用 `GetEgressPolicy` 解析规则放入 `CreateSandboxRequest.NetworkPolicyDoc`，并把当前 revision 写入 Sandbox；Worker 不得自行查库或接受调用方任意规则。请求指定 `network_policy_id` 时策略不存在返回 400，禁止无策略联网；未指定策略时容器保持 `--network=none`，不创建 netns。选节点必须调用 `SelectWorkerForType`：Session 需 `session`，Persistent 需 `persistent`，带网络策略还需 `egress`，并按 `req.EffectiveRuntime()` 要求对应 `kata`/`runc` 能力；没有匹配节点返回 `ErrNoCapacity`，不得降级。
 - `ListEgressPolicies/SaveEgressPolicy`：按组织读写；保存时校验 `protocol.ValidateNetworkPolicy` 并生成新 revision；`GetEgressPolicy` 供 Gateway 按 id/revision 拉取。新策略的 `id` 由 Manager 生成 UUID（请求未带 id 时），已存在 id 只允许同组织更新；`revision` 始终由 Manager 递增，忽略调用方传入值。
 - `IngestEgressEvents`：批量校验组织归属后写入；重复事件按 `(sandbox_id, occurred_at, host, port)` 去重（表加唯一索引或应用层窗口去重）。
 - `ReapIdleSessions`：`ListIdleSessions` → 对每个过期 Session 执行内部 `destroy`（销毁容器、删除 workspace、置 `destroyed`），并写 `session.idle_destroy` 事件；不得只置 `stopped`，避免 Session 工作区泄漏。`degraded` Session 在节点不可用时保留 `degraded` 并记录失败，下一轮重试，不得在未确认销毁时标记 `destroyed`。Manager 主程序在启动 Reconcile 循环的同时启动该循环，间隔由严格 YAML `session_reap_interval_seconds`（默认 30，范围 5–300）控制；循环失败只记录日志并继续下一轮，不退出进程。
@@ -1094,14 +1120,14 @@ git commit -m "feat(sandbox): add controlled worker file API"
   - Session/Persistent 将 workspace 目录 bind mount 到 `/workspace`（替换 tmpfs）。
   - Task 继续使用 tmpfs。
 - `(*Executor).SetWorkspaceManager(*WorkspaceManager)`：Worker 启动时注入；未注入时 Session/Persistent 创建返回 `workspace_unavailable`。
-- Worker 配置追加 `workspace_root`、`netd_socket`、`egress.{proxy_url,no_proxy}`；未配置 `workspace_root`/`netd_socket` 时只声明 `task` 能力。
+- Worker 配置追加 `workspace_root`、`netd_socket`、`egress.{proxy_url,no_proxy}`；未配置 `workspace_root`/`netd_socket` 时只声明已验证 runtime 能力（`kata` 验证通过才附带 `task`）。`image_allowlist` 必须同时列评估镜像与 `sandbox.persistent.image_ref@image_digest`（含 digest）；缺项时 Worker 拒绝创建，不得自动放行。
 - `(*Executor).Stop(ctx, sandboxID)`（`docker stop` + `rm -f`）
 - `(*Executor).Start(ctx, sandboxID string, req protocol.CreateSandboxRequest) (protocol.Sandbox, error)`（复用 workspace 重新创建容器，返回 `state=running`、runtime 与 guest kernel）
 - Worker HTTP 路由：
   - `POST /v1/sandboxes/{id}/stop`
   - `POST /v1/sandboxes/{id}/start`
   - `PUT/GET/DELETE /v1/sandboxes/{id}/files`（Task 8 已实现文件方法）
-- Worker 主程序在启动检测后计算 `Capabilities`：Task 恒为 `task`；XFS project quota 与 workspace root 可用时追加 `session/persistent`；netd socket 可用且 `egress.proxy_url` 非空时再追加 `egress`。每次心跳重算并随 `protocol.WorkerStatus.Capabilities` 发送；能力缺失只影响调度，不阻止 Task。
+- Worker 主程序在启动检测后计算 `Capabilities`：仅当 `kata` 验证通过时声明 `task`（Skill 评估固定 Kata，纯 runc 节点不承接评估）；Phase 1 已验证的 `kata`/`runc` 按节点配置保留；XFS project quota 与 workspace root 可用时追加 `session/persistent`；netd socket 可用且 `egress.proxy_url` 非空时再追加 `egress`。每次心跳重算并随 `protocol.WorkerStatus.Capabilities` 发送；能力缺失只影响调度，不阻止其他能力。runc 节点没有 KVM 时不得声明 `kata` 或 `task`，Kata 节点也不得因自检失败自动以 `runc` 冒充。
 
 - [ ] **Step 1: 写失败测试**
 
@@ -1112,7 +1138,7 @@ func TestExecutorMountsWorkspaceForSession(t *testing.T) {
 	docker := writeRecordingDocker(t, root, argsFile, map[string]string{
 		"inspect --format {{.HostConfig.Runtime}}": "kata\n",
 	})
-	ex, err := NewExecutor(docker, "kata", []string{
+	ex, err := NewExecutor(docker, []string{"kata"}, []string{
 		"registry.example/runner@sha256:" + strings.Repeat("a", 64),
 	})
 	if err != nil {
@@ -1149,7 +1175,7 @@ func TestExecutorRejectsHostMountForTask(t *testing.T) {
 	docker := writeRecordingDocker(t, root, argsFile, map[string]string{
 		"inspect --format {{.HostConfig.Runtime}}": "kata\n",
 	})
-	ex, err := NewExecutor(docker, "kata", []string{
+	ex, err := NewExecutor(docker, []string{"kata"}, []string{
 		"registry.example/runner@sha256:" + strings.Repeat("a", 64),
 	})
 	if err != nil {
@@ -1191,7 +1217,7 @@ Expected: FAIL
 - `Stop`：`docker stop -t 5` + `rm -f`；不删除 workspace。
 - `Destroy`（Phase 1 已有）：删除容器后调用 `workspace.Remove(sandboxID)`；workspace 不存在视为成功。Session 销毁、Persistent 删除与 Task 清理都走该路径，确保不残留宿主目录。
 - `Start`：复用同一 `sandboxID` 调 `Create` 路径，`Ensure` 打开已有 workspace；`Stop` 已 `rm -f` 旧容器，容器名仍固定 `axivow-sbx-<sandboxID>`，不得附加随机后缀，否则 Exec/Stop/文件路由无法按名称定位容器。
-- 所有创建仍校验 `InspectRuntime` 为 kata。
+- 所有创建仍校验 `InspectRuntime` 与请求的 runtime 一致（本节测试为 `kata`；runc 走同一断言）。
 - 启用网络策略时注入代理环境变量：`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY=http://<egress_proxy_host>:<port>`，`NO_PROXY=127.0.0.1,localhost,::1`；不带任何认证令牌，Gateway 按连接源 IP（veth）识别 Sandbox。代理地址来自 Worker 配置 `egress.proxy_url`，不得由请求方传入。
 - 网络策略启用时，容器 DNS 必须指向 netd 分配的 Gateway DNS 地址（`--dns <gateway_veth_ip>`），并在创建后校验 `/etc/resolv.conf` 不含宿主 DNS；否则 DNS 审计会被绕过。
 
@@ -1598,8 +1624,8 @@ git commit -m "feat(sandbox): add egress gateway binary config and deployment"
 
 **Interfaces:**
 - Consumes：Phase 1 `httptransport.SandboxAPI` 与测试 `fakeSandboxAPI`；扩展接口后必须先补齐 `CreatePersistent/Exec/Stop/Start/PutFile/GetFile/ListFiles/DeleteFile/NetworkEvents/ListEgressPolicies/SaveEgressPolicy`，否则 Phase 1 的 sandbox 路由测试无法编译；`fakeSandboxAPI` 增加 `putFileCalled bool`，`PutFile` 被调用时置位。
-- `httptransport.Options` 新增 `ConsoleExecEnabled bool`、`PersistentImageRef string`、`PersistentImageDigest string`、`PersistentResources protocol.ResourceSpec`，由 Backend 严格 YAML `sandbox.console_exec_enabled` 与 `sandbox.persistent` 注入；默认 `false`/空，空镜像时创建返回 503。
-- Persistent 创建只允许使用部署配置的镜像：`sandbox.persistent.image_ref`、`image_digest`、`cpu_milli`、`memory_mb`、`pids_limit`、`timeout_seconds`；控制台请求只接受 `workspace_mb`（128–102400），不得接受调用方传入镜像、资源或 owner。未配置镜像时 `POST /api/v1/sandboxes` 返回 503 `persistent_image_unconfigured`，不创建半成品记录。
+- `httptransport.Options` 新增 `ConsoleExecEnabled bool`、`PersistentImageRef string`、`PersistentImageDigest string`、`PersistentResources protocol.ResourceSpec`、`RuncEnabled bool`，由 Backend 严格 YAML `sandbox.console_exec_enabled`、`sandbox.persistent` 与 `sandbox.runc_enabled` 注入；默认 `false`/空，空镜像时创建返回 503。
+- Persistent 创建只允许使用部署配置的镜像：`sandbox.persistent.image_ref`、`image_digest`、`cpu_milli`、`memory_mb`、`pids_limit`、`timeout_seconds`；控制台请求只接受 `workspace_mb`（128–102400）与可选 `runtime`（`kata` 默认、`runc` 可选），不得接受调用方传入镜像、资源或 owner。未配置镜像时 `POST /api/v1/sandboxes` 返回 503 `persistent_image_unconfigured`，不创建半成品记录；`runtime=runc` 且 `sandbox.runc_enabled=false` 时返回 403 `runc_disabled`。
 - `SandboxAPI` 扩展：`CreatePersistent(ctx, protocol.CreateSandboxRequest, idempotencyKey string) (protocol.Sandbox, error)` 与 `Exec/Stop/Start/PutFile/GetFile/ListFiles/DeleteFile/NetworkEvents/ListEgressPolicies/SaveEgressPolicy`。
 - `ManagerClient` 同任务补齐上述方法并映射到 Manager 路由：`CreatePersistent` → `POST /internal/v1/sandboxes`（`type=persistent`），`Exec` → `POST .../{id}/exec`，`Stop/Start` → `POST .../{id}/stop|start`，`PutFile/GetFile/ListFiles/DeleteFile` → `PUT/GET/DELETE .../{id}/files`，`NetworkEvents` → `GET .../{id}/network-events`，`ListEgressPolicies/SaveEgressPolicy` → `GET /internal/v1/egress/policies` 与 `POST /internal/v1/egress/policies`（无 id）/`PUT /internal/v1/egress/policies/{id}`（有 id）；控制台创建固定生成 `Idempotency-Key` 并透传。
 - 路由：
@@ -1609,6 +1635,8 @@ git commit -m "feat(sandbox): add egress gateway binary config and deployment"
   - `PUT/GET/DELETE /api/v1/sandboxes/{id}/files`
   - `GET /api/v1/sandboxes/{id}/network-events`
   - `GET/PUT /api/v1/sandbox-egress-policies`
+  - `GET /api/v1/sandbox-runtime-options`（`sandboxes:read`）：返回 `{"runtimes":["kata"]}` 或 `["kata","runc"]`，供控制台渲染隔离选项；不暴露其他部署配置。
+- OpenAPI：`Sandbox` schema 增加必填 `runtime`（enum `kata|runc`）；Persistent 创建请求增加可选 `runtime`（默认 `kata`）；`GET /api/v1/sandbox-runtime-options` 返回 `runtimes` 数组。
 
 - [ ] **Step 1: 写失败测试**
 
@@ -1665,6 +1693,44 @@ func TestConsoleExecRequiresPermissionAndFlag(t *testing.T) {
 	}
 }
 
+func TestPersistentCreateRejectsRuncWhenDisabled(t *testing.T) {
+	_, store, _ := newTestServer(t)
+	newAssessmentSettingsUser(t, store, "sbx-admin", identity.RolePlatformAdmin)
+
+	handler := NewRouter(Options{
+		Logger:                slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Identity:              store,
+		Inventory:             store,
+		Assets:                store,
+		Policies:              store,
+		Runtime:               store,
+		Assessments:           store,
+		Sandboxes:             &fakeSandboxAPI{},
+		SessionIdle:           30 * time.Minute,
+		SessionAbsolute:       12 * time.Hour,
+		EnrollmentTTL:         15 * time.Minute,
+		SkillUploadMaxBytes:   50 << 20,
+		LoginMaxFailures:      5,
+		LoginFailureWindow:    10 * time.Minute,
+		LoginLockDuration:     15 * time.Minute,
+		PersistentImageRef:    "registry.local/sandbox:1",
+		PersistentImageDigest: "sha256:" + strings.Repeat("a", 64),
+		PersistentResources:   protocol.ResourceSpec{Profile: "small", CPUMilli: 1000, MemoryMB: 1024, PIDs: 256, TimeoutSeconds: 3600},
+		RuncEnabled:           false,
+	})
+	cookie, csrf := loginAssessmentSettingsUser(t, handler, "sbx-admin")
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes",
+		strings.NewReader(`{"runtime":"runc","workspace_mb":512}`))
+	req.AddCookie(cookie)
+	req.Header.Set("X-CSRF-Token", csrf)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "runc_disabled") {
+		t.Fatalf("runc 关闭时应 403 runc_disabled，实际 %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestFileUploadRejectsEscapePath(t *testing.T) {
 	_, store, _ := newTestServer(t)
 	newAssessmentSettingsUser(t, store, "sbx-analyst", identity.RoleSecurityAnalyst)
@@ -1690,12 +1756,12 @@ func TestFileUploadRejectsEscapePath(t *testing.T) {
 
 - [ ] **Step 2: 运行确认失败**
 
-Run: `go test ./backend/internal/transport/http -run 'TestConsoleExec|TestFileUploadRejects' -v`
+Run: `go test ./backend/internal/transport/http -run 'TestConsoleExec|TestPersistentCreateRejectsRuncWhenDisabled|TestFileUploadRejects' -v`
 Expected: FAIL
 
 - [ ] **Step 3: 实现**
 
-- 权限：exec 需要 `sandboxes:exec` 且部署开关开启；stop/start 需要 `sandboxes:stop`；文件需要 `sandboxes:files`；策略读写需要 `sandbox_egress:read/write`。
+- 权限：exec 需要 `sandboxes:exec` 且部署开关开启；stop/start 需要 `sandboxes:stop`；文件需要 `sandboxes:files`；策略读写需要 `sandbox_egress:read/write`。控制台目前只在 Persistent 创建暴露 `runtime`；Session 的 runtime 由内部调用方选择。`sandbox.runc_enabled=false` 时 `runtime=runc` 直接 403 `runc_disabled`，且不得把请求降级成 kata。此开关必须在 Backend 所有 Session/Persistent 创建入口统一检查（当前为控制台 Persistent handler，后续 Agent Session 接入复用同一检查），不能只在某个 handler 生效。
 - 策略的 `organization_id`、owner 与资源规格由后端会话和部署配置强制覆盖，不信任请求体；`sandbox.persistent.image_digest` 必须是 `sha256:<64 hex>`，启动时校验。
 - 请求包含 `internal=true` 的 CIDR 规则时，只有 `platform_admin` 可保存，其他角色返回 403 `internal_cidr_forbidden`；控制台编辑页不提供 CIDR 输入框。
 - 创建 Persistent 需要 `sandboxes:manage`；用户只能操作自己的 Persistent（平台管理员除外）。
@@ -1725,13 +1791,17 @@ git commit -m "feat(sandbox): expose phase2 console exec files and egress APIs"
 - Create: `frontend/src/pages/sandboxes/detail/network.tsx`
 - Create: `frontend/src/pages/sandboxes/detail/actions.tsx`
 - Create: `frontend/src/pages/sandboxes/detail/presentation.ts`
+- Create: `frontend/src/pages/sandboxes/create.tsx`
 - Test: `frontend/src/pages/sandboxes/detail/presentation.test.ts`
 - Modify: `frontend/src/pages/sandboxes/detail/index.tsx`
+- Modify: `frontend/src/pages/sandboxes/index.tsx`（新建 Persistent 入口）
 - Modify: `frontend/src/pages/sandboxes/presentation.ts`（新增 `stopped` 状态展示）
 - Modify: `frontend/src/services/axivow/sandboxes.ts`
 
 **Interfaces:**
-- 服务新增：`execSandbox/stopSandbox/startSandbox/putSandboxFile/getSandboxFile/listSandboxFiles/deleteSandboxFile/listNetworkEvents/listEgressPolicies/saveEgressPolicy`
+- 服务新增：`createSandbox/execSandbox/stopSandbox/startSandbox/putSandboxFile/getSandboxFile/listSandboxFiles/deleteSandboxFile/listNetworkEvents/listEgressPolicies/saveEgressPolicy/getSandboxRuntimeOptions`
+- `createSandbox(req: { runtime?: 'kata' | 'runc'; workspace_mb: number; network_policy_id?: string })` → `POST /api/v1/sandboxes`，缺省 `runtime=kata`，带 CSRF 与 `Idempotency-Key`；成功返回 `Sandbox`。
+- `getSandboxRuntimeOptions()` → `{ runtimes: Array<'kata' | 'runc'> }`，用于渲染创建表单；请求失败时只显示 Kata，不猜测 runc 可用。
 - 同文件增加与后端 JSON 对齐的类型：`SandboxNetworkEvent`（`host/port/resolved_ips/decision/bytes/occurred_at/policy_revision`）、`NetworkRule`（`id/action/hosts/ports/cidrs?/internal?`）、`NetworkPolicy`（`id/organization_id/name/revision/default_action/rules`）；字段名使用后端 snake_case，Phase 3 egress 页直接复用。
 - `Sandbox` 类型追加可选字段：`idle_timeout_seconds?`、`workspace_mb?`、`workspace_ref?`、`last_activity_at?`、`network_policy_id?`、`policy_revision?`；后端未返回时保持 `undefined`，前端不得填默认值伪装成真实数据。
 - 组件：文件表格 + 上传 Drawer、网络事件表格、生命周期操作按钮
@@ -1777,6 +1847,8 @@ export function networkDecisionLabel(decision: string) {
 - 文件页：`Table` 列路径/大小/哈希前缀/更新时间/操作；上传 `Drawer`（`Upload` 或文件选择 + 路径输入），前端先校验 `/workspace/` 前缀与 50 MiB（与后端 `protocol.MaxSandboxFileBytes` 保持一致）；下载用 Blob；删除二次确认。
 - 网络页：`Table` 列目标、解析 IP、端口、决策 Tag、字节、时间；拒绝项红色；空态明确"无网络事件"。
 - 操作：Persistent 显示停止/启动/删除；Session 显示销毁；exec 入口按 `sandboxes:exec` 权限显示，是否真正允许由后端 `sandbox.console_exec_enabled` 决定；后端返回 403 `console_exec_disabled` 时前端显示真实错误，不伪造开关状态。
+- 列表页“新建 Persistent”按钮（`sandboxes:manage`）：Drawer 字段 `runtime`（选项来自 `getSandboxRuntimeOptions`，默认 Kata；选择 runc 时显示“共享宿主内核、隔离弱”警告）、`workspace_mb`（128–102400）、可选网络策略；镜像与资源由后端部署配置强制，前端不展示也不提交。创建成功跳转详情；`runc_disabled`、`persistent_image_unconfigured` 等错误原样展示。
+- 详情页显示 runtime Tag：`kata` 为 success（微虚拟机），`runc` 为 warning 并标注“共享内核”；不得把 runc 显示成 Kata 或省略 runtime。
 - `frontend/src/pages/sandboxes/presentation.ts` 增加 `stopped: { label: '已停止', color: 'default', step: 3 }`；`start` 仅在 `persistent && (stopped || degraded)` 显示，`stop` 仅在 `running` 显示。
 - 所有操作成功后 `queryClient.invalidateQueries` 刷新详情与列表。
 - 文案中文；不在页面解释框中使用大面积色块。
@@ -1791,7 +1863,7 @@ Expected: PASS
 - [ ] **Step 5: 提交**
 
 ```bash
-git add frontend/src/pages/sandboxes/detail frontend/src/pages/sandboxes/presentation.ts frontend/src/services/axivow/sandboxes.ts
+git add frontend/src/pages/sandboxes/detail frontend/src/pages/sandboxes/create.tsx frontend/src/pages/sandboxes/index.tsx frontend/src/pages/sandboxes/presentation.ts frontend/src/services/axivow/sandboxes.ts
 git commit -m "feat(console): add sandbox files network and lifecycle actions"
 ```
 
@@ -1813,11 +1885,11 @@ Expected: PASS；需要测试库的用例按仓库既有方式跳过或连接测
 
 - [ ] **Step 2: 真实节点验收**
 
-在专用 Linux KVM 节点上，使用 Phase 3 Task 6 的 harness 执行：
+在专用 Linux 节点上（Kata 用例需 KVM；runc 用例需节点声明 `runc`），使用 Phase 3 Task 6 的 harness 执行：
 
 Run: `go test -tags sandboxacceptance ./test/sandbox -run 'TestSessionIdleDestroysSandbox|TestPersistentWorkspaceSurvivesStop|TestMetadataAndPrivateNetworkDenied|TestEgressDenyEventRecorded|TestFileAPIRejectsEscape' -args -sandbox-acceptance-config /etc/axivow/acceptance.yaml -v`
 
-Expected: PASS；无 KVM 节点时该命令不可执行，状态文档必须写“未执行”，不能写“通过”。
+Expected: PASS；无对应节点时该命令不可执行，状态文档必须写“未执行”，不能写“通过”。
 
 - [ ] **Step 3: 写状态文档**
 
@@ -1827,6 +1899,7 @@ Expected: PASS；无 KVM 节点时该命令不可执行，状态文档必须写�
 | --- | --- | --- |
 | Session 多次 exec 与空闲销毁 | 用例输出/Manager API | 通过/失败/未执行 |
 | Persistent 停止/启动与工作区保留 | 用例输出/文件哈希 | 通过/失败/未执行 |
+| Kata/runc 创建与调度 | 控制台/Manager API/Worker 能力 | 通过/失败/未执行；runc 必须标注共享内核 |
 | 文件 API 路径逃逸/符号链接/超限 | 用例输出/HTTP 状态 | 通过/失败/未执行 |
 | 元数据、RFC1918、回环访问 | Gateway 拒绝事件 | 通过/失败/未执行 |
 | DNS Rebinding/SSRF | 单元测试 + 节点用例 | 通过/失败/未执行 |
@@ -1846,12 +1919,12 @@ git commit -m "docs(sandbox): record phase2 verification status"
 
 ## Phase 2 完成定义
 
-1. Session 支持多次 exec、空闲自动销毁；Persistent 支持停止/启动且工作区保留。
+1. Session 支持多次 exec、空闲自动销毁；Persistent 支持停止/启动且工作区保留；两者默认 Kata，可在部署允许时选择 runc 且界面标注共享内核。
 2. 文件 API 只能访问 `/workspace`，拒绝逃逸、符号链接、超限，写入原子且带哈希。
 3. 每个联网 Sandbox 有独立网络命名空间；默认 drop；只有 Egress Gateway 可达。
 4. Gateway 执行白名单、DNS 审计、防 SSRF/Rebinding；拒绝事件可查。
 5. 控制台与前端可查看文件、网络事件并执行 stop/start/exec（受权限与开关约束）。
-6. 真实 KVM 节点验收项必须执行并留证；没有节点时 Phase 2 不得标记完成，只能报告阻塞项与未执行清单。
+6. 真实节点验收项必须执行并留证（Kata 用例需 KVM 节点，runc 用例需声明 `runc` 的普通 Linux 节点）；没有对应节点时 Phase 2 不得标记完成，只能报告阻塞项与未执行清单。
 
 ## Phase 3 入口条件
 

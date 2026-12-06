@@ -428,10 +428,22 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	rolloutService := rollout.NewService(store, releaseLoader,
 		rollout.WithUpgradeOfferTTL(cfg.Agent.UpgradeOfferTTL.D()))
 
+	sandboxClient, err := newSandboxManagerClient(&cfg)
+	if err != nil {
+		return err
+	}
+	// 未配置 Manager 时保持接口为 nil，控制台 API 返回 503；
+	// 不能把 nil *ManagerClient 装进 interface，否则会绕过 nil 检查并在调用时 panic。
+	var sandboxes httptransport.SandboxAPI
+	if sandboxClient != nil {
+		sandboxes = sandboxClient
+	}
 	handler := httptransport.NewRouter(httptransport.Options{
+		Sandboxes:                  sandboxes,
+		SandboxRuncEnabled:         cfg.Sandbox.RuncAllowed(),
 		GatewayAdmin:               gatewayAdmin,
 		GatewayPolicySync:          gwStore.SyncPolicy,
-		SandboxConfigured:          cfg.Sandbox.URL != "",
+		SandboxConfigured:          cfg.Sandbox.Manager.URL != "",
 		ModelManager:               modelManager,
 		ModelTests:                 store,
 		Logger:                     logger,
@@ -852,12 +864,12 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 	// runner 同时供快速阶段的沙箱任务入队与队列 Worker 使用；Runner 未配置时
 	// 沙箱 Worker 不启动，手动/自动沙箱任务保持排队。
 	var runner sandbox.Evaluator
-	if cfg.Sandbox.URL != "" {
-		client, err := sandbox.NewClient(cfg.Sandbox)
-		if err != nil {
-			return err
-		}
-		runner = client
+	sandboxClient, err := newSandboxManagerClient(&cfg)
+	if err != nil {
+		return err
+	}
+	if sandboxClient != nil {
+		runner = sandboxClient
 		worker.WithSandbox(runner)
 	}
 	var workers sync.WaitGroup

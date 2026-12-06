@@ -43,18 +43,62 @@ function categoryLabels(): Record<string, string> {
     'pii.passport': msg('category.piiPassport', '护照号'),
     'secret.api_key': msg('category.secretApiKey', 'API 密钥'),
     'secret.private_key': msg('category.secretPrivateKey', '私钥'),
+    'secret.jwt': msg('category.secretJwt', 'JWT 令牌'),
     'secret.connection_string': msg(
       'category.secretConnectionString',
       '连接字符串',
     ),
+    'secret.basic_auth': msg('category.secretBasicAuth', 'Basic 认证头'),
+    'secret.bearer_token': msg('category.secretBearerToken', 'Bearer 令牌'),
     'credential.password': msg('category.credentialPassword', '密码'),
     'credential.token': msg('category.credentialToken', '令牌'),
+    'cloud.aws_access_key': msg(
+      'category.cloudAwsAccessKey',
+      'AWS 访问密钥 ID',
+    ),
     'cloud.aws_secret_key': msg('category.cloudAwsSecretKey', 'AWS 密钥'),
+    'cloud.gcp_api_key': msg('category.cloudGcpApiKey', 'Google Cloud API Key'),
+    'cloud.gcp_oauth_secret': msg(
+      'category.cloudGcpOauthSecret',
+      'Google OAuth 密钥',
+    ),
     'cloud.azure_storage_key': msg(
       'category.cloudAzureStorageKey',
       'Azure 存储密钥',
     ),
+    'cloud.aliyun_access_key': msg(
+      'category.cloudAliyunAccessKey',
+      '阿里云 AccessKey',
+    ),
+    'cloud.tencent_secret_id': msg(
+      'category.cloudTencentSecretId',
+      '腾讯云 SecretId',
+    ),
+    'cloud.volcengine_access_key': msg(
+      'category.cloudVolcengineAccessKey',
+      '火山引擎 AccessKey',
+    ),
+    'cloud.github_token': msg('category.cloudGithubToken', 'GitHub 令牌'),
+    'cloud.gitlab_token': msg('category.cloudGitlabToken', 'GitLab 令牌'),
+    'cloud.slack_token': msg('category.cloudSlackToken', 'Slack 令牌'),
     'cloud.stripe_key': msg('category.cloudStripeKey', 'Stripe 密钥'),
+    'cloud.digitalocean_token': msg(
+      'category.cloudDigitaloceanToken',
+      'DigitalOcean 令牌',
+    ),
+    'cloud.huggingface_token': msg(
+      'category.cloudHuggingfaceToken',
+      'Hugging Face 令牌',
+    ),
+    'cloud.npm_token': msg('category.cloudNpmToken', 'npm 令牌'),
+    'cloud.sendgrid_key': msg('category.cloudSendgridKey', 'SendGrid 密钥'),
+    'cloud.shopify_token': msg('category.cloudShopifyToken', 'Shopify 令牌'),
+    'finance.iban': msg('category.financeIban', 'IBAN 账号'),
+    'finance.swift_bic': msg('category.financeSwiftBic', 'SWIFT/BIC'),
+    'finance.crypto_wallet': msg(
+      'category.financeCryptoWallet',
+      '加密钱包地址',
+    ),
   };
 }
 

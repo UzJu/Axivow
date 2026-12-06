@@ -44,7 +44,7 @@ export default function AuditDetail({ record, onClose }: Props) {
       {record && meta && outcome && outcomeMeta ? (
         <div className="audit-detail">
           <div className="audit-detail__actor">
-            <UserGlyph seed={record.actor_id} size={36} />
+            <UserGlyph size={36} />
             <span className="access-identity-text">
               <strong>{actorLabel(record)}</strong>
               <small>

@@ -249,6 +249,11 @@ export type SandboxEvidencePayload = {
   files_changed?: SandboxFileChange[];
   network?: SandboxNetworkAttempt[];
   canary?: SandboxCanaryReport;
+  /** runc | kata；旧证据可能为空，不能推断为微虚拟机。 */
+  runtime?: string;
+  /** microvm | shared_kernel。 */
+  isolation?: string;
+  resources?: { cpu_milli?: number; memory_mb?: number; pids?: number; disk_mb?: number };
   transcript_hash?: string;
   truncated?: boolean;
 };

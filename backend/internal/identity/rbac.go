@@ -79,6 +79,12 @@ const (
 	// Authorization 等凭证；每次读取都会写入审计。首版只授予
 	// platform_admin。
 	PermGatewayBodyRead = "gateway:body_read"
+
+	// Sandbox Runtime：通用执行能力，不属于 Skill 评估专用权限。
+	PermSandboxesRead      = "sandboxes:read"
+	PermSandboxesManage    = "sandboxes:manage"
+	PermSandboxesExec      = "sandboxes:exec"
+	PermSandboxWorkersRead = "sandbox_workers:read"
 )
 
 // Built-in role names. Phase 1 binds each user to exactly one role.
@@ -108,6 +114,7 @@ var allPermissions = []string{
 	PermAuditRead, PermAuditVerify, PermAuditExport,
 	PermOpenAPIKeysRead, PermOpenAPIKeysWrite,
 	PermGatewayRead, PermGatewayWrite, PermGatewayBodyRead,
+	PermSandboxesRead, PermSandboxesManage, PermSandboxesExec, PermSandboxWorkersRead,
 }
 
 // BuiltinRoles is the canonical seed for the five immutable built-in roles.
@@ -126,6 +133,7 @@ var BuiltinRoles = map[string][]string{
 		PermActionsIssue, PermActionsRead, PermActionsCancel, PermActionsRecover,
 		PermAuditRead, PermAuditVerify, PermAuditExport,
 		PermGatewayRead, PermGatewayWrite,
+		PermSandboxesRead, PermSandboxesManage, PermSandboxesExec, PermSandboxWorkersRead,
 	},
 	RoleSecurityAnalyst: {
 		PermEndpointsRead,
@@ -136,6 +144,7 @@ var BuiltinRoles = map[string][]string{
 		PermActionsRead,
 		PermAuditRead,
 		PermGatewayRead,
+		PermSandboxesRead, PermSandboxesExec,
 	},
 	RoleEndpointAdmin: {
 		PermEndpointsRead, PermEndpointsEnroll, PermEndpointsUpdate, PermEndpointsRevoke, PermEndpointsDelete,

@@ -1,3 +1,12 @@
+/**
+ * Simplified route config from the upstream Ant Design Pro template.
+ *
+ * Only used by `npm run simple` (scripts/simple.js) to reset the project to a
+ * template-like state. The `./Welcome`, `./Admin` and `./table-list` pages are
+ * demo pages from the upstream template and do not exist in the Axivow
+ * console; the regular routes live in `config/routes.ts`. Do not delete these
+ * entries — the simple script depends on them.
+ */
 export default [
   {
     path: '/user',

@@ -249,7 +249,7 @@ func TestGetSensitiveProtectionReturnsRuleMode(t *testing.T) {
 // 保存的 YAML 完整携带 then.mode。
 func TestSaveSensitiveProtectionRuleMode(t *testing.T) {
 	const body = `{"mode":"block","detectors":[],"rules":[
-		{"id":"rule-1","priority":100,"event":"PostToolUse","field":"tool_output","detector":"pii.email","action":"deny","mode":"observe"}
+		{"id":"rule-1","priority":100,"event":"PostToolUse","field":"tool_output","detector":"pii.phone","action":"deny","mode":"observe"}
 	]}`
 	store := &fakeSensitivePolicyStore{pol: policy.Policy{
 		ID: "p1", Name: "敏感信息防护", Category: policy.CategorySensitiveData, Mode: policy.ModeObserve,
@@ -354,13 +354,13 @@ func TestSaveSensitiveProtectionRejectsInvalidRuleMode(t *testing.T) {
 		{
 			name: "非法 mode 取值",
 			body: `{"mode":"block","detectors":[],"rules":[
-				{"id":"rule-1","priority":100,"event":"PreToolUse","field":"tool_input","detector":"pii.email","action":"deny","mode":"audit"}
+				{"id":"rule-1","priority":100,"event":"PreToolUse","field":"tool_input","detector":"pii.phone","action":"deny","mode":"audit"}
 			]}`,
 		},
 		{
 			name: "规则 block 覆盖全局 observe 但不在同步控制点",
 			body: `{"mode":"observe","detectors":[],"rules":[
-				{"id":"rule-1","priority":100,"event":"PostToolUse","field":"tool_output","detector":"pii.email","action":"deny","mode":"block"}
+				{"id":"rule-1","priority":100,"event":"PostToolUse","field":"tool_output","detector":"pii.phone","action":"deny","mode":"block"}
 			]}`,
 		},
 	}

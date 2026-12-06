@@ -1,12 +1,16 @@
 # Axivow Sandbox Runtime Phase 3（控制台扩展与全面验收）Implementation Plan
 
+> **执行修订（2026-12）：** 默认 `runtime=runc`；验收必须同时覆盖 runc 节点，Kata 仅在具备 KVM 的节点执行。下文历史步骤中的 Kata 默认表述已被覆盖。
+
+> **执行状态（2026-12-06）：** 控制台与指标代码完成；安全、性能与回滚验收未执行，最终门禁未通过。状态见 [Phase 3 状态](../../architecture/sandbox-runtime-phase-3-status.md)。本文件 checkbox 是设计步骤记录，不作为完成标记。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 在 Phase 1/2 基础上，把 Sandbox 的运行环境、资源与网络证据接入 Skill 检测页，补齐 Worker/Egress 管理页与指标，并用真实 KVM 节点完成安全、性能、迁移与回滚验收，产出可复核的报告。
+**Goal:** 在 Phase 1/2 基础上，把 Sandbox 的运行环境、资源与网络证据接入 Skill 检测页，补齐 Worker/Egress 管理页与指标，并用真实 Linux 节点（Kata 需 KVM，runc 为普通节点）完成安全、性能、迁移与回滚验收，产出可复核的报告。
 
 **Architecture:** 证据仍写入既有 `sandbox_runs.evidence` JSON，只做向后兼容的字段扩展，不新增证据表；Manager/Worker/Gateway 暴露受 mTLS 保护的 `/metrics`；验收代码放在 `test/sandbox/`，用 build tag 隔离，只通过配置文件连接真实节点。
 
-**Tech Stack:** Go 1.26.10、PostgreSQL、Docker + Kata、cgroup v2、标准库文本指标、React/Umi Max、antd 6、TanStack Query、Vitest。
+**Tech Stack:** Go 1.26.10、PostgreSQL、Docker + Kata/runc、cgroup v2、标准库文本指标、React/Umi Max、antd 6、TanStack Query、Vitest。
 
 **Spec:** [Sandbox Runtime 架构设计](../../architecture/sandbox-runtime-architecture.md) 第 12、13 节
 **前置计划：** [Phase 1](2026-12-05-sandbox-runtime-phase-1-foundation.md)、[Phase 2](2026-12-05-sandbox-runtime-phase-2-session-egress.md)
@@ -15,7 +19,7 @@
 
 本计划覆盖：
 
-- Skill 检测页展示 Runtime、Guest Kernel、Worker、隔离模式、资源使用、网络尝试与销毁状态。
+- Skill 检测页展示 Runtime、内核（Kata Guest / runc 宿主）、Worker、隔离模式、资源使用、网络尝试与销毁状态。
 - Sandbox Worker 视图与 Egress Policy 管理页。
 - Manager/Worker/Egress Gateway 指标与运维可观测性。
 - 真实节点安全验收、性能验收、迁移与回滚演练。
@@ -26,10 +30,10 @@
 ## Global Constraints
 
 - 禁止 worktree；执行前处理未提交改动；每个提交只 `git add` 本任务文件，禁止 `git add -A`。
-- 新 Sandbox 只允许 `runtime=kata`；任何验收脚本发现非 Kata 必须失败，不得降级继续。
+- 默认 `runtime=kata`；只有显式请求且部署允许时才接受 `runc`。验收脚本必须断言实际 runtime 与请求一致：Kata 用例发现 `runc` 即失败，runc 用例不得把结果表述为微虚拟机隔离。
 - 证据字段必须向后兼容：旧 `sandbox_runs` 行缺少新字段时按“未上报”展示，不能推断为安全或已隔离。
 - 安全/性能结论只来自真实运行；未执行项必须在报告中写“未执行”，不得用模拟结果替代。
-- 真实验收必须在专用 Linux KVM 节点执行；macOS 开发机与现有 macOS VM 不能替代。
+- 真实验收必须在专用 Linux 节点执行：Kata 用例需 KVM 节点，runc 用例需普通 Linux 节点；macOS 开发机与现有 macOS VM 不能替代。
 - 所有配置严格 YAML，禁止环境变量覆盖；验收配置文件不写密钥原文，只写 Secret 文件路径。
 - 前端遵守 `frontend/CLAUDE.md`：antd 组件先查 API；中文状态文案；不使用整宽彩色说明框；`npx antd lint ./src` 必须通过。
 - 指标端点不得无认证暴露到公网；Manager/Worker 使用既有 mTLS 监听，Gateway 按 Phase 2 部署边界限制来源。
@@ -164,7 +168,7 @@ Expected: FAIL（字段/函数未定义）
 ```go
 WorkerID    string `json:"worker_id,omitempty"`
 ContainerID string `json:"container_id,omitempty"`
-Isolation   string `json:"isolation,omitempty"` // microvm
+Isolation   string `json:"isolation,omitempty"` // microvm | shared_kernel
 ```
 
 `sandbox/types.go` 的 `Evidence` 追加（imports 增加 `protocol`）：
@@ -280,7 +284,7 @@ func (u protocol.ResourceUsage) String() string {
 
 在 Worker 评估执行路径中：
 
-1. 评估路径：`Harness.EvaluateInSandbox` 创建容器后调用 `InspectRuntime`，把 `RuntimeInfo`（含 `WorkerID`、`ContainerID`、`Isolation: "microvm"`、`GuestKernel`）写入 `obs.Evidence.Runtime`；Worker 启动时通过 `Harness.SetWorkerID(cfg.WorkerID)` 注入节点 ID。通用 `Create` 路径继续从 `WorkerCreateResult` 取得 Runtime 并补同样字段。`GuestKernel` 优先用 `docker exec <id> uname -r`，失败则用运行时信息。
+1. 评估路径：`Harness.EvaluateInSandbox` 创建容器后调用 `InspectRuntime`，把 `RuntimeInfo`（含 `WorkerID`、`ContainerID`、`Isolation: "microvm"`、`GuestKernel`）写入 `obs.Evidence.Runtime`；Worker 启动时通过 `Harness.SetWorkerID(cfg.WorkerID)` 注入节点 ID。通用 `Create` 路径继续从 `WorkerCreateResult` 取得 Runtime 并补同样字段，`runc` 的 `Isolation` 必须写 `shared_kernel`。`GuestKernel` 优先用 `docker exec <id> uname -r`，失败则用运行时信息（runc 下即宿主内核，不得标成 Guest Kernel）。
 2. 创建后构造 `UsageSampler`；harness 返回前调用 `Snapshot()`，成功则写入 `obs.Evidence.ResourceUsage`；失败只记结构化 WARN，不改变评估状态。
 3. 销毁后写 `DestroyStatus`：成功 `destroyed`；失败 `failed` 并写有界 `DestroyError`（≤200 字符），但**保留** `obs` 与 findings，不被清理错误覆盖。
 4. 若创建阶段失败，`DestroyStatus="not_attempted"`，不伪造 Runtime。
@@ -340,7 +344,7 @@ git commit -m "feat(sandbox): record runtime resource and destroy evidence"
   destroy_error?: string;
   ```
 - Produces helper：
-  - `runtimeFacts(evidence?)` 返回 `{ runtime, kernel, worker, isolation, kata, kvm, hardening, destroy }` 的展示行
+  - `runtimeFacts(evidence?)` 返回 `{ runtime, kernel, kernelLabel, worker, isolation, kata, kvm, hardening, memory, cpu, pids, disk, resourceSource, destroy }` 的展示行；`runc` 时 `kernelLabel=宿主内核`、`kata/kvm=不适用`
   - `networkAttemptFacts(evidence?)` 返回 `{ count, hosts, emptyLabel }`
   - `destroyStatusLabel(status?)`
 
@@ -370,6 +374,18 @@ describe('sandbox evidence runtime facts', () => {
     expect(facts.runtime).toBe('未上报');
     expect(facts.isolation).toBe('未上报');
     expect(destroyStatusLabel(undefined)).toBe('未上报');
+  });
+
+  it('labels runc as shared kernel without Kata fields', () => {
+    const facts = runtimeFacts({
+      runtime: { name: 'runc', guest_kernel: '6.8.0-1', worker_id: 'w-2', isolation: 'shared_kernel', kvm: false },
+      resource_usage: { cpu_milli: 500, memory_mb: 200, pids: 8, disk_mb: 12, source: 'host_cgroup' },
+    });
+    expect(facts.runtime).toBe('runc');
+    expect(facts.kernelLabel).toBe('宿主内核');
+    expect(facts.kata).toBe('不适用');
+    expect(facts.kvm).toBe('不适用');
+    expect(facts.resourceSource).toContain('共享内核');
   });
 });
 
@@ -401,16 +417,19 @@ export function runtimeFacts(evidence?: SandboxEvidencePayload) {
   return {
     runtime: r?.name || '未上报',
     kernel: r?.guest_kernel || '未上报',
+    kernelLabel: r?.name === 'runc' ? '宿主内核' : 'Guest Kernel',
     worker: r?.worker_id || '未上报',
     isolation: r?.isolation || '未上报',
-    kata: r?.kata_version || '未上报',
-    kvm: r ? (r.kvm ? '可用' : '不可用') : '未上报',
+    kata: r?.name === 'runc' ? '不适用' : (r?.kata_version || '未上报'),
+    kvm: r?.name === 'runc' ? '不适用' : (r ? (r.kvm ? '可用' : '不可用') : '未上报'),
     hardening: r ? [r.seccomp && `seccomp=${r.seccomp}`, r.apparmor && `apparmor=${r.apparmor}`].filter(Boolean).join('，') || '未上报' : '未上报',
     memory: u ? `${u.memory_mb} MB` : '未上报',
     cpu: u ? `${u.cpu_milli}m` : '未上报',
     pids: u ? String(u.pids) : '未上报',
     disk: u ? `${u.disk_mb} MB` : '未上报',
-    resourceSource: u?.source === 'host_cgroup' ? '节点侧近似值（Kata VM）' : '未上报',
+    resourceSource: u?.source === 'host_cgroup'
+      ? (r?.name === 'runc' ? '节点侧近似值（共享内核）' : '节点侧近似值（Kata VM）')
+      : '未上报',
     destroy: destroyStatusLabel(evidence?.destroy_status),
   };
 }
@@ -435,7 +454,7 @@ export function networkAttemptFacts(evidence?: SandboxEvidencePayload) {
 
 `index.tsx` 在现有 `Descriptions`/证据区增加“运行环境”块：
 
-- Runtime、Guest Kernel、隔离模式、Worker、Kata、KVM、seccomp/AppArmor、CPU/内存/PID/磁盘、销毁状态。
+- Runtime、内核（Kata 为 Guest Kernel，runc 为宿主内核）、隔离模式、Worker、Kata、KVM、seccomp/AppArmor、CPU/内存/PID/磁盘、销毁状态。
 - 资源块必须显示 `resourceSource`；Kata 下写“节点侧近似值（Kata VM）”，不得表述为 Guest 精确用量。
 - 使用 `Descriptions` 或 `Table`，不要用整宽彩色提示框。
 - 缺失字段显示“未上报”；历史评估（旧 Runner 时期）没有运行环境字段时同样显示“未上报”，不得据此推断当时使用了哪种运行时。
@@ -513,11 +532,11 @@ export function workerHeartbeatMeta(lastHeartbeat: string, now = Date.now()) {
 页面：
 
 - `PageHeading`：标题“Sandbox Worker”、副标题说明“节点状态来自最近一次心跳”；刷新按钮。
-- `Table` 列：节点、状态、Runtime（应为 kata）、Guest Kernel、KVM、容量（`active/max` + `Progress`）、最后心跳（相对时间 + `Tag`）。
+- `Table` 列：节点、状态、Runtime（Kata/runc，按 `runtimes` 显示）、内核（Kata Guest / runc 宿主）、KVM（runc 显示“不适用”）、容量（`active/max` + `Progress`）、最后心跳（相对时间 + `Tag`）。
 - 顶部 `Descriptions` 汇总：在线/延迟/离线节点数、总容量、已用容量；数据全部由 API 计算，无数据时显示 0 与“暂无 Worker”，不得伪造节点。
 - 15 秒轮询，`visibilityState !== 'visible'` 时暂停；失败显示 `Alert`（真实错误）与重试。
 - 路由 `/sandboxes/workers`，`access: 'canReadSandboxWorkers'`；`access.ts` 从 `currentUser.permissions` 判断 `sandbox_workers:read`；菜单文案中文。该静态路由必须排在 `/sandboxes/:id` 之前，避免 `workers` 被当作 Sandbox ID。
-- 若 Runtime 不是 kata，显示 `Tag color="error"` “非 Kata”，并在行内说明“不得接收新 Sandbox”；不自动隐藏。
+- 若节点没有 `kata` 能力，显示 `Tag color="warning"` “仅 runc（共享内核）”，并说明“不会承接 Kata 请求”；不自动隐藏。
 
 - [ ] **Step 4: 验证**
 
@@ -887,6 +906,8 @@ network_policy_id: "00000000-0000-0000-0000-000000000002"
 # 该策略必须已在目标组织创建，默认 action=deny 且显式允许 registry.npmjs.org:443；
 # TestDependencyInstallUsesEgressAllowlist 与网络拒绝用例都依赖它；未创建时用例会失败，不能改为无策略直连。
 # 节点 Manager 必须使用默认 session_reap_interval_seconds=30；调大会让 TestSessionIdleDestroysSandbox 的 150s 等待失效。
+# 启用 runc 验收时设为 true，并确保目标节点声明 runc 能力；runc 为共享内核，不得冒充 Kata 结论。
+runc_enabled: false
 node:
   name: "kata-node-1"
   expected_guest_kernel_prefix: "6."
@@ -922,7 +943,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var acceptanceConfig = flag.String("sandbox-acceptance-config", "", "真实 KVM 节点验收配置")
+var acceptanceConfig = flag.String("sandbox-acceptance-config", "", "真实 Linux 节点验收配置（Kata 节点或 runc 节点）")
 
 type acceptanceConfigFile struct {
 	Manager struct {
@@ -935,6 +956,7 @@ type acceptanceConfigFile struct {
 	ImageRef       string `yaml:"image_ref"`
 	ImageDigest    string `yaml:"image_digest"`
 	NetworkPolicyID string `yaml:"network_policy_id"`
+	RuncEnabled     bool   `yaml:"runc_enabled"`
 	Node           struct {
 		Name                      string `yaml:"name"`
 		ExpectedGuestKernelPrefix string `yaml:"expected_guest_kernel_prefix"`
@@ -1256,6 +1278,33 @@ func TestFileAPIRejectsEscape(t *testing.T) {
 	}
 }
 
+func TestRuncRuntimeReported(t *testing.T) {
+	c := newAcceptanceClient(t)
+	if !c.cfg.RuncEnabled {
+		t.Skip("runc 未启用，未执行")
+	}
+	sb := c.createSandbox(t, protocol.CreateSandboxRequest{
+		OrganizationID: c.cfg.OrganizationID,
+		Type:           protocol.SandboxPersistent,
+		Runtime:        "runc",
+		ImageRef:       c.cfg.ImageRef,
+		ImageDigest:    c.cfg.ImageDigest,
+		Resources:      protocol.ResourceSpec{Profile: "small", CPUMilli: 1000, MemoryMB: 512, PIDs: 128, TimeoutSeconds: 300},
+		WorkspaceMB:    128,
+		Owner:          protocol.Owner{UserID: "acceptance-runc"},
+	})
+	c.waitState(t, sb.ID, protocol.StateRunning, 2*time.Minute)
+	got := c.getSandbox(t, sb.ID)
+	if got.Runtime != "runc" {
+		t.Fatalf("请求 runc，实际 runtime=%q", got.Runtime)
+	}
+	mustExecOK(t, c, sb.ID, "true")
+	mustExecOK(t, c, sb.ID, "sh", "-lc", `test ! -e /var/run/docker.sock`)
+	if err := c.deleteSandbox(t, sb.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRuntimeIsKata(t *testing.T) {
 	c := newAcceptanceClient(t)
 	id := mustCreateTask(t, c)
@@ -1394,15 +1443,15 @@ func TestResourceLimitsAndDestroy(t *testing.T) {
 
 - [ ] **Step 3: 运行**
 
-Run: `go test -tags sandboxacceptance ./test/sandbox -run 'TestRuntimeIsKata|TestHostSensitivePathsAndSocketInvisible|TestNoHostProcessVisibility|TestCrossSandboxIsolation|TestMetadataAndPrivateNetworkDenied|TestEgressDenyEventRecorded|TestDependencyInstallUsesEgressAllowlist|TestResourceLimitsAndDestroy|TestSessionIdleDestroysSandbox|TestPersistentWorkspaceSurvivesStop|TestFileAPIRejectsEscape' -args -sandbox-acceptance-config /etc/axivow/acceptance.yaml -v`
-Expected: 有 KVM 节点 PASS；无配置 SKIP（报告写“未执行”）
+Run: `go test -tags sandboxacceptance ./test/sandbox -run 'TestRuntimeIsKata|TestRuncRuntimeReported|TestHostSensitivePathsAndSocketInvisible|TestNoHostProcessVisibility|TestCrossSandboxIsolation|TestMetadataAndPrivateNetworkDenied|TestEgressDenyEventRecorded|TestDependencyInstallUsesEgressAllowlist|TestResourceLimitsAndDestroy|TestSessionIdleDestroysSandbox|TestPersistentWorkspaceSurvivesStop|TestFileAPIRejectsEscape' -args -sandbox-acceptance-config /etc/axivow/acceptance.yaml -v`
+Expected: 有对应节点 PASS；无配置 SKIP（报告写“未执行”）
 
 - [ ] **Step 4: 写报告模板**
 
 `docs/security/sandbox-runtime-security-report.md` 包含：
 
-- 环境：节点名、CPU 虚拟化、内核、Kata、Docker、QEMU、containerd、日期。
-- 矩阵表：每行“检查/命令/预期/实际/结论/证据文件”。
+- 环境：节点名、CPU 虚拟化、内核、Kata、Docker、QEMU、containerd、日期、是否嵌套虚拟化。
+- 矩阵表：每行“检查/命令/预期/实际/结论/证据文件”；Kata 与 runc 分行，runc 行必须标注“共享内核，隔离弱于 Kata”，不得套用 Kata 逃逸结论。
 - 结论只允许“通过/失败/未执行”；失败不得汇总成通过。
 - 未执行项列出原因与所需环境。
 
@@ -1424,7 +1473,7 @@ git commit -m "test(sandbox): add real node security acceptance suite"
 - Modify: `Makefile`（`sandbox-perf`）
 
 **Interfaces:**
-- 场景：并发 1/10/50/100；每场景样本数由 `samples` 配置；指标：
+- 场景：按 runtime（kata/runc）分别记录，不混合平均；并发 1/10/50/100；每场景样本数由 `samples` 配置；指标：
   - `create_to_exec_p50_ms`、`p95_ms`、`max_ms`
   - `exec_p50_ms`、`p95_ms`
   - `destroy_p50_ms`、`destroy_max_ms`
@@ -1453,8 +1502,10 @@ import (
 )
 
 var perfSamples = flag.Int("perf-samples", 3, "每个场景的样本数")
+var perfRuntime = flag.String("perf-runtime", "kata", "性能场景 runtime：kata|runc")
 
 type perfResult struct {
+	Runtime      string  `json:"runtime"`
 	Concurrency  int     `json:"concurrency"`
 	Samples      int     `json:"samples"`
 	Success      int     `json:"success"`
@@ -1468,26 +1519,37 @@ type perfResult struct {
 	DestroyMaxMS float64 `json:"destroy_max_ms"`
 }
 
-func runPerfScenario(t *testing.T, c *acceptanceClient, concurrency, samples int) perfResult {
+func runPerfScenario(t *testing.T, c *acceptanceClient, runtime string, concurrency, samples int) perfResult {
 	t.Helper()
+	if runtime != "kata" && runtime != "runc" {
+		t.Fatalf("perf-runtime 必须是 kata 或 runc，实际 %q", runtime)
+	}
 	if concurrency != 1 {
 		t.Skipf("并发 %d 由 scripts/sandbox-perf.sh 启动多个测试进程实现", concurrency)
 	}
 	if samples < 1 {
 		t.Fatal("samples 必须大于 0")
 	}
-	res := perfResult{Concurrency: concurrency, Samples: samples}
+	res := perfResult{Runtime: runtime, Concurrency: concurrency, Samples: samples}
 	var creates, execs, destroys []float64
 	for i := 0; i < samples; i++ {
 		start := time.Now()
-		sb := c.createSandbox(t, protocol.CreateSandboxRequest{
+		req := protocol.CreateSandboxRequest{
 			OrganizationID: c.cfg.OrganizationID,
 			Type:           protocol.SandboxTask,
+			Runtime:        runtime,
 			ImageRef:       c.cfg.ImageRef,
 			ImageDigest:    c.cfg.ImageDigest,
 			Resources:      protocol.ResourceSpec{Profile: "small", CPUMilli: 1000, MemoryMB: 512, PIDs: 128, TimeoutSeconds: 300},
 			TTLSeconds:     300,
-		})
+		}
+		if runtime == "runc" {
+			req.Type = protocol.SandboxSession
+			req.TTLSeconds = 0
+			req.WorkspaceMB = 512
+			req.Owner = protocol.Owner{SessionID: fmt.Sprintf("perf-%d-%d", time.Now().UnixNano(), i)}
+		}
+		sb := c.createSandbox(t, req)
 		c.waitState(t, sb.ID, protocol.StateRunning, 2*time.Minute)
 		execStart := time.Now()
 		mustExecOK(t, c, sb.ID, "true")
@@ -1524,7 +1586,7 @@ func runPerfScenario(t *testing.T, c *acceptanceClient, concurrency, samples int
 
 func TestPerfScenarioSequential(t *testing.T) {
 	c := newAcceptanceClient(t)
-	res := runPerfScenario(t, c, 1, *perfSamples)
+	res := runPerfScenario(t, c, *perfRuntime, 1, *perfSamples)
 	if res.Samples != *perfSamples || res.Success != *perfSamples {
 		t.Fatalf("样本/成功数不符: %+v", res)
 	}
@@ -1535,7 +1597,24 @@ func TestPerfScenarioSequential(t *testing.T) {
 
 func TestPerfUpload(t *testing.T) {
 	c := newAcceptanceClient(t)
-	id := mustCreateTask(t, c)
+	var id string
+	if *perfRuntime == "runc" {
+		sb := c.createSandbox(t, protocol.CreateSandboxRequest{
+			OrganizationID: c.cfg.OrganizationID,
+			Type:           protocol.SandboxSession,
+			Runtime:        "runc",
+			ImageRef:       c.cfg.ImageRef,
+			ImageDigest:    c.cfg.ImageDigest,
+			Resources:      protocol.ResourceSpec{Profile: "small", CPUMilli: 1000, MemoryMB: 512, PIDs: 128, TimeoutSeconds: 300},
+			WorkspaceMB:    512,
+			Owner:          protocol.Owner{SessionID: fmt.Sprintf("perf-upload-%d", time.Now().UnixNano())},
+		})
+		c.waitState(t, sb.ID, protocol.StateRunning, 2*time.Minute)
+		id = sb.ID
+	} else {
+		id = mustCreateTask(t, c)
+	}
+	defer func() { _ = c.deleteSandbox(t, id) }()
 	for _, size := range []int{1 << 20, 10 << 20, 50 << 20} {
 		body := make([]byte, size)
 		start := time.Now()
@@ -1545,7 +1624,7 @@ func TestPerfUpload(t *testing.T) {
 		if status != http.StatusOK && status != http.StatusCreated && status != http.StatusNoContent {
 			t.Fatalf("上传 %d 字节失败: HTTP %d", size, status)
 		}
-		t.Logf("upload_%d_bytes_ms=%d", size, time.Since(start).Milliseconds())
+		t.Logf("runtime=%s upload_%d_bytes_ms=%d", *perfRuntime, size, time.Since(start).Milliseconds())
 	}
 	t.Log("100 MiB 超过单文件 50 MiB 限制，未执行；报告必须记录该缺口")
 }
@@ -1553,7 +1632,7 @@ func TestPerfUpload(t *testing.T) {
 
 - [ ] **Step 2: 实现 harness**
 
-- `runPerfScenario` 在单进程内串行创建/执行/销毁；并发场景由脚本同时启动 N 个测试进程实现（每个进程一个活跃 Sandbox），避免在测试进程内复用不可并发的 `t.Fatalf`。
+- `runPerfScenario` 在单进程内串行创建/执行/销毁；`-perf-runtime` 选择 kata（Task）或 runc（Session），两类结果分开记录，不混合平均；并发场景由脚本同时启动 N 个测试进程实现（每个进程一个活跃 Sandbox），避免在测试进程内复用不可并发的 `t.Fatalf`。
 - 失败不重试掩盖；统计失败率。
 - 文件上传：1/10/50 MiB，`PUT files`，记录耗时与结果；100 MiB 超出单文件上限，明确写“未支持/未测”，不得用分块测试冒充单文件通过。
 - 不做阈值承诺；报告中只给实测值与置信说明。
@@ -1563,21 +1642,22 @@ func TestPerfUpload(t *testing.T) {
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
-config="${1:?用法: sandbox-perf.sh <acceptance.yaml> [output-dir]}"
-out="${2:-perf-logs}"
+config="${1:?用法: sandbox-perf.sh <acceptance.yaml> [output-dir] [kata|runc]}"
+runtime="${3:-kata}"
+out="${2:-perf-logs-$runtime}"
 mkdir -p "$out"
 for conc in 1 10 50 100; do
-  echo "并发进程数: $conc"
+  echo "runtime=$runtime 并发进程数: $conc"
   pids=()
   for i in $(seq 1 "$conc"); do
     go test -tags sandboxperf ./test/sandbox -run TestPerfScenarioSequential \
-      -args -sandbox-acceptance-config "$config" -perf-samples 3 \
+      -args -sandbox-acceptance-config "$config" -perf-samples 3 -perf-runtime "$runtime" \
       >"$out/conc-${conc}-${i}.log" 2>&1 &
     pids+=("$!")
   done
   failed=0
   for pid in "${pids[@]}"; do wait "$pid" || failed=$((failed + 1)); done
-  echo "并发 $conc 完成，失败进程 $failed"
+  echo "runtime=$runtime 并发 $conc 完成，失败进程 $failed"
 done
 ```
 
@@ -1585,13 +1665,15 @@ done
 
 - [ ] **Step 3: 运行**
 
-Run: `go test -tags sandboxperf ./test/sandbox -run 'TestPerf' -args -sandbox-acceptance-config /etc/axivow/acceptance.yaml -v`
-Run: `bash scripts/sandbox-perf.sh /etc/axivow/acceptance.yaml perf-logs`
+Run: `go test -tags sandboxperf ./test/sandbox -run 'TestPerf' -args -sandbox-acceptance-config /etc/axivow/acceptance.yaml -perf-runtime kata -v`
+Run: `go test -tags sandboxperf ./test/sandbox -run 'TestPerf' -args -sandbox-acceptance-config /etc/axivow/acceptance.yaml -perf-runtime runc -v`
+Run: `bash scripts/sandbox-perf.sh /etc/axivow/acceptance.yaml perf-logs-kata kata`
+Run: `bash scripts/sandbox-perf.sh /etc/axivow/acceptance.yaml perf-logs-runc runc`
 Expected: 真实节点 PASS；无配置 SKIP；并发 10/50/100 的失败进程数与日志写入报告
 
 - [ ] **Step 4: 写报告**
 
-报告包含：硬件/内核/Kata/Docker/QEMU、每场景样本数、p50/p95/max、成功率、节点 CPU/内存、已知瓶颈；明确“未测并发 100”或“未测大文件”等缺口。
+报告包含：硬件/内核/Docker，Kata 场景另列 Kata/QEMU 版本；每场景 runtime、样本数、p50/p95/max、成功率、节点 CPU/内存、已知瓶颈；明确“未测并发 100”或“未测大文件”等缺口；runc 数据必须与 Kata 分开，不得合并宣称。
 
 - [ ] **Step 5: 提交**
 
@@ -1612,13 +1694,14 @@ git commit -m "test(sandbox): add real node performance harness and report"
 - Modify: `docs/architecture/deployment.md`
 
 **Interfaces:**
-- `sandbox-rollback-check.sh` 只读检查当前 Kata 版本是否可安全停止并回退到上一版本，输出 JSON：
+- `sandbox-rollback-check.sh` 只读检查当前发布版本是否可安全停止并回退到上一版本（Kata 与 runc 节点使用同一 Worker 版本），输出 JSON：
   - Manager/Worker 进程是否存在
   - Manager/Worker `/healthz` 可达性（`/metrics` 由验收脚本单独验证）；mTLS 健康检查必须提供 `--ca-file/--cert-file/--key-file`，缺失时健康项为 false，不得用 `-k` 冒充可达
   - `sandbox_tasks` 队列是否有非终态任务（通过可选 `--psql-dsn` 查询；未提供或查询失败时不得判 `safe_to_rollback`）
   - `sandbox.sandboxes` 是否有非终态 Sandbox（Task/Session/Persistent 任一；停止 Manager/Worker 会中断它们）
   - `--previous-release` 目录中上一版本 `axivow-sandbox-manager`、`axivow-sandbox-worker`、`axivow-sandbox-netd`、`axivow-egress-gateway` 二进制是否存在且可执行（Phase 2 后四个进程必须成套回退）
   - 结论：`safe_to_rollback|blocked|inconsistent`
+- `docs/operations/sandbox-runtime.md` 增加两种节点 profile：Kata 节点（`runtimes: ["kata"]`，需 KVM）与 runc 节点（`runtimes: ["runc"]`，普通 Linux ECS）；说明能力声明、调度边界与“runc 共享内核”限制，升级/回滚流程相同。
 
 - [ ] **Step 1: 写检查脚本**
 
@@ -1711,12 +1794,12 @@ printf '{"manager_process":%s,"worker_process":%s,"manager_health":%s,"worker_he
 
 必须包含：
 
-- 升级前检查：Kata 节点 preflight、Manager/Worker 健康、数据库备份、上一 Kata 版本二进制归档。
+- 升级前检查：Kata 节点的 preflight（runc 节点跳过 KVM/Kata 项）、Manager/Worker 健康、数据库备份、上一发布版本二进制归档。
 - 升级步骤：排空 `sandbox_tasks` 与 `sandbox.sandboxes` 中所有非终态 Task/Session/Persistent → 停止 Worker → 停止 Manager → 替换二进制与配置 → 启动 Manager → 启动 Worker → 提交一次评估验证证据。
-- 回滚步骤：用 `sandbox-rollback-check.sh --previous-release <dir> --psql-dsn <dsn> --ca-file <ca> --cert-file <cert> --key-file <key>` 确认可回退 → 停止 Worker/Manager → 还原上一 Kata 版本二进制与配置 → 启动 → 验证 Task 评估。
-- 横向扩容：新增节点按同一 Kata 预装流程交付，启动 Worker 并注册 `task/session/persistent/egress` 能力；Manager 自动纳入调度，不需要改 Backend 配置。
+- 回滚步骤：用 `sandbox-rollback-check.sh --previous-release <dir> --psql-dsn <dsn> --ca-file <ca> --cert-file <cert> --key-file <key>` 确认可回退 → 停止 Worker/Manager → 还原上一发布版本二进制与配置 → 启动 → 验证 Task 评估。
+- 横向扩容：新增节点按对应 profile 的交付流程准备（Kata 或 runc），启动 Worker 并注册 `task/session/persistent/egress` 与 `kata`/`runc` 中实际可用的能力；Manager 自动纳入调度，不需要改 Backend 配置。
 - 数据兼容：`sandbox` schema 只增不改；回退版本必须能读取当前 schema；不兼容变更需单独迁移计划。
-- 禁止事项：不得删除 `sandbox` schema 作为“回滚”；不得回退到 runc/gVisor 或旧 `axivow-sandbox-runner`（已删除）；不得让新 Sandbox 降级运行。
+- 禁止事项：不得删除 `sandbox` schema 作为“回滚”；不得把请求的 Kata 静默降级为 runc 或旧 `axivow-sandbox-runner`（已删除）；runc 只作为显式选择保留。
 
 - [ ] **Step 3: 演练记录**
 
@@ -1753,7 +1836,7 @@ git commit -m "docs(sandbox): add operations runbook and rollback drill"
 | 新架构设计 | `sandbox-runtime-architecture.md` |
 | 新旧差异 | 审计第 9 节 + 设计第 3/9/13 节 |
 | 完整代码 | 三个 Phase 的计划与对应提交 |
-| Kata 部署脚本/配置 | `deployments/sandbox-node/`、`scripts/sandbox-node-preflight.sh` |
+| 节点部署脚本/配置 | `deployments/sandbox-node/`、`scripts/sandbox-node-preflight.sh`（`--profile kata|runc|all`）；runc 节点沿用同一 Worker，`runtimes: ["runc"]` |
 | Worker 部署文档 | `docs/operations/sandbox-runtime.md` |
 | Egress 配置方案 | 设计第 6.4/11.3 节 + Phase 2 实现 |
 | API 文档 | `api/openapi/axivow.yaml` + 设计第 7 节 |
@@ -1775,7 +1858,7 @@ Expected: PASS；任何失败如实写入状态文档，不勾选完成。
 
 - [ ] **Step 3: 真实节点项**
 
-Run（有 KVM 节点时）:
+Run（有对应节点时；Kata 用例需 KVM 节点，runc 用例需声明 `runc` 的节点）:
 `go test -tags sandboxacceptance ./test/sandbox -args -sandbox-acceptance-config /etc/axivow/acceptance.yaml -v`
 `go test -tags sandboxperf ./test/sandbox -run TestPerf -args -sandbox-acceptance-config /etc/axivow/acceptance.yaml -v`
 Expected: 结果写入安全/性能报告；无节点时明确“未执行”。
@@ -1791,15 +1874,15 @@ git commit -m "docs(sandbox): add phase3 status and acceptance evidence"
 
 ## Phase 3 完成定义
 
-1. Skill 检测页显示 Runtime、Guest Kernel、Worker、隔离模式、资源使用、网络尝试与销毁状态；缺失字段明确“未上报”。
-2. Worker 视图显示节点健康、Kata 状态、容量与心跳；非 Kata 节点显式告警。
+1. Skill 检测页显示 Runtime、内核（Kata Guest / runc 宿主）、Worker、隔离模式、资源使用、网络尝试与销毁状态；缺失字段明确“未上报”。
+2. Worker 视图显示节点健康、各 runtime 状态、容量与心跳；仅 runc 的节点明确标注“共享内核、无 microVM”，不得显示为 Kata 节点。
 3. Egress Policy 页面可查看/编辑域名与端口白名单，无法自助放通内部 CIDR。
 4. Manager/Worker/Gateway 指标可抓取，标签有界且不泄露敏感信息。
-5. 安全验收矩阵在真实 KVM 节点执行并留证；没有节点时 Phase 3 不得标记完成，只能报告阻塞项与未执行清单。
+5. 安全验收矩阵在真实节点执行并留证（Kata 用例需 KVM 节点，runc 用例需 runc 节点）；没有对应节点时 Phase 3 不得标记完成，只能报告阻塞项与未执行清单。
 6. 性能报告给出真实冷启动/销毁/并发/文件上传数据；未测项明确标注为缺口，不能把未测写成通过。
-7. 升级与回滚演练记录完整；回滚目标为上一 Kata 版本，检查脚本不伪造成功。
+7. 升级与回滚演练记录完整；回滚目标为上一发布版本（Kata 与 runc 节点同一 Worker 版本），检查脚本不伪造成功。
 8. 最终状态文档逐项对应交付物，未验证项不写成已通过。
-9. 生产环境已完成旧 Runner 下线与 Kata-only Manager/Worker 上线，记录变更单与回滚点；仓库与样例中不存在 `legacy_runner` 或 `sandbox.executor`。
+9. 生产环境已完成旧 Runner 下线与 Manager/Worker 上线（Kata 默认、runc 按部署开关可选），记录变更单与回滚点；仓库与样例中不存在 `legacy_runner` 或 `sandbox.executor`。
 
 ## 全部计划的执行顺序
 

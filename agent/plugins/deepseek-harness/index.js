@@ -69,6 +69,9 @@ const ruleDecisions = new Map();
 // 的新 run；共享 Host 不在这里终止。
 const liveAgents = new Map();
 const CONTROL_POLL_MS = 1500;
+// 轮询是后台任务：必须自带超时，否则 helper 端口接受连接却不响应时 poll
+// 永久挂起（polling 标志只能防止叠加，不能恢复）。
+const CONTROL_POLL_TIMEOUT_MS = 3000;
 
 function agentKey(sessionId, runId) {
   if (!sessionId || !runId) return "";
@@ -448,12 +451,21 @@ const control = bridge.controlEnabled === true
       poll: async (since) => {
         const helper = loadHelper();
         if (!helper) return { commands: [], next: since };
-        const resp = await fetch(
-          helper.url + "/v1/control/deepseek-harness?since=" + since,
-          { headers: { "x-axivow-capability": helper.capability } },
-        );
-        if (!resp.ok) return { commands: [], next: since };
-        return resp.json();
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), CONTROL_POLL_TIMEOUT_MS);
+        try {
+          const resp = await fetch(
+            helper.url + "/v1/control/deepseek-harness?since=" + since,
+            {
+              headers: { "x-axivow-capability": helper.capability },
+              signal: controller.signal,
+            },
+          );
+          if (!resp.ok) return { commands: [], next: since };
+          return resp.json();
+        } finally {
+          clearTimeout(timer);
+        }
       },
       report: (event, ctx) => {
         observe("AxivowControlResult", event, bridgeContext(ctx), true);

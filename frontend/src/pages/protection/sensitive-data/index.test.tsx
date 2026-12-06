@@ -92,7 +92,6 @@ const CATEGORIES = [
   'pii.credit_card',
   'pii.us_ssn',
   'pii.passport',
-  'pii.email',
 ];
 
 function buildDetectors(): SensitiveDetector[] {
@@ -184,13 +183,13 @@ async function addDefaultRule() {
 }
 
 describe('SensitiveProtectionPage', () => {
-  it('shows 33 built-in detectors, zero rules and the published Observe behavior', async () => {
+  it('shows 32 built-in detectors, zero rules and the published Observe behavior', async () => {
     await renderPage();
 
     await expect.element(page.getByText('已发布观察')).toBeVisible();
     await expect.element(page.getByText('版本 7')).toBeVisible();
     await expect
-      .element(page.getByRole('tab', { name: '识别分类 33' }))
+      .element(page.getByRole('tab', { name: '识别分类 32' }))
       .toBeVisible();
     await expect
       .element(page.getByRole('tab', { name: '运行规则 0' }))
@@ -206,7 +205,7 @@ describe('SensitiveProtectionPage', () => {
       .element(page.getByText('secret.private_key').first())
       .toBeVisible();
     await expect
-      .element(page.getByRole('tab', { name: '识别分类 33' }))
+      .element(page.getByRole('tab', { name: '识别分类 32' }))
       .toHaveAttribute('aria-selected', 'true');
   });
 
@@ -255,7 +254,7 @@ describe('SensitiveProtectionPage', () => {
       priority: 100,
       event: 'PostToolUse',
       field: 'tool_response',
-      detector: 'pii.email',
+      detector: 'pii.phone',
       action: 'deny',
     };
     api.getSensitiveProtectionConfig.mockResolvedValue(

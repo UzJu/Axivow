@@ -242,7 +242,7 @@ export default function AuditPage() {
       width: 220,
       render: (_, record) => (
         <div className="access-identity">
-          <UserGlyph seed={record.actor_id} size={32} />
+          <UserGlyph size={32} />
           <span className="access-identity-text">
             <strong>{actorLabel(record)}</strong>
             <small>
@@ -509,7 +509,7 @@ export default function AuditPage() {
                       )
                     }
                   >
-                    <UserGlyph seed={actor.actor_id} size={20} />
+                    <UserGlyph size={20} />
                     <span>{actorLabel(actor)}</span>
                     <em>{actor.count}</em>
                   </button>

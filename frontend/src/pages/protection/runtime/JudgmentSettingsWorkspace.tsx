@@ -95,6 +95,10 @@ function applyFieldError(
     ]);
     return 'summary';
   }
+  if (message.includes('sync_profile_id')) {
+    form.setFields([{ name: ['sync_profile_id'], errors: [message] }]);
+    return 'context';
+  }
   if (message.includes('profile_id')) {
     form.setFields([{ name: ['profile_id'], errors: [message] }]);
     return 'context';

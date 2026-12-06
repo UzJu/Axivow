@@ -5313,7 +5313,7 @@ paths:
       summary: 沙箱执行证据
       description: >-
         返回评估任务最近一次（或指定 attempt）的沙箱执行证据摘要。coverage/evidence
-        为 Runner 上报的原始 JSON，由读取方按 harness 版本解释；证据只读，读取写入审计
+        为 Sandbox Worker 上报的原始 JSON，由读取方按 harness 版本解释；证据只读，读取写入审计
         assessment.sandbox_evidence.read。没有沙箱证据时返回 404 sandbox_not_run。
       x-permission: findings:read
       parameters:
@@ -5339,7 +5339,7 @@ paths:
       summary: 技能评估自动与沙箱设置
       description: >-
         返回组织生效的自动评估/沙箱开关、来源（yaml 部署默认或 organization 组织覆盖）
-        与 sandbox.configured（仅表示 sandbox.url 已配置，不代表 Runner 可达）。
+        与 sandbox.configured（仅表示 sandbox.manager.url 已配置，不代表 Manager 可达）。
         queue 为部署级队列快照；统计失败时省略 queue 并置 queue_error=true，设置本身仍可正常读取。
       x-permission: findings:read
       responses:
@@ -5357,7 +5357,7 @@ paths:
       summary: 保存技能评估设置
       description: >-
         保存组织级覆盖；省略的字段保留当前生效值。source 与 updated_at 由服务端维护，
-        客户端值被忽略。开启沙箱但 Runner 未配置时返回 409 sandbox_unavailable。
+        客户端值被忽略。开启沙箱但 Sandbox Manager 未配置时返回 409 sandbox_unavailable。
         修改后自动评估最迟在下一轮 sweep（默认 60 秒）生效。
       x-permission: assessments:run
       requestBody:
@@ -5374,7 +5374,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '409': { description: Runner 未配置，不能启用沙箱（sandbox_unavailable） }
+        '409': { description: Sandbox Manager 未配置，不能启用沙箱（sandbox_unavailable） }
         '503': { description: 评估设置存储未配置 }
   /assessment-assignees:
     get:
@@ -6490,6 +6490,296 @@ paths:
         '413': { description: 超过单批 1000 条上限 }
         '503': { description: 未配置审计存储 }
 
+  /api/v1/sandboxes:
+    get:
+      tags: [Sandbox]
+      summary: 列出 Sandbox
+      description: 需要 sandboxes:read。按后端认证组织过滤。
+      parameters:
+        - { name: type, in: query, schema: { type: string, enum: [task, session, persistent] } }
+        - { name: state, in: query, schema: { type: string } }
+        - { name: worker_id, in: query, schema: { type: string } }
+        - { name: before, in: query, schema: { type: string, format: date-time } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 200, default: 50 } }
+      responses:
+        '200':
+          description: Sandbox 列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Sandbox' } }
+                  next_cursor: { type: string, nullable: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Sandbox]
+      summary: 创建 Session 或 Persistent Sandbox
+      description: 需要 sandboxes:manage。runtime 默认 runc；部署禁用 runc 时返回 403 runc_disabled。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, workspace_mb]
+              properties:
+                type: { type: string, enum: [session, persistent] }
+                runtime: { type: string, enum: [runc, kata], default: runc }
+                workspace_mb: { type: integer, minimum: 64, maximum: 102400 }
+                network_policy_id: { type: string }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Sandbox' }
+        '403': { description: runc_disabled }
+        '409': { description: quota_exceeded }
+  /api/v1/sandboxes/runtime-options:
+    get:
+      tags: [Sandbox]
+      summary: 可选择的 Sandbox runtime
+      description: 需要 sandboxes:read。runc 是可选项之一，默认 runtime 为 runc。
+      responses:
+        '200':
+          description: runtime 选项
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runtimes, default]
+                properties:
+                  runtimes: { type: array, items: { type: string, enum: [runc, kata] } }
+                  default: { type: string, enum: [runc, kata] }
+  /api/v1/sandboxes/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Sandbox]
+      summary: Sandbox 详情
+      responses:
+        '200':
+          description: 详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Sandbox' }
+        '404': { description: sandbox_not_found }
+    delete:
+      tags: [Sandbox]
+      summary: 销毁 Sandbox
+      description: 需要 sandboxes:manage；必须提供删除原因。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 200 }
+      responses:
+        '202': { description: 已接受 }
+  /api/v1/sandboxes/{id}/exec:
+    post:
+      tags: [Sandbox]
+      summary: 在工作区执行命令
+      description: 需要 sandboxes:exec；命令与输出受长度和超时限制。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SandboxExecRequest' }
+      responses:
+        '200':
+          description: 执行结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxExecResult' }
+  /api/v1/sandboxes/{id}/stop:
+    post:
+      tags: [Sandbox]
+      summary: 停止 Sandbox
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: 已停止，工作区保留 }
+  /api/v1/sandboxes/{id}/start:
+    post:
+      tags: [Sandbox]
+      summary: 启动已停止的 Sandbox
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: 已启动
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Sandbox' }
+  /api/v1/sandboxes/{id}/executions:
+    get:
+      tags: [Sandbox]
+      summary: 执行记录
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 200 } }
+      responses:
+        '200':
+          description: 执行记录
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/SandboxExecution' } }
+  /api/v1/sandboxes/{id}/events:
+    get:
+      tags: [Sandbox]
+      summary: 生命周期事件
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: 生命周期事件
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/SandboxLifecycleEvent' } }
+  /api/v1/sandboxes/{id}/logs:
+    get:
+      tags: [Sandbox]
+      summary: 单次执行的有界日志摘要
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: execution_id, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 执行日志摘要
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxExecution' }
+  /api/v1/sandboxes/{id}/network-events:
+    get:
+      tags: [Sandbox]
+      summary: 沙箱网络访问事件
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: 网络事件
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/SandboxNetworkEvent' } }
+  /api/v1/sandboxes/{id}/files:
+    get:
+      tags: [Sandbox]
+      summary: 列出 /workspace 文件
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: path, in: query, schema: { type: string, default: /workspace } }
+      responses:
+        '200':
+          description: 文件列表
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/SandboxFile' } }
+  /api/v1/sandboxes/{id}/files/content:
+    get:
+      tags: [Sandbox]
+      summary: 读取工作区文件
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 文件内容，content 为 base64
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxFileContent' }
+    put:
+      tags: [Sandbox]
+      summary: 写入工作区文件
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path, content]
+              properties:
+                path: { type: string }
+                content: { type: string, format: byte }
+      responses:
+        '200':
+          description: 已写入
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxFileContent' }
+  /api/v1/sandbox-workers:
+    get:
+      tags: [Sandbox]
+      summary: Sandbox Worker 节点
+      description: 需要 sandbox_workers:read；不返回证书指纹。
+      responses:
+        '200':
+          description: Worker 列表
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/SandboxWorker' } }
+  /api/v1/sandbox-egress-policies:
+    get:
+      tags: [Sandbox]
+      summary: 沙箱出站策略列表
+      description: 需要 sandboxes:read。仅返回当前组织的策略。
+      responses:
+        '200':
+          description: 策略列表
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/SandboxEgressPolicy' } }
+    post:
+      tags: [Sandbox]
+      summary: 新建沙箱出站策略
+      description: 需要 sandboxes:manage。默认拒绝，规则仅允许域名/IPv4 与端口。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SandboxEgressPolicyInput' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxEgressPolicy' }
+  /api/v1/sandbox-egress-policies/{id}:
+    put:
+      tags: [Sandbox]
+      summary: 更新沙箱出站策略
+      description: 需要 sandboxes:manage；只允许更新当前组织的策略。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SandboxEgressPolicyInput' }
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxEgressPolicy' }
+    delete:
+      tags: [Sandbox]
+      summary: 删除沙箱出站策略
+      description: 需要 sandboxes:manage。已绑定的沙箱保留策略 ID，但 Gateway 因取不到规则而拒绝出站。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: 已删除 }
+
 components:
   securitySchemes:
     sessionCookie:
@@ -6735,7 +7025,7 @@ components:
       type: object
       required: [configured]
       properties:
-        configured: { type: boolean, description: 部署是否配置了 sandbox.url（Runner URL 已配置），不代表 Runner 当前可达或可用；false 时不能启用沙箱 }
+        configured: { type: boolean, description: 部署是否配置了 sandbox.manager.url（Sandbox Manager 地址已配置），不代表 Manager 当前可达或可用；false 时不能启用沙箱 }
         queue: { $ref: '#/components/schemas/SandboxQueue' }
         queue_error:
           type: boolean
@@ -6749,7 +7039,7 @@ components:
     SandboxEvidence:
       type: object
       description: >-
-        一次沙箱执行尝试的持久化证据摘要。coverage/evidence 是 Runner 上报的原始 JSON，
+        一次沙箱执行尝试的持久化证据摘要。coverage/evidence 是 Sandbox Worker 上报的原始 JSON，
         由读取方按 harness_product/harness_version 解释；证据不含 Skill 原文。
       required: [run_id, attempt, content_hash, policy_revision, state, activation, created_at]
       properties:
@@ -6759,13 +7049,13 @@ components:
         policy_revision: { type: string, description: 沙箱策略修订（由 eval_revision 派生） }
         state:
           type: string
-          description: Runner 观测状态：completed、not_exercised、timed_out、failed、unsupported
+          description: Sandbox Worker 观测状态：completed、not_exercised、timed_out、failed、unsupported
         activation: { type: string, description: 是否观察到 Skill 激活：activated、not_activated、unknown }
         scenario_id: { type: string }
         scenario_revision: { type: string }
         harness_product: { type: string }
         harness_version: { type: string }
-        image_digest: { type: string, description: Runner 锁定的镜像 digest }
+        image_digest: { type: string, description: Sandbox Worker 锁定的镜像 digest }
         model_profile: { type: string }
         model: { type: string }
         termination_reason: { type: string }
@@ -10761,6 +11051,12 @@ components:
         profile_id:
           type: string
           description: Model profile used for runtime judgment. Empty selects the platform default profile.
+        sync_profile_id:
+          type: string
+          description: |
+            Model profile used by the synchronous semantic pass. Empty reuses
+            profile_id. A dedicated profile can cap output tokens and isolate
+            synchronous concurrency from asynchronous deep analysis.
         data_policy:
           type: string
           enum: [metadata_only, redacted_excerpt]
@@ -11780,6 +12076,132 @@ components:
               type: integer
               description: 最近 10 分钟内有上报的网关实例数
             last_reported_at: { type: string, format: date-time, nullable: true }
+
+    Sandbox:
+      type: object
+      required: [id, organization_id, type, state, runtime, image_ref, image_digest, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        type: { type: string, enum: [task, session, persistent] }
+        state: { type: string, enum: [requested, scheduled, creating, running, completed, failed, timed_out, cancelled, destroying, destroyed, degraded, stopped] }
+        runtime: { type: string, enum: [runc, kata] }
+        worker_id: { type: string }
+        image_ref: { type: string }
+        image_digest: { type: string }
+        guest_kernel: { type: string }
+        failure_reason: { type: string }
+        network_policy_id: { type: string }
+        workspace_mb: { type: integer }
+        created_at: { type: string, format: date-time }
+        started_at: { type: string, format: date-time, nullable: true }
+        expires_at: { type: string, format: date-time, nullable: true }
+        stopped_at: { type: string, format: date-time, nullable: true }
+        last_activity_at: { type: string, format: date-time, nullable: true }
+    SandboxExecRequest:
+      type: object
+      required: [argv, timeout_seconds]
+      properties:
+        argv: { type: array, minItems: 1, maxItems: 64, items: { type: string } }
+        cwd: { type: string, description: 只允许 /workspace 下 }
+        timeout_seconds: { type: integer, minimum: 1, maximum: 3600 }
+    SandboxExecResult:
+      type: object
+      required: [exit_code, stdout, stderr, truncated, duration_ms]
+      properties:
+        exit_code: { type: integer }
+        stdout: { type: string }
+        stderr: { type: string }
+        truncated: { type: boolean }
+        duration_ms: { type: integer }
+    SandboxExecution:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        sandbox_id: { type: string, format: uuid }
+        argv_summary: { type: string }
+        exit_code: { type: integer }
+        stdout_summary: { type: string }
+        stderr_summary: { type: string }
+        truncated: { type: boolean }
+        started_at: { type: string, format: date-time }
+        ended_at: { type: string, format: date-time, nullable: true }
+    SandboxLifecycleEvent:
+      type: object
+      properties:
+        id: { type: integer }
+        event: { type: string }
+        actor: { type: string }
+        reason: { type: string }
+        detail: { type: object, additionalProperties: true }
+        created_at: { type: string, format: date-time }
+    SandboxNetworkEvent:
+      type: object
+      properties:
+        id: { type: integer }
+        direction: { type: string, enum: [egress, ingress] }
+        protocol: { type: string }
+        host: { type: string }
+        port: { type: integer }
+        decision: { type: string, enum: [allow, deny] }
+        reason: { type: string }
+        observed_at: { type: string, format: date-time }
+    SandboxEgressRule:
+      type: object
+      required: [host]
+      properties:
+        host: { type: string, description: 域名或 IPv4，允许 *. 前缀通配 }
+        port: { type: integer, minimum: 0, maximum: 65535, description: 0 表示任意端口 }
+        protocol: { type: string, enum: [tcp, udp, any] }
+        action: { type: string, enum: [allow, deny] }
+    SandboxEgressPolicyInput:
+      type: object
+      required: [name, rules]
+      properties:
+        name: { type: string, maxLength: 100 }
+        rules:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items: { $ref: '#/components/schemas/SandboxEgressRule' }
+    SandboxEgressPolicy:
+      allOf:
+        - $ref: '#/components/schemas/SandboxEgressPolicyInput'
+        - type: object
+          properties:
+            id: { type: string, format: uuid }
+            organization_id: { type: string, format: uuid }
+            created_at: { type: string, format: date-time }
+            updated_at: { type: string, format: date-time }
+    SandboxFile:
+      type: object
+      properties:
+        path: { type: string }
+        name: { type: string }
+        type: { type: string, enum: [file, dir, symlink] }
+        size: { type: integer }
+        mode: { type: string }
+        mod_time: { type: string, format: date-time }
+    SandboxFileContent:
+      type: object
+      properties:
+        path: { type: string }
+        content: { type: string, format: byte }
+        sha256: { type: string }
+        size: { type: integer }
+    SandboxWorker:
+      type: object
+      properties:
+        id: { type: string }
+        node_name: { type: string }
+        address: { type: string }
+        state: { type: string }
+        runtime: { type: object, additionalProperties: true }
+        runtimes: { type: object, additionalProperties: true }
+        capabilities: { type: array, items: { type: string } }
+        max_sandboxes: { type: integer }
+        active_sandboxes: { type: integer }
+        last_heartbeat_at: { type: string, format: date-time }
 
 security:
   - sessionCookie: []

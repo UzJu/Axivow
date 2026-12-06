@@ -59,6 +59,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { addressClassRows } from '@/components/AIInventory/address-class';
 import { isProblemEndpointStatus } from '@/components/AIInventory/model';
 import { PageHeading } from '@/components/SecurityPage';
+import { categoryName } from '@/pages/skills/detail/presentation';
 import type {
   List as ApiList,
   AssessmentRun,
@@ -2351,7 +2352,7 @@ export default function OverviewPage() {
                             : finding.severity}
                         </Tag>
                         <Typography.Text ellipsis>
-                          {finding.category}
+                          {categoryName(finding.category) || finding.rule_id}
                         </Typography.Text>
                       </div>
                       <div className={styles.rowMeta}>

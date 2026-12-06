@@ -1113,6 +1113,46 @@ func TestRuntimeHookBudgetRejectsOutOfRange(t *testing.T) {
 	}
 }
 
+func TestClaudeCodeIntegrationBudget(t *testing.T) {
+	body := minimalYAML + `integrations:
+  claudecode:
+    decision_budget_ms: 16000
+`
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Integrations.ClaudeCode.DecisionBudgetMS != 16000 {
+		t.Fatalf("decision_budget_ms = %d，期望 16000", cfg.Integrations.ClaudeCode.DecisionBudgetMS)
+	}
+}
+
+func TestClaudeCodeIntegrationBudgetValidation(t *testing.T) {
+	for _, line := range []string{
+		"    decision_budget_ms: 0\n",
+		"    decision_budget_ms: 300\n",
+		"    decision_budget_ms: 29000\n",
+	} {
+		body := minimalYAML + "integrations:\n  claudecode:\n" + line
+		if _, err := Load(writeConfig(t, body)); err != nil {
+			t.Fatalf("%q 应被接受: %v", line, err)
+		}
+	}
+	cases := map[string]string{
+		"预算过小":    "integrations:\n  claudecode:\n    decision_budget_ms: 299\n",
+		"越过客户端上限": "integrations:\n  claudecode:\n    decision_budget_ms: 29001\n",
+		"observe 不小于 decision": "runtime:\n  hook:\n    observe_budget_ms: 600\n" +
+			"integrations:\n  claudecode:\n    decision_budget_ms: 500\n",
+		"预留不小于 decision": "runtime:\n  hook:\n    response_reserve_ms: 600\n" +
+			"integrations:\n  claudecode:\n    decision_budget_ms: 500\n",
+	}
+	for name, block := range cases {
+		if _, err := Load(writeConfig(t, minimalYAML+block)); err == nil {
+			t.Fatalf("%s 应被拒绝", name)
+		}
+	}
+}
+
 func TestGRPCTLSLoopbackDefaultsToPlaintext(t *testing.T) {
 	cfg, err := Load(writeConfig(t, minimalYAML))
 	if err != nil {

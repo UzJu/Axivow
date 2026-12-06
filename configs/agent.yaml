@@ -151,6 +151,16 @@ integrations:
   # 重启 helper 即可接入。已是最新的产品走只读快速路径，不重写 hooks.json；
   # 单个产品安装失败按指数退避重试（基础间隔起翻倍，上限 10 分钟）。
   ensure_interval_seconds: 60
+  claudecode:
+    # Claude Code 同步 Hook 决策预算（毫秒）。安装器不写每条 Hook 的 timeout，
+    # 客户端按自身默认放行；最紧的同步控制点 UserPromptSubmit 默认 30s。
+    # 0（默认）按平台下发的 runtime.judgment.sync.timeout_ms 加 1s 传输预留
+    # 推导，使策略允许的慢研判（例如 15000ms）不被探针默认 2000ms 截断；
+    # 策略未启用或未声明 timeout_ms 时回到 2000ms。显式值只允许 300–29000，
+    # 必须严格小于客户端 30s 上限，且大于 runtime.hook.observe_budget_ms 与
+    # response_reserve_ms。helper 自身等待上限为 15000ms。
+    # runtime.hook.decision_budget_ms 非 0 时仍覆盖所有产品（含本项）。
+    decision_budget_ms: 0
   cursor:
     # 是否安装 Cursor Hooks。false 时只保留发现与能力上报，不写任何 hooks.json。
     enabled: true

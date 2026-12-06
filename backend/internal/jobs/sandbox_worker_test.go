@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -141,9 +142,9 @@ type fakeSandboxRunner struct {
 	keys  []string
 }
 
-func (r *fakeSandboxRunner) Evaluate(_ context.Context, key, _ string, _ []byte) (sandbox.Observation, error) {
+func (r *fakeSandboxRunner) Evaluate(_ context.Context, _, key, _ string, attempt int, _ []byte) (sandbox.Observation, error) {
 	r.calls++
-	r.keys = append(r.keys, key)
+	r.keys = append(r.keys, fmt.Sprintf("%s-%d", key, attempt))
 	if r.delay > 0 {
 		time.Sleep(r.delay)
 	}
@@ -713,7 +714,7 @@ type cancelAwareRunner struct {
 	stopped chan struct{}
 }
 
-func (r *cancelAwareRunner) Evaluate(ctx context.Context, _, _ string, _ []byte) (sandbox.Observation, error) {
+func (r *cancelAwareRunner) Evaluate(ctx context.Context, _, _, _ string, _ int, _ []byte) (sandbox.Observation, error) {
 	close(r.started)
 	<-ctx.Done()
 	close(r.stopped)

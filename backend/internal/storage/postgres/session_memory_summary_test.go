@@ -28,7 +28,7 @@ func newSummaryTestStore(t *testing.T) *Store {
 		db.Close()
 		t.Skipf("跳过：PostgreSQL 测试库不可用: %v", err)
 	}
-	if _, err := db.ExecContext(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
+	if _, err := db.ExecContext(ctx, `DROP SCHEMA IF EXISTS sandbox CASCADE; DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
 		db.Close()
 		t.Fatalf("重置测试库: %v", err)
 	}
@@ -382,7 +382,7 @@ func TestSummaryMigrationUpDown(t *testing.T) {
 	if err := db.PingContext(ctx); err != nil {
 		t.Skipf("跳过：PostgreSQL 测试库不可用: %v", err)
 	}
-	if _, err := db.ExecContext(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
+	if _, err := db.ExecContext(ctx, `DROP SCHEMA IF EXISTS sandbox CASCADE; DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
 		t.Fatalf("重置测试库: %v", err)
 	}
 	if err := goose.SetDialect("postgres"); err != nil {

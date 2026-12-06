@@ -299,6 +299,7 @@ func (s *server) requireJudgmentProfileReferences(item judgment.Settings) (int, 
 	}
 	checks := []check{
 		{"profile_id", item.ProfileID, "text"},
+		{"sync_profile_id", item.SyncProfileID, "text"},
 		{"session_memory.summary.profile_id", item.SessionMemory.Summary.ProfileID, "text"},
 		{"detection_plan.embedding_profile", item.DetectionPlan.EmbeddingProfile, "embedding"},
 	}

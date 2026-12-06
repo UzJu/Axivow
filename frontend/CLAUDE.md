@@ -4,6 +4,8 @@
 
 Axivow Console — React enterprise console built from the Ant Design Pro 6 template on Umi Max v4, antd v6, ProComponents v3. This repository is the Axivow console source, not a distribution of the upstream Ant Design Pro template.
 
+> **Attribution**: The "AI Skills", "Architecture Essentials" and "Page Co-location" sections below are adapted from the upstream Ant Design Pro `CLAUDE.md` (MIT License, Copyright (c) 2019-present Alipay.inc, https://github.com/ant-design/ant-design-pro). The full MIT license text is in `frontend/LICENSE`.
+
 ## Commands
 
 `npm start` (dev+mock), `npm run dev` (no mock), `npm run build` (utoopack), `npm run lint` (Biome+tsc), `npm run test` (Vitest), `npx antd lint ./src` (antd-specific checks).
@@ -66,7 +68,7 @@ Other: `npm run openapi` (regenerate the Pro-generated files in `src/services/an
 
 ## AI Skills
 
-This project ships with two built-in Claude Code Skills (`.claude/skills/`). If you already have these skills in your project, no installation is needed — just run them directly. To update to the latest skill definitions, run `npx skills add ant-design/ant-design-pro`.
+This project ships with two built-in Claude Code Skills in `.claude/skills/`, both originating from the Ant Design Pro template and vendored into this repository. No installation is needed — run them directly. To update, review the upstream skill definitions (https://github.com/ant-design/ant-design-pro) and manually sync the matching files into `.claude/skills/`.
 
 ### `/pro-upgrade` — Project Upgrade
 
@@ -86,6 +88,8 @@ Run `/antd` in Claude Code for any antd-related work. It provides access to `@an
 Each page dir: `index.tsx`, optional `service.ts`, `_mock.ts`, `data.d.ts`, style files. Keep page-specific code with the page.
 
 ## General Coding Discipline
+
+> **Attribution**: This section is adapted from the Karpathy Guidelines skill (MIT License), derived from Andrej Karpathy's public observations (original post: https://x.com/karpathy/status/2015883857489522876; skill source: https://github.com/multica-ai/andrej-karpathy-skills/blob/main/skills/karpathy-guidelines/SKILL.md). The full third-party license text is in `frontend/THIRD_PARTY_NOTICES.md`.
 
 > 与用户全局 `~/.claude/CLAUDE.md` 冲突时，以全局沟通规则和项目根 `CLAUDE.md` 为准，本节仅作实现纪律参考。
 

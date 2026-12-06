@@ -31,7 +31,7 @@ func runeSubstring(t *testing.T, text string, sp Span) string {
 
 func TestScrubSpansASCII(t *testing.T) {
 	text := "mail alice@example.com now"
-	res := ScrubFields(map[string]any{"prompt": text})
+	res := ScrubFieldsWith(emailDetectorSet(t, false), map[string]any{"prompt": text})
 	d := findDetection(t, res, "prompt", "pii.email")
 	if d.Count != 1 {
 		t.Fatalf("count=%d，期望 1", d.Count)
@@ -47,7 +47,7 @@ func TestScrubSpansASCII(t *testing.T) {
 
 func TestScrubSpansMultipleMatches(t *testing.T) {
 	text := "a@b.co and c@d.co"
-	res := ScrubFields(map[string]any{"prompt": text})
+	res := ScrubFieldsWith(emailDetectorSet(t, false), map[string]any{"prompt": text})
 	d := findDetection(t, res, "prompt", "pii.email")
 	if d.Count != 2 || len(d.Spans) != 2 {
 		t.Fatalf("count=%d spans=%+v，期望 2/2", d.Count, d.Spans)
@@ -62,7 +62,7 @@ func TestScrubSpansMultipleMatches(t *testing.T) {
 
 func TestScrubSpansCJKUsesRuneOffsets(t *testing.T) {
 	text := "联系张三，邮箱 alice@example.com"
-	res := ScrubFields(map[string]any{"prompt": text})
+	res := ScrubFieldsWith(emailDetectorSet(t, false), map[string]any{"prompt": text})
 	d := findDetection(t, res, "prompt", "pii.email")
 	if len(d.Spans) != 1 {
 		t.Fatalf("spans=%+v", d.Spans)
@@ -80,7 +80,7 @@ func TestScrubSpansCJKUsesRuneOffsets(t *testing.T) {
 func TestScrubSpansPerCategoryOnSameField(t *testing.T) {
 	// secret.api_key 规则先于 pii.email 执行；两类命中的 span 分别归属。
 	text := "key sk-ant-abcdefgh12345678 mail alice@example.com"
-	res := ScrubFields(map[string]any{"prompt": text})
+	res := ScrubFieldsWith(emailDetectorSet(t, false), map[string]any{"prompt": text})
 	api := findDetection(t, res, "prompt", "secret.api_key")
 	email := findDetection(t, res, "prompt", "pii.email")
 	if len(api.Spans) != 1 || runeSubstring(t, text, api.Spans[0]) != "sk-ant-abcdefgh12345678" {
@@ -95,7 +95,7 @@ func TestScrubSpansPerCategoryOnSameField(t *testing.T) {
 // 的命中仍能通过偏移映射指回字段原文。
 func TestScrubSpansAfterPriorRuleRewrite(t *testing.T) {
 	text := `password = "hunter2hunter2" mail alice@example.com`
-	res := ScrubFields(map[string]any{"prompt": text})
+	res := ScrubFieldsWith(emailDetectorSet(t, false), map[string]any{"prompt": text})
 	pw := findDetection(t, res, "prompt", "credential.password")
 	if len(pw.Spans) != 1 || runeSubstring(t, text, pw.Spans[0]) != `password = "hunter2hunter2"` {
 		t.Fatalf("password spans=%+v", pw.Spans)
@@ -112,7 +112,7 @@ func TestScrubSpansAfterPriorRuleRewrite(t *testing.T) {
 func TestScrubSpansCappedAtTwenty(t *testing.T) {
 	const hits = 25
 	text := strings.Repeat("a@b.co ", hits)
-	res := ScrubFields(map[string]any{"prompt": text})
+	res := ScrubFieldsWith(emailDetectorSet(t, false), map[string]any{"prompt": text})
 	d := findDetection(t, res, "prompt", "pii.email")
 	if d.Count != hits {
 		t.Fatalf("count=%d，期望完整命中数 %d（span 上限不应减少计数）", d.Count, hits)
@@ -142,7 +142,7 @@ func TestScrubSpansCappedAtTwenty(t *testing.T) {
 func TestScrubSpansURLUserinfoPreservedSuffix(t *testing.T) {
 	text := "https://alice:s3cret@example.com/x"
 	fields := map[string]any{"tool_input": map[string]any{"url": text}}
-	res := ScrubFields(fields)
+	res := ScrubFieldsWith(emailDetectorSet(t, false), fields)
 	d := findDetection(t, res, "tool_input.url", "pii.email")
 	if len(d.Spans) != 1 {
 		t.Fatalf("spans=%+v", d.Spans)
@@ -159,16 +159,16 @@ func TestScrubSpansURLUserinfoPreservedSuffix(t *testing.T) {
 // TestScrubSpansOmittedForSyntheticMatch：命中替换后的合成 token 时无法映射回
 // 原文，必须只计数、不输出错误 span。
 func TestScrubSpansOmittedForSyntheticMatch(t *testing.T) {
-	set, err := CompileDetectorSet([]DetectorSpec{{
-		Category: "custom.redacted_token",
-		Pattern:  `redacted`,
-	}})
+	set, err := CompileDetectorSet([]DetectorSpec{
+		{Category: "zz.redacted_token", Pattern: `redacted`},
+		{Category: "pii.email", Pattern: `[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`},
+	})
 	if err != nil {
 		t.Fatalf("自定义 detector 应可编译: %v", err)
 	}
 	text := "https://alice:s3cret@example.com/x"
 	res := ScrubFieldsWith(set, map[string]any{"tool_input": map[string]any{"url": text}})
-	d := findDetection(t, res, "tool_input.url", "custom.redacted_token")
+	d := findDetection(t, res, "tool_input.url", "zz.redacted_token")
 	if d.Count != 1 {
 		t.Fatalf("count=%d，期望 1", d.Count)
 	}
@@ -179,7 +179,7 @@ func TestScrubSpansOmittedForSyntheticMatch(t *testing.T) {
 
 func TestDLPMetadataIncludesSpans(t *testing.T) {
 	text := "mail alice@example.com now"
-	res := ScrubFields(map[string]any{"prompt": text})
+	res := ScrubFieldsWith(emailDetectorSet(t, false), map[string]any{"prompt": text})
 	meta := res.Metadata(true)
 	if meta == nil {
 		t.Fatal("命中时 Metadata 不应为 nil")

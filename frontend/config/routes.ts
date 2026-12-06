@@ -158,6 +158,36 @@ export default [
         access: 'canFindings',
         component: './detection',
       },
+      {
+        path: '/detection/sandbox',
+        redirect: '/detection/sandbox/list',
+        hideInMenu: true,
+      },
+      {
+        path: '/detection/sandbox/list',
+        name: 'sandbox',
+        access: 'canSandboxes',
+        component: './sandbox',
+      },
+      {
+        path: '/detection/sandbox/workers',
+        name: 'sandboxWorkers',
+        access: 'canSandboxes',
+        component: './sandbox/workers',
+      },
+      {
+        path: '/detection/sandbox/egress',
+        name: 'sandboxEgress',
+        access: 'canSandboxes',
+        component: './sandbox/egress',
+      },
+      {
+        path: '/detection/sandbox/list/:id',
+        name: 'sandboxDetail',
+        access: 'canSandboxes',
+        component: './sandbox/detail',
+        hideInMenu: true,
+      },
     ],
   },
   {
@@ -275,6 +305,23 @@ export default [
     ],
   },
   // 旧路径保留重定向，避免已有链接失效。
+  { path: '/sandbox', redirect: '/detection/sandbox/list', hideInMenu: true },
+  {
+    path: '/sandbox/workers',
+    redirect: '/detection/sandbox/workers',
+    hideInMenu: true,
+  },
+  {
+    path: '/sandbox/egress',
+    redirect: '/detection/sandbox/egress',
+    hideInMenu: true,
+  },
+  {
+    path: '/sandbox/:id',
+    access: 'canSandboxes',
+    component: './sandbox/detail',
+    hideInMenu: true,
+  },
   { path: '/risk', redirect: '/detection/skills', hideInMenu: true },
   {
     path: '/risk/assessments',

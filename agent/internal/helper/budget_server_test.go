@@ -35,6 +35,16 @@ func TestJudgeBudgetClampRecordsGap(t *testing.T) {
 	}
 }
 
+// Claude Code 预算按策略对齐后（15000ms 等待上限），策略声明的研判超时不再
+// 被裁剪，慢模型研判可以完整执行并产生可执行的阻断决策。
+func TestJudgeBudgetKeepsPolicyWhenAligned(t *testing.T) {
+	b := DeriveBudget(16000)
+	timeout, clamped := judgeBudgetFor(runtime.JudgmentSync{Enabled: true, TimeoutMS: 14950}, b)
+	if clamped || timeout != b.JudgeDuration() {
+		t.Fatalf("策略 14950ms 应完整生效，实际 %v clamped=%v budget=%+v", timeout, clamped, b)
+	}
+}
+
 // slowHookAdapter 模拟大 payload 的 DLP/落盘耗时，用于验证预算从请求开始计时。
 type slowHookAdapter struct {
 	testAdapter

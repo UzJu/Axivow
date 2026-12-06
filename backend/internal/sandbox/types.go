@@ -51,6 +51,7 @@ type Observation struct {
 	Findings          []sandboxscan.Finding `json:"findings"`
 	Usage             Usage                 `json:"usage"`
 	EvidenceHash      string                `json:"evidence_hash"`
+	LogSummary        string                `json:"log_summary,omitempty"`
 }
 
 // Evidence 是沙箱内观察到的有界证据；不含轨迹原文、文件内容或 canary 原文。
@@ -63,6 +64,18 @@ type Evidence struct {
 	Canary         sandboxscan.CanaryReport     `json:"canary"`
 	TranscriptHash string                       `json:"transcript_hash"`
 	Truncated      bool                         `json:"truncated"`
+	Runtime        string                       `json:"runtime,omitempty"`
+	Isolation      string                       `json:"isolation,omitempty"`
+	Resources      ResourceUsage                `json:"resources,omitempty"`
+	Destroyed      bool                         `json:"destroyed,omitempty"`
+}
+
+// ResourceUsage 是沙箱资源上限/实际使用摘要；由 Worker 如实填写。
+type ResourceUsage struct {
+	CPUMilli int64 `json:"cpu_milli"`
+	MemoryMB int64 `json:"memory_mb"`
+	PIDs     int   `json:"pids"`
+	DiskMB   int64 `json:"disk_mb"`
 }
 
 // Usage 是模型通道的请求与 token 用量。
@@ -73,5 +86,5 @@ type Usage struct {
 }
 
 type Evaluator interface {
-	Evaluate(context.Context, string, string, []byte) (Observation, error)
+	Evaluate(ctx context.Context, organizationID, taskID, contentHash string, attempt int, archive []byte) (Observation, error)
 }

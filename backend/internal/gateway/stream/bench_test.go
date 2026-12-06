@@ -84,7 +84,7 @@ func BenchmarkFramerParse(b *testing.B) {
 	}
 }
 
-// realBundleCompiled 用内置 33 个 detector 构造 response 方向规则集，模拟真实
+// realBundleCompiled 用内置 32 个 detector 构造 response 方向规则集，模拟真实
 // 签名 Bundle。
 func realBundleCompiled(b *testing.B) *inspect.Compiled {
 	b.Helper()
@@ -105,7 +105,7 @@ func realBundleCompiled(b *testing.B) *inspect.Compiled {
 	return c
 }
 
-// BenchmarkDetectorFeedRealBundle 用真实 33 条规则度量流式 Detector 的开销。
+// BenchmarkDetectorFeedRealBundle 用真实 32 条规则度量流式 Detector 的开销。
 func BenchmarkDetectorFeedRealBundle(b *testing.B) {
 	c := realBundleCompiled(b)
 	for _, size := range []int{4 << 10, 20 << 10} {

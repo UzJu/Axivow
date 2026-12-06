@@ -222,6 +222,7 @@ export function settingsShape(
     canary_percent: item.canary_percent,
     shadow: item.shadow,
     profile_id: item.profile_id,
+    sync_profile_id: item.sync_profile_id,
     data_policy: item.data_policy,
     context_profile: item.context_profile,
     content_sources: item.content_sources,

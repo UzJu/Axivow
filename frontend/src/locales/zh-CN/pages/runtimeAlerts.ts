@@ -863,11 +863,31 @@ export default {
 
   'pages.runtime.dataEvents.categoriesOnly': '仅上报分类，无字段级片段',
 
+  'pages.runtime.dataEvents.category.cloudAliyunAccessKey': '阿里云 AccessKey',
+  'pages.runtime.dataEvents.category.cloudAwsAccessKey': 'AWS 访问密钥 ID',
   'pages.runtime.dataEvents.category.cloudAwsSecretKey': 'AWS 密钥',
   'pages.runtime.dataEvents.category.cloudAzureStorageKey': 'Azure 存储密钥',
+  'pages.runtime.dataEvents.category.cloudDigitaloceanToken':
+    'DigitalOcean 令牌',
+  'pages.runtime.dataEvents.category.cloudGcpApiKey': 'Google Cloud API Key',
+  'pages.runtime.dataEvents.category.cloudGcpOauthSecret': 'Google OAuth 密钥',
+  'pages.runtime.dataEvents.category.cloudGithubToken': 'GitHub 令牌',
+  'pages.runtime.dataEvents.category.cloudGitlabToken': 'GitLab 令牌',
+  'pages.runtime.dataEvents.category.cloudHuggingfaceToken':
+    'Hugging Face 令牌',
+  'pages.runtime.dataEvents.category.cloudNpmToken': 'npm 令牌',
+  'pages.runtime.dataEvents.category.cloudSendgridKey': 'SendGrid 密钥',
+  'pages.runtime.dataEvents.category.cloudShopifyToken': 'Shopify 令牌',
+  'pages.runtime.dataEvents.category.cloudSlackToken': 'Slack 令牌',
   'pages.runtime.dataEvents.category.cloudStripeKey': 'Stripe 密钥',
+  'pages.runtime.dataEvents.category.cloudTencentSecretId': '腾讯云 SecretId',
+  'pages.runtime.dataEvents.category.cloudVolcengineAccessKey':
+    '火山引擎 AccessKey',
   'pages.runtime.dataEvents.category.credentialPassword': '密码',
   'pages.runtime.dataEvents.category.credentialToken': '令牌',
+  'pages.runtime.dataEvents.category.financeCryptoWallet': '加密钱包地址',
+  'pages.runtime.dataEvents.category.financeIban': 'IBAN 账号',
+  'pages.runtime.dataEvents.category.financeSwiftBic': 'SWIFT/BIC',
   'pages.runtime.dataEvents.category.piiCnId': '身份证号',
   'pages.runtime.dataEvents.category.piiCreditCard': '银行卡号',
   'pages.runtime.dataEvents.category.piiEmail': '邮箱',
@@ -875,7 +895,10 @@ export default {
   'pages.runtime.dataEvents.category.piiPhone': '手机号',
   'pages.runtime.dataEvents.category.piiUsSsn': '美国社保号',
   'pages.runtime.dataEvents.category.secretApiKey': 'API 密钥',
+  'pages.runtime.dataEvents.category.secretBasicAuth': 'Basic 认证头',
+  'pages.runtime.dataEvents.category.secretBearerToken': 'Bearer 令牌',
   'pages.runtime.dataEvents.category.secretConnectionString': '连接字符串',
+  'pages.runtime.dataEvents.category.secretJwt': 'JWT 令牌',
   'pages.runtime.dataEvents.category.secretPrivateKey': '私钥',
 
   'pages.runtime.dataEvents.column.action': '操作',

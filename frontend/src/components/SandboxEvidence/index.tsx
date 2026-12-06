@@ -292,6 +292,34 @@ export default function SandboxEvidencePanel({
                 children: activationLabel(evidence.activation),
               },
               {
+                key: 'runtime',
+                label: intl.formatMessage({
+                  id: 'component.sandboxEvidence.runtime',
+                  defaultMessage: '运行环境',
+                }),
+                children: evidence.evidence?.runtime
+                  ? evidence.evidence.runtime === 'kata'
+                    ? intl.formatMessage({
+                        id: 'component.sandboxEvidence.runtime.kata',
+                        defaultMessage: 'Kata 微虚拟机（独立 Guest 内核）',
+                      })
+                    : intl.formatMessage({
+                        id: 'component.sandboxEvidence.runtime.runc',
+                        defaultMessage: 'Docker 容器（共享宿主内核）',
+                      })
+                  : '—',
+              },
+              {
+                key: 'resources',
+                label: intl.formatMessage({
+                  id: 'component.sandboxEvidence.resources',
+                  defaultMessage: '资源上限',
+                }),
+                children: evidence.evidence?.resources
+                  ? `${evidence.evidence.resources.cpu_milli ?? 0}m CPU · ${evidence.evidence.resources.memory_mb ?? 0} MiB · ${evidence.evidence.resources.pids ?? 0} PIDs`
+                  : '—',
+              },
+              {
                 key: 'scenario',
                 label: intl.formatMessage({
                   id: 'component.sandboxEvidence.scenario',
