@@ -95,7 +95,7 @@ agent_release_needed() {
 }
 
 # go_version_ok 接受 >= 1.21 的 Go：package-agent.sh 通过 GOTOOLCHAIN 固定
-# go1.26.10，1.21 起支持工具链自动切换；更旧的版本需要直接安装锁定版本。
+# go1.26.11，1.21 起支持工具链自动切换；更旧的版本需要直接安装锁定版本。
 go_version_ok() {
   command -v go >/dev/null 2>&1 || return 1
   local version major minor
@@ -108,21 +108,21 @@ go_version_ok() {
   return 0
 }
 
-# install_go_toolchain 安装与 go.mod 锁定的 Go 1.26.10 一致的官方工具链。
+# install_go_toolchain 安装与 go.mod 锁定的 Go 1.26.11 一致的官方工具链。
 install_go_toolchain() {
   local arch tmp
   case "$(uname -m)" in
     x86_64|amd64) arch=amd64 ;;
     aarch64|arm64) arch=arm64 ;;
-    *) die "不支持的架构 $(uname -m)，请手动安装 Go 1.26.10" ;;
+    *) die "不支持的架构 $(uname -m)，请手动安装 Go 1.26.11" ;;
   esac
-  say "安装 Go 1.26.10（linux/$arch）"
+  say "安装 Go 1.26.11（linux/$arch）"
   tmp="$(mktemp -d)"
-  if ! curl -fsSL "https://go.dev/dl/go1.26.10.linux-${arch}.tar.gz" -o "$tmp/go.tgz"; then
+  if ! curl -fsSL "https://go.dev/dl/go1.26.11.linux-${arch}.tar.gz" -o "$tmp/go.tgz"; then
     say "go.dev 下载失败，改用阿里云镜像"
-    curl -fsSL "https://mirrors.aliyun.com/golang/go1.26.10.linux-${arch}.tar.gz" \
+    curl -fsSL "https://mirrors.aliyun.com/golang/go1.26.11.linux-${arch}.tar.gz" \
       -o "$tmp/go.tgz" \
-      || die "Go 工具链下载失败，请手动安装 Go 1.26.10 后重试"
+      || die "Go 工具链下载失败，请手动安装 Go 1.26.11 后重试"
   fi
   privileged rm -rf /usr/local/go
   privileged tar -C /usr/local -xzf "$tmp/go.tgz"

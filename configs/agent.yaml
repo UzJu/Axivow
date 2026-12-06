@@ -170,6 +170,10 @@ integrations:
     # response_reserve_ms。helper 自身等待上限为 15000ms。
     # runtime.hook.decision_budget_ms 非 0 时仍覆盖所有产品（含本项）。
     decision_budget_ms: 0
+    # 同步控制点失败关闭。true 时，helper 不可用/超时、hook 输入超过 1 MiB
+    # 或策略无法读取等情况下，Block 模式在已验证同步控制点拒绝执行；
+    # Observe（含 shadow）始终放行。默认 false 保持文档化的 fail-open 行为。
+    fail_closed: false
   cursor:
     # 是否安装 Cursor Hooks。false 时只保留发现与能力上报，不写任何 hooks.json。
     enabled: true

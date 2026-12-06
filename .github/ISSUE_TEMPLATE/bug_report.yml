@@ -1,0 +1,65 @@
+name: Bug 报告
+description: 报告可复现的缺陷
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。**安全漏洞请勿使用公开 issue**，请按 [SECURITY.md](../SECURITY.md) 私密报告。
+  - type: dropdown
+    id: component
+    attributes:
+      label: 影响模块
+      options:
+        - Agent（端点探针）
+        - Backend / Worker
+        - AI Gateway
+        - Console（前端）
+        - Docker / 部署
+        - 文档
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本或提交
+      description: 版本号、镜像 tag 或 commit SHA
+      placeholder: "例如 v0.1.0 / 1f2e3d4"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 发生了什么？期望行为是什么？
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      description: 最小、可重复的步骤；请使用合成数据，勿粘贴真实凭据或个人数据。
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志或截图
+      description: 请先脱敏（隐藏 Token、Cookie、内网地址、用户名）。可用 ``` 包裹日志。
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 确认
+      options:
+        - label: 我已搜索现有 issue，未发现重复
+          required: true
+        - label: 这不是安全漏洞（安全漏洞请走私密报告）
+          required: true

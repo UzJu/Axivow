@@ -329,4 +329,4 @@ The Gateway needs to pull a signed Bundle from the Backend. Check that `deployme
 
 ## License
 
-[MIT](LICENSE) © 2026 Axivow
+[MIT](LICENSE) © 2026 Axivow. Exception: `frontend/src/components/GridScan/` is ported from React Bits under the MIT + Commons Clause License Condition v1.0 (Copyright (c) 2026 David Haz) and is not licensed under MIT. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details.
