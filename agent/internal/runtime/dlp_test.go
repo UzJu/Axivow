@@ -687,6 +687,17 @@ func TestScrubURLUserinfoPlainHitKeepsStructure(t *testing.T) {
 	}
 }
 
+// TestScrubURLUserinfoPasswordRedactedWithoutDetectorHit 覆盖没有任何检测规则
+// 命中 userinfo 的场景：URL 口令本身仍必须脱敏，不能因为规则未覆盖而落盘。
+func TestScrubURLUserinfoPasswordRedactedWithoutDetectorHit(t *testing.T) {
+	got := ScrubFieldsWith(DefaultDetectorSet(), map[string]any{
+		"url": "https://user:pass@example.com/fetch?x=1",
+	}).Fields["url"].(string)
+	if want := "https://user:redacted@example.com/fetch?x=1"; got != want {
+		t.Fatalf("URL userinfo 口令未脱敏\n got: %q\nwant: %q", got, want)
+	}
+}
+
 // TestScrubJSONURLUserinfoQuerySecretIsRedacted 覆盖 raw 路径（native_payload.url）。
 func TestScrubJSONURLUserinfoQuerySecretIsRedacted(t *testing.T) {
 	raw := []byte(`{"tool_input":{"url":"https://user:pass@example.com/fetch?api_key=sk-ant-abcdefgh12345678&x=1"}}`)

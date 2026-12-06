@@ -731,7 +731,38 @@ func scrubStringRules(set DetectorSet, s, path string, detections map[string]*De
 		// 文本已改写，门所用的折叠/数字缓存必须失效。
 		scratch.reset()
 	}
+	if urlField {
+		out = redactURLUserinfoPassword(out)
+	}
 	return out
+}
+
+// redactURLUserinfoPassword rewrites the password part of URL userinfo when no
+// detector matched it. A URL carrying credentials is sensitive on its own; a
+// short password such as "pass" may not match any secret rule, but leaving it
+// in the event would still store the credential in the spool.
+func redactURLUserinfoPassword(s string) string {
+	at, ok := urlUserinfoEnd(s)
+	if !ok {
+		return s
+	}
+	start := strings.Index(s, "://")
+	if start < 0 {
+		return s
+	}
+	authStart := start + 3
+	colon := strings.IndexByte(s[authStart:at], ':')
+	if colon < 0 {
+		return s
+	}
+	passStart := authStart + colon + 1
+	if passStart >= at {
+		return s
+	}
+	if s[passStart:at] == urlRedactedToken {
+		return s
+	}
+	return s[:passStart] + urlRedactedToken + s[at:]
 }
 
 // urlRedactedToken replaces URL userinfo. It must stay URL-safe: brackets and

@@ -23,6 +23,20 @@ const SelfProtectionRuleID = "self-protection"
 // Products without a verified mapping return false instead of guessing at their
 // config paths.
 func SelfProtectionDecision(e adapter.RuntimeEvent) (Decision, bool) {
+	decision, hit := selfProtectionDecision(e)
+	if !hit {
+		return Decision{}, false
+	}
+	decision.Reason += selfProtectionGuidance
+	return decision, true
+}
+
+// selfProtectionGuidance lets the person or AI assistant behind a blocked
+// command identify the product and find a deliberate way to inspect or remove
+// it, instead of treating the denial as an unexplained obstacle.
+const selfProtectionGuidance = "; Axivow is the installed endpoint security agent - read-only inspection is allowed. Run 'axivow-agent about' for identity, data handling and uninstall guidance."
+
+func selfProtectionDecision(e adapter.RuntimeEvent) (Decision, bool) {
 	switch string(e.Product) {
 	case "claude-code":
 		return claudeCodeSelfProtection(e)
