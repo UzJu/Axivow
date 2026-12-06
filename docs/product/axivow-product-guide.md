@@ -48,6 +48,10 @@ AI BOM 从六个视角管理资产：终端、Agent 发布、AI Agent、Skill、
 
 ![终端资产](screenshots/2026-12/03-endpoints.jpg)
 
+点击终端名打开详情抽屉，可查看归属信息、AI 产品、组件、观测范围与逐项证据。
+
+![终端详情抽屉](screenshots/2026-12/03b-endpoint-detail.jpg)
+
 ### 5.2 AI Agent 资产
 
 按 Agent 产品聚合全组织的终端数量、组件构成、模型地址、覆盖缺口与风险；展开产品可查看每台终端的资产、版本、来源与路径证据。
@@ -60,17 +64,29 @@ AI BOM 从六个视角管理资产：终端、Agent 发布、AI Agent、Skill、
 
 ![Skill 资产](screenshots/2026-12/05-skills.jpg)
 
+点击 Skill 名打开详情抽屉，展示风险、内容与终端观测，以及带文件位置的检测发现。
+
+![Skill 详情抽屉](screenshots/2026-12/05b-skill-detail.jpg)
+
 ### 5.4 MCP 资产
 
 按 MCP Server 汇总使用终端、AI 产品、工具数量与配置风险，提供“使用明细”查看每台终端的配置与观测证据。
 
 ![MCP 资产](screenshots/2026-12/06-mcp.jpg)
 
+“使用明细”抽屉展示使用规模、审批状态、使用终端、来源、路径与配置版本。
+
+![MCP 使用明细抽屉](screenshots/2026-12/06b-mcp-usage.jpg)
+
 ### 5.5 AI 模型
 
 从模型地址视角汇总使用它的终端数量、Agent 分布与访问控制状态；详情列出使用终端、来源、地址类型、访问控制与证据。模型访问控制在“安全防护 → 模型访问控制”中配置。
 
 ![AI 模型](screenshots/2026-12/07-models.jpg)
+
+点击模型打开详情抽屉，展示端点配置、使用终端、访问控制状态与逐终端证据。
+
+![AI 模型详情抽屉](screenshots/2026-12/07b-model-detail.jpg)
 
 ## 6. 运行时安全
 
@@ -98,6 +114,10 @@ AI BOM 从六个视角管理资产：终端、Agent 发布、AI Agent、Skill、
 
 ![敏感数据事件](screenshots/2026-12/10-runtime-data-events.jpg)
 
+“查看证据”抽屉展示事件归属、命中字段与脱敏片段、采集来源、策略动作与执行结果；原文查看受权限、留存策略与审计约束。
+
+![敏感数据事件证据抽屉](screenshots/2026-12/10b-data-event-evidence.jpg)
+
 ### 6.4 可观测性
 
 可观测性按终端汇总会话总数、活跃会话、风险会话与覆盖缺口，并显示每个终端的在线状态、AI Agent、最近心跳。未上报的字段明确显示为未知，不据此判定安全。
@@ -109,6 +129,10 @@ AI BOM 从六个视角管理资产：终端、Agent 发布、AI Agent、Skill、
 响应动作页管理扫描、升级、Kill Switch 等控制动作的状态、下发与 Agent 执行结果。列表区分已确认、已成功、失败与已过期，详情抽屉包含事件时间线与恢复操作。
 
 ![响应动作](screenshots/2026-12/12-runtime-actions.jpg)
+
+“详情”抽屉展示动作类型、目标、发起人、原因、参数哈希与事件时间线。
+
+![响应动作详情抽屉](screenshots/2026-12/12b-action-detail.jpg)
 
 ## 7. 安全检测
 
@@ -165,6 +189,10 @@ MCP 检测按 MCP Server 展示使用规模、工具清单、风险核对与观�
 
 ![模型访问控制](screenshots/2026-12/20-protection-model-access.jpg)
 
+“查看规则”抽屉展示规范地址、关联规则、终端下发与执行分布，并可继续添加阻断规则。
+
+![模型访问规则抽屉](screenshots/2026-12/20b-model-access-rule.jpg)
+
 ## 9. AI Gateway
 
 AI Gateway 是独立的模型流量数据面，只覆盖实际经过 Gateway 的请求；端点本地观测不会出现在这里。
@@ -175,17 +203,29 @@ AI Gateway 是独立的模型流量数据面，只覆盖实际经过 Gateway 的
 
 ![应用与接入](screenshots/2026-12/21-gateway-apps.jpg)
 
+“接入示例”抽屉给出网关 Base URL、协议与请求路径、模型标识、路由匹配与 Anthropic SDK / cURL 示例。
+
+![接入示例抽屉](screenshots/2026-12/21b-gateway-key-example.jpg)
+
 ### 9.2 模型与路由
 
 按请求 Host / Path 配置入口匹配、转发上游、协议、接入方式与流式策略；保存只更新草稿，发布后网关按版本拉取。另有“上游服务”页签维护上游地址与凭证。
 
 ![模型与路由](screenshots/2026-12/22-gateway-routes.jpg)
 
+“编辑”抽屉用于配置请求 Host / Path 匹配、上游服务、协议、上游 API 地址、接入方式与响应策略；保存只更新草稿，发布后才生效。
+
+![编辑路由抽屉](screenshots/2026-12/22b-gateway-route-edit.jpg)
+
 ### 9.3 请求记录
 
 记录实际经过 Gateway 的请求与安全决策，展示应用 / Key、模型 / 协议、HTTP 结果、安全决策（放行 / 告警 / 阻断 / 拒绝）、耗时与详情，支持时间范围、决策、状态与关键词过滤并导出筛选结果。
 
 ![请求记录](screenshots/2026-12/23-gateway-requests.jpg)
+
+“详情”抽屉包含概览、安全检测、请求与响应、关联事件，展示路由、上游、HTTP 结果、安全决策与延迟。
+
+![请求详情抽屉](screenshots/2026-12/23b-gateway-request-detail.jpg)
 
 ### 9.4 可观测
 
@@ -206,6 +246,10 @@ AI Gateway 是独立的模型流量数据面，只覆盖实际经过 Gateway 的
 用户管理展示账号总数、启用状态与待改密数量；列表包含用户、角色、状态、最近登录、创建时间与操作。新建用户会生成一次性初始密码，首次登录必须修改。
 
 ![用户与角色](screenshots/2026-12/26-system-users.jpg)
+
+编辑用户抽屉可调整显示名、角色与账号状态；用户名创建后不可修改。
+
+![编辑用户抽屉](screenshots/2026-12/26b-user-edit.jpg)
 
 ### 10.2 角色管理
 
@@ -230,6 +274,10 @@ OpenAPI 密钥页管理用于程序化访问 Backend 管理 API 的密钥，展�
 审计日志记录身份、策略、动作与数据访问操作，展示时间、操作人、操作与结果，支持搜索和详情查看。数据与留存策略仍在规划中，页面会显式标注“规划中”。
 
 ![审计日志](screenshots/2026-12/29-system-audit.jpg)
+
+“操作详情”抽屉展示操作人、动作、结果、目标、请求 ID 与变更摘要；审计链健康检查会显示链状态、链头序号与最近校验结果。
+
+![审计操作详情抽屉](screenshots/2026-12/29b-audit-detail.jpg)
 
 ## 11. 架构与部署
 
