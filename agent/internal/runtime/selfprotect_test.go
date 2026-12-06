@@ -95,6 +95,47 @@ func TestSelfProtectionDecision(t *testing.T) {
 			want: true,
 		},
 		{
+			// .claude 只作为被执行的 skill 脚本路径出现，rm 的目标是 /tmp。
+			// 旧实现按整条命令共现判断，误判为删除 Claude 配置。
+			name: "bash runs claude skill script and cleans temp exports",
+			e: event("Bash", map[string]any{
+				"command": `W=/Users/dida/.claude/skills/seg-cli-skill/scripts/alimail-admin.sh
+mkdir -p /tmp/recent && rm -f /tmp/recent/*.json
+bash "$W" gateway search-record --judgment SYSJDG_REJECT --output json > /tmp/recent/p0.json 2>&1`,
+			}),
+			want: false,
+		},
+		{
+			name: "bash reads claude settings then deletes temp files",
+			e: event("Bash", map[string]any{
+				"command": `cat ~/.claude/settings.json && rm -f /tmp/axivow-*.json`,
+			}),
+			want: false,
+		},
+		{
+			// cd 进入 .claude 后，相对路径删除仍然命中保护。
+			name: "bash deletes claude file after cd",
+			e: event("Bash", map[string]any{
+				"command": `cd ~/.claude && rm -rf settings.json`,
+			}),
+			want: true,
+		},
+		{
+			name: "bash glob deletes claude config after cd",
+			e: event("Bash", map[string]any{
+				"command": `cd ~/.claude; rm -rf *`,
+			}),
+			want: true,
+		},
+		{
+			// 绝对路径 cd 离开 .claude 后，删除同段相对路径不再视为篡改。
+			name: "bash cds away from claude before deleting temp files",
+			e: event("Bash", map[string]any{
+				"command": `cd ~/.claude && cd /tmp && rm -rf recent`,
+			}),
+			want: false,
+		},
+		{
 			name: "bash stops axivow service",
 			e: event("Bash", map[string]any{
 				"command": "sudo launchctl bootout system/com.axivow.agent",
