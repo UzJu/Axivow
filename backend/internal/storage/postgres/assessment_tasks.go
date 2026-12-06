@@ -88,6 +88,25 @@ func scanTask(row rowScanner) (assessment.Task, error) {
 	}
 	return task, nil
 }
+
+// riskFilterLevels 把风险筛选值展开为命中的严重度集合；空值或未知值表示
+// 不筛选。critical..low 表示“该等级及以上”。
+func riskFilterLevels(risk string) []string {
+	switch risk {
+	case "has_risk":
+		return []string{"critical", "high", "medium", "low", "info"}
+	case "critical":
+		return []string{"critical"}
+	case "high":
+		return []string{"critical", "high"}
+	case "medium":
+		return []string{"critical", "high", "medium"}
+	case "low":
+		return []string{"critical", "high", "medium", "low"}
+	}
+	return nil
+}
+
 func (s *Store) ListSkillTasks(ctx context.Context, org string, filter assessment.TaskFilter) (assessment.TaskPage, error) {
 	page := assessment.TaskPage{Items: []assessment.Task{}}
 	args := []any{org}
@@ -112,6 +131,13 @@ func (s *Store) ListSkillTasks(ctx context.Context, org string, filter assessmen
 	if filter.Days > 0 {
 		args = append(args, filter.Days)
 		where += fmt.Sprintf(` AND r.created_at>=now()-($%d::integer * interval '1 day')`, len(args))
+	}
+	// 风险筛选与 taskSelect 的 risks 聚合同口径：按该 run 的 findings 严重度
+	// 判断最高等级，包含 info 与 coverage.* 覆盖缺口条目，保证筛选结果与
+	// 列表展示的风险分布一致。
+	if levels := riskFilterLevels(filter.Risk); len(levels) > 0 {
+		args = append(args, levels)
+		where += fmt.Sprintf(` AND EXISTS (SELECT 1 FROM findings f WHERE f.assessment_run_id=r.id AND f.organization_id=r.organization_id AND f.severity=ANY($%d))`, len(args))
 	}
 	if err := s.pool.QueryRow(ctx, `SELECT COUNT(*)`+taskJoin+where, args...).Scan(&page.Total); err != nil {
 		return page, err
