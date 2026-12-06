@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
@@ -112,5 +113,37 @@ func TestGuardModelProfileRemovalBlocksReferencedProfile(t *testing.T) {
 	status, code, _ = s.guardModelProfileRemoval(context.Background(), "", []string{"m2"})
 	if status != 0 || code != "" {
 		t.Fatalf("unreferenced profile must pass: %d %s", status, code)
+	}
+}
+
+func TestClassifyUpstreamStatusDistinguishesAccessRestriction(t *testing.T) {
+	cases := []struct {
+		name       string
+		upstream   int
+		restricted bool
+		code       string
+		contains   string
+		excludes   string
+	}{
+		{"invalid credential", http.StatusUnauthorized, false, "model_unauthorized", "检查 API Key", ""},
+		{"ip restriction", http.StatusForbidden, true, "model_access_denied", "IP 白名单", ""},
+		{"generic forbidden", http.StatusForbidden, false, "model_access_denied", "权限", "命中访问限制"},
+		{"rate limited", http.StatusTooManyRequests, false, "model_rate_limited", "429", ""},
+		{"upstream error", http.StatusBadGateway, false, "model_upstream_error", "502", ""},
+		{"request rejected", http.StatusNotFound, false, "model_request_rejected", "404", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, status, message := classifyUpstreamStatus(tc.upstream, tc.restricted)
+			if code != tc.code || status != http.StatusBadGateway {
+				t.Fatalf("unexpected classification: %s %d", code, status)
+			}
+			if !strings.Contains(message, tc.contains) {
+				t.Fatalf("message %q should contain %q", message, tc.contains)
+			}
+			if tc.excludes != "" && strings.Contains(message, tc.excludes) {
+				t.Fatalf("message %q should not contain %q", message, tc.excludes)
+			}
+		})
 	}
 }
