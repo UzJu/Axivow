@@ -165,34 +165,3 @@ func resolveEventPath(path string, roots []string) string {
 	}
 	return cleanUserPath(path)
 }
-
-// shellPathTokens 提取一条命令中看起来像路径的片段：去引号、去重定向符、去
-// 尾部的 /* 或 /**。只用于路径归属判断，不执行命令。
-func shellPathTokens(command string) []string {
-	var tokens []string
-	seen := map[string]bool{}
-	add := func(raw string) {
-		raw = strings.TrimSpace(raw)
-		raw = strings.Trim(raw, `"'`)
-		raw = strings.TrimLeft(raw, "<>")
-		raw = strings.TrimRight(raw, ";|&,")
-		for _, suffix := range []string{"/**", "/*", `\**`, `\*`} {
-			raw = strings.TrimSuffix(raw, suffix)
-		}
-		raw = strings.TrimRight(raw, `/\`)
-		if raw == "" || seen[raw] {
-			return
-		}
-		seen[raw] = true
-		tokens = append(tokens, raw)
-	}
-	for _, token := range strings.Fields(command) {
-		add(token)
-	}
-	for _, match := range codexRedirectRE.FindAllStringSubmatch(command, -1) {
-		if len(match) >= 2 {
-			add(match[1])
-		}
-	}
-	return tokens
-}

@@ -71,24 +71,19 @@ func clineToolTamperReason(e adapter.RuntimeEvent) string {
 }
 
 // clineShellTamperReason 检查删除/改写 Cline Hook 目录或 Axivow 状态文件的
-// 命令。目录中没有任何 Axivow 托管脚本时不阻断。
+// 命令。只检查解析后的破坏性目标；目录中没有任何 Axivow 托管脚本时不阻断。
 func clineShellTamperReason(command string, roots []string) string {
-	original := strings.TrimSpace(command)
-	lower := strings.ToLower(original)
-	if lower == "" {
+	if strings.TrimSpace(command) == "" {
 		return ""
 	}
-	if reason := axivowTamperReason(original, firstRoot(roots)); reason != "" {
+	if reason := axivowTamperReason(command, firstRoot(roots)); reason != "" {
 		return reason
 	}
-	if !codexDestructiveRE.MatchString(lower) && !redirectsToClineHook(original, roots) {
-		return ""
-	}
-	for _, token := range shellPathTokens(original) {
-		path := resolveEventPath(token, roots)
-		if path == "" {
+	for _, target := range shellDestructiveTargets(command, firstRoot(roots)) {
+		if target.glob || target.path == "" {
 			continue
 		}
+		path := target.path
 		if filepath.Base(path) == "cline-integration.json" {
 			return "attempted to modify Axivow Security Cline integration state"
 		}
@@ -103,23 +98,6 @@ func clineShellTamperReason(command string, roots []string) string {
 		}
 	}
 	return ""
-}
-
-func redirectsToClineHook(lower string, roots []string) bool {
-	for _, match := range codexRedirectRE.FindAllStringSubmatch(lower, -1) {
-		if len(match) < 2 {
-			continue
-		}
-		target := strings.Trim(strings.TrimSpace(match[1]), `"'`)
-		if target == "" || target == "/dev/null" {
-			continue
-		}
-		path := resolveEventPath(target, roots)
-		if isClineHooksPath(path, roots) && clineHookFileManaged(path) {
-			return true
-		}
-	}
-	return false
 }
 
 // clineGlobalHooksDir 返回全局 Hook 目录。Documents 无法确定时返回空，调用方

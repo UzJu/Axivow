@@ -3,7 +3,6 @@ package runtime
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -12,10 +11,6 @@ import (
 // OpenClaw 自保护：只保护 openclaw.json 中带 `axivow-security` 的 Axivow
 // 插件条目/allowlist/load path，以及 Axivow 自有插件目录。
 const openClawManagedMarker = "axivow-security"
-
-// openClawRemovePluginRE 只在命令位置匹配明确移除 axivow-security 的
-// OpenClaw CLI 调用，避免 grep/echo 文档文本被误判。
-var openClawRemovePluginRE = regexp.MustCompile(`(?i)(?:^|[;&|]\s*)(?:sudo\s+)?openclaw\b[^;&|]*\b(?:remove|uninstall|unset|disable|delete|purge)\b[^;&|]*axivow-security`)
 
 // openClawSelfProtection 只处理 before_tool_call。
 func openClawSelfProtection(e adapter.RuntimeEvent) (Decision, bool) {
@@ -77,14 +72,13 @@ func openClawToolTamperReason(e adapter.RuntimeEvent) string {
 // axivow-security 的 OpenClaw CLI 命令。
 func openClawShellTamperReason(command string, roots []string) string {
 	original := strings.TrimSpace(command)
-	lower := strings.ToLower(original)
-	if lower == "" {
+	if original == "" {
 		return ""
 	}
 	if reason := axivowTamperReason(original, firstRoot(roots)); reason != "" {
 		return reason
 	}
-	if openClawCLIRemovesPlugin(lower) {
+	if openClawCLIRemovesPlugin(original) {
 		return "attempted to remove the Axivow Security OpenClaw plugin through its CLI"
 	}
 	configs := []string{openClawConfigPath()}
@@ -97,10 +91,29 @@ func openClawShellTamperReason(command string, roots []string) string {
 	return ""
 }
 
-// openClawCLIRemovesPlugin 只匹配命令位置上的 OpenClaw 破坏性 CLI 动作，避免
-// grep/echo 文档文本被误判。读取（config get / plugins list）不阻断。
-func openClawCLIRemovesPlugin(lower string) bool {
-	return openClawRemovePluginRE.MatchString(lower)
+// openClawCLIRemovesPlugin 只在真正的命令位置识别 OpenClaw 破坏性 CLI 动作，
+// heredoc 正文、引号文本或 grep 参数里的同名字样不算。读取（config get /
+// plugins list）不阻断。
+func openClawCLIRemovesPlugin(command string) bool {
+	for _, words := range shellSimpleCommands(command) {
+		if filepath.Base(words[0]) != "openclaw" {
+			continue
+		}
+		action, plugin := false, false
+		for _, word := range words[1:] {
+			switch word {
+			case "remove", "uninstall", "unset", "disable", "delete", "purge":
+				action = true
+			}
+			if strings.Contains(word, "axivow-security") {
+				plugin = true
+			}
+		}
+		if action && plugin {
+			return true
+		}
+	}
+	return false
 }
 
 // openClawHomeDir 解析 OpenClaw 状态目录。OPENCLAW_STATE_DIR 是 OpenClaw 自己
