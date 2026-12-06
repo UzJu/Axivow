@@ -20,12 +20,22 @@ const (
 	slowPathEnqueueWait = 10 * time.Second
 	// slowHandlerWarnThreshold 超过即记录 WARN，用于定位下一个慢处理点。
 	slowHandlerWarnThreshold = 5 * time.Second
+	// slowPathJobTimeout 是单个慢路径任务的上限。心跳 ACK 会让 Agent 的看门狗
+	// 保持安静，如果入库永久挂起且不返回错误，未确认窗口会一直占满；超时后
+	// 按慢路径失败断流，Agent 重连后从 LastAcked 重放。该兜底依赖下游 store
+	// 遵守 ctx 取消语义（事件入库与资产快照当前全链路透传 ctx）。
+	slowPathJobTimeout = 3 * time.Minute
+	// slowPathQueueBytes 是每条连接慢路径排队负载的字节上限。只按条数限流时，
+	// 16 个接近 gRPC 4 MiB 上限的资产快照可占约 64 MiB；按字节限流后单连接
+	// 排队内存有明确上界，单个超过上限的任务在队列为空时仍允许执行。
+	slowPathQueueBytes int64 = 16 << 20
 )
 
-// streamJob 是慢路径上的一个处理单元，kind 只用于日志。
+// streamJob 是慢路径上的一个处理单元，kind 只用于日志，bytes 是负载近似大小。
 type streamJob struct {
-	kind string
-	run  func(context.Context) error
+	kind  string
+	bytes int64
+	run   func(context.Context) error
 }
 
 // slowPath 是每连接一个的串行 worker：事件与资产快照按入队顺序处理，
@@ -44,6 +54,14 @@ type slowPath struct {
 	errValue error
 	wg       sync.WaitGroup
 	waitTime time.Duration
+	// jobTimeout 限制单个任务占用 worker 的时间；0 表示不限制（仅测试）。
+	jobTimeout time.Duration
+	// byteLimit 限制排队负载的近似字节数；0 表示不限制（仅测试）。
+	byteLimit int64
+	byteMu    sync.Mutex
+	byteCount int64
+	// spaceCh 在释放字节预算时发信号，唤醒等待空间的入队者。
+	spaceCh chan struct{}
 }
 
 func newSlowPath(logger *slog.Logger, out *sendQueue, wait time.Duration) *slowPath {
@@ -51,12 +69,15 @@ func newSlowPath(logger *slog.Logger, out *sendQueue, wait time.Duration) *slowP
 		wait = slowPathEnqueueWait
 	}
 	return &slowPath{
-		logger:   logger,
-		out:      out,
-		jobs:     make(chan streamJob, slowPathQueueDepth),
-		stopCh:   make(chan struct{}),
-		failed:   make(chan struct{}),
-		waitTime: wait,
+		logger:     logger,
+		out:        out,
+		jobs:       make(chan streamJob, slowPathQueueDepth),
+		stopCh:     make(chan struct{}),
+		failed:     make(chan struct{}),
+		waitTime:   wait,
+		jobTimeout: slowPathJobTimeout,
+		byteLimit:  slowPathQueueBytes,
+		spaceCh:    make(chan struct{}, 1),
 	}
 }
 
@@ -68,7 +89,8 @@ func (p *slowPath) start(ctx context.Context) {
 			// 未处理的任务也要归还 wg，避免 wait 永久阻塞。
 			for {
 				select {
-				case <-p.jobs:
+				case job := <-p.jobs:
+					p.releaseBytes(job.bytes)
 					p.wg.Done()
 				default:
 					return
@@ -83,7 +105,16 @@ func (p *slowPath) start(ctx context.Context) {
 				return
 			case job := <-p.jobs:
 				started := time.Now()
-				err := job.run(ctx)
+				jobCtx := ctx
+				var cancel context.CancelFunc
+				if p.jobTimeout > 0 {
+					jobCtx, cancel = context.WithTimeout(ctx, p.jobTimeout)
+				}
+				err := job.run(jobCtx)
+				p.releaseBytes(job.bytes)
+				if cancel != nil {
+					cancel()
+				}
 				if elapsed := time.Since(started); elapsed > slowHandlerWarnThreshold {
 					p.logger.Warn("Agent 慢路径处理耗时过长",
 						"kind", job.kind, "duration", elapsed)
@@ -123,25 +154,87 @@ func (p *slowPath) stop() {
 	p.stopOnce.Do(func() { close(p.stopCh) })
 }
 
-// enqueue 把消息交给 worker。队列满时最多等待 wait：超时断流而不是无限
-// 拖住收包循环，保证心跳延迟有上界。
-func (p *slowPath) enqueue(job streamJob) error {
+// reserveBytes 尝试为任务预留字节预算。队列为空时允许单个超过上限的任务，
+// 避免超大快照被永久拒绝；其余情况必须满足 byteLimit。
+func (p *slowPath) reserveBytes(n int64) bool {
+	p.byteMu.Lock()
+	defer p.byteMu.Unlock()
+	if p.byteLimit <= 0 || p.byteCount == 0 || p.byteCount+n <= p.byteLimit {
+		p.byteCount += n
+		return true
+	}
+	return false
+}
+
+// releaseBytes 归还任务占用的字节预算，并唤醒等待空间的入队者。
+func (p *slowPath) releaseBytes(n int64) {
+	if n == 0 {
+		return
+	}
+	p.byteMu.Lock()
+	p.byteCount -= n
+	p.byteMu.Unlock()
+	select {
+	case p.spaceCh <- struct{}{}:
+	default:
+	}
+}
+
+func (p *slowPath) queuedBytes() int64 {
+	p.byteMu.Lock()
+	defer p.byteMu.Unlock()
+	return p.byteCount
+}
+
+// enqueue 把消息交给 worker。条数或字节预算满时最多等待 wait：超时断流而不是
+// 无限拖住收包循环，保证心跳延迟有上界。
+func (p *slowPath) enqueue(ctx context.Context, job streamJob) error {
 	p.wg.Add(1)
 	timer := time.NewTimer(p.waitTime)
 	defer timer.Stop()
+
+	for !p.reserveBytes(job.bytes) {
+		select {
+		case <-p.spaceCh:
+			continue
+		case <-ctx.Done():
+			p.wg.Done()
+			return ctx.Err()
+		case <-p.failed:
+			p.wg.Done()
+			return p.err()
+		case <-p.stopCh:
+			p.wg.Done()
+			return status.Error(codes.Unavailable, "Agent 慢路径已停止")
+		case <-timer.C:
+			p.wg.Done()
+			p.logger.Warn("Agent 慢路径队列已满，断开控制流",
+				"kind", job.kind, "depth", len(p.jobs),
+				"queued_bytes", p.queuedBytes(), "job_bytes", job.bytes)
+			return status.Error(codes.ResourceExhausted, "Agent 慢路径队列已满")
+		}
+	}
 	select {
 	case p.jobs <- job:
 		return nil
+	case <-ctx.Done():
+		p.releaseBytes(job.bytes)
+		p.wg.Done()
+		return ctx.Err()
 	case <-p.failed:
+		p.releaseBytes(job.bytes)
 		p.wg.Done()
 		return p.err()
 	case <-p.stopCh:
+		p.releaseBytes(job.bytes)
 		p.wg.Done()
 		return status.Error(codes.Unavailable, "Agent 慢路径已停止")
 	case <-timer.C:
+		p.releaseBytes(job.bytes)
 		p.wg.Done()
 		p.logger.Warn("Agent 慢路径队列已满，断开控制流",
-			"kind", job.kind, "depth", len(p.jobs))
+			"kind", job.kind, "depth", len(p.jobs),
+			"queued_bytes", p.queuedBytes(), "job_bytes", job.bytes)
 		return status.Error(codes.ResourceExhausted, "Agent 慢路径队列已满")
 	}
 }

@@ -9,6 +9,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
@@ -134,6 +135,12 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 	}()
 
 	slow := newSlowPath(s.logger, out, s.slowEnqueueWait)
+	if s.slowJobTimeout > 0 {
+		slow.jobTimeout = s.slowJobTimeout
+	}
+	if s.slowQueueBytes > 0 {
+		slow.byteLimit = s.slowQueueBytes
+	}
 	slow.start(stream.Context())
 	defer slow.stop()
 
@@ -180,8 +187,9 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 					return err
 				}
 			case *agentv1.AgentMessage_Events:
-				if err := slow.enqueue(streamJob{
-					kind: "events",
+				if err := slow.enqueue(stream.Context(), streamJob{
+					kind:  "events",
+					bytes: int64(proto.Size(body.Events)),
 					run: func(ctx context.Context) error {
 						return s.handleEvents(ctx, out, inst, hello, body.Events)
 					},
@@ -193,8 +201,9 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 					return err
 				}
 			case *agentv1.AgentMessage_AssetSnapshot:
-				if err := slow.enqueue(streamJob{
-					kind: "asset_snapshot",
+				if err := slow.enqueue(stream.Context(), streamJob{
+					kind:  "asset_snapshot",
+					bytes: int64(proto.Size(body.AssetSnapshot)),
 					run: func(ctx context.Context) error {
 						return s.handleAssetSnapshot(ctx, inst, body.AssetSnapshot)
 					},
