@@ -52,6 +52,13 @@ type Config struct {
 	// DetectionProductPlans overrides DetectionPlan per agent product. A
 	// matching product snapshot replaces the base plan entirely.
 	DetectionProductPlans map[string]detection.Plan
+	// EconomyProfileID is a deployment-level model profile used when the
+	// rolling session budget is exhausted. Empty means degrade on the primary
+	// profile and stop at the hard limit.
+	EconomyProfileID string
+	// IncrementalDisabled is the deployment rollback switch. It is wired from
+	// runtime_judgment.incremental_disabled in Task 6.
+	IncrementalDisabled bool
 }
 
 // withSettings overlays organization-owned values on a deployment default.
