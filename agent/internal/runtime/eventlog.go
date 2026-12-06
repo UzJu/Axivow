@@ -23,8 +23,10 @@ const (
 	// 因此该上限不来自 YAML；state.event_file_max_bytes 只控制读者侧回收阈值，
 	// 校验时不得大于此值。
 	EventSegmentHardMaxBytes int64 = 8 << 20
-	// eventSegmentSuffix 是上一段后缀；事件文件最多保留「活动段 + 上一段」。
-	eventSegmentSuffix = ".1"
+	// EventSegmentSuffix 是上一段后缀；事件文件最多保留「活动段 + 上一段」。
+	// 导出给守护进程和 per-user helper 识别轮转段。
+	EventSegmentSuffix = ".1"
+	eventSegmentSuffix = EventSegmentSuffix
 	// eventLockSuffix 是独立锁文件后缀。锁不能放在数据文件上：rename 之后
 	// 两个写者会分别锁住新旧 inode。
 	eventLockSuffix = ".lock"

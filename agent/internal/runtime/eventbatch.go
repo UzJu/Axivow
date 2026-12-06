@@ -76,9 +76,11 @@ func ReadEventBatch(path string, cursor EventCursor, windowBytes int64) (*EventB
 
 // Reclaim is called only after durable handoff. Writers and cleanup share the
 // side lock, and the identity is checked again under that lock. A read-only
-// systemd home mount deliberately leaves reclamation to bounded writer rotation,
-// but it must stay observable: it returns ErrReclaimBlocked instead of a silent
-// no-op.
+// systemd home mount cannot reclaim in-process: the daemon records a reclaim
+// cursor under the machine state dir and the per-user helper removes fully
+// consumed .1 segments. Reclaim keeps returning ErrReclaimBlocked so a caller
+// that still tries it (for example the daemon's own writable spool) cannot
+// silently treat a failed cleanup as success.
 func (b *EventBatch) Reclaim(path string, maxBytes int64) (bool, error) {
 	rotated := strings.HasSuffix(path, eventSegmentSuffix)
 	if !rotated && b.cursor.offset <= maxBytes {
