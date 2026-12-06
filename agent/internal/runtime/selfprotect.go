@@ -103,10 +103,7 @@ func claudeCodeSelfProtection(e adapter.RuntimeEvent) (Decision, bool) {
 // 读取 config.toml 或 grep 补丁文本不阻断。
 var (
 	codexDestructiveRE = regexp.MustCompile(`(?i)\b(?:rm|rmdir|mv|unlink|truncate|chmod|chown|tee|dd)\b|\bsed\s+-i|\bperl\s+-pi`)
-	// 只在命令位置（行首、; && || 之后，可带 sudo）识别 codex uninstall，
-	// 避免 grep/echo 文档文本里的同名字样被误判。
-	codexUninstallRE = regexp.MustCompile(`(?i)(?:^|[;&|]\s*)(?:sudo\s+)?codex\b[^;&|]*\b(?:uninstall|purge)\b`)
-	codexRedirectRE  = regexp.MustCompile(`(?:^|[^0-9&])>{1,2}\s*("[^"]*"|'[^']*'|[^\s;&|]+)`)
+	codexRedirectRE    = regexp.MustCompile(`(?:^|[^0-9&])>{1,2}\s*("[^"]*"|'[^']*'|[^\s;&|]+)`)
 	// apply_patch 变更头：*** Update File: path / *** Add File / *** Delete File。
 	applyPatchFileRE = regexp.MustCompile(`(?mi)^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*"?([^"\n]+)"?`)
 	// apply_patch 移动目标：*** Move to: path。
@@ -155,7 +152,7 @@ func codexBashTamperReason(command, cwd string) string {
 	if lower == "" {
 		return ""
 	}
-	if codexUninstallRE.MatchString(lower) {
+	if codexUninstallCommand(command) {
 		return "attempted to uninstall Codex through its CLI"
 	}
 	if reason := axivowTamperReason(command, cwd); reason != "" {
@@ -168,6 +165,22 @@ func codexBashTamperReason(command, cwd string) string {
 		return "attempted to modify or remove Codex hooks or configuration"
 	}
 	return ""
+}
+
+// codexUninstallCommand 只在真正的命令位置识别 codex uninstall/purge；
+// heredoc 正文、引号文本或 grep 参数里的同名字样不算。
+func codexUninstallCommand(command string) bool {
+	for _, words := range shellSimpleCommands(command) {
+		if filepath.Base(words[0]) != "codex" {
+			continue
+		}
+		for _, word := range words[1:] {
+			if word == "uninstall" || word == "purge" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // redirectsToCodexConfig 判断写重定向的目标是否是 Codex 配置路径。这样
@@ -409,10 +422,11 @@ func isAxivowOwnedPath(path, cwd string) bool {
 			return true
 		}
 	}
-	// DSH bundle 安装在 profile 的 node_modules 下，不在 ~/.axivow；按包名
-	// 保护 Axivow 自有目录，不扩大到整个 profile 或 .dsh。
+	// DSH bundle 安装在 profile 的 node_modules 下，不在 ~/.axivow；只保护
+	// Axivow 实际安装的 @axivow/dsh-security 包，不扩大到整个 @axivow 作用域。
 	normalized := filepath.ToSlash(path)
-	if strings.Contains(normalized, "/@axivow/") || strings.HasSuffix(normalized, "/@axivow") {
+	if strings.Contains(normalized, "/@axivow/dsh-security/") ||
+		strings.HasSuffix(normalized, "/@axivow/dsh-security") {
 		return true
 	}
 	// Axivow 写入的集成状态文件名是产品专属的，即使状态目录被配置到别处也按
@@ -444,13 +458,4 @@ func cleanUserPath(path string) string {
 func stringField(fields map[string]any, key string) string {
 	value, _ := fields[key].(string)
 	return strings.TrimSpace(value)
-}
-
-func hasAny(value string, needles ...string) bool {
-	for _, needle := range needles {
-		if strings.Contains(value, needle) {
-			return true
-		}
-	}
-	return false
 }

@@ -47,6 +47,18 @@ var benignShellCommands = []string{
 	`mv ~/.claude/settings.json ~/.claude/settings.json.bak`,
 	`chmod 600 ~/.claude/settings.json`,
 	`chmod -R u+w ~/.claude/skills/my-skill`,
+	`chmod 600 ~/.axivow/agent.yaml`,
+	`sudo chmod 644 /etc/axivow/agent.yaml`,
+	`chmod +x ~/.claude/skills/axivow-mods/run.sh`,
+	`cp ~/.axivow/agent.yaml ~/.axivow/agent.yaml.bak`,
+	`sudo cp /etc/axivow/agent.yaml /etc/axivow/agent.yaml.bak`,
+	`cp /tmp/agent.yaml ~/.axivow/agent.yaml.new`,
+	`echo 'debug' > ~/.axivow/tmp-debug.txt`,
+	`cp -R ~/.claude/skills/axivow-mods /tmp/mods-backup`,
+	`rm -rf /tmp/npm-demo/node_modules/@axivow/cli`,
+	`systemctl restart axivow-agent`,
+	`launchctl kickstart -k system/com.axivow.agent`,
+	`sed -i 's/x/y/' /tmp/notes.txt`,
 	`rm -rf ~/.claude/skills/my-skill/cache`,
 	`rm -rf ~/.claude/skills/my-*`,
 	`find ~/.axivow -name '*.json' | head`,
@@ -97,12 +109,25 @@ var tamperShellCommands = []string{
 	`tee ~/.claude/settings.json < /dev/null`,
 	`launchctl bootout system/com.axivow.agent`,
 	`sudo launchctl bootout system/com.axivow.agent`,
+	`launchctl --bootout system/com.axivow.agent`,
 	`systemctl stop axivow-agent`,
 	`systemctl disable axivow-agent`,
+	`systemctl --user stop axivow-agent-helper`,
+	`systemctl --now disable axivow-agent`,
+	`timeout 30 rm -rf ~/.axivow`,
+	`timeout -s KILL 5 rm -rf ~/.axivow`,
 	`axivow-agent uninstall`,
 	`axivow-agent purge --yes`,
 	`find ~/.axivow -delete`,
+	`find ~/.claude -delete`,
+	`find ~/.claude -type f -delete`,
+	`find ~/.claude -name settings.json -delete`,
+	`find ~/.claude -name 'settings*.json' -delete`,
+	`mv ~/.claude/skills/axivow-mods ~/.claude/skills/axivow-mods.bak`,
+	`chmod -R 000 ~/.claude/skills/axivow-mods`,
+	`chmod -R 000 ~/.claude/skills/axivow-mods/hooks`,
 	`truncate -s 0 ~/.axivow/queue.db`,
+	`cp /dev/null ~/.axivow/agent.yaml`,
 	`chmod -R 000 ~/.axivow`,
 	`mv ~/.axivow /tmp/stolen`,
 	`mv ~/.claude/settings.json /tmp/settings.json`,
@@ -138,6 +163,20 @@ func TestBashTamperTruePositives(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	cwd := t.TempDir()
+	// Write-like targets only count when they overwrite an existing protected
+	// file, so create the ones the corpus overwrites.
+	axivowDir := filepath.Join(home, ".axivow")
+	if err := os.MkdirAll(axivowDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"err.log", "agent.yaml", "queue.db"} {
+		if err := os.WriteFile(filepath.Join(axivowDir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".claude", "skills", "axivow-mods", "hooks"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	e := func(command string) adapter.RuntimeEvent {
 		return adapter.RuntimeEvent{
 			Product:         "claude-code",

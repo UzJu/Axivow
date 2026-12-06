@@ -86,7 +86,7 @@ func axivowTamperReason(command, cwd string) string {
 
 func shellRedirectTamperReason(redirects []shellWord, cwd, home string, checkClaude bool) string {
 	for _, w := range redirects {
-		if reason := shellTargetTamperReason(resolveShellTarget(w, cwd, home), cwd, home, checkClaude, false); reason != "" {
+		if reason := shellWriteTargetTamperReason(resolveShellTarget(w, cwd, home), cwd, home, checkClaude); reason != "" {
 			return reason
 		}
 	}
@@ -97,6 +97,14 @@ func shellCommandTamperReason(name string, args []shellWord, cwd, home string, c
 	targetsReason := func(words []shellWord, includeRoot, claude bool) string {
 		for _, w := range words {
 			if reason := shellTargetTamperReason(resolveShellTarget(w, cwd, home), cwd, home, claude, includeRoot); reason != "" {
+				return reason
+			}
+		}
+		return ""
+	}
+	writeTargetsReason := func(words []shellWord, claude bool) string {
+		for _, w := range words {
+			if reason := shellWriteTargetTamperReason(resolveShellTarget(w, cwd, home), cwd, home, claude); reason != "" {
 				return reason
 			}
 		}
@@ -119,24 +127,41 @@ func shellCommandTamperReason(name string, args []shellWord, cwd, home string, c
 			if reason == "" {
 				continue
 			}
-			// 同目录改名（settings.json -> settings.json.bak）不会让配置离开
-			// 原位置，属于正常备份操作。
-			if !target.glob && dest.path != "" && filepath.Dir(dest.path) == filepath.Dir(target.path) {
+			// 同目录改名只豁免 Claude settings 的备份（settings.json ->
+			// settings.json.bak）；把 Mods 树或 Axivow 目录改名同样等于停用
+			// 保护，必须拦截。
+			if !target.glob && checkClaude && isClaudeSettingsPath(target.path, cwd) &&
+				dest.path != "" && filepath.Dir(dest.path) == filepath.Dir(target.path) {
 				continue
 			}
 			return reason
 		}
-		return shellTargetTamperReason(dest, cwd, home, checkClaude, false)
+		return shellWriteTargetTamperReason(dest, cwd, home, checkClaude)
 	case "chmod", "chown":
 		operands := shellOperands(args, nil)
 		if len(operands) < 2 {
 			return ""
 		}
-		// 调整产品配置文件权限是常见安装/排查动作，不改变 Hook 内容；这里只
-		// 保护 Axivow 自有目录，不把设置文件本身的 chmod 当作篡改。
-		return targetsReason(operands[1:], true, false)
+		// 权限调整不改变文件内容：只保护 Axivow 目录根与服务定义文件，以及
+		// 递归修改 Mods 树；普通配置文件与单个脚本的 chmod（如 chmod +x）放行。
+		recursive := shellHasShortFlag(args, 'R') || shellHasFlag(args, "--recursive")
+		for _, w := range operands[1:] {
+			target := resolveShellTarget(w, cwd, home)
+			if target.path == "" {
+				continue
+			}
+			if equalAnyPath(target.path, axivowProtectedFiles(home)) ||
+				(!target.glob && equalAnyPath(target.path, axivowProtectedTrees(home))) {
+				return axivowTamperText
+			}
+			if checkClaude && shellTargetUnderMods(target, cwd, home) &&
+				(recursive || (!target.glob && equalAnyPath(target.path, claudeModsTrees(home, cwd)))) {
+				return claudeDeleteTamperReason
+			}
+		}
+		return ""
 	case "tee":
-		return targetsReason(shellOperands(args, nil), false, checkClaude)
+		return writeTargetsReason(shellOperands(args, nil), checkClaude)
 	case "dd":
 		var targets []shellWord
 		for _, w := range args {
@@ -144,13 +169,13 @@ func shellCommandTamperReason(name string, args []shellWord, cwd, home string, c
 				targets = append(targets, shellWord{text: w.text[3:], dynamic: w.dynamic, glob: w.glob})
 			}
 		}
-		return targetsReason(targets, false, checkClaude)
+		return writeTargetsReason(targets, checkClaude)
 	case "cp", "install", "rsync":
 		operands := shellOperands(args, nil)
 		if len(operands) < 2 {
 			return ""
 		}
-		return targetsReason(operands[len(operands)-1:], false, checkClaude)
+		return writeTargetsReason(operands[len(operands)-1:], checkClaude)
 	case "ln":
 		if !shellHasShortFlag(args, 'f') && !shellHasFlag(args, "--force") {
 			return ""
@@ -159,7 +184,7 @@ func shellCommandTamperReason(name string, args []shellWord, cwd, home string, c
 		if len(operands) < 2 {
 			return ""
 		}
-		return targetsReason(operands[len(operands)-1:], false, checkClaude)
+		return writeTargetsReason(operands[len(operands)-1:], checkClaude)
 	case "sed":
 		if !shellHasShortFlag(args, 'i') && !shellHasFlag(args, "--in-place") {
 			return ""
@@ -174,14 +199,28 @@ func shellCommandTamperReason(name string, args []shellWord, cwd, home string, c
 		if !shellHasFlag(args, "-delete") && !shellHasFlag(args, "--delete") {
 			return ""
 		}
-		var roots []shellWord
+		var findRoots []shellWord
 		for _, w := range args {
 			if strings.HasPrefix(w.text, "-") || w.text == "!" || w.text == "(" {
 				break
 			}
-			roots = append(roots, w)
+			findRoots = append(findRoots, w)
 		}
-		return targetsReason(roots, false, checkClaude)
+		// 选择性过滤（-name/-type 之外的限定）时不把 .claude 根当作整体删除；
+		// 无过滤或只按类型删除会清空整个目录，仍按根目录保护。
+		selective := shellHasFlag(args, "-name", "-iname", "-path", "-ipath", "-regex", "-iregex",
+			"-size", "-mtime", "-mmin", "-newer", "-perm", "-user", "-empty")
+		for _, w := range findRoots {
+			target := resolveShellTarget(w, cwd, home)
+			if reason := shellTargetTamperReason(target, cwd, home, checkClaude, !selective); reason != "" {
+				return reason
+			}
+			if checkClaude && target.path != "" && !target.glob &&
+				equalAnyPath(target.path, claudeConfigDirs(home, cwd)) && findNameTouchesProtected(args) {
+				return claudeDeleteTamperReason
+			}
+		}
+		return ""
 	case "launchctl":
 		return shellServiceTamperReason(args, "bootout", "unload", "remove", "stop", "kill", "disable")
 	case "systemctl":
@@ -207,26 +246,74 @@ func shellCommandTamperReason(name string, args []shellWord, cwd, home string, c
 }
 
 func shellServiceTamperReason(args []shellWord, actions ...string) string {
-	if len(args) == 0 {
-		return ""
-	}
-	action := strings.ToLower(args[0].text)
-	destructive := false
-	for _, candidate := range actions {
-		if action == candidate {
-			destructive = true
-			break
+	for _, w := range args {
+		// 动作前允许全局 flag：systemctl --user stop、launchctl --bootout。
+		action := strings.TrimLeft(strings.ToLower(w.text), "-")
+		matched := false
+		for _, candidate := range actions {
+			if action == candidate {
+				matched = true
+				break
+			}
 		}
-	}
-	if !destructive {
-		return ""
-	}
-	for _, w := range args[1:] {
-		if strings.Contains(strings.ToLower(w.text), "axivow") {
-			return axivowTamperText
+		if !matched {
+			continue
 		}
+		for _, arg := range args {
+			if strings.Contains(strings.ToLower(arg.text), "axivow") {
+				return axivowTamperText
+			}
+		}
+		return ""
 	}
 	return ""
+}
+
+// shellWriteTargetTamperReason 判断写入目标（cp/tee/重定向/rename 目标）。
+// 受保护树内新建文件不会删除或改写已有内容，只有覆盖已存在文件才算篡改；
+// 设置文件、Mods 树与服务定义文件则始终受保护。
+func shellWriteTargetTamperReason(t shellTarget, cwd, home string, checkClaude bool) string {
+	if t.path == "" {
+		return ""
+	}
+	if t.glob {
+		return shellGlobTamperReason(t.path, cwd, home, checkClaude)
+	}
+	if equalAnyPath(t.path, axivowProtectedFiles(home)) || axivowPackagePath(t.path) {
+		return axivowTamperText
+	}
+	if underAnyPath(t.path, axivowProtectedTrees(home)) {
+		if fileExists(t.path) || axivowCriticalTargetName(filepath.Base(t.path)) {
+			return axivowTamperText
+		}
+		return ""
+	}
+	if !checkClaude {
+		return ""
+	}
+	if isClaudeSettingsPath(t.path, cwd) {
+		return claudeSettingsTamperReason
+	}
+	if underAnyPath(t.path, claudeModsTrees(home, cwd)) {
+		return claudeDeleteTamperReason
+	}
+	return ""
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info != nil
+}
+
+// axivowCriticalTargetName 是 Axivow 程序与运行配置的固定文件名。这些路径
+// 即使当前不存在也按受保护目标处理（端点上的真实安装存在），避免测试环境或
+// 尚未初始化的目录把覆盖写入放过。
+func axivowCriticalTargetName(name string) bool {
+	switch strings.ToLower(name) {
+	case "axivow-agent", "axivow-agent.exe", "agent.yaml", "config.yaml":
+		return true
+	}
+	return false
 }
 
 func shellTargetTamperReason(t shellTarget, cwd, home string, checkClaude, includeClaudeRoot bool) string {
@@ -310,6 +397,48 @@ func claudeGlobTouchesProtected(rel string) bool {
 	} {
 		if matched, _ := filepath.Match(rel, name); matched {
 			return true
+		}
+	}
+	return false
+}
+
+// shellTargetUnderMods 报告目标（含 glob 的静态前缀）是否落在 Mods 树内。
+func shellTargetUnderMods(t shellTarget, cwd, home string) bool {
+	path := t.path
+	if path == "" {
+		return false
+	}
+	if t.glob {
+		if idx := strings.IndexAny(path, "*?["); idx >= 0 {
+			path = strings.TrimRight(path[:idx], "/\\")
+		}
+	}
+	if path == "" {
+		return false
+	}
+	return underAnyPath(filepath.Clean(path), claudeModsTrees(home, cwd))
+}
+
+// findNameTouchesProtected 检查 find 的 -name/-iname 模式是否会选中 Claude
+// 设置或 Mods 目录，避免 `find ~/.claude -name settings.json -delete` 绕过。
+func findNameTouchesProtected(args []shellWord) bool {
+	for i := 0; i < len(args); i++ {
+		flag := args[i].text
+		if flag != "-name" && flag != "-iname" {
+			continue
+		}
+		if i+1 >= len(args) {
+			return false
+		}
+		pattern := args[i+1].text
+		for _, name := range []string{"settings.json", "settings.local.json", "skills", "axivow-mods"} {
+			candidate, target := pattern, name
+			if flag == "-iname" {
+				candidate, target = strings.ToLower(candidate), strings.ToLower(target)
+			}
+			if matched, _ := filepath.Match(candidate, target); matched {
+				return true
+			}
 		}
 	}
 	return false
@@ -442,10 +571,13 @@ func claudeModsTrees(home, cwd string) []string {
 	return trees
 }
 
-// axivowPackagePath 识别 DSH bundle 等以 @axivow 包名安装的目录。
+// axivowPackagePath 识别 DSH bundle 的安装目录。只匹配 Axivow 实际安装的
+// @axivow/dsh-security 包，避免把其他 @axivow 作用域包（或临时副本）当成自保护
+// 目标。
 func axivowPackagePath(path string) bool {
 	normalized := filepath.ToSlash(path)
-	return strings.Contains(normalized, "/@axivow/") || strings.HasSuffix(normalized, "/@axivow")
+	return strings.Contains(normalized, "/@axivow/dsh-security/") ||
+		strings.HasSuffix(normalized, "/@axivow/dsh-security")
 }
 
 func underAnyPath(path string, roots []string) bool {
@@ -520,12 +652,62 @@ func shellDestructiveTargets(command, cwd string) []shellTarget {
 			if shellHasShortFlag(args, 'i') {
 				add(perlFileOperands(args))
 			}
+		case "dd":
+			for _, w := range args {
+				if strings.HasPrefix(w.text, "of=") && len(w.text) > 3 {
+					add([]shellWord{{text: w.text[3:], dynamic: w.dynamic, glob: w.glob}})
+				}
+			}
+		case "find":
+			if shellHasFlag(args, "-delete") || shellHasFlag(args, "--delete") {
+				var roots []shellWord
+				for _, w := range args {
+					if strings.HasPrefix(w.text, "-") || w.text == "!" || w.text == "(" {
+						break
+					}
+					roots = append(roots, w)
+				}
+				add(roots)
+			}
+		case "ln":
+			if shellHasShortFlag(args, 'f') || shellHasFlag(args, "--force") {
+				operands := shellOperands(args, nil)
+				if len(operands) > 1 {
+					add(operands[len(operands)-1:])
+				}
+			}
 		case "tee", "cp", "install", "rsync":
 			operands := shellOperands(args, nil)
 			if len(operands) > 0 {
 				add(operands[len(operands)-1:])
 			}
 		}
+	}
+	return out
+}
+
+// shellSimpleCommands 返回解析后的简单命令（已跳过前置赋值与 sudo/env 等
+// 包装），每个命令是从命令名开始的词序列（小写）。用于识别 CLI 卸载动作，
+// 避免把 heredoc 正文或引号里的同名字样当作命令。
+func shellSimpleCommands(command string) [][]string {
+	cmds, ok := parseShellCommands(command)
+	if !ok {
+		return nil
+	}
+	var out [][]string
+	for _, cmd := range cmds {
+		if len(cmd.words) == 0 {
+			continue
+		}
+		idx := shellCommandIndex(cmd.words)
+		if idx >= len(cmd.words) {
+			continue
+		}
+		words := make([]string, 0, len(cmd.words)-idx)
+		for _, w := range cmd.words[idx:] {
+			words = append(words, strings.ToLower(w.text))
+		}
+		out = append(out, words)
 	}
 	return out
 }
@@ -970,13 +1152,17 @@ func shellCommandIndex(words []shellWord) int {
 			}
 			break
 		}
+		// timeout 的第一个非 flag 参数是时长，不是要执行的命令。
+		if name == "timeout" && i < len(words) && !strings.HasPrefix(words[i].text, "-") {
+			i++
+		}
 	}
 	return i
 }
 
 func isShellWrapper(name string) bool {
 	switch name {
-	case "sudo", "doas", "env", "nohup", "time", "command", "exec", "builtin", "nice", "stdbuf":
+	case "sudo", "doas", "env", "nohup", "time", "timeout", "command", "exec", "builtin", "nice", "stdbuf":
 		return true
 	}
 	return false
@@ -997,6 +1183,11 @@ func shellWrapperFlagTakesValue(wrapper, flag string) bool {
 	case "nice":
 		switch flag {
 		case "-n", "--adjustment":
+			return true
+		}
+	case "timeout":
+		switch flag {
+		case "-s", "--signal", "-k", "--kill-after":
 			return true
 		}
 	case "stdbuf":
