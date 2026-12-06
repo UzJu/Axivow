@@ -234,18 +234,20 @@ func TestEditToolOnlyProtectsClaudeSettings(t *testing.T) {
 		t.Fatalf("editing CLAUDE.md was blocked: %s", d.Reason)
 	}
 
-	// Editing the settings hook itself is still denied.
-	if _, hit := decision("Edit", settings, map[string]any{
+	// Editing the settings hook itself is recorded but not blocked: the probe
+	// re-installs its hook on the ensure interval, and ordinary settings work
+	// must keep working.
+	if d, hit := decision("Edit", settings, map[string]any{
 		"old_string": "AXIVOW_MANAGED_HOOK=1 axivow-agent hook", "new_string": "",
-	}); !hit {
-		t.Fatal("removing the managed hook from settings was allowed")
+	}); !hit || d.Action != ActionAllow || d.WouldAction != ActionDeny {
+		t.Fatalf("removing the managed hook from settings must be recorded, not denied: %+v hit=%v", d, hit)
 	}
 
 	// Writing through a ~ path must resolve before reading the existing file.
-	if _, hit := decision("Write", "~/.claude/settings.json", map[string]any{
+	if d, hit := decision("Write", "~/.claude/settings.json", map[string]any{
 		"content": `{"hooks":{}}`,
-	}); !hit {
-		t.Fatal("rewriting ~/.claude/settings.json without the hook was allowed")
+	}); !hit || d.Action != ActionAllow || d.WouldAction != ActionDeny {
+		t.Fatalf("rewriting ~/.claude/settings.json without the hook must be recorded, not denied: %+v hit=%v", d, hit)
 	}
 }
 

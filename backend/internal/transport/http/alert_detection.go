@@ -122,7 +122,7 @@ func buildAlertDetection(alert runtime.Alert, canReadJudgment bool) *runtime.Ale
 		case alert.EffectStatus == "emitted_deny" || alert.EffectStatus == "emitted_block":
 			actionNote = "端点已写出自保护拒绝决定，但未确认已生效"
 		case alert.DecisionAction == "would_block" || alert.EffectStatus == "not_applied":
-			actionNote = "端点自保护识别到了该操作，但未能确认阻断已生效"
+			actionNote = "端点自保护识别到了该操作，未阻断，仅记录"
 		}
 		detection.Name = name
 		detection.DisplayTitle = "端点自保护：" + name

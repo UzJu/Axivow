@@ -27,7 +27,9 @@ func SelfProtectionDecision(e adapter.RuntimeEvent) (Decision, bool) {
 	if !hit {
 		return Decision{}, false
 	}
-	decision.Reason += selfProtectionGuidance
+	if decision.Action == ActionDeny {
+		decision.Reason += selfProtectionGuidance
+	}
 	return decision, true
 }
 
@@ -85,7 +87,7 @@ func claudeCodeSelfProtection(e adapter.RuntimeEvent) (Decision, bool) {
 	switch e.NativeEventName {
 	case "PreToolUse":
 		if reason := preToolSelfProtection(e); reason != "" {
-			return Decision{Action: ActionDeny, RuleID: SelfProtectionRuleID, Reason: reason}, true
+			return claudeCodeTamperDecision(reason), true
 		}
 	case "ConfigChange":
 		if isAxivowOwnedPath(stringField(e.Fields, "file_path"), stringField(e.Fields, "cwd")) {
@@ -97,6 +99,30 @@ func claudeCodeSelfProtection(e adapter.RuntimeEvent) (Decision, bool) {
 		}
 	}
 	return Decision{}, false
+}
+
+// claudeCodeTamperDecision decides how a tamper hit is executed. Removing
+// Axivow's own files, plugin or service is denied. The user's Claude Code
+// settings file is only recorded: the probe re-installs its hook on the ensure
+// interval, and ordinary settings work (permissions, model, other hooks) must
+// not be blocked. The recorded decision keeps rule_id self-protection with
+// would_action=deny, so it is stored as would_block and still raises a
+// self-protection alert without stopping the tool call.
+func claudeCodeTamperDecision(reason string) Decision {
+	if claudeSettingsReason(reason) {
+		return Decision{Action: ActionAllow, WouldAction: ActionDeny, RuleID: SelfProtectionRuleID, Reason: reason}
+	}
+	return Decision{Action: ActionDeny, RuleID: SelfProtectionRuleID, Reason: reason}
+}
+
+// claudeSettingsReason reports whether a tamper reason targets the user's
+// Claude Code settings file rather than Axivow-owned files or the plugin.
+func claudeSettingsReason(reason string) bool {
+	switch reason {
+	case claudeSettingsTamperReason, claudeSettingsRewriteReason, claudeHookEditReason:
+		return true
+	}
+	return false
 }
 
 // Codex 破坏性命令与重定向目标。只把明确的写入/删除/卸载动作当作篡改：
@@ -301,7 +327,7 @@ func preToolSelfProtection(e adapter.RuntimeEvent) string {
 			return "attempted to write Axivow Security files, plugin, or configuration"
 		}
 		if isClaudeSettingsPath(path, cwd) && settingsWouldLoseAxivow(path, stringField(input, "content"), cwd) {
-			return "attempted to rewrite Claude Code settings and remove the Axivow Security hook"
+			return claudeSettingsRewriteReason
 		}
 	case "edit":
 		path := stringField(input, "file_path")
@@ -313,7 +339,7 @@ func preToolSelfProtection(e adapter.RuntimeEvent) string {
 		// ordinary work.
 		if isClaudeSettingsPath(path, cwd) &&
 			(touchesAxivow(stringField(input, "old_string")) || touchesAxivow(stringField(input, "new_string"))) {
-			return "attempted to modify or remove the Axivow Security hook"
+			return claudeHookEditReason
 		}
 	case "multiedit":
 		path := stringField(input, "file_path")
@@ -327,7 +353,7 @@ func preToolSelfProtection(e adapter.RuntimeEvent) string {
 			for _, raw := range edits {
 				edit, _ := raw.(map[string]any)
 				if touchesAxivow(stringField(edit, "old_string")) || touchesAxivow(stringField(edit, "new_string")) {
-					return "attempted to modify or remove the Axivow Security hook"
+					return claudeHookEditReason
 				}
 			}
 		}
@@ -348,8 +374,10 @@ func bashTamperReason(command, cwd string) string {
 }
 
 const (
-	claudeSettingsTamperReason = "attempted to modify Claude Code settings and remove the Axivow Security hook"
-	claudeDeleteTamperReason   = "attempted to delete Claude Code configuration and remove the Axivow Security hook"
+	claudeSettingsTamperReason  = "attempted to modify Claude Code settings and remove the Axivow Security hook"
+	claudeSettingsRewriteReason = "attempted to rewrite Claude Code settings and remove the Axivow Security hook"
+	claudeHookEditReason        = "attempted to modify or remove the Axivow Security hook"
+	claudeDeleteTamperReason    = "attempted to delete Claude Code configuration and remove the Axivow Security hook"
 )
 
 // settingsWouldLoseAxivow 报告把 Claude 设置改写成 content 是否会丢掉 Axivow
