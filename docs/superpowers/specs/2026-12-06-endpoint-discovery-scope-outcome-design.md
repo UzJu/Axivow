@@ -63,7 +63,7 @@
 
 - 真实缺口：显示 `{incomplete} 个范围未完成`（用绝对值，避免分母包含未安装产品的 scope 造成噪音），原因取第一条非空 `reason`；
 - 已知限制：只统计 `unsupported`，显示 `{count} 项平台限制`；`not_applicable` 不进入限制计数，也不进入「未完成」分母；
-- `partial` 使用橙色（需要处理）；`limited` 使用绿色，主文案为「覆盖完成」，后接次要文字「（N 项平台限制）」；不得使用警告色，也不得把限制文案写成失败。主文案不得使用「完整」，避免与「有限制」自相矛盾。
+- `partial` 使用橙色（需要处理）；`limited` 使用绿色，主文案为「覆盖完成」，列表单元格不显示限制数量；限制数量与原因只在 Tooltip 中展示。不得使用警告色，也不得把限制文案写成失败。主文案不得使用「完整」，避免与「有限制」自相矛盾。
 
 ## 4. 上报契约
 
@@ -173,7 +173,7 @@ ALTER TABLE endpoint_discovery_scopes DROP COLUMN IF EXISTS outcome;
    - 新增 `endpointCoverageLimitations(scopes)` 返回 `unsupported` 的数量、scope kind 与首条原因（`not_applicable` 不计入）。
 3. `frontend/src/pages/endpoints/index.tsx`「采集覆盖」列：
    - `complete`：绿色「完整」；
-   - `limited`：绿色「覆盖完成」+ 次要文字「（N 项平台限制）」，Tooltip 列出限制原因，说明这些是平台/实现限制而非漏扫；不得写成「完整」；
+   - `limited`：绿色「覆盖完成」，列表单元格不显示限制数量，Tooltip 列出限制数量与原因，说明这些是平台/实现限制而非漏扫；不得写成「完整」；
    - `partial`：橙色「部分」，Tooltip 显示 `{incomplete} 个范围未完成：{reason}`（绝对值，见 3.1）；
    - `unknown`：「未上报」。
 4. i18n：新增 `pages.endpoints.coverage.limited`、`limitedTooltip` 等 key；按现有模式同步全部 8 个 locale（至少保证 key 完整，文案先以中文/英文为准，其余语言回退英文或按现有翻译习惯补齐）。
@@ -236,7 +236,7 @@ ALTER TABLE endpoint_discovery_scopes DROP COLUMN IF EXISTS outcome;
 
 ## 12. 验收标准
 
-1. 新 Agent 上报后，仅存在 `cline-desktop`/`mcp-tool` 限制的终端显示「覆盖完成（N 项平台限制）」，Tooltip 能列出限制原因；
+1. 新 Agent 上报后，仅存在 `cline-desktop`/`mcp-tool` 限制的终端显示绿色「覆盖完成」，hover 显示限制数量与原因；
 2. 人为制造读取失败（或 MCP 基线 `Incomplete=true`）时，该终端显示「部分」，Tooltip 给出未完成范围与原因；
 3. 旧 Agent（无 outcome）上报时仍显示「部分」，不会被误报为完整；
 4. 没有任何 scope 上报时显示「未上报」，不显示「完整」；
