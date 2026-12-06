@@ -225,3 +225,76 @@ func TestConnectRejectsFloodWhenSlowQueueFull(t *testing.T) {
 	}
 	close(rt.release)
 }
+
+// 入库永久挂起（锁等待且不响应取消以外的信号）时，慢路径任务超时必须断流，
+// 让 Agent 重连重放，而不是让未确认窗口一直占满、心跳 ACK 盖住看门狗。
+func TestConnectAbortsHungSlowPath(t *testing.T) {
+	rt := &slowTestStore{started: make(chan struct{}), release: make(chan struct{})}
+	srv, _ := newSlowPathServer(rt)
+	srv.slowJobTimeout = 50 * time.Millisecond
+	stream := &fakeStream{
+		ctx:      authenticatedContext(t, srv, "tok-1"),
+		incoming: []*agentv1.AgentMessage{helloMessage(), eventBatchMessage("e1")},
+	}
+
+	start := time.Now()
+	err := srv.Connect(stream)
+	if err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
+		t.Fatalf("Connect 返回 %v，期望包含 deadline exceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("挂起任务未按超时中断，耗时 %s", elapsed)
+	}
+}
+
+// largeEventBatchMessage 构造单条带指定负载的事件批次，用于验证字节预算。
+func largeEventBatchMessage(payloadBytes int) *agentv1.AgentMessage {
+	return &agentv1.AgentMessage{Body: &agentv1.AgentMessage_Events{Events: &agentv1.RuntimeEventBatch{
+		Events: []*agentv1.RuntimeEvent{{
+			EventId:           "big",
+			Sequence:          1,
+			NativePayloadJson: make([]byte, payloadBytes),
+		}},
+	}}}
+}
+
+// 队列字节预算满时必须在等待上限内断流，而不是按条数继续堆积大快照。
+func TestConnectRejectsSlowQueueOverByteBudget(t *testing.T) {
+	rt := &slowTestStore{started: make(chan struct{}), release: make(chan struct{})}
+	srv, _ := newSlowPathServer(rt)
+	srv.slowQueueBytes = 1 << 20
+	srv.slowEnqueueWait = 20 * time.Millisecond
+	incoming := []*agentv1.AgentMessage{helloMessage()}
+	for i := 0; i < 4; i++ {
+		incoming = append(incoming, largeEventBatchMessage(400<<10))
+	}
+	stream := &fakeStream{ctx: authenticatedContext(t, srv, "tok-1"), incoming: incoming}
+
+	err := srv.Connect(stream)
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("Connect 返回 %v，期望 ResourceExhausted", err)
+	}
+	close(rt.release)
+}
+
+// 单个任务超过字节上限但队列为空时仍应允许，避免超大快照被永久拒绝。
+func TestConnectAllowsSingleOversizedJobWhenQueueEmpty(t *testing.T) {
+	rt := &slowTestStore{started: make(chan struct{}), release: make(chan struct{})}
+	close(rt.release)
+	srv, _ := newSlowPathServer(rt)
+	srv.slowQueueBytes = 1 << 20
+	stream := &fakeStream{
+		ctx:      authenticatedContext(t, srv, "tok-1"),
+		incoming: []*agentv1.AgentMessage{helloMessage(), largeEventBatchMessage(2 << 20)},
+	}
+
+	if err := srv.Connect(stream); err != nil {
+		t.Fatalf("Connect 返回 %v，期望 nil", err)
+	}
+	rt.mu.Lock()
+	got := len(rt.ingested)
+	rt.mu.Unlock()
+	if got != 1 {
+		t.Fatalf("入库事件数 = %d，期望 1", got)
+	}
+}
