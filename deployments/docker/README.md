@@ -6,7 +6,7 @@
 
 | 服务 | 宿主机端口 | 说明 |
 | --- | --- | --- |
-| `web` | `8081` → 容器 `8080` | 控制台入口（NGINX）；本地为明文 HTTP，生产由 CLB/NGINX 终止 TLS |
+| `web` | `80` → 容器 `8080` | 控制台入口（NGINX）；本地为明文 HTTP，生产由 CLB/NGINX 终止 TLS |
 | `api` | `9443` | Agent gRPC（Bearer 令牌认证）；如直接对端点暴露，须在部署边界终止 TLS |
 | `api` | 不发布 `8080` | 管理 API 与 Agent 注册/Skill 上传只经 `web` 的 NGINX 反代 |
 | `postgres` | 不发布 | 仅 Compose 内部网络 `postgres:5432`，不映射宿主机端口（不存在 `5433` 映射）；本地排查用 `docker compose -p axivow exec postgres psql -U axivow` |
@@ -22,7 +22,11 @@ bash scripts/deploy-local.sh
 
 脚本使用 Compose 项目名 `axivow`（可用 `--project` 覆盖），因此命名卷为 `axivow_pgdata`、`axivow_release_uploads` 等；手动执行 `docker compose` 时请显式加 `-p axivow`，否则项目名会取目录名 `docker`，卷和容器名都会不同。
 
-如需同时打包全平台 Agent 制品、让控制台的一键安装命令立即可用：
+默认部署会自动同步仓库根目录 `agent-releases/`（`package-agent.sh` 的默认输出）
+中的最新本地构建，并合并到部署制品目录；部署目录没有任何制品且本机具备 Go 工具链时，
+会从当前源码自动构建全平台制品。因此首次部署后控制台的一键安装命令即可用，无需手动导入。
+
+如需强制从当前源码重新构建全平台 Agent 制品：
 
 ```bash
 bash scripts/deploy-local.sh --with-agent
@@ -68,10 +72,10 @@ cp secrets/postgres-password.example secrets/postgres-password
 openssl genpkey -algorithm ed25519 -out secrets/policy-signing-key.pem
 docker compose -p axivow up -d --build
 # 健康检查走 NGINX 的 /api/ 反代；/healthz 会命中 SPA 回退并返回 200，不能作为探针
-curl -fsS http://localhost:8081/api/v1/health
+curl -fsS http://localhost/api/v1/health
 ```
 
-启动后首次访问 `http://localhost:8081`。全新数据卷使用 `admin / 123456` 登录并强制改密；已有数据卷请使用既有管理员账号，不要直接修改数据库中的密码。
+启动后首次访问 `http://localhost`。全新数据卷使用 `admin / 123456` 登录并强制改密；已有数据卷请使用既有管理员账号，不要直接修改数据库中的密码。
 
 > 本地 Compose 只提供明文 HTTP；`backend.yaml` 的 `session.cookies_secure` 因此为 `false`。生产必须启用 TLS（NGINX 或前端 CLB 终止）并改回 `true`，否则会话 Cookie 会以明文传输。
 
@@ -109,13 +113,14 @@ irm https://<control-plane>/api/v1/install/agent.ps1 | iex
 
 ### 发布 Agent 制品
 
-一键部署只负责控制面；安装 Agent 需要部署已经发布该平台的制品。三种方式任选：
+一键部署默认会自动同步最新 Agent 制品（本机 `agent-releases/` 的构建；没有制品时自动构建）。也可显式选择：
 
-1. **随部署构建**（需要 Go 工具链）：`deploy-local.sh --with-agent` 构建全部五个目标平台。
-2. **导入发布包**：`scripts/package-agent-bundle.sh <version>` 生成
+1. **默认自动同步**：`deploy-local.sh` 会导入仓库根目录 `agent-releases/` 的最新构建并合并索引；若目录为空且本机有 Go 工具链，则自动构建全部五个目标平台。
+2. **随部署构建**（需要 Go 工具链）：`deploy-local.sh --with-agent` 强制重新构建全部五个目标平台。
+3. **导入发布包**：`scripts/package-agent-bundle.sh <version>` 生成
    `axivow-agent-releases-<version>.tar.gz`（`release-index.yaml` + 全部制品）与
    `.sha256`；部署时用 `--agent-bundle` 导入，脚本会校验包完整性和每个制品的哈希。
-3. **控制台上传**：platform_admin 在「资产与端点 → 端点 → 注册并安装 Agent」点击
+4. **控制台上传**：platform_admin 在「资产与端点 → 端点 → 注册并安装 Agent」点击
    “上传发布包”。服务端校验包结构、每个制品的 SHA-256（部署配置发布公钥时还验签），
    全部通过后才原子写入可写卷 `release_uploads`；同一 version/os/arch 覆盖只读目录
    中的条目，无需重启。上传上限 512 MiB。
@@ -136,16 +141,16 @@ irm https://<control-plane>/api/v1/install/agent.ps1 | iex
 
 ```text
 浏览器 / Agent
-  ├─ 443  → CLB HTTPS 监听（证书在 CLB）→ ECS:8081（web）
+  ├─ 443  → CLB HTTPS 监听（证书在 CLB）→ ECS:80（web）
   ├─ 80   → CLB 重定向到 443（或用于证书签发验证）
   └─ 9443 → CLB TCP 监听（透传）        → ECS:9443（api gRPC，TLS 由后端终止）
 ```
 
 关键配置：
 
-- **安全组**：ECS 只允许 CLB 访问 `8081` 和 `9443`，不要直接对公网暴露。
+- **安全组**：ECS 只允许 CLB 访问 `80` 和 `9443`，不要直接对公网暴露。
 - **协议透传**：web 的 NGINX 会把 CLB 带来的 `X-Forwarded-Proto` 透传给后端；
-  后端据此生成 `https://<域名>` 的安装命令。不要把 ECS 的 8081 直接开放给公网，
+  后端据此生成 `https://<域名>` 的安装命令。不要把 ECS 的 80 直接开放给公网，
   否则客户端可以伪造该头。
 - **gRPC**：首版建议 CLB 用 TCP 监听透传 9443，后端启用：
 
@@ -187,7 +192,7 @@ curl -fsSL http://<控制台地址>/api/v1/install/agent.sh | sudo sh -s -- --in
 - `postgres` 是第三方组件，使用其原生 `POSTGRES_PASSWORD_FILE` 引导（读同一 secret 文件）。
 - 真实 secret 文件不入库；仓库只提交 `*.example`。
 - `secrets/` 以只读方式挂载：`secrets/policy-signing-key.pem`（ed25519 私钥 PEM）必须在首次启动前预置，进程无法在只读目录中自动生成；缺失会导致 API 启动失败。
-- 端口边界：`web` 发布 8081；`api` 的 8080 只在内网由 NGINX 反代（管理 API、Agent 注册与 Skill 上传同源）；`api` 发布 9443 作为 Agent gRPC 入口，使用每 Agent Bearer 令牌认证。如 9443 直接对端点暴露，须由部署边界终止 TLS。
+- 端口边界：`web` 发布 80；`api` 的 8080 只在内网由 NGINX 反代（管理 API、Agent 注册与 Skill 上传同源）；`api` 发布 9443 作为 Agent gRPC 入口，使用每 Agent Bearer 令牌认证。如 9443 直接对端点暴露，须由部署边界终止 TLS。
 
 ## Gateway（可选，独立 compose 文件）
 
@@ -230,7 +235,7 @@ docker compose -p axivow -f deployments/docker/compose.yaml -f deployments/docke
 
 ## 说明
 
-- 本地 Compose 只提供明文 HTTP（控制台 `http://localhost:8081`，可选网关 `http://localhost:8443`）；生产必须启用 TLS 并在 `backend.yaml` 中恢复 `session.cookies_secure: true`。
+- 本地 Compose 只提供明文 HTTP（控制台 `http://localhost`，可选网关 `http://localhost:8443`）；生产必须启用 TLS 并在 `backend.yaml` 中恢复 `session.cookies_secure: true`。
 - 生产部署的 TLS 终止、镜像 digest 锁定、备份/升级/回滚与迁移，按 `docs/architecture/deployment.md` 在发布前完成。
 - 端点 Agent 是原生安装程序（macOS/Windows/Linux），不在容器内运行。
 - Gateway 是可选能力，使用独立的 `compose.gateway.yaml`；默认 Control Plane 不依赖它。

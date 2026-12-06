@@ -9,6 +9,7 @@ COMPOSE_FILE="$ROOT/deployments/docker/compose.yaml"
 GATEWAY_FILE="$ROOT/deployments/docker/compose.gateway.yaml"
 
 PROJECT="axivow"
+WEB_PORT=80
 FILE=""
 CONFIRM=0
 
@@ -65,7 +66,7 @@ compose exec -T postgres pg_restore \
 say "重新启动服务"
 compose up -d
 for i in $(seq 1 60); do
-  if curl -fsS -o /dev/null "http://localhost:8081/api/v1/health" 2>/dev/null; then
+  if curl -fsS -o /dev/null "http://localhost:${WEB_PORT}/api/v1/health" 2>/dev/null; then
     say "恢复完成，API 健康检查通过"
     exit 0
   fi

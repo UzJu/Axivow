@@ -97,11 +97,11 @@ bash scripts/deploy-local.sh        # 或 make deploy-local
 2. 构建并启动 `web`、`api`、`worker`、`postgres`；
 3. 等待 API 健康检查通过后输出控制台地址。
 
-启动后访问 **http://localhost:8081**。全新数据卷首次登录使用 `admin / 123456`，登录后强制修改密码；已有数据卷请使用既有管理员账号。
+启动后访问 **http://localhost**（80 端口）。全新数据卷首次登录使用 `admin / 123456`，登录后强制修改密码；已有数据卷请使用既有管理员账号。
 
 | 服务 | 宿主机端口 | 说明 |
 | --- | --- | --- |
-| `web` | `8081` → 容器 `8080` | 控制台入口（NGINX），管理 API 同源反代 |
+| `web` | `80` → 容器 `8080` | 控制台入口（NGINX），管理 API 同源反代 |
 | `api` | `9443` | Agent gRPC（每 Agent Bearer 令牌认证） |
 | `postgres` | 不发布 | 仅 Compose 内部网络可用 |
 | `gateway`（可选） | `8443` | 叠加 `compose.gateway.yaml` 时存在 |
@@ -112,7 +112,7 @@ bash scripts/deploy-local.sh        # 或 make deploy-local
 bash scripts/deploy-local.sh --down
 ```
 
-脚本还支持 `--project NAME`、`--with-agent`（构建全平台 Agent 制品）、`--agent-bundle PATH`（导入已构建的发布包）、`--agent-version VER`，完整说明见 [deployments/docker/README.md](deployments/docker/README.md)。
+脚本默认会自动同步仓库根目录 `agent-releases/` 的最新本地构建（没有制品时自动构建）；还支持 `--project NAME`、`--with-agent`（强制从源码构建全平台 Agent 制品）、`--agent-bundle PATH`（导入已构建的发布包）、`--agent-version VER`，完整说明见 [deployments/docker/README.md](deployments/docker/README.md)。
 
 > 默认 Compose 为明文 HTTP/gRPC，只适合本机或受控内网。对外暴露前必须启用 TLS，并将 `deployments/docker/backend.yaml` 的 `session.cookies_secure` 改为 `true`。
 
@@ -121,10 +121,10 @@ bash scripts/deploy-local.sh --down
 控制台「资产与端点 → 端点 → 注册并安装 Agent」会生成一次性注册码并显示安装命令：
 
 ```bash
-curl -fsSL http://localhost:8081/api/v1/install/agent.sh | sudo sh
+curl -fsSL http://localhost/api/v1/install/agent.sh | sudo sh
 ```
 
-安装前需要控制面已发布该平台的 Agent 制品，三种方式任选：`deploy-local.sh --with-agent`、`--agent-bundle` 导入发布包，或在控制台上传发布包。制品是公开只读资源，注册码只从终端读取，不进入 URL、环境变量或命令行参数。
+默认一键部署会自动同步最新 Agent 制品（本机 `agent-releases/` 的构建；没有任何制品时自动构建），安装命令直接可用。也可用 `deploy-local.sh --with-agent` 强制重建、`--agent-bundle` 导入发布包，或在控制台上传发布包。制品是公开只读资源，注册码只从终端读取，不进入 URL、环境变量或命令行参数。
 
 ### 本地开发
 
@@ -141,8 +141,8 @@ go run ./backend/cmd/axivow-backend --config configs/backend.yaml
 
 ## 部署
 
-- **本地 / 受控内网**：使用上文一键脚本，控制台 `http://localhost:8081`。
-- **生产**：推荐域名 → CLB/反向代理（HTTPS 终止）→ `web:8081`，Agent gRPC `9443` 使用 TCP 透传并由后端 `grpc_tls` 终止 TLS。安全组只允许负载均衡访问 `8081`/`9443`；NGINX 会透传 `X-Forwarded-Proto`，安装命令据此生成 `https://<域名>`。
+- **本地 / 受控内网**：使用上文一键脚本，控制台 `http://localhost`。
+- **生产**：推荐域名 → CLB/反向代理（HTTPS 终止）→ `web:80`，Agent gRPC `9443` 使用 TCP 透传并由后端 `grpc_tls` 终止 TLS。安全组只允许负载均衡访问 `80`/`9443`；NGINX 会透传 `X-Forwarded-Proto`，安装命令据此生成 `https://<域名>`。
 - **Linux secret 权限**：API/Worker 以 distroless nonroot（uid `65532`）运行，bind mount 的 secret 需 `chown -R 65532:65532 deployments/docker/secrets`。
 - **可选 Gateway**：`bash scripts/deploy-local.sh --with-gateway` 会生成 `gateway-control-token`、导出 `bundle.pub` 并随 Control Plane 一起启动 Gateway。手动叠加时：
 
@@ -230,7 +230,7 @@ Axivow/
 ## 安全说明
 
 - Axivow 自有服务只读取严格校验的 YAML 配置，不使用环境变量、`.env` 或 Compose `environment:` 注入业务配置；真实 secret 文件不入库。
-- 不要将 `8081`、`9443` 直接暴露到公网：`8081` 可被绕过协议校验伪造 `X-Forwarded-Proto`，`9443` 明文部署需在边界终止 TLS。
+- 不要将 `80`、`9443` 直接暴露到公网：`80` 可被绕过协议校验伪造 `X-Forwarded-Proto`，`9443` 明文部署需在边界终止 TLS。
 - Agent/Probe 无法观察的字段标记为未知或覆盖缺口；策略下发成功、Gateway 确认与端点实际执行分别记录，不得把观察结果表述为阻断成功。
 - Skill、Prompt、Agent 名称、工具参数与事件正文均视为不可信内容；不可信代码只在具备隔离、资源限制与清理机制的沙箱中执行。
 
@@ -239,7 +239,7 @@ Axivow/
 <details>
 <summary><b>启动时提示端口被占用</b></summary>
 
-`deploy-local.sh` 会在构建前检查 `8081` 与 `9443`。先停止占用端口的容器；如果占用者是另一个 Compose 项目，可用 `--project NAME` 指定独立项目名。
+`deploy-local.sh` 会在构建前检查 `80` 与 `9443`。先停止占用端口的容器；如果占用者是另一个 Compose 项目，可用 `--project NAME` 指定独立项目名。
 
 </details>
 
@@ -253,7 +253,7 @@ Axivow/
 <details>
 <summary><b>控制台提示“尚未发布 Agent 制品”</b></summary>
 
-一键部署只负责控制面。重新执行 `bash scripts/deploy-local.sh --with-agent` 构建全平台制品，或用 `--agent-bundle PATH` 导入发布包，也可以在控制台“上传发布包”；同一 version/os/arch 的制品会覆盖旧条目。
+重新执行 `bash scripts/deploy-local.sh` 会默认自动同步仓库根目录 `agent-releases/` 的最新构建；`--with-agent` 强制从源码重建全平台制品，`--agent-bundle PATH` 导入发布包，也可以在控制台“上传发布包”；同一 version/os/arch 的制品会覆盖旧条目。
 
 </details>
 
@@ -272,7 +272,7 @@ sudo chmod 600 deployments/docker/secrets/postgres-password deployments/docker/s
 <details>
 <summary><b>部署脚本显示完成后如何确认服务状态</b></summary>
 
-脚本通过 `http://localhost:8081/api/v1/health` 等待 API 就绪，并在结束前检查 `api`、`worker`、`web`、`postgres` 四个容器均处于 running；任一服务反复重启会直接报错并提示查看日志。健康端点只表示 API 进程存活，数据库与 Agent 链路仍需按部署文档验收。日常排查使用 `docker compose -p axivow ps` 与 `docker compose -p axivow logs -f api worker`。
+脚本通过 `http://localhost/api/v1/health` 等待 API 就绪，并在结束前检查 `api`、`worker`、`web`、`postgres` 四个容器均处于 running；任一服务反复重启会直接报错并提示查看日志。健康端点只表示 API 进程存活，数据库与 Agent 链路仍需按部署文档验收。日常排查使用 `docker compose -p axivow ps` 与 `docker compose -p axivow logs -f api worker`。
 
 </details>
 

@@ -148,7 +148,7 @@ Axivow/
 
 - 实现状态概览见根 [`README.md`](README.md) 的当前状态段与各模块 README；逐项能力以代码、测试和实机记录为准：Agent 见 [`agent/README.md`](agent/README.md)，Backend 见 [`backend/README.md`](backend/README.md)，Console 见 [`frontend/README.md`](frontend/README.md)；本文件不维护逐项实现状态。
 - 本地命令：`make build-agent`、`make build-backend`、`make build-worker`；前端依赖安装用 `make frontend-install`（即 `cd frontend && npm ci`），开发运行 `cd frontend && npm run dev` 与 `npm run build`；`npm start` 会启用 Pro mock，联调真实 Backend 用 `npm run dev`。`make build` 会构建上述 Go 程序及前端（前端构建前需先运行 `make frontend-install`）。
-- 本地固定端口：Backend HTTP `8080`、Agent gRPC `9444`、控制台 `8000`。所有本地配置和启动命令必须使用这三个端口；端口被占用时先停止旧进程，不要改端口另起实例（端点探针按固定地址连接，改端口会直接掉线）。例外：`make deploy-local` 启动的 Docker Compose 使用 web `8081`、api HTTP `8080`（容器内，经 NGINX 反代）、api gRPC `9443`，见 `deployments/docker/compose.yaml` 与 `deployments/docker/README.md`。
+- 本地固定端口：Backend HTTP `8080`、Agent gRPC `9444`、控制台 `8000`。所有本地配置和启动命令必须使用这三个端口；端口被占用时先停止旧进程，不要改端口另起实例（端点探针按固定地址连接，改端口会直接掉线）。例外：`make deploy-local` 启动的 Docker Compose 使用 web `80`、api HTTP `8080`（容器内，经 NGINX 反代）、api gRPC `9443`，见 `deployments/docker/compose.yaml` 与 `deployments/docker/README.md`。
 - 安装前端依赖需 Node.js ≥ 22 与 npm；在 `frontend/` 使用 `npm ci` 按已提交的 `package-lock.json` 安装；不提交构建产物或 `node_modules`。
 - 新增模块前先确认接口和依赖方向；已有占位或部分实现应随真实实现替换或扩展，不要把部分实现误报成完整产品能力。
 - 部署以 `docs/architecture/deployment.md` 和 `deployments/docker/` 为准：Docker Engine + Compose v2，当前 Compose 含 web/api/worker/postgres，Gateway 为可选 `compose.gateway.yaml`；端点 Agent 为原生安装包；不可信评测使用独立 gVisor runner（不在 Compose 内）。`make deploy-local` 可本地拉起 Control Plane。
