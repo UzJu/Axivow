@@ -144,8 +144,10 @@ axivow-agent install --config ~/.axivow/agent.yaml \
 3. 触发 DLP 检测（例如在 Prompt 中输入测试密钥形态字符串）。**预期**：Claude Code
    行为不变；上报事件中的命中字段已脱敏，并带 `_axivow_dlp` 命中元数据；本地规则
    不产生 `would_block` 决定。
-4. **自保护拦截**：让 Claude 尝试修改 Axivow 的 Hook、插件、服务或配置。预期
-   `PreToolUse` 被 `self-protection` 拒绝，与策略 mode 无关；其他事件不声称可阻断。
+4. **自保护拦截**：让 Claude 尝试修改或删除 Axivow 自有文件、Mods 插件或服务，
+   预期 `PreToolUse` 被 `self-protection` 拒绝，与策略 mode 无关；其他事件不声称
+   可阻断。改写或删除 `~/.claude/settings.json` / `settings.local.json` 只记录
+   `would_block`（告警可见但不阻断），探针会按 ensure 周期补回 Hook。
 5. **AI 研判拦截**（仅在已配置语义检测与模型时）：非 shadow、`effective_action=block`
    且 `enforceable` 的结论可在同步控制点拒绝；shadow 结论只记录，不阻断。未配置时
    明确记录该项未执行。

@@ -43,7 +43,7 @@ func TestSelfProtectionAlertDetectionIsDeterministic(t *testing.T) {
 	wouldBlock.DecisionAction = "would_block"
 	wouldBlock.EffectStatus = "not_applied"
 	unconfirmed := buildAlertDetection(wouldBlock, false)
-	if !strings.Contains(unconfirmed.Explanation, "未能确认阻断已生效") {
+	if !strings.Contains(unconfirmed.Explanation, "未阻断，仅记录") {
 		t.Fatalf("would_block explanation=%q", unconfirmed.Explanation)
 	}
 }
