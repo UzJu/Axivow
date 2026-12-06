@@ -970,17 +970,35 @@ export function groupCoverageCount(group: AgentGroup): number {
   return group.summary?.coverage_count ?? group.coverage.length;
 }
 
-export type EndpointCoverageState = 'complete' | 'partial' | 'unknown';
+export type EndpointCoverageState = 'complete' | 'limited' | 'partial' | 'unknown';
+
+/** Per-scope status used by the detail matrix and endpoint aggregation. */
+export type ScopeOutcomeState =
+  | 'complete'
+  | 'partial'
+  | 'unsupported'
+  | 'not_applicable';
 
 /**
- * Coverage of one endpoint's last scan. No scopes means the agent never
- * reported scan coverage — that is "unknown", never "complete".
+ * Resolves one scope's status. Known limitations are honoured even when the
+ * agent also reported complete=false; missing outcome falls back to complete,
+ * so old agents keep the conservative "incomplete means gap" behaviour.
  */
+export function scopeOutcomeState(scope: DiscoveryScope): ScopeOutcomeState {
+  if (scope.outcome === 'unsupported') return 'unsupported';
+  if (scope.outcome === 'not_applicable') return 'not_applicable';
+  if (scope.outcome === 'partial' || !scope.complete) return 'partial';
+  return 'complete';
+}
+
 export function endpointCoverageState(
   scopes: DiscoveryScope[] | undefined,
 ): EndpointCoverageState {
   if (!scopes || scopes.length === 0) return 'unknown';
-  return scopes.some((scope) => !scope.complete) ? 'partial' : 'complete';
+  const states = scopes.map(scopeOutcomeState);
+  if (states.includes('partial')) return 'partial';
+  if (states.includes('unsupported')) return 'limited';
+  return 'complete';
 }
 
 export type EndpointCoverageOverview = {
@@ -998,20 +1016,39 @@ export function endpointCoverageOverview(
   scopes: DiscoveryScope[] | undefined,
 ): EndpointCoverageOverview {
   const all = scopes ?? [];
-  const incompleteScopes = all.filter((scope) => !scope.complete);
+  const gaps = all.filter((scope) => scopeOutcomeState(scope) === 'partial');
   const firstReason =
-    incompleteScopes
+    gaps
       .map((scope) => scope.reason?.trim())
       .find((reason): reason is string => Boolean(reason)) ||
     getIntl().formatMessage({
       id: 'component.aiInventory.coverage.noReason',
       defaultMessage: '未报告原因',
     });
-  return {
-    incomplete: incompleteScopes.length,
-    total: all.length,
-    firstReason,
-  };
+  return { incomplete: gaps.length, total: all.length, firstReason };
+}
+
+export type EndpointCoverageLimitations = {
+  count: number;
+  firstReason: string;
+};
+
+/** Counts platform limitations. not_applicable scopes are not limitations. */
+export function endpointCoverageLimitations(
+  scopes: DiscoveryScope[] | undefined,
+): EndpointCoverageLimitations {
+  const limits = (scopes ?? []).filter(
+    (scope) => scopeOutcomeState(scope) === 'unsupported',
+  );
+  const firstReason =
+    limits
+      .map((scope) => scope.reason?.trim())
+      .find((reason): reason is string => Boolean(reason)) ||
+    getIntl().formatMessage({
+      id: 'component.aiInventory.coverage.noReason',
+      defaultMessage: '未报告原因',
+    });
+  return { count: limits.length, firstReason };
 }
 
 export type CatalogEndpoint = {

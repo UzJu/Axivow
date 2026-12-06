@@ -101,6 +101,7 @@ export type DiscoveryScope = {
   asset_count: number;
   reason: string;
   observed_at: string;
+  outcome?: 'complete' | 'partial' | 'unsupported' | 'not_applicable';
 };
 
 export type EndpointInventory = {
