@@ -43,10 +43,18 @@ AI agents are taking over development and operations, but agents, skills, MCP, a
 </tr>
 <tr>
 <td align="center"><img src="docs/product/screenshots/2026-12/08-runtime-sessions.jpg" alt="Runtime session replay" width="420"><br>Runtime session replay</td>
-<td align="center"><img src="docs/product/screenshots/2026-12/13-detection-skills.jpg" alt="Skill security detection" width="420"><br>Skill security detection</td>
+<td align="center"><img src="docs/product/screenshots/2026-12/09-runtime-alerts.jpg" alt="Runtime alerts" width="420"><br>Runtime alerts</td>
 </tr>
 <tr>
+<td align="center"><img src="docs/product/screenshots/2026-12/18-protection-sensitive-data.jpg" alt="Sensitive-data protection" width="420"><br>Sensitive-data protection</td>
 <td align="center"><img src="docs/product/screenshots/2026-12/19-protection-runtime.jpg" alt="Runtime AI triage" width="420"><br>Runtime AI triage</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/product/screenshots/2026-12/10b-data-event-evidence.jpg" alt="Sensitive-data events" width="420"><br>Sensitive-data events</td>
+<td align="center"><img src="docs/product/screenshots/2026-12/14-detection-mcp.jpg" alt="MCP security detection" width="420"><br>MCP security detection</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/product/screenshots/2026-12/13-detection-skills.jpg" alt="Skill security detection" width="420"><br>Skill security detection</td>
 <td align="center"><img src="docs/product/screenshots/2026-12/21-gateway-apps.jpg" alt="AI Gateway" width="420"><br>AI Security Gateway</td>
 </tr>
 </table>
