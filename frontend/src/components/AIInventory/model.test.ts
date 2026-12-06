@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { EndpointAsset } from '@/pages/endpoints/service';
 import {
+  endpointCoverageLimitations,
   endpointCoverageOverview,
   endpointCoverageState,
   groupAgents,
@@ -258,5 +259,80 @@ describe('endpoint coverage state', () => {
       total: 0,
       firstReason: '未报告原因',
     });
+  });
+
+  it('is limited when only unsupported scopes remain', () => {
+    expect(
+      endpointCoverageState([
+        {
+          agent_product: 'cline', scope_key: 'cline-desktop', kind: 'install',
+          path: '', complete: false, asset_count: 0, reason: 'platform',
+          observed_at: '', outcome: 'unsupported',
+        },
+        {
+          agent_product: 'claude-code', scope_key: 'home:/a', kind: 'home',
+          path: '/a', complete: true, asset_count: 2, reason: '',
+          observed_at: '', outcome: 'complete',
+        },
+      ]),
+    ).toBe('limited');
+  });
+
+  it('ignores not_applicable scopes', () => {
+    expect(
+      endpointCoverageState([
+        {
+          agent_product: 'cline', scope_key: 'cline-documents', kind: 'activity',
+          path: '', complete: false, asset_count: 0, reason: 'not installed',
+          observed_at: '', outcome: 'not_applicable',
+        },
+      ]),
+    ).toBe('complete');
+  });
+
+  it('prefers a real gap over limitations', () => {
+    expect(
+      endpointCoverageState([
+        {
+          agent_product: 'cline', scope_key: 'cline-desktop', kind: 'install',
+          path: '', complete: false, asset_count: 0, reason: 'platform',
+          observed_at: '', outcome: 'unsupported',
+        },
+        {
+          agent_product: 'cline', scope_key: 'cline-documents', kind: 'activity',
+          path: '', complete: false, asset_count: 0, reason: 'documents unknown',
+          observed_at: '', outcome: 'partial',
+        },
+      ]),
+    ).toBe('partial');
+  });
+
+  it('treats outcome=complete with complete=false as a gap', () => {
+    expect(
+      endpointCoverageState([
+        {
+          agent_product: 'x', scope_key: 'home:/a', kind: 'home',
+          path: '/a', complete: false, asset_count: 0, reason: '',
+          observed_at: '', outcome: 'complete',
+        },
+      ]),
+    ).toBe('partial');
+  });
+
+  it('counts only unsupported scopes as limitations', () => {
+    const result = endpointCoverageLimitations([
+      {
+        agent_product: 'cline', scope_key: 'cline-desktop', kind: 'install',
+        path: '', complete: false, asset_count: 0, reason: 'platform',
+        observed_at: '', outcome: 'unsupported',
+      },
+      {
+        agent_product: 'cline', scope_key: 'cline-documents', kind: 'activity',
+        path: '', complete: false, asset_count: 0, reason: 'not installed',
+        observed_at: '', outcome: 'not_applicable',
+      },
+    ]);
+    expect(result.count).toBe(1);
+    expect(result.firstReason).toBe('platform');
   });
 });
