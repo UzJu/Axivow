@@ -225,6 +225,27 @@ func TestIngestModsToolCallStructuredArgs(t *testing.T) {
 	}
 }
 
+// TestIngestModsToolCallLiftsNativeToolID 确认普通 tool.call 也把载荷中的
+// tool_use_id 提升为事件级原生工具 ID：后端据此合并 Hook/Mods 的同一次调用，
+// 不必依赖敏感正文读取。
+func TestIngestModsToolCallLiftsNativeToolID(t *testing.T) {
+	a, spool := newModsTestApp(t)
+	a.ingestModsEvent("tool.call", modsBody(t, "tool.call", "session-1", map[string]any{
+		"tool": "Read", "tool_use_id": "call_01ABC", "file_path": "/tmp/a",
+	}))
+	records := readModsRecords(t, spool)
+	if len(records) != 1 {
+		t.Fatalf("事件数 = %d", len(records))
+	}
+	record := records[0]
+	if record.NativeEventName != "ModsToolCall" {
+		t.Fatalf("事件名 = %q", record.NativeEventName)
+	}
+	if record.NativeToolID != "call_01ABC" {
+		t.Fatalf("NativeToolID = %q，期望 call_01ABC", record.NativeToolID)
+	}
+}
+
 func TestIngestModsTurnAgentPromptUsageFields(t *testing.T) {
 	cases := []struct {
 		event      string
