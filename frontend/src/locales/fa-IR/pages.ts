@@ -5,7 +5,8 @@ export default {
   'component.aiInventory.scope.limited': 'limitations',
   'component.aiInventory.scopeStatus.notApplicable': 'Not applicable',
   'component.aiInventory.scopeStatus.unsupported': 'Unsupported',
-  'pages.endpoints.coverage.limitedSuffix': ' ({count} limitations)',
+  'pages.endpoints.coverage.limited': 'Coverage complete',
+  'pages.endpoints.coverage.limitedSuffix': ' ({count} platform limitations)',
   'pages.endpoints.coverage.limitedTooltip':
     '{count} platform limitations, not missed scans: {reason}',
   'pages.endpoints.coverage.partialTooltip':
