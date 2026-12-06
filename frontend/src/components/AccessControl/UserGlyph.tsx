@@ -1,18 +1,16 @@
 import type { CSSProperties } from 'react';
 import { roleAccent } from './roleMeta';
-import { userIconSrc } from './userIcon';
 
 type Props = {
-  seed: string;
   role?: string;
   size?: number;
   className?: string;
 };
 
 /**
- * 账号头像：本地服务图标 + 角色色浅底。图标是装饰性的，名字始终在旁展示。
+ * 账号头像：默认使用 Axivow 标志 + 角色色浅底。图标是装饰性的，名字始终在旁展示。
  */
-export function UserGlyph({ seed, role, size = 34, className }: Props) {
+export function UserGlyph({ role, size = 34, className }: Props) {
   return (
     <span
       className={`access-avatar ${className ?? ''}`}
@@ -25,7 +23,7 @@ export function UserGlyph({ seed, role, size = 34, className }: Props) {
         } as CSSProperties
       }
     >
-      <img src={userIconSrc(seed)} alt="" loading="lazy" />
+      <img src="/logo-mark.webp" alt="" loading="lazy" />
     </span>
   );
 }

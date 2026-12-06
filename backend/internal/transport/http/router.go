@@ -23,9 +23,11 @@ import (
 // Options carries the dependencies and bounded session/auth parameters the
 // HTTP layer needs. The app package maps config.Config into it.
 type Options struct {
-	SandboxConfigured bool
-	ModelManager      *modelprovider.Manager
-	Models            *modelprovider.Service
+	SandboxConfigured  bool
+	Sandboxes          SandboxAPI
+	SandboxRuncEnabled bool
+	ModelManager       *modelprovider.Manager
+	Models             *modelprovider.Service
 	// ModelTests persists the latest reachability result per profile.
 	ModelTests  ModelTestStore
 	Logger      *slog.Logger
@@ -100,10 +102,12 @@ type Options struct {
 }
 
 type server struct {
-	sandboxConfigured bool
-	modelManager      *modelprovider.Manager
-	models            *modelprovider.Service
-	modelTests        ModelTestStore
+	sandboxConfigured  bool
+	sandboxes          SandboxAPI
+	sandboxRuncEnabled bool
+	modelManager       *modelprovider.Manager
+	models             *modelprovider.Service
+	modelTests         ModelTestStore
 	// modelTestCancels maps an in-flight profile test to its cancel function so
 	// the console can stop work that a disconnected client cannot cancel
 	// through a reverse proxy.
@@ -216,6 +220,8 @@ func NewRouter(opts Options) http.Handler {
 	}
 	s := &server{
 		sandboxConfigured:          opts.SandboxConfigured,
+		sandboxes:                  opts.Sandboxes,
+		sandboxRuncEnabled:         opts.SandboxRuncEnabled,
 		modelManager:               opts.ModelManager,
 		models:                     opts.Models,
 		modelTests:                 opts.ModelTests,
@@ -525,6 +531,29 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/findings", s.wrap(s.handleListFindings, identity.PermFindingsRead))
 	mux.Handle("GET /api/v1/findings/{id}/trace", s.wrap(s.handleGetFindingTrace, identity.PermFindingsRead))
 	mux.Handle("PATCH /api/v1/findings/{id}", s.wrap(s.handleTriageFinding, identity.PermFindingsTriage))
+
+	// General sandbox runtime. Every handler re-checks organization ownership
+	// through the Manager; the console never decides access locally.
+	mux.Handle("GET /api/v1/sandboxes", s.wrap(s.handleListSandboxes, identity.PermSandboxesRead))
+	mux.Handle("POST /api/v1/sandboxes", s.wrap(s.handleCreateSandbox, identity.PermSandboxesManage))
+	mux.Handle("GET /api/v1/sandboxes/runtime-options", s.wrap(s.handleSandboxRuntimeOptions, identity.PermSandboxesRead))
+	mux.Handle("GET /api/v1/sandboxes/{id}", s.wrap(s.handleGetSandbox, identity.PermSandboxesRead))
+	mux.Handle("DELETE /api/v1/sandboxes/{id}", s.wrap(s.handleDeleteSandbox, identity.PermSandboxesManage))
+	mux.Handle("POST /api/v1/sandboxes/{id}/exec", s.wrap(s.handleSandboxExec, identity.PermSandboxesExec))
+	mux.Handle("POST /api/v1/sandboxes/{id}/stop", s.wrap(s.handleStopSandbox, identity.PermSandboxesManage))
+	mux.Handle("POST /api/v1/sandboxes/{id}/start", s.wrap(s.handleStartSandbox, identity.PermSandboxesManage))
+	mux.Handle("GET /api/v1/sandboxes/{id}/executions", s.wrap(s.handleSandboxExecutions, identity.PermSandboxesRead))
+	mux.Handle("GET /api/v1/sandboxes/{id}/events", s.wrap(s.handleSandboxEvents, identity.PermSandboxesRead))
+	mux.Handle("GET /api/v1/sandboxes/{id}/logs", s.wrap(s.handleSandboxLogs, identity.PermSandboxesRead))
+	mux.Handle("GET /api/v1/sandboxes/{id}/network-events", s.wrap(s.handleSandboxNetworkEvents, identity.PermSandboxesRead))
+	mux.Handle("GET /api/v1/sandboxes/{id}/files", s.wrap(s.handleSandboxFiles, identity.PermSandboxesRead))
+	mux.Handle("GET /api/v1/sandboxes/{id}/files/content", s.wrap(s.handleReadSandboxFile, identity.PermSandboxesRead))
+	mux.Handle("PUT /api/v1/sandboxes/{id}/files/content", s.wrap(s.handleWriteSandboxFile, identity.PermSandboxesManage))
+	mux.Handle("GET /api/v1/sandbox-workers", s.wrap(s.handleSandboxWorkers, identity.PermSandboxWorkersRead))
+	mux.Handle("GET /api/v1/sandbox-egress-policies", s.wrap(s.handleListSandboxEgressPolicies, identity.PermSandboxesRead))
+	mux.Handle("POST /api/v1/sandbox-egress-policies", s.wrap(s.handleCreateSandboxEgressPolicy, identity.PermSandboxesManage))
+	mux.Handle("PUT /api/v1/sandbox-egress-policies/{id}", s.wrap(s.handleUpdateSandboxEgressPolicy, identity.PermSandboxesManage))
+	mux.Handle("DELETE /api/v1/sandbox-egress-policies/{id}", s.wrap(s.handleDeleteSandboxEgressPolicy, identity.PermSandboxesManage))
 
 	// Organization-level automatic and sandbox assessment settings.
 	mux.Handle("GET /api/v1/skill-assessment-settings", s.wrap(s.handleGetSkillAssessmentSettings, identity.PermFindingsRead))

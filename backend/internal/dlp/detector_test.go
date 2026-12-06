@@ -15,7 +15,6 @@ func TestBuiltinDetectors(t *testing.T) {
 		"secret.api_key":      `(sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]{10,})`,
 		"secret.private_key":  `(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`,
 		"credential.password": `(?i)(password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|secret[_-]?key|client[_-]?secret|auth[_-]?token)\s*[:=]\s*["']?[^\s"']{8,}["']?`,
-		"pii.email":           `[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`,
 		"pii.phone":           `\+\d{8,15}|\+\d{1,3}[ -]\d{7,12}|\(\d{2,4}\)[ -]?\d{3}[ -]\d{4}|\d{2,4}[ -]\d{3,4}[ -]\d{4}|\d{3,4}[ -]\d{7,8}|\b1[3-9]\d{9}\b`,
 		"pii.credit_card":     `(?:\d[ -]?){12,18}\d`,
 	}
@@ -100,7 +99,7 @@ func TestPhoneDetectorRejectsIDsAndDates(t *testing.T) {
 func TestMergeBuiltins(t *testing.T) {
 	base := len(BuiltinDetectors())
 	merged, err := MergeBuiltins([]Detector{
-		{Category: "pii.email", Name: "自定义邮箱", Pattern: `\b\S+@\S+\b`, Validator: "none", Enabled: false},
+		{Category: "pii.phone", Name: "自定义电话", Pattern: `\b\d{11}\b`, Validator: "none", Enabled: false},
 		{Category: "pii.ipv4", Name: "IPv4 地址", Description: "检测 IPv4", Pattern: `\b\d{1,3}(\.\d{1,3}){3}\b`, Validator: "none", Enabled: true},
 	})
 	if err != nil {
@@ -118,9 +117,9 @@ func TestMergeBuiltins(t *testing.T) {
 	for _, d := range merged {
 		byCategory[d.Category] = d
 	}
-	email := byCategory["pii.email"]
-	if email.Pattern != `\b\S+@\S+\b` || email.Name != "自定义邮箱" || email.Enabled || !email.Builtin {
-		t.Fatalf("内置分类覆盖结果不符合预期: %+v", email)
+	phone := byCategory["pii.phone"]
+	if phone.Pattern != `\b\d{11}\b` || phone.Name != "自定义电话" || phone.Enabled || !phone.Builtin {
+		t.Fatalf("内置分类覆盖结果不符合预期: %+v", phone)
 	}
 	ipv4 := byCategory["pii.ipv4"]
 	if ipv4.Builtin || !ipv4.Enabled {
@@ -183,7 +182,7 @@ func validDetectors() []Detector {
 
 func TestValidateConfig(t *testing.T) {
 	detectors := validDetectors()
-	valid := []Rule{{ID: "mask-emails", Priority: 100, Event: "UserPromptSubmit", Field: "prompt", Detector: "pii.email", Action: "deny"}}
+	valid := []Rule{{ID: "mask-phones", Priority: 100, Event: "UserPromptSubmit", Field: "prompt", Detector: "pii.phone", Action: "deny"}}
 	if err := ValidateConfig(ModeObserve, nil, detectors, valid); err != nil {
 		t.Fatalf("合法规则被拒绝: %v", err)
 	}
@@ -197,7 +196,7 @@ func TestValidateConfig(t *testing.T) {
 
 	disabled := validDetectors()
 	for i := range disabled {
-		if disabled[i].Category == "pii.email" {
+		if disabled[i].Category == "pii.phone" {
 			disabled[i].Enabled = false
 		}
 	}
@@ -209,21 +208,21 @@ func TestValidateConfig(t *testing.T) {
 		rules     []Rule
 	}{
 		{"非法 mode", "audit", detectors, nil},
-		{"空规则 id", ModeObserve, detectors, []Rule{{ID: "", Event: "UserPromptSubmit", Detector: "pii.email", Action: "deny"}}},
+		{"空规则 id", ModeObserve, detectors, []Rule{{ID: "", Event: "UserPromptSubmit", Detector: "pii.phone", Action: "deny"}}},
 		{"重复规则 id", ModeObserve, detectors, []Rule{
-			{ID: "a", Event: "UserPromptSubmit", Detector: "pii.email", Action: "deny"},
-			{ID: "a", Event: "PreToolUse", Detector: "pii.email", Action: "deny"},
+			{ID: "a", Event: "UserPromptSubmit", Detector: "pii.phone", Action: "deny"},
+			{ID: "a", Event: "PreToolUse", Detector: "pii.phone", Action: "deny"},
 		}},
-		{"未知事件", ModeObserve, detectors, []Rule{{ID: "a", Event: "NotAnEvent", Detector: "pii.email", Action: "deny"}}},
+		{"未知事件", ModeObserve, detectors, []Rule{{ID: "a", Event: "NotAnEvent", Detector: "pii.phone", Action: "deny"}}},
 		{"未知检测器", ModeObserve, detectors, []Rule{{ID: "a", Event: "UserPromptSubmit", Detector: "pii.iban", Action: "deny"}}},
-		{"禁用检测器", ModeObserve, disabled, []Rule{{ID: "a", Event: "UserPromptSubmit", Detector: "pii.email", Action: "deny"}}},
-		{"非法 action", ModeObserve, detectors, []Rule{{ID: "a", Event: "UserPromptSubmit", Detector: "pii.email", Action: "allow"}}},
-		{"负 priority", ModeObserve, detectors, []Rule{{ID: "a", Priority: -1, Event: "UserPromptSubmit", Detector: "pii.email", Action: "deny"}}},
-		{"Block 非同步事件 deny", ModeBlock, detectors, []Rule{{ID: "a", Event: "PostToolUse", Detector: "pii.email", Action: "deny"}}},
-		{"Block 改写非 PreToolUse", ModeBlock, detectors, []Rule{{ID: "a", Event: "UserPromptSubmit", Detector: "pii.email", Action: "redact"}}},
-		{"Block 改写非 tool_input", ModeBlock, detectors, []Rule{{ID: "a", Event: "PreToolUse", Field: "cwd", Detector: "pii.email", Action: "redact"}}},
-		{"非法规则 mode", ModeObserve, detectors, []Rule{{ID: "a", Event: "UserPromptSubmit", Detector: "pii.email", Action: "deny", Mode: "audit"}}},
-		{"规则 block 非同步 deny", ModeObserve, detectors, []Rule{{ID: "a", Event: "PostToolUse", Detector: "pii.email", Action: "deny", Mode: ModeBlock}}},
+		{"禁用检测器", ModeObserve, disabled, []Rule{{ID: "a", Event: "UserPromptSubmit", Detector: "pii.phone", Action: "deny"}}},
+		{"非法 action", ModeObserve, detectors, []Rule{{ID: "a", Event: "UserPromptSubmit", Detector: "pii.phone", Action: "allow"}}},
+		{"负 priority", ModeObserve, detectors, []Rule{{ID: "a", Priority: -1, Event: "UserPromptSubmit", Detector: "pii.phone", Action: "deny"}}},
+		{"Block 非同步事件 deny", ModeBlock, detectors, []Rule{{ID: "a", Event: "PostToolUse", Detector: "pii.phone", Action: "deny"}}},
+		{"Block 改写非 PreToolUse", ModeBlock, detectors, []Rule{{ID: "a", Event: "UserPromptSubmit", Detector: "pii.phone", Action: "redact"}}},
+		{"Block 改写非 tool_input", ModeBlock, detectors, []Rule{{ID: "a", Event: "PreToolUse", Field: "cwd", Detector: "pii.phone", Action: "redact"}}},
+		{"非法规则 mode", ModeObserve, detectors, []Rule{{ID: "a", Event: "UserPromptSubmit", Detector: "pii.phone", Action: "deny", Mode: "audit"}}},
+		{"规则 block 非同步 deny", ModeObserve, detectors, []Rule{{ID: "a", Event: "PostToolUse", Detector: "pii.phone", Action: "deny", Mode: ModeBlock}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -241,7 +240,7 @@ func TestRenderParseRoundTrip(t *testing.T) {
 	}
 	rules := []Rule{
 		{ID: "deny-api-keys", Priority: 200, Event: "PreToolUse", Field: "tool_input", Detector: "secret.api_key", Action: "deny", Mode: ModeBlock},
-		{ID: "mask-emails", Priority: 100, Event: "UserPromptSubmit", Field: "prompt", Detector: "pii.email", Action: "deny", Mode: ModeObserve},
+		{ID: "mask-phones", Priority: 100, Event: "UserPromptSubmit", Field: "prompt", Detector: "pii.phone", Action: "deny", Mode: ModeObserve},
 	}
 	text, err := RenderPolicyYAML("sensitive-protection", ModeObserve, nil, merged, rules)
 	if err != nil {
@@ -253,7 +252,7 @@ func TestRenderParseRoundTrip(t *testing.T) {
 		"name: sensitive-protection",
 		"failureMode: open",
 		"detectors:",
-		"category: pii.email",
+		"category: pii.phone",
 		"mode: block",
 		"mode: observe",
 	} {
@@ -266,10 +265,10 @@ func TestRenderParseRoundTrip(t *testing.T) {
 		t.Fatalf("渲染 YAML 中 mode 条目 = %d，期望 3:\n%s", got, text)
 	}
 	// 规则保持输入顺序，检测器按分类排序。
-	if strings.Index(text, "id: deny-api-keys") > strings.Index(text, "id: mask-emails") {
+	if strings.Index(text, "id: deny-api-keys") > strings.Index(text, "id: mask-phones") {
 		t.Fatalf("规则顺序被改变:\n%s", text)
 	}
-	if strings.Index(text, "category: pii.credit_card") > strings.Index(text, "category: pii.email") {
+	if strings.Index(text, "category: pii.credit_card") > strings.Index(text, "category: pii.phone") {
 		t.Fatalf("检测器未按分类排序:\n%s", text)
 	}
 

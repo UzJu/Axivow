@@ -77,22 +77,25 @@ func DefaultContentSources() ContentSources {
 type Settings struct {
 	// Enabled controls synchronous fallback only; AsyncEnabled controls the
 	// asynchronous alert-judgment worker.
-	Enabled            bool                  `json:"enabled"`
-	AsyncEnabled       bool                  `json:"async_enabled"`
-	Events             []string              `json:"events"`
-	TimeoutMS          int                   `json:"timeout_ms"`
-	MinConfidence      float64               `json:"min_confidence"`
-	FailureMode        string                `json:"failure_mode"`
-	RiskBlockThreshold float64               `json:"risk_block_threshold"`
-	CanaryPercent      int                   `json:"canary_percent"`
-	Shadow             bool                  `json:"shadow"`
-	ProfileID          string                `json:"profile_id"`
-	DataPolicy         string                `json:"data_policy"`
-	ContextProfile     string                `json:"context_profile"`
-	ContentSources     ContentSources        `json:"content_sources"`
-	MaxEvents          int                   `json:"max_events"`
-	MaxInputTokens     int                   `json:"max_input_tokens"`
-	SessionMemory      SessionMemorySettings `json:"session_memory"`
+	Enabled            bool     `json:"enabled"`
+	AsyncEnabled       bool     `json:"async_enabled"`
+	Events             []string `json:"events"`
+	TimeoutMS          int      `json:"timeout_ms"`
+	MinConfidence      float64  `json:"min_confidence"`
+	FailureMode        string   `json:"failure_mode"`
+	RiskBlockThreshold float64  `json:"risk_block_threshold"`
+	CanaryPercent      int      `json:"canary_percent"`
+	Shadow             bool     `json:"shadow"`
+	ProfileID          string   `json:"profile_id"`
+	// SyncProfileID selects the model profile for the synchronous judgment
+	// path. Empty reuses ProfileID, keeping existing deployments unchanged.
+	SyncProfileID  string                `json:"sync_profile_id"`
+	DataPolicy     string                `json:"data_policy"`
+	ContextProfile string                `json:"context_profile"`
+	ContentSources ContentSources        `json:"content_sources"`
+	MaxEvents      int                   `json:"max_events"`
+	MaxInputTokens int                   `json:"max_input_tokens"`
+	SessionMemory  SessionMemorySettings `json:"session_memory"`
 	// SemanticDetectionEnabled routes session adjudication through the AI
 	// semantic full-chain analyzer. DetectionPlan is the per-organization
 	// fast/deep, gating, coverage and budget plan.
@@ -113,7 +116,7 @@ func DefaultSettings() Settings {
 	return Settings{
 		Enabled: false, AsyncEnabled: false,
 		Events:    []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest"},
-		TimeoutMS: 2500, MinConfidence: 0.8, FailureMode: "observe",
+		TimeoutMS: 3000, MinConfidence: 0.8, FailureMode: "observe",
 		RiskBlockThreshold: 0, CanaryPercent: 100, Shadow: false,
 		ProfileID: "", DataPolicy: "redacted_excerpt",
 		ContextProfile: "balanced", ContentSources: DefaultContentSources(),

@@ -313,7 +313,13 @@ async function flushObserve() {
     schema: "axivow.openclaw.bridge/v1",
     events: batch.map((item) => JSON.parse(envelope(item.eventName, item.event, item.ctx))),
   });
-  const result = await postHelper("/v1/events/openclaw", payload, DEFAULT_TIMEOUT_MS);
+  // 与注册给宿主的 hook timeout 使用同一预算：handler 内 await flushObserve
+  // 不能超过宿主等待时间，否则宿主先行放弃、flush 仍在后台占着一次 POST。
+  const result = await postHelper(
+    "/v1/events/openclaw",
+    payload,
+    bridge?.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+  );
   if (result.ok) {
     return;
   }

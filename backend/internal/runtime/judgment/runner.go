@@ -18,7 +18,10 @@ import (
 // default profile, so an existing DeepSeek-v4-flash configuration is reused
 // without creating a second model profile.
 type Config struct {
-	ProfileID      string
+	ProfileID string
+	// SyncProfileID selects the model for the synchronous semantic pass.
+	// Empty reuses ProfileID.
+	SyncProfileID  string
 	DataPolicy     DataPolicy
 	ContextProfile string
 	ContentSources ContentSources
@@ -54,6 +57,7 @@ type Config struct {
 // withSettings overlays organization-owned values on a deployment default.
 func (c Config) withSettings(s Settings) Config {
 	c.ProfileID = s.ProfileID
+	c.SyncProfileID = s.SyncProfileID
 	if s.DataPolicy == string(DataPolicyRedactedExcerpt) || s.DataPolicy == string(DataPolicyMetadataOnly) {
 		c.DataPolicy = DataPolicy(s.DataPolicy)
 	}

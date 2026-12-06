@@ -353,7 +353,7 @@ export default function UsersPage() {
       width: 260,
       render: (_, user) => (
         <div className="access-identity">
-          <UserGlyph seed={user.id || user.username} role={user.role} />
+          <UserGlyph role={user.role} />
           <span className="access-identity-text">
             <strong>
               {displayName(user)}

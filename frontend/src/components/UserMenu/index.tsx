@@ -116,7 +116,6 @@ export default function UserMenu({ user, onLogout, onPasswordChanged }: Props) {
           aria-haspopup="menu"
         >
           <UserGlyph
-            seed={user?.id || user?.username || 'guest'}
             role={user?.role}
             size={30}
             className="user-chip__avatar"

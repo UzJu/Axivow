@@ -3,7 +3,10 @@ import { useEffect, useRef } from 'react';
 import './style.less';
 
 /**
- * 移植自 reactbits Grid Scan 的 WebGL2 实现，去掉了人脸/陀螺仪/预览等未用能力。
+ * 移植自 React Bits GridScan（https://www.reactbits.dev/backgrounds/grid-scan，
+ * 源码 https://github.com/DavidHDev/react-bits）的 WebGL2 实现，去掉了人脸/陀螺仪/预览等未用能力。
+ * 许可证：MIT + Commons Clause License Condition v1.0，Copyright (c) 2026 David Haz。
+ * Commons Clause 禁止单独再分发或转售组件及其移植版本，仅可作为应用的一部分使用。
  * 画布自身透明，叠在深色容器上使用；不支持 WebGL2 时静默降级为容器原有背景。
  */
 

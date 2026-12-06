@@ -34,15 +34,16 @@ type IntegrationsConfig struct {
 	// default; an explicit value must stay within 30..1800 seconds.
 	EnsureIntervalSeconds *int `yaml:"ensure_interval_seconds"`
 
-	Cursor    CursorIntegrationConfig    `yaml:"cursor"`
-	Codex     CodexIntegrationConfig     `yaml:"codex"`
-	Kilocode  KilocodeIntegrationConfig  `yaml:"kilocode"`
-	OpenClaw  OpenClawIntegrationConfig  `yaml:"openclaw"`
-	Qoder     QoderIntegrationConfig     `yaml:"qoder"`
-	QoderCN   QoderIntegrationConfig     `yaml:"qoder_cn"`
-	WorkBuddy WorkBuddyIntegrationConfig `yaml:"workbuddy"`
-	Hermes    HermesIntegrationConfig    `yaml:"hermes"`
-	Cline     ClineIntegrationConfig     `yaml:"cline"`
+	ClaudeCode ClaudeCodeIntegrationConfig `yaml:"claudecode"`
+	Cursor     CursorIntegrationConfig     `yaml:"cursor"`
+	Codex      CodexIntegrationConfig      `yaml:"codex"`
+	Kilocode   KilocodeIntegrationConfig   `yaml:"kilocode"`
+	OpenClaw   OpenClawIntegrationConfig   `yaml:"openclaw"`
+	Qoder      QoderIntegrationConfig      `yaml:"qoder"`
+	QoderCN    QoderIntegrationConfig      `yaml:"qoder_cn"`
+	WorkBuddy  WorkBuddyIntegrationConfig  `yaml:"workbuddy"`
+	Hermes     HermesIntegrationConfig     `yaml:"hermes"`
+	Cline      ClineIntegrationConfig      `yaml:"cline"`
 
 	DeepSeekHarness DeepSeekHarnessIntegrationConfig `yaml:"deepseek_harness"`
 }
@@ -54,6 +55,21 @@ func (c IntegrationsConfig) EnsureInterval() int {
 		return 60
 	}
 	return *c.EnsureIntervalSeconds
+}
+
+// ClaudeCodeIntegrationConfig controls the Claude Code adapter's synchronous
+// hook decision budget. Claude Code's installer writes no per-hook timeout, so
+// the client allows its own built-in limit; the tightest synchronous control
+// point (UserPromptSubmit) allows 30 seconds. The probe must stay strictly
+// below it, so the assumed budget can never exceed 29 seconds.
+type ClaudeCodeIntegrationConfig struct {
+	// DecisionBudgetMS is the probe-side budget for one synchronous Claude Code
+	// hook decision. 0 (default) derives it from the platform-pushed sync
+	// judgment timeout plus a transport margin, so a policy that allows e.g.
+	// 15000ms is not cut off by the probe's 2000ms default. An explicit value
+	// must stay within 300..29000 and exceed the observe budget and the
+	// response reserve.
+	DecisionBudgetMS int `yaml:"decision_budget_ms"`
 }
 
 // DeepSeekHarnessIntegrationConfig controls the Axivow Cordis bundle installed
@@ -940,6 +956,9 @@ func (c Config) Validate() error {
 	if err := validateRange("integrations.hermes.hook_timeout_seconds", c.Integrations.Hermes.HookTimeoutSeconds, 1, 120); err != nil {
 		return err
 	}
+	if err := validateClaudeCodeIntegration(c.Integrations.ClaudeCode, c.Runtime.Hook); err != nil {
+		return err
+	}
 	switch c.Integrations.Cursor.Scope {
 	case "both", "project", "user":
 	default:
@@ -1008,6 +1027,27 @@ func (c Config) Validate() error {
 	}
 	if err := validateDeepSeekHarnessIntegration(c.Integrations.DeepSeekHarness); err != nil {
 		return err
+	}
+	return nil
+}
+
+// validateClaudeCodeIntegration bounds the Claude Code decision budget. The
+// installer writes no client timeout, so the probe must never assume more than
+// 29s: Claude Code's tightest synchronous hook (UserPromptSubmit) allows 30s.
+// An explicit budget must also leave room for observe work and the CLI reserve,
+// matching runtime.hook.decision_budget_ms.
+func validateClaudeCodeIntegration(c ClaudeCodeIntegrationConfig, hook HookBudgetConfig) error {
+	if c.DecisionBudgetMS == 0 {
+		return nil
+	}
+	if err := validateRange("integrations.claudecode.decision_budget_ms", c.DecisionBudgetMS, 300, 29000); err != nil {
+		return err
+	}
+	if hook.ObserveBudgetMS >= c.DecisionBudgetMS {
+		return fmt.Errorf("runtime.hook.observe_budget_ms 必须小于 integrations.claudecode.decision_budget_ms，实际 %d >= %d", hook.ObserveBudgetMS, c.DecisionBudgetMS)
+	}
+	if hook.ResponseReserveMS >= c.DecisionBudgetMS {
+		return fmt.Errorf("runtime.hook.response_reserve_ms 必须小于 integrations.claudecode.decision_budget_ms，实际 %d >= %d", hook.ResponseReserveMS, c.DecisionBudgetMS)
 	}
 	return nil
 }

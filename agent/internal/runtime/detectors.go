@@ -277,13 +277,6 @@ func builtinDetectorSpecs() []DetectorSpec {
 			Pattern:     `(?i)\bpassport(?:\s*(?:no|number|#))?\s*[:#]?\s*[A-Z0-9]{6,9}\b`,
 			Builtin:     true,
 		},
-		{
-			Category:    "pii.email",
-			Name:        "邮箱地址",
-			Description: "电子邮箱",
-			Pattern:     `[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`,
-			Builtin:     true,
-		},
 	}
 }
 

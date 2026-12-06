@@ -849,8 +849,11 @@ export default {
   'pages.protection.runtime.context.profileExtra':
     '留空使用系统默认模型；引用必须存在于系统设置中的文本模型。',
   'pages.protection.runtime.context.profileLabel': '研判模型 Profile',
+  'pages.protection.runtime.context.syncProfileLabel': '同步判定模型 Profile',
+  'pages.protection.runtime.context.syncProfileExtra':
+    '仅用于同步控制点的轻量判定；留空沿用上方研判模型。建议选择输出上限较低、并发独立的文本模型 Profile。',
   'pages.protection.runtime.context.routingSubtitle':
-    '同步与异步研判共用这套模型和上下文设置',
+    '异步深检使用研判模型；同步控制点可单独选择低延迟模型',
   'pages.protection.runtime.context.routingTitle': '模型路由与内容策略',
   'pages.protection.runtime.context.ruleObservationDesc':
     '检测器的 reason/evidence，按不可信内容处理',

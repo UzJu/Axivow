@@ -25,7 +25,8 @@ Axivow 自有 Go 服务配置统一使用严格校验的 YAML。NGINX/PostgreSQL
 | `worker` | 与 API 共用同一 `axivow/backend` 镜像，以独立命令和容器启动 Go Worker；启动时同样执行 goose 迁移 | 无公开入站端口；连接 PostgreSQL 和受控评测服务；绝不直接执行不可信 Skill/Agent 内容 |
 | `gateway`（独立 `compose.gateway.yaml`） | 同一 Backend 源码和发布版本中的独立 Gateway 进程/容器；仅企业选择 Gateway 接入时启动，暴露 8443 | 独立模型流量入口和受控上游出口；凭证按 secret 单独授权；不与管理 REST 共用外部路由 |
 | `postgres` | 官方 `postgres:18` 镜像；使用 `POSTGRES_USER`、`POSTGRES_DB` 与 `POSTGRES_PASSWORD_FILE` 引导 | 仅后端私有网络；不发布宿主机端口；持久卷 `pgdata` 挂到 `/var/lib/postgresql` |
-| `sandbox-manager` / `sandbox-worker`（独立隔离节点） | Manager 负责生命周期、调度与对账；Worker 在已预装 Docker + Kata 的 KVM 节点上创建微虚拟机沙箱 | Manager/Worker 不部署在 Control Plane Compose 主机；API 只经 mTLS 调用 Manager；任何服务都不挂载 Docker Socket |
+| `sandbox-manager` / `sandbox-worker`（独立隔离节点） | Manager 负责生命周期、调度与对账；Worker 在预装 Docker 的节点创建沙箱：默认 runc 节点（普通 Linux ECS）创建普通容器，Kata 节点（需 `/dev/kvm`）可创建微虚拟机 | Manager/Worker 不部署在 Control Plane Compose 主机；API 只经 mTLS 调用 Manager；任何服务都不挂载 Docker Socket |
+| `axivow-egress-gateway`（沙箱内部网络） | 默认拒绝的出站 HTTP/CONNECT 代理；按沙箱策略放行并上报 allow/deny | 不部署在 Control Plane Compose 主机；Worker 的容器网络只能到达该代理 |
 
 当前没有独立的一次性 `migrator` 服务：API 和 Worker 启动时都通过 goose 对 PostgreSQL 应用 `backend/migrations/` 中的迁移。API、Worker、Gateway 来自同一 Backend 源码和 OCI 镜像，但使用不同入口命令和独立容器；Compose 中三者声明同一 `axivow/backend:1.0.0` 镜像标签（发布前仍需按 digest 锁定）。Gateway 是可选部署能力；Agent 接入不依赖 Gateway。
 
@@ -45,7 +46,7 @@ Gateway 另有 `gateway-state` 卷保存 Bundle 等运行状态。
 - **Gateway：**同一 Dockerfile 中 `CGO_ENABLED=0` 构建纯 Go 静态二进制，与 Backend/Worker 共用发布镜像和版本。
 - **Web：**多阶段构建，Node.js 26 LTS 只参与构建（`npm ci` + `npm run build`），不进入生产运行层；静态资源放入 `nginxinc/nginx-unprivileged:1.27-alpine`，以非 root 用户监听容器 8080 端口。NGINX 配置作为受版本控制的静态配置文件构建入镜像，不做环境变量模板替换。
 - **PostgreSQL：**当前直接使用官方 `postgres:18` 镜像；版本与 digest 锁定、自定义初始化入口仍是发布前 TODO。数据路径和版本升级须按 PostgreSQL 18 官方镜像布局处理。
-- **评测工作负载：**基于受控的 Agent Harness/测试工具镜像，每个任务新建、结束即销毁，禁止复用带前一租户状态的容器。工作负载必须以 `kata` 运行（Docker + Kata Containers / QEMU-KVM），非 root、只读根文件系统、丢弃所有 Linux capabilities、启用 `no-new-privileges`、限制 CPU/内存/PID/执行时长，默认禁网且不挂载宿主机数据、真实凭证、浏览器会话或 Docker Socket。
+- **评测工作负载：**基于受控的 Agent Harness/测试工具镜像，每个任务新建、结束即销毁，禁止复用带前一租户状态的容器。默认以 `runc` 运行（普通 Docker 容器），可通过请求显式使用 `kata`（Docker + Kata Containers / QEMU-KVM）；两者都必须非 root、只读根文件系统、丢弃所有 Linux capabilities、启用 `no-new-privileges`、限制 CPU/内存/PID/执行时长，默认禁网且不挂载宿主机数据、真实凭证、浏览器会话或 Docker Socket。runc 共享宿主内核，界面与证据必须如实标注。
 
 基础应用容器不使用 `privileged`、host PID/network、宿主机源码挂载或 Docker Socket。Gateway 容器额外启用 `read_only`、`no-new-privileges` 与 `cap_drop: ALL`。Backend 日志写标准输出，由部署环境采集轮转。
 
@@ -55,7 +56,7 @@ Gateway 另有 `gateway-state` 卷保存 Bundle 等运行状态。
 2. 生产 Web 的 HTTPS 应由 NGINX Unprivileged 挂载证书 Secret 或企业已有反向代理终止；浏览器 REST 请求只经 Web 入口转发到 API，不向浏览器公开 Backend 内部监听地址。当前本地 `nginx.conf` 只做 HTTP 反代，TLS 属发布前 TODO。
 3. Agent gRPC 是独立接入端口（Compose 发布 9443），每个 RPC 以每 Agent Bearer 令牌认证；不使用 CA 或客户端证书。如直接对端点暴露，须在部署边界终止 TLS，HTTP/2 和代理透传必须纳入部署验收。
 4. Gateway 启用时发布独立模型流量入口（示例端口 8443）；上游访问按组织配置的模型端点 allowlist 出站。本地 `compose.gateway.yaml` 使用 `deployments/docker/gateway.yaml`（明文 8443，仅本机/受控内网联调）；生产必须由外部 TLS 终止，或在 `gateway.yaml` 启用 `listen.tls` 并只读挂载证书。Gateway 不改变 Agent 本机 Hook 的可见范围定义。
-5. Sandbox 默认无互联网出口。确需访问模型或依赖源的 Sandbox 必须经 netd + Egress Gateway 的白名单代理；不把生产凭证交给被测 Agent/Skill。
+5. Sandbox 默认无互联网出口。确需访问模型或依赖源的 Sandbox 必须经 Worker nftables 与 Egress Gateway 的白名单代理；不把生产凭证交给被测 Agent/Skill。
 6. 端点 Agent 不在 Docker 中运行；按 macOS、Windows、Linux 原生安装包部署，连接企业发布的 gRPC 入口。
 
 本地端口约定：直接运行进程时 Backend HTTP 8080、Agent gRPC 9444、控制台 8000；Docker Compose 中 web 发布 8081（映射容器 8080）、api 仅发布 gRPC 9443（REST 8080 只在 Compose 内网由 `web` 反代）。
@@ -92,19 +93,19 @@ Gateway 另有 `gateway-state` 卷保存 Bundle 等运行状态。
 
 ## 沙箱信任边界
 
-Skill、Agent 及其依赖都视为不可信。不可信工作负载（Skill 评估、Agent Session、用户工作区等）运行在专用 Linux KVM 节点上，由 Docker Engine + Kata Containers（QEMU/KVM）创建独立微虚拟机沙箱；每个 Task/Session 拥有独立 Guest 内核，默认无网络、无宿主机敏感挂载、有限资源，结束即销毁。节点 Docker Engine 控制权属于高权限边界，只由该节点的 `axivow-sandbox-worker` 持有；不得把 `/var/run/docker.sock` 暴露给 API、Backend Worker、Manager、Gateway 或一般业务容器。普通 `runc` 容器和 gVisor 不再是执行路径；Kata/KVM 校验失败时 Worker 标记 `unavailable`，不降级运行。需在不同 Linux 内核/发行版上执行兼容性与逃逸测试后，才可对沙箱能力作生产承诺。
+Skill、Agent 及其依赖都视为不可信。不可信工作负载默认运行在专用 Linux 节点的普通 Docker 容器（`runc`）中，共享宿主内核，隔离弱于微虚拟机；每个 Task 仍拥有独立命名空间、cgroup、只读根、非 root、默认无网络、无宿主机敏感挂载、有限资源，结束即销毁。需要更强隔离时，调用方显式请求 `kata`，由 Docker Engine + Kata Containers（QEMU/KVM）创建独立 Guest 内核的微虚拟机；Kata 节点必须提供 `/dev/kvm`。部署配置 `sandbox.runc_enabled=false` 时可强制只允许 Kata。控制台、证据与审计必须如实标注 runtime，不得把 runc 结果表述为微虚拟机隔离。节点 Docker Engine 控制权属于高权限边界，只由该节点的 `axivow-sandbox-worker` 持有；不得把 `/var/run/docker.sock` 暴露给 API、Backend Worker、Manager、Gateway 或一般业务容器。请求的 runtime 不可用时直接失败，不自动切换；Kata/KVM 校验失败只使该节点失去 `kata` 能力。需在不同 Linux 内核/发行版上执行兼容性与逃逸测试后，才可对沙箱能力作生产承诺。
 
 ## Sandbox Runtime 运行时与容量
 
 - `axivow-sandbox-manager`：`sandbox` schema 唯一写者，负责生命周期状态机、调度、心跳与对账；不执行容器，不访问 Docker。
-- `axivow-sandbox-worker`：部署在已预装 Docker + Kata + `/dev/kvm` 的节点；启动时校验 Docker 版本、`kata` runtime 注册、自检容器 Guest Kernel 与 `/dev/kvm`，任一项失败拒绝启动。Worker 只接受 Manager 的 mTLS 请求。
+- `axivow-sandbox-worker`：部署在预装 Docker 的 Linux 节点。默认 `runtimes: ["runc"]`，普通 Linux ECS 即可；Kata 节点追加 `kata` 并需要 Kata + `/dev/kvm`。启动时按配置逐项校验：`runc` 校验 Docker 与 `runc` 注册；`kata` 校验 runtime 注册、自检容器 Guest Kernel 与 `/dev/kvm`。某项失败只禁用对应能力，不阻止其他能力；没有可用 runtime 时拒绝启动。Worker 只接受 Manager 的 mTLS 请求。
 - Backend 固定通过 `sandbox.manager` 调用 Manager；不存在 `sandbox.executor`，也没有旧 Runner 回退路径。配置包含 `manager.url`、`ca_file`、`cert_file`、`key_file`、`timeout_seconds` 与 `eval_revision`。Manager/Worker 的内部 mTLS 证书由同一 CA 签发并同时包含 `serverAuth`、`clientAuth` EKU。
-- 节点准备在交付时完成：`deployments/sandbox-node/` 提供 preflight、Kata 安装、`daemon.json` 样例与 systemd 单元；不在首次任务时安装或切换 runtime。Worker 以 root 运行（Docker、XFS quota 与 workspace chown 需要），节点必须专用；容器内仍固定 `--user=1000:1000`。
+- 节点准备在交付时完成：`deployments/sandbox-node/` 提供 preflight、systemd 单元、验收脚本与运维说明；Kata 的安装与 `daemon.json` 按 Kata 官方文档在节点镜像中完成，不在首次任务时安装或切换 runtime。Kata 节点需 KVM/裸金属或支持嵌套虚拟化的实例；runc 节点可用普通 Linux ECS，但仍须专用、可重置。Worker 以 root 运行（Docker、nftables/nsenter 与 workspace chown 需要），节点必须专用；容器内仍固定 `--user=1000:1000`。Persistent 工作区的磁盘硬配额需部署侧用 XFS project quota 或其他存储策略保证。
 - 横向扩容：按同一流程新增 Worker 节点；Worker 启动后向 Manager 自注册并心跳，Manager 自动纳入调度，不需要静态节点清单或修改 Backend 配置。容量为所有在线 Worker `max_sandboxes` 之和，Manager 按能力与剩余容量调度。
 - 单沙箱限制由 Manager 下发、Worker 强制：CPU、内存、PID、执行时长与磁盘配额；Task 使用 tmpfs，Session/Persistent 使用 XFS project quota 工作区。
 - 评估证据仍写 `sandbox_tasks` / `sandbox_runs`；Sandbox 生命周期、执行与网络事件写入 `sandbox` schema，由 Manager 管理。`sandbox_runs` 读取接口与保留策略不变。
 - 镜像必须固定 `@sha256` digest；修改 Harness、场景或采集脚本后递增 `sandbox.eval_revision` 并重建镜像。
-- 运维、故障处理、升级/回滚与横向扩容见 [`docs/operations/sandbox-runtime.md`](../operations/sandbox-runtime.md)。
+- 运维、故障处理、升级/回滚与横向扩容见 [`docs/operations/sandbox-runtime.md`](../operations/sandbox-runtime.md)、[`docs/operations/sandbox-migration-rollback.md`](../operations/sandbox-migration-rollback.md)；代码完成度与未验证项见 [Phase 1](sandbox-runtime-phase-1-status.md)、[Phase 2](sandbox-runtime-phase-2-status.md)、[Phase 3](sandbox-runtime-phase-3-status.md) 状态记录。
 
 ## 决策依据
 

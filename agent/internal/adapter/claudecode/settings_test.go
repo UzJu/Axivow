@@ -11,20 +11,38 @@ import (
 
 const exePath = "/usr/local/bin/axivow-agent"
 
-func TestWindowsHookCommandIsShellAgnostic(t *testing.T) {
+func TestWindowsHookCommandMatchesClaudeCodeShell(t *testing.T) {
+	const bare = `"C:\Program Files\Axivow\axivow-agent.exe" hook --config "C:\ProgramData\Axivow\agent.yaml" --agent claude-code --event SessionStart --managed-by axivow`
+	original := gitBashPaths
+	defer func() { gitBashPaths = original }()
+
+	// 无 Git Bash：Claude Code 用 PowerShell 5.1 执行 shell 形式 Hook。
+	// 引号路径开头和 cmd 的 `set ... && ...` 都会解析失败，必须用调用运算符 `&`。
+	gitBashPaths = []string{filepath.Join(t.TempDir(), "missing", "bash.exe")}
 	command := windowsHookCommand(
 		`C:\Program Files\Axivow\axivow-agent.exe`,
 		`C:\ProgramData\Axivow\agent.yaml`,
 		"SessionStart",
 	)
-	// Claude Code 在没有 Git Bash 的 Windows 上用 PowerShell 执行 shell 形式
-	// Hook；`set ... && ...` 会在 PowerShell 5.1 直接解析失败。
 	if strings.Contains(command, "&&") || strings.Contains(command, "set ") {
 		t.Fatalf("Windows Hook 不应使用 cmd.exe 语法: %s", command)
 	}
-	want := `"C:\Program Files\Axivow\axivow-agent.exe" hook --config "C:\ProgramData\Axivow\agent.yaml" --agent claude-code --event SessionStart --managed-by axivow`
-	if command != want {
-		t.Fatalf("Windows Hook 命令 = %q，期望 %q", command, want)
+	if want := "& " + bare; command != want {
+		t.Fatalf("无 Git Bash 时 Hook 命令 = %q，期望 %q", command, want)
+	}
+
+	// 有 Git Bash：Claude Code 走 bash，行首 `&` 会被当成后台运算符。
+	bash := filepath.Join(t.TempDir(), "bash.exe")
+	if err := os.WriteFile(bash, []byte{}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitBashPaths = []string{bash}
+	if command := windowsHookCommand(
+		`C:\Program Files\Axivow\axivow-agent.exe`,
+		`C:\ProgramData\Axivow\agent.yaml`,
+		"SessionStart",
+	); command != bare {
+		t.Fatalf("有 Git Bash 时 Hook 命令 = %q，期望 %q", command, bare)
 	}
 }
 
@@ -35,6 +53,7 @@ func TestIsAxivowHookCommandRecognizesBothMarkers(t *testing.T) {
 	}{
 		{`AXIVOW_MANAGED_HOOK=1 '/usr/local/bin/axivow-agent' hook --agent claude-code --event Stop`, true},
 		{`"C:\Axivow\axivow-agent.exe" hook --config "C:\Axivow\agent.yaml" --agent claude-code --event Stop --managed-by axivow`, true},
+		{`& "C:\Axivow\axivow-agent.exe" hook --config "C:\Axivow\agent.yaml" --agent claude-code --event Stop --managed-by axivow`, true},
 		{`"C:\tools\other.exe" hook --agent claude-code --event Stop`, false},
 	}
 	for _, tc := range cases {

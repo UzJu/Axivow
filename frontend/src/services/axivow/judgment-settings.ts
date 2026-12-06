@@ -78,6 +78,8 @@ export type RuntimeJudgmentSettings = {
   shadow: boolean;
   /** 留空使用系统默认模型 Profile。 */
   profile_id: string;
+  /** 同步判定专用 Profile；留空沿用 profile_id。 */
+  sync_profile_id: string;
   /** metadata_only 不发送正文；redacted_excerpt 才发送脱敏摘录。 */
   data_policy: RuntimeDataPolicy;
   context_profile: 'minimal' | 'balanced' | 'extended';
@@ -143,13 +145,14 @@ export const defaultJudgmentSettings: RuntimeJudgmentSettings = {
   enabled: false,
   async_enabled: false,
   events: [...ALL_JUDGMENT_EVENTS],
-  timeout_ms: 2500,
+  timeout_ms: 3000,
   min_confidence: 0.8,
   failure_mode: 'observe',
   risk_block_threshold: 0,
   canary_percent: 100,
   shadow: false,
   profile_id: '',
+  sync_profile_id: '',
   data_policy: 'redacted_excerpt',
   context_profile: 'balanced',
   content_sources: {

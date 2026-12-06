@@ -9,6 +9,7 @@
 - Endpoint Agent 是 macOS/Windows/Linux 原生程序，不放入 Control Plane Docker Compose。容器部署仅用于平台服务和隔离评测 runner；Agent 发布/安装边界见 [`docs/architecture/deployment.md`](../docs/architecture/deployment.md)。
 - 新增 Agent 配置必须同时更新 YAML schema/Go 类型、`configs/agent.yaml`、严格字段及范围校验、安装/升级/卸载行为和本文档；不要在 Agent 内硬编码可部署配置。
 - 产品 Hook 安装参数放在 `integrations.<product>`：Cursor 使用 `enabled`、`scope`（both/project/user）、`project_roots`、`hook_timeout_seconds`（1–120）、`fail_closed`。`project_roots` 为空时继承 `discovery.workspace_roots`；`enabled=false` 或客户端版本低于 3.0.0 时不写任何 hooks 文件，Hook 子命令退出 0。安装器只增量管理带 `--managed-by axivow` 的条目，不覆盖用户条目与未知字段。
+- `integrations.claudecode.decision_budget_ms` 控制 Claude Code 同步 Hook 决策预算（毫秒）：安装器不写客户端 Hook timeout，因此 0（默认）按平台下发的 `runtime.judgment.sync.timeout_ms` 加 1s 传输预留推导（同步未启用或未声明时回到 2000ms），显式值只允许 300–29000，必须严格小于 Claude Code 最紧的同步 Hook 超时（UserPromptSubmit 默认 30s），且大于 `runtime.hook.observe_budget_ms` 与 `response_reserve_ms`。helper 内部等待上限为 15000ms；`runtime.hook.decision_budget_ms` 非 0 时仍作为所有产品的最终覆盖。该字段只影响探针预算，不写入客户端配置。
 - 每用户 helper（`helper --ensure-integration`）启动后立即安装/修复一次产品接入，随后按 `integrations.ensure_interval_seconds`（30–1800，默认 60）周期复查，使 helper 启动后新安装的产品无需重启即可接入。循环绑定 helper 的 ctx（SIGTERM/SIGINT 退出），不阻塞 HTTP 服务。快速路径：实现 `integration.InstallChecker` 的产品（当前为 Codex：CLI 可解析、hooks.json 指纹与安装状态一致）无变化时不执行 Install，绝不重写 hooks.json；未实现的产品回退完整 Install。单产品安装失败按指数退避重试（基础间隔起翻倍，上限 10 分钟），成功恢复基础间隔，重复错误日志节流。
 - Secret 只允许通过 YAML 引用权限受限文件或受控凭证存储，不得写入 YAML 示例或普通日志。
 - Agent 开发者只拥有 `agent/` 内分配给自己的文件；涉及根级文件、`go.mod`、`api/`、共享配置时先与集成/契约负责人确认文件所有权及协议，再动手修改。

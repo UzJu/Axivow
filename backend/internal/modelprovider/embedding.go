@@ -57,7 +57,7 @@ func (s *Service) Embed(ctx context.Context, profileID string, inputs []string) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, p.profile.Timeout())
 	defer cancel()
-	settle, err := s.reserve(ctx, p, total)
+	settle, err := s.reserve(ctx, p, total, p.profile.MaxOutputTokens)
 	if err != nil {
 		return EmbeddingResult{}, err
 	}

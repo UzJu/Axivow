@@ -11,4 +11,3 @@ export {
 export type { SummaryItem } from './summary';
 export { AccessSummary } from './summary';
 export { UserGlyph } from './UserGlyph';
-export { userIconSrc } from './userIcon';

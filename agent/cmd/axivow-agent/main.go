@@ -207,7 +207,7 @@ func runHookCommand(args []string) int {
 	// M1 事件路由：Claude Code 的同步控制点等待 helper 决策；其余事件只观察，
 	// 走批量接口且不向 stdout 写决策。其他产品保持既有的同步 Hook 语义。
 	eventName := hookEventName(*eventNamePtr, data)
-	budget := hookBudget(cfg, agentAdapter.Descriptor().ID)
+	budget := hookBudget(cfg, agentAdapter.Descriptor().ID, policy)
 	if observeOnlyEvent(string(agentAdapter.Descriptor().ID), eventName) {
 		return runObserveEvent(agentAdapter, data, spoolPath, instanceID, *noHelper, policy, budget.ObserveMS)
 	}

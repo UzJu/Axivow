@@ -60,16 +60,38 @@ func hookCommand(exePath, configPath, event string) string {
 }
 
 // windowsHookCommand 不依赖 cmd.exe 语法。Claude Code 在 Windows 上以
-// shell 形式执行 Hook：有 Git Bash 时走 bash，没有时走 PowerShell；旧的
-// `set "AXIVOW_MANAGED_HOOK=1" && ...` 在 PowerShell 5.1 会因 `&&` 直接报
-// 解析错误（所在位置 行:1 字符: 29）。这里改成纯可执行文件 + 参数，并把
-// 所有权标记改用 hook 子命令已支持的 --managed-by axivow，三种 shell 都能
-// 正确解析。
+// shell 形式执行 Hook：有 Git Bash 时走 bash，没有时走 PowerShell 5.1。
+// 旧的 `set "AXIVOW_MANAGED_HOOK=1" && ...` 在 PowerShell 5.1 会因 `&&`
+// 直接报解析错误；但只去掉 cmd 语法仍不够——以引号包裹的可执行文件路径
+// 开头在 PowerShell 中同样不是合法命令（「表达式或语句中包含意外的标记」）。
+// 两种 shell 没有共同形式：PowerShell 必须用调用运算符 `&` 前缀，而 bash
+// 会把行首 `&` 当作后台运算符。因此按本机是否安装 Git Bash 选择命令形式。
 func windowsHookCommand(exePath, configPath, event string) string {
-	return hookcmd.WindowsQuote(exePath) +
+	command := hookcmd.WindowsQuote(exePath) +
 		" hook --config " + hookcmd.WindowsQuote(configPath) +
 		" --agent claude-code --event " + event +
 		" --managed-by axivow"
+	if !gitBashInstalled() {
+		return "& " + command
+	}
+	return command
+}
+
+// gitBashPaths 是 Git for Windows 的默认安装位置。Claude Code 还支持
+// CLAUDE_CODE_GIT_BASH_PATH 自定义路径，但安装器运行在其他用户的进程外，
+// 看不到目标用户的环境变量，只能按默认位置判断。
+var gitBashPaths = []string{
+	`C:\Program Files\Git\bin\bash.exe`,
+	`C:\Program Files (x86)\Git\bin\bash.exe`,
+}
+
+func gitBashInstalled() bool {
+	for _, path := range gitBashPaths {
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 // isAxivowHookCommand identifies Axivow-owned commands by the stable marker,

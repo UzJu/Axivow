@@ -12,6 +12,12 @@ metadata:
 spec:
   mode: observe
   captureOriginal: true
+  detectors:
+    - category: pii.email
+      name: 邮箱地址
+      pattern: '[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}'
+      validator: none
+      enabled: true
 `
 
 func TestCaptureOriginalSample(t *testing.T) {
@@ -61,19 +67,19 @@ spec:
 		t.Fatalf("解析策略失败: %v", err)
 	}
 	res := ScrubFieldsWith(p.DetectorSet(), map[string]any{
-		"prompt": "contact alice@example.com",
+		"prompt": "contact +8613800138000",
 	})
 	var found *Detection
 	for i := range res.Detections {
-		if res.Detections[i].Category == "pii.email" {
+		if res.Detections[i].Category == "pii.phone" {
 			found = &res.Detections[i]
 		}
 	}
 	if found == nil {
-		t.Fatalf("应命中 pii.email: %+v", res.Detections)
+		t.Fatalf("应命中 pii.phone: %+v", res.Detections)
 	}
 	// 产品默认采集命中原文：未收到平台规则时不要求先发布 captureOriginal。
-	if found.Original != "alice@example.com" {
+	if found.Original != "+8613800138000" {
 		t.Fatalf("默认应上报原文样本，得到 %q", found.Original)
 	}
 	meta := res.Metadata(false)
@@ -82,7 +88,7 @@ spec:
 		t.Fatalf("元数据缺少 detections: %+v", meta)
 	}
 	item, _ := detections[0].(map[string]any)
-	if item["original"] != "alice@example.com" {
+	if item["original"] != "+8613800138000" {
 		t.Fatalf("元数据 original = %v", item["original"])
 	}
 }

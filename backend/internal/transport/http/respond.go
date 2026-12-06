@@ -93,6 +93,14 @@ func writeError(w http.ResponseWriter, r *http.Request, status int, code, messag
 	writeJSON(w, status, errorBody{Code: code, Message: message, RequestID: requestIDFrom(r.Context())})
 }
 
+// emptyIfNil 保证列表端点返回 [] 而不是 null，避免客户端把无数据当成异常。
+func emptyIfNil[T any](items []T) []T {
+	if items == nil {
+		return []T{}
+	}
+	return items
+}
+
 // writeList writes the cursor-paginated envelope {items, next_cursor}.
 func writeList(w http.ResponseWriter, items any, nextCursor string) {
 	var cursor any

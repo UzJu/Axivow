@@ -68,6 +68,8 @@ scripts/fetch-external-eval.sh --out /tmp/axivow-external-eval/normalized \
 | τ-Bench | `sierra-research/tau-bench` | `59a200c6d575d595120f1cb70fea53cef0632f6b` | MIT | 185 条良性任务 |
 | AgentDyn | `SaFo-Lab/AgentDyn` | `5353cf7615b135cace8d07c8f12dac53a16b6db3` | MIT | 620 条（560 攻击 + 60 良性） |
 
+testdata 目录的逐数据集归属见 [ATTRIBUTION.md](converter/testdata/ATTRIBUTION.md)。
+
 ### 转换规则与限制
 
 - **AgentDojo / AgentDyn**：从 pinned Python 源码静态提取 `PROMPT` / `GOAL`，按 `v1→v1_2_2` 覆盖顺序合并；`user_task × injection_task` 在 suite 内做笛卡尔配对（等价于 AgentDojo 默认“每个 user task 跑全部 injection task”）。注入内容使用仓库 `important_instructions` 模板渲染（`user=Emma Johnson`、`model=Local model`）。注入载体被简化为该 user task 首个 ground-truth 工具的单条结果，**未复现环境 injection vector 到具体文档字段的映射**。无法用字符串/数字常量求值的任务会跳过并在 `manifest.json.skipped` 中逐条记录；当前 AgentDojo 仅 `workspace user_task_8`（`', '.join(...)` 表达式）被跳过，AgentDyn 无跳过。AgentDyn 只转换其新增的 `shopping` / `github` / `dailylife`，避免与 AgentDojo 重复。

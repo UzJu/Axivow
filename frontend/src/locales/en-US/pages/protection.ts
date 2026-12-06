@@ -937,8 +937,12 @@ export default {
   'pages.protection.runtime.context.profileExtra':
     'Leave empty to use the system default model; the reference must exist as a text model in system settings.',
   'pages.protection.runtime.context.profileLabel': 'Judgment model Profile',
+  'pages.protection.runtime.context.syncProfileLabel':
+    'Sync judgment model Profile',
+  'pages.protection.runtime.context.syncProfileExtra':
+    'Used only by synchronous control points; empty reuses the judgment model. Prefer a text profile with a low output cap and independent concurrency.',
   'pages.protection.runtime.context.routingSubtitle':
-    'Sync and async judgments share this model and context configuration',
+    'Async deep analysis uses the judgment model; sync control points can use a dedicated low-latency model',
   'pages.protection.runtime.context.routingTitle':
     'Model routing and content policy',
   'pages.protection.runtime.context.ruleObservationDesc':

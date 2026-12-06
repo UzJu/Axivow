@@ -144,15 +144,28 @@ func TestHarnessSecretsStrippedBeforeSpool(t *testing.T) {
 	if len(records) != 1 {
 		t.Fatalf("records = %d", len(records))
 	}
-	raw, err := json.Marshal(records[0])
+	// 明文字段与原始载荷不得保留 secret；产品默认采集的命中原文样本只允许
+	// 存在于 _axivow_dlp.detections[].original（受控通道，控制台凭 dlp:reveal
+	// 权限读取，见 docs/architecture/agent-distribution-and-hooks.md）。
+	prompt, _ := records[0].Fields["prompt"].(string)
+	if strings.Contains(prompt, secret) {
+		t.Fatalf("prompt 字段必须已脱敏: %q", prompt)
+	}
+	if !strings.Contains(prompt, "[已脱敏:secret.api_key]") {
+		t.Fatalf("prompt 字段缺少脱敏占位符: %q", prompt)
+	}
+	if strings.Contains(string(records[0].Raw), secret) {
+		t.Fatal("原始载荷必须已脱敏")
+	}
+	if !strings.Contains(string(records[0].Raw), "keep") {
+		t.Fatal("unknown native fields must be preserved and scrubbed, not dropped silently")
+	}
+	dlpMeta, err := json.Marshal(records[0].Fields["_axivow_dlp"])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), secret) {
-		t.Fatal("secret must not reach the spool")
-	}
-	if !strings.Contains(string(raw), "keep") {
-		t.Fatal("unknown native fields must be preserved and scrubbed, not dropped silently")
+	if !strings.Contains(string(dlpMeta), secret) {
+		t.Fatal("产品默认应采集命中原文样本，样本缺失")
 	}
 }
 

@@ -186,7 +186,8 @@ export function ContextTab({
         })}
         subtitle={intl.formatMessage({
           id: 'pages.protection.runtime.context.routingSubtitle',
-          defaultMessage: '同步与异步研判共用这套模型和上下文设置',
+          defaultMessage:
+            '异步深检使用研判模型；同步控制点可单独选择低延迟模型',
         })}
       >
         <Row gutter={[16, 0]}>
@@ -201,6 +202,22 @@ export function ContextTab({
                 id: 'pages.protection.runtime.context.profileExtra',
                 defaultMessage:
                   '留空使用系统默认模型；引用必须存在于系统设置中的文本模型。',
+              })}
+            >
+              <ModelProfileSelect />
+            </Form.Item>
+          </Col>
+          <Col xs={24} md={12}>
+            <Form.Item
+              name="sync_profile_id"
+              label={intl.formatMessage({
+                id: 'pages.protection.runtime.context.syncProfileLabel',
+                defaultMessage: '同步判定模型 Profile',
+              })}
+              extra={intl.formatMessage({
+                id: 'pages.protection.runtime.context.syncProfileExtra',
+                defaultMessage:
+                  '仅用于同步控制点的轻量判定；留空沿用上方研判模型。建议选择输出上限较低、并发独立的文本模型 Profile。',
               })}
             >
               <ModelProfileSelect />

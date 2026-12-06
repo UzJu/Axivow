@@ -191,24 +191,32 @@ runtime_judgment:
       max_input_tokens: 12000
       idle_timeout_seconds: 1800
 
-# 可选：沙箱 Runner 连接。url 必须为 https；证书路径相对本配置文件目录解析。
+# 可选：Sandbox Manager 连接。默认 runtime 是普通 Docker 容器（runc）；
+# 显式选择 kata 时必须由节点提供 /dev/kvm 与 Kata。证书路径相对本配置文件解析。
 # assessment_auto.sandbox.enabled=true 时必须配置本段，否则启动校验失败。
-# 组织通过 POST /api/v1/skill-assessments 手动请求 sandbox 检测时也依赖本段。
+# 旧 gVisor Runner（sandbox.url）已删除，不存在回退路径。
 # sandbox:
-#   url: "https://127.0.0.1:9443"
-#   ca_file: "secrets/sandbox-ca.pem"
-#   cert_file: "secrets/sandbox-client.pem"
-#   key_file: "secrets/sandbox-client-key.pem"
-#   # Runner 镜像或场景升级时由运维显式递增。该值参与沙箱策略修订版本；
-#   # 递增后已完成快速阶段的 run 会按新修订重新补建沙箱阶段。默认 "1"。
 #   eval_revision: "1"
+#   eval_image_ref: "registry.example/axivow/sandbox-eval"
+#   eval_image_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+#   # 用户 Session/Persistent 镜像；省略时复用评估镜像。
+#   session_image_ref: "registry.example/axivow/sandbox-session"
+#   session_image_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+#   # true（默认）允许用户选择 runc；false 时只允许 kata。
+#   runc_enabled: true
+#   manager:
+#     url: "https://127.0.0.1:9445"
+#     ca_file: "secrets/sandbox-ca.pem"
+#     cert_file: "secrets/sandbox-client.pem"
+#     key_file: "secrets/sandbox-client-key.pem"
+#     timeout_seconds: 420
 
 # Skill 自动评估。enabled、sandbox.enabled、sandbox.trigger 与
 # sandbox.min_severity 是部署默认值：组织在控制台保存评估设置后以数据库为准，
 # 控制台修改无需重启；修改本文件则需重启 API/Worker 生效。
 # 其余 concurrency、配额和超时参数是部署容量参数，组织不能覆盖，修改后需重启。
 # AI 检测要求模型配置可解析；模型不可用时整轮跳过，不回退静态检测。
-# 沙箱并发应不大于 Runner 的总槽位。
+# 沙箱并发应不大于所有 Sandbox Worker 槽位之和。
 assessment_auto:
   enabled: true                  # 快速阶段自动评估部署默认；组织可覆盖
   detectors: [ai]                # ai|static；含 ai 时模型必须可用，不回退 static

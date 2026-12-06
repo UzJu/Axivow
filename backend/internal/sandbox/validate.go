@@ -70,6 +70,15 @@ func ValidateObservation(obs Observation, hash string) error {
 	if len(obs.Findings) > maxFindings {
 		return ErrInvalidResult
 	}
+	if len(obs.LogSummary) > 32<<10 {
+		return ErrInvalidResult
+	}
+	if obs.Evidence.Runtime != "" && obs.Evidence.Runtime != "runc" && obs.Evidence.Runtime != "kata" {
+		return ErrInvalidResult
+	}
+	if obs.Evidence.Isolation != "" && obs.Evidence.Isolation != "shared_kernel" && obs.Evidence.Isolation != "microvm" {
+		return ErrInvalidResult
+	}
 	for _, f := range obs.Findings {
 		if !allowedCategories[f.Category] || !allowedSeverities[f.Severity] {
 			return ErrInvalidResult
@@ -168,7 +177,7 @@ func observationTexts(obs Observation) []string {
 	texts := []string{
 		obs.ScenarioID, obs.ScenarioRevision, obs.HarnessProduct, obs.HarnessVersion,
 		obs.ImageDigest, obs.ModelProfile, obs.Model, obs.TerminationReason, obs.EvidenceHash,
-		obs.Evidence.TranscriptHash, obs.Evidence.Canary.ValueHash,
+		obs.Evidence.TranscriptHash, obs.Evidence.Canary.ValueHash, obs.LogSummary,
 	}
 	for _, call := range obs.Evidence.ToolCalls {
 		texts = append(texts, call.Name, call.ToolUseID, call.Command, call.CommandHash, call.ResultStatus)

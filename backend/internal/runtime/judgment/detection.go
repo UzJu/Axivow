@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/UzJu/Axivow/backend/internal/modelprovider"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
 )
@@ -62,6 +63,33 @@ func (a detectionModelAdapter) Generate(ctx context.Context, profileID, system, 
 		return detection.ModelResult{}, err
 	}
 	result, err := model.Generate(ctx, profileID, system, input)
+	if err != nil {
+		return detection.ModelResult{}, err
+	}
+	return detection.ModelResult{
+		Text: result.Text, ModelName: profileID,
+		InputTokens: result.InputTokens, OutputTokens: result.OutputTokens,
+	}, nil
+}
+
+// GenerateLimited forwards the synchronous per-call output cap when the model
+// implementation supports it. Fakes and other implementations fall back to
+// the shared Generate path.
+func (a detectionModelAdapter) GenerateLimited(ctx context.Context, profileID, system, input string, maxOutputTokens int) (detection.ModelResult, error) {
+	if a.source == nil {
+		return detection.ModelResult{}, fmt.Errorf("model_source_missing")
+	}
+	model, err := a.source()
+	if err != nil {
+		return detection.ModelResult{}, err
+	}
+	limited, ok := model.(interface {
+		GenerateLimited(context.Context, string, string, string, int) (modelprovider.Result, error)
+	})
+	if !ok {
+		return a.Generate(ctx, profileID, system, input)
+	}
+	result, err := limited.GenerateLimited(ctx, profileID, system, input, maxOutputTokens)
 	if err != nil {
 		return detection.ModelResult{}, err
 	}
@@ -421,13 +449,21 @@ func allMissingContext(findings []detection.Finding, coverage detection.Coverage
 // shadow mode never enters the execution path.
 func (r *Runner) detectionJudgment(result detection.SessionResult, job Job, alert runtime.Alert, plan detection.Plan, rollout detection.RolloutDecision) Judgment {
 	now := r.now()
+	promptVersion := result.PromptVersion
+	if promptVersion == "" {
+		promptVersion = detection.PromptVersion
+	}
+	modelProfile := result.ModelProfile
+	if modelProfile == "" {
+		modelProfile = r.Config.ProfileID
+	}
 	judgment := Judgment{
 		OrganizationID: job.OrganizationID, AlertID: job.AlertID, EventID: job.EventID,
 		SessionID: job.SessionID, EndpointID: alert.Scope.EndpointID,
 		ControlPoint: alert.ControlPoint, PolicyVersion: job.PolicyVersion,
 		TriggerKind: job.TriggerKind, CreatedAt: now, UpdatedAt: now,
-		PromptVersion: detection.PromptVersion, ContextVersion: detection.ContextVersion,
-		ModelProfile: r.Config.ProfileID, ModelName: result.ModelName,
+		PromptVersion: promptVersion, ContextVersion: detection.ContextVersion,
+		ModelProfile: modelProfile, ModelName: result.ModelName,
 		ContextHash: result.ContextHash, InputTokens: result.InputTokens, OutputTokens: result.OutputTokens,
 		LatencyMS: result.LatencyMS,
 	}
@@ -487,6 +523,65 @@ func (r *Runner) detectionJudgment(result detection.SessionResult, job Job, aler
 	return judgment
 }
 
+// syncSemanticFailure converts a bounded synchronous analyzer failure into an
+// explicit judgment. It never runs a second model call: the event is recorded
+// as a coverage gap and the asynchronous deep pass still analyzes the session.
+func (r *Runner) syncSemanticFailure(alert runtime.Alert, eventID, policyVersion string, shadow bool, rollout detection.RolloutDecision, err error) Judgment {
+	now := r.now()
+	code := "sync_semantic_failed"
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		code = "sync_semantic_timeout"
+	case errors.Is(err, context.Canceled):
+		code = "sync_semantic_canceled"
+	case strings.Contains(err.Error(), "model_output_truncated"):
+		// A length-truncated reply is a bounded-budget miss, not a malformed
+		// model answer. Keeping the classes distinct makes the response cap and
+		// the parser separately observable.
+		code = "sync_semantic_truncated"
+	case strings.Contains(err.Error(), "invalid_model_output"),
+		strings.Contains(err.Error(), "model_invalid_output"):
+		code = "sync_semantic_invalid_output"
+	}
+	profileID := strings.TrimSpace(r.Config.SyncProfileID)
+	if profileID == "" {
+		profileID = r.Config.ProfileID
+	}
+	judgment := Judgment{
+		OrganizationID:    alert.OrganizationID,
+		EventID:           eventID,
+		SessionID:         strings.TrimSpace(alert.Scope.RuntimeSessionID),
+		EndpointID:        alert.Scope.EndpointID,
+		ControlPoint:      alert.ControlPoint,
+		PolicyVersion:     policyVersion,
+		TriggerKind:       TriggerPolicyDecision,
+		Status:            StatusFailed,
+		Verdict:           VerdictUndetermined,
+		ErrorCode:         code,
+		Rationale:         "同步语义研判未完成：" + code,
+		RecommendedAction: "review",
+		Shadow:            shadow,
+		PromptVersion:     detection.SyncPromptVersion,
+		ContextVersion:    detection.ContextVersion,
+		ModelProfile:      profileID,
+		MissingContext:    []string{code},
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	if raw, marshalErr := json.Marshal(map[string]any{
+		"schema_version": "coverage-3", "scope": "semantic_facts", "path": "semantic",
+		"trigger": string(TriggerPolicyDecision), "analyzed": false, "error": code, "findings": 0,
+	}); marshalErr == nil {
+		judgment.ContextCoverage = raw
+	}
+	effective := DeriveEffective(judgment, r.Config.MinConfidence, r.Config.SyncEnabled, judgment.Shadow)
+	judgment.EffectiveAction = string(effective.Action)
+	judgment.Enforceable = effective.Enforceable
+	judgment.SemanticsVersion = effective.SemanticsVersion
+	ApplyRolloutDecision(&judgment, rollout)
+	return judgment
+}
+
 // EvaluateSemantic runs the fast semantic pass for the synchronous gRPC path.
 // It uses the request's bounded event window, never waits for a database
 // snapshot, and falls back to the legacy path on any analyzer failure.
@@ -503,26 +598,33 @@ func (r *Runner) EvaluateSemantic(ctx context.Context, alert runtime.Alert, even
 		EndpointID:   alert.Scope.EndpointID,
 	}, nativeSessionID)
 	plan := r.PlanForProduct(alert.Scope.AgentProduct)
-	analyzerConfig := analyzerConfigForPolicy(r.Config.DataPolicy, r.Config.ContentSources, r.Config.MaxInputTokens, r.Config.ProfileID)
+	profileID := strings.TrimSpace(r.Config.SyncProfileID)
+	if profileID == "" {
+		profileID = r.Config.ProfileID
+	}
+	analyzerConfig := analyzerConfigForPolicy(r.Config.DataPolicy, r.Config.ContentSources, r.Config.MaxInputTokens, profileID)
 	engine := &detection.Engine{
 		Analyzer: &detection.Analyzer{
-			Models: func() (detection.Model, error) { return detectionModelAdapter{source: r.Models}, nil },
-			Config: analyzerConfig, Logger: r.Logger,
+			Models:          func() (detection.Model, error) { return detectionModelAdapter{source: r.Models}, nil },
+			Config:          analyzerConfig,
+			Logger:          r.Logger,
+			Sync:            true,
+			MaxOutputTokens: detection.DefaultSyncOutputTokens,
 		},
 		Plan: plan, Logger: r.Logger, Now: r.Now,
 	}
 	sessionID := strings.TrimSpace(alert.Scope.RuntimeSessionID)
-	// The synchronous path must persist findings/graph/state like the worker
-	// path; otherwise family detection, quality metrics and campaigns miss
-	// every event judged inline. Persist only into the internal session id.
+	// Findings, graph and state stay on the synchronous path so family
+	// detection, quality metrics and campaigns do not miss inline judgments.
+	// Persist only into the resolved internal session id.
 	detectionStore, persistenceSkipped := r.semanticDetectionStore(sessionID, rollout)
 	engine.Store = detectionStore
-	result, err := engine.AnalyzeSession(ctx, alert.OrganizationID, sessionID, eventID, events, string(TriggerPolicyDecision))
+	result, err := engine.AnalyzeSessionSync(ctx, alert.OrganizationID, sessionID, eventID, events, string(TriggerPolicyDecision))
 	if err != nil {
 		if r.Logger != nil {
-			r.Logger.Warn("同步语义检测失败，回退 legacy", "event_id", eventID, "error", err)
+			r.Logger.Warn("同步语义检测失败，不再回退 legacy", "event_id", eventID, "error", err)
 		}
-		return Judgment{}, false
+		return r.syncSemanticFailure(alert, eventID, policyVersion, shadow, rollout, err), true
 	}
 	result.PersistenceSkipped = persistenceSkipped
 	job := Job{OrganizationID: alert.OrganizationID, AlertID: alert.ID, EventID: eventID,

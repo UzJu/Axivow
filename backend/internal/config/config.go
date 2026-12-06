@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
-	"github.com/UzJu/Axivow/backend/internal/sandbox"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -41,7 +40,7 @@ func (d Duration) D() time.Duration { return time.Duration(d) }
 // Config is the Backend runtime configuration, loaded exclusively from a
 // strictly validated YAML file. No environment variable overrides it.
 type Config struct {
-	Sandbox    sandbox.ClientConfig `yaml:"sandbox"`
+	Sandbox    SandboxRuntimeConfig `yaml:"sandbox"`
 	ModelsFile string               `yaml:"models_file"`
 	ModelsPath string               `yaml:"-"`
 	Models     modelprovider.Config `yaml:"models"`
@@ -519,10 +518,11 @@ func Load(path string) (Config, error) {
 		cfg.Audit.ExportDirPath = filepath.Clean(cfg.Audit.ExportDir)
 	}
 
-	if cfg.Sandbox.URL != "" {
-		cfg.Sandbox.CAFile = resolvePath(filepath.Dir(path), cfg.Sandbox.CAFile)
-		cfg.Sandbox.CertFile = resolvePath(filepath.Dir(path), cfg.Sandbox.CertFile)
-		cfg.Sandbox.KeyFile = resolvePath(filepath.Dir(path), cfg.Sandbox.KeyFile)
+	if cfg.Sandbox.Manager.URL != "" {
+		base := filepath.Dir(path)
+		cfg.Sandbox.Manager.CAFile = resolvePath(base, cfg.Sandbox.Manager.CAFile)
+		cfg.Sandbox.Manager.CertFile = resolvePath(base, cfg.Sandbox.Manager.CertFile)
+		cfg.Sandbox.Manager.KeyFile = resolvePath(base, cfg.Sandbox.Manager.KeyFile)
 	}
 	if err := cfg.loadModels(path); err != nil {
 		return Config{}, err
