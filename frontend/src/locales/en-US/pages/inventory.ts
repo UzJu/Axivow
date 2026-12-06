@@ -113,9 +113,12 @@ export default {
   'pages.endpoints.confirm.uninstallFailed':
     'Failed to dispatch uninstall task',
   'pages.endpoints.coverage.complete': 'Complete',
+  'pages.endpoints.coverage.limitedSuffix': ' ({count} limitations)',
+  'pages.endpoints.coverage.limitedTooltip':
+    '{count} platform limitations, not missed scans: {reason}',
   'pages.endpoints.coverage.partial': 'Partial',
   'pages.endpoints.coverage.partialTooltip':
-    '{incomplete}/{total} scopes incomplete: {reason}',
+    '{incomplete} scopes incomplete: {reason}',
   'pages.endpoints.coverage.unknown': 'Not reported',
   'pages.endpoints.delete.body':
     'This permanently deletes "{hostname}" and its observed assets, sessions and runtime events; it cannot be recovered. Audit records are retained.',

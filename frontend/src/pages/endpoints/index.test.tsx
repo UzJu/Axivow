@@ -206,3 +206,50 @@ describe('EndpointsPage target version column', () => {
       .toBeVisible();
   });
 });
+
+describe('EndpointsPage coverage column', () => {
+  function summaryWith(scopes: unknown[]) {
+    return [
+      { endpoint_id: 'ep-1', assets: [], coverage: [], scopes },
+    ];
+  }
+
+  it('shows limitations without marking the endpoint partial', async () => {
+    api.listEndpointInventorySummaries.mockResolvedValue(
+      summaryWith([
+        {
+          agent_product: 'cline', scope_key: 'cline-desktop', kind: 'install',
+          path: '', complete: false, asset_count: 0, reason: 'platform',
+          observed_at: '2026-12-06T00:00:00Z', outcome: 'unsupported',
+        },
+      ]),
+    );
+    await render(
+      <AntApp>
+        <EndpointsPage />
+      </AntApp>,
+    );
+    const row = page.getByRole('row', { name: /mac-studio-1/ });
+    await expect.element(row.getByText(/完整/)).toBeVisible();
+    await expect.element(row.getByText('（1 项限制）')).toBeVisible();
+  });
+
+  it('shows partial when a real gap is reported', async () => {
+    api.listEndpointInventorySummaries.mockResolvedValue(
+      summaryWith([
+        {
+          agent_product: 'cline', scope_key: 'cline-documents', kind: 'activity',
+          path: '', complete: false, asset_count: 0, reason: 'documents unknown',
+          observed_at: '2026-12-06T00:00:00Z', outcome: 'partial',
+        },
+      ]),
+    );
+    await render(
+      <AntApp>
+        <EndpointsPage />
+      </AntApp>,
+    );
+    const row = page.getByRole('row', { name: /mac-studio-1/ });
+    await expect.element(row.getByText('部分')).toBeVisible();
+  });
+});
