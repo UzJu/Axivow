@@ -4,7 +4,7 @@
 - 日期：2026-12-05（更新；原始基线 2026-10-31）
 - 适用范围：Axivow Control Plane、Console、Gateway、数据库及隔离评测执行器
 
-本文记录 `deployments/docker/` 现有部署资产和运行拓扑。产品路线图、模块 README 和各 `CLAUDE.md` 引用本设计，不另行定义通用容器清单或运行拓扑。AI Security Gateway 已实现 P0–P3，使用独立 `compose.gateway.yaml`（文件内服务声明 `profiles: ["gateway"]`，需显式 `-f` 引入并启用 profile），不再作为主 Compose 中的可选服务；其运行与排障见 [`docs/operations/gateway-runbook.md`](../operations/gateway-runbook.md)。下表反映当前可运行资产，但镜像 digest 锁定、`compose.production.yaml`、备份/升级脚本等仍属发布前 TODO。
+本文记录 `deployments/docker/` 现有部署资产和运行拓扑。产品路线图、模块 README 和各 `CLAUDE.md` 引用本设计，不另行定义通用容器清单或运行拓扑。面向运维的逐步命令（含 `--secure-cookies`、探针签名与 macOS FDA 授权）见 [生产部署手册](../operations/production-deployment.md)。AI Security Gateway 已实现 P0–P3，使用独立 `compose.gateway.yaml`（文件内服务声明 `profiles: ["gateway"]`，需显式 `-f` 引入并启用 profile），不再作为主 Compose 中的可选服务；其运行与排障见 [`docs/operations/gateway-runbook.md`](../operations/gateway-runbook.md)。下表反映当前可运行资产，但镜像 digest 锁定、`compose.production.yaml`、备份/升级脚本等仍属发布前 TODO。
 
 Axivow 自有 Go 服务配置统一使用严格校验的 YAML。NGINX/PostgreSQL 等第三方组件的固定运行配置可按其原生格式只读维护；这不构成 Axivow 服务配置来源。Axivow 服务不读取环境变量；PostgreSQL 使用官方镜像原生的 `POSTGRES_*` 引导变量与 `POSTGRES_PASSWORD_FILE`，属于第三方组件配置路径。
 
