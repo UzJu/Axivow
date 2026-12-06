@@ -28,6 +28,9 @@ func coverageJSONFor(result detection.SessionResult, trigger string) []byte {
 	if result.PersistenceSkipped != "" {
 		payload["persistence_skipped"] = result.PersistenceSkipped
 	}
+	if len(result.BudgetRoute) > 0 {
+		payload["budget_route"] = result.BudgetRoute
+	}
 	raw, _ := json.Marshal(payload)
 	return raw
 }

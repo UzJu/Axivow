@@ -6,12 +6,26 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // defaultBenignConfidence is the confidence reported when a complete semantic
 // pass finds no positive finding. Plans persisted before the field existed
 // (benign_confidence absent) fall back to this value.
 const defaultBenignConfidence = 0.7
+
+// DefaultBudgetWindow is the rolling window for MaxTokensPerSession. It is an
+// internal constant on purpose: operators set the token amount, never the
+// accounting period. A session recovers automatically when the window passes.
+const DefaultBudgetWindow = time.Hour
+
+const (
+	// fullPassIntervalEvents forces a full window re-analysis after this many
+	// incrementally judged events. Internal by design.
+	fullPassIntervalEvents = 50
+	// fullPassIntervalSeconds forces a full window re-analysis after this long.
+	fullPassIntervalSeconds = 900
+)
 
 // Plan is the detection plan: fast/deep selection, risk gating and budgets.
 // It is intentionally deterministic and persisted with runtime settings.
@@ -207,4 +221,21 @@ func (p Plan) SelectPass(trigger string) Pass {
 		return PassFast
 	}
 	return PassDeep
+}
+
+// FullPassDue decides whether the next pass must re-read the bounded session
+// window instead of only the delta. Deep triggers always re-analyze; periodic
+// thresholds and a missing/new state also force a full pass.
+func (p Plan) FullPassDue(trigger string, prior *SemanticState, deltaEvents int, now time.Time) bool {
+	if prior == nil || prior.LastFullPassAt.IsZero() {
+		return true
+	}
+	switch strings.ToLower(trigger) {
+	case "session_end", "session_timeout", "alert", "interval", "deep":
+		return true
+	}
+	if prior.EventsSinceFullPass+deltaEvents >= fullPassIntervalEvents {
+		return true
+	}
+	return now.Sub(prior.LastFullPassAt) >= time.Duration(fullPassIntervalSeconds)*time.Second
 }

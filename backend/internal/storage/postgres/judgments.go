@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -69,14 +70,15 @@ var continuousJudgmentEvents = map[string]bool{
 	"afterMCPExecution": true, "afterFileEdit": true, "afterTabFileEdit": true,
 }
 
-// SessionJudgmentTokens reports tokens already spent on one session. It is the
-// input to the per-session semantic detection budget.
-func (s *Store) SessionJudgmentTokens(ctx context.Context, orgID, sessionID string) (int, error) {
+// SessionJudgmentTokensSince reports tokens already spent on one session
+// inside the rolling budget window.
+func (s *Store) SessionJudgmentTokensSince(ctx context.Context, orgID, sessionID string, since time.Time) (int, error) {
 	var total int
 	err := s.pool.QueryRow(ctx, `
 SELECT COALESCE(SUM(input_tokens + output_tokens), 0)::int
 FROM runtime_judgments
-WHERE organization_id = $1 AND session_id::text = $2`, orgID, sessionID).Scan(&total)
+WHERE organization_id = $1 AND session_id::text = $2 AND created_at >= $3`,
+		orgID, sessionID, since).Scan(&total)
 	return total, err
 }
 

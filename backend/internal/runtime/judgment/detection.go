@@ -35,14 +35,19 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 	// configured; otherwise it is the base plan. Its session token budget also
 	// bounds the per-product pass.
 	plan := r.PlanForProduct(alert.Scope.AgentProduct)
-	if budget := planBudget(plan); budget > 0 {
-		if reader, ok := r.Store.(interface {
-			SessionJudgmentTokens(context.Context, string, string) (int, error)
-		}); ok {
-			used, budgetErr := reader.SessionJudgmentTokens(ctx, job.OrganizationID, job.SessionID)
-			if budgetErr == nil && used >= budget {
-				return Judgment{}, errSessionTokenBudget
-			}
+	var budgetRoute []string
+	decision := r.budgetDecision(ctx, job, plan)
+	if decision.Stop {
+		return Judgment{}, &sessionBudgetError{
+			Used: decision.Used, SoftLimit: decision.SoftLimit,
+			HardLimit: decision.HardLimit, Window: decision.Window,
+		}
+	}
+	if decision.Pressure {
+		plan = applyPressure(plan)
+		budgetRoute = append(budgetRoute, "degraded")
+		if decision.Economy {
+			budgetRoute = append(budgetRoute, "economy_profile")
 		}
 	}
 	events, err := r.detectionEvents(ctx, job)
@@ -50,6 +55,9 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 		return Judgment{}, err
 	}
 	analyzerConfig := analyzerConfigForPolicy(r.Config.DataPolicy, r.Config.ContentSources, r.Config.MaxInputTokens, r.Config.ProfileID)
+	if decision.Economy {
+		analyzerConfig.ProfileID = r.Config.EconomyProfileID
+	}
 	var embedder detection.Embedder
 	if plan.EmbeddingProfile != "" && r.EmbeddingSource != nil {
 		embedder = detectionEmbedderAdapter{source: r.EmbeddingSource, profileID: plan.EmbeddingProfile}
@@ -68,6 +76,7 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 	if err != nil {
 		return Judgment{}, err
 	}
+	result.BudgetRoute = append(result.BudgetRoute, budgetRoute...)
 	if !result.Analyzed && (result.SkippedByGate || result.SkippedBySampling) {
 		now := r.now()
 		reason := "risk_gate_skipped"
@@ -82,7 +91,7 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 			Rationale: "检测计划跳过本次事件：" + reason, ErrorCode: reason,
 			Shadow:        job.Shadow || r.Config.Shadow || plan.Mode != "primary",
 			PromptVersion: detection.PromptVersion, ContextVersion: detection.ContextVersion,
-			ModelProfile: r.Config.ProfileID, CreatedAt: now, UpdatedAt: now,
+			ModelProfile: analyzerConfig.ProfileID, CreatedAt: now, UpdatedAt: now,
 			ContextCoverage: coverageJSONFor(result, string(job.TriggerKind)),
 		}
 		ApplyRolloutDecision(&skipped, rollout)

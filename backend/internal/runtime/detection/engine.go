@@ -56,6 +56,9 @@ type SessionResult struct {
 	// this pass (for example a synchronous judgment without an internal
 	// session id). Empty means persistence was attempted or not requested.
 	PersistenceSkipped string `json:"persistence_skipped,omitempty"`
+	// BudgetRoute records degradation applied by the caller's rolling session
+	// budget. It is observability only and never changes a verdict.
+	BudgetRoute []string `json:"budget_route,omitempty"`
 }
 
 // AnalyzeSession runs detection over the supplied stored events. The caller
