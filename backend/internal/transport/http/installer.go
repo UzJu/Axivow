@@ -180,8 +180,10 @@ func (s *server) installerEndpoints(r *http.Request) (base, agentBase, grpcAddr 
 // write: "loopback" (omit), "tls" (backend serves TLS), or "insecure"
 // (explicit allow_insecure opt-in with an Error-level warning). It follows the
 // backend's actual grpc_tls.enabled so a plaintext gRPC listener never gets a
-// TLS-only Agent config that could never connect.
-func (s *server) installerGRPCTLSmode(agentBase, grpcAddr string) string {
+// TLS-only Agent config that could never connect. The console HTTP scheme is
+// independent: a plaintext console only affects enrollment transport and must
+// not downgrade a TLS-protected gRPC control stream.
+func (s *server) installerGRPCTLSmode(_ string, grpcAddr string) string {
 	host, _, err := net.SplitHostPort(grpcAddr)
 	if err != nil {
 		return "tls" // 地址异常时保守要求 TLS；Agent 侧会自行校验地址。
@@ -189,7 +191,7 @@ func (s *server) installerGRPCTLSmode(agentBase, grpcAddr string) string {
 	if installerLoopbackHost(host) {
 		return "loopback"
 	}
-	if !s.installerGRPCTLS || strings.HasPrefix(agentBase, "http://") {
+	if !s.installerGRPCTLS {
 		return "insecure"
 	}
 	return "tls"

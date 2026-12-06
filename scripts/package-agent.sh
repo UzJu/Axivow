@@ -33,7 +33,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # 发布制品必须使用 go.mod 声明的工具链，避免本机更新的 Go 抬高 macOS 最低版本。
 export GOTOOLCHAIN=go1.26.10
 VERSION="${1:-$(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo 0.1.0)}"
-OUT_DIR="${AXIVOW_RELEASE_DIR:-$ROOT/configs/agent-releases}"
+OUT_DIR="${AXIVOW_RELEASE_DIR:-$ROOT/agent-releases}"
 SIGNING_IDENTITY="${AXIVOW_SIGNING_IDENTITY:-local-unsigned}"
 # 目标版本允许从哪些旧版本直接升级；空表示无下限约束。服务端预检消费
 # release-index 的同名字段，不读取环境变量。

@@ -420,7 +420,7 @@ bash test/integration/gateway_retention_test.sh
 test/integration/gateway_retention_test.sh
 ```
 
-- 默认通过 Docker 容器 `axivow-postgres` 的容器内 `psql` 连接 `axivow_test`，宿主机无需安装 psql；可用 `GW_RETENTION_PG_CONTAINER`、`GW_RETENTION_PG_DB`、`GW_RETENTION_PG_USER`、`GW_RETENTION_SCHEMA` 覆盖。`make deploy-local` 以 `-p axivow` 启动的 Compose 容器名为 `axivow-postgres-1`，此时需设置 `GW_RETENTION_PG_CONTAINER=axivow-postgres-1`。每次运行重建 schema，默认结束后清理；`GW_RETENTION_KEEP=1` 保留现场以便排查。
+- 默认通过 Docker 容器 `axivow-postgres` 的容器内 `psql` 连接 `axivow_test`，宿主机无需安装 psql；可用 `GW_RETENTION_PG_CONTAINER`、`GW_RETENTION_PG_DB`、`GW_RETENTION_PG_USER`、`GW_RETENTION_SCHEMA` 覆盖。`make deploy-local` 以 `-p axivow` 启动的 Compose 容器名为 `axivow-postgres`，无需额外设置 `GW_RETENTION_PG_CONTAINER`。每次运行重建 schema，默认结束后清理；`GW_RETENTION_KEEP=1` 保留现场以便排查。
 - 覆盖项：`gateway_create_trace_partition(day)` 重复调用幂等（同名分区仍只有 1 个）；跨两天写入按 `tableoid` 落到对应 `gateway_traces_YYYYMMDD`；未建分区的日期落入 `gateway_traces_default`；`gateway_trace_content` 无日分区时落入默认分区；`DROP TABLE gateway_traces_YYYYMMDD` 后过期数据消失、当日与默认分区数据仍在。
 - 2026-11-04 本机执行结果：14 项检查全部 PASS（过期日 2026-11-03、当日 2026-11-04），重复运行结果一致；固化成失败场景（同一天同时作为过期/当日）按预期输出 FAIL 且退出码为 1。
 - 该脚本只验证分区/保留期 SQL 语义，不验证 Backend 是否按计划触发。截至 2026-11-04，`backend/internal/jobs` 的 retention worker 中没有 `gateway_create_trace_partition` 或 Gateway 分区清理逻辑；上线前需由外部计划任务或后续实现补齐，并在测试 VM 上演练。

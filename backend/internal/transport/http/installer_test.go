@@ -364,7 +364,10 @@ func TestInstallerGRPCTLSmode(t *testing.T) {
 	}{
 		{"backend TLS", true, "https://console.example.test", "agent.example.test:9443", "tls"},
 		{"backend plaintext", false, "https://console.example.test", "agent.example.test:9443", "insecure"},
-		{"plaintext HTTP", true, "http://console.example.test", "agent.example.test:9443", "insecure"},
+		// 控制台 HTTP 只影响注册传输；gRPC TLS 仍按后端实际配置启用，
+		// 否则会生成一份永远连不上 TLS 监听端的 Agent 配置。
+		{"plaintext HTTP with gRPC TLS", true, "http://console.example.test", "agent.example.test:9443", "tls"},
+		{"plaintext HTTP without gRPC TLS", false, "http://console.example.test", "agent.example.test:9443", "insecure"},
 		{"loopback IPv4", false, "https://console.example.test", "127.0.0.1:9443", "loopback"},
 		{"loopback IPv6", true, "https://console.example.test", "[::1]:9443", "loopback"},
 	}

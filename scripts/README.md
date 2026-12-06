@@ -4,14 +4,14 @@
 
 ## 部署
 
-- `deploy-local.sh`：本地一键部署 Control Plane（生成缺失 secret → 自动同步最新 Agent 制品 → `docker compose up --build` → 健康检查 → 检查 api/worker/web/postgres 运行状态）。默认会同步仓库根目录 `agent-releases/` 的最新本地构建并合并发布索引；没有制品且具备 Go 工具链时自动构建。前置：Docker Engine + Compose v2。选项：`--with-agent`（强制从源码打包全平台 Agent 制品，需 Go 工具链、`zip`、`tar`、`shasum`/`sha256sum`、`awk` 和 `python3`（PyYAML））、`--with-gateway`（生成 `gateway-control-token`、导出 `bundle.pub` 并启动可选 AI Security Gateway）、`--agent-bundle PATH`（导入已有发布包）、`--down`（停止并移除容器与网络，保留数据卷）、`--project NAME`、`--agent-version VER`。示例：`bash scripts/deploy-local.sh --with-agent`。
+- `deploy-local.sh`：本地一键部署 Control Plane（生成缺失 secret → 自动同步最新 Agent 制品 → `docker compose up --build` → 健康检查 → 检查 api/worker/web/postgres 运行状态）。默认会同步仓库根目录 `agent-releases/` 的最新本地构建并合并发布索引；没有制品且具备 Go 工具链时自动构建。前置：Docker Engine + Compose v2。选项：`--with-agent`（强制从源码打包全平台 Agent 制品，需 Go 工具链、`zip`、`tar`、`shasum`/`sha256sum`、`awk` 和 `python3`（PyYAML））、`--with-gateway`（生成 `gateway-control-token`、导出 `bundle.pub` 并启动可选 AI Security Gateway）、`--agent-bundle PATH`（导入已有发布包）、`--grpc-tls`（声明证书在 CLB/前置代理终止，后端 gRPC 保持明文，安装脚本为 Agent 生成 TLS 配置）、`--secure-cookies`（HTTPS 访问控制台时设置 `session.cookies_secure: true`）、`--down`（停止并移除容器与网络，保留数据卷）、`--project NAME`、`--agent-version VER`。示例：`bash scripts/deploy-local.sh --with-agent`、`bash scripts/deploy-local.sh --grpc-tls --secure-cookies`。
 - `backup-control-plane.sh`：导出 PostgreSQL 自定义格式 dump 到 `out/backups/`（0600 + SHA-256）；`secrets/` 与 `install_state` 卷需单独备份。示例：`bash scripts/backup-control-plane.sh --project axivow`。
 - `restore-control-plane.sh`：停止 api/worker/web，`pg_restore --clean` 后重启并检查健康；必须显式传 `--yes`。示例：`bash scripts/restore-control-plane.sh --file out/backups/axivow-postgres-<时间戳>.dump --yes`。
 - `upgrade-control-plane.sh`：先备份，再重建（默认 `--build`）或拉取（`--pull`）镜像并重启，最后检查服务状态；数据库迁移由 API/Worker 启动时自动执行。
 
 ## Agent 打包与发布
 
-- `package-agent.sh [version]`：交叉构建 darwin/amd64、darwin/arm64、linux/amd64、linux/arm64、windows/amd64 制品，写入 `configs/agent-releases/release-index.yaml`。固定 `GOTOOLCHAIN=go1.26.10`；需要 Go 工具链、`zip`、`tar`、`shasum`（优先）或 `sha256sum`（回退）、`awk` 和 `python3`（PyYAML）。设置 `AXIVOW_RELEASE_SIGNING_KEY`（PEM 私钥）时用 `openssl` 生成 detached 签名；`AXIVOW_TARGETS`、`AXIVOW_RELEASE_DIR` 可覆盖目标与输出目录。
+- `package-agent.sh [version]`：交叉构建 darwin/amd64、darwin/arm64、linux/amd64、linux/arm64、windows/amd64 制品，写入仓库根目录 `agent-releases/release-index.yaml`（`deploy-local.sh` 默认同步该目录）。固定 `GOTOOLCHAIN=go1.26.10`；需要 Go 工具链、`zip`、`tar`、`shasum`（优先）或 `sha256sum`（回退）、`awk` 和 `python3`（PyYAML）。设置 `AXIVOW_RELEASE_SIGNING_KEY`（PEM 私钥）时用 `openssl` 生成 detached 签名；`AXIVOW_TARGETS`、`AXIVOW_RELEASE_DIR` 可覆盖目标与输出目录。
 - `package-agent-bundle.sh [version] [out_dir]`：调用 `package-agent.sh` 构建全平台制品并打包为 `axivow-agent-releases-<version>.tar.gz`（附 `.sha256`），供 `deploy-local.sh --agent-bundle` 导入或控制台上传。需要 Go 工具链、`tar`、`shasum`、`python3`（PyYAML）。示例：`bash scripts/package-agent-bundle.sh 1.0.0`。
 
 ## 验证与演练

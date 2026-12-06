@@ -112,9 +112,9 @@ bash scripts/deploy-local.sh        # 或 make deploy-local
 bash scripts/deploy-local.sh --down
 ```
 
-脚本默认会自动同步仓库根目录 `agent-releases/` 的最新本地构建（没有制品时自动构建）；还支持 `--project NAME`、`--with-agent`（强制从源码构建全平台 Agent 制品）、`--agent-bundle PATH`（导入已构建的发布包）、`--agent-version VER`，完整说明见 [deployments/docker/README.md](deployments/docker/README.md)。
+脚本默认会自动同步仓库根目录 `agent-releases/` 的最新本地构建（没有制品时自动构建）；还支持 `--project NAME`、`--with-agent`（强制从源码构建全平台 Agent 制品）、`--agent-bundle PATH`（导入已构建的发布包）、`--agent-version VER`、`--grpc-tls`（证书在 CLB/前置代理终止，安装脚本为 Agent 生成 TLS 配置）、`--secure-cookies`（经 HTTPS 访问控制台），完整说明见 [deployments/docker/README.md](deployments/docker/README.md)。
 
-> 默认 Compose 为明文 HTTP/gRPC，只适合本机或受控内网。对外暴露前必须启用 TLS，并将 `deployments/docker/backend.yaml` 的 `session.cookies_secure` 改为 `true`。
+> 默认 Compose 为明文 HTTP/gRPC，只适合本机或受控内网。对外暴露时必须由 CLB/前置代理终止 TLS：使用 `--grpc-tls --secure-cookies` 生成对应配置；证书由代理管理，Axivow 不保存证书或私钥。
 
 ### 安装端点 Agent
 

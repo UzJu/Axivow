@@ -18,6 +18,10 @@ WITH_AGENT=0
 WITH_GATEWAY=0
 AGENT_BUNDLE=""
 AGENT_VERSION="$(date +%Y.%m.%d)"
+GRPC_TLS=0
+SECURE_COOKIES=0
+RUNTIME_CONFIG="$COMPOSE_DIR/backend.runtime.yaml"
+RUNTIME_OVERRIDE="$COMPOSE_DIR/compose.runtime.yaml"
 ACTION="up"
 
 usage() {
@@ -31,12 +35,19 @@ usage() {
   --agent-bundle PATH   导入已构建的发布包（tar.gz 或目录，含 release-index.yaml
                         与制品）；存在 PATH.sha256 时先校验发布包完整性
   --agent-version VER   配合 --with-agent 指定制品版本（默认当天日期）
+  --grpc-tls            声明 Agent 经 CLB/前置代理以 TLS 访问 gRPC（证书在代理终止，
+                        后端 gRPC 保持明文；安装脚本会为 Agent 生成 TLS 配置）
+  --secure-cookies      设置 session.cookies_secure: true（仅当浏览器经 HTTPS 访问控制台）
   --down                停止并移除本次部署的容器与网络（保留数据卷）
   -h, --help            显示帮助
 
 首次运行会自动生成（已存在的文件不会覆盖）:
   deployments/docker/secrets/postgres-password       随机数据库密码
   deployments/docker/secrets/policy-signing-key.pem  ed25519 策略签名私钥
+
+启用 --grpc-tls/--secure-cookies 后会生成 deployments/docker/backend.runtime.yaml
+与 compose.runtime.yaml（均不入库）；基础 backend.yaml 保持只读。证书由 CLB
+或前置代理管理，Axivow 不保存 TLS 证书/私钥。
 
 启动后控制台: http://localhost（80 端口；全新数据库首次登录 admin/123456 并强制改密）。
 EOF
@@ -68,6 +79,14 @@ while [ $# -gt 0 ]; do
       AGENT_VERSION="${2:?--agent-version 缺少版本号}"
       shift 2
       ;;
+    --grpc-tls)
+      GRPC_TLS=1
+      shift
+      ;;
+    --secure-cookies)
+      SECURE_COOKIES=1
+      shift
+      ;;
     --down)
       ACTION="down"
       shift
@@ -91,7 +110,13 @@ need_cmd openssl
 docker compose version >/dev/null 2>&1 || die "需要 Docker Compose v2（docker compose）"
 docker info >/dev/null 2>&1 || die "Docker 守护进程未运行，或当前用户无权访问"
 
-compose() { docker compose -f "$COMPOSE_FILE" -f "$GATEWAY_FILE" -p "$PROJECT" "$@"; }
+compose() {
+  local files=(-f "$COMPOSE_FILE" -f "$GATEWAY_FILE")
+  if [ -f "$RUNTIME_OVERRIDE" ]; then
+    files+=(-f "$RUNTIME_OVERRIDE")
+  fi
+  docker compose "${files[@]}" -p "$PROJECT" "$@"
+}
 
 prepare_password_secret() {
   local file="$SECRETS_DIR/postgres-password"
@@ -126,6 +151,55 @@ prepare_signing_key() {
     die "生成的私钥无法被 openssl 解析，已删除：$file"
   }
   say "已生成策略签名私钥：$file"
+}
+
+# write_runtime_config 从只读的 backend.yaml 生成本次部署的运行时配置，并生成
+# 一个只替换 api/worker 配置挂载源的 Compose 覆盖文件。没有 TLS/Cookie 参数时
+# 删除旧生成物，避免上一次的 TLS 配置悄悄继续生效。
+write_runtime_config() {
+  rm -f "$RUNTIME_CONFIG" "$RUNTIME_OVERRIDE"
+  if [ "$GRPC_TLS" = 0 ] && [ "$SECURE_COOKIES" = 0 ]; then
+    return 0
+  fi
+  need_cmd python3
+  python3 -c 'import yaml' >/dev/null 2>&1 ||
+    die "启用 --grpc-tls/--secure-cookies 需要 python3 与 PyYAML（pip install pyyaml 或发行版包）"
+  python3 - "$COMPOSE_DIR/backend.yaml" "$RUNTIME_CONFIG" "$GRPC_TLS" \
+    "$SECURE_COOKIES" <<'PY'
+import os, sys, yaml
+src, dst, grpc, cookies = sys.argv[1:5]
+with open(src, encoding="utf-8") as fh:
+    cfg = yaml.safe_load(fh) or {}
+if grpc == "1":
+    # 证书在 CLB/前置代理终止；只告诉安装脚本 Agent 必须使用 TLS，
+    # 后端 gRPC 监听保持明文。
+    section = cfg.get("installer") or {}
+    section["external_grpc_tls"] = True
+    cfg["installer"] = section
+if cookies == "1":
+    section = cfg.get("session") or {}
+    section["cookies_secure"] = True
+    cfg["session"] = section
+tmp = dst + ".tmp"
+with open(tmp, "w", encoding="utf-8") as fh:
+    yaml.safe_dump(cfg, fh, sort_keys=False, allow_unicode=True)
+# 容器以 nonroot 读取；配置本身不含密钥，保持 0644。
+os.chmod(tmp, 0o644)
+os.replace(tmp, dst)
+PY
+  cat >"$RUNTIME_OVERRIDE" <<EOF
+services:
+  api:
+    volumes:
+      - $RUNTIME_CONFIG:/etc/axivow/backend.yaml:ro
+  worker:
+    volumes:
+      - $RUNTIME_CONFIG:/etc/axivow/backend.yaml:ro
+EOF
+  say "已生成运行时配置：$RUNTIME_CONFIG"
+  if [ "$SECURE_COOKIES" = 1 ]; then
+    printf '提示：--secure-cookies 仅在浏览器经 HTTPS 访问控制台时启用；纯 HTTP 本地访问会无法保持登录。\n' >&2
+  fi
 }
 
 # prepare_gateway_secrets 只在 --with-gateway 时调用：生成 Backend/Gateway 共用的
@@ -403,6 +477,7 @@ if [ "$WITH_GATEWAY" = 1 ]; then
   prepare_gateway_secrets
 fi
 prepare_secret_ownership
+write_runtime_config
 check_port "$WEB_PORT"
 check_port 9443
 if [ "$WITH_GATEWAY" = 1 ]; then

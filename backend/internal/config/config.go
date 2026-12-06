@@ -208,6 +208,11 @@ type InstallerConfig struct {
 	// writable volume. Empty defaults to <config dir>/install-key-secret.
 	SecretFile string `yaml:"secret_file"`
 	SecretPath string `yaml:"-"`
+	// ExternalGRPCTLS declares that Agents reach the gRPC endpoint through a
+	// TLS-terminating load balancer or reverse proxy. The backend listener
+	// stays plaintext behind that proxy; generated Agent install configs must
+	// still enable client TLS.
+	ExternalGRPCTLS bool `yaml:"external_grpc_tls"`
 }
 
 // AgentReleases points at the read-only directory holding release-index.yaml

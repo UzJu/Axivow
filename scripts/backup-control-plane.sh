@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Axivow Control Plane 备份：导出 PostgreSQL 自定义格式 dump。
-# 只读取运行中的 postgres 容器，不停止服务；secret 目录与 install_state 卷
-# 需要按部署文档另行备份。
+# 只读取运行中的 postgres 容器，不停止服务；secret 目录、install_state 卷与
+# models_config 卷（控制台模型配置与凭据）需要按部署文档另行备份。
 set -euo pipefail
 trap 'printf "备份失败：第 %s 行退出\n" "$LINENO" >&2' ERR
 
@@ -21,7 +21,7 @@ usage() {
   -h, --help       显示帮助
 
 产出: <project>-postgres-<时间戳>.dump 与 .sha256（0600）。
-注意: secrets/ 与 install_state 卷不在 dump 内，需单独备份。
+注意: secrets/、install_state 卷与 models_config 卷不在 dump 内，需单独备份。
 EOF
 }
 
@@ -69,4 +69,4 @@ say "备份完成"
 printf '  - 数据卷 dump: %s\n' "$file"
 printf '  - 校验文件: %s.sha256\n' "$file"
 printf '  - 恢复: bash scripts/restore-control-plane.sh --project %s --file %s --yes\n' "$PROJECT" "$file"
-printf '注意: deployments/docker/secrets/ 与命名卷 %s_install_state 不在 dump 内，需单独备份。\n' "$PROJECT"
+printf '注意: deployments/docker/secrets/、命名卷 %s_install_state 与 %s_models_config 不在 dump 内，需单独备份。\n' "$PROJECT" "$PROJECT"

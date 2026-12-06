@@ -20,7 +20,11 @@ RUN CGO_ENABLED=1 go build -trimpath -o /out/axivow-backend ./backend/cmd/axivow
 # 控制台上传的 Agent 发布包写入可写卷；镜像内先建好挂载点，命名卷首次挂载
 # 会继承该目录的 nonroot 属主，否则 distroless 非 root 进程无法写入。
 # 安装密钥封装密钥也放在可写卷，首次启动生成。
-RUN mkdir -p /out/state/agent-releases /out/state/install-state
+# 模型配置卷同样在镜像内预置合法空配置：命名卷首次挂载会复制它，控制台因此
+# 开箱即可编辑，无需先手工放置 models.yaml。
+RUN mkdir -p /out/state/agent-releases /out/state/install-state /out/state/models \
+ && printf 'revision: bootstrap\nproviders: []\nprofiles: []\n' > /out/state/models/models.yaml \
+ && chmod 600 /out/state/models/models.yaml
 
 FROM gcr.io/distroless/base-debian12:nonroot
 COPY --from=build /out/axivow-backend /usr/local/bin/axivow-backend

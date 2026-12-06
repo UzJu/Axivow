@@ -7,6 +7,7 @@
 # 生产必须在网关前用 TLS 终止，或在 gateway.yaml 启用 listen.tls 并挂载证书。
 services:
   gateway:
+    container_name: axivow-gateway
     profiles: ["gateway"]
     build:
       context: ../..
