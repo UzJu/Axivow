@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/inventory"
@@ -90,19 +91,38 @@ func discoverWith(ctx context.Context, opts Options) inventory.Snapshot {
 	}
 
 	scopes := make([]inventory.ScopeResult, 0, 2)
+	// Cline 的安装或使用证据决定「不适用」还是真实缺口：
+	// 未安装时 scope 与产品无关；已安装时无法完整观测才是缺口或平台限制。
+	hasEvidence := false
+	for _, a := range assets {
+		if a.AssetType == inventory.AssetAgent && strings.HasPrefix(a.SourceKey, "cline:") {
+			hasEvidence = true
+			break
+		}
+	}
 	if !env.documentsKnown {
+		outcome := inventory.ScopeOutcomeNotApplicable
+		if hasEvidence {
+			outcome = inventory.ScopeOutcomePartial
+		}
 		scopes = append(scopes, inventory.ScopeResult{
 			ScopeKey: "cline-documents",
 			Kind:     "activity",
 			Complete: false,
+			Outcome:  outcome,
 			Reason:   "无法确定用户 Documents 目录（Windows 下 ~/Documents 与 ~/OneDrive/Documents 均不存在）",
 		})
 	}
 	if opts.GOOS != "darwin" {
+		outcome := inventory.ScopeOutcomeNotApplicable
+		if hasEvidence {
+			outcome = inventory.ScopeOutcomeUnsupported
+		}
 		scopes = append(scopes, inventory.ScopeResult{
 			ScopeKey: "cline-desktop",
 			Kind:     "install",
 			Complete: false,
+			Outcome:  outcome,
 			Reason:   "Desktop 安装路径仅在 macOS 核实；" + opts.GOOS + " 标为 unknown",
 		})
 	}
