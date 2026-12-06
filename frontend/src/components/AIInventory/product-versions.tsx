@@ -7,7 +7,14 @@ import type {
   RuntimeVersion,
 } from '@/pages/endpoints/service';
 import { getEndpointInventory } from '@/pages/endpoints/service';
-import { productName } from './model';
+import {
+  assetProductVersion,
+  installationSurfaceLabel,
+  installationSurfaceOf,
+  isInstallationSurface,
+  productName,
+  productOf,
+} from './model';
 
 const sourceLabels: Record<string, string> = {
   'codex-session-meta': '新会话启动元数据',
@@ -90,17 +97,51 @@ export function ProductVersions({
   onPage?: (page: number) => void;
 }) {
   const page = inventory.runtime_versions_page;
+  const fallbackInstallRows: InstallVersion[] = (inventory.assets ?? [])
+    .filter(isInstallationSurface)
+    .map((asset) => ({
+      id: asset.asset_id,
+      agent_product: productOf(asset) ?? 'unknown',
+      location: asset.source_path,
+      canonical: true,
+      surface: installationSurfaceOf(asset) || 'unknown',
+      identity_source:
+        typeof asset.metadata?.identity_source === 'string'
+          ? asset.metadata.identity_source
+          : 'adapter-install-discovery',
+      product_version: assetProductVersion(asset) || undefined,
+      version_source:
+        typeof asset.metadata?.version_source === 'string'
+          ? asset.metadata.version_source
+          : undefined,
+    }));
+  const installRows =
+    (inventory.install_versions?.length ?? 0) > 0
+      ? (inventory.install_versions ?? [])
+      : fallbackInstallRows;
+  const channelRows = inventory.channel_versions ?? [];
+  const channelProducts = new Set(channelRows.map((row) => row.agent_product));
+  const missingChannelProducts = [
+    ...new Set(
+      installRows
+        .map((row) => row.agent_product)
+        .filter(
+          (product) =>
+            product && product !== 'unknown' && !channelProducts.has(product),
+        ),
+    ),
+  ];
   return (
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
       <Typography.Text>
         Axivow Agent {inventory.endpoint.agent_version || '版本未知'}
       </Typography.Text>
-      <Typography.Title level={5}>已安装产品版本</Typography.Title>
+      <Typography.Title level={5}>已安装版本（本机安装面）</Typography.Title>
       <Table<InstallVersion>
         size="small"
-        scroll={{ x: 950 }}
+        scroll={{ x: 960 }}
         rowKey={(row) => row.id}
-        dataSource={inventory.install_versions ?? []}
+        dataSource={installRows}
         pagination={{ pageSize: 10 }}
         locale={{ emptyText: '没有安装版本证据' }}
         columns={[
@@ -108,7 +149,8 @@ export function ProductVersions({
           {
             title: '分发方式',
             dataIndex: 'surface',
-            render: (value) => value || '未知',
+            render: (value) =>
+              value ? installationSurfaceLabel(value) : '未知',
           },
           {
             title: '安装位置',
@@ -142,7 +184,7 @@ export function ProductVersions({
           },
         ]}
       />
-      <Typography.Title level={5}>会话中的产品版本</Typography.Title>
+      <Typography.Title level={5}>运行时观测版本（会话启动）</Typography.Title>
       <Typography.Text type="secondary">
         最近 7 天保留的会话观测。按实例交替排序，包含版本未知的运行。
         {page && ` 共 ${page.total} 条观测。`}
@@ -152,7 +194,7 @@ export function ProductVersions({
       )}
       <Table<RuntimeVersion>
         size="small"
-        scroll={{ x: 1400 }}
+        scroll={{ x: 1020 }}
         rowKey={(row) =>
           [
             row.agent_product,
@@ -185,7 +227,8 @@ export function ProductVersions({
           {
             title: '运行入口',
             dataIndex: 'surface',
-            render: (value) => value || '未知',
+            render: (value) =>
+              value ? installationSurfaceLabel(value) : '未知',
           },
           {
             title: '产品版本',
@@ -230,15 +273,22 @@ export function ProductVersions({
           { title: '观测时间', dataIndex: 'observed_at', render: versionTime },
         ]}
       />
-      <Typography.Title level={5}>发行渠道版本</Typography.Title>
+      <Typography.Title level={5}>官方渠道最新版本</Typography.Title>
+      {missingChannelProducts.length > 0 && (
+        <Typography.Text type="secondary">
+          {missingChannelProducts.map(productName).join('、')}：暂无官方渠道对比
+        </Typography.Text>
+      )}
       <Table<ChannelVersion>
         size="small"
-        scroll={{ x: 950 }}
+        scroll={{ x: 960 }}
         rowKey={(row) =>
           [row.agent_product, row.distribution, row.channel].join('|')
         }
-        dataSource={inventory.channel_versions ?? []}
-        locale={{ emptyText: '没有可查询的发行渠道' }}
+        dataSource={channelRows}
+        locale={{
+          emptyText: '暂无官方渠道对比（当前仅支持部分产品的公开渠道版本查询）',
+        }}
         pagination={{ pageSize: 10 }}
         columns={[
           { title: '产品', render: (_, row) => productName(row.agent_product) },

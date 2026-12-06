@@ -37,9 +37,11 @@ import {
   endpointCoverageOverview,
   endpointCoverageState,
   groupAgents,
+  groupInstallState,
   isProblemEndpointStatus,
   productGroups,
   productName,
+  productNames,
 } from '@/components/AIInventory/model';
 import { AssetRiskBadge } from '@/components/AssetRisk/AssetRiskBadge';
 import {
@@ -389,10 +391,12 @@ export default function EndpointsPage() {
     {
       title: '终端电脑',
       dataIndex: 'hostname',
-      width: 150,
+      width: 130,
+      ellipsis: true,
       render: (_, r) => (
         <Button
           type="link"
+          style={{ paddingInline: 0 }}
           onClick={(e) => {
             e.stopPropagation();
             void openInventory(r.id);
@@ -404,7 +408,7 @@ export default function EndpointsPage() {
     },
     {
       title: '采集覆盖',
-      width: 130,
+      width: 82,
       render: (_, r) => {
         const host = summaries.get(r.id);
         if (!host && summaryLoading) {
@@ -428,27 +432,53 @@ export default function EndpointsPage() {
     },
     {
       title: 'AI Agent',
-      width: 320,
+      width: 210,
       render: (_, r) => {
         const host = summaries.get(r.id);
         if (!host && summaryLoading) {
           return <Typography.Text type="secondary">加载中</Typography.Text>;
         }
         const products = productGroups(groupsForSummary(host));
-        return products.length ? (
+        if (!products.length) {
+          return <Typography.Text type="secondary">—</Typography.Text>;
+        }
+        const visible = products.slice(0, 2);
+        const hidden = products.slice(2);
+        return (
           <Space size={[4, 4]} wrap>
-            {products.map((group) => (
-              <ProductTag key={group.id} product={group.id} />
+            {visible.map((group) => (
+              <ProductTag
+                key={group.id}
+                product={group.id}
+                installState={groupInstallState(group)}
+              />
             ))}
+            {hidden.length > 0 && (
+              <Tooltip
+                title={
+                  <Space size={[4, 4]} wrap>
+                    {products.map((group) => (
+                      <ProductTag
+                        key={group.id}
+                        product={group.id}
+                        installState={groupInstallState(group)}
+                      />
+                    ))}
+                  </Space>
+                }
+              >
+                <Tag style={{ marginInlineEnd: 0, cursor: 'default' }}>
+                  +{hidden.length}
+                </Tag>
+              </Tooltip>
+            )}
           </Space>
-        ) : (
-          <Typography.Text type="secondary">—</Typography.Text>
         );
       },
     },
     {
       title: '资产总览',
-      width: 190,
+      width: 156,
       render: (_, r) => {
         const host = summaries.get(r.id);
         if (!host && summaryLoading) {
@@ -463,7 +493,7 @@ export default function EndpointsPage() {
           <span>风险</span>
         </Tooltip>
       ),
-      width: 240,
+      width: 140,
       search: false,
       render: (_, r) => {
         const host = summaries.get(r.id);
@@ -488,7 +518,7 @@ export default function EndpointsPage() {
     },
     {
       title: '模型端点',
-      width: 220,
+      width: 146,
       search: false,
       render: (_, r) => {
         const modelStatus = modelAddressStatus(
@@ -524,19 +554,19 @@ export default function EndpointsPage() {
     {
       title: '系统',
       dataIndex: 'os',
-      width: 150,
+      width: 118,
       render: (_, r) => <OSBadge os={r.os} architecture={r.architecture} />,
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: 96,
+      width: 78,
       render: (_, r) => <StatusBadge status={r.status} />,
     },
     {
       title: 'Agent 版本',
       dataIndex: 'agent_version',
-      width: 108,
+      width: 88,
       search: false,
       render: (_, r) => <AgentVersion version={r.agent_version} />,
     },
@@ -544,7 +574,7 @@ export default function EndpointsPage() {
       title: '最后心跳',
       dataIndex: 'last_heartbeat_at',
       valueType: 'dateTime',
-      width: 168,
+      width: 140,
       search: false,
     },
     {
@@ -554,13 +584,14 @@ export default function EndpointsPage() {
         </Tooltip>
       ),
       dataIndex: 'spool_depth',
-      width: 76,
+      width: 68,
       search: false,
     },
     {
       title: '操作',
       valueType: 'option',
-      width: 200,
+      width: 184,
+      fixed: 'right',
       render: (_, r) => {
         const actions: ReactNode[] = [];
         if (canUpdate) {
@@ -677,7 +708,37 @@ export default function EndpointsPage() {
     },
   ];
 
-  const productOptions = stats?.agent_products ?? [];
+  const productOptions = useMemo(() => {
+    const seen = new Set<string>([
+      ...(stats?.agent_products ?? []),
+      ...Object.keys(productNames),
+    ]);
+    return [...seen].filter(Boolean);
+  }, [stats?.agent_products]);
+
+  const productInstallBreakdown = useMemo(() => {
+    if (
+      summaries.size === 0 ||
+      (list.total !== undefined && list.total > list.items.length)
+    ) {
+      return undefined;
+    }
+    const installed = new Set<string>();
+    const all = new Set<string>();
+    for (const summary of summaries.values()) {
+      for (const group of productGroups(groupsForSummary(summary))) {
+        all.add(group.id);
+        if (groupInstallState(group) !== 'config-only') {
+          installed.add(group.id);
+        }
+      }
+    }
+    const configOnly = [...all].filter((id) => !installed.has(id));
+    return {
+      installed: installed.size,
+      configOnly: configOnly.length,
+    };
+  }, [summaries, list.total, list.items.length]);
 
   return (
     <>
@@ -688,7 +749,9 @@ export default function EndpointsPage() {
       />
       <InventoryStats
         endpoints={list.total ?? stats?.endpoints ?? 0}
-        agents={productOptions.length}
+        agents={(stats?.agent_products ?? []).length}
+        installedAgents={productInstallBreakdown?.installed}
+        configOnlyAgents={productInstallBreakdown?.configOnly}
         components={stats?.components}
         unattributed={stats?.unattributed}
         online={stats?.status_counts.online ?? 0}
@@ -811,7 +874,7 @@ export default function EndpointsPage() {
         pagination={false}
         loading={list.loading}
         dataSource={list.items}
-        scroll={{ x: 2090 }}
+        scroll={{ x: 1360 }}
         columns={columns}
         onRow={(record) => ({
           onClick: () => {

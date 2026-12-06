@@ -102,6 +102,7 @@ export const AGENT_PRODUCT_OPTIONS = [
   { label: 'Qoder', value: 'qoder' },
   { label: 'WorkBuddy', value: 'workbuddy' },
   { label: 'DeepSeek Harness', value: 'deepseek-harness' },
+  { label: 'Antigravity', value: 'antigravity' },
 ] as const;
 
 /** 用于列表展示的产品名称；未登记的产品直接显示原始代码。 */

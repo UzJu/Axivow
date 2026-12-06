@@ -126,6 +126,7 @@ export const alertProductLabels: Record<string, string> = {
   qoder: 'Qoder',
   'qoder-cn': 'Qoder CN',
   workbuddy: 'WorkBuddy',
+  antigravity: 'Antigravity',
 };
 
 export function agentProductLabel(product?: string): string {
