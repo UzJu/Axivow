@@ -55,7 +55,8 @@ func (s *batchCountingServer) Connect(stream agentv1.AgentControlService_Connect
 }
 
 // TestThousandEventsFitOneBatch 锁定上报吞吐：1000 条小事件应在一个批次内
-// 发出，把积压回放的往返次数减半；端侧内存仍由 Task 3 的窗口限制为 4 MiB。
+// 发出，把积压回放的往返次数减半；端侧内存仍由窗口限制为每批 1 MiB、在途
+// 共 2 MiB，不靠放大字节数换取速度。
 func TestThousandEventsFitOneBatch(t *testing.T) {
 	srv := &batchCountingServer{batches: make(chan int, 4)}
 	conn := startServer(t, srv)

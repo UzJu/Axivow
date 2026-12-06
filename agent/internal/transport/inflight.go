@@ -4,9 +4,9 @@ const (
 	// maxInflightBatches 限制已发但未 ACK 的事件批次数。后端在持久化提交后
 	// 才回 ACK，窗口把重连后的洪泛变成有界的流水线。
 	maxInflightBatches = 2
-	// maxInflightBytes 限制未 ACK 批次的近似字节数：2 个 2 MiB 批次，仍是
-	// 与端点规模无关的常数。
-	maxInflightBytes = 4 << 20
+	// maxInflightBytes 限制未 ACK 批次的近似字节数：2 个 1 MiB 批次，仍是
+	// 与端点规模无关的常数。提高批次数不放宽字节上限，避免为提速抬高用户带宽。
+	maxInflightBytes = 2 << 20
 )
 
 type inflightBatch struct {
