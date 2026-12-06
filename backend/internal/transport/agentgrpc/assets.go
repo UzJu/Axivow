@@ -244,6 +244,7 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 				Kind:         scope.GetKind(),
 				Path:         scope.GetPath(),
 				Complete:     scope.GetComplete(),
+				Outcome:      scopeOutcomeDomain(scope.GetOutcome()),
 				AssetCount:   scope.GetAssetCount(),
 				Reason:       scope.GetReason(),
 			})
@@ -400,5 +401,24 @@ func mapPermissionState(s agentv1.PermissionState) string {
 		return "unsupported"
 	default:
 		return "observed"
+	}
+}
+
+// scopeOutcomeDomain maps the agent-reported scope outcome into the inventory
+// domain string. UNSPECIFIED and unknown values map to the empty string so
+// consumers fall back to the legacy "complete" interpretation instead of
+// treating an unrecognized enum as a coverage gap.
+func scopeOutcomeDomain(outcome agentv1.ScanScopeOutcome) string {
+	switch outcome {
+	case agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_COMPLETE:
+		return "complete"
+	case agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_PARTIAL:
+		return "partial"
+	case agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_UNSUPPORTED:
+		return "unsupported"
+	case agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_NOT_APPLICABLE:
+		return "not_applicable"
+	default:
+		return ""
 	}
 }
