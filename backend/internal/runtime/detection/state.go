@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 // StateClaim is a semantic-state assertion backed by a raw event.
@@ -42,6 +43,26 @@ type SemanticState struct {
 	LastAnalyzedEvent string        `json:"last_analyzed_event,omitempty"`
 	BuiltFromEvents   int           `json:"built_from_events"`
 	Rebuildable       bool          `json:"rebuildable"`
+	// LastJudged* is the stable cursor (observed_at, sequence, storage id) of
+	// the newest event already covered by a semantic pass. EventsSinceFullPass
+	// counts incremental events since the last full window re-analysis. These
+	// fields are bookkeeping, never evidence, and never part of the model view.
+	LastJudgedObservedAt time.Time `json:"last_judged_observed_at,omitempty"`
+	LastJudgedSequence   int64     `json:"last_judged_sequence,omitempty"`
+	LastJudgedEventID    string    `json:"last_judged_event_id,omitempty"`
+	LastFullPassAt       time.Time `json:"last_full_pass_at,omitempty"`
+	EventsSinceFullPass  int       `json:"events_since_full_pass,omitempty"`
+}
+
+// ModelView strips analysis bookkeeping so only semantic conclusions reach
+// the model. Bookkeeping must never be quoted as evidence.
+func (s SemanticState) ModelView() SemanticState {
+	return SemanticState{
+		SessionID: s.SessionID, Version: s.Version,
+		Goals: s.Goals, Constraints: s.Constraints,
+		Entities: s.Entities, OpenHypotheses: s.OpenHypotheses,
+		BuiltFromEvents: s.BuiltFromEvents, Rebuildable: true,
+	}
 }
 
 // StateUpdate is the only state mutation surface exposed to the model. Every
