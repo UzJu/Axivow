@@ -1,3 +1,4 @@
+import { QuestionCircleOutlined } from '@ant-design/icons';
 import { useIntl } from '@umijs/max';
 import {
   Col,
@@ -9,6 +10,7 @@ import {
   Select,
   Switch,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
 import { SectionCard } from '@/components/SecurityPage';
@@ -273,10 +275,28 @@ export function ExecutionTab({ values }: { values: RuntimeJudgmentSettings }) {
       </SectionCard>
 
       <SectionCard
-        title={intl.formatMessage({
-          id: 'pages.protection.runtime.execution.shadowTitle',
-          defaultMessage: '影子模式与灰度范围',
-        })}
+        title={
+          <>
+            {intl.formatMessage({
+              id: 'pages.protection.runtime.execution.shadowTitle',
+              defaultMessage: '影子模式与灰度范围',
+            })}
+            <Tooltip
+              title={intl.formatMessage({
+                id: 'pages.protection.runtime.execution.shadowHelp',
+                defaultMessage:
+                  '影子模式是执行语义开关，与同步/异步无关：开启后同步与异步研判都会照常记录结论，但任何结论都不会改变真实动作。',
+              })}
+            >
+              <QuestionCircleOutlined
+                style={{
+                  marginInlineStart: 6,
+                  color: 'var(--ant-color-text-tertiary)',
+                }}
+              />
+            </Tooltip>
+          </>
+        }
         subtitle={intl.formatMessage({
           id: 'pages.protection.runtime.execution.shadowSubtitle',
           defaultMessage:
