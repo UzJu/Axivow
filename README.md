@@ -126,6 +126,8 @@ curl -fsSL http://localhost/api/v1/install/agent.sh | sudo sh
 
 默认一键部署会自动同步最新 Agent 制品（本机 `agent-releases/` 的构建；没有任何制品时自动构建），安装命令直接可用。也可用 `deploy-local.sh --with-agent` 强制重建、`--agent-bundle` 导入发布包，或在控制台上传发布包。制品是公开只读资源，注册码只从终端读取，不进入 URL、环境变量或命令行参数。
 
+> **macOS 生产环境必须使用稳定证书签名**：未签名的 ad-hoc 制品在每次升级后都会丢失“完全磁盘访问权限”，用户必须重新授权。证书生成、rcodesign 打包、发布到控制台以及首次迁移的授权步骤见 [生产部署手册](docs/operations/production-deployment.md)。首次从旧版本切换到签名版本时仍需重新授权一次；之后同一证书签名的升级不再需要。
+
 ### 本地开发
 
 前置要求：Go 1.26.10、Node.js ≥ 22（npm）。本地开发固定端口为 Backend HTTP `8080`、Agent gRPC `9444`、控制台 `8000`。
@@ -223,6 +225,7 @@ Axivow/
 | [产品规划](docs/product/product-roadmap.md) | 路线图与阶段目标 |
 | [性能报告](docs/product/axivow-performance-report.md) | 容量压测与 24h soak 结果 |
 | [自托管容器部署架构](docs/architecture/deployment.md) | 拓扑、镜像基线、网络、Secret、升级与备份 |
+| [生产部署手册](docs/operations/production-deployment.md) | 前后端 `--secure-cookies` 部署、探针证书与签名打包、macOS FDA 一次性授权 |
 | [Docker 部署操作](deployments/docker/README.md) | 一键脚本、端口、CLB 拓扑、Agent 制品与 Gateway |
 | [Agent 人工验收](docs/operations/agent-manual-test.md) | 三平台安装、权限、升级/卸载与探针行为 |
 | [Gateway 运维](docs/operations/gateway-runbook.md) | Bundle/LKG、凭证与 KEK 运维 |
