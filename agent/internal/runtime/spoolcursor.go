@@ -183,7 +183,9 @@ func ReclaimUserSpoolSegment(stateDir, segment string) (bool, error) {
 	if err := validateSpoolInfo(info, expected, hasExpected); err != nil {
 		return false, err
 	}
-	if info.Size() != cur.Size {
+	if info.Size() != cur.Size || info.ModTime().UnixNano() != cur.ModTimeUnixNano {
+		// 大小或修改时间变化说明不是游标绑定的那一段。修改时间即使有
+		// Dev/Ino 也必须比较：inode 在旧段删除后可能被新文件立即复用。
 		return false, nil
 	}
 	if cur.HasIdentity {
@@ -191,10 +193,6 @@ func ReclaimUserSpoolSegment(stateDir, segment string) (bool, error) {
 		if !ok || dev != cur.Dev || ino != cur.Ino {
 			return false, nil
 		}
-	} else if info.ModTime().UnixNano() != cur.ModTimeUnixNano {
-		// Windows 的 Stat_t 不暴露 Dev/Ino；用不可变 .1 段的大小 + 修改时间
-		// 防止把轮转后同尺寸的新段按旧游标删除。
-		return false, nil
 	}
 	if err := os.Remove(segment); err != nil {
 		return false, err
@@ -203,7 +201,7 @@ func ReclaimUserSpoolSegment(stateDir, segment string) (bool, error) {
 }
 
 // spoolFileIdentity 通过反射读取 Stat_t 的 Dev/Ino，避免为 Windows 引入
-// 不存在的字段。Windows 返回 ok=false，调用方退化为路径/大小校验。
+// 不存在的字段。Windows 返回 ok=false，调用方仍用大小 + 修改时间校验。
 func spoolFileIdentity(info os.FileInfo) (uint64, uint64, bool) {
 	if info == nil {
 		return 0, 0, false
