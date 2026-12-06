@@ -199,8 +199,8 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 	if spoolPath != "" {
 		recordHookEvents(spoolPath, e, data, policy, dlp, set, memo, decision, agentInstanceID)
 	}
-	// 模型地址已被平台策略拦截但仍继续提问时，模型请求必然失败；放行本次
-	// 提问，但用 systemMessage 明确告知用户，而不是让用户只看到网络错误。
+	// 模型地址命中拦截策略时，提问本身仍放行，但用 systemMessage 按实际执行层
+	// 如实告知用户，避免把仅配置 DNS 层的策略描述成已拦截。
 	if decision.Action == runtime.ActionAllow {
 		if notice := egressBlockNotice(policy, e); notice != "" {
 			return json.NewEncoder(stdout).Encode(hookOutput{SystemMessage: notice})
@@ -456,8 +456,12 @@ func decodeJSONValue(raw []byte) any {
 	return v
 }
 
-// egressBlockNotice 在会话使用的模型地址已被 egress 策略阻断时给出用户
-// 可见提示。它只影响提示文本，不改变本次提问的放行/阻断决策。
+// egressBlockNotice 在会话使用的模型地址命中拦截规则时给出用户可见提示。
+// 它只影响提示文本，不改变本次提问的放行/阻断决策。
+//
+// 提示必须区分“策略要求拦截”和“本机确实在拦截”：策略可以只启用 DNS/hosts
+// 层，而使用代理或自定义 DNS 的客户端会绕过该层。未启用任何作用于模型请求
+// 的执行层时不得声称已拦截。
 func egressBlockNotice(policy runtime.PolicyBundle, e HookEvent) string {
 	if e.HookEventName != "UserPromptSubmit" || policy.Runtime.Egress == nil {
 		return ""
@@ -467,29 +471,42 @@ func egressBlockNotice(policy runtime.PolicyBundle, e HookEvent) string {
 	if host == "" {
 		host = "api.anthropic.com"
 	}
-	d := policy.Runtime.Egress.Decide(host, productID)
+	egressPolicy := *policy.Runtime.Egress
+	// 观察模式下端点会把拦截动作降级为观察，不得提示已拦截。
+	mode := egressPolicy.PublishMode(string(policy.Runtime.Mode))
+	d := egressPolicy.Clamp(mode).Decide(host, productID)
 	if d.Expectation != egress.ActionBlock {
 		return ""
 	}
-	notice := fmt.Sprintf("%s: 模型地址 %s 已被平台策略拦截", securityBrand, host)
-	if reason := noticeReason(d.Reason); reason != "" {
-		notice += "（" + reason + "）"
+	switch layers := enforcedEgressLayers(egressPolicy.Enforcement); {
+	case len(layers) == 0:
+		return fmt.Sprintf(
+			"%s: 模型地址 %s 命中平台拦截策略，但本机没有启用能拦截模型请求的执行层（DNS、IP 规则、本地代理均为关闭），请求不会被拦截；请联系管理员调整模型访问策略。",
+			securityBrand, host)
+	case len(layers) == 1 && layers[0] == "DNS/hosts":
+		return fmt.Sprintf(
+			"%s: 模型地址 %s 命中平台拦截策略，当前仅启用 DNS/hosts 层；使用代理或自定义 DNS 的客户端仍可能访问。如需强制阻断，请在控制台启用 IP 规则层或本地代理层。",
+			securityBrand, host)
+	default:
+		return fmt.Sprintf("%s: %s", securityBrand,
+			egressPolicy.RenderBlockedNotice(host, 443, d.RuleID))
 	}
-	return notice + "；请改用允许的模型地址，或联系管理员调整模型访问策略。"
 }
 
-// noticeReason 把策略原因收敛为单行有界文本；原因来自平台策略，仍按纯
-// 文本展示，不解释为格式或可执行内容。
-func noticeReason(reason string) string {
-	reason = strings.Join(strings.Fields(reason), " ")
-	if reason == "" {
-		return ""
+// enforcedEgressLayers 返回真正作用于模型请求的执行层。托管配置层只把地址
+// 写进受控产品的 WebFetch 配置，不覆盖模型 API 流量，因此不计入拦截能力。
+func enforcedEgressLayers(e egress.Enforcement) []string {
+	var layers []string
+	if e.DNS == egress.LayerModeEnforce {
+		layers = append(layers, "DNS/hosts")
 	}
-	runes := []rune(reason)
-	if len(runes) > 120 {
-		return string(runes[:120]) + "…"
+	if e.IPRules == egress.LayerModeEnforce {
+		layers = append(layers, "IP 规则")
 	}
-	return reason
+	if e.Proxy == egress.LayerModeEnforce {
+		layers = append(layers, "本地代理")
+	}
+	return layers
 }
 
 // writeDecision 将决策写回 stdout。放行时输出为空（Claude Code 视为 allow）。
