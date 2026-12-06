@@ -303,7 +303,7 @@ func TestFlushUsesReadBatchBudget(t *testing.T) {
 
 func TestFlushSendsSingleOversizedEvent(t *testing.T) {
 	raw, err := proto.Marshal(&agentv1.RuntimeEvent{
-		EventId: "huge", NativePayloadJson: bytes.Repeat([]byte("y"), maxEventBatchBytes+512*1024),
+		EventId: "huge", NativePayloadJson: bytes.Repeat([]byte("y"), 1500*1024),
 	})
 	if err != nil {
 		t.Fatal(err)

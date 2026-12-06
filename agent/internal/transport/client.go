@@ -508,12 +508,14 @@ func (c *Client) Run(ctx context.Context) error {
 }
 
 // 一个事件批次的边界。字节上限决定成败：gRPC 服务端按字节拒绝超限消息，
-// 而被拒绝的批次永远不会被 ACK，会随重连无限重发。1000 条与 Backend
-// eventInsertChunkSize 对齐，一批即一个插入块；2 MiB × 2 个在途批次的
-// 端侧内存上限仍是常数。
+// 而被拒绝的批次永远不会被 ACK，会随重连无限重发。提速只来自每批更多事件
+// 带来的更少往返与更少数据库事务，不靠放大字节数、突发量、压缩或重复流量：
+// 单批仍为 1 MiB，1000 条与 Backend eventInsertChunkSize 对齐，一批即一个
+// 插入块；在途窗口（inflight.go）随之限制为 2 MiB，端侧内存与用户带宽上限
+// 都不变。
 const (
 	maxEventBatchCount = 1000
-	maxEventBatchBytes = 2 << 20
+	maxEventBatchBytes = 1 << 20
 )
 
 // flush sends pending events newer than after using ReadBatch's byte budget and
