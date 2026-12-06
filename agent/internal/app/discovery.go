@@ -670,9 +670,28 @@ func toProtoSnapshot(snap inventory.Snapshot) *agentv1.AssetSnapshot {
 			Complete:   scope.Complete,
 			AssetCount: int64(scope.AssetCount),
 			Reason:     scope.Reason,
+			Outcome:    scopeOutcomeProto(scope.Outcome, scope.Complete),
 		})
 	}
 	return out
+}
+
+func scopeOutcomeProto(outcome inventory.ScopeOutcome, complete bool) agentv1.ScanScopeOutcome {
+	switch outcome {
+	case inventory.ScopeOutcomeComplete:
+		return agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_COMPLETE
+	case inventory.ScopeOutcomePartial:
+		return agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_PARTIAL
+	case inventory.ScopeOutcomeUnsupported:
+		return agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_UNSUPPORTED
+	case inventory.ScopeOutcomeNotApplicable:
+		return agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_NOT_APPLICABLE
+	}
+	// Older reporters leave Outcome empty; derive it from Complete.
+	if complete {
+		return agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_COMPLETE
+	}
+	return agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_PARTIAL
 }
 
 func assetTypeProto(t inventory.AssetType) agentv1.AssetType {
