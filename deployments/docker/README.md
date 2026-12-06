@@ -1,6 +1,6 @@
 # Axivow 自托管部署
 
-本目录提供 Control Plane 的本地 Compose 部署定义：`web`（静态控制台 + NGINX）、`api`（Backend API 与 Agent gRPC）、`worker`（异步评估/审计/保留期等任务，与 api 共用镜像、切换入口）、`postgres`（PostgreSQL 18）。Gateway 是可选能力，通过独立的 `compose.gateway.yaml` 叠加启动；Skill 沙箱 runner 是独立 Linux 主机（gVisor `runsc`），不在此 Compose 中。
+本目录提供 Control Plane 的本地 Compose 部署定义：`web`（静态控制台 + NGINX）、`api`（Backend API 与 Agent gRPC）、`worker`（异步评估/审计/保留期等任务，与 api 共用镜像、切换入口）、`postgres`（PostgreSQL 18）。Gateway 是可选能力，通过独立的 `compose.gateway.yaml` 叠加启动；Sandbox Manager/Worker/Egress Gateway 是独立隔离主机上的进程，不在本 Compose 中。
 
 ## 端口
 
@@ -30,6 +30,13 @@ bash scripts/deploy-local.sh --with-agent
 
 `--with-agent` 会构建 darwin/amd64、darwin/arm64、linux/amd64、linux/arm64、
 windows/amd64 并校验 `release-index.yaml` 中每个制品的 SHA-256。
+
+如需同时启动可选 AI Security Gateway（自动生成 `gateway-control-token`、导出
+`bundle.pub` 并启动 `gateway` 服务）：
+
+```bash
+bash scripts/deploy-local.sh --with-gateway
+```
 
 打包/导入 Agent 制品的前置依赖：
 
@@ -64,7 +71,7 @@ docker compose -p axivow up -d --build
 curl -fsS http://localhost:8081/api/v1/health
 ```
 
-启动后首次访问 `http://localhost:8081`，用 `admin / 123456` 登录，首次登录强制改密（仅适用于全新数据卷；已有数据卷/本地联调账号见 `CLAUDE.local.md`，不要重置 admin）。
+启动后首次访问 `http://localhost:8081`。全新数据卷使用 `admin / 123456` 登录并强制改密；已有数据卷请使用既有管理员账号，不要直接修改数据库中的密码。
 
 > 本地 Compose 只提供明文 HTTP；`backend.yaml` 的 `session.cookies_secure` 因此为 `false`。生产必须启用 TLS（NGINX 或前端 CLB 终止）并改回 `true`，否则会话 Cookie 会以明文传输。
 
@@ -191,7 +198,7 @@ docker compose -p axivow -f deployments/docker/compose.yaml \
   -f deployments/docker/compose.gateway.yaml --profile gateway up -d gateway
 ```
 
-它使用部署专用配置 [`gateway.yaml`](gateway.yaml)（`controlPlane.baseURL` 为 Compose 网络内的 `http://api:8080`），并挂载与 api 相同的 `secrets/`。启动前必需：
+它使用部署专用配置 [`gateway.yaml`](gateway.yaml)（`controlPlane.baseURL` 为 Compose 网络内的 `http://api:8080`），并挂载与 api 相同的 `secrets/`。也可以直接执行 `bash scripts/deploy-local.sh --with-gateway`，脚本会生成下表中的 `gateway-control-token` 并导出 `bundle.pub`，然后启动 Gateway。启动前必需：
 
 | 文件（`deployments/docker/secrets/`） | 用途 |
 | --- | --- |
@@ -205,11 +212,20 @@ docker compose -p axivow -f deployments/docker/compose.yaml \
 - 详细启动、健康检查、Bundle/LKG、凭证与 KEK 运维见 [`docs/operations/gateway-runbook.md`](../../docs/operations/gateway-runbook.md)。
 - 缺少上述 secret 时网关会启动失败或 `readyz` 持续 503（无 Bundle），不要把它当作 Gateway 已可用。
 
+## 生产加固、备份与升级
+
+- **生产加固**：叠加 `compose.production.yaml`，为 api/worker 启用 `no-new-privileges` 并丢弃 capabilities，为 web 启用 `no-new-privileges`，并统一日志轮转；不改变端口、卷与 Axivow 配置。容器运行边界仍需在目标主机验收。
+- **备份**：`bash scripts/backup-control-plane.sh --project axivow` 导出 PostgreSQL 自定义格式 dump 到 `out/backups/`（0600，附 SHA-256）。`deployments/docker/secrets/` 与命名卷 `axivow_install_state` 不在 dump 内，需要单独备份。
+- **恢复**：`bash scripts/restore-control-plane.sh --project axivow --file <dump> --yes` 会停止 api/worker/web，`pg_restore --clean` 后重新启动并检查健康。
+- **升级**：`bash scripts/upgrade-control-plane.sh --project axivow`（默认 `--build`；使用镜像仓库时加 `--pull`）先备份，再重建/拉取并重启，最后检查服务状态。
+- **镜像 digest**：第三方镜像与 `axivow/backend` 的 digest 锁定需在发布流水线完成；发布镜像必须提供可复现的 `image@sha256:` 引用。
+
 ## 校验
 
 ```bash
 docker compose -p axivow -f deployments/docker/compose.yaml config --quiet
 docker compose -p axivow -f deployments/docker/compose.yaml -f deployments/docker/compose.gateway.yaml --profile gateway config --quiet
+docker compose -p axivow -f deployments/docker/compose.yaml -f deployments/docker/compose.production.yaml config --quiet
 ```
 
 ## 说明
