@@ -88,6 +88,11 @@ type ClaudeCodeIntegrationConfig struct {
 	// must stay within 300..29000 and exceed the observe budget and the
 	// response reserve.
 	DecisionBudgetMS int `yaml:"decision_budget_ms"`
+	// FailClosed denies at the verified synchronous control points when the
+	// helper is unavailable, the hook input exceeds 1 MiB, or the policy cannot
+	// be read. Observe (including shadow) mode always allows; the default keeps
+	// the documented fail-open behavior for oversized input.
+	FailClosed bool `yaml:"fail_closed"`
 }
 
 // DeepSeekHarnessIntegrationConfig controls the Axivow Cordis bundle installed

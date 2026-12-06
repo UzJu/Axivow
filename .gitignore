@@ -44,17 +44,23 @@ go.work.sum
 # .vscode/
 
 # Local secret files (real secrets are never committed)
-claude.local.md
+*.local.md
 configs/secrets/*
 !configs/secrets/*.example
+# 本地模型上游配置（含真实 provider 端点与凭据引用）
+configs/models.yaml
+configs/models.yaml.lock
 # codegraph local index
 .codegraph/
 
 # 自托管部署 secret 文件
-configs/secrets/*
-!configs/secrets/*.example
 deployments/docker/secrets/*
 !deployments/docker/secrets/*.example
+
+# 本地开发/评测临时产物
+.DS_Store
+.superpowers/
+.runtime-eval/
 
 # 部署脚本按 --grpc-tls/--secure-cookies 生成的运行时配置，不入库
 deployments/docker/backend.runtime.yaml

@@ -118,7 +118,7 @@ Axivow/
 - 代码分析优先使用 codegraph：先通过 `codegraph_explore` 获取相关符号源码与调用关系，再决定是否需要直接读取文件。
 - 优先使用会话提供的 MCP 获取权威信息，不凭记忆猜测：`codegraph` 用于代码分析（见上），`antd` 用于 Ant Design 组件信息（见前端约定），`context7` 用于第三方库/框架文档，`Playwright` 用于浏览器页面交互与验证，图标可用 `dashboard-icons` 查询。以会话实际可用的 MCP 为准；MCP 不可用时改用官方文档，并在交付说明中注明。
 - 禁止使用 git worktree：不创建、不切换到 `git worktree`，也不使用 EnterWorktree/ExitWorktree。所有开发、测试和提交在当前工作目录完成，避免多工作树造成迁移版本、分支和构建状态不一致。
-- Go 基线为 Go 1.26.10，根目录 `go.mod` 用 `go 1.26.0` 声明语言版本并以 `toolchain go1.26.10` 锁定工具链。Go 工具链下限为 macOS 12+、Windows 10/Server 2016+、Linux amd64 kernel 3.2+；这不是全功能 Probe 的产品支持承诺，平台采集/控制 API 需按 OS 单独验证。
+- Go 基线为 Go 1.26.11，根目录 `go.mod` 用 `go 1.26.0` 声明语言版本并以 `toolchain go1.26.11` 锁定工具链。Go 工具链下限为 macOS 12+、Windows 10/Server 2016+、Linux amd64 kernel 3.2+；这不是全功能 Probe 的产品支持承诺，平台采集/控制 API 需按 OS 单独验证。
 - 优先使用 Go 标准库；新增依赖前检查维护状态、许可证、Go 版本和 macOS/Windows/Linux 支持矩阵，并记录用途。现有依赖包括 YAML/TOML 解析、PostgreSQL 驱动（pgx/v5）、迁移（goose）、tree-sitter 系列、gRPC/Protobuf 与 `golang.org/x/*` 等，详见根 `go.mod`；增加其他依赖仍需说明具体用途和跨平台兼容性。
 - 包保持小而聚焦；错误包含必要上下文；避免全局可变状态、静默失败和隐式副作用。
 - Agent/Backend 单元测试与代码包同目录，OS 专属用例注明平台；跨进程流程放入 `test/integration/` 并使用合成数据。

@@ -131,6 +131,8 @@ func failClosedFor(cfg *config.Config, id adapter.ProductID) bool {
 		return false
 	}
 	switch id {
+	case "claude-code":
+		return cfg.Integrations.ClaudeCode.FailClosed
 	case "hermes":
 		return cfg.Integrations.Hermes.FailClosed
 	case "cursor":
