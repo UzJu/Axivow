@@ -107,7 +107,7 @@ bash scripts/deploy-local.sh        # 或 make deploy-local
 2. 构建并启动 `web`、`api`、`worker`、`postgres`；
 3. 等待 API 健康检查通过后输出控制台地址。
 
-启动后访问 **http://localhost**（80 端口）。全新数据卷首次登录使用 `admin / 123456`，登录后强制修改密码；已有数据卷请使用既有管理员账号。
+启动后访问 <strong>http://localhost</strong>（80 端口）。全新数据卷首次登录使用 `admin / 123456`，登录后强制修改密码；已有数据卷请使用既有管理员账号。
 
 | 服务 | 宿主机端口 | 说明 |
 | --- | --- | --- |
