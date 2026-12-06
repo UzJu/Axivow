@@ -50,9 +50,13 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 			budgetRoute = append(budgetRoute, "economy_profile")
 		}
 	}
-	events, err := r.detectionEvents(ctx, job)
-	if err != nil {
-		return Judgment{}, err
+	prior, events := r.incrementalContext(ctx, job, plan)
+	if prior == nil {
+		var loadErr error
+		events, loadErr = r.detectionEvents(ctx, job)
+		if loadErr != nil {
+			return Judgment{}, loadErr
+		}
 	}
 	analyzerConfig := analyzerConfigForPolicy(r.Config.DataPolicy, r.Config.ContentSources, r.Config.MaxInputTokens, r.Config.ProfileID)
 	if decision.Economy {
@@ -72,7 +76,13 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 		},
 		Store: detectionStore, Plan: plan, Embedder: embedder, Logger: r.Logger, Now: r.Now,
 	}
-	result, err := engine.AnalyzeSession(ctx, job.OrganizationID, job.SessionID, job.EventID, events, string(job.TriggerKind))
+	var result detection.SessionResult
+	var err error
+	if prior != nil {
+		result, err = engine.AnalyzeSessionIncremental(ctx, job.OrganizationID, job.SessionID, job.EventID, events, string(job.TriggerKind), *prior)
+	} else {
+		result, err = engine.AnalyzeSession(ctx, job.OrganizationID, job.SessionID, job.EventID, events, string(job.TriggerKind))
+	}
 	if err != nil {
 		return Judgment{}, err
 	}

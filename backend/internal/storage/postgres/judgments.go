@@ -85,12 +85,18 @@ WHERE organization_id = $1 AND session_id::text = $2 AND created_at >= $3`,
 func (s *Store) ClaimJob(ctx context.Context) (judgment.Job, error) {
 	var job judgment.Job
 	err := s.pool.QueryRow(ctx, `
-UPDATE runtime_judgment_jobs
+UPDATE runtime_judgment_jobs AS j
 SET status = 'running', attempt = attempt + 1, updated_at = now()
-WHERE id = (
-  SELECT id FROM runtime_judgment_jobs
-  WHERE status = 'pending' AND available_at <= now()
-  ORDER BY created_at ASC
+WHERE j.id = (
+  SELECT j2.id FROM runtime_judgment_jobs j2
+  WHERE j2.status = 'pending' AND j2.available_at <= now()
+    AND (j2.session_id IS NULL OR NOT EXISTS (
+      SELECT 1 FROM runtime_judgment_jobs r
+      WHERE r.organization_id = j2.organization_id
+        AND r.session_id = j2.session_id
+        AND r.status = 'running'
+        AND r.updated_at > now() - interval '10 minutes'))
+  ORDER BY j2.created_at ASC
   FOR UPDATE SKIP LOCKED
   LIMIT 1
 )

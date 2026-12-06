@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
 )
 
@@ -81,4 +82,71 @@ func applyPressure(plan detection.Plan) detection.Plan {
 	plan.DeepEnabled = false
 	plan.DeepMaxFacts = plan.MaxFactsFor(detection.PassFast)
 	return plan
+}
+
+type detectionStateReader interface {
+	SessionDetectionState(context.Context, string, string) (detection.SemanticState, error)
+}
+
+type sessionEventsCursorReader interface {
+	SessionEventsAfterCursor(context.Context, string, string, time.Time, int64, string, int) ([]runtime.StoredEvent, error)
+}
+
+type sessionCursorAnchorReader interface {
+	SessionCursorAnchorExists(context.Context, string, string, time.Time, int64, string) (bool, error)
+}
+
+// incrementalContext returns prior state and delta events when a delta pass is
+// safe. A nil prior means the caller must run the full window pass.
+func (r *Runner) incrementalContext(ctx context.Context, job Job, plan detection.Plan) (*detection.SemanticState, []runtime.StoredEvent) {
+	if r.Config.IncrementalDisabled || job.AlertID != "" || fullPassTrigger(string(job.TriggerKind)) {
+		return nil, nil
+	}
+	stateReader, ok := r.Store.(detectionStateReader)
+	if !ok {
+		return nil, nil
+	}
+	prior, err := stateReader.SessionDetectionState(ctx, job.OrganizationID, job.SessionID)
+	if err != nil || prior.Version == "" {
+		return nil, nil
+	}
+	eventReader, ok := r.Store.(sessionEventsCursorReader)
+	if !ok {
+		return nil, nil
+	}
+	delta, err := eventReader.SessionEventsAfterCursor(
+		ctx, job.OrganizationID, job.SessionID,
+		prior.LastJudgedObservedAt, prior.LastJudgedSequence, prior.LastJudgedEventID, 200)
+	if err != nil || len(delta) == 0 || !containsEventID(delta, job.EventID) {
+		return nil, nil
+	}
+	if anchor, ok := r.Store.(sessionCursorAnchorReader); ok && prior.LastJudgedEventID != "" {
+		exists, anchorErr := anchor.SessionCursorAnchorExists(
+			ctx, job.OrganizationID, job.SessionID,
+			prior.LastJudgedObservedAt, prior.LastJudgedSequence, prior.LastJudgedEventID)
+		if anchorErr != nil || !exists {
+			return nil, nil
+		}
+	}
+	if plan.FullPassDue(string(job.TriggerKind), &prior, len(delta), r.now()) {
+		return nil, nil
+	}
+	return &prior, delta
+}
+
+func fullPassTrigger(trigger string) bool {
+	switch strings.ToLower(trigger) {
+	case "session_end", "session_timeout", "alert", "interval", "deep":
+		return true
+	}
+	return false
+}
+
+func containsEventID(events []runtime.StoredEvent, eventID string) bool {
+	for _, event := range events {
+		if event.EventID == eventID {
+			return true
+		}
+	}
+	return false
 }
