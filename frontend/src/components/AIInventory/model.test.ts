@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { EndpointAsset } from '@/pages/endpoints/service';
+import { agentIcons } from './icons';
 import {
   endpointCoverageOverview,
   endpointCoverageState,
@@ -7,9 +8,12 @@ import {
   groupComponentCount,
   groupInstallationSurfaces,
   groupInstallState,
+  groupSurfaceVersions,
   groupVersionError,
   installationSurfaceLabel,
   isInstallationSurface,
+  productName,
+  scopeLabel,
 } from './model';
 
 function asset(overrides: Partial<EndpointAsset>): EndpointAsset {
@@ -246,5 +250,87 @@ describe('endpoint coverage state', () => {
       total: 0,
       firstReason: '未报告原因',
     });
+  });
+});
+
+describe('antigravity & multi-surface support', () => {
+  it('registers antigravity product, icon, and qoder-cn icon', () => {
+    expect(productName('antigravity')).toBe('Antigravity');
+    expect(agentIcons.antigravity?.url).toBe('/icons/agents/antigravity.svg');
+    expect(agentIcons['qoder-cn']?.url).toBe('/icons/agents/qoder.svg');
+  });
+
+  it('maps antigravity and deepseek-harness scope labels', () => {
+    expect(scopeLabel('antigravity-install:/opt/agy')).toBe('Antigravity 安装');
+    expect(scopeLabel('antigravity-config:~/.gemini/config')).toBe(
+      'Antigravity 配置',
+    );
+    expect(scopeLabel('antigravity-mcp:~/.gemini/config/mcp_config.json')).toBe(
+      'Antigravity MCP',
+    );
+    expect(scopeLabel('antigravity-skills:~/.gemini/config/skills')).toBe(
+      'Antigravity Skills',
+    );
+    expect(scopeLabel('antigravity-plugins:~/.gemini/config/plugins')).toBe(
+      'Antigravity 插件',
+    );
+    expect(scopeLabel('antigravity-hooks:~/.gemini/config/hooks.json')).toBe(
+      'Antigravity Hook',
+    );
+    expect(scopeLabel('antigravity-models:~/.gemini/settings.json')).toBe(
+      'Antigravity 模型',
+    );
+    expect(scopeLabel('antigravity-custom:foo')).toBe('Antigravity');
+    expect(scopeLabel('deepseek-harness-install:/usr/bin/dsh')).toBe(
+      'DeepSeek Harness 安装',
+    );
+    expect(scopeLabel('deepseek-harness-skills:~/.dsh/skills')).toBe(
+      'DeepSeek Harness Skills',
+    );
+    expect(scopeLabel('deepseek-harness-other:x')).toBe('DeepSeek Harness');
+  });
+
+  it('extracts per-surface versions for multi-surface products', () => {
+    const groups = groupAgents(
+      [
+        asset({
+          asset_id: 'agy-cli',
+          agent_product: 'antigravity',
+          source_path: 'C:/Users/demo/AppData/Local/agy/bin/agy.exe',
+          metadata: { surface: 'cli', product_version: '1.5.25' },
+        }),
+        asset({
+          asset_id: 'agy-desktop',
+          agent_product: 'antigravity',
+          source_path:
+            'C:/Users/demo/AppData/Local/Programs/antigravity/Antigravity.exe',
+          metadata: { surface: 'desktop', product_version: '44.9.1' },
+        }),
+      ],
+      [],
+      [
+        {
+          agent_product: 'antigravity',
+          product_version: '1.5.25',
+          asset_count: 2,
+          coverage_count: 0,
+        },
+      ],
+    );
+    const agy = groups.find((g) => g.id === 'antigravity');
+    expect(agy ? groupSurfaceVersions(agy) : []).toEqual([
+      {
+        surface: 'cli',
+        surfaceLabel: 'CLI',
+        version: '1.5.25',
+        path: 'C:/Users/demo/AppData/Local/agy/bin/agy.exe',
+      },
+      {
+        surface: 'desktop',
+        surfaceLabel: '桌面',
+        version: '44.9.1',
+        path: 'C:/Users/demo/AppData/Local/Programs/antigravity/Antigravity.exe',
+      },
+    ]);
   });
 });

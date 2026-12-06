@@ -36,6 +36,7 @@ import type {
   EndpointInventory,
   ProbeEvent,
 } from '@/pages/endpoints/service';
+import RiskPanel from '@/pages/endpoints/risk-panel';
 import {
   addressClassLabel,
   addressClassTone,
@@ -59,6 +60,7 @@ import {
   groupCoverageCount,
   groupInstallationSurfaces,
   groupInstallState,
+  groupSurfaceVersions,
   groupVersionError,
   kindNames,
   metadataLabel,
@@ -72,11 +74,13 @@ import {
   UNATTRIBUTED_LABEL,
   unattributedGroup,
 } from './model';
+import { ProductTag } from './product-tag';
 import { EndpointProductVersions } from './product-versions';
 import { SkillPreviewDrawer } from './skill-preview';
 
 export { AssetVersionPanel } from './asset-version';
 export { DiscoveryScopeTable } from './discovery-scopes';
+export { ProductTag } from './product-tag';
 
 import './style.less';
 
@@ -132,26 +136,6 @@ export function AgentIdentity({
         icon={<RobotOutlined />}
       />
       <Typography.Text strong>{label ?? productName(product)}</Typography.Text>
-    </span>
-  );
-}
-
-export function ProductTag({ product }: { product?: string }) {
-  const icon = product ? agentIcons[product] : undefined;
-  return (
-    <span className={`inventory-product-tag ${productClass(product)}`}>
-      {icon ? (
-        <Avatar
-          size={14}
-          shape="square"
-          src={icon.url}
-          alt=""
-          style={{ background: '#fff', borderRadius: 3, flex: 'none' }}
-        />
-      ) : (
-        <RobotOutlined className="inventory-product-icon" />
-      )}
-      <span className="inventory-product-label">{productLabel(product)}</span>
     </span>
   );
 }
@@ -328,21 +312,24 @@ export function AgentGroupCard({
   onSelect?: () => void;
 }) {
   const isProduct = group.kind === 'product';
-  const className = `inventory-plate ${selected ? 'is-selected' : ''} ${productClass(
-    isProduct ? group.id : undefined,
-  )}`;
   const surfaces = groupInstallationSurfaces(group);
   const installState = groupInstallState(group);
+  const surfaceVersions = groupSurfaceVersions(group);
+  const className = `inventory-plate ${selected ? 'is-selected' : ''} ${
+    isProduct && installState === 'config-only' ? 'is-config-only' : ''
+  } ${isProduct && installState === 'install-unreadable' ? 'is-install-unreadable' : ''} ${productClass(
+    isProduct ? group.id : undefined,
+  )}`.trim();
   const versionText =
     installState === 'config-only'
-      ? '—'
+      ? '仅配置'
       : group.versions.length
         ? `v${group.versions.join(' / v')}`
         : '版本未知';
   const versionError = groupVersionError(group);
   const versionHint =
     installState === 'config-only'
-      ? '未检测到安装，无法获取产品版本'
+      ? '未检测到主程序安装，仅检测到配置文件或组件'
       : installState === 'install-unreadable'
         ? '安装证据不可读，无法确认产品版本'
         : versionError ||
@@ -357,6 +344,8 @@ export function AgentGroupCard({
     : installState === 'install-unreadable'
       ? '安装证据不可读'
       : '未检测到安装 · 仅有接入/配置文件';
+  const formatVersion = (v: string) =>
+    v ? (/^\d/.test(v) ? `v${v}` : v) : '版本未知';
   const body = (
     <>
       <span className="inventory-plate-rail" aria-hidden />
@@ -365,18 +354,57 @@ export function AgentGroupCard({
           product={group.id}
           label={isProduct ? undefined : UNATTRIBUTED_LABEL}
         />
-        {isProduct && (
-          <span
-            className="inventory-plate-version"
-            title={versionHint ? `版本：${versionHint}` : undefined}
-          >
-            {group.versions.length ? `安装 ${versionText}` : versionText}
-          </span>
-        )}
+        {isProduct &&
+          (installState === 'config-only' ? (
+            <span className="inventory-plate-config-only" title={versionHint}>
+              仅配置
+            </span>
+          ) : surfaceVersions.length > 1 ? (
+            <span className="inventory-plate-versions">
+              {surfaceVersions.map((sv) => (
+                <span
+                  key={`${sv.surface}:${sv.path}:${sv.version}`}
+                  className="inventory-plate-version"
+                  title={sv.path ? `路径：${sv.path}` : versionHint}
+                >
+                  {sv.surfaceLabel} {formatVersion(sv.version)}
+                </span>
+              ))}
+            </span>
+          ) : (
+            <span
+              className="inventory-plate-version"
+              title={
+                surfaceVersions[0]?.path
+                  ? `路径：${surfaceVersions[0].path}`
+                  : versionHint
+              }
+            >
+              {surfaceVersions.length === 1 && surfaceVersions[0].version
+                ? `安装 ${surfaceVersions[0].surface ? `${surfaceVersions[0].surfaceLabel} ` : ''}${formatVersion(surfaceVersions[0].version)}`
+                : versionText}
+            </span>
+          ))}
       </span>
       <span className="inventory-plate-meta">
         {isProduct ? surfaceText : '未上报 agent_product'}
       </span>
+      {isProduct && surfaceVersions.some((sv) => sv.path) && (
+        <div className="inventory-plate-surface-paths">
+          {surfaceVersions.map((sv) =>
+            sv.path ? (
+              <span
+                key={`${sv.surface}:${sv.path}`}
+                className="inventory-mono inventory-ellipsis"
+                title={`${sv.surfaceLabel} ${formatVersion(sv.version)} · ${sv.path}`}
+              >
+                {sv.surfaceLabel}
+                {sv.version ? ` ${formatVersion(sv.version)}` : ''} · {sv.path}
+              </span>
+            ) : null,
+          )}
+        </div>
+      )}
       <CompositionBar assets={group.assets} />
       {modelStatus.total > 0 && (
         <span className="inventory-plate-meta">
@@ -475,6 +503,8 @@ export function StatTile({
 export function InventoryStats({
   endpoints,
   agents,
+  installedAgents,
+  configOnlyAgents,
   assets = [],
   unattributed,
   online,
@@ -484,6 +514,8 @@ export function InventoryStats({
 }: {
   endpoints: number;
   agents: number;
+  installedAgents?: number;
+  configOnlyAgents?: number;
   assets?: EndpointAsset[];
   unattributed?: number;
   online?: number;
@@ -539,14 +571,23 @@ export function InventoryStats({
         value={agents}
         unit="个"
         foot={
-          unattributedCount > 0 ? (
-            <span className="inventory-foot-item">
-              <QuestionCircleOutlined />
-              未归属组件 <b>{unattributedCount}</b>
-            </span>
-          ) : (
-            <span className="inventory-foot-muted">全部资产已归属</span>
-          )
+          <>
+            {typeof installedAgents === 'number' &&
+              typeof configOnlyAgents === 'number' && (
+                <span className="inventory-foot-item">
+                  已安装 <b>{installedAgents}</b> · 仅配置{' '}
+                  <b>{configOnlyAgents}</b>
+                </span>
+              )}
+            {unattributedCount > 0 ? (
+              <span className="inventory-foot-item">
+                <QuestionCircleOutlined />
+                未归属组件 <b>{unattributedCount}</b>
+              </span>
+            ) : typeof installedAgents !== 'number' ? (
+              <span className="inventory-foot-muted">全部资产已归属</span>
+            ) : null}
+          </>
         }
       />
       <StatTile
@@ -626,11 +667,19 @@ function coverageReason(asset: EndpointAsset) {
   return '—';
 }
 
+type CoverageGroupRow = {
+  key: string;
+  sample: EndpointAsset;
+  count: number;
+  paths: string[];
+  reason: string;
+};
+
 /** Coverage gaps. Kept separate from identified assets so gaps never inflate counts. */
 export function CoverageTable({ assets }: { assets: EndpointAsset[] }) {
   const [query, setQuery] = useState('');
   const search = useDebouncedValue(query, 300).trim().toLowerCase();
-  const rows = search
+  const filtered = search
     ? assets.filter((asset) =>
         [
           productLabel(productOf(asset)),
@@ -646,6 +695,33 @@ export function CoverageTable({ assets }: { assets: EndpointAsset[] }) {
           .includes(search),
       )
     : assets;
+  const grouped = new Map<string, CoverageGroupRow>();
+  for (const asset of filtered) {
+    const reason = coverageReason(asset);
+    const product = productOf(asset) ?? '';
+    const key = [
+      product,
+      asset.asset_type,
+      asset.permission_state ?? '',
+      asset.source_scope ?? '',
+      reason,
+    ].join('|');
+    const existing = grouped.get(key);
+    const path = asset.source_path?.trim() ?? '';
+    if (existing) {
+      existing.count += 1;
+      if (path && !existing.paths.includes(path)) existing.paths.push(path);
+    } else {
+      grouped.set(key, {
+        key,
+        sample: asset,
+        count: 1,
+        paths: path ? [path] : [],
+        reason,
+      });
+    }
+  }
+  const rows = [...grouped.values()];
   return (
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
       <Space wrap>
@@ -659,76 +735,100 @@ export function CoverageTable({ assets }: { assets: EndpointAsset[] }) {
           style={{ width: 260 }}
         />
         <Typography.Text type="secondary">
-          {rows.length} / {assets.length} 条
+          {filtered.length} / {assets.length} 条
+          {rows.length < filtered.length ? `（已折叠为 ${rows.length} 组）` : ''}
         </Typography.Text>
       </Space>
-      <Table<EndpointAsset>
+      <Table<CoverageGroupRow>
         size="small"
-        rowKey={(a) => `${a.asset_id}:${a.source_scope}:${a.source_key}`}
+        rowKey="key"
         dataSource={rows}
         pagination={{ pageSize: 10, showSizeChanger: true }}
-        scroll={{ x: 1180 }}
+        scroll={{ x: 980 }}
         locale={{ emptyText: '无覆盖缺口' }}
-      columns={[
-        {
-          title: 'AI 产品',
-          width: 176,
-          render: (_, a) => <ProductTag product={productOf(a)} />,
-        },
-        {
-          title: '类型',
-          dataIndex: 'asset_type',
-          width: 110,
-          render: (value) => <AssetTypeBadge type={value} />,
-        },
-        {
-          title: '名称',
-          dataIndex: 'name',
-          width: 200,
-          ellipsis: true,
-          render: (_, a) => <AssetName asset={a} />,
-        },
-        {
-          title: '状态',
-          width: 110,
-          render: (_, a) => (
-            <span className="inventory-signal is-gap">
-              <i />
-              {permissionLabel(a.permission_state)}
-            </span>
-          ),
-        },
-        {
-          title: '来源',
-          dataIndex: 'source_scope',
-          width: 120,
-          render: (value) => <span title={value}>{scopeLabel(value)}</span>,
-        },
-        {
-          title: '路径',
-          dataIndex: 'source_path',
-          width: 200,
-          ellipsis: true,
-          render: (value) => (
-            <span className="inventory-mono" title={value}>
-              {value || '—'}
-            </span>
-          ),
-        },
-        {
-          title: '原因',
-          width: 240,
-          ellipsis: true,
-          render: (_, a) => {
-            const reason = coverageReason(a);
-            return (
-              <span className="inventory-ellipsis" title={reason}>
-                {reason}
-              </span>
-            );
+        columns={[
+          {
+            title: 'AI 产品',
+            width: 150,
+            render: (_, row) => <ProductTag product={productOf(row.sample)} />,
           },
-        },
-      ]}
+          {
+            title: '类型',
+            width: 96,
+            render: (_, row) => <AssetTypeBadge type={row.sample.asset_type} />,
+          },
+          {
+            title: '名称',
+            width: 170,
+            ellipsis: true,
+            render: (_, row) => (
+              <Space size={6} wrap={false}>
+                <AssetName asset={row.sample} />
+                {row.count > 1 && (
+                  <Tag style={{ marginInlineEnd: 0 }}>×{row.count}</Tag>
+                )}
+              </Space>
+            ),
+          },
+          {
+            title: '状态',
+            width: 96,
+            render: (_, row) => (
+              <span className="inventory-signal is-gap">
+                <i />
+                {permissionLabel(row.sample.permission_state)}
+              </span>
+            ),
+          },
+          {
+            title: '来源',
+            width: 110,
+            render: (_, row) => (
+              <span title={row.sample.source_scope}>
+                {scopeLabel(row.sample.source_scope)}
+              </span>
+            ),
+          },
+          {
+            title: '路径',
+            width: 170,
+            ellipsis: true,
+            render: (_, row) => {
+              if (row.paths.length === 0) {
+                return <span className="inventory-muted">—</span>;
+              }
+              if (row.paths.length === 1) {
+                return (
+                  <span className="inventory-mono" title={row.paths[0]}>
+                    {row.paths[0]}
+                  </span>
+                );
+              }
+              const preview = row.paths.slice(0, 10).join('\n');
+              const suffix =
+                row.paths.length > 10
+                  ? `\n…共 ${row.paths.length} 个路径`
+                  : '';
+              return (
+                <Tooltip title={<pre style={{ margin: 0 }}>{preview}{suffix}</pre>}>
+                  <span className="inventory-mono">
+                    {row.paths[0]} 等 {row.paths.length} 处
+                  </span>
+                </Tooltip>
+              );
+            },
+          },
+          {
+            title: '原因',
+            width: 188,
+            ellipsis: true,
+            render: (_, row) => (
+              <span className="inventory-ellipsis" title={row.reason}>
+                {row.reason}
+              </span>
+            ),
+          },
+        ]}
       />
     </Space>
   );
@@ -958,7 +1058,7 @@ export function ComponentTable({
           pagination={
             paginate ? { pageSize: 8, showSizeChanger: true } : false
           }
-          scroll={{ x: 1120 }}
+          scroll={{ x: 980 }}
           columns={[
             ...(showProduct
               ? [
@@ -1240,6 +1340,12 @@ export function EndpointInventoryView({
     (p) => p.normalized_fields?.kind === 'socket',
   ).length;
   const otherCount = inventory.probes.length - processCount - socketCount;
+  const installedCount = products.filter(
+    (g) => groupInstallState(g) !== 'config-only',
+  ).length;
+  const configOnlyCount = products.length - installedCount;
+  const resolvedRiskTab =
+    riskTab ?? <RiskPanel endpointId={host.id} assets={inventory.assets} />;
   return (
     <div className="inventory-view">
       <div className="inventory-host">
@@ -1259,6 +1365,9 @@ export function EndpointInventoryView({
         <div className="inventory-host-metrics">
           <span>
             <b>{products.length}</b> 个 AI 产品
+            {configOnlyCount > 0
+              ? `（已安装 ${installedCount} · 仅配置 ${configOnlyCount}）`
+              : ''}
           </span>
           <span>
             <b>{totalComponents}</b> 个资产
@@ -1294,9 +1403,7 @@ export function EndpointInventoryView({
         activeKey={activeTab}
         onChange={(key) => setTabParam(key === 'assets' ? undefined : key)}
         items={[
-          ...(riskTab
-            ? [{ key: 'risk', label: '风险', children: riskTab }]
-            : []),
+          { key: 'risk', label: '风险', children: resolvedRiskTab },
           {
             key: 'agent-versions',
             label: 'Agent 版本',
