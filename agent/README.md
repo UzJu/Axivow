@@ -4,7 +4,7 @@
 
 ## 结构
 
-- `cmd/axivow-agent/`：入口，提供 `hook`、`install`、`uninstall`、`enroll`、`verify`、`run`、`helper`、`control`、`purge`、`version` 与 `__apply-update` 子命令。
+- `cmd/axivow-agent/`：入口，提供 `about`、`help`、`hook`、`install`、`uninstall`、`enroll`、`verify`、`run`、`helper`、`control`、`purge`、`version` 与 `__apply-update` 子命令。
 - `internal/`：Agent 私有实现；按职责拆分发现、运行时、传输、缓冲和平台适配。
 - `internal/modsbridge/`：Mods loopback 桥接，绑定系统分配端口并用 0600 state 文件轮换 capability。
 - `mods/claude-code/`：可安装的 observe-only Claude Code Mods 插件源；`mods/kilocode/` 是 Kilo Code 薄插件源。
