@@ -1,0 +1,227 @@
+package agentgrpc
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
+	"github.com/UzJu/Axivow/backend/internal/inventory"
+	"github.com/UzJu/Axivow/backend/internal/runtime"
+)
+
+// slowTestStore 只实现 Connect 慢路径用到的运行时方法；其余方法嵌入 nil 接口。
+type slowTestStore struct {
+	runtime.Store
+	started   chan struct{}
+	release   chan struct{}
+	onceStart sync.Once
+	ingestErr error
+	mu        sync.Mutex
+	ingested  []string
+}
+
+func (s *slowTestStore) PendingActionsForEndpoint(context.Context, string, string) ([]runtime.Action, error) {
+	return nil, nil
+}
+
+func (s *slowTestStore) IngestEvents(ctx context.Context, _ string, events []runtime.Event) (int, error) {
+	s.onceStart.Do(func() { close(s.started) })
+	select {
+	case <-s.release:
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	if s.ingestErr != nil {
+		return 0, s.ingestErr
+	}
+	s.mu.Lock()
+	for _, e := range events {
+		s.ingested = append(s.ingested, e.EventID)
+	}
+	s.mu.Unlock()
+	return len(events), nil
+}
+
+// heartbeatTestStore 提供 token 查询与心跳落库，两者都不触库。
+type heartbeatTestStore struct {
+	*tokenStore
+	mu    sync.Mutex
+	count int
+}
+
+func (s *heartbeatTestStore) RecordHeartbeat(context.Context, string, string, inventory.EndpointHeartbeat) error {
+	s.mu.Lock()
+	s.count++
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *heartbeatTestStore) heartbeats() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.count
+}
+
+func newSlowPathServer(rt runtime.Store) (*Server, *heartbeatTestStore) {
+	inv := &heartbeatTestStore{tokenStore: &tokenStore{inst: inventory.AgentInstallation{
+		InstallationID: "inst-1",
+		OrganizationID: "org-1",
+		EndpointID:     "ep-1",
+	}}}
+	srv := NewServer(slog.New(slog.NewTextHandler(io.Discard, nil)), inv, nil, nil, rt, nil)
+	return srv, inv
+}
+
+func helloMessage() *agentv1.AgentMessage {
+	return &agentv1.AgentMessage{Body: &agentv1.AgentMessage_Hello{Hello: &agentv1.AgentHello{
+		InstallationId: "inst-1",
+		AgentVersion:   "0.8.42",
+		Os:             "linux",
+		Architecture:   "amd64",
+	}}}
+}
+
+func eventBatchMessage(ids ...string) *agentv1.AgentMessage {
+	batch := &agentv1.RuntimeEventBatch{}
+	for i, id := range ids {
+		batch.Events = append(batch.Events, &agentv1.RuntimeEvent{
+			EventId:            id,
+			Sequence:           uint64(i + 1),
+			ObservedAtUnixNano: time.Now().UnixNano(),
+		})
+	}
+	return &agentv1.AgentMessage{Body: &agentv1.AgentMessage_Events{Events: batch}}
+}
+
+func heartbeatMessage() *agentv1.AgentMessage {
+	return &agentv1.AgentMessage{Body: &agentv1.AgentMessage_Heartbeat{Heartbeat: &agentv1.AgentHeartbeat{
+		ObservedAtUnixNano: 42,
+	}}}
+}
+
+func waitForFrames(t *testing.T, stream *fakeStream, cond func([]*agentv1.BackendMessage) bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond(stream.sentFrames()) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("等待期望帧超时，已发送 %d 帧", len(stream.sentFrames()))
+}
+
+func TestConnectAcksHeartbeatWhileIngestBlocked(t *testing.T) {
+	rt := &slowTestStore{started: make(chan struct{}), release: make(chan struct{})}
+	srv, inv := newSlowPathServer(rt)
+	stream := &fakeStream{
+		ctx:      authenticatedContext(t, srv, "tok-1"),
+		incoming: []*agentv1.AgentMessage{helloMessage(), eventBatchMessage("e1"), heartbeatMessage()},
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- srv.Connect(stream) }()
+
+	select {
+	case <-rt.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("IngestEvents 未开始")
+	}
+	waitForFrames(t, stream, func(frames []*agentv1.BackendMessage) bool {
+		for _, f := range frames {
+			if f.GetHeartbeatAck() != nil {
+				return true
+			}
+		}
+		return false
+	})
+	if got := inv.heartbeats(); got != 1 {
+		t.Fatalf("心跳落库次数 = %d，期望 1", got)
+	}
+
+	close(rt.release)
+	waitForFrames(t, stream, func(frames []*agentv1.BackendMessage) bool {
+		for _, f := range frames {
+			if a := f.GetAck(); a != nil && a.GetAcknowledgedThroughSequence() == 1 {
+				return true
+			}
+		}
+		return false
+	})
+	if err := <-done; err != nil {
+		t.Fatalf("Connect 返回 %v，期望 nil", err)
+	}
+}
+
+func TestConnectStopsWhenSlowPathFails(t *testing.T) {
+	rt := &slowTestStore{
+		started:   make(chan struct{}),
+		release:   make(chan struct{}),
+		ingestErr: errors.New("db down"),
+	}
+	close(rt.release) // 不阻塞入库，但返回错误
+	srv, _ := newSlowPathServer(rt)
+	stream := &fakeStream{
+		ctx:      authenticatedContext(t, srv, "tok-1"),
+		incoming: []*agentv1.AgentMessage{helloMessage(), eventBatchMessage("e1")},
+	}
+
+	// 收包循环在 EOF 前会等待慢路径排空；worker 失败时立即返回该错误，
+	// 不依赖 Agent 再发下一条消息。
+	err := srv.Connect(stream)
+	if err == nil || !strings.Contains(err.Error(), "db down") {
+		t.Fatalf("Connect 返回 %v，期望包含 db down", err)
+	}
+}
+
+func TestConnectPreservesSlowPathOrder(t *testing.T) {
+	rt := &slowTestStore{started: make(chan struct{}), release: make(chan struct{})}
+	close(rt.release)
+	srv, _ := newSlowPathServer(rt)
+	stream := &fakeStream{
+		ctx: authenticatedContext(t, srv, "tok-1"),
+		incoming: []*agentv1.AgentMessage{
+			helloMessage(),
+			eventBatchMessage("e1"),
+			eventBatchMessage("e2"),
+		},
+	}
+	if err := srv.Connect(stream); err != nil {
+		t.Fatalf("Connect 返回 %v", err)
+	}
+	// EOF 时 Connect 已等待慢路径排空，这里可以直接断言。
+	rt.mu.Lock()
+	got := append([]string(nil), rt.ingested...)
+	rt.mu.Unlock()
+	if len(got) != 2 || got[0] != "e1" || got[1] != "e2" {
+		t.Fatalf("处理顺序 = %v，期望 [e1 e2]", got)
+	}
+}
+
+func TestConnectRejectsFloodWhenSlowQueueFull(t *testing.T) {
+	rt := &slowTestStore{started: make(chan struct{}), release: make(chan struct{})}
+	srv, _ := newSlowPathServer(rt)
+	srv.slowEnqueueWait = 20 * time.Millisecond
+
+	incoming := []*agentv1.AgentMessage{helloMessage()}
+	// worker 会先取走 1 条，队列还能放 slowPathQueueDepth 条；再多 1 条才会阻塞。
+	for i := 0; i < slowPathQueueDepth+2; i++ {
+		incoming = append(incoming, eventBatchMessage(string(rune('a'+i))))
+	}
+	stream := &fakeStream{ctx: authenticatedContext(t, srv, "tok-1"), incoming: incoming}
+
+	err := srv.Connect(stream)
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("Connect 返回 %v，期望 ResourceExhausted", err)
+	}
+	close(rt.release)
+}

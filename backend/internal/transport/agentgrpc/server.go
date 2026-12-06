@@ -80,6 +80,9 @@ type Server struct {
 	// UpgradeOffer 的有效期。两者都可由配置覆盖。
 	commandTTL      time.Duration
 	upgradeOfferTTL time.Duration
+	// slowEnqueueWait 是每连接慢路径队列满时允许阻塞收包循环的上限；
+	// 测试可覆盖，生产默认 slowPathEnqueueWait。
+	slowEnqueueWait time.Duration
 }
 
 // Option customizes the control server.
@@ -154,6 +157,7 @@ func NewServer(logger *slog.Logger, inv inventory.Store, assets inventory.AssetS
 		pushInterval:    defaultPushInterval,
 		commandTTL:      defaultCommandTTL,
 		upgradeOfferTTL: defaultUpgradeOfferTTL,
+		slowEnqueueWait: slowPathEnqueueWait,
 	}
 	for _, opt := range opts {
 		opt(s)

@@ -42,6 +42,20 @@ func (q *sendQueue) Err() error {
 	return q.sendErr
 }
 
+// Fail records a slow-path error without writing to the stream. Connect returns
+// it through slowPath.failedCh (or the next out.Err check), ending the stream
+// so the Agent replays unacknowledged events.
+func (q *sendQueue) Fail(err error) {
+	if err == nil {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.sendErr == nil {
+		q.sendErr = err
+	}
+}
+
 func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error {
 	auth, ok := authContextFrom(stream.Context())
 	if !ok {
@@ -96,55 +110,109 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 		pushWG.Wait()
 	}()
 
-	// Identity was verified at connect time. Revalidate periodically instead
-	// of on every frame: revocation takes effect within revocationCheckInterval
-	// while the DB sees at most one lookup per interval per connection.
+	// 收包放在独立 goroutine：慢路径失败时主循环要能立即返回，而不是等
+	// Agent 下一条消息。recvDone 在 Connect 返回时关闭，避免测试中泄漏。
+	type recvResult struct {
+		msg *agentv1.AgentMessage
+		err error
+	}
+	recvCh := make(chan recvResult)
+	recvDone := make(chan struct{})
+	defer close(recvDone)
+	go func() {
+		for {
+			msg, err := stream.Recv()
+			select {
+			case recvCh <- recvResult{msg: msg, err: err}:
+			case <-recvDone:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	slow := newSlowPath(s.logger, out, s.slowEnqueueWait)
+	slow.start(stream.Context())
+	defer slow.stop()
+
 	lastRevocationCheck := time.Now()
 	for {
-		msg, err := stream.Recv()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if sendErr := out.Err(); sendErr != nil {
-			return sendErr
-		}
-		if time.Since(lastRevocationCheck) >= revocationCheckInterval {
-			if _, err := s.inventory.GetAgentInstallationByToken(stream.Context(), auth.TokenHash); err != nil {
-				return status.Error(codes.Unauthenticated, "Agent 令牌已撤销")
+		select {
+		case <-slow.failedCh():
+			return slow.err()
+		case res := <-recvCh:
+			if res.err != nil {
+				if sendErr := out.Err(); sendErr != nil {
+					return sendErr
+				}
+				if errors.Is(res.err, io.EOF) {
+					// EOF 前等待已入队事件处理完，保持“同一连接内事件先落库
+					// 再结束”的原有语义；worker 失败会通过 wait 立即返回。
+					return slow.wait(stream.Context())
+				}
+				return res.err
 			}
-			lastRevocationCheck = time.Now()
-		}
-		switch body := msg.GetBody().(type) {
-		case *agentv1.AgentMessage_Heartbeat:
-			if err := s.handleHeartbeat(stream.Context(), inst, hello, body.Heartbeat); err != nil {
-				return err
+			msg := res.msg
+			if sendErr := out.Err(); sendErr != nil {
+				return sendErr
 			}
-		case *agentv1.AgentMessage_Events:
-			if err := s.handleEvents(stream.Context(), out, inst, hello, body.Events); err != nil {
-				return err
+			if time.Since(lastRevocationCheck) >= revocationCheckInterval {
+				if _, err := s.inventory.GetAgentInstallationByToken(stream.Context(), auth.TokenHash); err != nil {
+					return status.Error(codes.Unauthenticated, "Agent 令牌已撤销")
+				}
+				lastRevocationCheck = time.Now()
 			}
-		case *agentv1.AgentMessage_Capabilities:
-			if err := s.handleCapabilities(stream.Context(), inst, body.Capabilities); err != nil {
-				return err
-			}
-		case *agentv1.AgentMessage_AssetSnapshot:
-			if err := s.handleAssetSnapshot(stream.Context(), inst, body.AssetSnapshot); err != nil {
-				return err
-			}
-		case *agentv1.AgentMessage_ActionResult:
-			if err := s.handleActionResult(stream.Context(), inst, body.ActionResult); err != nil {
-				return err
-			}
-		case *agentv1.AgentMessage_UpgradeResult:
-			if err := s.handleUpgradeResult(stream.Context(), inst, body.UpgradeResult); err != nil {
-				return err
-			}
-		case *agentv1.AgentMessage_EgressReport:
-			if err := s.handleEgressReport(stream.Context(), inst, body.EgressReport); err != nil {
-				return err
+			switch body := msg.GetBody().(type) {
+			case *agentv1.AgentMessage_Heartbeat:
+				if err := s.handleHeartbeat(stream.Context(), inst, hello, body.Heartbeat); err != nil {
+					return err
+				}
+				if err := out.Send(&agentv1.BackendMessage{
+					Body: &agentv1.BackendMessage_HeartbeatAck{
+						HeartbeatAck: &agentv1.AgentHeartbeatAck{
+							ObservedAtUnixNano: body.Heartbeat.GetObservedAtUnixNano(),
+							ServerTimeUnixNano: time.Now().UnixNano(),
+						},
+					},
+				}); err != nil {
+					return err
+				}
+			case *agentv1.AgentMessage_Events:
+				if err := slow.enqueue(streamJob{
+					kind: "events",
+					run: func(ctx context.Context) error {
+						return s.handleEvents(ctx, out, inst, hello, body.Events)
+					},
+				}); err != nil {
+					return err
+				}
+			case *agentv1.AgentMessage_Capabilities:
+				if err := s.handleCapabilities(stream.Context(), inst, body.Capabilities); err != nil {
+					return err
+				}
+			case *agentv1.AgentMessage_AssetSnapshot:
+				if err := slow.enqueue(streamJob{
+					kind: "asset_snapshot",
+					run: func(ctx context.Context) error {
+						return s.handleAssetSnapshot(ctx, inst, body.AssetSnapshot)
+					},
+				}); err != nil {
+					return err
+				}
+			case *agentv1.AgentMessage_ActionResult:
+				if err := s.handleActionResult(stream.Context(), inst, body.ActionResult); err != nil {
+					return err
+				}
+			case *agentv1.AgentMessage_UpgradeResult:
+				if err := s.handleUpgradeResult(stream.Context(), inst, body.UpgradeResult); err != nil {
+					return err
+				}
+			case *agentv1.AgentMessage_EgressReport:
+				if err := s.handleEgressReport(stream.Context(), inst, body.EgressReport); err != nil {
+					return err
+				}
 			}
 		}
 	}
