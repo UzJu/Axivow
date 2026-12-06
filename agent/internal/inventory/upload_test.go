@@ -2,7 +2,6 @@ package inventory
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
@@ -46,12 +45,19 @@ func TestUploadSkillSendsBearerToken(t *testing.T) {
 	}
 }
 
-// TestUploadSkillSendsManifestHeader 验证 manifest 以 base64 JSON 放入 X-Axivow-Manifest。
-func TestUploadSkillSendsManifestHeader(t *testing.T) {
+// TestUploadSkillOmitsManifestHeader 验证文件清单不再随请求头发送。大清单
+// 曾被 base64 后塞进 X-Axivow-Manifest，超过代理的单头 8 KiB 上限导致上传失败；
+// Backend 会从归档自行重建清单，因此请求中不应再出现该头。
+func TestUploadSkillOmitsManifestHeader(t *testing.T) {
 	archive := testArchive()
-	var got string
+	archive.Manifest = []byte(strings.Repeat(`{"path":"deep/nested/file-name.md","size":1,"mode":420,"hash":"`+strings.Repeat("b", 64)+`"},`, 200))
+	if len(archive.Manifest) < 8192 {
+		t.Fatalf("测试清单应超过 8 KiB，实际 %d", len(archive.Manifest))
+	}
+	var manifestHeader []string
+	var present bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = r.Header.Get("X-Axivow-Manifest")
+		manifestHeader, present = r.Header["X-Axivow-Manifest"]
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
@@ -63,12 +69,8 @@ func TestUploadSkillSendsManifestHeader(t *testing.T) {
 	if !exists {
 		t.Fatal("204 应返回 exists=true")
 	}
-	decoded, err := base64.StdEncoding.DecodeString(got)
-	if err != nil {
-		t.Fatalf("X-Axivow-Manifest 不是 base64：%v", err)
-	}
-	if string(decoded) != string(archive.Manifest) {
-		t.Fatalf("manifest 内容 = %s", decoded)
+	if present {
+		t.Fatalf("不应再发送 X-Axivow-Manifest，实际出现 %d 个值", len(manifestHeader))
 	}
 }
 
