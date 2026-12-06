@@ -1003,7 +1003,7 @@ git commit -m "feat(frontend): aggregate endpoint coverage by scope outcome"
                   {intl.formatMessage(
                     {
                       id: 'pages.endpoints.coverage.limitedSuffix',
-                      defaultMessage: '（{count} 项限制）',
+                      defaultMessage: '（{count} 项平台限制）',
                     },
                     { count: limits.count },
                   )}
@@ -1083,7 +1083,7 @@ function ScopeStatus({ scope }: { scope: DiscoveryScope }) {
 - 新增：
 
 ```ts
-  'pages.endpoints.coverage.limitedSuffix': '（{count} 项限制）',
+  'pages.endpoints.coverage.limitedSuffix': '（{count} 项平台限制）',
   'pages.endpoints.coverage.limitedTooltip': '{count} 项平台限制，不是漏扫：{reason}',
 ```
 
@@ -1277,7 +1277,7 @@ Expected: lint 通过；生成代码无未提交差异。
 前置：本地 Backend（8080）与 Console（8000）运行，Agent 已上报。
 
 1. 等待一次 Agent 扫描（或点击「立即扫描」）；
-2. 打开 `/inventory/endpoints`，确认采集覆盖列：仅含 cline/MCP 限制的终端显示「完整（N 项限制）」，hover 显示限制原因；
+2. 打开 `/inventory/endpoints`，确认采集覆盖列：仅含 cline/MCP 限制的终端显示「覆盖完成（N 项平台限制）」，hover 显示限制原因；
 3. 打开终端详情 → 发现范围表格，确认 `平台不支持`/`不适用`/`部分` 分开展示；
 4. 用 admin 调 API 验证字段：
 

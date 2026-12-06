@@ -720,16 +720,16 @@ export default function EndpointsPage() {
                 { count: limits.count, reason: limits.firstReason },
               )}
             >
-              <Typography.Text>
+              <Typography.Text type="success">
                 {intl.formatMessage({
-                  id: 'pages.endpoints.coverage.complete',
-                  defaultMessage: '完整',
+                  id: 'pages.endpoints.coverage.limited',
+                  defaultMessage: '覆盖完成',
                 })}
                 <Typography.Text type="secondary">
                   {intl.formatMessage(
                     {
                       id: 'pages.endpoints.coverage.limitedSuffix',
-                      defaultMessage: '（{count} 项限制）',
+                      defaultMessage: '（{count} 项平台限制）',
                     },
                     { count: limits.count },
                   )}
@@ -763,7 +763,7 @@ export default function EndpointsPage() {
           );
         }
         return (
-          <Typography.Text>
+          <Typography.Text type="success">
             {intl.formatMessage({
               id: 'pages.endpoints.coverage.complete',
               defaultMessage: '完整',
