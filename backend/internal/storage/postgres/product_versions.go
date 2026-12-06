@@ -46,7 +46,8 @@ WITH images AS MATERIALIZED (
    AND e.source = 'agent' AND e.session_id IS NOT NULL AND left(e.native_event_name, 6) <> 'Axivow'
    AND e.product_version <> ''
    AND (e.agent_product, e.normalized_fields->>'_axivow_product_version_source') IN
-       (('codex', 'codex-session-meta'), ('cursor', 'cursor-hook'), ('cline', 'cline-hook'), ('claude-code', 'claude-hook-tool-transcript'))
+       (('codex', 'codex-session-meta'), ('cursor', 'cursor-hook'), ('cline', 'cline-hook'), ('claude-code', 'claude-hook-tool-transcript'),
+        ('deepseek-harness', 'dsh-runtime-manifest'), ('antigravity', 'antigravity-hook'), ('antigravity','antigravity-runtime-executable'))
    AND length(e.product_version) <= 80 AND e.product_version ~ '^[0-9]+(\.[0-9]+){1,3}([-+][0-9A-Za-z.+-]+)?$'
  ORDER BY e.session_id, e.session_run_id, e.agent_product, e.surface, e.product_version, e.native_schema_version, coalesce(i.launch_id, ''), e.observed_at DESC, e.id DESC
 ), activity AS (

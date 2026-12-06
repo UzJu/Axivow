@@ -5,6 +5,9 @@ package deepseekharness
 // 不执行命令、不建立连接、不读取任何 env/header 值，也不读取动态表达式。
 
 import (
+	"encoding/json"
+	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -18,17 +21,30 @@ func discoverMCPServers(rows []configRow, now time.Time) ([]inventory.Asset, map
 	assets := []inventory.Asset{}
 	coverage := map[string]string{}
 	for _, row := range rows {
-		if !strings.EqualFold(row.Name, mcpClientPlugin) {
+		if row.Disabled || !strings.EqualFold(row.Name, mcpClientPlugin) {
 			continue
 		}
-		key := "deepseek-harness:mcp:" + filepathSafeKey(row.SourcePath) + ":" + keyOfRow(row)
-		asset := newAsset(inventory.AssetMCPServer, "deepseek-harness-mcp", key)
+		key := "deepseek-harness:mcp:" + keyOfRow(row)
+		asset := newAsset(inventory.AssetMCPServer, scopedScope("deepseek-harness-mcp", row.ProfileDir), key)
 		asset.SourcePath = row.SourcePath
+		command := commandName(row.Command)
+		endpoint := execpaths.URLOrigin(row.URL)
+		target := command
+		if endpoint != "" {
+			target = endpoint
+		}
 		asset.Metadata = map[string]any{
 			"kind":           "mcp_server",
+			"name":           rowDisplayName(row),
+			"server":         row.ServerName,
+			"profile":        row.Profile,
+			"plugin_id":      row.ID,
+			"config_source":  row.SourcePath,
+			"bundle":         row.Bundle,
 			"transport":      row.Transport,
-			"command":        row.Command,
-			"url":            row.URL,
+			"command":        command,
+			"target":         target,
+			"url":            endpoint,
 			"env_keys":       row.EnvKeys,
 			"header_keys":    row.HeaderKeys,
 			"dynamic_config": row.Dynamic,
@@ -36,6 +52,7 @@ func discoverMCPServers(rows []configRow, now time.Time) ([]inventory.Asset, map
 			// 静态配置存在不证明 server 已启动或工具已注册。
 			"runtime_loaded": false,
 		}
+
 		switch {
 		case row.Dynamic && row.Transport == "":
 			asset.PermissionState = inventory.PermissionUnsupported
@@ -43,10 +60,10 @@ func discoverMCPServers(rows []configRow, now time.Time) ([]inventory.Asset, map
 		case row.Transport == "":
 			asset.PermissionState = inventory.PermissionUnsupported
 			asset.Metadata["reason"] = "transport_missing"
-		case row.Transport == "stdio" && row.Command == "":
+		case row.Transport == "stdio" && command == "":
 			asset.PermissionState = inventory.PermissionUnsupported
 			asset.Metadata["reason"] = "command_missing"
-		case row.Transport == "streamable-http" && row.URL == "":
+		case row.Transport == "streamable-http" && endpoint == "":
 			asset.PermissionState = inventory.PermissionUnsupported
 			asset.Metadata["reason"] = "url_missing"
 		}
@@ -56,11 +73,29 @@ func discoverMCPServers(rows []configRow, now time.Time) ([]inventory.Asset, map
 	return assets, coverage
 }
 
-// keyOfRow 生成同一配置文件内稳定的行身份；重复行的序号由 discover 侧去重
-// 兜底，这里用配置字段组合避免同一文件内名字相同时合并错误。
+// The profile and effective row ID identify a server across config edits.
 func keyOfRow(row configRow) string {
-	parts := []string{row.Name, row.Transport, row.Command, row.URL}
-	return strings.Join(parts, "\x00")
+	identity, _ := json.Marshal([]string{row.ProfileDir, row.ID})
+	return sha256Hex(identity)
+}
+
+func rowDisplayName(row configRow) string {
+	if row.ServerName != "" {
+		return strings.ReplaceAll(row.ServerName, "\x00", "")
+	}
+	return strings.ReplaceAll(row.ID, "\x00", "")
+}
+
+func commandName(command string) string {
+	if command == "" || strings.ContainsAny(command, "\x00\r\n") {
+		return ""
+	}
+	command = strings.ReplaceAll(command, "\\", "/")
+	name := filepath.Base(command)
+	if strings.ContainsAny(name, " \t?&#=@") {
+		return ""
+	}
+	return name
 }
 
 // filepathSafeKey 把配置路径转换成 source key 片段，避免反斜杠与冒号污染键。

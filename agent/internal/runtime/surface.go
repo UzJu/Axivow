@@ -1,6 +1,9 @@
 package runtime
 
-import "os"
+import (
+	"os"
+	"strings"
+)
 
 // DetectSurface infers the Claude Code runtime surface. It is kept as the
 // Claude Code default wrapper for DetectSurfaceFor; codex 等其他产品必须使用
@@ -39,10 +42,8 @@ func DetectSurfaceFor(product string) string {
 		// cli），adapter 在 normalize 中覆盖；这里本身不做进程嗅探，
 		// 也不假设 VS Code 系扩展的表面对其他发行形态成立（契约 §8.1）。
 		return "unknown"
-	case "deepseek-harness":
-		// CLI、Web、Desktop、ACP 与 SDK 共用同一插件机制，当前没有经过实机
-		// 验证的表面区分信号；不以任一表面代表其余表面。
-		return "unknown"
+	case "deepseek-harness", "antigravity":
+		return ProductSurfaceFromPath(product, os.Args[0])
 	default:
 		return "unknown"
 	}
@@ -128,4 +129,35 @@ func equalsFold(a, b string) bool {
 		}
 	}
 	return true
+}
+
+// ProductSurfaceFromPath recognizes product-owned executable names and
+// Antigravity's documented data directories in hook context.
+func ProductSurfaceFromPath(product, path string) string {
+	path = strings.ToLower(strings.ReplaceAll(path, "\\", "/"))
+	parts := strings.Split(path, "/")
+	base := strings.TrimSuffix(parts[len(parts)-1], ".exe")
+	switch product {
+	case "deepseek-harness":
+		switch base {
+		case "dsh", "dsh.cmd", "dsh.ps1":
+			return "cli"
+		case "deepseek harness", "deepseek-harness":
+			return "desktop"
+		}
+		if strings.Contains(path, "/resources/app/dsh/") {
+			return "desktop"
+		}
+		if strings.Contains(path, "/node_modules/@deepseek-ai/dsh/") {
+			return "cli"
+		}
+	case "antigravity":
+		if base == "agy" || strings.Contains(path, "/antigravity-cli/") {
+			return "cli"
+		}
+		if base == "antigravity" || strings.Contains(path, "/antigravity/") {
+			return "desktop"
+		}
+	}
+	return "unknown"
 }

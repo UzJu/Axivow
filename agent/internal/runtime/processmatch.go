@@ -36,6 +36,10 @@ func ProcessMatcherFor(product string) func(platform.Process) bool {
 	case ProductHermes:
 		// Hermes shell hook 的父进程是长驻的 hermes 客户端；按 basename 匹配。
 		token = "hermes"
+	case "deepseek-harness", "antigravity":
+		return func(p platform.Process) bool {
+			return ProductSurfaceFromPath(product, ProcessBasename(p)) != "unknown"
+		}
 	case ProductCursor:
 		// Cursor 的客户端进程名跨平台不同：macOS/Windows 为 Cursor(.exe) 或
 		// Cursor Helper，Linux 启动器为小写 cursor；cursor-agent 为 CLI。

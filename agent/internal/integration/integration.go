@@ -282,6 +282,7 @@ func DefaultAdapters() *Registry {
 		_ = r.Register(NewWorkBuddy())
 		_ = r.Register(NewHermes())
 		_ = r.Register(NewDeepSeekHarness())
+		_ = r.Register(&Antigravity{})
 		defaultRegistry = r
 	})
 	return defaultRegistry

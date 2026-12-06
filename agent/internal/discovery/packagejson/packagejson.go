@@ -32,13 +32,20 @@ func VersionFromBinary(binaryPath string, names ...string) (version, manifestPat
 	}
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return "", "", "???? CLI ??"
+		return "", "", "无法解析 CLI 路径"
 	}
 	info, err := os.Stat(resolved)
 	if err != nil || !info.Mode().IsRegular() {
-		return "", "", "CLI ??????????"
+		return "", "", "CLI 路径不是可读文件"
 	}
 	dir := filepath.Dir(resolved)
+	// npm shims are files beside node_modules, not links into the package.
+	for _, name := range names {
+		candidate := filepath.Join(dir, "node_modules", filepath.FromSlash(name), "package.json")
+		if _, err := os.Stat(candidate); err == nil {
+			return manifestVersion(candidate, name)
+		}
+	}
 	start := dir
 	for {
 		candidate := filepath.Join(dir, "package.json")
@@ -95,6 +102,11 @@ func versionFromNodeModulesAt(home, goos string, packageNames ...string) (versio
 		return "", "", strings.Join(reasons, "；")
 	}
 	return "", "", "未在常见 node_modules 目录发现包 " + strings.Join(packageNames, ", ")
+}
+
+// VersionFromManifest reads the installed package version with an optional identity check.
+func VersionFromManifest(path string, names ...string) (string, string, string) {
+	return manifestVersion(path, names...)
 }
 
 // manifestVersion 读取一个 package.json 的 version 字段。

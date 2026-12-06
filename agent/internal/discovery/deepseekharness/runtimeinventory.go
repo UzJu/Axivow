@@ -37,6 +37,20 @@ func discoverRuntimeInventory(opts Options, profile string, assets []inventory.A
 		}
 	}
 	scope := "deepseek-harness-runtime:" + instanceID
+	servers := map[string]string{}
+	for _, asset := range assets {
+		if asset.AssetType != inventory.AssetMCPServer || asset.Metadata["profile"] != profile ||
+			asset.SourceScope != scopedScope("deepseek-harness-mcp", deepseekharness.ProfileDir(opts.HarnessHome, profile)) {
+			continue
+		}
+		if server, _ := asset.Metadata["server"].(string); server != "" {
+			if _, ambiguous := servers[server]; ambiguous {
+				servers[server] = ""
+			} else {
+				servers[server] = asset.SourceKey
+			}
+		}
+	}
 	complete := record.Complete
 	var coverageReason string
 	for _, item := range record.Items {
@@ -57,15 +71,24 @@ func discoverRuntimeInventory(opts Options, profile string, assets []inventory.A
 			asset.SourcePath = item.Path
 			asset.ContentHash = item.ContentHash
 			asset.Metadata = map[string]any{
-				"kind":        "skill",
-				"name":        item.Name,
-				"provider":    item.Provider,
-				"source":      item.Source,
-				"visibility":  item.Visibility,
-				"runtime_visible": true,
+				"kind":              "skill",
+				"name":              item.Name,
+				"provider":          item.Provider,
+				"source":            item.Source,
+				"visibility":        item.Visibility,
+				"runtime_visible":   true,
 				"installed_on_disk": item.Path != "",
 			}
 			asset.ObservedAt = now
+			assets = append(assets, asset)
+		case "command", "hook":
+			kind := inventory.AssetHook
+			if strings.EqualFold(item.Kind, "command") {
+				kind = inventory.AssetPlugin
+			}
+			asset := newAsset(kind, scope, "deepseek-harness:runtime:"+item.Kind+":"+item.Name)
+			asset.Metadata = map[string]any{"name": item.Name, "kind": item.Kind, "profile": profile,
+				"source": item.Source, "runtime_visible": true, "visibility": item.Visibility}
 			assets = append(assets, asset)
 		case "tool":
 			key := "deepseek-harness:runtime-tool:" + item.Name
@@ -83,6 +106,22 @@ func discoverRuntimeInventory(opts Options, profile string, assets []inventory.A
 				"truncated":       item.Truncated,
 				// 来源未知：不创建 mcp_server 关系，也不声称完整 MCP 核对。
 				"source_confidence": "unknown",
+			}
+			// Upstream clean names start with mcp__<serverName>__.
+			// Match against this profile only. Keep ambiguous/hashed names unassigned.
+			for name, sourceKey := range servers {
+				prefix := "mcp__" + name + "__"
+				if sourceKey == "" || !strings.HasPrefix(item.Name, prefix) {
+					continue
+				}
+				if asset.Metadata["server"] != "" {
+					delete(asset.Metadata, "server_source_key")
+					asset.Metadata["server"], asset.Metadata["mcp_source"], asset.Metadata["source_confidence"] = "", "unassigned", "unknown"
+					break
+				}
+				asset.Metadata["server"], asset.Metadata["server_source_key"] = name, sourceKey
+				asset.Metadata["tool"] = strings.TrimPrefix(item.Name, prefix)
+				asset.Metadata["mcp_source"], asset.Metadata["source_confidence"] = "configured_server", "namespace_match"
 			}
 			asset.ObservedAt = now
 			assets = append(assets, asset)

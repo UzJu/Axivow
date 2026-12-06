@@ -2,7 +2,6 @@ package inventory
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
@@ -46,29 +45,23 @@ func TestUploadSkillSendsBearerToken(t *testing.T) {
 	}
 }
 
-// TestUploadSkillSendsManifestHeader 验证 manifest 以 base64 JSON 放入 X-Axivow-Manifest。
-func TestUploadSkillSendsManifestHeader(t *testing.T) {
+func TestUploadSkillKeepsLargeManifestOutOfHeaders(t *testing.T) {
 	archive := testArchive()
-	var got string
+	archive.Manifest = []byte(strings.Repeat("x", 64<<10))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = r.Header.Get("X-Axivow-Manifest")
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != string(archive.Archive) ||
+			r.Header.Get("X-Axivow-Manifest") != "" || r.Header.Get("Content-Type") != "application/gzip" {
+			t.Error("expected raw gzip upload without manifest header")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
-
 	exists, err := UploadSkill(context.Background(), srv.Client(), srv.URL, "tok-1", archive)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !exists {
-		t.Fatal("204 应返回 exists=true")
-	}
-	decoded, err := base64.StdEncoding.DecodeString(got)
-	if err != nil {
-		t.Fatalf("X-Axivow-Manifest 不是 base64：%v", err)
-	}
-	if string(decoded) != string(archive.Manifest) {
-		t.Fatalf("manifest 内容 = %s", decoded)
+	if err != nil || !exists {
+		t.Fatalf("exists=%v, err=%v", exists, err)
 	}
 }
 

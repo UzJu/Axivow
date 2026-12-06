@@ -51,13 +51,16 @@ type CollectorOptions struct {
 // 或事件时间，统一为 UTC。OSUserID 是该证据可确定的 OS 用户身份；无法确定时
 // 留空（消费方不得用 Agent 自身用户代替）。
 type Evidence struct {
-	Kind       string          `json:"kind"`
-	Process    *Process        `json:"process,omitempty"`
-	Socket     *Socket         `json:"socket,omitempty"`
-	File       *FileEvent      `json:"file,omitempty"`
-	Coverage   *CoverageReport `json:"coverage,omitempty"`
-	OSUserID   string          `json:"os_user_id,omitempty"`
-	ObservedAt time.Time       `json:"observed_at"`
+	Kind     string          `json:"kind"`
+	Process  *Process        `json:"process,omitempty"`
+	Socket   *Socket         `json:"socket,omitempty"`
+	File     *FileEvent      `json:"file,omitempty"`
+	Coverage *CoverageReport `json:"coverage,omitempty"`
+	OSUserID string          `json:"os_user_id,omitempty"`
+	// SocketImage is weak attribution from a recent process sample with the
+	// same owning PID (and UID/SID when both sources report it).
+	SocketImage string    `json:"socket_image,omitempty"`
+	ObservedAt  time.Time `json:"observed_at"`
 }
 
 // StartCollectors 启动进程/socket 周期采样与文件观察，把结果交给 emit。
@@ -121,6 +124,7 @@ func StartCollectors(ctx context.Context, probe Probe, opts CollectorOptions, em
 		collector.watcher = watcher
 	}
 
+	collector.processInterval = processInterval
 	if processInterval > 0 {
 		// 采样窗口内启动并退出的进程不可见；这是采样探针的固有缺口，启动时
 		// 明确上报一次，避免被误读为“没有发生”。
@@ -169,6 +173,11 @@ func optionInterval(value, fallback time.Duration) time.Duration {
 	return value
 }
 
+type processSample struct {
+	at    time.Time
+	byPID map[int]Process
+}
+
 type collector struct {
 	cancel  context.CancelFunc
 	emitter *boundedEmitter
@@ -177,8 +186,11 @@ type collector struct {
 
 	// 上一轮快照用于集合 diff：只有新增或字段变化的进程/socket 才重新上报，
 	// 避免每轮采样把同一份清单全量重发。
-	prevProcesses map[int]Process
-	prevSockets   map[string]Socket
+	prevProcesses    map[int]Process
+	prevSockets      map[string]Socket
+	prevSocketImages map[string]string
+	processInterval  time.Duration
+	processEvidence  atomic.Pointer[processSample]
 
 	closeOnce sync.Once
 	closeErr  error
@@ -227,6 +239,13 @@ func (c *collector) collectProcesses(ctx context.Context, probe Probe) {
 	}
 	observedAt := time.Now().UTC()
 	current := make(map[int]Process, len(processes))
+	sample := &processSample{at: observedAt, byPID: make(map[int]Process, len(processes))}
+	for _, process := range processes {
+		if process.PID > 0 && process.Executable != "" {
+			sample.byPID[process.PID] = Process{Executable: process.Executable, OSUserID: process.OSUserID}
+		}
+	}
+	c.processEvidence.Store(sample)
 	for index := range processes {
 		process := processes[index]
 		if previous, ok := c.prevProcesses[process.PID]; ok && sameProcess(previous, process) {
@@ -284,24 +303,40 @@ func (c *collector) collectSockets(ctx context.Context, probe Probe) {
 	}
 	observedAt := time.Now().UTC()
 	current := make(map[string]Socket, len(sockets))
+	images := make(map[string]string, len(sockets))
+	sample := c.processEvidence.Load()
+	if sample != nil && observedAt.Sub(sample.at) > 2*c.processInterval {
+		sample = nil
+	}
 	for index := range sockets {
 		socket := sockets[index]
 		key := socketKey(socket)
-		if previous, ok := c.prevSockets[key]; ok && sameSocket(previous, socket) {
+		image := ""
+		if sample != nil && socket.PID > 0 {
+			owner := sample.byPID[socket.PID]
+			if socket.OSUserID == "" || owner.OSUserID == "" || socket.OSUserID == owner.OSUserID {
+				image = owner.Executable
+			}
+		}
+		if previous, ok := c.prevSockets[key]; ok && sameSocket(previous, socket) && c.prevSocketImages[key] == image {
 			current[key] = socket
+			images[key] = image
 			continue
 		}
 		evidence := socket
 		if c.emitter.send(Evidence{
-			Kind:       EvidenceKindSocket,
-			Socket:     &evidence,
-			OSUserID:   socket.OSUserID,
-			ObservedAt: observedAt,
+			Kind:        EvidenceKindSocket,
+			Socket:      &evidence,
+			SocketImage: image,
+			OSUserID:    socket.OSUserID,
+			ObservedAt:  observedAt,
 		}) {
 			current[key] = socket
+			images[key] = image
 		}
 	}
 	c.prevSockets = current
+	c.prevSocketImages = images
 }
 
 // socketKey 标识一条连接的身份（不含状态），状态变化时仍复用同一 key 并触发
