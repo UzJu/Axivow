@@ -7,6 +7,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/localproxy"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -28,6 +29,9 @@ type Options struct {
 	runVersion    func(context.Context, string) ([]byte, error)
 	lookupEnv     func(string) (string, bool)
 	surfaceProbes []surfaceProbe
+	// resolveLocalProxy 覆盖本机代理路由解析；为零值时使用 localproxy.Resolve。
+	// 仅供测试注入合成路由，生产环境保持零值。
+	resolveLocalProxy func(context.Context, string) ([]localproxy.Route, localproxy.Coverage)
 	// jetbrainsRoots 覆盖 JetBrains 用户数据根目录；为零值时按当前 OS 解析。
 	// 仅供测试注入合成目录，生产环境保持零值。
 	jetbrainsRoots []string
@@ -73,6 +77,14 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 		if !ok {
 			complete = false
 		}
+	}
+
+	// 本机代理（如 CC Switch）开启后，settings/进程端点里的回环地址只是
+	// 代理入口；用代理配置中的真实上游替换，代理未安装或未启用时不改变结果。
+	routes, coverage := resolveLocalProxyRoutes(ctx, opts)
+	assets = applyLocalProxyRoutes(assets, routes, opts.Home)
+	if coverage.Installed && !coverage.Complete {
+		complete = false
 	}
 
 	assets = dedupeAssets(assets)
