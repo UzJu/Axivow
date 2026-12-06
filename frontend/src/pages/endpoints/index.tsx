@@ -111,10 +111,15 @@ const osNames: Record<string, string> = {
 
 const statusColor: Record<string, string> = {
   online: 'green',
+  degraded: 'orange',
   offline: 'default',
   revoked: 'red',
   uninstalling: 'orange',
+  uninstalled: 'default',
+  uninstall_failed: 'red',
+  uninstall_partial: 'orange',
   upgrading: 'blue',
+  upgrade_pending: 'gold',
   upgrade_failed: 'red',
   rollback: 'purple',
 };
@@ -125,6 +130,10 @@ const statusLabels: Record<string, StatusDescriptor> = {
   online: {
     id: 'pages.endpoints.status.online',
     defaultMessage: '在线',
+  },
+  degraded: {
+    id: 'pages.endpoints.status.degraded',
+    defaultMessage: '异常',
   },
   offline: {
     id: 'pages.endpoints.status.offline',
@@ -138,9 +147,25 @@ const statusLabels: Record<string, StatusDescriptor> = {
     id: 'pages.endpoints.status.uninstalling',
     defaultMessage: '卸载中',
   },
+  uninstalled: {
+    id: 'pages.endpoints.status.uninstalled',
+    defaultMessage: '已卸载',
+  },
+  uninstall_failed: {
+    id: 'pages.endpoints.status.uninstallFailed',
+    defaultMessage: '卸载失败',
+  },
+  uninstall_partial: {
+    id: 'pages.endpoints.status.uninstallPartial',
+    defaultMessage: '部分卸载',
+  },
   upgrading: {
     id: 'pages.endpoints.status.upgrading',
     defaultMessage: '升级中',
+  },
+  upgrade_pending: {
+    id: 'pages.endpoints.status.upgradePending',
+    defaultMessage: '待升级',
   },
   upgrade_failed: {
     id: 'pages.endpoints.status.upgradeFailed',
@@ -876,6 +901,7 @@ export default function EndpointsPage() {
       }),
       dataIndex: 'status',
       width: 90,
+      ellipsis: true,
       render: (_, r) => <StatusBadge status={r.status} />,
     },
     {
