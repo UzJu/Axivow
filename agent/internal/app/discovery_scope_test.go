@@ -42,6 +42,46 @@ func TestAddScopeAggregatesCompleteness(t *testing.T) {
 	}
 }
 
+func TestToProtoSnapshotEmptyOutcomeDerivesFromComplete(t *testing.T) {
+	// 旧 Agent 未上报 outcome（协议中即 UNSPECIFIED）时，Agent 不得发送
+	// UNSPECIFIED，而是按 complete 布尔字段推导；这样往返到 Backend 后仍能
+	// 把「未上报」与显式缺口区分开。
+	snap := inventory.Snapshot{
+		ScanID: "scan-empty",
+		Scopes: []inventory.ScopeResult{
+			{ScopeKey: "home:/a", Complete: true},
+			{ScopeKey: "home:/b", Complete: false},
+		},
+	}
+	out := toProtoSnapshot(snap)
+	want := map[string]agentv1.ScanScopeOutcome{
+		"home:/a": agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_COMPLETE,
+		"home:/b": agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_PARTIAL,
+	}
+	for _, scope := range out.Scopes {
+		got := scope.GetOutcome()
+		if got == agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_UNSPECIFIED {
+			t.Fatalf("%s 不应把空 outcome 发送为 UNSPECIFIED", scope.GetScopeKey())
+		}
+		if got != want[scope.GetScopeKey()] {
+			t.Fatalf("%s outcome = %v, want %v", scope.GetScopeKey(), got, want[scope.GetScopeKey()])
+		}
+	}
+}
+
+func TestToProtoSnapshotExplicitCompleteIgnoresIncompleteFlag(t *testing.T) {
+	// 显式 outcome=complete 时直通 COMPLETE，不被 complete=false 改写。
+	snap := inventory.Snapshot{
+		Scopes: []inventory.ScopeResult{
+			{ScopeKey: "home:/a", Complete: false, Outcome: inventory.ScopeOutcomeComplete},
+		},
+	}
+	out := toProtoSnapshot(snap)
+	if got := out.Scopes[0].GetOutcome(); got != agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_COMPLETE {
+		t.Fatalf("显式 complete outcome 应直通 COMPLETE，得到 %v", got)
+	}
+}
+
 func TestToProtoSnapshotScopeOutcome(t *testing.T) {
 	snap := inventory.Snapshot{
 		ScanID: "scan-1",
