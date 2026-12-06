@@ -212,15 +212,6 @@ Axivow/
 
 模块边界与开发约定见 [CLAUDE.md](CLAUDE.md)、[agent/CLAUDE.md](agent/CLAUDE.md)、[backend/CLAUDE.md](backend/CLAUDE.md)、[frontend/CLAUDE.md](frontend/CLAUDE.md)。
 
-## 当前状态
-
-本节只给概览；逐产品、逐事件和逐接口能力以各模块 README 与代码为准。
-
-- Agent：Go 1.26.10 工具链；已接入多产品 adapter（Claude Code、Codex、Cline、Cursor、Kilo Code、OpenClaw、Qoder、WorkBuddy、Hermes、DeepSeek Harness）及发现、事件上报、策略执行、升级/卸载和 OS 探针主链路。逐项状态见 [agent/README.md](agent/README.md)。
-- Backend：`/api/v1` 业务路由、Agent gRPC 服务、PostgreSQL 存储、异步 jobs、goose 迁移与 AI Gateway P0–P3 已实现。能力与接口细节见 [backend/README.md](backend/README.md) 和代码。
-- Frontend：Ant Design Pro 6（Umi Max + antd 6 + ProComponents 3），npm 与已提交的 `package-lock.json`，Node.js ≥ 22；页面位于 `frontend/src/pages`，主要页面已接真实 Backend API，开发态 `/api/` 经 `frontend/config/proxy.ts` 代理到 `http://localhost:8080`，浏览器 E2E 暂无实际用例。技术栈、命令与 OpenAPI 约定见 [frontend/README.md](frontend/README.md)，Go 级端到端与集成测试见 `test/e2e/`、`test/integration/`。
-- 部署：`deployments/docker/` 提供 Docker Compose，含 web/api/worker/postgres，Gateway 为可选 `compose.gateway.yaml`；端点 Agent 为原生安装包，不可信评测使用独立 Sandbox Manager/Worker 节点（默认普通 Docker 容器 runc，可显式选择 Kata；不在 Compose 内）。控制台提供 `/sandbox`、`/sandbox/workers`、`/sandbox/egress`，运维与验收见 [Sandbox Runtime 运维手册](docs/operations/sandbox-runtime.md)；各 Phase 的代码完成度与未验证项见 [Phase 1](docs/architecture/sandbox-runtime-phase-1-status.md)、[Phase 2](docs/architecture/sandbox-runtime-phase-2-status.md)、[Phase 3](docs/architecture/sandbox-runtime-phase-3-status.md) 状态记录。
-
 ## 文档
 
 | 文档 | 内容 |
