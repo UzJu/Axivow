@@ -44,7 +44,7 @@
 | `complete` | 本次扫描完成，结果可信 | true |
 | `partial` | 扫描执行了，但存在读取失败/权限不足/解析不完整 | false |
 | `unsupported` | 平台或实现不支持完整观测（如非 macOS 的 cline Desktop、被动 MCP 工具观测） | false（但不算真实缺口） |
-| `not_applicable` | 产品未安装，或扫描根不适用于该产品 | false（但不算真实缺口） |
+| `not_applicable` | 产品未安装，或扫描根不适用于该产品 | false（不参与端点聚合） |
 | `""`（未上报） | 旧 Agent 不发送该字段 | 沿用 `complete` |
 
 端点级聚合规则（前端与未来消费方统一口径）：
@@ -54,15 +54,15 @@
    - `outcome == partial`，或
    - `complete == false` 且 `outcome` 不是 `unsupported`/`not_applicable`
    - 该规则保证矛盾数据（如 `outcome=complete` 但 `complete=false`）按缺口处理；
-3. 否则存在 `unsupported`/`not_applicable` → `limited`（完整，含已知限制）；
+3. 否则存在 `unsupported` → `limited`（完整，含已知限制）；`not_applicable` 不参与聚合，既不构成缺口也不构成限制；
 4. 否则 → `complete`。
 
-判定顺序固定为：无 scope → `unknown`；存在真实缺口 → `partial`；否则存在已知限制 → `limited`；否则 → `complete`。该矩阵写入单元测试。
+判定顺序固定为：无 scope → `unknown`；存在真实缺口 → `partial`；否则存在 `unsupported` → `limited`；否则 → `complete`。该矩阵写入单元测试。
 
 ### 3.1 展示口径
 
 - 真实缺口：显示 `{incomplete} 个范围未完成`（用绝对值，避免分母包含未安装产品的 scope 造成噪音），原因取第一条非空 `reason`；
-- 已知限制：显示 `{limitations} 项已知限制`；`not_applicable` 与 `unsupported` 分开计数，不进入「未完成」分母；
+- 已知限制：只统计 `unsupported`，显示 `{limitations} 项已知限制`；`not_applicable` 不进入限制计数，也不进入「未完成」分母；
 - `partial` 使用橙色（需要处理），`limited` 使用绿色/默认完整态，不得使用警告色，也不得把限制文案写成失败。
 
 ## 4. 上报契约
@@ -126,7 +126,7 @@ wire 映射（两端必须一致，均由测试覆盖）：
 
 `agent/internal/discovery/cline/discover.go`：
 
-- `cline-desktop`（`opts.GOOS != "darwin"`）：`Outcome = unsupported`，`Complete` 保持 false。语义是「该平台无法核实 Desktop 安装」，与产品是否安装无关，恒为永久限制；
+- `cline-desktop`（`opts.GOOS != "darwin"`）：`Complete` 保持 false；有 cline 产品证据 → `Outcome = unsupported`（产品在用，但该平台无法核实 Desktop 安装），无产品证据 → `Outcome = not_applicable`（产品未安装）。与 `cline-documents` 共用同一「产品证据」判定，不增加额外探测；
 - `cline-documents`（`documentsKnown=false`）：
   - 本次扫描发现 cline 安装证据或活动证据（安装资产或 `~/.cline` 活动资产）→ `Outcome = partial`（产品在用，但无法定位 Documents，属真实缺口）；
   - 无任何产品证据 → `Outcome = not_applicable`（产品未安装，不构成缺口）。
@@ -170,7 +170,7 @@ ALTER TABLE endpoint_discovery_scopes DROP COLUMN IF EXISTS outcome;
    - `EndpointCoverageState` 扩展为 `'complete' | 'limited' | 'partial' | 'unknown'`；
    - `endpointCoverageState` 按第 3 节判定顺序实现；
    - `endpointCoverageOverview` 只统计真实缺口（现状不变，但需排除 unsupported/not_applicable）；
-   - 新增 `endpointCoverageLimitations(scopes)` 返回限制数量、scope kind 与首条原因。
+   - 新增 `endpointCoverageLimitations(scopes)` 返回 `unsupported` 的数量、scope kind 与首条原因（`not_applicable` 不计入）。
 3. `frontend/src/pages/endpoints/index.tsx`「采集覆盖」列：
    - `complete`：绿色「完整」；
    - `limited`：绿色「完整」+ 次要文字「（N 项限制）」，Tooltip 列出限制原因，说明这些是平台/实现限制而非漏扫；
@@ -197,7 +197,7 @@ ALTER TABLE endpoint_discovery_scopes DROP COLUMN IF EXISTS outcome;
 ## 9. 测试
 
 - Agent：
-  - cline：非 darwin 产生 `cline-desktop=unsupported`、darwin 不产生该 scope；Documents 缺失时有/无产品证据分别得到 `partial`/`not_applicable`；
+  - cline：非 darwin 时 `cline-desktop` 按有无产品证据得到 `unsupported`/`not_applicable`（darwin 不产生该 scope）；Documents 缺失时按有无产品证据得到 `partial`/`not_applicable`；
   - mcptools：`Incomplete` 真/假分别得到 `partial`/`unsupported`，且 `Complete` 恒为 false；
   - `toProtoSnapshot`：空 outcome 的兜底推导、显式 outcome 映射、UNSPECIFIED 往返。
 - Backend：
@@ -205,7 +205,7 @@ ALTER TABLE endpoint_discovery_scopes DROP COLUMN IF EXISTS outcome;
   - 存储 round-trip 与旧行默认空串；
   - `EndpointInventorySummaries` 返回 outcome。
 - 前端：
-  - `endpointCoverageState` 全矩阵：无 scope、全 complete、仅 limits、真实缺口、缺口+限制混合、旧数据（无 outcome 且 complete=false）、矛盾数据；
+  - `endpointCoverageState` 全矩阵：无 scope、全 complete、仅 unsupported、仅 not_applicable（应判 complete）、真实缺口、缺口+限制混合、旧数据（无 outcome 且 complete=false）、矛盾数据；
   - `endpointCoverageOverview`/`endpointCoverageLimitations` 计数与原因；
   - 列表列渲染与 Tooltip 文案（含 i18n key 完整性）；
   - `DiscoveryScopeTable` 四态渲染与统计口径（含旧数据）。
