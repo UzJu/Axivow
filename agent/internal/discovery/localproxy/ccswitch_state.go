@@ -6,18 +6,36 @@ import (
 	"strings"
 )
 
-// ccLiveState 是 live-state.json 中 apps.claude 的解析结果。
-// 其余应用与字段（尤其 contract）一律忽略。
-type ccLiveState struct {
+// ccLiveApp 是 live-state.json 中单个应用（claude / claude-desktop）的解析结果。
+// 两个应用共用代理进程，但各自维护模式、attached、主路由与 stack。
+type ccLiveApp struct {
 	mode       Mode
 	attached   bool
 	proxyRoute string
 	stack      *ccStack
 }
 
+// ccLiveState 是 live-state.json 中 Claude Code 与 Claude Desktop 两个应用的
+// 解析结果。其余应用与字段（尤其 contract）一律忽略。
+type ccLiveState struct {
+	claude  ccLiveApp
+	desktop ccLiveApp
+}
+
 type ccStack struct {
 	enabled bool
 	members []json.RawMessage
+}
+
+// ccLiveAppDoc 是 live-state.json 中单个应用的原始字段。
+type ccLiveAppDoc struct {
+	Mode       string `json:"mode"`
+	Attached   *bool  `json:"attached"`
+	ProxyRoute string `json:"proxy_route"`
+	Stack      *struct {
+		Enabled bool              `json:"enabled"`
+		Members []json.RawMessage `json:"members"`
+	} `json:"stack"`
 }
 
 // readCCLiveState 读取 live-state.json。present 表示文件存在；
@@ -32,39 +50,44 @@ func readCCLiveState(path string) (ccLiveState, bool, error) {
 	}
 	var doc struct {
 		Apps struct {
-			Claude struct {
-				Mode       string `json:"mode"`
-				Attached   *bool  `json:"attached"`
-				ProxyRoute string `json:"proxy_route"`
-				Stack      *struct {
-					Enabled bool              `json:"enabled"`
-					Members []json.RawMessage `json:"members"`
-				} `json:"stack"`
-			} `json:"claude"`
+			Claude        ccLiveAppDoc `json:"claude"`
+			ClaudeDesktop ccLiveAppDoc `json:"claude-desktop"`
 		} `json:"apps"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return ccLiveState{}, true, err
 	}
-	claude := doc.Apps.Claude
-	state := ccLiveState{
-		mode:       Mode(claude.Mode),
+	return ccLiveState{
+		claude:  ccLiveAppFromDoc(doc.Apps.Claude),
+		desktop: ccLiveAppFromDoc(doc.Apps.ClaudeDesktop),
+	}, true, nil
+}
+
+// ccLiveAppFromDoc 归一化单个应用的状态：attached 缺省为 true（与 CC Switch
+// 行为一致），mode 为空时视为直连。
+func ccLiveAppFromDoc(doc ccLiveAppDoc) ccLiveApp {
+	app := ccLiveApp{
+		mode:       Mode(doc.Mode),
 		attached:   true,
-		proxyRoute: strings.TrimSpace(claude.ProxyRoute),
+		proxyRoute: strings.TrimSpace(doc.ProxyRoute),
 	}
-	if claude.Attached != nil {
-		state.attached = *claude.Attached
+	if app.mode == "" {
+		app.mode = ModeDirect
 	}
-	if claude.Stack != nil {
-		state.stack = &ccStack{enabled: claude.Stack.Enabled, members: claude.Stack.Members}
+	if doc.Attached != nil {
+		app.attached = *doc.Attached
 	}
-	return state, true, nil
+	if doc.Stack != nil {
+		app.stack = &ccStack{enabled: doc.Stack.Enabled, members: doc.Stack.Members}
+	}
+	return app
 }
 
 // ccSettings 是 settings.json 中与路由解析相关的设备设置。
 type ccSettings struct {
-	proxyClientHost       string
-	currentProviderClaude string
+	proxyClientHost              string
+	currentProviderClaude        string
+	currentProviderClaudeDesktop string
 }
 
 // readCCSettings 读取 settings.json。present 表示文件存在；解析失败只使
@@ -78,15 +101,17 @@ func readCCSettings(path string) (ccSettings, bool, error) {
 		return ccSettings{}, true, err
 	}
 	var doc struct {
-		ProxyClientHost       string `json:"proxyClientHost"`
-		CurrentProviderClaude string `json:"currentProviderClaude"`
+		ProxyClientHost              string `json:"proxyClientHost"`
+		CurrentProviderClaude        string `json:"currentProviderClaude"`
+		CurrentProviderClaudeDesktop string `json:"currentProviderClaudeDesktop"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return ccSettings{}, true, err
 	}
 	return ccSettings{
-		proxyClientHost:       strings.TrimSpace(doc.ProxyClientHost),
-		currentProviderClaude: strings.TrimSpace(doc.CurrentProviderClaude),
+		proxyClientHost:              strings.TrimSpace(doc.ProxyClientHost),
+		currentProviderClaude:        strings.TrimSpace(doc.CurrentProviderClaude),
+		currentProviderClaudeDesktop: strings.TrimSpace(doc.CurrentProviderClaudeDesktop),
 	}, true, nil
 }
 

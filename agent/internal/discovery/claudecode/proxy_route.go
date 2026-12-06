@@ -22,22 +22,28 @@ func resolveLocalProxyRoutes(ctx context.Context, opts Options) ([]localproxy.Ro
 }
 
 // applyLocalProxyRoutes 把客户端可见的本机代理回环端点资产替换为代理配置里的
-// 真实上游端点，并在没有回环资产（例如 Settings 读不到）时也从代理配置产出
-// 上游资产。代理未安装或未启用（没有生效路由）时原样返回 assets。
+// 真实上游端点，并为所有带上游的路由（包括已配置但未生效的供应商）产出端点
+// 资产。只有 Active 路由参与回环资产替换；代理未安装或没有可上报路由时原样
+// 返回 assets。
 func applyLocalProxyRoutes(assets []inventory.Asset, routes []localproxy.Route, home string) []inventory.Asset {
-	// 只有“有上游且当前生效”的路由才参与替换：代理退出后配置仍保留 proxy
-	// 模式，但客户端已写回直连，此时不能把上游算作在用端点。
-	active := make([]localproxy.Route, 0, len(routes))
+	// 只有带上游的路由才能产出端点资产。Active 表示流量确实经本地代理转发，
+	// 只有这类路由会替换客户端回环端点；direct 模式或已配置未生效的供应商
+	// 仍然上报，但不替换。
+	var active, reportable []localproxy.Route
 	for _, route := range routes {
-		if route.Active() && route.Upstream != "" {
+		if route.Upstream == "" {
+			continue
+		}
+		reportable = append(reportable, route)
+		if route.Active() {
 			active = append(active, route)
 		}
 	}
-	if len(active) == 0 {
+	if len(reportable) == 0 {
 		return assets
 	}
 
-	out := make([]inventory.Asset, 0, len(assets)+len(active))
+	out := make([]inventory.Asset, 0, len(assets)+len(reportable))
 	for _, a := range assets {
 		if !isProxyVisibleEndpointAsset(a) {
 			out = append(out, a)
@@ -57,8 +63,8 @@ func applyLocalProxyRoutes(assets []inventory.Asset, routes []localproxy.Route, 
 	}
 
 	scope := scopedScope("cc-switch", home)
-	seen := make(map[string]bool, len(active))
-	for _, route := range active {
+	seen := make(map[string]bool, len(reportable))
+	for _, route := range reportable {
 		upstream := normalizeEndpoint(route.Upstream)
 		if upstream == "" {
 			continue
@@ -79,15 +85,26 @@ func applyLocalProxyRoutes(assets []inventory.Asset, routes []localproxy.Route, 
 		a.SourcePath = route.SourcePath
 		meta := map[string]any{
 			"endpoint":      upstream,
-			"env_var":       "ANTHROPIC_BASE_URL",
 			"source":        "cc-switch",
 			"route":         "local_proxy",
-			"proxy_enabled": true,
+			"proxy_enabled": route.ProxyEnabled,
 			"proxy_mode":    string(route.Mode),
 			"route_role":    string(route.Role),
-			"attached":      true,
+			"attached":      route.Attached,
+			"in_use":        route.InUse,
 			"config_key":    "providers.settings_config.env.ANTHROPIC_BASE_URL",
 			"secrets_read":  false,
+		}
+		if len(route.Models) > 0 {
+			meta["models"] = route.Models
+		}
+		// 客户端配置键按应用区分：Claude Code 通过 ANTHROPIC_BASE_URL 指向代理，
+		// Claude Desktop 通过 3p profile 的 inferenceGatewayBaseUrl 指向代理。
+		if route.App == localproxy.AppClaude {
+			meta["env_var"] = "ANTHROPIC_BASE_URL"
+		}
+		if route.App == localproxy.AppClaudeDesktop {
+			meta["client_config_key"] = "inferenceGatewayBaseUrl"
 		}
 		if route.Endpoint != "" {
 			meta["proxy_endpoint"] = route.Endpoint
@@ -116,8 +133,8 @@ func applyLocalProxyRoutes(assets []inventory.Asset, routes []localproxy.Route, 
 }
 
 // isProxyVisibleEndpointAsset 判断资产是否是客户端配置中可见的模型端点
-// （settings/进程环境变量来源），这类资产可能只是本机代理的回环地址。
-// settings.model 产生的模型声明不是网络端点，不参与替换。
+// （settings/进程环境变量/Claude Desktop 3p profile 来源），这类资产可能只是
+// 本机代理的回环地址。settings.model 产生的模型声明不是网络端点，不参与替换。
 func isProxyVisibleEndpointAsset(a inventory.Asset) bool {
 	if a.AssetType != inventory.AssetModelEndpoint {
 		return false
@@ -126,5 +143,5 @@ func isProxyVisibleEndpointAsset(a inventory.Asset) bool {
 		return false
 	}
 	source, _ := a.Metadata["source"].(string)
-	return source == "settings" || source == "process"
+	return source == "settings" || source == "process" || source == "claude-desktop-3p"
 }

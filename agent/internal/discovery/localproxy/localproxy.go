@@ -15,6 +15,10 @@ import (
 // AppClaude 是 Claude Code 在 CC Switch 中的应用标识。
 const AppClaude = "claude"
 
+// AppClaudeDesktop 是 Claude Desktop 在 CC Switch 中的应用标识。它与 Claude
+// Code 共用同一个代理监听端口，客户端端点路径为 /claude-desktop。
+const AppClaudeDesktop = "claude-desktop"
+
 // Mode 是本机代理对某个应用的运行模式。
 type Mode string
 
@@ -25,17 +29,23 @@ const (
 )
 
 // Role 是一条路由在该应用实际流量中的角色。Stack 与故障转移可能同时存在
-// 多个候选上游，主路由之外的上游以 stack_member / failover 上报。
+// 多个候选上游，主路由之外的上游以 stack_member / failover 上报；其余已配置
+// 但未生效的供应商以 configured 上报。
 type Role string
 
 const (
 	RolePrimary     Role = "primary"
 	RoleStackMember Role = "stack_member"
 	RoleFailover    Role = "failover"
+	RoleConfigured  Role = "configured"
 )
 
 // Route 是一条本机代理路由。Endpoint 是客户端配置中可见的本地代理基地址，
 // Upstream 是该路由对应的真实上游基地址。
+//
+// InUse 表示该供应商当前是否承载该应用流量（direct 模式下也成立）；Configured
+// 表示该供应商在代理配置中存在。一个应用会为每个有上游的已配置供应商产出一条
+// Route，而 Active() 只对真正经本地代理转发的在用途由成立。
 type Route struct {
 	App              string
 	Mode             Mode
@@ -47,14 +57,22 @@ type Route struct {
 	ProviderName     string
 	ProviderCategory string
 	Role             Role
+	InUse            bool
+	Configured       bool
+	Models           []string
 	ProxyEnabled     bool
 	SourcePath       string
 	Provenance       []string
 }
 
-// Active 表示该路由当前确实承载应用流量。代理退出后配置仍保留 proxy 模式，
-// 但客户端文件已写回直连，此时 attached 为 false，不能把上游算作在用端点。
+// Active 表示该路由当前确实承载应用流量且经过本地代理。只有 Active 路由参与
+// 客户端回环端点资产替换；已配置但未生效的供应商仍然上报资产，但不会替换
+// 客户端配置。代理退出后配置仍保留 proxy 模式，但客户端文件已写回直连，此时
+// attached 为 false，不能把上游算作在用端点。
 func (r Route) Active() bool {
+	if !r.InUse {
+		return false
+	}
 	if r.Endpoint == "" {
 		return false
 	}
@@ -65,7 +83,9 @@ func (r Route) Active() bool {
 }
 
 // MatchesEndpoint 判断客户端配置中的端点是否指向这条路由的本地代理地址。
-// 回环别名（localhost/127.0.0.1/::1）视为同一主机；路径不参与比较。
+// 回环别名（localhost/127.0.0.1/::1）视为同一主机；路径在归一化尾部斜杠后
+// 精确比较。Claude Code 与 Claude Desktop 共用监听端口但路径不同（后者为
+// /claude-desktop），因此路径必须参与比较，避免两个应用互相替换。
 func (r Route) MatchesEndpoint(endpoint string) bool {
 	if !r.Active() {
 		return false
@@ -91,7 +111,8 @@ func Resolve(ctx context.Context, home string) ([]Route, Coverage) {
 	return resolve(ctx, home)
 }
 
-// sameEndpoint 比较两个基地址的 scheme、主机与端口。主机比较前做回环别名归一。
+// sameEndpoint 比较两个端点的 scheme、主机、端口与路径。主机比较前做回环
+// 别名归一；路径去除尾部斜杠后精确比较（无路径与 "/" 等价）。
 func sameEndpoint(a, b string) bool {
 	ua, ok := parseBase(a)
 	if !ok {
@@ -103,16 +124,18 @@ func sameEndpoint(a, b string) bool {
 	}
 	return ua.scheme == ub.scheme &&
 		canonicalHost(ua.host) == canonicalHost(ub.host) &&
-		ua.port == ub.port
+		ua.port == ub.port &&
+		ua.path == ub.path
 }
 
 type baseURL struct {
 	scheme string
 	host   string
 	port   string
+	path   string
 }
 
-// parseBase 解析基地址，补齐 scheme 默认端口。只接受 http/https。
+// parseBase 解析端点，补齐 scheme 默认端口，路径去除尾部斜杠。只接受 http/https。
 func parseBase(raw string) (baseURL, bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -134,7 +157,12 @@ func parseBase(raw string) (baseURL, bool) {
 			port = "80"
 		}
 	}
-	return baseURL{scheme: scheme, host: u.Hostname(), port: port}, true
+	return baseURL{
+		scheme: scheme,
+		host:   u.Hostname(),
+		port:   port,
+		path:   strings.TrimRight(u.Path, "/"),
+	}, true
 }
 
 // canonicalHost 把回环别名归一到 127.0.0.1，其余主机转小写并去掉 IPv6 方括号。

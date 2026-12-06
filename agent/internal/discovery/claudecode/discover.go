@@ -62,6 +62,7 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 	scans := []func() ([]inventory.Asset, bool){
 		func() ([]inventory.Asset, bool) { return discoverInstall(ctx, opts) },
 		func() ([]inventory.Asset, bool) { return discoverSettings(opts) },
+		func() ([]inventory.Asset, bool) { return discoverDesktop3PEndpoints(opts) },
 		func() ([]inventory.Asset, bool) { return discoverProcessEndpoints(opts) },
 		func() ([]inventory.Asset, bool) { return discoverMCP(opts) },
 		func() ([]inventory.Asset, bool) { return discoverPlugins(opts) },
