@@ -185,11 +185,22 @@ func TestModsControlAPIEventsAreNotCoverageGaps(t *testing.T) {
 		"session.authorize", "session.id", "session.repo", "session.version",
 		"ui.log", "cwdchanged", "store.get", "store.set", "store.delete",
 		"env.set", "command.register", "model.complete",
+		"session/created", "session/disposed", "agent/created", "agent/disposed",
+		"agent/status", "turn/start", "turn/end", "step/start", "step/end",
+		"SubagentStart", "AxivowToolOutcome",
 	} {
 		facts, reason := ExtractFact("s1", storedEvent("c", name, `{"invoked":true}`))
 		if len(facts) != 0 || reason != "" {
 			t.Fatalf("%s must not be a coverage gap, facts=%+v reason=%q", name, facts, reason)
 		}
+	}
+}
+
+// agent.spawn is a delegation, not an unknown source.
+func TestModsAgentSpawnBecomesSubagentFact(t *testing.T) {
+	facts, reason := ExtractFact("s1", storedEvent("a1", "ModsAgentSpawn", `{"agent_id":"x"}`))
+	if reason != "" || len(facts) != 1 || facts[0].Kind != FactSubagent {
+		t.Fatalf("agent spawn facts=%+v reason=%q", facts, reason)
 	}
 }
 
