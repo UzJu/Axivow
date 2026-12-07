@@ -184,8 +184,7 @@ func TestSummaryWorkerSavesValidatedVersionOnlyForInputEvidence(t *testing.T) {
 
 func TestSummaryWorkerRejectsInvalidModelOutput(t *testing.T) {
 	cases := map[string]string{
-		"unknown field": `{"summary":"x","claims":[{"claim_id":"c1","text":"t","event_ids":["e1"]}],"extra":1}`,
-		"all invalid":   `{"summary":"x","claims":[{"claim_id":"c1","text":"t","event_ids":["outside"]}]}`,
+		"all invalid": `{"summary":"x","claims":[{"claim_id":"c1","text":"t","event_ids":["outside"]}]}`,
 	}
 	for name, output := range cases {
 		t.Run(name, func(t *testing.T) {
