@@ -265,13 +265,33 @@ func normalizedFields(event runtime.StoredEvent) map[string]any {
 }
 
 func toolInputMap(fields map[string]any, kind FactKind) map[string]any {
+	topLevelCommand := func() any {
+		if command, ok := fields["command"]; ok {
+			if text := strings.TrimSpace(stringValue(command)); text != "" {
+				return command
+			}
+		}
+		return nil
+	}
 	for _, key := range []string{"tool_input", "input", "arguments", "args"} {
 		if value, ok := fields[key].(map[string]any); ok {
+			// Kilo command 事件把 command 放在顶层、arguments 放在参数里；
+			// 返回 arguments 时不能丢掉命令本身。
+			if (kind == FactToolCall || kind == FactToolResult) && value["command"] == nil {
+				if command := topLevelCommand(); command != nil {
+					value["command"] = command
+				}
+			}
 			return value
 		}
 		if raw, ok := fields[key].(string); ok && json.Valid([]byte(raw)) {
 			var parsed map[string]any
 			if json.Unmarshal([]byte(raw), &parsed) == nil {
+				if (kind == FactToolCall || kind == FactToolResult) && parsed["command"] == nil {
+					if command := topLevelCommand(); command != nil {
+						parsed["command"] = command
+					}
+				}
 				return parsed
 			}
 		}

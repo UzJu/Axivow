@@ -205,6 +205,12 @@ func Classify(product, nativeEventName string, fields map[string]any) Verdict {
 		return Verdict{Role: RoleModelInputContext, Reason: ReasonAggregatedInput}
 	}
 
+	// 4.3 Cline TaskStart 只有携带 initial_task 时才是用户输入；没有任务
+	// 正文（例如恢复任务）时按不可信上下文处理，避免空提示制造决定性缺口。
+	if name == "taskstart" && stringField(fields, "initial_task") == "" {
+		return Verdict{Role: RoleUntrustedContext, Reason: ReasonUntrustedContent}
+	}
+
 	// 5. 聚合输入是上下文，不是新用户提示。
 	if aggregatedInputEvents[name] {
 		return Verdict{Role: RoleModelInputContext, Reason: ReasonAggregatedInput}
