@@ -140,6 +140,15 @@ func TestModsPromptSubmitAcceptsStructuredPrompt(t *testing.T) {
 	}
 }
 
+func TestHookLifecycleEventsAreNotCoverageGaps(t *testing.T) {
+	for _, name := range []string{"SessionStart", "SessionEnd", "ConfigChange", "Notification", "PreCompact", "env.get"} {
+		facts, reason := ExtractFact("s1", storedEvent("lc", name, `{"source":"startup","cwd":"/tmp"}`))
+		if len(facts) != 0 || reason != "" {
+			t.Fatalf("%s must not be a coverage gap, facts=%+v reason=%q", name, facts, reason)
+		}
+	}
+}
+
 func TestNonEvidenceModsControlEventsAreNotCoverageGaps(t *testing.T) {
 	event := storedEvent("t1", "ModsTurnStep", `{"duration_ms":12,"status":"streaming"}`)
 	facts, reason := ExtractFact("s1", event)
