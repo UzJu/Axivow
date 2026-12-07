@@ -42,9 +42,10 @@ type IntegrationsConfig struct {
 	DeepSeekHarness DeepSeekHarnessIntegrationConfig `yaml:"deepseek_harness"`
 }
 
-// AntigravityIntegrationConfig enables the managed observation hooks.
+// AntigravityIntegrationConfig configures managed observation and tool hooks.
 type AntigravityIntegrationConfig struct {
-	Enabled bool `yaml:"enabled"`
+	Enabled    bool `yaml:"enabled"`
+	FailClosed bool `yaml:"fail_closed"`
 }
 
 // DeepSeekHarnessIntegrationConfig controls the Axivow Cordis bundle installed

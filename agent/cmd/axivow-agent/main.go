@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/app"
 	"github.com/UzJu/Axivow/agent/internal/bridgeipc"
 	"github.com/UzJu/Axivow/agent/internal/config"
+	agy "github.com/UzJu/Axivow/agent/internal/discovery/antigravity"
 	"github.com/UzJu/Axivow/agent/internal/enrollment"
 	"github.com/UzJu/Axivow/agent/internal/helper"
 	"github.com/UzJu/Axivow/agent/internal/integration"
@@ -243,14 +245,18 @@ func runHookCommand(args []string) int {
 	}
 	// D1=C：helper 不可用时先读本地策略模式，observe/未显式 fail_closed 一律
 	// 放行并记缺口；只有显式 fail_closed 且控制点已验证时才拒绝。
-	if deny := helper.FailClosedFallback(helper.Options{
+	fallback := helper.Options{
 		PolicyPath:      policyCachePath,
 		SpoolPath:       spoolPath,
 		Home:            home,
 		FailClosed:      map[adapter.ProductID]bool{agentAdapter.Descriptor().ID: failClosedFor(cfg, agentAdapter.Descriptor().ID)},
 		Offline:         offline,
 		FallbackTrigger: failureTrigger,
-	}, agentAdapter.Descriptor().ID, data, instanceID); len(deny) > 0 {
+	}
+	if agentAdapter.Descriptor().ID == agy.Product {
+		return runAntigravityFallback(agentAdapter, fallback, data, policy, instanceID)
+	}
+	if deny := helper.FailClosedFallback(fallback, agentAdapter.Descriptor().ID, data, instanceID); len(deny) > 0 {
 		_, _ = os.Stdout.Write(deny)
 		return 0
 	}
@@ -265,6 +271,30 @@ func runHookCommand(args []string) int {
 	return 0
 }
 
+func runAntigravityFallback(agentAdapter integration.Adapter, opts helper.Options, payload []byte, policy runtime.PolicyBundle, instanceID string) int {
+	handler, ok := integration.HookHandlerFor(agentAdapter)
+	if !ok {
+		return 1
+	}
+	var out bytes.Buffer
+	if err := handler.HandleHook(bytes.NewReader(payload), &out, policy, opts.SpoolPath, instanceID); err != nil {
+		return hookFailure(os.Stderr, agy.Product, opts.FailClosed[agy.Product], err)
+	}
+	var response struct {
+		Decision string `json:"decision"`
+	}
+	raw := out.Bytes()
+	if json.Unmarshal(raw, &response) == nil && response.Decision == "allow" {
+		if deny := helper.FailClosedFallback(opts, agy.Product, payload, instanceID); len(deny) > 0 {
+			raw = deny
+		}
+	}
+	if _, err := os.Stdout.Write(raw); err != nil {
+		return 1
+	}
+	return 0
+}
+
 // hookEventName resolves the native event for routing. The installer passes it
 // via --event; when that is missing (manual invocation) the payload's
 // hook_event_name is used. An unknown name keeps the synchronous path so a
@@ -274,12 +304,13 @@ func hookEventName(flagValue string, payload []byte) string {
 		return name
 	}
 	var probe struct {
-		HookEventName string `json:"hook_event_name"`
+		HookEventName        string `json:"hook_event_name"`
+		AntigravityEventName string `json:"hookEventName"`
 	}
 	if err := json.Unmarshal(payload, &probe); err != nil {
 		return ""
 	}
-	return strings.TrimSpace(probe.HookEventName)
+	return strings.TrimSpace(cmp.Or(probe.HookEventName, probe.AntigravityEventName))
 }
 
 // observeOnlyEvent reports whether the event must use the asynchronous
@@ -378,12 +409,13 @@ func recordHookSessionPID(spoolPath, product string, payload []byte) {
 // supported products use "session_id"; payloads without it are ignored.
 func hookSessionID(payload []byte) string {
 	var probe struct {
-		SessionID string `json:"session_id"`
+		SessionID      string `json:"session_id"`
+		ConversationID string `json:"conversationId"`
 	}
 	if err := json.Unmarshal(payload, &probe); err != nil {
 		return ""
 	}
-	return strings.TrimSpace(probe.SessionID)
+	return strings.TrimSpace(cmp.Or(probe.SessionID, probe.ConversationID))
 }
 
 // recordInputGap 在核心未能把输入交给 adapter（stdin 读取失败）时记录覆盖缺口。
@@ -430,6 +462,13 @@ func hookExitCode(agentID string, failClosed bool, err error) int {
 // runHelperCommand runs the per-user helper: it optionally refreshes product
 // integrations, then serves synchronous hook decisions over loopback.
 func runHelperCommand(args []string) {
+	if len(args) == 1 && args[0] == "refresh-cli-versions" {
+		if err := agy.RefreshCLIVersion(context.Background()); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	fs := flag.NewFlagSet("helper", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	configPath := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径")
@@ -483,6 +522,7 @@ func runHelperCommand(args []string) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go refreshUserCLIVersions(ctx)
 	// ProtectHome=read-only 下 daemon 不能写用户 home；helper 以用户身份从
 	// /run/axivow/<uid>.json 读取并写入自己的 ~/.axivow。启动时立即同步，
 	// 之后轮询 daemon 轮换 capability 后的状态变化。
@@ -497,6 +537,21 @@ func runHelperCommand(args []string) {
 		go ensureUserIntegrations(registry, cfg, agents, *all, home, *configPath)
 	}
 	<-ctx.Done()
+}
+
+func refreshUserCLIVersions(ctx context.Context) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		if err := agy.RefreshCLIVersion(ctx); err != nil && ctx.Err() == nil {
+			fmt.Fprintln(os.Stderr, "Axivow Helper:", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // helperServerOptions maps the YAML runtime limits into the helper server.

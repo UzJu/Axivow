@@ -57,15 +57,16 @@ func Discover(ctx context.Context, home string, workspaces []string) inventory.S
 					"name": "Antigravity", "surface": surface, "install_path": path,
 					"canonical_install_path": path, "install_evidence": true,
 				})
-				version, source := "", "agy-version"
+				version, source, reason := "", "", "distribution_version_unknown"
 				if surface == "desktop" {
 					version, source = desktopVersion(path, candidate.Version)
 				} else {
-					version = probeCLI(ctx, home, path)
+					version, reason = readCLIVersion(ctx, home, path, now)
+					source = "user-helper"
 				}
 				asset.ProductVersion = version
 				if version == "" {
-					asset.Metadata["version_error"] = "distribution_version_unknown"
+					asset.Metadata["version_error"] = reason
 				} else {
 					asset.Metadata["version_source"] = source
 				}

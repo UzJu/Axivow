@@ -53,7 +53,7 @@ func emissionStatus(product string) string {
 	case "workbuddy":
 		// WorkBuddy 不回执 hook 决策是否生效，只能表达“已写出”，绝不声称 enforced。
 		return "emitted_deny"
-	case "deepseek-harness":
+	case "deepseek-harness", "antigravity":
 		// Harness 不向插件回执 guard/拒绝是否已生效；只能表达已写出。
 		return "emitted_deny"
 	default:

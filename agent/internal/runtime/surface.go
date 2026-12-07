@@ -155,6 +155,9 @@ func ProductSurfaceFromPath(product, path string) string {
 		if base == "agy" || strings.Contains(path, "/antigravity-cli/") {
 			return "cli"
 		}
+		if base == "antigravity-ide" || strings.Contains(path, "/antigravity-ide/") {
+			return "ide"
+		}
 		if base == "antigravity" || strings.Contains(path, "/antigravity/") {
 			return "desktop"
 		}

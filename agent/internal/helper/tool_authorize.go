@@ -432,6 +432,13 @@ func splitMCPToolName(name string) (server, tool string, ok bool) {
 // DeepSeek Harness's event.name+arguments, Cline's preToolUse.toolName+
 // parameters, and Kilo's top-level tool+args.
 func extractToolCall(raw map[string]any) (string, map[string]any) {
+	if call, ok := raw["toolCall"].(map[string]any); ok {
+		input := firstMap(call["args"])
+		if input == nil {
+			input = map[string]any{}
+		}
+		return strings.TrimSpace(stringValue(call["name"])), input
+	}
 	toolName := firstNonEmptyString(raw["tool_name"], raw["tool"])
 	var input map[string]any
 	if event, ok := raw["event"].(map[string]any); ok {

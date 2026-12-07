@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/adapter/antigravity"
+	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 // 本文件把各产品的原生 Hook 信封归一化为 helper 可消费的字段。产品事件名和
@@ -27,7 +29,7 @@ const (
 
 // eventNameKeys 是各产品事件名字段，按优先级排列。同一信封出现多个时以靠前
 // 的为准；值必须是非空字符串。
-var eventNameKeys = []string{"hook_event_name", "event_name", "event", "hookName", "hook_name"}
+var eventNameKeys = []string{"hook_event_name", "event_name", "event", "hookName", "hook_name", "hookEventName"}
 
 // topLevelSessionKeys 是顶层会话 ID 字段及回执来源标签。conversation_id 是
 // Cursor 的原生会话键（Cursor 部分事件只带 conversation_id），保留在最后作为
@@ -38,6 +40,7 @@ var topLevelSessionKeys = []struct{ key, source string }{
 	{"taskId", "taskId"},
 	{"run_id", "run_id"},
 	{"conversation_id", "conversation_id"},
+	{"conversationId", "conversationId"},
 }
 
 // nestedSessionKeys 是桥接信封里的会话 ID 位置。OpenClaw 的 sessionId 和
@@ -63,6 +66,7 @@ var knownProducts = map[string]bool{
 	"hermes":           true,
 	"cline":            true,
 	"deepseek-harness": true,
+	"antigravity":      true,
 }
 
 // Envelope 是归一化后的 Hook 信封字段。Raw 指向原始对象，调用方需要产品
@@ -90,6 +94,13 @@ type Envelope struct {
 	PayloadChars int
 	// Raw 是原始信封对象。
 	Raw map[string]any
+}
+
+func hookSurface(product adapter.ProductID, envelope Envelope) string {
+	if product == "antigravity" {
+		return antigravity.HookSurface(stringValue(envelope.Raw["transcriptPath"]), stringValue(envelope.Raw["artifactDirectoryPath"]))
+	}
+	return runtime.DetectSurfaceFor(string(product))
 }
 
 // NormalizeEnvelope 解析一个产品信封。它永不 panic；缺少/空事件名返回

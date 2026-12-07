@@ -674,6 +674,7 @@ func antigravityHookProfile() TraceProfile {
 			{Name: "PreToolUse", Role: RoleToolStart, PairWith: "PostToolUse", NodeKind: nodeKindTool},
 			{Name: "PostToolUse", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
 			{Name: "Stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn},
+			{Name: "AxivowPolicyDecision", Role: RoleDecision, NodeKind: nodeKindPolicy},
 		},
 	}
 }
