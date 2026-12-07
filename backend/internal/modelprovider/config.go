@@ -45,7 +45,10 @@ type Profile struct {
 	Kind            string `yaml:"kind,omitempty" json:"kind,omitempty"`
 	TimeoutSeconds  int    `yaml:"timeout_seconds" json:"timeout_seconds"`
 	MaxOutputTokens int    `yaml:"max_output_tokens" json:"max_output_tokens"`
-	MaxConcurrency  int    `yaml:"max_concurrency" json:"max_concurrency"`
+	// ContextWindow is the model's total input+output capacity in tokens.
+	// Zero means unknown; known DeepSeek families are inferred below.
+	ContextWindow  int `yaml:"context_window,omitempty" json:"context_window,omitempty"`
+	MaxConcurrency int `yaml:"max_concurrency" json:"max_concurrency"`
 }
 
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
@@ -116,6 +119,10 @@ func (c Config) Validate() error {
 		if strings.TrimSpace(p.Model) == "" || len(p.Model) > 256 || p.TimeoutSeconds < 1 || p.TimeoutSeconds > 120 || p.MaxOutputTokens < 0 || p.MaxOutputTokens > 16384 || p.MaxConcurrency < 1 || p.MaxConcurrency > 32 {
 			return errors.New("模型 Profile 的模型、超时、输出或并发限制无效")
 		}
+		if p.ContextWindow < 0 || p.ContextWindow > 8_388_608 ||
+			(p.ContextWindow > 0 && p.ContextWindow <= p.MaxOutputTokens+1024) {
+			return errors.New("模型 Profile 的 context_window 无效")
+		}
 	}
 	if c.DefaultProfile != "" {
 		for _, p := range c.Profiles {
@@ -131,3 +138,30 @@ func (c Config) Validate() error {
 }
 
 func (p Profile) Timeout() time.Duration { return time.Duration(p.TimeoutSeconds) * time.Second }
+
+// EffectiveContextWindow returns the explicitly configured context window.
+// Provider-discovered metadata is merged into Profile.ContextWindow by
+// ResolveProfile; zero means unknown and callers keep the legacy input bound.
+func EffectiveContextWindow(p Profile) int {
+	return p.ContextWindow
+}
+
+// modelInputByteLimit bounds the request body before a provider call. Unknown
+// models keep the legacy 128 KiB guard; known context windows allow the full
+// remaining capacity at a conservative 4 bytes per token.
+func modelInputByteLimit(p Profile, outputLimit int) int {
+	const legacy = 128 << 10
+	window := EffectiveContextWindow(p)
+	if window <= 0 {
+		return legacy
+	}
+	tokens := window - outputLimit
+	if tokens < 1024 {
+		tokens = 1024
+	}
+	limit := tokens * 4
+	if limit < legacy {
+		return legacy
+	}
+	return limit
+}

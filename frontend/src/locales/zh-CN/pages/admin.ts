@@ -210,6 +210,9 @@ export default {
   'pages.settings.modelAdvanced': '高级设置',
   'pages.settings.modelTimeout': '请求超时（秒）',
   'pages.settings.modelMaxOutput': '最大输出 tokens',
+  'pages.settings.modelContextWindow': '上下文窗口 tokens',
+  'pages.settings.modelContextWindowExtra':
+    '0 表示从 Provider 的 /models 自动探测；探测不到时使用保守上限。',
   'pages.settings.modelMaxConcurrency': '最大并发请求',
   'pages.settings.modelDailyBudget': '每日 token 额度',
   'pages.settings.modelDailyBudgetExtra':

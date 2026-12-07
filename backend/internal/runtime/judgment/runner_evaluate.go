@@ -22,7 +22,7 @@ func (r *Runner) Evaluate(ctx context.Context, alert runtime.Alert, events []run
 		DataPolicy:     r.Config.DataPolicy,
 		Sources:        r.Config.ContentSources,
 		MaxEvents:      r.Config.MaxEvents,
-		MaxInputTokens: r.Config.MaxInputTokens,
+		MaxInputTokens: r.modelInputBudget(r.Config.ProfileID),
 	})
 	if err != nil {
 		return failJudgment(judgment, "context_unavailable")

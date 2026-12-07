@@ -46,7 +46,7 @@ type budgetDecision struct {
 // the one guaranteed wrap-up pass; alert-triggered jobs carry bounded,
 // rule-driven context and are excluded too.
 func (r *Runner) budgetDecision(ctx context.Context, job Job, plan detection.Plan) budgetDecision {
-	budget := planBudget(plan)
+	budget := r.sessionTokenBudget(plan)
 	if budget <= 0 || job.TriggerKind == TriggerSessionEnd || job.AlertID != "" {
 		return budgetDecision{}
 	}

@@ -56,11 +56,13 @@ type profileClient struct {
 	slots    chan struct{}
 }
 type Service struct {
-	ledger   BudgetLedger
-	testMu   sync.Mutex
-	lastTest map[string]time.Time
-	config   Config
-	profiles map[string]*profileClient
+	ledger    BudgetLedger
+	testMu    sync.Mutex
+	lastTest  map[string]time.Time
+	config    Config
+	profiles  map[string]*profileClient
+	metaMu    sync.Mutex
+	metaCache map[string]modelMeta
 }
 
 type ProviderView struct {
@@ -94,7 +96,7 @@ func New(c Config) (*Service, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	s := &Service{config: c, profiles: map[string]*profileClient{}, lastTest: map[string]time.Time{}}
+	s := &Service{config: c, profiles: map[string]*profileClient{}, lastTest: map[string]time.Time{}, metaCache: map[string]modelMeta{}}
 	for _, profile := range c.Profiles {
 		for _, provider := range c.Providers {
 			if provider.ID == profile.Provider {
@@ -149,8 +151,9 @@ func (s *Service) generate(ctx context.Context, profileID, system, input string,
 	if p == nil || p.profile.Kind == "embedding" {
 		return Result{}, ErrNotConfigured
 	}
-	if len(system)+len(input) > 128<<10 {
-		return Result{}, errors.New("model_input_too_large")
+	profile := p.profile
+	if window := s.cachedContextWindow(profileID); window > 0 {
+		profile.ContextWindow = window
 	}
 	select {
 	case p.slots <- struct{}{}:
@@ -163,6 +166,9 @@ func (s *Service) generate(ctx context.Context, profileID, system, input string,
 	outputLimit := p.profile.MaxOutputTokens
 	if maxOutputTokens > 0 && maxOutputTokens < outputLimit {
 		outputLimit = maxOutputTokens
+	}
+	if len(system)+len(input) > modelInputByteLimit(profile, outputLimit) {
+		return Result{}, errors.New("model_input_too_large")
 	}
 	body := map[string]any{"model": p.profile.Model, "stream": false}
 	route := "/chat/completions"
@@ -321,5 +327,10 @@ func (s *Service) ResolveProfile(id string) (Profile, error) {
 	if p == nil {
 		return Profile{}, ErrNotConfigured
 	}
-	return p.profile, nil
+	profile := p.profile
+	if window := s.cachedContextWindow(id); window > 0 {
+		profile.ContextWindow = window
+	}
+	s.startContextDiscovery(id, p)
+	return profile, nil
 }

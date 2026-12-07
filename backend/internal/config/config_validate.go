@@ -117,8 +117,8 @@ func (c Config) validate(path string) error {
 		if c.RuntimeJudgment.MaxEvents < 1 || c.RuntimeJudgment.MaxEvents > 200 {
 			return fmt.Errorf("配置文件 %q 的 runtime_judgment.max_events 必须在 1 到 200 之间", path)
 		}
-		if c.RuntimeJudgment.MaxInputTokens < 1000 || c.RuntimeJudgment.MaxInputTokens > 32000 {
-			return fmt.Errorf("配置文件 %q 的 runtime_judgment.max_input_tokens 必须在 1000 到 32000 之间", path)
+		if c.RuntimeJudgment.MaxInputTokens < 0 || c.RuntimeJudgment.MaxInputTokens > 1048576 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.max_input_tokens 必须在 0 到 1048576 之间（0 表示按模型上下文自动）", path)
 		}
 		if c.RuntimeJudgment.IntervalSeconds < 1 || c.RuntimeJudgment.IntervalSeconds > 3600 {
 			return fmt.Errorf("配置文件 %q 的 runtime_judgment.interval_seconds 必须在 1 到 3600 之间", path)

@@ -567,22 +567,22 @@ export function SemanticTab({
               rules={[
                 {
                   type: 'number',
-                  min: 1000,
+                  min: 0,
                   max: 10000000,
                   message: intl.formatMessage({
                     id: 'pages.protection.runtime.semantic.range1000to10m',
-                    defaultMessage: '需在 1000–10000000 之间',
+                    defaultMessage: '0 表示自动，或填写 1000–10000000',
                   }),
                 },
               ]}
               extra={intl.formatMessage({
                 id: 'pages.protection.runtime.semantic.scene.sessionTokenBudgetHint',
                 defaultMessage:
-                  '按滚动一小时计算；超过后自动降为增量快速研判，会话结束的收尾研判不受影响，窗口结束自动恢复。',
+                  '按滚动一小时计算；0 表示按研判模型上下文自动计算（至少 24 万 tokens）。超过后自动降为增量快速研判，会话结束的收尾研判不受影响，窗口结束自动恢复。',
               })}
             >
               <InputNumber
-                min={1000}
+                min={0}
                 max={10000000}
                 step={10000}
                 disabled={!enabled}
@@ -904,7 +904,13 @@ export function SemanticTab({
                 id: 'pages.protection.runtime.semantic.stat.tokenBudget',
                 defaultMessage: '会话 Token 预算',
               }),
-              value: plan.max_tokens_per_session,
+              value:
+                plan.max_tokens_per_session > 0
+                  ? plan.max_tokens_per_session
+                  : intl.formatMessage({
+                      id: 'pages.protection.runtime.semantic.scene.sessionTokenBudgetAuto',
+                      defaultMessage: '自动',
+                    }),
               unit: 'tokens',
             },
             {
@@ -1188,7 +1194,13 @@ function ProductDetectionPlansSection({
         defaultMessage: '会话 Token 预算',
       }),
       key: 'budget',
-      render: (_: unknown, row) => row.plan.max_tokens_per_session,
+      render: (_: unknown, row) =>
+        row.plan.max_tokens_per_session > 0
+          ? row.plan.max_tokens_per_session
+          : intl.formatMessage({
+              id: 'pages.protection.runtime.semantic.scene.sessionTokenBudgetAuto',
+              defaultMessage: '自动',
+            }),
     },
     {
       title: intl.formatMessage({
@@ -1498,7 +1510,7 @@ function ProductDetectionPlansSection({
               })}
             >
               <InputNumber
-                min={1000}
+                min={0}
                 max={10000000}
                 step={10000}
                 style={{ width: '100%' }}
