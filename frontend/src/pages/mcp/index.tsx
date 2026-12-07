@@ -59,6 +59,41 @@ function serverName(row: McpServerRow) {
   return row.name.replace(/^(codex:)?mcp:/, '') || row.name;
 }
 
+/**
+ * 同一 MCP Server 可能同时出现在 CLI 与桌面等多个配置目录，后端按资产
+ * 上报时会得到多行。这里按规范化名称聚合为一行，来源资产保留在
+ * `sources` 里：列表徽标提示多来源，使用明细合并展示全部路径。
+ */
+export type AggregatedMcpRow = McpServerRow & { sources: McpServerRow[] };
+
+export function mergeServerRows(items: McpServerRow[]): AggregatedMcpRow[] {
+  const byName = new Map<string, AggregatedMcpRow>();
+  for (const row of items) {
+    const key = serverName(row).toLowerCase();
+    const existing = byName.get(key);
+    if (!existing) {
+      byName.set(key, { ...row, sources: [row] });
+      continue;
+    }
+    existing.sources.push(row);
+    const products = [...new Set([...existing.products, ...row.products])];
+    existing.products = products;
+    existing.endpoint_count = Math.max(
+      existing.endpoint_count,
+      row.endpoint_count,
+    );
+    existing.product_count = Math.max(products.length, row.product_count);
+    existing.coverage_count = Math.max(
+      existing.coverage_count,
+      row.coverage_count,
+    );
+    existing.observed = existing.observed || row.observed;
+    existing.approved = existing.approved || row.approved;
+    if (row.updated_at > existing.updated_at) existing.updated_at = row.updated_at;
+  }
+  return [...byName.values()];
+}
+
 function productOptions(summary: McpSummary) {
   return summary.product_breakdown.map((facet) => ({
     value: facet.agent_product,
@@ -68,7 +103,7 @@ function productOptions(summary: McpSummary) {
 
 export default function MCPPage() {
   const { message } = App.useApp();
-  const [items, setItems] = useState<McpServerRow[]>([]);
+  const [items, setItems] = useState<AggregatedMcpRow[]>([]);
   const [risks, setRisks] = useState<Record<string, McpServerRisk>>({});
   const [riskError, setRiskError] = useState('');
   const [summary, setSummary] = useState<McpSummary>(EMPTY_SUMMARY);
@@ -81,7 +116,7 @@ export default function MCPPage() {
   const [page, setPage] = useState(1);
   const [reloadKey, setReloadKey] = useState(0);
 
-  const [detail, setDetail] = useState<McpServerRow | null>(null);
+  const [detail, setDetail] = useState<AggregatedMcpRow | null>(null);
   const [detailRisk, setDetailRisk] = useState<McpServerRisk | null>(null);
   const [detailRiskLoading, setDetailRiskLoading] = useState(false);
   const [detailRiskError, setDetailRiskError] = useState('');
@@ -122,7 +157,7 @@ export default function MCPPage() {
       ]);
       if (request !== listRequest.current) return;
       if (listResult.status === 'fulfilled') {
-        setItems(listResult.value.items ?? []);
+        setItems(mergeServerRows(listResult.value.items ?? []));
         setSummary(listResult.value.summary ?? EMPTY_SUMMARY);
         setTotal(listResult.value.total ?? 0);
       } else {
@@ -206,14 +241,30 @@ export default function MCPPage() {
     const timer = setTimeout(async () => {
       setUsageLoading(true);
       try {
-        const data = await loadMcpUsage(detail.asset_id, {
-          q: usageQuery || undefined,
-          limit: USAGE_PAGE_SIZE,
-          offset: (usagePage - 1) * USAGE_PAGE_SIZE,
-        });
+        // Load usage from all source assets and merge
+        const allUsage = await Promise.all(
+          detail.sources.map((src) =>
+            loadMcpUsage(src.asset_id, {
+              q: usageQuery || undefined,
+              limit: USAGE_PAGE_SIZE * detail.sources.length,
+              offset: 0,
+            }),
+          ),
+        );
         if (request !== usageRequest.current) return;
-        setUsage(data.items ?? []);
-        setUsageTotal(data.total ?? 0);
+        const merged = allUsage.flatMap((data) => data.items ?? []);
+        // Deduplicate by endpoint_id + source_scope + agent_product
+        const seen = new Set<string>();
+        const unique = merged.filter((item) => {
+          const key = `${item.endpoint_id}:${item.source_scope}:${item.agent_product}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        const start = (usagePage - 1) * USAGE_PAGE_SIZE;
+        const page = unique.slice(start, start + USAGE_PAGE_SIZE);
+        setUsage(page);
+        setUsageTotal(unique.length);
       } catch {
         if (request === usageRequest.current) setUsage([]);
       } finally {
@@ -223,7 +274,7 @@ export default function MCPPage() {
     return () => clearTimeout(timer);
   }, [detail, usageQuery, usagePage]);
 
-  const openDetail = (row: McpServerRow, syncUrl = true) => {
+  const openDetail = (row: AggregatedMcpRow, syncUrl = true) => {
     if (syncUrl) setMcpParam(row.asset_id);
     setDetail(row);
     setUsage([]);
@@ -238,8 +289,9 @@ export default function MCPPage() {
     openedParam.current = mcpParam;
     loadMcpServers({ asset_id: mcpParam, limit: 1 })
       .then((response) => {
-        const row = response.items?.[0];
-        if (!row) return;
+        const rawRow = response.items?.[0];
+        if (!rawRow) return;
+        const row: AggregatedMcpRow = { ...rawRow, sources: [rawRow] };
         setDetail(row);
         setUsage([]);
         setUsageTotal(0);
@@ -360,7 +412,7 @@ export default function MCPPage() {
           风险核对暂不可用：{riskError}（资产清单仍可正常查看）
         </Typography.Paragraph>
       )}
-      <Table<McpServerRow>
+      <Table<AggregatedMcpRow>
         loading={loading}
         rowKey="asset_id"
         dataSource={items}
@@ -391,6 +443,24 @@ export default function MCPPage() {
                 >
                   {serverName(row)}
                 </button>
+                {row.sources.length > 1 && (
+                  <Tooltip
+                    title={
+                      <div>
+                        <div style={{ marginBottom: 4 }}>此 Server 在多个来源中发现：</div>
+                        {row.sources.map((s) => (
+                          <div key={s.asset_id} style={{ fontSize: 12 }}>
+                            {(s.products[0] ? productName(s.products[0]) : '未归属')} · {s.target || s.transport || s.asset_id}
+                          </div>
+                        ))}
+                      </div>
+                    }
+                  >
+                    <Tag color="blue" style={{ cursor: 'help', marginInlineEnd: 0 }}>
+                      {row.sources.length} 个来源
+                    </Tag>
+                  </Tooltip>
+                )}
                 <span className="mcp-cell-meta">
                   {row.transport && (
                     <Tag className="mcp-transport">{row.transport}</Tag>

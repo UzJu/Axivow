@@ -66,6 +66,7 @@ export const kindNames: Record<string, string> = {
   hook: 'Hook',
   workspace: '工作区',
   model_endpoint: '模型端点',
+  unknown: '未归类',
 };
 export const productName = (id: string) => productNames[id] ?? id;
 
@@ -202,6 +203,8 @@ const scopeNames: Record<string, string> = {
 const scopeReasonNames: Record<string, string> = {
   invalid_asset_text: '部分资产文本含非法字符',
   uninitialized: '未初始化',
+  profile_uninitialized: '配置档案未初始化',
+  not_found: '目标路径不存在',
   permission_denied: '无权限读取',
   unreadable: '无法读取',
   invalid_directory: '目录无效',

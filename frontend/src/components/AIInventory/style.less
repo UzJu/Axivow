@@ -181,6 +181,10 @@
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+  /* Allow wrapping between words, but never mid-word */
+  overflow-wrap: break-word;
+  word-break: keep-all;
 }
 button.inventory-plate {
   cursor: pointer;
@@ -229,9 +233,10 @@ button.inventory-plate:focus-visible {
 }
 .inventory-plate-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
 }
 .inventory-plate-version {
   font-family: var(--inv-mono, ui-monospace, Menlo, monospace);
