@@ -59,19 +59,42 @@ func normalize(event BridgeEvent) adapter.RuntimeEvent {
 	}
 
 	switch event.EventName {
-	case "session/created", "session/disposed", "agent/created", "agent/disposed", "agent/status":
+	case "session/created":
+		// 子会话事实只来自 Session header；缺失保持缺失，不推断为委派。
+		put("origin", firstString(ev["origin"]))
+		put("parent_session", firstString(ev["parent_session"]))
+		put("delegation_depth", ev["delegation_depth"])
+	case "session/disposed", "agent/created", "agent/disposed", "agent/status":
 		// Identity and lifecycle evidence only; no content to record.
 	case "turn/end":
 		put("reason", firstString(ev["reason"]))
 	case "user/message":
-		put("message_id", firstString(ev["id"]))
-		put("prompt", contentText(ev["content"]))
-		put("content_types", contentTypes(ev["content"]))
-		if source, ok := ev["source"].(map[string]any); ok {
+		// 不同 Harness 版本把消息放在顶层、message 或 data 下；只读顶层会
+		// 丢掉提示正文与 source.kind，使会话既无用户意图又多一条决定性缺口。
+		message := ev
+		if nested, ok := ev["message"].(map[string]any); ok {
+			message = nested
+		} else if nested, ok := ev["data"].(map[string]any); ok {
+			message = nested
+		}
+		put("message_id", firstString(message["id"]))
+		put("prompt", contentText(message["content"]))
+		put("content_types", contentTypes(message["content"]))
+		if source, ok := message["source"].(map[string]any); ok {
 			put("source_kind", firstString(source["kind"]))
 		}
 	case "assistant/message":
-		if message, ok := ev["message"].(map[string]any); ok {
+		message, _ := ev["message"].(map[string]any)
+		if message == nil {
+			if data, ok := ev["data"].(map[string]any); ok {
+				if nested, ok := data["message"].(map[string]any); ok {
+					message = nested
+				} else {
+					message = data
+				}
+			}
+		}
+		if message != nil {
 			put("message_id", firstString(message["id"]))
 			put("output", contentText(message["content"]))
 			put("content_types", contentTypes(message["content"]))
@@ -110,6 +133,7 @@ func normalize(event BridgeEvent) adapter.RuntimeEvent {
 	case "AxivowToolOutcome":
 		put("tool_call_id", firstString(ev["call_id"]))
 		put("tool_name", firstString(ev["name"]))
+		put("skill_name", firstString(ev["skill_name"]))
 		put("tool_status", firstString(ev["tool_status"]))
 		put("action", firstString(ev["action"]))
 		put("would_action", firstString(ev["would_action"]))

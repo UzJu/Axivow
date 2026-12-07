@@ -19,7 +19,7 @@ import (
 func modsAPIFact(sessionID string, event runtime.StoredEvent) ([]Fact, bool) {
 	name := strings.ToLower(strings.TrimSpace(event.NativeEventName))
 	switch name {
-	case "fs.read", "fs.write", "process.run", "process.spawn", "http.fetch":
+	case "fs.read", "fs.write", "process.run", "process.spawn", "http.fetch", "command.run":
 	default:
 		return nil, false
 	}
@@ -34,8 +34,13 @@ func modsAPIFact(sessionID string, event runtime.StoredEvent) ([]Fact, bool) {
 		fact.Tool.Input["path"] = boundText(path, 1024)
 		fact.Data.Paths = appendUniqueString(fact.Data.Paths, boundText(path, 1024))
 		return []Fact{fact}, true
-	case "process.run", "process.spawn":
+	case "process.run", "process.spawn", "command.run":
 		command := payloadString(payload, "command")
+		if command == "" && name == "command.run" {
+			// Mods command.run 的载荷尚未实机验证；只有能确认命令正文时才
+			// 生成工具事实，否则按调用记录忽略，不制造覆盖缺口。
+			return nil, true
+		}
 		if command == "" {
 			return nil, true
 		}
