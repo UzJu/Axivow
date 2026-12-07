@@ -264,7 +264,7 @@ func normalizedFields(event runtime.StoredEvent) map[string]any {
 	return fields
 }
 
-func toolInputMap(fields map[string]any) map[string]any {
+func toolInputMap(fields map[string]any, kind FactKind) map[string]any {
 	for _, key := range []string{"tool_input", "input", "arguments", "args"} {
 		if value, ok := fields[key].(map[string]any); ok {
 			return value
@@ -279,9 +279,14 @@ func toolInputMap(fields map[string]any) map[string]any {
 	// 部分产品把调用载荷直接放在顶层：Cursor shell 事件的 command、Kilo
 	// command.execute.before / event.command.executed、Hermes terminal 的
 	// 派生 command。没有 tool_input 时按这些已知键组装，避免危险命令只留在
-	// 原始事件里。
+	// 原始事件里。content/script/body 只在工具事实上提升，避免把消息正文
+	// 误当成工具参数。
+	keys := []string{"command", "file_path", "path", "url"}
+	if kind == FactToolCall || kind == FactToolResult {
+		keys = append(keys, "content", "script", "body")
+	}
 	fallback := map[string]any{}
-	for _, key := range []string{"command", "file_path", "path", "url"} {
+	for _, key := range keys {
 		if value, ok := fields[key]; ok {
 			fallback[key] = value
 		}
