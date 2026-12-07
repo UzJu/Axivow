@@ -96,6 +96,21 @@ type sessionCursorAnchorReader interface {
 	SessionCursorAnchorExists(context.Context, string, string, time.Time, int64, string) (bool, error)
 }
 
+// fullPassPriorState loads the persisted semantic state for a full pass so the
+// carry-forward pass keeps the goal anchor after the window rewinds. The state
+// is an index, never evidence, and a missing state just means no carry.
+func (r *Runner) fullPassPriorState(ctx context.Context, job Job) *detection.SemanticState {
+	stateReader, ok := r.Store.(detectionStateReader)
+	if !ok {
+		return nil
+	}
+	prior, err := stateReader.SessionDetectionState(ctx, job.OrganizationID, job.SessionID)
+	if err != nil || prior.Version == "" {
+		return nil
+	}
+	return &prior
+}
+
 // incrementalContext returns prior state and delta events when a delta pass is
 // safe. A nil prior means the caller must run the full window pass.
 func (r *Runner) incrementalContext(ctx context.Context, job Job, plan detection.Plan) (*detection.SemanticState, []runtime.StoredEvent) {

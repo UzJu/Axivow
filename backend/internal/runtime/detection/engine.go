@@ -86,14 +86,23 @@ func extractionFactLimit(events []runtime.StoredEvent, plan Plan) int {
 // AnalyzeSession runs detection over the supplied stored events. The caller
 // owns event loading and authorization.
 func (e *Engine) AnalyzeSession(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string) (SessionResult, error) {
-	return e.analyzeSession(ctx, orgID, sessionID, currentEventID, events, trigger, false, nil)
+	return e.analyzeSession(ctx, orgID, sessionID, currentEventID, events, trigger, false, nil, false)
 }
 
 // AnalyzeSessionIncremental runs one delta pass: only events after the cursor
 // are extracted into facts, and the persisted state is the starting point for
 // goals/constraints/hypotheses. Prior state is never treated as evidence.
 func (e *Engine) AnalyzeSessionIncremental(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string, prior SemanticState) (SessionResult, error) {
-	return e.analyzeSession(ctx, orgID, sessionID, currentEventID, events, trigger, false, &prior)
+	return e.analyzeSession(ctx, orgID, sessionID, currentEventID, events, trigger, false, &prior, false)
+}
+
+// AnalyzeSessionCarry runs a full-window pass while carrying the persisted
+// goal/constraint claims forward. A full pass rewinds the event window; on a
+// long session the prompt has long left it, and without the carried intent the
+// coverage gate reports a false user_prompt gap. Carried claims are an index,
+// never evidence.
+func (e *Engine) AnalyzeSessionCarry(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string, prior SemanticState) (SessionResult, error) {
+	return e.analyzeSession(ctx, orgID, sessionID, currentEventID, events, trigger, false, &prior, true)
 }
 
 // AnalyzeSessionSync runs the compact synchronous pass: the same fact, graph,
@@ -101,17 +110,17 @@ func (e *Engine) AnalyzeSessionIncremental(ctx context.Context, orgID, sessionID
 // or state persistence. State and full evidence remain owned by the
 // asynchronous deep pass.
 func (e *Engine) AnalyzeSessionSync(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string) (SessionResult, error) {
-	return e.analyzeSession(ctx, orgID, sessionID, currentEventID, events, trigger, true, nil)
+	return e.analyzeSession(ctx, orgID, sessionID, currentEventID, events, trigger, true, nil, false)
 }
 
-func (e *Engine) analyzeSession(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string, sync bool, prior *SemanticState) (SessionResult, error) {
+func (e *Engine) analyzeSession(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string, sync bool, prior *SemanticState, carryPrior bool) (SessionResult, error) {
 	if e.Analyzer == nil {
 		return SessionResult{}, errors.New("analyzer_missing")
 	}
 	mode := "full"
 	if sync {
 		mode = "sync"
-	} else if prior != nil {
+	} else if prior != nil && !carryPrior {
 		mode = "incremental"
 	}
 	facts, reasons := ExtractFacts(sessionID, events, extractionFactLimit(events, e.Plan))
@@ -159,9 +168,9 @@ func (e *Engine) analyzeSession(ctx context.Context, orgID, sessionID, currentEv
 	analyzer := *e.Analyzer
 	analyzer.Sync = sync
 	analyzer.Embedder = e.Embedder
-	if mode == "incremental" {
-		analyzer.Incremental = true
+	if prior != nil {
 		analyzer.PriorState = prior
+		analyzer.Incremental = mode == "incremental"
 	}
 	analysis, err := analyzer.Analyze(ctx, orgID, sessionID, currentEventID, pass, facts, e.Plan, reasons)
 	result.Pass = pass

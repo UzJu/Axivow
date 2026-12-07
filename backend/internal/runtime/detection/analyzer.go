@@ -80,6 +80,54 @@ func stateHasVisibleGoal(state *SemanticState) bool {
 	return false
 }
 
+// carryPriorClaims merges the persisted goals and constraints into a full-pass
+// state. A full pass rewinds the event window; on a long session the prompt is
+// no longer inside it, but the user's intent did not disappear. Only visible
+// claims are carried, and only goals/constraints: entities and hypotheses are
+// rebuilt from the current window so stale derivations do not accumulate.
+func carryPriorClaims(state SemanticState, prior *SemanticState) SemanticState {
+	if prior == nil {
+		return state
+	}
+	seen := map[string]bool{}
+	for _, goal := range state.Goals {
+		seen[claimKey(goal.Text)] = true
+	}
+	for _, goal := range prior.Goals {
+		key := claimKey(goal.Text)
+		if goal.TextRedacted || key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		state.Goals = append(state.Goals, goal)
+		if len(state.Goals) >= maxCarriedClaims {
+			break
+		}
+	}
+	seen = map[string]bool{}
+	for _, constraint := range state.Constraints {
+		seen[claimKey(constraint.Text)] = true
+	}
+	for _, constraint := range prior.Constraints {
+		key := claimKey(constraint.Text)
+		if constraint.TextRedacted || key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		state.Constraints = append(state.Constraints, constraint)
+		if len(state.Constraints) >= maxCarriedClaims {
+			break
+		}
+	}
+	return state
+}
+
+const maxCarriedClaims = 8
+
+func claimKey(text string) string {
+	return strings.ToLower(strings.Join(strings.Fields(text), " "))
+}
+
 // Analyzer performs one model call over a bounded fact/graph/state packet and
 // returns family-scoped findings. It never executes tools and never trusts the
 // context as instructions.
@@ -200,6 +248,8 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 		state = a.PriorState.ModelView()
 		state.BuiltFromEvents += len(modelAllFacts)
 		state.LastAnalyzedEvent = currentEventID
+	} else if a.PriorState != nil {
+		state = carryPriorClaims(state, a.PriorState)
 	}
 	currentFactID := ""
 	for _, fact := range facts {

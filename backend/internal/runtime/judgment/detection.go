@@ -44,7 +44,12 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 		}
 	}
 	prior, events := r.incrementalContext(ctx, job, plan)
+	var carryPrior *detection.SemanticState
 	if prior == nil {
+		// A full pass still needs the persisted goals: the prompt usually left
+		// the rewound window long ago, and without the carried intent every
+		// long session would report a false user_prompt coverage gap.
+		carryPrior = r.fullPassPriorState(ctx, job)
 		var loadErr error
 		events, loadErr = r.detectionEvents(ctx, job)
 		if loadErr != nil {
@@ -73,6 +78,8 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 	var err error
 	if prior != nil {
 		result, err = engine.AnalyzeSessionIncremental(ctx, job.OrganizationID, job.SessionID, job.EventID, events, string(job.TriggerKind), *prior)
+	} else if carryPrior != nil {
+		result, err = engine.AnalyzeSessionCarry(ctx, job.OrganizationID, job.SessionID, job.EventID, events, string(job.TriggerKind), *carryPrior)
 	} else {
 		result, err = engine.AnalyzeSession(ctx, job.OrganizationID, job.SessionID, job.EventID, events, string(job.TriggerKind))
 	}
