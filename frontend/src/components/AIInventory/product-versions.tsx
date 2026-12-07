@@ -32,6 +32,9 @@ const sourceLabels: Record<string, string> = {
   'adapter-install-discovery': '适配器安装发现',
   'agy-version': 'Antigravity CLI 版本命令',
   'desktop-version-file': '桌面端版本文件',
+  'cli-version': 'CLI 版本号查询',
+  'npm-manifest': 'npm 包清单',
+  'user-helper': '用户态 Helper 采集',
   'info-plist': 'macOS Info.plist',
   'uninstall-registry': 'Windows 卸载注册表',
   'package.json': 'package.json 清单',
@@ -40,7 +43,7 @@ const sourceLabels: Record<string, string> = {
 const channelStatus: Record<ChannelVersion['status'], string> = {
   confirmed: '已查询',
   cached: '缓存，上游查询失败',
-  unknown: '未知',
+  unknown: '暂无公开版本源',
 };
 
 function versionTime(value?: string) {
@@ -248,7 +251,7 @@ export function ProductVersions({
           {
             title: '来源',
             render: (_, row) =>
-              sourceLabels[row.version_source ?? ''] ?? '未知',
+              sourceLabels[row.version_source ?? ''] ?? row.version_source ?? '未知',
           },
           {
             title: '会话 / 运行',

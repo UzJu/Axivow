@@ -70,6 +70,7 @@ import {
   productName,
   productOf,
   scopeLabel,
+  scopeReasonLabel,
   typeColors,
   UNATTRIBUTED_LABEL,
   unattributedGroup,
@@ -661,7 +662,22 @@ function coverageReason(asset: EndpointAsset) {
   const metadata = asset.metadata ?? {};
   for (const key of ['reason', 'version_error', 'error']) {
     const value = metadata[key];
-    if (typeof value === 'string' && value.trim()) return value;
+    if (typeof value === 'string' && value.trim()) {
+      const trimmed = value.trim();
+      // Try to map known short keys first (e.g. "profile_uninitialized")
+      const mapped = scopeReasonLabel(trimmed);
+      if (mapped && mapped !== trimmed) return mapped;
+      // Suppress verbose OS-level profile package.json errors – these are inventory
+      // discovery issues, not collection failures.  Surface a clean label instead.
+      if (
+        trimmed.includes('profile package.json') ||
+        trimmed.includes('profiles') ||
+        /open .+\.json/.test(trimmed)
+      ) {
+        return scopeReasonLabel('profile_uninitialized') || '配置档案未初始化';
+      }
+      return trimmed;
+    }
   }
   if (asset.state && asset.state !== 'observed')
     return asset.state === 'removed' ? '当前快照未再观测到该资产' : asset.state;
