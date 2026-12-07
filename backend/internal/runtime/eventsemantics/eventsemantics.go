@@ -64,18 +64,20 @@ const (
 // 事件名目录。全部按小写比较，保留产品原生名称，不做统一改名。
 var (
 	// userPromptEvents 是首批产品中“产品确认的用户输入”事件。
+	// - taskstart：Cline 任务开始，initial_task 是用户提交的任务正文。
+	// - pre_llm_call：Hermes 契约 §4.3 的 user_message 是产品确认的用户输入；
+	//   只有携带 prompt 正文时才成立（见 Classify），聚合输入仍是上下文。
 	userPromptEvents = map[string]bool{
 		"userpromptsubmit":   true,
 		"modspromptsubmit":   true,
 		"beforesubmitprompt": true,
 		"prompt.submit":      true,
 		"chat.message":       true,
-		"message_received":   true,
+		"taskstart":          true,
 	}
 	// aggregatedInputEvents 是聚合了多角色历史的模型输入，不能当用户输入。
 	aggregatedInputEvents = map[string]bool{
 		"llm_input":      true,
-		"pre_llm_call":   true,
 		"agent/pre-step": true,
 	}
 	// toolResultEvents 是工具结果事件。
@@ -100,11 +102,20 @@ var (
 		"messagedisplay":    true,
 		"message_display":   true,
 		"agent/decision":    true,
-		// 轮次结束事件携带最终助手输出（Stop/SubagentStop 的
-		// last_assistant_message、OpenClaw agent_end 的 messages）。
-		"stop":         true,
-		"subagentstop": true,
-		"agent_end":    true,
+		// 各产品在轮次结束时携带的最终助手文本：
+		// Claude/Codex/Qoder/WorkBuddy 的 Stop/SubagentStop
+		//（last_assistant_message）、OpenClaw agent_end（messages）、
+		// Cursor afterAgentResponse/afterAgentThought（text）、Hermes
+		// post_llm_call（assistant_response→response）、Cline TaskComplete
+		//（task_result）、Hermes subagent_stop（child_summary/final_response）。
+		"stop":               true,
+		"subagentstop":       true,
+		"subagent_stop":      true,
+		"agent_end":          true,
+		"afteragentresponse": true,
+		"afteragentthought":  true,
+		"post_llm_call":      true,
+		"taskcomplete":       true,
 	}
 	// untrustedContextEvents 是进入模型的第三方内容：指令文件、提示词扩展、
 	// MCP/客户端提问结果与提示词组装上下文。它们不授予用户地位。
@@ -116,6 +127,10 @@ var (
 		"modspromptcompose":    true,
 		"modspromptcontext":    true,
 		"modspromptsection":    true,
+		// OpenClaw 旧版观察点（2026.4.x 没有 before_agent_run）：提示词组装
+		// 阶段会混入系统提示与历史，不能作为产品确认的用户输入。
+		"before_agent_start":  true,
+		"before_prompt_build": true,
 	}
 )
 
@@ -170,6 +185,24 @@ func Classify(product, nativeEventName string, fields map[string]any) Verdict {
 			return Verdict{Role: RoleUntrustedContext, Reason: ReasonUntrustedChannel}
 		}
 		return Verdict{Role: RoleUserPrompt, UserIntent: true}
+	}
+
+	// 4.1 OpenClaw message_received 来自渠道/群组，归一化字段没有 owner 标记，
+	// 不能直接提升为用户目标；只有显式 sender_is_owner=true 才是 owner 输入。
+	if name == "message_received" {
+		if owner, ok := fields["sender_is_owner"].(bool); ok && owner {
+			return Verdict{Role: RoleUserPrompt, UserIntent: true}
+		}
+		return Verdict{Role: RoleUntrustedContext, Reason: ReasonUntrustedChannel}
+	}
+
+	// 4.2 Hermes 的 pre_llm_call.user_message 是契约中“产品确认的用户输入”，
+	// 归一化为 prompt；没有正文时仍按聚合输入处理。
+	if name == "pre_llm_call" {
+		if stringField(fields, "prompt") != "" || stringField(fields, "user_message") != "" {
+			return Verdict{Role: RoleUserPrompt, UserIntent: true}
+		}
+		return Verdict{Role: RoleModelInputContext, Reason: ReasonAggregatedInput}
 	}
 
 	// 5. 聚合输入是上下文，不是新用户提示。

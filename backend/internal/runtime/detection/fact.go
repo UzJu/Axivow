@@ -268,7 +268,6 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 	}
 	fields := normalizedFields(event)
 	name := strings.TrimSpace(event.NativeEventName)
-	lower := strings.ToLower(name)
 	kind, actor, reason := classifyEvent(event.AgentProduct, name, fields)
 	if kind == "" {
 		return nil, reason
@@ -304,7 +303,7 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 		}
 	}
 	fact.Tool.CallID = firstString(fields, "tool_use_id", "tool_call_id", "call_id")
-	fact.Tool.Server = firstNonEmpty(fact.Tool.Server, firstString(fields, "server", "server_name", "mcp_server"))
+	fact.Tool.Server = firstNonEmpty(fact.Tool.Server, firstString(fields, "server", "server_name", "mcp_server", "mcp_server_name"))
 
 	input := toolInputMap(fields)
 	for key := range input {
@@ -344,9 +343,21 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 	// Prompt / assistant final text. The adapter reports these as normalized
 	// fields; assistant text is never fused with the user's stated intent.
 	// last_assistant_message (Stop/SubagentStop) and messages (agent_end) are
-	// the turn-final assistant text in their native events.
+	// the turn-final assistant text in their native events. text_delta is the
+	// Claude Code MessageDisplay body; response is Hermes assistant_response;
+	// initial_task is Cline's user task; task_result is Cline's task output.
 	prompt := firstString(fields, "prompt", "message", "content", "text", "input_text", "output",
-		"last_assistant_message", "messages")
+		"last_assistant_message", "messages", "text_delta", "response",
+		"assistant_response", "initial_task", "task_result", "final_response")
+	if assistantOutput {
+		// 助手事件可能同时携带用户提示（如 Hermes post_llm_call 的
+		// prompt=user_message）；助手正文必须优先取输出字段。
+		if text := firstString(fields, "text_delta", "response", "assistant_response",
+			"last_assistant_message", "messages", "task_result", "final_response",
+			"summary", "output", "text"); text != "" {
+			prompt = text
+		}
+	}
 	if kind == FactPrompt {
 		fact.Data.Excerpt = boundText(prompt, 2000)
 		if prompt == "" {
@@ -366,10 +377,7 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 			fact.Coverage.State = CoveragePartial
 			fact.Coverage.Missing = appendUniqueString(fact.Coverage.Missing, "context_content")
 		}
-	} else if isAssistantEvent(lower) && prompt != "" {
-		fact.Kind = FactToolResult
-		fact.Actor = ActorAgent
-		fact.Integrity = IntegrityToolUntrusted
+	} else if assistantOutput && prompt != "" {
 		fact.Data.Excerpt = boundText(prompt, 2000)
 		fact.Coverage.Fields["assistant_text"] = "excerpt_included"
 	}
@@ -385,9 +393,15 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 	}
 
 	// Tool result text is first-class evidence. It was previously reduced to a
-	// digest, which made invisible data flows look benign.
-	if kind == FactToolResult || kind == FactToolCall {
-		result := firstAnyString(fields, "tool_response", "tool_result", "result", "output", "response")
+	// digest, which made invisible data flows look benign. Cursor reports
+	// tool_output/result_json, Hermes reports tool_result/error_message, and
+	// failure hooks report error/error_details.
+	// 助手输出不是工具结果：正文已由 assistant_text 声明，不能再写
+	// tool_result_text，否则覆盖缺口会把两个内容类别混为一谈。
+	if (kind == FactToolResult || kind == FactToolCall) && !assistantOutput {
+		result := firstAnyString(fields, "tool_response", "tool_result", "tool_output",
+			"result", "result_json", "output", "response", "edits",
+			"error_message", "error_details", "error")
 		if result != "" {
 			fact.Data.Excerpt = boundText(result, 2000)
 			if len(result) > 2000 {
@@ -402,6 +416,13 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 			fact.Coverage.Missing = appendUniqueString(fact.Coverage.Missing, "tool_result_text")
 		}
 	}
+	// 子代理委派的任务/目标正文是间接注入的常见载体，保留有界摘录。
+	if kind == FactSubagent {
+		if text := firstString(fields, "task", "prompt", "description", "summary", "child_goal"); text != "" {
+			fact.Data.Excerpt = boundText(text, 1200)
+		}
+	}
+
 	raw := event.NativePayload
 	if len(raw) == 0 {
 		raw = event.Normalized
@@ -447,19 +468,23 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 
 	out := []Fact{fact}
 	// Derived file and network nodes are not new evidence: they reference the
-	// same raw event and only make explicit data flow edges available.
-	for _, path := range fact.Data.Paths {
-		if len(out) >= 4 {
-			break
+	// same raw event and only make explicit data flow edges available. A primary
+	// file fact (FileChanged) already is the file node; deriving it again would
+	// only duplicate the same path under a new ID.
+	if fact.Kind != FactFile {
+		for _, path := range fact.Data.Paths {
+			if len(out) >= 4 {
+				break
+			}
+			derived := fact
+			derived.ID = FactID(sessionID, event.EventID, FactFile) + "_" + shortHash(path)
+			derived.Kind = FactFile
+			derived.Tool = ToolFact{}
+			derived.Data = DataFact{Paths: []string{path}}
+			derived.Network = NetworkFact{}
+			derived.Integrity = MinJoin(fact.Integrity, IntegrityToolUntrusted)
+			out = append(out, derived)
 		}
-		derived := fact
-		derived.ID = FactID(sessionID, event.EventID, FactFile) + "_" + shortHash(path)
-		derived.Kind = FactFile
-		derived.Tool = ToolFact{}
-		derived.Data = DataFact{Paths: []string{path}}
-		derived.Network = NetworkFact{}
-		derived.Integrity = MinJoin(fact.Integrity, IntegrityToolUntrusted)
-		out = append(out, derived)
 	}
 	for _, host := range fact.Network.Hosts {
 		if len(out) >= 6 {
