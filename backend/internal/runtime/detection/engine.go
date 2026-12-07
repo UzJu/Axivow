@@ -67,6 +67,22 @@ type SessionResult struct {
 	State          SemanticState `json:"-"`
 }
 
+// maxExtractionFacts bounds fact extraction for one pass. The model budget is
+// enforced later by selectFacts; capping extraction at that budget would drop
+// the current event, prompt and instruction carriers before they can be ranked.
+const maxExtractionFacts = 4000
+
+func extractionFactLimit(events []runtime.StoredEvent, plan Plan) int {
+	limit := plan.MaxFactsFor(PassDeep)
+	if expanded := len(events) * 8; expanded > limit {
+		limit = expanded
+	}
+	if limit > maxExtractionFacts {
+		return maxExtractionFacts
+	}
+	return limit
+}
+
 // AnalyzeSession runs detection over the supplied stored events. The caller
 // owns event loading and authorization.
 func (e *Engine) AnalyzeSession(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string) (SessionResult, error) {
@@ -98,7 +114,7 @@ func (e *Engine) analyzeSession(ctx context.Context, orgID, sessionID, currentEv
 	} else if prior != nil {
 		mode = "incremental"
 	}
-	facts, reasons := ExtractFacts(sessionID, events, e.Plan.MaxFactsFor(PassDeep))
+	facts, reasons := ExtractFacts(sessionID, events, extractionFactLimit(events, e.Plan))
 	result := SessionResult{Facts: len(facts)}
 	if len(facts) == 0 {
 		result.Coverage = SessionCoverage(nil, append(reasons, "no_supported_events"), nil)

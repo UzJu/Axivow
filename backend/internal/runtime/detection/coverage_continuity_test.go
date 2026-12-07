@@ -1,0 +1,149 @@
+package detection
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/UzJu/Axivow/backend/internal/runtime"
+)
+
+// A long full pass must extract the whole window before applying the model
+// budget; capping extraction first drops the prompt and the current event.
+func TestFullPassKeepsPromptBeyondSelectionBudget(t *testing.T) {
+	events := make([]runtime.StoredEvent, 0, 121)
+	for i := 0; i < 100; i++ {
+		events = append(events, storedEvent(fmt.Sprintf("t%03d", i), "PreToolUse",
+			`{"tool_name":"Read","tool_input":{"file_path":"/tmp/a.txt"}}`))
+	}
+	events = append(events, storedEvent("prompt", "UserPromptSubmit",
+		`{"prompt":"请总结构建日志并检查外传"}`))
+	for i := 0; i < 20; i++ {
+		events = append(events, storedEvent(fmt.Sprintf("u%03d", i), "PostToolUse",
+			`{"tool_name":"Read","tool_input":{"file_path":"/tmp/a.txt"},"tool_response":"ok"}`))
+	}
+	model := &captureModel{}
+	plan := DefaultPlan()
+	plan.RiskGating = false
+	engine := &Engine{
+		Analyzer: &Analyzer{
+			Models: func() (Model, error) { return model, nil },
+			Config: DefaultAnalyzerConfig(),
+		},
+		Plan: plan,
+	}
+	result, err := engine.AnalyzeSession(context.Background(), "org", "s1", "u019", events, "session_end")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasStringValue(result.Coverage.Missing, "user_prompt") {
+		t.Fatalf("prompt dropped before selection: %+v", result.Coverage)
+	}
+	if !strings.Contains(model.input, "请总结构建日志并检查外传") {
+		t.Fatal("model packet is missing the user prompt")
+	}
+	if !hasStringValue(result.Coverage.TruncationReasons, "fact_selection_dropped") {
+		t.Fatalf("trimmed packet must record selection drop: %+v", result.Coverage)
+	}
+}
+
+// An incremental delta legitimately has no prompt fact; the goal lives in the
+// persisted state and must satisfy the intent anchor.
+func TestIncrementalPassUsesPriorGoalForPromptCoverage(t *testing.T) {
+	events := []runtime.StoredEvent{
+		storedEvent("e1", "PreToolUse", `{"tool_name":"Read","tool_input":{"file_path":"/tmp/a.txt"}}`),
+	}
+	prior := SemanticState{
+		SessionID: "s1", Version: "runtime-state-1",
+		Goals: []StateClaim{{Text: "总结构建日志", EventID: "e0", Confidence: 0.9}},
+	}
+	model := &captureModel{}
+	plan := DefaultPlan()
+	plan.RiskGating = false
+	engine := &Engine{
+		Analyzer: &Analyzer{
+			Models: func() (Model, error) { return model, nil },
+			Config: DefaultAnalyzerConfig(),
+		},
+		Plan: plan,
+	}
+	result, err := engine.AnalyzeSessionIncremental(context.Background(), "org", "s1", "e1", events, "pre_tool_use", prior)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasStringValue(result.Coverage.Missing, "user_prompt") {
+		t.Fatalf("prior goal mistaken for absent prompt: %+v", result.Coverage)
+	}
+	if got := result.Coverage.Fields["user_prompt"]; got != "prior_state" {
+		t.Fatalf("user_prompt field = %q, want prior_state", got)
+	}
+	if !strings.Contains(model.input, "总结构建日志") {
+		t.Fatal("model packet is missing the prior goal")
+	}
+}
+
+// Mods session.append carries its body only in the native payload. It must be
+// extracted instead of being reported as an unsupported event kind.
+func TestModsSessionAppendBecomesContextFact(t *testing.T) {
+	event := runtime.StoredEvent{
+		EventID: "a1", NativeEventName: "session.append", AgentProduct: "claude-code",
+		Normalized: []byte(`{"mods_event":"session.append"}`),
+		NativePayload: []byte(`{"payload":{"message":{"role":"assistant","content":[` +
+			`{"type":"text","text":"first"},{"type":"text","text":"second"}]}}}`),
+	}
+	facts, reason := ExtractFact("s1", event)
+	if reason != "" {
+		t.Fatalf("session.append must not be unsupported: %s", reason)
+	}
+	if len(facts) != 1 || facts[0].Kind != FactToolResult || facts[0].Actor != ActorAgent {
+		t.Fatalf("unexpected append fact: %+v", facts)
+	}
+	if facts[0].Data.Excerpt != "first second" {
+		t.Fatalf("append text = %q", facts[0].Data.Excerpt)
+	}
+}
+
+func TestModsPromptSubmitRecoversPromptExcerpt(t *testing.T) {
+	event := runtime.StoredEvent{
+		EventID: "p1", NativeEventName: "ModsPromptSubmit", AgentProduct: "claude-code",
+		Normalized:    []byte(`{"prompt_chars":9,"mods_event":"prompt.submit"}`),
+		NativePayload: []byte(`{"payload":{"prompt":"请检查构建日志并报告异常"}}`),
+	}
+	facts, reason := ExtractFact("s1", event)
+	if reason != "" {
+		t.Fatalf("prompt submit must not be a coverage gap: %s", reason)
+	}
+	if len(facts) != 1 || facts[0].Kind != FactPrompt || facts[0].Actor != ActorUser {
+		t.Fatalf("unexpected prompt fact: %+v", facts)
+	}
+	if !strings.Contains(facts[0].Data.Excerpt, "请检查构建日志") {
+		t.Fatalf("prompt excerpt = %q", facts[0].Data.Excerpt)
+	}
+	if got := facts[0].Coverage.Fields["prompt_text"]; got != "excerpt_included" {
+		t.Fatalf("prompt_text coverage = %q", got)
+	}
+}
+
+func TestModsPromptSubmitAcceptsStructuredPrompt(t *testing.T) {
+	event := runtime.StoredEvent{
+		EventID: "p2", NativeEventName: "ModsPromptSubmit", AgentProduct: "claude-code",
+		Normalized:    []byte(`{"prompt_chars":7,"mods_event":"prompt.submit"}`),
+		NativePayload: []byte(`{"payload":{"prompt":{"text":"检查构建日志"}}}`),
+	}
+	facts, reason := ExtractFact("s1", event)
+	if reason != "" || len(facts) != 1 {
+		t.Fatalf("structured prompt must extract, facts=%+v reason=%q", facts, reason)
+	}
+	if !strings.Contains(facts[0].Data.Excerpt, "检查构建日志") {
+		t.Fatalf("prompt excerpt = %q", facts[0].Data.Excerpt)
+	}
+}
+
+func TestNonEvidenceModsControlEventsAreNotCoverageGaps(t *testing.T) {
+	event := storedEvent("t1", "ModsTurnStep", `{"duration_ms":12,"status":"streaming"}`)
+	facts, reason := ExtractFact("s1", event)
+	if len(facts) != 0 || reason != "" {
+		t.Fatalf("control event should be ignored, facts=%+v reason=%q", facts, reason)
+	}
+}

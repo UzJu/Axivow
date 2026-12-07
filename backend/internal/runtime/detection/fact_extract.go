@@ -13,6 +13,31 @@ import (
 	"strings"
 )
 
+// nonEvidenceEventKinds are Mods control, telemetry, UI and registration
+// events. Their normalized fields carry no detection evidence, so counting
+// them as coverage gaps would leave every Mods session permanently partial.
+// Evidence-bearing Mods events (tool, prompt, session.append, fs/http/process
+// API calls) must not be added here.
+var nonEvidenceEventKinds = map[string]struct{}{
+	"modsturnstart": {}, "modsturnstep": {}, "modsturncomplete": {}, "modssessionusage": {},
+	"turn.start": {}, "turn.step": {}, "turn.complete": {},
+	"session.start": {}, "session.end": {}, "session.measure": {}, "session.compact": {},
+	"session.attach": {}, "session.detach": {}, "session.cwd": {}, "session.root": {},
+	"session.model": {},
+	"telemetry.log": {}, "telemetry.mark": {},
+	"attribution.text": {},
+	"agent.offer":      {},
+	"ui.render":        {}, "ui.resolve": {}, "ui.press": {}, "ui.input": {}, "ui.select": {},
+	"ui.focus": {}, "ui.scroll": {}, "ui.close": {}, "ui.message": {}, "ui.fault": {},
+	"command.describe": {}, "command.list": {}, "config.describe": {}, "config.list": {},
+	"settings.read": {},
+	"tool.list":     {}, "tool.register": {}, "agent.register": {}, "agent.list": {},
+	"plugin.register": {}, "engine.create": {},
+	"clock.now": {}, "clock.sleep": {}, "clock.after": {}, "clock.every": {},
+	"state.get": {}, "state.set": {}, "store.keys": {},
+	"fs.exists": {}, "fs.stat": {}, "fs.list": {}, "fs.ancestors": {},
+}
+
 // classifyEvent maps one event to a fact kind. Source authority comes from the
 // shared eventsemantics rules: only product-confirmed user input becomes
 // FactPrompt/ActorUser. Aggregated model input (agent/pre-step, llm_input,
@@ -20,6 +45,9 @@ import (
 // even if the payload contains a user role marker.
 func classifyEvent(product, name string, fields map[string]any) (FactKind, Actor, string) {
 	lower := strings.ToLower(strings.TrimSpace(name))
+	if _, ok := nonEvidenceEventKinds[lower]; ok {
+		return "", "", ""
+	}
 	if isMemoryEvent(lower, fields) {
 		return FactMemory, ActorAgent, ""
 	}

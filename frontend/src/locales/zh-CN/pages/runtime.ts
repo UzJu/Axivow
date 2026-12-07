@@ -239,6 +239,7 @@ export default {
   'pages.runtime.sessions.adapters.judgmentConclusion':
     'AI 研判结论：{verdict}（风险分 {score}）',
   'pages.runtime.sessions.adapters.judgmentRule': 'AI 研判',
+  'pages.runtime.sessions.adapters.shadowAdvice': '影子模式：仅记录建议，不执行。',
   'pages.runtime.sessions.adapters.judgmentTitle': 'AI 研判 · {verdict}',
   'pages.runtime.sessions.adapters.notReported': '未上报',
   'pages.runtime.sessions.adapters.profileMissing':
@@ -422,9 +423,15 @@ export default {
   'pages.runtime.sessions.inspector.tab.memory': '记忆',
   'pages.runtime.sessions.inspector.tab.risk': '风险',
   'pages.runtime.sessions.judgment.empty': '本会话没有产生安全研判',
+  'pages.runtime.sessions.judgment.failed': '研判失败',
   'pages.runtime.sessions.judgment.hasReceipt': '有执行回执',
   'pages.runtime.sessions.judgment.jumpToReplay': '定位到回放',
   'pages.runtime.sessions.judgment.none': '无',
+  'pages.runtime.sessions.judgment.noAction': '未下发执行动作',
+  'pages.runtime.sessions.judgment.notAnalyzed': '未分析',
+  'pages.runtime.sessions.judgment.shadow': '影子',
+  'pages.runtime.sessions.judgment.shadowNoAction': '影子模式不产生执行动作',
+  'pages.runtime.sessions.judgment.shadowOnly': '影子模式，不执行',
   'pages.runtime.sessions.judgment.receiptDetail': '回执：{detail}',
   'pages.runtime.sessions.judgment.receiptMissing': '执行回执未上报',
   'pages.runtime.sessions.judgment.receiptPending': '已下发 · 结果待确认',

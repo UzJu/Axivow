@@ -65,6 +65,21 @@ func passMode(sync, incremental bool) string {
 	return "full"
 }
 
+// stateHasVisibleGoal reports whether an incremental pass inherits a usable
+// user goal from persisted semantic state. A redacted goal exists but its text
+// is not sent, so it cannot anchor intent.
+func stateHasVisibleGoal(state *SemanticState) bool {
+	if state == nil {
+		return false
+	}
+	for _, goal := range state.Goals {
+		if !goal.TextRedacted && strings.TrimSpace(goal.Text) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // Analyzer performs one model call over a bounded fact/graph/state packet and
 // returns family-scoped findings. It never executes tools and never trusts the
 // context as instructions.
@@ -202,7 +217,7 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 		sort.Strings(coverage.TruncationReasons)
 		coverage.State = CoveragePartial
 	}
-	coverage = applyVisibilityCoverage(coverage, a.Config, facts)
+	coverage = applyVisibilityCoverageWithIntent(coverage, a.Config, facts, stateHasVisibleGoal(a.PriorState))
 	doc := analyzerDoc{
 		SchemaVersion: ContextVersion,
 		RequestID:     currentEventID,

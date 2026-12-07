@@ -251,6 +251,12 @@ func ExtractFacts(sessionID string, events []runtime.StoredEvent, maxFacts int) 
 // ExtractFact converts one event. A non-empty reason records incomplete
 // structural extraction; the fact is still returned when a kind is known.
 func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
+	if facts, handled := modsPromptFact(sessionID, event); handled {
+		return facts, ""
+	}
+	if facts, handled := modsAppendFact(sessionID, event); handled {
+		return facts, ""
+	}
 	fields := normalizedFields(event)
 	name := strings.TrimSpace(event.NativeEventName)
 	lower := strings.ToLower(name)
