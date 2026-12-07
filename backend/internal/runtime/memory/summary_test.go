@@ -147,10 +147,21 @@ func TestParseSummaryOutputDropsClaimsOutsideInput(t *testing.T) {
 	}
 }
 
+func TestParseSummaryOutputToleratesUnknownFields(t *testing.T) {
+	raw := `{"summary":"x","claims":[{"claim_id":"c1","text":"t","event_ids":["e1"]}],` +
+		`"risk_signal_notes":"供应商附加字段","extra":{"nested":true}}`
+	parsed, err := ParseSummaryOutput(raw, map[string]bool{"e1": true})
+	if err != nil {
+		t.Fatalf("说明性未知字段不应导致摘要失败: %v", err)
+	}
+	if len(parsed.Claims) != 1 {
+		t.Fatalf("claims = %d", len(parsed.Claims))
+	}
+}
+
 func TestParseSummaryOutputRejectsInvalidShapes(t *testing.T) {
 	allowed := map[string]bool{"e1": true}
 	cases := map[string]string{
-		"unknown field": `{"summary":"x","claims":[{"claim_id":"c1","text":"t","event_ids":["e1"]}],"extra":1}`,
 		"trailing data": `{"summary":"x","claims":[{"claim_id":"c1","text":"t","event_ids":["e1"]}]}{}`,
 		"empty summary": `{"summary":" ","claims":[{"claim_id":"c1","text":"t","event_ids":["e1"]}]}`,
 		"all invalid":   `{"summary":"x","claims":[{"claim_id":"c1","text":"t","event_ids":["e9"]}]}`,

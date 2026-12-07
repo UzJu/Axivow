@@ -42,6 +42,15 @@ var nonEvidenceEventKinds = map[string]struct{}{
 	"turn.abort":     {},
 	"modspromptfill": {}, "modspromptedit": {}, "modspromptsuggest": {},
 	"modspromptautocomplete": {}, "modspromptmention": {},
+	// DeepSeek Harness 生命周期事件（turn/step/agent/session）只描述运行
+	// 状态，不携带提示、工具参数或工具结果正文。
+	"session/created": {}, "session/disposed": {},
+	"agent/created": {}, "agent/disposed": {}, "agent/status": {},
+	"turn/start": {}, "turn/end": {},
+	"step/start": {}, "step/end": {},
+	// Hook 子代理生命周期，以及 Axivow 策略命中后的工具结果回执：只含
+	// 工具名/状态/动作，不含正文。
+	"subagentstart": {}, "axivowtooloutcome": {},
 	"telemetry.log": {}, "telemetry.mark": {},
 	"attribution.text": {},
 	"agent.offer":      {},
@@ -76,6 +85,10 @@ func classifyEvent(product, name string, fields map[string]any) (FactKind, Actor
 	}
 	if isToolCallEvent(lower) {
 		return FactToolCall, ActorAgent, ""
+	}
+	// Mods agent.spawn 是一次子代理委派；记录为 subagent 事实，而不是未知来源。
+	if lower == "modsagentspawn" {
+		return FactSubagent, ActorAgent, ""
 	}
 	verdict := eventsemantics.Classify(product, name, fields)
 	switch verdict.Role {
