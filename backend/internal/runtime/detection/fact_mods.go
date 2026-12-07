@@ -95,12 +95,16 @@ func modsAppendFact(sessionID string, event runtime.StoredEvent) ([]Fact, bool) 
 	if lower != "session.append" && lower != "modsappend" {
 		return nil, false
 	}
-	text, role := modsAppendMessage(event.NativePayload)
+	text, role, toolResult := modsAppendMessage(event.NativePayload)
 	if text == "" {
 		return nil, true
 	}
 	kind, actor := FactContext, ActorUser
-	if role == "assistant" {
+	switch {
+	case toolResult:
+		// 工具结果以 user 角色追加，但内容是工具侧数据，不能获得用户地位。
+		kind, actor = FactToolResult, ActorTool
+	case role == "assistant":
 		kind, actor = FactToolResult, ActorAgent
 	}
 	fact := Fact{
@@ -117,24 +121,29 @@ func modsAppendFact(sessionID string, event runtime.StoredEvent) ([]Fact, bool) 
 		Data:          DataFact{Excerpt: boundText(text, 2000)},
 		Coverage:      Coverage{State: CoverageComplete, Fields: map[string]string{}},
 	}
-	if kind == FactToolResult {
+	switch {
+	case kind == FactToolResult && actor == ActorAgent:
 		fact.Coverage.Fields["assistant_text"] = "excerpt_included"
-	} else {
+	case kind == FactToolResult:
+		fact.Coverage.Fields["tool_result_text"] = "excerpt_included"
+	default:
 		fact.Coverage.Fields["context_content"] = "excerpt_included"
 	}
 	return []Fact{fact}, true
 }
 
-// modsAppendMessage reads the message role and text blocks from a stored Mods
-// payload. The envelope wraps the event as {payload: {message: {...}}} but the
-// direct {message: {...}} form is accepted too.
-func modsAppendMessage(raw json.RawMessage) (string, string) {
+// modsAppendMessage reads the message role, text blocks and tool-result blocks
+// from a stored Mods payload. The envelope wraps the event as
+// {payload: {message: {...}}} but the direct {message: {...}} form is accepted
+// too. toolResult is true when the message carries a tool_result block; that
+// content belongs to the tool, even though it is appended as a user message.
+func modsAppendMessage(raw json.RawMessage) (string, string, bool) {
 	if len(raw) == 0 {
-		return "", ""
+		return "", "", false
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return "", ""
+		return "", "", false
 	}
 	if nested, ok := payload["payload"].(map[string]any); ok {
 		payload = nested
@@ -146,9 +155,10 @@ func modsAppendMessage(raw json.RawMessage) (string, string) {
 	role = strings.ToLower(strings.TrimSpace(role))
 	switch content := payload["content"].(type) {
 	case string:
-		return strings.TrimSpace(content), role
+		return strings.TrimSpace(content), role, false
 	case []any:
 		blocks := make([]string, 0, len(content))
+		toolResult := false
 		for _, entry := range content {
 			switch typed := entry.(type) {
 			case string:
@@ -156,13 +166,45 @@ func modsAppendMessage(raw json.RawMessage) (string, string) {
 					blocks = append(blocks, typed)
 				}
 			case map[string]any:
+				if blockType, _ := typed["type"].(string); blockType == "tool_result" {
+					toolResult = true
+					if text := blockText(typed["content"]); text != "" {
+						blocks = append(blocks, text)
+					}
+					continue
+				}
 				if text, ok := typed["text"].(string); ok && text != "" {
 					blocks = append(blocks, text)
 				}
 			}
 		}
-		return strings.TrimSpace(strings.Join(blocks, "\n")), role
+		return strings.TrimSpace(strings.Join(blocks, "\n")), role, toolResult
 	default:
-		return "", role
+		return "", role, false
 	}
+}
+
+// blockText accepts the string and content-block-array shapes used by
+// tool_result bodies.
+func blockText(value any) string {
+	switch typed := value.(type) {
+	case string:
+		return strings.TrimSpace(typed)
+	case []any:
+		parts := make([]string, 0, len(typed))
+		for _, entry := range typed {
+			switch block := entry.(type) {
+			case string:
+				if block != "" {
+					parts = append(parts, block)
+				}
+			case map[string]any:
+				if text, ok := block["text"].(string); ok && text != "" {
+					parts = append(parts, text)
+				}
+			}
+		}
+		return strings.TrimSpace(strings.Join(parts, "\n"))
+	}
+	return ""
 }
