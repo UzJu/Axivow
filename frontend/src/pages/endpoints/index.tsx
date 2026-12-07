@@ -12,6 +12,7 @@ import {
   App,
   Button,
   Drawer,
+  Dropdown,
   Input,
   Modal,
   Select,
@@ -391,7 +392,7 @@ export default function EndpointsPage() {
     {
       title: '终端电脑',
       dataIndex: 'hostname',
-      width: 130,
+      width: 150,
       ellipsis: true,
       render: (_, r) => (
         <Button
@@ -590,12 +591,13 @@ export default function EndpointsPage() {
     {
       title: '操作',
       valueType: 'option',
-      width: 184,
+      width: 120,
       fixed: 'right',
       render: (_, r) => {
-        const actions: ReactNode[] = [];
+        const primary: ReactNode[] = [];
+        const more: ReactNode[] = [];
         if (canUpdate) {
-          actions.push(
+          primary.push(
             <Button
               key="scan"
               type="link"
@@ -608,14 +610,15 @@ export default function EndpointsPage() {
               立即扫描
             </Button>,
           );
-          actions.push(
+          more.push(
             <ModalForm
               key="upgrade"
               title="升级端点"
               trigger={
                 <Button
-                  type="link"
+                  type="text"
                   size="small"
+                  block
                   onClick={(e) => e.stopPropagation()}
                 >
                   升级
@@ -663,11 +666,12 @@ export default function EndpointsPage() {
           canRevoke &&
           !['revoked', 'uninstalled', 'uninstalling'].includes(r.status)
         ) {
-          actions.push(
+          more.push(
             <Button
               key="uninstall"
-              type="link"
+              type="text"
               size="small"
+              block
               onClick={(e) => {
                 e.stopPropagation();
                 setConfirmAction({
@@ -683,11 +687,12 @@ export default function EndpointsPage() {
           );
         }
         if (canRevoke) {
-          actions.push(
+          more.push(
             <Button
               key="revoke"
-              type="link"
+              type="text"
               size="small"
+              block
               danger
               onClick={(e) => {
                 e.stopPropagation();
@@ -703,7 +708,21 @@ export default function EndpointsPage() {
             </Button>,
           );
         }
-        return actions;
+        return (
+          <Space size={0} onClick={(e) => e.stopPropagation()}>
+            {primary}
+            {more.length > 0 && (
+              <Dropdown
+                menu={{ items: more.map((node, i) => ({ key: i, label: node })) }}
+                trigger={['click']}
+              >
+                <Button type="link" size="small">
+                  更多 ▾
+                </Button>
+              </Dropdown>
+            )}
+          </Space>
+        );
       },
     },
   ];
@@ -874,7 +893,7 @@ export default function EndpointsPage() {
         pagination={false}
         loading={list.loading}
         dataSource={list.items}
-        scroll={{ x: 1360 }}
+        scroll={{ x: 'max-content' }}
         columns={columns}
         onRow={(record) => ({
           onClick: () => {

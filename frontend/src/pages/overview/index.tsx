@@ -129,6 +129,7 @@ const assetTypeMeta: Record<
   agent: { label: 'AI Agent', icon: <RobotOutlined />, color: '#0e7c7b' },
   skill: { label: 'Skill', icon: <FileTextOutlined />, color: '#1677ff' },
   mcp_server: { label: 'MCP Server', icon: <ApiOutlined />, color: '#722ed1' },
+  mcp_tool: { label: 'MCP 工具', icon: <ApiOutlined />, color: '#9254de' },
   plugin: { label: '插件', icon: <AppstoreOutlined />, color: '#13c2c2' },
   prompt: { label: 'Prompt', icon: <MessageOutlined />, color: '#eb2f96' },
   model_endpoint: {
@@ -138,6 +139,7 @@ const assetTypeMeta: Record<
   },
   hook: { label: 'Hook', icon: <LinkOutlined />, color: '#2f54eb' },
   workspace: { label: '工作区', icon: <FolderOutlined />, color: '#8c8c8c' },
+  unknown: { label: '未归类', icon: <AppstoreOutlined />, color: '#8c8c8c' },
 };
 
 const endpointStatusMeta: Record<
