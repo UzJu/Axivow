@@ -23,10 +23,57 @@ func (r *Runner) saveFailure(ctx context.Context, job Job, judgment Judgment, co
 	return true, nil
 }
 
+// budgetSkipCoalesceWindow bounds how often a budget-stopped session records
+// the same skip. One row per window keeps the paused state visible without
+// writing an "undetermined / not analyzed" judgment for every event.
+const budgetSkipCoalesceWindow = 15 * time.Minute
+
+// sessionJudgmentLister is implemented by the PostgreSQL store. Fakes without
+// it simply keep the per-event skip row.
+type sessionJudgmentLister interface {
+	ListBySession(context.Context, string, string, int) ([]Judgment, SessionJudgmentSummary, error)
+}
+
+// judgmentJobCompleter marks a claimed job succeeded without inserting a
+// judgment row. Only repeated budget skips take this path.
+type judgmentJobCompleter interface {
+	CompleteJudgmentJobWithoutResult(context.Context, Job) error
+}
+
+// repeatedBudgetSkip reports whether the newest judgment for this session is
+// already the same hard-budget skip. The budget window is one hour; a stopped
+// session otherwise writes one skip per event and floods the history.
+func (r *Runner) repeatedBudgetSkip(ctx context.Context, job Job) bool {
+	lister, ok := r.Store.(sessionJudgmentLister)
+	if !ok || job.SessionID == "" {
+		return false
+	}
+	items, _, err := lister.ListBySession(ctx, job.OrganizationID, job.SessionID, 1)
+	if err != nil || len(items) == 0 {
+		return false
+	}
+	latest := items[0]
+	if latest.Status != StatusSkipped || latest.ErrorCode != "session_token_budget" {
+		return false
+	}
+	return r.now().Sub(latest.CreatedAt) < budgetSkipCoalesceWindow
+}
+
 // saveSkipped records a budget-limited judgment as skipped rather than failed.
 // The job is still completed, but callers can distinguish a context budget
 // decision from a storage/model failure.
 func (r *Runner) saveSkipped(ctx context.Context, job Job, judgment Judgment, code string, cause error) (bool, error) {
+	// The hard cap is a session state, not a per-event conclusion. Coalesce
+	// repeated skips so the console does not show dozens of "undetermined /
+	// not analyzed" rows for one paused hour.
+	if code == "session_token_budget" && r.repeatedBudgetSkip(ctx, job) {
+		if completer, ok := r.Store.(judgmentJobCompleter); ok {
+			if err := completer.CompleteJudgmentJobWithoutResult(ctx, job); err != nil {
+				return true, err
+			}
+			return true, nil
+		}
+	}
 	judgment.Status = StatusSkipped
 	judgment.Verdict = VerdictUndetermined
 	judgment.ErrorCode = code
