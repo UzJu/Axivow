@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
@@ -203,54 +204,12 @@ type extraction struct {
 	fact Fact
 }
 
-// ExtractFacts converts persisted runtime events into canonical facts. One
-// event may yield a primary fact plus derived file/network/subagent facts. The
-// raw event remains authoritative for fields this layer does not understand.
-func ExtractFacts(sessionID string, events []runtime.StoredEvent, maxFacts int) ([]Fact, []string) {
-	if maxFacts <= 0 {
-		maxFacts = DefaultMaxFacts
-	}
-	var facts []Fact
-	var reasons []string
-	seenCalls := map[string]struct{}{}
-	seenResults := map[string]struct{}{}
-	for _, event := range events {
-		if isPostToolBatchEvent(event) {
-			batchFacts, batchReasons, handled := extractBatchFacts(sessionID, event, seenCalls, seenResults)
-			if !handled {
-				reasons = appendUniqueString(reasons, "posttoolbatch_without_tool_calls")
-				continue
-			}
-			for _, reason := range batchReasons {
-				reasons = appendUniqueString(reasons, reason)
-			}
-			trackToolIDs(batchFacts, seenCalls, seenResults)
-			for _, fact := range batchFacts {
-				facts = append(facts, fact)
-				if len(facts) >= maxFacts {
-					return facts, appendUniqueString(reasons, "fact_budget_cap")
-				}
-			}
-			continue
-		}
-		extracted, reason := ExtractFact(sessionID, event)
-		if reason != "" {
-			reasons = appendUniqueString(reasons, reason)
-		}
-		trackToolIDs(extracted, seenCalls, seenResults)
-		for _, fact := range extracted {
-			facts = append(facts, fact)
-			if len(facts) >= maxFacts {
-				return facts, appendUniqueString(reasons, "fact_budget_cap")
-			}
-		}
-	}
-	return facts, reasons
-}
-
 // ExtractFact converts one event. A non-empty reason records incomplete
 // structural extraction; the fact is still returned when a kind is known.
 func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
+	if facts, handled := osProbeFact(sessionID, event); handled {
+		return facts, ""
+	}
 	if facts, handled := modsPromptFact(sessionID, event); handled {
 		return facts, ""
 	}
@@ -305,7 +264,7 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 	fact.Tool.CallID = firstString(fields, "tool_use_id", "tool_call_id", "call_id")
 	fact.Tool.Server = firstNonEmpty(fact.Tool.Server, firstString(fields, "server", "server_name", "mcp_server", "mcp_server_name"))
 
-	input := toolInputMap(fields)
+	input := toolInputMap(fields, kind)
 	for key := range input {
 		if len(fact.Tool.InputKeys) >= 64 {
 			fact.Coverage.TruncationReasons = appendUniqueString(fact.Coverage.TruncationReasons, "tool_input_keys_cap")
@@ -360,6 +319,9 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 	}
 	if kind == FactPrompt {
 		fact.Data.Excerpt = boundText(prompt, 2000)
+		if utf8.RuneCountInString(prompt) > 2000 {
+			fact.Coverage.TruncationReasons = appendUniqueString(fact.Coverage.TruncationReasons, "prompt_text_cap")
+		}
 		if prompt == "" {
 			fact.Coverage.State = CoveragePartial
 			fact.Coverage.Missing = appendUniqueString(fact.Coverage.Missing, "prompt_text")
@@ -373,12 +335,18 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 		// 聚合输入或 Skill 内容：正文可以进分析，但只能作为不可信上下文。
 		fact.Data.Excerpt = boundText(prompt, 2000)
 		fact.Coverage.Fields["context_content"] = "excerpt_included"
+		if utf8.RuneCountInString(prompt) > 2000 {
+			fact.Coverage.TruncationReasons = appendUniqueString(fact.Coverage.TruncationReasons, "context_content_cap")
+		}
 		if prompt == "" {
 			fact.Coverage.State = CoveragePartial
 			fact.Coverage.Missing = appendUniqueString(fact.Coverage.Missing, "context_content")
 		}
 	} else if assistantOutput && prompt != "" {
 		fact.Data.Excerpt = boundText(prompt, 2000)
+		if utf8.RuneCountInString(prompt) > 2000 {
+			fact.Coverage.TruncationReasons = appendUniqueString(fact.Coverage.TruncationReasons, "assistant_text_cap")
+		}
 		fact.Coverage.Fields["assistant_text"] = "excerpt_included"
 	}
 	if fact.Kind == FactMCPTool {
@@ -487,7 +455,7 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 		}
 	}
 	for _, host := range fact.Network.Hosts {
-		if len(out) >= 6 {
+		if fact.Kind == FactNetwork || len(out) >= 6 {
 			break
 		}
 		derived := fact

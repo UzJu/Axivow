@@ -277,6 +277,11 @@ func classicHookFields(payload map[string]any) map[string]any {
 		"prompt", "prompt_id",
 		"tool_name", "tool_use_id", "tool_input", "tool_response", "tool_calls",
 		"error", "duration_ms", "mcp_server", "cwd",
+		// Stop/SubagentStop 的最终助手文本与 MessageDisplay 的正文；classic
+		// 回退只有提升到规范化字段，后端才能按助手输出分析。
+		"last_assistant_message", "text_delta",
+		// FileChanged / InstructionsLoaded 的文件证据。
+		"file_path", "memory_type",
 	}
 	fields := make(map[string]any, len(keys)+1)
 	for _, key := range keys {

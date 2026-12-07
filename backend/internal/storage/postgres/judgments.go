@@ -344,6 +344,17 @@ WHERE id = $1 AND attempt = $2 AND status = 'running'`, job.ID, job.Attempt)
 	return err
 }
 
+// CompleteJudgmentJobWithoutResult marks a claimed job succeeded without
+// inserting a judgment row. It is used for repeated hard-budget skips, which
+// are one session state rather than a per-event conclusion.
+func (s *Store) CompleteJudgmentJobWithoutResult(ctx context.Context, job judgment.Job) error {
+	_, err := s.pool.Exec(ctx, `
+UPDATE runtime_judgment_jobs
+SET status = 'succeeded', updated_at = now()
+WHERE id = $1 AND attempt = $2 AND status = 'running'`, job.ID, job.Attempt)
+	return err
+}
+
 // contextCoverageJSON keeps the persisted coverage bounded and well-formed.
 // The column is NOT NULL DEFAULT '{}', so a missing or invalid payload is
 // stored as an empty object instead of failing the judgment write.
