@@ -13,7 +13,10 @@ ENV GOPROXY=${GOPROXY_VALUE}
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY agent/ backend/ api/ go.mod go.sum ./
+# 多目录 COPY 会把各目录内容合并到同一目标，模块路径会被拍平；必须逐目录复制。
+COPY agent/ ./agent/
+COPY backend/ ./backend/
+COPY api/ ./api/
 # Backend/Worker use tree-sitter (CGO); the gateway is pure Go and stays static.
 RUN CGO_ENABLED=1 go build -trimpath -o /out/axivow-backend ./backend/cmd/axivow-backend \
  && CGO_ENABLED=1 go build -trimpath -o /out/axivow-worker ./backend/cmd/axivow-worker \
