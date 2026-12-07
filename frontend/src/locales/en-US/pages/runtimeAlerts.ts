@@ -618,6 +618,12 @@ export default {
   'pages.runtime.alerts.judgment.skippedBudgetNote':
     'Insufficient judgment budget; not executed this time. Skipping does not mean there is no risk.',
   'pages.runtime.alerts.judgment.skippedBudgetTitle': 'Skipped (budget)',
+  'pages.runtime.alerts.judgment.riskGateSkipped':
+    'Not analyzed · low-risk skip',
+  'pages.runtime.alerts.judgment.riskGateSkippedNote':
+    'The risk gate skipped this model pass; not analyzed does not mean no risk.',
+  'pages.runtime.alerts.judgment.shadowNote':
+    'Shadow mode records the model conclusion and recommendation only; no action is executed.',
   'pages.runtime.alerts.judgment.stale': 'Judgment predates latest hit',
   'pages.runtime.alerts.judgment.status.failed': 'Failed',
   'pages.runtime.alerts.judgment.status.skippedBudget': 'Skipped (budget)',

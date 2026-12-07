@@ -209,6 +209,22 @@ func TestSummaryWorkerRejectsInvalidModelOutput(t *testing.T) {
 	}
 }
 
+func TestSummaryWorkerClassifiesOutputTruncation(t *testing.T) {
+	store := &fakeSummaryStore{
+		job:       memory.SummaryJob{ID: "job", OrganizationID: "org", SessionID: "session", Attempt: 1},
+		segment:   summaryWorkerSegment(t),
+		segmentOK: true,
+	}
+	model := &fakeSummaryModel{err: modelprovider.ErrOutputTruncated}
+	worker := newSummaryTestWorker(store, model, SessionMemoryWorkerConfig{Enabled: true})
+	if processed, err := worker.ProcessOne(context.Background()); err != nil || !processed {
+		t.Fatalf("ProcessOne processed=%v err=%v", processed, err)
+	}
+	if len(store.failed) != 1 || store.failed[0].code != "model_output_truncated" {
+		t.Fatalf("truncation must not be reported as invalid JSON: %+v", store.failed)
+	}
+}
+
 func TestSummaryWorkerSkipsWhenSourceHashAlreadySaved(t *testing.T) {
 	store := &fakeSummaryStore{
 		job:           memory.SummaryJob{ID: "job", OrganizationID: "org", SessionID: "session", Attempt: 1},

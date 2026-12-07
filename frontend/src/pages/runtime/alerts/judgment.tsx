@@ -27,7 +27,7 @@ import {
   submitJudgmentFeedback,
 } from '@/services/axivow/judgments';
 import CoveragePanel from './coverage-panel';
-import { JudgmentTag, judgmentDisplay } from './judgment-ui';
+import { JudgmentTag, judgmentDisplay, recommendedActionLabel } from './judgment-ui';
 import { formatAlertTime } from './model';
 
 /** 手动发起后每 2.5 秒轮询一次，最多约 60 秒；有结果/失败即停止。 */
@@ -561,11 +561,12 @@ export default function AlertJudgment({
                         defaultMessage: '建议处置',
                       }),
                       children:
-                        latest.recommended_action ||
-                        intl.formatMessage({
-                          id: 'pages.runtime.alerts.judgment.notProvided',
-                          defaultMessage: '未提供',
-                        }),
+                        latest.recommended_action
+                          ? recommendedActionLabel(latest.recommended_action)
+                          : intl.formatMessage({
+                              id: 'pages.runtime.alerts.judgment.notProvided',
+                              defaultMessage: '未提供',
+                            }),
                     },
                     {
                       key: 'origin',

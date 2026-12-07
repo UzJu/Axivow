@@ -78,9 +78,41 @@ export default function JudgmentView({
               title={
                 <Space size={6} wrap>
                   <SafetyCertificateOutlined />
-                  <Tag color={SEVERITY_META[judgment.severity].color}>
-                    {severityLabel(judgment.severity)}
-                  </Tag>
+                  {judgment.status === 'skipped_budget' ? (
+                    <Tag>
+                      {intl.formatMessage({
+                        id: 'pages.runtime.sessions.judgment.notAnalyzed',
+                        defaultMessage: '未分析',
+                      })}
+                    </Tag>
+                  ) : judgment.status === 'failed' ? (
+                    <Tag color="red">
+                      {intl.formatMessage({
+                        id: 'pages.runtime.sessions.judgment.failed',
+                        defaultMessage: '研判失败',
+                      })}
+                    </Tag>
+                  ) : judgment.status === 'undetermined' ||
+                    judgment.verdict === 'undetermined' ? (
+                    <Tag>
+                      {intl.formatMessage({
+                        id: 'pages.runtime.sessions.adapters.verdict.undetermined',
+                        defaultMessage: '未定',
+                      })}
+                    </Tag>
+                  ) : (
+                    <Tag color={SEVERITY_META[judgment.severity].color}>
+                      {severityLabel(judgment.severity)}
+                    </Tag>
+                  )}
+                  {judgment.shadow ? (
+                    <Tag color="purple">
+                      {intl.formatMessage({
+                        id: 'pages.runtime.sessions.judgment.shadow',
+                        defaultMessage: '影子',
+                      })}
+                    </Tag>
+                  ) : null}
                   <span>{judgment.title}</span>
                   <Typography.Text type="secondary" style={{ fontSize: 11 }}>
                     {formatDateTime(judgment.observedAt)}
@@ -149,28 +181,47 @@ export default function JudgmentView({
                     })}
                   </Typography.Text>
                   {judgment.decision ? (
-                    <Tag
-                      color={
-                        judgment.decision.action === 'block' ? 'red' : 'orange'
-                      }
-                    >
-                      {intl.formatMessage(
-                        {
-                          id: 'pages.runtime.sessions.judgment.suggestion',
-                          defaultMessage: '建议{action} · {rule}',
-                        },
-                        {
-                          action: decisionActionLabel(judgment.decision.action),
-                          rule: judgment.decision.ruleId,
-                        },
-                      )}
-                    </Tag>
+                    <>
+                      <Tag
+                        color={
+                          judgment.decision.action === 'block'
+                            ? 'red'
+                            : 'orange'
+                        }
+                      >
+                        {intl.formatMessage(
+                          {
+                            id: 'pages.runtime.sessions.judgment.suggestion',
+                            defaultMessage: '建议{action} · {rule}',
+                          },
+                          {
+                            action: decisionActionLabel(
+                              judgment.decision.action,
+                            ),
+                            rule: judgment.decision.ruleId,
+                          },
+                        )}
+                      </Tag>
+                      {judgment.shadow ? (
+                        <Tag color="purple">
+                          {intl.formatMessage({
+                            id: 'pages.runtime.sessions.judgment.shadowOnly',
+                            defaultMessage: '影子模式，不执行',
+                          })}
+                        </Tag>
+                      ) : null}
+                    </>
                   ) : (
                     <Tag>
-                      {intl.formatMessage({
-                        id: 'pages.runtime.sessions.judgment.none',
-                        defaultMessage: '无',
-                      })}
+                      {judgment.shadow
+                        ? intl.formatMessage({
+                            id: 'pages.runtime.sessions.judgment.shadowNoAction',
+                            defaultMessage: '影子模式不产生执行动作',
+                          })
+                        : intl.formatMessage({
+                            id: 'pages.runtime.sessions.judgment.noAction',
+                            defaultMessage: '未下发执行动作',
+                          })}
                     </Tag>
                   )}
                   {judgment.receipt?.state === 'confirmed' ? (
@@ -191,14 +242,14 @@ export default function JudgmentView({
                     <Tag color={receiptColor(judgment.receipt.state)}>
                       {receiptLabel(judgment.receipt)}
                     </Tag>
-                  ) : (
+                  ) : judgment.decision && !judgment.shadow ? (
                     <Tag>
                       {intl.formatMessage({
                         id: 'pages.runtime.sessions.judgment.receiptMissing',
                         defaultMessage: '执行回执未上报',
                       })}
                     </Tag>
-                  )}
+                  ) : null}
                 </Space>
                 {judgment.receipt ? (
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>

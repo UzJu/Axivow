@@ -559,6 +559,11 @@ export default {
   'pages.runtime.alerts.judgment.skippedBudgetNote':
     '研判预算不足，本次未执行；跳过不代表没有风险。',
   'pages.runtime.alerts.judgment.skippedBudgetTitle': '预算跳过',
+  'pages.runtime.alerts.judgment.riskGateSkipped': '未分析 · 低风险跳过',
+  'pages.runtime.alerts.judgment.riskGateSkippedNote':
+    '风险门禁未触发本次模型研判；未研判不代表没有风险。',
+  'pages.runtime.alerts.judgment.shadowNote':
+    '影子模式：仅记录模型结论和建议，不执行动作。',
   'pages.runtime.alerts.judgment.stale': '研判早于最近命中',
   'pages.runtime.alerts.judgment.status.failed': '失败',
   'pages.runtime.alerts.judgment.status.skippedBudget': '预算跳过',

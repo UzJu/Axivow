@@ -273,6 +273,8 @@ export default {
   'pages.runtime.sessions.adapters.judgmentConclusion':
     'AI judgment: {verdict} (risk score {score})',
   'pages.runtime.sessions.adapters.judgmentRule': 'AI judgment',
+  'pages.runtime.sessions.adapters.shadowAdvice':
+    'Shadow mode: recommendation recorded, nothing executed.',
   'pages.runtime.sessions.adapters.judgmentTitle': 'AI judgment · {verdict}',
   'pages.runtime.sessions.adapters.notReported': 'Not reported',
   'pages.runtime.sessions.adapters.profileMissing':
@@ -469,9 +471,16 @@ export default {
   'pages.runtime.sessions.inspector.tab.risk': 'Risk',
   'pages.runtime.sessions.judgment.empty':
     'This session has no security judgments',
+  'pages.runtime.sessions.judgment.failed': 'Judgment failed',
   'pages.runtime.sessions.judgment.hasReceipt': 'Has execution receipt',
   'pages.runtime.sessions.judgment.jumpToReplay': 'Locate in replay',
   'pages.runtime.sessions.judgment.none': 'None',
+  'pages.runtime.sessions.judgment.noAction': 'No action dispatched',
+  'pages.runtime.sessions.judgment.notAnalyzed': 'Not analyzed',
+  'pages.runtime.sessions.judgment.shadow': 'Shadow',
+  'pages.runtime.sessions.judgment.shadowNoAction':
+    'Shadow mode produces no execution action',
+  'pages.runtime.sessions.judgment.shadowOnly': 'Shadow mode, not executed',
   'pages.runtime.sessions.judgment.receiptDetail': 'Receipt: {detail}',
   'pages.runtime.sessions.judgment.receiptMissing':
     'Execution receipt not reported',
