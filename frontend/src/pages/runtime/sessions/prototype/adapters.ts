@@ -360,6 +360,27 @@ function severityOfJudgment(judgment: RuntimeJudgment): SecurityLevel {
 function judgmentTitle(judgment: RuntimeJudgment): string {
   const category = judgment.categories?.[0];
   if (category) return category;
+  const intl = getIntl();
+  // 跳过/失败不是判定结论：标题不能复用 verdict 的“未定”。
+  if (judgment.status === 'skipped_budget') {
+    return intl.formatMessage(
+      judgment.error_code === 'risk_gate_skipped'
+        ? {
+            id: 'pages.runtime.sessions.adapters.judgmentTitleRiskGate',
+            defaultMessage: 'AI 研判 · 低风险跳过',
+          }
+        : {
+            id: 'pages.runtime.sessions.adapters.judgmentTitleBudget',
+            defaultMessage: 'AI 研判 · 预算跳过',
+          },
+    );
+  }
+  if (judgment.status === 'failed') {
+    return intl.formatMessage({
+      id: 'pages.runtime.sessions.adapters.judgmentTitleFailed',
+      defaultMessage: 'AI 研判 · 失败',
+    });
+  }
   return getIntl().formatMessage(
     {
       id: 'pages.runtime.sessions.adapters.judgmentTitle',
