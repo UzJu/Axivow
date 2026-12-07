@@ -77,9 +77,7 @@ func (c Config) withSettings(s Settings) Config {
 	if s.MaxEvents > 0 {
 		c.MaxEvents = s.MaxEvents
 	}
-	if s.MaxInputTokens > 0 {
-		c.MaxInputTokens = s.MaxInputTokens
-	}
+	c.MaxInputTokens = s.MaxInputTokens
 	c.Shadow = s.Shadow
 	c.SyncEnabled = s.Enabled
 	c.MinConfidence = s.MinConfidence

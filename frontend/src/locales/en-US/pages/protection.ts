@@ -921,11 +921,11 @@ export default {
     'Max events must be between 1 and 200',
   'pages.protection.runtime.context.maxEventsRequired': 'Enter the max events',
   'pages.protection.runtime.context.maxInputTokensExtra':
-    'History is trimmed when the limit is reached; current event evidence is never silently dropped.',
+    '0 derives the limit from the judgment model context window; a positive value is an explicit cap. History is trimmed at the limit; current event evidence is never silently dropped.',
   'pages.protection.runtime.context.maxInputTokensLabel':
     'Judgment input limit',
   'pages.protection.runtime.context.maxInputTokensRange':
-    'Input limit must be between 1000 and 32000 tokens',
+    'Input limit must be 0 or between 1000 and 1048576 tokens',
   'pages.protection.runtime.context.maxInputTokensRequired':
     'Enter the input limit',
   'pages.protection.runtime.context.memoryExcerptDesc':
@@ -1230,7 +1230,7 @@ export default {
   'pages.protection.runtime.overview.state.sync_async':
     'Detecting · sync + async',
   'pages.protection.runtime.overview.subtitle':
-    'Three switches: async judgment, synchronous judgment before actions, and automatic blocking on detected risk. Everything else is in advanced settings and rarely needs changes.',
+    'Three switches: async judgment, synchronous judgment before actions, and automatic blocking on detected risk.',
   'pages.protection.runtime.overview.sync': 'Synchronous judgment',
   'pages.protection.runtime.overview.title': 'Protection status',
   'pages.protection.runtime.preview.actionCanBlock':
@@ -1375,7 +1375,7 @@ export default {
   'pages.protection.runtime.semantic.range0to10': 'Must be between 0 and 10',
   'pages.protection.runtime.semantic.range0to100': 'Must be between 0 and 100',
   'pages.protection.runtime.semantic.range1000to10m':
-    'Must be between 1000 and 10000000',
+    '0 means automatic, or enter 1000–10000000',
   'pages.protection.runtime.semantic.range1to16': 'Must be between 1 and 16',
   'pages.protection.runtime.semantic.range1to200': 'Must be between 1 and 200',
   'pages.protection.runtime.semantic.range1to3': 'Must be between 1 and 3',
@@ -1449,7 +1449,8 @@ export default {
   'pages.protection.runtime.semantic.scene.sessionTokenBudget':
     'Session token budget',
   'pages.protection.runtime.semantic.scene.sessionTokenBudgetHint':
-    'Measured over a rolling one hour; above it, passes degrade to fast incremental analysis. The session_end pass is exempt and the window recovers automatically.',
+    'Measured over a rolling one hour. 0 derives the budget from the judgment model context window (at least 240k tokens); above it, passes degrade to fast incremental analysis. The session_end pass is exempt and the window recovers automatically.',
+  'pages.protection.runtime.semantic.scene.sessionTokenBudgetAuto': 'Auto',
   'pages.protection.runtime.semantic.scene.taintExtra':
     'L0/L1 are deterministic analysis and do not depend on the model.',
   'pages.protection.runtime.semantic.scene.taintName': 'Semantic taint',
@@ -1547,8 +1548,7 @@ export default {
   'pages.protection.runtime.summary.subtitle':
     'Generated asynchronously by the Worker as an index of session memory',
   'pages.protection.runtime.summary.title': 'Summary generation',
-  'pages.protection.runtime.workspace.advanced':
-    'Advanced settings (usually no changes needed)',
+  'pages.protection.runtime.workspace.advanced': 'Advanced settings',
   'pages.protection.runtime.workspace.asyncJudgment': 'Async judgment {state}',
   'pages.protection.runtime.workspace.backToCheck': 'Back to review',
   'pages.protection.runtime.workspace.change': 'Change',

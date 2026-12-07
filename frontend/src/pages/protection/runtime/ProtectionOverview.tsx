@@ -60,7 +60,7 @@ export function ProtectionOverview({
       subtitle={intl.formatMessage({
         id: 'pages.protection.runtime.overview.subtitle',
         defaultMessage:
-          '三个开关：是否做异步研判、是否在动作前做同步研判、检测到风险后是否自动拦截。其余参数在高级设置中，一般无需修改。',
+          '三个开关：是否做异步研判、是否在动作前做同步研判、检测到风险后是否自动拦截。',
       })}
     >
       <Flex gap={32} wrap align="center">

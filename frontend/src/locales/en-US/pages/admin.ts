@@ -234,6 +234,9 @@ export default {
   'pages.settings.modelAdvanced': 'Advanced settings',
   'pages.settings.modelTimeout': 'Request timeout (seconds)',
   'pages.settings.modelMaxOutput': 'Maximum output tokens',
+  'pages.settings.modelContextWindow': 'Context window tokens',
+  'pages.settings.modelContextWindowExtra':
+    '0 discovers the window from the provider /models endpoint; when unavailable a conservative bound is used.',
   'pages.settings.modelMaxConcurrency': 'Maximum concurrent requests',
   'pages.settings.modelDailyBudget': 'Daily token budget',
   'pages.settings.modelDailyBudgetExtra':

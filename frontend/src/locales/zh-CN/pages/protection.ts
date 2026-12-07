@@ -835,10 +835,10 @@ export default {
     '最大事件数需在 1–200 之间',
   'pages.protection.runtime.context.maxEventsRequired': '请输入最大事件数',
   'pages.protection.runtime.context.maxInputTokensExtra':
-    '达到上限时会裁剪历史；当前事件证据不会被静默丢弃。',
+    '0 表示按研判模型上下文自动计算；正值为显式上限。达到上限时会裁剪历史，当前事件证据不会被静默丢弃。',
   'pages.protection.runtime.context.maxInputTokensLabel': '研判输入上限',
   'pages.protection.runtime.context.maxInputTokensRange':
-    '输入上限需在 1000–32000 tokens 之间',
+    '输入上限需为 0 或 1000–1048576 tokens',
   'pages.protection.runtime.context.maxInputTokensRequired': '请输入输入上限',
   'pages.protection.runtime.context.memoryExcerptDesc':
     '按相关性检索到的历史事件摘录',
@@ -1106,7 +1106,7 @@ export default {
   'pages.protection.runtime.overview.state.sync': '检测中 · 仅同步',
   'pages.protection.runtime.overview.state.sync_async': '检测中 · 同步 + 异步',
   'pages.protection.runtime.overview.subtitle':
-    '三个开关：是否做异步研判、是否在动作前做同步研判、检测到风险后是否自动拦截。其余参数在高级设置中，一般无需修改。',
+    '三个开关：是否做异步研判、是否在动作前做同步研判、检测到风险后是否自动拦截。',
   'pages.protection.runtime.overview.sync': '同步研判',
   'pages.protection.runtime.overview.title': '保护状态',
   'pages.protection.runtime.preview.actionCanBlock': '满足条件可阻断',
@@ -1235,7 +1235,8 @@ export default {
   'pages.protection.runtime.semantic.range0to1': '需在 0–1 之间',
   'pages.protection.runtime.semantic.range0to10': '需在 0–10 之间',
   'pages.protection.runtime.semantic.range0to100': '需在 0–100 之间',
-  'pages.protection.runtime.semantic.range1000to10m': '需在 1000–10000000 之间',
+  'pages.protection.runtime.semantic.range1000to10m':
+    '0 表示自动，或填写 1000–10000000',
   'pages.protection.runtime.semantic.range1to16': '需在 1–16 之间',
   'pages.protection.runtime.semantic.range1to200': '需在 1–200 之间',
   'pages.protection.runtime.semantic.range1to3': '需在 1–3 之间',
@@ -1301,7 +1302,8 @@ export default {
   'pages.protection.runtime.semantic.scene.sessionTokenBudget':
     '会话 Token 预算',
   'pages.protection.runtime.semantic.scene.sessionTokenBudgetHint':
-    '按滚动一小时计算；超过后自动降为增量快速研判，会话结束的收尾研判不受影响，窗口结束自动恢复。',
+    '按滚动一小时计算；0 表示按研判模型上下文自动计算（至少 24 万 tokens）。超过后自动降为增量快速研判，会话结束的收尾研判不受影响，窗口结束自动恢复。',
+  'pages.protection.runtime.semantic.scene.sessionTokenBudgetAuto': '自动',
   'pages.protection.runtime.semantic.scene.taintExtra':
     'L0/L1 为确定性分析，不依赖模型。',
   'pages.protection.runtime.semantic.scene.taintName': '语义污点',
@@ -1390,7 +1392,7 @@ export default {
   'pages.protection.runtime.summary.subtitle':
     '由 Worker 异步生成，作为会话记忆的索引',
   'pages.protection.runtime.summary.title': '摘要生成',
-  'pages.protection.runtime.workspace.advanced': '高级设置（一般无需修改）',
+  'pages.protection.runtime.workspace.advanced': '高级设置',
   'pages.protection.runtime.workspace.asyncJudgment': '异步研判 {state}',
   'pages.protection.runtime.workspace.backToCheck': '返回检查',
   'pages.protection.runtime.workspace.change': '变更',

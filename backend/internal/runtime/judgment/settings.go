@@ -120,7 +120,7 @@ func DefaultSettings() Settings {
 		RiskBlockThreshold: 0, CanaryPercent: 100, Shadow: false,
 		ProfileID: "", DataPolicy: "redacted_excerpt",
 		ContextProfile: "balanced", ContentSources: DefaultContentSources(),
-		MaxEvents: 40, MaxInputTokens: 8000,
+		MaxEvents: 40, MaxInputTokens: 0,
 		SessionMemory: SessionMemorySettings{
 			Enabled: false, RecentWindowEvents: 20, RelevanceLimit: 20, MaxInputTokens: 12000,
 			Summary: SessionMemorySummarySettings{

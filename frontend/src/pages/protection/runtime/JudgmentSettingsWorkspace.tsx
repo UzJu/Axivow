@@ -546,7 +546,7 @@ export function JudgmentSettingsWorkspace({ canEdit }: { canEdit: boolean }) {
                 key: 'advanced',
                 label: intl.formatMessage({
                   id: 'pages.protection.runtime.workspace.advanced',
-                  defaultMessage: '高级设置（一般无需修改）',
+                  defaultMessage: '高级设置',
                 }),
                 forceRender: true,
                 children: (

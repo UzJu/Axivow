@@ -45,8 +45,11 @@ type Plan struct {
 	MetadataCritic         bool    `json:"metadata_critic"`
 	BehaviorBaseline       bool    `json:"behavior_baseline"`
 	MaxModelCallsPerTurn   int     `json:"max_model_calls_per_turn"`
-	MaxTokensPerSession    int     `json:"max_tokens_per_session"`
-	SamplingPercent        int     `json:"sampling_percent"`
+	// MaxTokensPerSession is the rolling one-hour input+output budget. Zero
+	// means automatic: the runner derives one model context window, floored at
+	// the tuned 240k default, so the budget scales with the configured model.
+	MaxTokensPerSession int `json:"max_tokens_per_session"`
+	SamplingPercent     int `json:"sampling_percent"`
 	// BenignConfidence is the confidence reported when the semantic pass finds
 	// nothing positive over complete coverage. Zero means the field predates
 	// this plan and falls back to 0.7.
@@ -58,7 +61,7 @@ func DefaultPlan() Plan {
 		Mode: "shadow", FastEnabled: true, DeepEnabled: true, RiskGating: true,
 		MaxFindings: 8, FastMaxFacts: 24, DeepMaxFacts: 80, MinConfidence: 0.55,
 		SemanticTaint: true, Counterfactual: true, MetadataCritic: false, BehaviorBaseline: true,
-		MaxModelCallsPerTurn: 3, MaxTokensPerSession: 240000, SamplingPercent: 100,
+		MaxModelCallsPerTurn: 3, MaxTokensPerSession: 0, SamplingPercent: 100,
 		BenignConfidence: defaultBenignConfidence,
 	}
 }

@@ -11,13 +11,6 @@ import (
 
 var errSessionTokenBudget = errors.New("session_token_budget_exceeded")
 
-func planBudget(plan detection.Plan) int {
-	if plan.MaxTokensPerSession > 0 {
-		return plan.MaxTokensPerSession
-	}
-	return detection.DefaultPlan().MaxTokensPerSession
-}
-
 // evaluateDetection runs the AI semantic full-chain analyzer for one session
 // event. Findings are the primary result; the Judgment row is the bounded
 // projection used by the existing agent/alert pipeline.
@@ -58,7 +51,7 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 			return Judgment{}, loadErr
 		}
 	}
-	analyzerConfig := analyzerConfigForPolicy(r.Config.DataPolicy, r.Config.ContentSources, r.Config.MaxInputTokens, r.Config.ProfileID)
+	analyzerConfig := analyzerConfigForPolicy(r.Config.DataPolicy, r.Config.ContentSources, r.modelInputBudget(r.Config.ProfileID), r.Config.ProfileID)
 	if decision.Economy {
 		analyzerConfig.ProfileID = r.Config.EconomyProfileID
 	}

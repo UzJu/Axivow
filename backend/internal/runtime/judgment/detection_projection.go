@@ -283,7 +283,7 @@ func (r *Runner) EvaluateSemantic(ctx context.Context, alert runtime.Alert, even
 	if profileID == "" {
 		profileID = r.Config.ProfileID
 	}
-	analyzerConfig := analyzerConfigForPolicy(r.Config.DataPolicy, r.Config.ContentSources, r.Config.MaxInputTokens, profileID)
+	analyzerConfig := analyzerConfigForPolicy(r.Config.DataPolicy, r.Config.ContentSources, r.modelInputBudget(profileID), profileID)
 	engine := &detection.Engine{
 		Analyzer: &detection.Analyzer{
 			Models:          func() (detection.Model, error) { return detectionModelAdapter{source: r.Models}, nil },

@@ -89,9 +89,6 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 	if item.MaxEvents == 0 {
 		item.MaxEvents = 40
 	}
-	if item.MaxInputTokens == 0 {
-		item.MaxInputTokens = 8000
-	}
 	if item.SessionMemory.RecentWindowEvents == 0 {
 		item.SessionMemory.RecentWindowEvents = 20
 	}
@@ -144,7 +141,7 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 		(item.DataPolicy != "metadata_only" && item.DataPolicy != "redacted_excerpt") ||
 		(item.ContextProfile != "minimal" && item.ContextProfile != "balanced" && item.ContextProfile != "extended") ||
 		item.MaxEvents < 1 || item.MaxEvents > 200 ||
-		item.MaxInputTokens < 1000 || item.MaxInputTokens > 32000 ||
+		item.MaxInputTokens < 0 || item.MaxInputTokens > 1048576 ||
 		item.SessionMemory.RecentWindowEvents < 1 || item.SessionMemory.RecentWindowEvents > 200 ||
 		item.SessionMemory.RelevanceLimit < 1 || item.SessionMemory.RelevanceLimit > 100 ||
 		item.SessionMemory.MaxInputTokens < 1000 || item.SessionMemory.MaxInputTokens > 32000 ||
@@ -210,7 +207,8 @@ func detectionPlanInRange(plan detection.Plan) bool {
 		plan.MaxModelCallsPerTurn >= 1 && plan.MaxModelCallsPerTurn <= 3 &&
 		plan.CounterfactualMaxFlows >= 0 && plan.CounterfactualMaxFlows <= 10 &&
 		len(plan.EmbeddingProfile) <= 64 &&
-		plan.MaxTokensPerSession >= 1000 && plan.MaxTokensPerSession <= 10000000 &&
+		(plan.MaxTokensPerSession == 0 ||
+			(plan.MaxTokensPerSession >= 1000 && plan.MaxTokensPerSession <= 10000000)) &&
 		plan.SamplingPercent >= 0 && plan.SamplingPercent <= 100 &&
 		plan.BenignConfidence >= 0 && plan.BenignConfidence <= 1
 }

@@ -32,8 +32,8 @@ func TestConfigPlanForProductUsesOverrideBudget(t *testing.T) {
 	}
 
 	got := config.PlanForProduct(" Claude-Code ")
-	if got.Mode != "primary" || planBudget(got) != 1234 {
-		t.Fatalf("got mode=%s budget=%d，期望产品覆盖预算 1234", got.Mode, planBudget(got))
+	if got.Mode != "primary" || got.MaxTokensPerSession != 1234 {
+		t.Fatalf("got mode=%s budget=%d，期望产品覆盖预算 1234", got.Mode, got.MaxTokensPerSession)
 	}
 	if got := config.PlanForProduct("codex"); got != base {
 		t.Fatalf("未知产品应回退基础计划，got %+v", got)

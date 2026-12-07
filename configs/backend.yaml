@@ -167,7 +167,7 @@ runtime_judgment:
   profile_id: ""              # 空 = 使用 models.default_profile
   data_policy: "redacted_excerpt" # metadata_only | redacted_excerpt | local_only
   max_events: 40
-  max_input_tokens: 8000
+  max_input_tokens: 0          # 0 = 按研判模型上下文自动计算；正值为显式上限（最大 1048576）
   interval_seconds: 5
   shadow: true                # 只写研判结果，不修改告警状态/级别
   # 预算压力模型：会话滚动预算用完后用它继续降载研判；留空则用主模型，
