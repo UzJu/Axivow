@@ -298,6 +298,14 @@ func visibleText(fact Fact, cfg AnalyzerConfig) string {
 }
 
 func applyVisibilityCoverage(coverage Coverage, cfg AnalyzerConfig, facts []Fact) Coverage {
+	return applyVisibilityCoverageWithIntent(coverage, cfg, facts, false)
+}
+
+// applyVisibilityCoverageWithIntent records what the model can actually read.
+// priorGoal marks an incremental pass whose delta has no prompt fact because
+// the user goal came from persisted state; calling that absent would mark every
+// incremental pass as partial.
+func applyVisibilityCoverageWithIntent(coverage Coverage, cfg AnalyzerConfig, facts []Fact, priorGoal bool) Coverage {
 	if coverage.Fields == nil {
 		coverage.Fields = map[string]string{}
 	}
@@ -333,7 +341,11 @@ func applyVisibilityCoverage(coverage Coverage, cfg AnalyzerConfig, facts []Fact
 	// A session without the user's prompt cannot be judged benign: intent is
 	// the anchor for every family. Tool input/result become decisive only when
 	// a tool call exists; a prompt-only turn is not a coverage gap.
-	setVisibility("user_prompt", hasPrompt, cfg.AllowPrompt, true)
+	if priorGoal && !hasPrompt {
+		coverage.Fields["user_prompt"] = "prior_state"
+	} else {
+		setVisibility("user_prompt", hasPrompt, cfg.AllowPrompt, true)
+	}
 	setVisibility("tool_input", hasInput, cfg.AllowToolInput, hasToolCall)
 	setVisibility("tool_result", hasResult, cfg.AllowToolResult, false)
 	// 聚合输入 / Skill 内容属于不可信上下文：它的正文只随 tool_result 内容

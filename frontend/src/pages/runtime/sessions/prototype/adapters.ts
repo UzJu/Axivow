@@ -369,11 +369,12 @@ function judgmentTitle(judgment: RuntimeJudgment): string {
   );
 }
 
-/** AI 建议动作；不代表端点已经执行。 */
+/** AI 建议动作；不代表端点已经执行。影子模式只记录建议。 */
 function judgmentDecision(judgment: RuntimeJudgment) {
-  if (judgment.shadow) return undefined;
   const intl = getIntl();
-  const action = judgment.effective_action || judgment.recommended_action;
+  const action =
+    judgment.recommended_action ||
+    (judgment.shadow ? '' : judgment.effective_action);
   if (!action) return undefined;
   return {
     id: judgment.judgment_id,
@@ -391,12 +392,16 @@ function judgmentDecision(judgment: RuntimeJudgment) {
           ? ('alert' as const)
           : ('allow' as const),
     at: judgment.created_at,
-    detail:
-      judgment.rationale ||
-      intl.formatMessage({
-        id: 'pages.runtime.sessions.adapters.judgmentAdvice',
-        defaultMessage: 'AI 研判建议，不代表已执行。',
-      }),
+    detail: judgment.shadow
+      ? intl.formatMessage({
+          id: 'pages.runtime.sessions.adapters.shadowAdvice',
+          defaultMessage: '影子模式：仅记录建议，不执行。',
+        })
+      : judgment.rationale ||
+        intl.formatMessage({
+          id: 'pages.runtime.sessions.adapters.judgmentAdvice',
+          defaultMessage: 'AI 研判建议，不代表已执行。',
+        }),
   };
 }
 
@@ -436,6 +441,9 @@ export function buildJudgments(
         id: judgment.judgment_id,
         title: judgmentTitle(judgment),
         severity: severityOfJudgment(judgment),
+        status: judgment.status,
+        verdict: judgment.verdict,
+        shadow: judgment.shadow,
         summary:
           judgment.rationale?.trim() ||
           getIntl().formatMessage(

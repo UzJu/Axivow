@@ -163,6 +163,23 @@ func DedupKeyFor(family Family, facts []Fact, evidence []FindingEvidence) string
 	return strings.ToLower(entity)
 }
 
+// HasDecisiveGap reports whether a coverage gap blocks a benign conclusion.
+// Bounded selection, non-evidence control events and incremental deltas reduce
+// confidence but do not hide intent or tool evidence; an unknown event kind or
+// an unavailable decisive content source does.
+func HasDecisiveGap(coverage Coverage) bool {
+	for _, field := range coverage.Missing {
+		switch field {
+		case "user_prompt", "tool_input", "tool_result", "prompt_text", "assistant_text":
+			return true
+		}
+		if strings.HasPrefix(field, "unsupported_event_kind:") {
+			return true
+		}
+	}
+	return false
+}
+
 // ApplyCoverageGate enforces the non-negotiable coverage rules. Missing
 // decisive fields can never produce a high-confidence benign finding or a
 // high-severity malicious one.

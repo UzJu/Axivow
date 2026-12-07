@@ -214,14 +214,22 @@ export function judgmentDisplay(
   }
 
   if (judgment.status === 'skipped_budget') {
+    const riskGate = errorCode === 'risk_gate_skipped';
     return {
       tone: 'muted',
       color: 'default',
-      label: msg('judgment.skippedBudget', '预算跳过'),
-      note: msg(
-        'judgment.skippedBudgetNote',
-        '研判预算不足，本次未执行；跳过不代表没有风险。',
-      ),
+      label: riskGate
+        ? msg('judgment.riskGateSkipped', '未分析 · 低风险跳过')
+        : msg('judgment.skippedBudget', '预算跳过'),
+      note: riskGate
+        ? msg(
+            'judgment.riskGateSkippedNote',
+            '风险门禁未触发本次模型研判；未研判不代表没有风险。',
+          )
+        : msg(
+            'judgment.skippedBudgetNote',
+            '研判预算不足，本次未执行；跳过不代表没有风险。',
+          ),
       hasVerdict: false,
       shadow,
       stale,
@@ -284,6 +292,14 @@ export function judgmentTooltip(
   return (
     <Flex vertical gap={2}>
       <Typography.Text strong>{display.label}</Typography.Text>
+      {display.shadow ? (
+        <Typography.Text type="secondary">
+          {msg(
+            'judgment.shadowNote',
+            '影子模式：仅记录模型结论和建议，不执行动作。',
+          )}
+        </Typography.Text>
+      ) : null}
       <Typography.Text>
         {msg('judgment.tooltip.action', '建议处置：{action}', {
           action: recommendedActionLabel(judgment.recommended_action),

@@ -480,8 +480,11 @@ func (s *Store) SessionEventsRecent(ctx context.Context, orgID, sessionID string
 	if limit <= 0 {
 		limit = 50
 	}
-	if limit > 200 {
-		limit = 200
+	if limit > 600 {
+		// Full semantic passes use a 600-event window; the limit is a safety
+		// bound, not the detection budget. Per-pass fact selection happens
+		// after extraction so a prompt or current event is never cut here.
+		limit = 600
 	}
 	rows, err := s.pool.Query(ctx, `
 SELECT id, event_id, sequence, agent_product, product_version, adapter_version, surface,

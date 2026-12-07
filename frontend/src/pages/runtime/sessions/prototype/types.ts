@@ -1,5 +1,9 @@
 import type { GraphNode, TraceSpan } from '@/components/SessionTrace/types';
 import type { SessionTrace } from '@/services/axivow/runtime';
+import type {
+  RuntimeJudgmentStatus,
+  RuntimeJudgmentVerdict,
+} from '@/services/axivow/judgments';
 
 /** Agent 会话重设计原型的数据类型。数据集中在 data.ts，页面只依赖这些类型。 */
 
@@ -104,6 +108,9 @@ export type Judgment = {
   id: string;
   title: string;
   severity: SecurityLevel;
+  status?: RuntimeJudgmentStatus;
+  verdict?: RuntimeJudgmentVerdict;
+  shadow?: boolean;
   summary: string;
   observedAt: string;
   turnIndex: number;
