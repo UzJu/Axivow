@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -21,6 +22,7 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/discovery/packagejson"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
+	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 const (
@@ -103,42 +105,81 @@ func codexHomeFor(opts Options) string {
 	return filepath.Join(opts.Home, ".codex")
 }
 
-// discoverInstall 发现 Codex CLI 安装资产。只记录产品、版本与安装路径；未安装
-// 属于成功的空发现，检查失败才使来源不完整。
+// discoverInstall 发现 Codex CLI、VS Code 扩展与 Desktop 安装资产。只记录产品、
+// 版本与安装路径；未安装属于成功的空发现，检查失败才使来源不完整。
 func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool) {
 	scope := scopedScope("codex-install", opts.Home)
 	lookPath := opts.lookPath
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
+	var assets []inventory.Asset
+	complete := true
+
 	path, err := resolveCodexBinary(opts.Home, lookPath)
-	if err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
-			return nil, true
+	if err != nil && !errors.Is(err, exec.ErrNotFound) {
+		complete = false
+	}
+	if path != "" {
+		a := newAsset(inventory.AssetAgent, scope, "codex:install:cli")
+		a.AssetID = assetID(inventory.AssetAgent, a.SourceScope+":"+a.SourceKey)
+		a.SourcePath = path
+		a.Metadata = map[string]any{
+			"surface":      "cli",
+			"command":      "codex",
+			"install_path": path,
 		}
-		return nil, false
+		version, versionSource, verr := runCodexVersionWithSource(ctx, opts, path)
+		switch {
+		case verr != nil:
+			a.Metadata["version_error"] = verr.Error()
+			complete = false
+		case version == "":
+			a.Metadata["version_unparsed"] = true
+			complete = false
+		default:
+			a.ProductVersion = version
+			a.Metadata["version_source"] = versionSource
+		}
+		assets = append(assets, a)
 	}
-	a := newAsset(inventory.AssetAgent, scope, "codex:install:cli")
-	a.AssetID = assetID(inventory.AssetAgent, a.SourceScope+":"+a.SourceKey)
-	a.SourcePath = path
-	a.Metadata = map[string]any{
-		"surface":      "cli",
-		"command":      "codex",
-		"install_path": path,
+
+	if opts.Home != "" {
+		for _, extDir := range codexVSCodeExtensions(opts.Home) {
+			a := newAsset(inventory.AssetAgent, scope, "codex:install:vs-code:"+extDir)
+			a.AssetID = assetID(inventory.AssetAgent, a.SourceScope+":"+a.SourceKey)
+			a.SourcePath = extDir
+			a.Metadata = map[string]any{
+				"surface":                "vs-code",
+				"install_path":           extDir,
+				"canonical_install_path": extDir,
+				"install_evidence":       true,
+			}
+			if version := codexExtensionVersion(extDir); version != "" {
+				a.ProductVersion = version
+				a.Metadata["version_source"] = "codex-vscode-manifest"
+			}
+			assets = append(assets, a)
+		}
+		for _, desktopPath := range codexDesktopPaths(opts.Home, runtime.GOOS) {
+			a := newAsset(inventory.AssetAgent, scope, "codex:install:desktop:"+desktopPath)
+			a.AssetID = assetID(inventory.AssetAgent, a.SourceScope+":"+a.SourceKey)
+			a.SourcePath = desktopPath
+			a.Metadata = map[string]any{
+				"surface":                "desktop",
+				"install_path":           desktopPath,
+				"canonical_install_path": desktopPath,
+				"install_evidence":       true,
+			}
+			if version := codexDesktopVersion(desktopPath); version != "" {
+				a.ProductVersion = version
+				a.Metadata["version_source"] = "appx-manifest"
+			}
+			assets = append(assets, a)
+		}
 	}
-	version, verr := runCodexVersion(ctx, opts, path)
-	switch {
-	case verr != nil:
-		a.Metadata["version_error"] = verr.Error()
-		return []inventory.Asset{a}, false
-	case version == "":
-		a.Metadata["version_unparsed"] = true
-		return []inventory.Asset{a}, false
-	default:
-		a.ProductVersion = version
-		a.Metadata["version_source"] = "npm-manifest"
-	}
-	return []inventory.Asset{a}, true
+
+	return assets, complete
 }
 
 // resolveCodexBinary first uses PATH, then user-local install locations. The
@@ -159,6 +200,9 @@ func resolveCodexBinaryForOS(home string, lookPath func(string) (string, error),
 		}
 	}
 	dirs := append(execpaths.BinDirs(home, goos), filepath.Join(home, ".codex", "bin"))
+	if goos == "windows" {
+		dirs = append(dirs, execpaths.RegistryBinDirs(home)...)
+	}
 	for _, dir := range dirs {
 		for _, candidate := range execpaths.Candidates(dir, "codex", goos) {
 			if execpaths.IsExecutable(candidate, goos) {
@@ -169,22 +213,144 @@ func resolveCodexBinaryForOS(home string, lookPath func(string) (string, error),
 			}
 		}
 	}
+	for _, extDir := range codexVSCodeExtensions(home) {
+		if matches, err := filepath.Glob(filepath.Join(extDir, "bin", "*", "codex*")); err == nil {
+			for _, candidate := range matches {
+				base := strings.ToLower(filepath.Base(candidate))
+				if (base == "codex.exe" || base == "codex") && execpaths.IsExecutable(candidate, goos) {
+					return candidate, nil
+				}
+			}
+		}
+	}
 	if checkErr != nil {
 		return "", checkErr
 	}
 	return "", exec.ErrNotFound
 }
 
-func runCodexVersion(ctx context.Context, opts Options, path string) (string, error) {
+func codexVSCodeExtensions(home string) []string {
+	if home == "" {
+		return nil
+	}
+	roots := []string{
+		filepath.Join(home, ".vscode", "extensions"),
+		filepath.Join(home, ".vscode-insiders", "extensions"),
+		filepath.Join(home, ".vscode-oss", "extensions"),
+		filepath.Join(home, ".cursor", "extensions"),
+		filepath.Join(home, ".windsurf", "extensions"),
+		filepath.Join(home, ".antigravity", "extensions"),
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, root := range roots {
+		matches, err := filepath.Glob(filepath.Join(root, "openai.chatgpt-*"))
+		if err != nil {
+			continue
+		}
+		sort.Strings(matches)
+		for _, match := range matches {
+			info, err := os.Stat(match)
+			if err != nil || !info.IsDir() {
+				continue
+			}
+			key := strings.ToLower(filepath.Clean(match))
+			if !seen[key] {
+				seen[key] = true
+				out = append(out, match)
+			}
+		}
+	}
+	return out
+}
+
+func codexExtensionVersion(extDir string) string {
+	data, err := fsread.ReadFileLimit(filepath.Join(extDir, "package.json"), 128<<10)
+	if err != nil {
+		return ""
+	}
+	var manifest struct {
+		Publisher string `json:"publisher"`
+		Name      string `json:"name"`
+		Version   string `json:"version"`
+	}
+	if json.Unmarshal(data, &manifest) != nil {
+		return ""
+	}
+	if manifest.Publisher != "" && !strings.EqualFold(manifest.Publisher, "openai") {
+		return ""
+	}
+	return agentruntime.VersionText(manifest.Version)
+}
+
+func codexDesktopPaths(home, goos string) []string {
+	if home == "" {
+		return nil
+	}
+	var candidates []string
+	switch goos {
+	case "windows":
+		if matches, err := filepath.Glob(filepath.Join(home, "AppData", "Local", "Microsoft", "WindowsApps", "OpenAI.Codex_*")); err == nil {
+			sort.Strings(matches)
+			candidates = append(candidates, matches...)
+		}
+		candidates = append(candidates,
+			filepath.Join(home, "AppData", "Local", "Programs", "Codex", "Codex.exe"),
+		)
+	case "darwin":
+		candidates = append(candidates, "/Applications/Codex.app", filepath.Join(home, "Applications", "Codex.app"))
+	}
+	var out []string
+	for _, candidate := range candidates {
+		if _, err := os.Stat(candidate); err == nil {
+			out = append(out, candidate)
+		}
+	}
+	return out
+}
+
+func codexDesktopVersion(path string) string {
+	data, err := fsread.ReadFileLimit(filepath.Join(path, "AppxManifest.xml"), 128<<10)
+	if err != nil {
+		return ""
+	}
+	text := string(data)
+	if idx := strings.Index(text, `Version="`); idx >= 0 {
+		rest := text[idx+len(`Version="`):]
+		if end := strings.IndexByte(rest, '"'); end > 0 {
+			return agentruntime.VersionText(rest[:end])
+		}
+	}
+	return ""
+}
+
+func runCodexVersionWithSource(ctx context.Context, opts Options, path string) (string, string, error) {
 	if opts.runVersion != nil {
 		out, err := opts.runVersion(ctx, path)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
-		return parseVersionOutput(string(out)), nil
+		return parseVersionOutput(string(out)), "cli-probe", nil
 	}
-	version, _, _ := packagejson.VersionFromBinary(path, "@openai/codex")
-	return version, nil
+	if version, _, _ := packagejson.VersionFromBinary(path, "@openai/codex"); version != "" {
+		return version, "npm-manifest", nil
+	}
+	if data, err := fsread.ReadFileLimit(filepath.Join(filepath.Dir(path), "codex-package.json"), 64<<10); err == nil {
+		var pkg struct {
+			Version string `json:"version"`
+		}
+		if json.Unmarshal(data, &pkg) == nil {
+			if version := agentruntime.VersionText(pkg.Version); version != "" {
+				return version, "codex-package-json", nil
+			}
+		}
+	}
+	if runtime.GOOS == "windows" {
+		if version := agentruntime.VersionText(execpaths.PEFileVersion(path)); version != "" {
+			return version, "pe-file-version", nil
+		}
+	}
+	return "", "", nil
 }
 
 // parseVersionOutput 容错解析版本输出：取第一个带点的数字片段，否则返回首行摘要。

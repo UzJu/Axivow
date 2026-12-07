@@ -17,6 +17,27 @@ function capabilityFor(capabilities: Capability[] | undefined, event: string) {
   );
 }
 
+export function coverageRowReason(
+  observed: number,
+  capability?: Capability,
+): string {
+  const raw = capability?.reason?.trim() ?? '';
+  const isProfileSurveyError =
+    raw.includes('profile package.json') ||
+    raw.includes('Harness profile 目录不存在');
+  if (isProfileSurveyError) {
+    return observed > 0
+      ? '已在会话中观测到（当前未关联到对应 profile 能力状态）'
+      : '配置档案未初始化';
+  }
+  if (!capability) {
+    return observed > 0
+      ? '已在会话中观测到（端点未上报该事件能力）'
+      : '端点未上报该事件能力';
+  }
+  return raw;
+}
+
 const observedColor: Record<string, string> = {
   supported: 'green',
   unsupported: 'default',
@@ -50,7 +71,7 @@ export default function CoveragePanel({ trace, capabilities }: Props) {
         kind: event.node_kind,
         observed,
         capability: capability?.state ?? 'unknown',
-        reason: capability?.reason ?? '端点未上报该事件能力',
+        reason: coverageRowReason(observed, capability),
       };
     }),
   );

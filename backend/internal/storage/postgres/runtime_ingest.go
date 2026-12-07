@@ -97,12 +97,17 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 		return eventOrderKey(accepted[i]) < eventOrderKey(accepted[j])
 	})
 
-	// 无原生 Session 的事件不推进任何会话状态。
+	// 无原生 Session 或无产品归属的弱探针事件不创建会话；若弱探针事件能
+	// 唯一匹配到已有真实会话，则在下方绑定到该会话，否则保持未绑定。
+	weakProbeEvents := make([]runtime.Event, 0)
 	for _, e := range accepted {
 		if err := recordLocalUninstallDenial(ctx, tx, orgID, e); err != nil {
 			return 0, err
 		}
 		if e.NativeSessionID != "" {
+			if isWeakProbeSessionEvent(e) {
+				weakProbeEvents = append(weakProbeEvents, e)
+			}
 			continue
 		}
 		s.recordDecision(ctx, tx, orgID, nil, e)
@@ -116,7 +121,7 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 	groups := make([]*sessionIngestGroup, 0)
 	groupByKey := make(map[string]*sessionIngestGroup)
 	for _, e := range accepted {
-		if e.NativeSessionID == "" {
+		if e.NativeSessionID == "" || isWeakProbeSessionEvent(e) {
 			continue
 		}
 		key := ingestSessionKey(e)
@@ -159,6 +164,39 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 			}
 			if memoryEnabled {
 				memoryEventsBySession[sessionID] = append(memoryEventsBySession[sessionID], e)
+			}
+		}
+	}
+
+	// 弱关联探针事件仅绑定到已存在的真实会话，绝不新建未归属/未知入口会话。
+	if len(weakProbeEvents) > 0 {
+		weakBound := make(map[string][]runtime.Event)
+		for _, e := range weakProbeEvents {
+			sessionID, ok, err := findExistingSessionForEvent(ctx, tx, orgID, e)
+			if err != nil {
+				return 0, err
+			}
+			if !ok {
+				s.recordDecision(ctx, tx, orgID, nil, e)
+				if err := s.recordIngestDerivationsCollect(ctx, tx, orgID, e, "", judgmentEnabled, &continuousJobs); err != nil {
+					return 0, err
+				}
+				continue
+			}
+			weakBound[sessionID] = append(weakBound[sessionID], e)
+		}
+		for sessionID, boundEvents := range weakBound {
+			if err := bindEventSessionIDsBatch(ctx, tx, orgID, sessionID, boundEvents); err != nil {
+				return 0, err
+			}
+			for _, e := range boundEvents {
+				s.recordDecision(ctx, tx, orgID, &sessionID, e)
+				if err := s.recordIngestDerivationsCollect(ctx, tx, orgID, e, sessionID, judgmentEnabled, &continuousJobs); err != nil {
+					return 0, err
+				}
+				if memoryEnabled {
+					memoryEventsBySession[sessionID] = append(memoryEventsBySession[sessionID], e)
+				}
 			}
 		}
 	}
@@ -214,6 +252,47 @@ type sessionIngestGroup struct {
 	events    []runtime.Event
 	first     time.Time
 	last      time.Time
+}
+
+// isWeakProbeSessionEvent reports whether an event lacks product attribution
+// or is a synthetic OS-probe weak association that must not create a new
+// agent_sessions row on its own.
+func isWeakProbeSessionEvent(e runtime.Event) bool {
+	return strings.TrimSpace(e.AgentProduct) == "" ||
+		(e.Surface == "os-probe" && e.SessionIDSource == "synthetic")
+}
+
+// findExistingSessionForEvent resolves an existing attributed session on the
+// same endpoint and native_session_id so weak OS-probe events attach to real
+// sessions without creating unattributed phantom rows.
+func findExistingSessionForEvent(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event) (string, bool, error) {
+	rows, err := tx.Query(ctx, `
+SELECT id::text
+FROM agent_sessions
+WHERE organization_id = $1
+  AND endpoint_id = $2
+  AND native_session_id = $3
+  AND agent_product <> ''
+  AND ($4 = '' OR agent_product = $4)
+LIMIT 2`, orgID, e.EndpointID, e.NativeSessionID, strings.TrimSpace(e.AgentProduct))
+	if err != nil {
+		return "", false, err
+	}
+	defer rows.Close()
+	var matched string
+	count := 0
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return "", false, err
+		}
+		matched = id
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		return "", false, err
+	}
+	return matched, count == 1, nil
 }
 
 // ingestSessionKey mirrors the agent_sessions unique key.

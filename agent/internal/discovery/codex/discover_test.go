@@ -84,6 +84,39 @@ func TestDiscoverInstallAndVersion(t *testing.T) {
 	}
 }
 
+func TestDiscoverVSCodeExtensionAndWindowsAppsCodex(t *testing.T) {
+	home := t.TempDir()
+	extDir := filepath.Join(home, ".vscode", "extensions", "openai.chatgpt-26.51111.21308-win32-x64")
+	writeFile(t, filepath.Join(extDir, "package.json"), `{"publisher":"openai","name":"chatgpt","version":"26.51111.21308"}`, 0o600)
+	codexExe := filepath.Join(extDir, "bin", "windows-x86_64", "codex.exe")
+	writeFile(t, codexExe, "MZ", 0o755)
+	writeFile(t, filepath.Join(extDir, "bin", "windows-x86_64", "codex-package.json"), `{"version":"0.169.0-alpha.11.1"}`, 0o600)
+
+	appxDir := filepath.Join(home, "AppData", "Local", "Microsoft", "WindowsApps", "OpenAI.Codex_2p2nqsd0c76g0")
+	if err := os.MkdirAll(appxDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := testOptions(home)
+	snap := Discover(context.Background(), opts)
+	if !snap.Complete {
+		t.Fatalf("snap should be complete when codex-package.json provides version: %+v", snap)
+	}
+	cli, ok := findAsset(snap.Assets, "codex:install:cli")
+	if !ok {
+		t.Fatalf("missing codex:install:cli: %+v", snap.Assets)
+	}
+	if cli.ProductVersion != "0.169.0-alpha.11.1" {
+		t.Fatalf("cli version = %q, want 0.169.0-alpha.11.1", cli.ProductVersion)
+	}
+	if _, ok := findAsset(snap.Assets, "codex:install:vs-code:"+extDir); !ok {
+		t.Fatalf("missing codex:install:vs-code asset: %+v", snap.Assets)
+	}
+	if _, ok := findAsset(snap.Assets, "codex:install:desktop:"+appxDir); !ok {
+		t.Fatalf("missing codex:install:desktop asset: %+v", snap.Assets)
+	}
+}
+
 const testConfigTOML = `model = "gpt-5"
 model_provider = "custom"
 

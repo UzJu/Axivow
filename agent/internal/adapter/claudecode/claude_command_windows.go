@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
 )
 
 // platformClaudeCandidates returns Windows install locations, appended after
@@ -26,7 +28,11 @@ func platformClaudeCandidates(home string) []string {
 		localAppData = filepath.Join(home, "AppData", "Local")
 	}
 	programFiles := os.Getenv("ProgramFiles")
-	return windowsClaudeCandidates(home, appData, localAppData, programFiles)
+	candidates := windowsClaudeCandidates(home, appData, localAppData, programFiles)
+	for _, dir := range execpaths.RegistryBinDirs(home) {
+		candidates = append(candidates, execpaths.Candidates(dir, "claude", "windows")...)
+	}
+	return candidates
 }
 
 // windowsClaudeCandidates is the testable part of platformClaudeCandidates.
