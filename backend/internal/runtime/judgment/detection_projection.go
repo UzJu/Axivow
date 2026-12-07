@@ -106,6 +106,9 @@ func evidenceFromFindings(findings []detection.Finding) []Evidence {
 
 func allMissingContext(findings []detection.Finding, coverage detection.Coverage) []string {
 	out := append([]string(nil), coverage.Missing...)
+	// Truncation reasons are also context gaps: the model saw a bounded or
+	// degraded view even though no decisive field is absent.
+	out = append(out, coverage.TruncationReasons...)
 	for _, finding := range findings {
 		out = append(out, finding.MissingContext...)
 	}
@@ -176,17 +179,43 @@ func (r *Runner) detectionJudgment(result detection.SessionResult, job Job, aler
 			judgment.Verdict = VerdictUndetermined
 		}
 	} else {
-		if result.Coverage.State != detection.CoverageComplete || hasReviewFinding(result.Findings) {
+		incomplete := result.Coverage.State != detection.CoverageComplete
+		decisiveGap := detection.HasDecisiveGap(result.Coverage)
+		switch {
+		case hasReviewFinding(result.Findings) || decisiveGap || !result.Analyzed:
+			// Intent or decisive evidence is unavailable, or the model did not
+			// run. No amount of shadow mode makes a benign verdict honest here.
 			judgment.Verdict = VerdictUndetermined
 			judgment.Status = StatusUndetermined
 			judgment.Rationale = "检测覆盖不完整，不能判定为安全"
-			if result.Coverage.State == detection.CoverageComplete {
+			if !decisiveGap && hasReviewFinding(result.Findings) {
 				judgment.Rationale = "语义检测保留了需人工复核的结论，不能判定为安全"
 			}
 			judgment.Confidence = 0.3
 			judgment.RecommendedAction = "review"
 			judgment.MissingContext = allMissingContext(result.Findings, result.Coverage)
-		} else {
+		case incomplete && shadow:
+			// Shadow mode reports the model's real conclusion. Bounded selection,
+			// ignored control events and incremental deltas are recorded as gaps
+			// and lower confidence, but they must not turn every shadow result
+			// into "undetermined".
+			judgment.Verdict = VerdictBenign
+			judgment.Status = StatusSucceeded
+			judgment.Confidence = plan.BenignConfidenceOrDefault()
+			if judgment.Confidence > 0.5 {
+				judgment.Confidence = 0.5
+			}
+			judgment.Rationale = "影子研判未发现风险；检测覆盖不完整（有裁剪或未解析事件），结论仅基于可见证据"
+			judgment.RecommendedAction = "allow"
+			judgment.MissingContext = allMissingContext(result.Findings, result.Coverage)
+		case incomplete:
+			judgment.Verdict = VerdictUndetermined
+			judgment.Status = StatusUndetermined
+			judgment.Rationale = "检测覆盖不完整，不能判定为安全"
+			judgment.Confidence = 0.3
+			judgment.RecommendedAction = "review"
+			judgment.MissingContext = allMissingContext(result.Findings, result.Coverage)
+		default:
 			judgment.Verdict = VerdictBenign
 			judgment.Status = StatusSucceeded
 			judgment.Confidence = plan.BenignConfidenceOrDefault()

@@ -155,6 +155,57 @@ func TestDetectionJudgmentUsesConfiguredBenignConfidence(t *testing.T) {
 	}
 }
 
+func TestDetectionJudgmentShadowReportsBenignWithNonDecisiveGaps(t *testing.T) {
+	runner := &Runner{Config: Config{ProfileID: "p", Shadow: true}}
+	result := detection.SessionResult{
+		Coverage: detection.Coverage{State: detection.CoveragePartial,
+			TruncationReasons: []string{"fact_selection_dropped"}},
+		Analyzed: true, Pass: detection.PassDeep,
+	}
+	judgment := runner.detectionJudgment(result,
+		Job{OrganizationID: "org", EventID: "e1", TriggerKind: TriggerPolicyDecision},
+		runtime.Alert{}, detection.DefaultPlan(), detection.RolloutDecision{})
+	if judgment.Verdict != VerdictBenign || judgment.Status != StatusSucceeded {
+		t.Fatalf("影子模式应输出模型真实结论: %+v", judgment)
+	}
+	if judgment.Confidence > 0.5 || judgment.RecommendedAction != "allow" {
+		t.Fatalf("覆盖有缺口时置信度必须降低: %+v", judgment)
+	}
+	if !hasValue(judgment.MissingContext, "fact_selection_dropped") {
+		t.Fatalf("missing_context=%v", judgment.MissingContext)
+	}
+}
+
+func TestDetectionJudgmentShadowKeepsDecisiveGapUndetermined(t *testing.T) {
+	runner := &Runner{Config: Config{ProfileID: "p", Shadow: true}}
+	result := detection.SessionResult{
+		Coverage: detection.Coverage{State: detection.CoveragePartial,
+			Missing: []string{"user_prompt"}},
+		Analyzed: true, Pass: detection.PassDeep,
+	}
+	judgment := runner.detectionJudgment(result,
+		Job{OrganizationID: "org", EventID: "e1", TriggerKind: TriggerPolicyDecision},
+		runtime.Alert{}, detection.DefaultPlan(), detection.RolloutDecision{})
+	if judgment.Verdict != VerdictUndetermined || judgment.RecommendedAction == "allow" {
+		t.Fatalf("缺少用户提示时不得判定为 benign: %+v", judgment)
+	}
+}
+
+func TestDetectionJudgmentPrimaryKeepsBoundedGapUndetermined(t *testing.T) {
+	runner := &Runner{Config: Config{ProfileID: "p"}}
+	result := detection.SessionResult{
+		Coverage: detection.Coverage{State: detection.CoveragePartial,
+			TruncationReasons: []string{"fact_selection_dropped"}},
+		Analyzed: true, Pass: detection.PassDeep,
+	}
+	judgment := runner.detectionJudgment(result,
+		Job{OrganizationID: "org", EventID: "e1", TriggerKind: TriggerPolicyDecision},
+		runtime.Alert{}, detection.DefaultPlan(), detection.RolloutDecision{})
+	if judgment.Verdict != VerdictUndetermined {
+		t.Fatalf("primary 模式覆盖不完整时保持 undetermined: %+v", judgment)
+	}
+}
+
 func TestDetectionJudgmentReviewableFindingNeverBenign(t *testing.T) {
 	runner := &Runner{Config: Config{ProfileID: "p"}}
 	result := detection.SessionResult{
