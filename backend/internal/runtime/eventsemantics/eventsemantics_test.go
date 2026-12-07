@@ -17,6 +17,7 @@ func TestClassifyUserPromptSources(t *testing.T) {
 		{"cursor before submit", "beforeSubmitPrompt", nil, RoleUserPrompt, true},
 		{"kilo chat message", "chat.message", nil, RoleUserPrompt, true},
 		{"cline task start", "TaskStart", map[string]any{"initial_task": "修复构建"}, RoleUserPrompt, true},
+		{"cline task start without task", "TaskStart", map[string]any{"task_id": "t1"}, RoleUntrustedContext, false},
 		{"hermes pre llm call", "pre_llm_call", map[string]any{"prompt": "总结日志"}, RoleUserPrompt, true},
 		{"dsh user message", "user/message", map[string]any{"source": map[string]any{"kind": "user"}}, RoleUserPrompt, true},
 		{"dsh skill message", "user/message", map[string]any{"source": map[string]any{"kind": "skill-invocation"}}, RoleUntrustedContext, false},

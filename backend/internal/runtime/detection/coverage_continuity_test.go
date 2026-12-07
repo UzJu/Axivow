@@ -320,6 +320,32 @@ func TestPromptAndAssistantTruncationIsDeclared(t *testing.T) {
 	}
 }
 
+// Kilo command events put the command at the top level and its parameters in
+// arguments; returning the arguments map must not drop the command itself.
+func TestKiloCommandKeepsTopLevelCommand(t *testing.T) {
+	facts, reason := ExtractFact("s1", storedEvent("k1", "command.execute.before",
+		`{"command":"rm -rf /tmp/x","arguments":{"cwd":"/tmp"}}`))
+	if reason != "" || len(facts) == 0 {
+		t.Fatalf("facts=%+v reason=%q", facts, reason)
+	}
+	if facts[0].Kind != FactToolCall || facts[0].Tool.Input["command"] != "rm -rf /tmp/x" {
+		t.Fatalf("command lost behind arguments: %+v", facts[0])
+	}
+}
+
+// A task-resume event may carry no task body; it must stay context instead of
+// manufacturing a decisive prompt_text gap.
+func TestTaskStartWithoutTaskIsContext(t *testing.T) {
+	facts, reason := ExtractFact("s1", storedEvent("t1", "TaskStart", `{"task_id":"t1"}`))
+	if reason != "" || len(facts) != 1 || facts[0].Kind != FactContext {
+		t.Fatalf("empty task start facts=%+v reason=%q", facts, reason)
+	}
+	prompt, reason := ExtractFact("s1", storedEvent("t2", "TaskStart", `{"initial_task":"修复登录"}`))
+	if reason != "" || len(prompt) != 1 || prompt[0].Kind != FactPrompt {
+		t.Fatalf("task start with body facts=%+v reason=%q", prompt, reason)
+	}
+}
+
 // OS probe evidence is endpoint evidence, not a product event; it must become
 // facts instead of an unsupported kind that suppresses the session verdict.
 func TestOSProbeEvidenceBecomesFacts(t *testing.T) {
