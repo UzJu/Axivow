@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	adapterclaudecode "github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
+	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
 	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
@@ -117,6 +118,9 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 			assets = append(assets, a)
 		}
 		dirs := append(filepath.SplitList(os.Getenv("PATH")), filepath.Dir(path), filepath.Join(opts.Home, "AppData", "Roaming", "npm"))
+		if goruntime.GOOS == "windows" {
+			dirs = append(dirs, execpaths.RegistryBinDirs(opts.Home)...)
+		}
 		for _, root := range claudeNPMInstalls(dirs) {
 			if binary, version := claudeNPMVersion(root); binary != "" {
 				add(binary, version, "claude-npm-manifest")

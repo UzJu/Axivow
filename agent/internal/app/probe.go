@@ -191,8 +191,11 @@ func (a *App) evidenceToProto(ev platform.Evidence, assoc *probeSessionAssoc) *a
 		}
 		sessionID := ""
 		if assoc != nil {
-			if matched, ok, reason := assoc.lookup(pid, ev.ObservedAt); ok {
+			if matched, matchedProduct, ok, reason := assoc.lookupWithProduct(pid, ev.ObservedAt); ok {
 				sessionID = matched
+				if product == "" && matchedProduct != "" {
+					product = matchedProduct
+				}
 				coverage = append(coverage, coverageField("session_id",
 					agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_OBSERVED, "由 client PID 与时间窗弱关联，不代表该事件由会话工具直接触发"))
 			} else {
