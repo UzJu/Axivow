@@ -24,6 +24,13 @@ var nonEvidenceEventKinds = map[string]struct{}{
 	"session.start": {}, "session.end": {}, "session.measure": {}, "session.compact": {},
 	"session.attach": {}, "session.detach": {}, "session.cwd": {}, "session.root": {},
 	"session.model": {},
+	// Claude Code Hook 生命周期与配置事件：只带会话/配置元数据，不含提示或
+	// 工具证据。未列入时会被当成 unknown source，使每条 Hook 会话永久带上
+	// 决定性覆盖缺口。
+	"sessionstart": {}, "sessionend": {}, "configchange": {},
+	"notification": {}, "precompact": {},
+	// Mods 只读环境查询，不含凭证值或提示正文。
+	"env.get":       {},
 	"telemetry.log": {}, "telemetry.mark": {},
 	"attribution.text": {},
 	"agent.offer":      {},
