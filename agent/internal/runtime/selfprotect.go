@@ -44,9 +44,23 @@ func SelfProtectionDecision(e adapter.RuntimeEvent) (Decision, bool) {
 		return workBuddySelfProtection(e)
 	case "deepseek-harness":
 		return deepseekHarnessSelfProtection(e)
+	case "antigravity":
+		if e.NativeEventName == "PreToolUse" && stringField(e.Fields, "tool_name") == "run_command" {
+			args, _ := e.Fields["tool_input"].(map[string]any)
+			command := strings.ToLower(stringField(args, "CommandLine"))
+			reason := axivowTamperReason(command)
+			if reason == "" && strings.Contains(strings.ReplaceAll(command, "\\", "/"), ".gemini/config/hooks.json") &&
+				hasAny(command, "rm ", "remove-item", "del ", "mv ", "move-item", "sed -i", ">", "set-content", "tee ") {
+				reason = "attempted to modify the Antigravity hooks configuration"
+			}
+			if reason != "" {
+				return Decision{Action: ActionDeny, RuleID: SelfProtectionRuleID, Reason: reason}, true
+			}
+		}
 	default:
 		return Decision{}, false
 	}
+	return Decision{}, false
 }
 
 // deepseekHarnessSelfProtection only uses the verified synchronous tool gate.

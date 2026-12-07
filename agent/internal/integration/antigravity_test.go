@@ -11,6 +11,31 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
+func TestAntigravityRefusesConflictingHookKeys(t *testing.T) {
+	home := t.TempDir()
+	a := &Antigravity{}
+	path := a.Paths(home, "").SettingsPath
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	opts := InstallOptions{Home: home, ExePath: filepath.Join(home, "agent.exe"), AxivowConfigPath: filepath.Join(home, "config.yml"), Hooks: HookSettings{Enabled: true}}
+	for _, original := range []string{
+		`{"orca-status":{"Stop":[{"command":"keep this"}]},"orca-status":{}}`,
+		`{"axivow-agent":{"Stop":[{"type":"command","command":"another user's command"}]}}`,
+	} {
+		if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Install(opts); err == nil {
+			t.Fatal("install accepted a conflicting hook")
+		}
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != original {
+			t.Fatalf("existing configuration changed: %q, %v", got, err)
+		}
+	}
+}
+
 func TestAntigravityManagedHookLifecycle(t *testing.T) {
 	home := t.TempDir()
 	a := &Antigravity{}
@@ -18,7 +43,7 @@ func TestAntigravityManagedHookLifecycle(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(paths.SettingsPath), 0700); err != nil {
 		t.Fatal(err)
 	}
-	original := []byte(`{"user-hook":{"Stop":[{"command":"user tool"}]}}`)
+	original := []byte(`{"orca-status":{"Stop":[{"command":"user tool"}]}}`)
 	if err := os.WriteFile(paths.SettingsPath, original, 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -16,18 +16,23 @@ import (
 	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
-func cliPaths(home string) []execpaths.DesktopCandidate {
-	paths := []execpaths.DesktopCandidate{
-		{Path: filepath.Join(home, ".local", "bin", "agy")},
-		{Path: "/usr/local/bin/agy"},
-	}
+func userCLIPaths(home string) []execpaths.DesktopCandidate {
+	paths := []execpaths.DesktopCandidate{{Path: filepath.Join(home, ".local", "bin", "agy")}}
 	if runtime.GOOS == "windows" {
 		paths = []execpaths.DesktopCandidate{{Path: filepath.Join(home, "AppData", "Local", "agy", "bin", "agy.exe")}}
-	}
-	if current, err := os.UserHomeDir(); err == nil && samePath(home, current) {
-		if runtime.GOOS == "windows" && filepath.IsAbs(os.Getenv("LOCALAPPDATA")) {
+		if current, err := os.UserHomeDir(); err == nil && samePath(home, current) && localPath(os.Getenv("LOCALAPPDATA")) {
 			paths = append(paths, execpaths.DesktopCandidate{Path: filepath.Join(os.Getenv("LOCALAPPDATA"), "agy", "bin", "agy.exe")})
 		}
+	}
+	return paths
+}
+
+func cliPaths(home string) []execpaths.DesktopCandidate {
+	paths := userCLIPaths(home)
+	if runtime.GOOS != "windows" {
+		paths = append(paths, execpaths.DesktopCandidate{Path: "/usr/local/bin/agy"})
+	}
+	if current, err := os.UserHomeDir(); err == nil && samePath(home, current) {
 		if path, err := exec.LookPath("agy"); err == nil {
 			paths = append(paths, execpaths.DesktopCandidate{Path: path})
 		}
@@ -144,7 +149,8 @@ func RunningVersion(ctx context.Context, home, path, surface string) string {
 		return agentruntime.VersionText(version)
 	}
 	if surface == "cli" {
-		return probeCLI(ctx, home, path)
+		version, _ := readCLIVersion(ctx, home, path, time.Now())
+		return version
 	}
 	return ""
 }

@@ -282,6 +282,9 @@ func (s *Store) recordIngestDerivations(ctx context.Context, tx pgx.Tx, orgID st
 // jobs into continuous, so IngestEvents can enqueue them with bulk statements.
 // A nil collector keeps the original per-event behavior.
 func (s *Store) recordIngestDerivationsCollect(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string, judgmentEnabled bool, continuous *[]continuousJudgmentEntry) error {
+	if err := recordAntigravityDenial(ctx, tx, orgID, runtimeSessionID, e); err != nil {
+		return err
+	}
 	if err := recordAlertExecution(ctx, tx, orgID, e); err != nil {
 		return err
 	}

@@ -15,6 +15,16 @@ import (
 // securityMaxSIDLen 对应 Windows SECURITY_MAX_SID_SIZE。
 const securityMaxSIDLen = 68
 
+// SecureCurrentUserFile protects evidence written by the login user while
+// permitting read-only discovery by the LocalSystem service.
+func SecureCurrentUserFile(path string) error {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return err
+	}
+	return setDACL(path, fmt.Sprintf("D:P(A;;FR;;;SY)(A;;FA;;;%s)", user.User.Sid))
+}
+
 // SecurePrivateDir 把目录 DACL 收紧为仅 SYSTEM 与 Administrators 完全控制，
 // 并由新建子项继承。Windows 没有 0600 语义：默认继承 ProgramData 的
 // BUILTIN\Users 读取权限，令牌、队列密钥等文件必须显式收紧。

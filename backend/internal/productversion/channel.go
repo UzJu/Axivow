@@ -2,6 +2,8 @@ package productversion
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"go.yaml.in/yaml/v3"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -23,6 +26,7 @@ type Channel struct {
 	Channel      string     `json:"channel"`
 	Version      string     `json:"version,omitempty"`
 	Status       string     `json:"status"`
+	StatusReason string     `json:"status_reason,omitempty"`
 	SourceURL    string     `json:"source_url,omitempty"`
 	CheckedAt    *time.Time `json:"checked_at,omitempty"`
 	ConfirmedAt  *time.Time `json:"confirmed_at,omitempty"`
@@ -53,9 +57,9 @@ func sources(os, arch string) []source {
 		npm("qoder", "cli", "@qoder-ai/qodercli", "latest"),
 		npm("qoder-cn", "cli", "@qodercn-ai/qoderclicn", "latest"),
 		npm("deepseek-harness", "cli", "@deepseek-ai/dsh", "latest"),
-		{"deepseek-harness", "desktop", "official", "", ""},
-		{"antigravity", "cli", "official", "", ""},
-		{"antigravity", "desktop", "official", "", ""},
+		desktopHarnessSource(os, arch),
+		antigravityCLISource(os, arch),
+		{"antigravity", "desktop", "official", "", "https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/manifest/"},
 		{"workbuddy", "desktop", "official", "", "https://www.workbuddy.ai/"},
 		{"cursor", "cli", "installer", "cursor-cli", "https://cursor.com/install"},
 	}
@@ -81,6 +85,30 @@ func sources(os, arch string) []source {
 		items = append(items, source{"cursor", "desktop", "stable", "", ""})
 	}
 	return items
+}
+
+func antigravityCLISource(os, arch string) source {
+	entry := source{"antigravity", "cli", "official", "", ""}
+	switch arch {
+	case "x64", "x86_64":
+		arch = "amd64"
+	case "aarch64":
+		arch = "arm64"
+	}
+	if (os == "windows" || os == "darwin" || os == "linux") && (arch == "amd64" || arch == "arm64") {
+		entry.kind = "agy-manifest"
+		entry.url = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/" + os + "_" + arch + ".json"
+	}
+	return entry
+}
+
+func desktopHarnessSource(os, arch string) source {
+	entry := source{"deepseek-harness", "desktop", "official", "", ""}
+	if os == "windows" && (arch == "amd64" || arch == "x64" || arch == "x86_64") {
+		entry.kind = "electron-manifest"
+		entry.url = "https://download.deepseek.com/dsh-desk/feeds/win-x64/stable.yml"
+	}
+	return entry
 }
 
 const refreshInterval = time.Hour
@@ -135,6 +163,10 @@ func (c *Catalog) Channels(ctx context.Context, os, arch string, products map[st
 func (c *Catalog) channel(ctx context.Context, entry source) Channel {
 	unknown := Channel{Product: entry.product, Distribution: entry.distribution, Channel: entry.tag, Status: "unknown", SourceURL: entry.url}
 	if entry.kind == "" {
+		unknown.StatusReason = "no_verified_public_manifest_for_platform"
+		if entry.product == "antigravity" && entry.distribution == "desktop" {
+			unknown.StatusReason = "desktop_manifest_not_found"
+		}
 		return unknown
 	}
 	key := entry.url + "\n" + entry.tag
@@ -163,6 +195,15 @@ func (c *Catalog) channel(ctx context.Context, entry source) Channel {
 		case previous.Version != "" && previous.ConfirmedAt != nil && now.Sub(*previous.ConfirmedAt) <= maxCachedAge:
 			item.Version, item.Status = previous.Version, "cached"
 		}
+		if err != nil {
+			item.StatusReason = "upstream_request_failed"
+			var status upstreamStatusError
+			if errors.As(err, &status) {
+				item.StatusReason = fmt.Sprintf("upstream_http_%d", status)
+			} else if errors.Is(err, errInvalidManifest) {
+				item.StatusReason = "upstream_invalid_manifest"
+			}
+		}
 		c.mu.Lock()
 		c.cache[entry] = item
 		c.mu.Unlock()
@@ -170,6 +211,7 @@ func (c *Catalog) channel(ctx context.Context, entry source) Channel {
 	})
 	select {
 	case <-ctx.Done():
+		unknown.StatusReason = "request_cancelled"
 		return unknown
 	case value := <-result:
 		return withinCacheAge(value.Val.(Channel), c.now().UTC())
@@ -180,11 +222,18 @@ func (c *Catalog) channel(ctx context.Context, entry source) Channel {
 func withinCacheAge(item Channel, now time.Time) Channel {
 	if item.ConfirmedAt != nil && (now.Before(*item.ConfirmedAt) || now.Sub(*item.ConfirmedAt) > maxCachedAge) {
 		item.Status, item.Version = "unknown", ""
+		item.StatusReason = "cached_version_expired"
 	}
 	return item
 }
 
 var cursorCLIBuild = regexp.MustCompile(`(?m)^DOWNLOAD_URL="https://downloads\.cursor\.com/lab/([0-9.]+-[a-f0-9]+)/`)
+
+type upstreamStatusError int
+
+func (e upstreamStatusError) Error() string { return fmt.Sprintf("upstream status %d", e) }
+
+var errInvalidManifest = errors.New("upstream version missing or malformed")
 
 func (c *Catalog) fetch(ctx context.Context, entry source) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, entry.url, nil)
@@ -197,7 +246,7 @@ func (c *Catalog) fetch(ctx context.Context, entry source) (string, error) {
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("upstream status %d", res.StatusCode)
+		return "", upstreamStatusError(res.StatusCode)
 	}
 	if entry.kind == "github" {
 		prefix := strings.TrimSuffix(req.URL.Path, "/latest") + "/tag/"
@@ -232,9 +281,37 @@ func (c *Catalog) fetch(ctx context.Context, entry source) (string, error) {
 		if match := cursorCLIBuild.FindSubmatch(body); len(match) == 2 {
 			version = string(match[1])
 		}
+	case "agy-manifest", "electron-manifest":
+		version = manifestVersion(entry.kind, body)
 	}
 	if !versionText(version) {
-		return "", errors.New("upstream version missing or malformed")
+		return "", errInvalidManifest
 	}
 	return version, nil
+}
+
+func manifestVersion(kind string, body []byte) string {
+	var manifest struct {
+		Version string `json:"version" yaml:"version"`
+		URL     string `json:"url" yaml:"path"`
+		SHA512  string `json:"sha512" yaml:"sha512"`
+	}
+	var digest []byte
+	var err error
+	if kind == "agy-manifest" {
+		if json.Unmarshal(body, &manifest) != nil {
+			return ""
+		}
+		digest, err = hex.DecodeString(manifest.SHA512)
+	} else {
+		decoder := yaml.NewDecoder(strings.NewReader(string(body)))
+		if decoder.Decode(&manifest) != nil || decoder.Decode(new(yaml.Node)) != io.EOF {
+			return ""
+		}
+		digest, err = base64.StdEncoding.DecodeString(manifest.SHA512)
+	}
+	if err != nil || len(digest) != 64 || manifest.URL == "" {
+		return ""
+	}
+	return manifest.Version
 }

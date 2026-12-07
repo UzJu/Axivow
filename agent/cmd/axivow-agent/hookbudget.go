@@ -74,6 +74,8 @@ func failClosedFor(cfg *config.Config, id adapter.ProductID) bool {
 		return false
 	}
 	switch id {
+	case "antigravity":
+		return cfg.Integrations.Antigravity.FailClosed
 	case "hermes":
 		return cfg.Integrations.Hermes.FailClosed
 	case "cursor":

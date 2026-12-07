@@ -3,7 +3,6 @@ package integration
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,17 +13,15 @@ import (
 	goruntime "runtime"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	bridge "github.com/UzJu/Axivow/agent/internal/adapter/antigravity"
 	"github.com/UzJu/Axivow/agent/internal/adapter/hookcmd"
 	"github.com/UzJu/Axivow/agent/internal/adapter/installfile"
 	agy "github.com/UzJu/Axivow/agent/internal/discovery/antigravity"
 	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
-	"github.com/UzJu/Axivow/agent/internal/platform/probefactory"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
-	"github.com/UzJu/Axivow/internal/inventorywire"
 )
 
 type Antigravity struct{}
@@ -47,14 +44,21 @@ func (*Antigravity) Discover(ctx context.Context, home string, workspaces []stri
 }
 
 func (*Antigravity) Capabilities(home string) []adapter.Capability {
-	state := adapter.CapabilityUnknown
-	reason := "waiting_for_managed_hook_installation"
+	const waiting = "waiting_for_managed_hook_installation"
+	observe := adapter.Capability{Name: "hook:runtime", State: adapter.CapabilityUnknown, Actions: []string{"observe"}, Reason: waiting}
+	control := adapter.Capability{Name: "hook:sync:PreToolUse", State: adapter.CapabilityUnknown, Actions: []string{"block"}, Reason: waiting}
 	data, err := fsread.ReadFileLimit(agyHookPath(home), 1<<20)
-	var document map[string]json.RawMessage
-	if err == nil && json.Unmarshal(data, &document) == nil && ownedAGYHooks(document[agyOwnedKey]) {
-		state, reason = adapter.CapabilitySupported, ""
+	if err == nil {
+		document, decodeErr := parseAGYDocument(data)
+		if decodeErr == nil && ownedAGYHooks(document[agyOwnedKey]) {
+			observe.State, observe.Reason = adapter.CapabilitySupported, ""
+			var events map[string]json.RawMessage
+			if json.Unmarshal(document[agyOwnedKey], &events) == nil && len(events["PreToolUse"]) != 0 {
+				control.State, control.Reason = adapter.CapabilitySupported, ""
+			}
+		}
 	}
-	return []adapter.Capability{{Name: "hook:runtime", State: state, Actions: []string{"observe"}, Reason: reason}}
+	return []adapter.Capability{observe, control}
 }
 
 func agyHookPath(home string) string { return filepath.Join(home, ".gemini", "config", "hooks.json") }
@@ -143,16 +147,26 @@ func ownedAGYHooks(value json.RawMessage) bool {
 		var hooks []agyHook
 		if event == "PreToolUse" || event == "PostToolUse" {
 			var grouped []agyHookGroup
-			if !decodeOwnedHook(raw, &grouped) || len(grouped) != 1 {
+			if !decodeOwnedHook(raw, &grouped) || len(grouped) == 0 {
 				return false
 			}
-			hooks = grouped[0].Hooks
+			for _, group := range grouped {
+				if len(group.Hooks) == 0 {
+					return false
+				}
+				hooks = append(hooks, group.Hooks...)
+			}
 		} else if !decodeOwnedHook(raw, &hooks) {
 			return false
 		}
-		if len(hooks) != 1 || hooks[0].Type != "command" ||
-			!strings.HasSuffix(strings.TrimSuffix(hooks[0].Command, "\""), " --agent antigravity --event "+event+agyMarker) {
+		if len(hooks) == 0 {
 			return false
+		}
+		for _, hook := range hooks {
+			if hook.Type != "command" ||
+				!strings.HasSuffix(strings.TrimSuffix(hook.Command, "\""), " --agent antigravity --event "+event+agyMarker) {
+				return false
+			}
 		}
 	}
 	return true
@@ -167,11 +181,13 @@ func decodeOwnedHook(data []byte, out any) bool {
 func updateAGYHooks(path string, value json.RawMessage) error {
 	if info, err := os.Lstat(path); err == nil && (!info.Mode().IsRegular() || info.Size() > 1<<20) {
 		return errors.New("antigravity: hooks file is not a bounded regular file")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	return installfile.Update(path, func(original []byte) ([]byte, error) {
-		document := map[string]json.RawMessage{}
-		if len(original) > 0 && (len(original) > 1<<20 || json.Unmarshal(original, &document) != nil || document == nil) {
-			return nil, errors.New("antigravity: invalid hooks configuration")
+		document, err := parseAGYDocument(original)
+		if err != nil {
+			return nil, err
 		}
 		if existing, ok := document[agyOwnedKey]; ok {
 			if !ownedAGYHooks(existing) {
@@ -192,99 +208,34 @@ func updateAGYHooks(path string, value json.RawMessage) error {
 	})
 }
 
-func (*Antigravity) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.PolicySource, spoolPath, instanceID string) error {
-	var payload struct {
-		ConversationID        string
-		HookEventName         string
-		ModelName             string
-		ProductVersion        string
-		TranscriptPath        string
-		ArtifactDirectoryPath string
-		ToolCall              struct {
-			ID   string
-			Name string
-			Args map[string]any
+func parseAGYDocument(data []byte) (map[string]json.RawMessage, error) {
+	document := map[string]json.RawMessage{}
+	if len(data) == 0 {
+		return document, nil
+	}
+	invalid := errors.New("antigravity: invalid or duplicate hook configuration keys")
+	if len(data) > 1<<20 || !json.Valid(data) {
+		return nil, invalid
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return nil, invalid
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, ok := token.(string)
+		if _, exists := document[key]; err != nil || !ok || exists {
+			return nil, invalid
 		}
-	}
-	data, err := io.ReadAll(io.LimitReader(stdin, (1<<20)+1))
-	if err != nil || len(data) > 1<<20 || json.Unmarshal(data, &payload) != nil ||
-		!slices.Contains(agy.HookEvents(), payload.HookEventName) ||
-		!inventorywire.ValidText(payload.ConversationID, payload.ToolCall.ID, payload.ToolCall.Name) {
-		return errors.New("antigravity: invalid hook event")
-	}
-	var randomID [16]byte
-	if _, err := rand.Read(randomID[:]); err != nil {
-		return err
-	}
-	surface := runtime.ProductSurfaceFromPath(agy.Product, payload.TranscriptPath)
-	if surface == "unknown" {
-		surface = runtime.ProductSurfaceFromPath(agy.Product, payload.ArtifactDirectoryPath)
-	}
-	if surface == "unknown" {
-		surface = runtime.DetectSurfaceFor(agy.Product)
-	}
-	fields := map[string]any{}
-	if payload.ToolCall.Name != "" {
-		fields["tool_name"] = payload.ToolCall.Name
-	}
-	if payload.ModelName != "" {
-		fields["model"] = payload.ModelName
-	}
-	if payload.ToolCall.Args != nil {
-		fields["tool_input"] = payload.ToolCall.Args
-	}
-	dlp := runtime.ScrubFieldsFor(agy.Product, fields)
-	if policy != nil {
-		dlp = runtime.ScrubFieldsWithFor(policy.AsPolicyBundle().Sensitive.DetectorSet(), agy.Product, fields)
-	}
-	version, source := runtime.VersionText(payload.ProductVersion), ""
-	if version != "" {
-		source = "antigravity-hook"
-	} else if payload.HookEventName == "SessionStart" {
-		runningSurface, runningVersion := agyRuntimeEvidence()
-		if surface == "unknown" {
-			surface = runningSurface
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, invalid
 		}
-		if runningSurface == surface && runningVersion != "" {
-			version, source = runningVersion, "antigravity-runtime-executable"
-		}
+		document[key] = value
 	}
-	record := runtime.EventRecord{
-		EventID: hex.EncodeToString(randomID[:]), NativeEventName: payload.HookEventName, AgentProduct: agy.Product,
-		ProductVersion: version, VersionSource: source, AdapterVersion: agy.AdapterVersion, Surface: surface,
-		NativeSessionID: payload.ConversationID, NativeToolID: payload.ToolCall.ID, NativeSchemaVersion: "v1",
-		OSUserID: runtime.OSUserID(), AgentInstanceID: instanceID, Fields: dlp.Fields, ObservedAt: time.Now().UTC(),
-	}
-	if record.NativeSessionID != "" {
-		record.SessionSource = "native"
-	}
-	if err := runtime.AppendEventRecord(spoolPath, record); err != nil {
-		return err
-	}
-	if payload.HookEventName == "PreToolUse" {
-		return json.NewEncoder(stdout).Encode(map[string]string{"decision": "allow"})
-	}
-	return json.NewEncoder(stdout).Encode(map[string]any{})
+	return document, nil
 }
 
-// Only a matched ancestor's executable can supply an installed version to a
-// runtime observation. The PATH or another distribution may be different.
-func agyRuntimeEvidence() (surface, version string) {
-	probe := probefactory.New()
-	if probe == nil {
-		return "unknown", ""
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	processes, err := probe.EnumerateProcesses(ctx)
-	cancel()
-	if err != nil {
-		return "unknown", ""
-	}
-	process, ok := runtime.ResolveProductProcess(processes, os.Getppid(), agy.Product, 8)
-	if !ok || process.Executable == "" {
-		return "unknown", ""
-	}
-	surface = runtime.ProductSurfaceFromPath(agy.Product, process.Executable)
-	home, _ := os.UserHomeDir()
-	return surface, agy.RunningVersion(context.Background(), home, process.Executable, surface)
+func (*Antigravity) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.PolicySource, spoolPath, instanceID string) error {
+	return bridge.HandleHook(stdin, stdout, policy, spoolPath, instanceID)
 }
