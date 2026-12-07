@@ -257,6 +257,15 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 	if facts, handled := modsAppendFact(sessionID, event); handled {
 		return facts, ""
 	}
+	if facts, handled := modsAPIFact(sessionID, event); handled {
+		return facts, ""
+	}
+	if facts, handled := modsSkillPromptFact(sessionID, event); handled {
+		return facts, ""
+	}
+	if facts, handled := modsMCPCallFact(sessionID, event); handled {
+		return facts, ""
+	}
 	fields := normalizedFields(event)
 	name := strings.TrimSpace(event.NativeEventName)
 	lower := strings.ToLower(name)

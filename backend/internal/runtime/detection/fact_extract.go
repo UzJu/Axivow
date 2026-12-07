@@ -30,7 +30,18 @@ var nonEvidenceEventKinds = map[string]struct{}{
 	"sessionstart": {}, "sessionend": {}, "configchange": {},
 	"notification": {}, "precompact": {},
 	// Mods 只读环境查询，不含凭证值或提示正文。
-	"env.get":       {},
+	"env.get": {},
+	// Mods API 控制与元数据事件：只记录调用事实或键名，不携带提示、文件
+	// 正文或外发目标。fs.read/fs.write/process.run/process.spawn/http.fetch
+	// 等证据事件由 modsAPIFact 提取为事实，不在此清单。
+	"cwdchanged": {}, "ui.log": {},
+	"session.authorize": {}, "session.id": {}, "session.repo": {}, "session.version": {},
+	"store.get": {}, "store.set": {}, "store.delete": {}, "env.set": {},
+	"command.register": {}, "config.set": {},
+	"model.complete": {}, "model.fork": {}, "model.classify": {},
+	"turn.abort":     {},
+	"modspromptfill": {}, "modspromptedit": {}, "modspromptsuggest": {},
+	"modspromptautocomplete": {}, "modspromptmention": {},
 	"telemetry.log": {}, "telemetry.mark": {},
 	"attribution.text": {},
 	"agent.offer":      {},

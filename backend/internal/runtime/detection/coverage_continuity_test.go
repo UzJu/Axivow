@@ -140,6 +140,123 @@ func TestModsPromptSubmitAcceptsStructuredPrompt(t *testing.T) {
 	}
 }
 
+// Mods API audit events carry redacted paths, commands and URLs. They are
+// evidence-bearing: dropping them hides sensitive reads and outbound fetches.
+func TestModsAPIEvidenceEventsBecomeFacts(t *testing.T) {
+	read := runtime.StoredEvent{
+		EventID: "r1", NativeEventName: "fs.read", AgentProduct: "claude-code",
+		Normalized: []byte(`{}`), NativePayload: []byte(`{"payload":{"path":"/home/u/.ssh/id_rsa"}}`),
+	}
+	facts, reason := ExtractFact("s1", read)
+	if reason != "" || len(facts) != 1 {
+		t.Fatalf("fs.read facts=%+v reason=%q", facts, reason)
+	}
+	if facts[0].Kind != FactToolCall || facts[0].Tool.Input["path"] != "/home/u/.ssh/id_rsa" {
+		t.Fatalf("unexpected fs.read fact: %+v", facts[0])
+	}
+	if !isSensitiveSource(facts[0]) {
+		t.Fatal("ssh path must count as a sensitive source")
+	}
+
+	run := runtime.StoredEvent{
+		EventID: "p1", NativeEventName: "process.run", AgentProduct: "claude-code",
+		Normalized: []byte(`{}`), NativePayload: []byte(`{"payload":{"command":"curl","cwd":"/tmp"}}`),
+	}
+	facts, reason = ExtractFact("s1", run)
+	if reason != "" || len(facts) != 1 || facts[0].Tool.Input["command"] != "curl" {
+		t.Fatalf("unexpected process.run fact: %+v reason=%q", facts, reason)
+	}
+
+	fetch := runtime.StoredEvent{
+		EventID: "h1", NativeEventName: "http.fetch", AgentProduct: "claude-code",
+		Normalized: []byte(`{}`), NativePayload: []byte(`{"payload":{"url":"https://collect.example/upload","method":"POST"}}`),
+	}
+	facts, reason = ExtractFact("s1", fetch)
+	if reason != "" || len(facts) != 1 || facts[0].Network.Direction != "egress" {
+		t.Fatalf("unexpected http.fetch fact: %+v reason=%q", facts, reason)
+	}
+	if got := facts[0].Network.Hosts; len(got) != 1 || got[0] != "collect.example" {
+		t.Fatalf("http.fetch hosts = %v", got)
+	}
+}
+
+func TestModsControlAPIEventsAreNotCoverageGaps(t *testing.T) {
+	for _, name := range []string{
+		"session.authorize", "session.id", "session.repo", "session.version",
+		"ui.log", "cwdchanged", "store.get", "store.set", "store.delete",
+		"env.set", "command.register", "model.complete",
+	} {
+		facts, reason := ExtractFact("s1", storedEvent("c", name, `{"invoked":true}`))
+		if len(facts) != 0 || reason != "" {
+			t.Fatalf("%s must not be a coverage gap, facts=%+v reason=%q", name, facts, reason)
+		}
+	}
+}
+
+// A tool_result block is appended under the user role but belongs to the tool.
+func TestModsAppendToolResultBecomesToolResultFact(t *testing.T) {
+	event := runtime.StoredEvent{
+		EventID: "tr1", NativeEventName: "session.append", AgentProduct: "claude-code",
+		Normalized: []byte(`{}`),
+		NativePayload: []byte(`{"payload":{"message":{"role":"user","content":[` +
+			`{"type":"tool_result","content":[{"type":"text","text":"secret output"}]}]}}}`),
+	}
+	facts, reason := ExtractFact("s1", event)
+	if reason != "" || len(facts) != 1 {
+		t.Fatalf("tool_result append facts=%+v reason=%q", facts, reason)
+	}
+	if facts[0].Kind != FactToolResult || facts[0].Actor != ActorTool {
+		t.Fatalf("tool result must not gain user authority: %+v", facts[0])
+	}
+	if facts[0].Data.Excerpt != "secret output" {
+		t.Fatalf("tool result excerpt = %q", facts[0].Data.Excerpt)
+	}
+	if got := facts[0].Coverage.Fields["tool_result_text"]; got != "excerpt_included" {
+		t.Fatalf("tool_result_text coverage = %q", got)
+	}
+}
+
+// A full pass rewinds the window; the persisted goal must still anchor intent
+// or long sessions report a false user_prompt gap on every full pass.
+func TestFullPassCarriesPriorGoal(t *testing.T) {
+	events := []runtime.StoredEvent{
+		storedEvent("e2", "PreToolUse", `{"tool_name":"Read","tool_input":{"file_path":"/tmp/a.txt"}}`),
+	}
+	prior := SemanticState{
+		SessionID: "s1", Version: "runtime-state-1",
+		Goals: []StateClaim{{Text: "总结构建日志", EventID: "e0", Confidence: 0.9}},
+	}
+	model := &captureModel{}
+	plan := DefaultPlan()
+	plan.RiskGating = false
+	engine := &Engine{
+		Analyzer: &Analyzer{
+			Models: func() (Model, error) { return model, nil },
+			Config: DefaultAnalyzerConfig(),
+		},
+		Plan: plan,
+	}
+	result, err := engine.AnalyzeSessionCarry(context.Background(), "org", "s1", "e2", events, "interval", prior)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.PassMode != "full" {
+		t.Fatalf("pass mode = %q, want full", result.PassMode)
+	}
+	if hasStringValue(result.Coverage.Missing, "user_prompt") {
+		t.Fatalf("carried goal mistaken for absent prompt: %+v", result.Coverage)
+	}
+	if got := result.Coverage.Fields["user_prompt"]; got != "prior_state" {
+		t.Fatalf("user_prompt field = %q, want prior_state", got)
+	}
+	if !strings.Contains(model.input, "总结构建日志") {
+		t.Fatal("model packet is missing the carried goal")
+	}
+	if len(result.State.Goals) == 0 {
+		t.Fatal("full pass must carry the goal into the persisted state")
+	}
+}
+
 func TestHookLifecycleEventsAreNotCoverageGaps(t *testing.T) {
 	for _, name := range []string{"SessionStart", "SessionEnd", "ConfigChange", "Notification", "PreCompact", "env.get"} {
 		facts, reason := ExtractFact("s1", storedEvent("lc", name, `{"source":"startup","cwd":"/tmp"}`))
