@@ -1,5 +1,6 @@
 import { getIntl, useIntl } from '@umijs/max';
 import { Alert, Descriptions, Flex, Space, Tag, Typography } from 'antd';
+import type { ReactNode } from 'react';
 import type { RuntimeJudgment } from '@/services/axivow/judgments';
 import { judgmentTriggerKindLabel } from '@/services/axivow/judgments';
 import { coverageStateColor, coverageStateLabel } from './judgment-ui';
@@ -58,6 +59,11 @@ export type CoverageView = {
   pass?: string;
   passMode?: string;
   deltaEvents?: number;
+  /** coverage-3 是否实际执行了分析；未执行不是覆盖缺口，而是另一种状态。 */
+  analyzed?: boolean;
+  skippedGate: boolean;
+  skippedSampling: boolean;
+  error?: string;
   budgetRoute: string[];
   trigger?: string;
   selected?: unknown;
@@ -94,8 +100,20 @@ export function coverageView(judgment: RuntimeJudgment): CoverageView {
     ...strings(nested.truncation_reasons),
     ...strings(raw.truncation_reasons),
   ]);
-  const modelMissing =
+  const modelMissingAll =
     judgment.missing_context ?? strings(raw.model_missing_context);
+  // coverage-3 的 missing_context 同时包含平台覆盖缺口与模型自报缺口；面板已
+  // 单独展示平台缺口，这里只保留模型额外报告的项，避免把平台缺口标成“模型自报”。
+  const platformGaps = new Set([...missing, ...truncationReasons]);
+  const modelMissing =
+    textOf(raw.schema_version) === 'coverage-3'
+      ? modelMissingAll.filter((item) => !platformGaps.has(item))
+      : modelMissingAll;
+  const visibilityRaw = record(raw.content_visibility);
+  const nestedFields = record(nested.fields);
+  const visibility = Object.keys(visibilityRaw).length
+    ? visibilityRaw
+    : nestedFields;
 
   return {
     reported: Object.keys(raw).length > 0,
@@ -111,13 +129,17 @@ export function coverageView(judgment: RuntimeJudgment): CoverageView {
     pass: textOf(raw.pass),
     passMode: textOf(raw.pass_mode),
     deltaEvents: numberOf(raw.delta_events),
+    analyzed: typeof raw.analyzed === 'boolean' ? raw.analyzed : undefined,
+    skippedGate: raw.skipped_gate === true,
+    skippedSampling: raw.skipped_sampling === true,
+    error: textOf(raw.error),
     budgetRoute: strings(raw.budget_route),
     trigger: textOf(raw.trigger),
     selected: raw.events_selected ?? raw.event_window,
     total: raw.events_total,
     uncovered: raw.events_uncovered,
     promptHistory: record(raw.prompt_history),
-    visibility: record(raw.content_visibility),
+    visibility,
     facts: numberOf(raw.facts),
     graphNodes: numberOf(raw.graph_nodes),
     graphEdges: numberOf(raw.graph_edges),
@@ -130,6 +152,72 @@ function triggerText(trigger?: string): string {
   return trigger
     ? judgmentTriggerKindLabel(trigger)
     : msg('coverage.notReported', '未上报');
+}
+
+function scopeText(scope?: string): string {
+  if (scope === 'semantic_facts')
+    return msg('coverage.scopeSemanticFacts', '语义事实覆盖');
+  return scope ?? msg('coverage.notReported', '未上报');
+}
+
+function passModeLabel(mode?: string): string | undefined {
+  switch (mode) {
+    case 'incremental':
+      return msg('coverage.passModeIncremental', '增量分析');
+    case 'full':
+      return msg('coverage.passModeFull', '全量分析');
+    default:
+      return mode;
+  }
+}
+
+/**
+ * coverage-3 只在增量/全量区分存在时才写 pass_mode；同步路径同样是一次
+ * 全量分析，缺失时按“全量分析”展示，而不是“未上报”。未执行分析是独立状态。
+ */
+function passModeText(view: CoverageView): string | undefined {
+  const mode = passModeLabel(view.passMode);
+  if (mode)
+    return view.deltaEvents !== undefined
+      ? `${mode}（${msg('coverage.deltaEvents', '增量事件 {count}', { count: view.deltaEvents })}）`
+      : mode;
+  if (view.version === 'coverage-3') {
+    if (view.analyzed === false) return msg('coverage.notAnalyzed', '未执行');
+    return msg('coverage.passModeFull', '全量分析');
+  }
+  return undefined;
+}
+
+function analysisTags(view: CoverageView): ReactNode[] {
+  const tags: ReactNode[] = [];
+  if (view.analyzed !== undefined) {
+    tags.push(
+      <Tag key="analyzed" color={view.analyzed ? 'green' : 'default'}>
+        {view.analyzed
+          ? msg('coverage.analyzed', '已分析')
+          : msg('coverage.notAnalyzed', '未执行')}
+      </Tag>,
+    );
+  }
+  if (view.skippedGate)
+    tags.push(
+      <Tag key="gate" color="orange">
+        {msg('coverage.skippedGate', '风险门控跳过')}
+      </Tag>,
+    );
+  if (view.skippedSampling)
+    tags.push(
+      <Tag key="sampling" color="orange">
+        {msg('coverage.skippedSampling', '采样跳过')}
+      </Tag>,
+    );
+  if (view.error)
+    tags.push(
+      <Tag key="error" color="red">
+        {msg('coverage.analysisError', '错误：{code}', { code: view.error })}
+      </Tag>,
+    );
+  return tags;
 }
 
 function detectionScale(view: CoverageView): string {
@@ -323,14 +411,14 @@ export function CoverageSummary({
             { trigger: triggerText(view.trigger) },
           )}
         </Tag>
-        {view.passMode ? (
-          <Tag color={view.passMode === 'incremental' ? 'geekblue' : 'default'}>
+        {passModeText(view) ? (
+          <Tag>
             {intl.formatMessage(
               {
                 id: 'pages.runtime.alerts.coverage.passModeTag',
                 defaultMessage: '分析模式：{mode}',
               },
-              { mode: view.passMode },
+              { mode: passModeText(view) },
             )}
           </Tag>
         ) : null}
@@ -433,7 +521,7 @@ export default function CoveragePanel({
               id: 'pages.runtime.alerts.coverage.scope',
               defaultMessage: '覆盖范围',
             }),
-            children: view.scope ?? notReported,
+            children: scopeText(view.scope),
           },
           {
             key: 'version',
@@ -448,48 +536,74 @@ export default function CoveragePanel({
                 defaultMessage: '旧格式',
               }),
           },
-          {
-            key: 'events',
-            label: intl.formatMessage({
-              id: 'pages.runtime.alerts.coverage.events',
-              defaultMessage: '事件覆盖',
-            }),
-            children:
-              view.selected !== undefined || view.total !== undefined
-                ? intl.formatMessage(
-                    {
-                      id: 'pages.runtime.alerts.coverage.eventsValue',
-                      defaultMessage:
-                        '{selected} / {total}，未覆盖 {uncovered}',
-                    },
-                    {
-                      selected: valueText(view.selected),
-                      total: valueText(view.total),
-                      uncovered: valueText(view.uncovered),
-                    },
-                  )
-                : notReported,
-          },
-          {
-            key: 'prompt',
-            label: intl.formatMessage({
-              id: 'pages.runtime.alerts.coverage.promptHistory',
-              defaultMessage: '提示词历史',
-            }),
-            children:
-              view.promptHistory.included !== undefined
-                ? intl.formatMessage(
-                    {
-                      id: 'pages.runtime.alerts.coverage.promptHistoryValue',
-                      defaultMessage: '包含 {included}，省略 {omitted}',
-                    },
-                    {
-                      included: String(view.promptHistory.included),
-                      omitted: String(view.promptHistory.omitted ?? 0),
-                    },
-                  )
-                : notReported,
-          },
+          // coverage-3 使用事实级覆盖，没有 events_selected/total；按旧字段
+          // 展示“未上报”会让人误以为数据缺失。
+          ...(view.version === 'coverage-3' &&
+          view.selected === undefined &&
+          view.total === undefined
+            ? []
+            : [
+                {
+                  key: 'events',
+                  label: intl.formatMessage({
+                    id: 'pages.runtime.alerts.coverage.events',
+                    defaultMessage: '事件覆盖',
+                  }),
+                  children:
+                    view.selected !== undefined || view.total !== undefined
+                      ? intl.formatMessage(
+                          {
+                            id: 'pages.runtime.alerts.coverage.eventsValue',
+                            defaultMessage:
+                              '{selected} / {total}，未覆盖 {uncovered}',
+                          },
+                          {
+                            selected: valueText(view.selected),
+                            total: valueText(view.total),
+                            uncovered: valueText(view.uncovered),
+                          },
+                        )
+                      : notReported,
+                },
+              ]),
+          // 提示词历史是 coverage-2 字段；语义事实覆盖用“来源缺失”表达。
+          ...(view.version === 'coverage-3' &&
+          view.promptHistory.included === undefined
+            ? []
+            : [
+                {
+                  key: 'prompt',
+                  label: intl.formatMessage({
+                    id: 'pages.runtime.alerts.coverage.promptHistory',
+                    defaultMessage: '提示词历史',
+                  }),
+                  children:
+                    view.promptHistory.included !== undefined
+                      ? intl.formatMessage(
+                          {
+                            id: 'pages.runtime.alerts.coverage.promptHistoryValue',
+                            defaultMessage: '包含 {included}，省略 {omitted}',
+                          },
+                          {
+                            included: String(view.promptHistory.included),
+                            omitted: String(view.promptHistory.omitted ?? 0),
+                          },
+                        )
+                      : notReported,
+                },
+              ]),
+          ...(view.version !== 'coverage-3'
+            ? []
+            : [
+                {
+                  key: 'analysis',
+                  label: intl.formatMessage({
+                    id: 'pages.runtime.alerts.coverage.analysisState',
+                    defaultMessage: '分析状态',
+                  }),
+                  children: <Space wrap>{analysisTags(view)}</Space>,
+                },
+              ]),
           {
             key: 'truncated',
             label: intl.formatMessage({
@@ -522,17 +636,7 @@ export default function CoveragePanel({
               id: 'pages.runtime.alerts.coverage.passMode',
               defaultMessage: '分析模式',
             }),
-            children: view.passMode
-              ? view.deltaEvents !== undefined
-                ? intl.formatMessage(
-                    {
-                      id: 'pages.runtime.alerts.coverage.passModeDelta',
-                      defaultMessage: '{mode}（增量事件 {count}）',
-                    },
-                    { mode: view.passMode, count: view.deltaEvents },
-                  )
-                : view.passMode
-              : notReported,
+            children: passModeText(view) ?? notReported,
           },
           {
             key: 'budgetRoute',
