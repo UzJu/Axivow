@@ -124,6 +124,27 @@ FROM policy_revisions WHERE organization_id = $1 AND policy_id = $2 AND revision
 	return r, err
 }
 
+// PublishedRevision returns the newest published revision of one policy.
+func (s *Store) PublishedRevision(ctx context.Context, orgID, policyID string) (policy.Revision, bool, error) {
+	var r policy.Revision
+	err := s.pool.QueryRow(ctx, `
+SELECT id, organization_id, policy_id, revision, policy_yaml, hash, status, created_at
+FROM policy_revisions
+WHERE organization_id = $1 AND policy_id = $2
+  AND status IN ('observe_published', 'block_published')
+ORDER BY created_at DESC, revision DESC
+LIMIT 1`, orgID, policyID).Scan(
+		&r.ID, &r.OrganizationID, &r.PolicyID, &r.Revision,
+		&r.PolicyYAML, &r.Hash, &r.Status, &r.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return policy.Revision{}, false, nil
+	}
+	if err != nil {
+		return policy.Revision{}, false, err
+	}
+	return r, true, nil
+}
+
 func (s *Store) PublishRevision(ctx context.Context, orgID, policyID string, revision int, mode policy.Mode) (policy.Policy, error) {
 	status := policy.StatusObservePublished
 	if mode == policy.ModeBlock {

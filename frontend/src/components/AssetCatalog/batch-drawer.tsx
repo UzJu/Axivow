@@ -1,4 +1,4 @@
-import { Link } from '@umijs/max';
+import { getIntl, Link, useIntl } from '@umijs/max';
 import { Alert, Button, Drawer, Radio, Space, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import type { Readiness } from '@/services/axivow/assessments';
@@ -23,15 +23,43 @@ type Outcome = BatchTarget & {
   message?: string;
 };
 
-const STATUS_META = {
-  created: { color: 'green', label: '已创建' },
-  skipped: { color: 'orange', label: '已跳过' },
-  failed: { color: 'red', label: '失败' },
+const STATUS_COLOR = {
+  created: 'green',
+  skipped: 'orange',
+  failed: 'red',
 } as const;
+
+function statusLabel(status: Outcome['status']) {
+  const intl = getIntl();
+  switch (status) {
+    case 'created':
+      return intl.formatMessage({
+        id: 'component.assetCatalog.batch.created',
+        defaultMessage: '已创建',
+      });
+    case 'skipped':
+      return intl.formatMessage({
+        id: 'component.assetCatalog.batch.statusSkipped',
+        defaultMessage: '已跳过',
+      });
+    default:
+      return intl.formatMessage({
+        id: 'component.assetCatalog.batch.statusFailed',
+        defaultMessage: '失败',
+      });
+  }
+}
 
 const errorMessage = (error: unknown) => {
   const candidate = error as { data?: { message?: string }; message?: string };
-  return candidate?.data?.message || candidate?.message || '操作失败，请重试';
+  return (
+    candidate?.data?.message ||
+    candidate?.message ||
+    getIntl().formatMessage({
+      id: 'component.assetCatalog.batch.operationFailed',
+      defaultMessage: '操作失败，请重试',
+    })
+  );
 };
 
 // 有界并发，避免一次选中大量 Skill 时同时压满 Backend。
@@ -65,6 +93,7 @@ export default function BatchAssessmentDrawer({
   onClose: () => void;
   onFinished: (summary: BatchSummary) => void;
 }) {
+  const intl = useIntl();
   const [readiness, setReadiness] = useState<Readiness>();
   const [checking, setChecking] = useState(false);
   const [mode, setMode] = useState<Mode>('static');
@@ -88,7 +117,12 @@ export default function BatchAssessmentDrawer({
         if (!active) return;
         setReadiness(undefined);
         setMode('static');
-        setError('无法检查模型状态，本次仅使用规则检查');
+        setError(
+          getIntl().formatMessage({
+            id: 'component.assetCatalog.batch.readinessFailed',
+            defaultMessage: '无法检查模型状态，本次仅使用规则检查',
+          }),
+        );
       })
       .finally(() => {
         if (active) setChecking(false);
@@ -116,7 +150,10 @@ export default function BatchAssessmentDrawer({
             results.push({
               ...target,
               status: 'skipped',
-              message: '没有内容已就绪的版本',
+              message: intl.formatMessage({
+                id: 'component.assetCatalog.batch.noReadyVersion',
+                defaultMessage: '没有内容已就绪的版本',
+              }),
             });
             return;
           }
@@ -163,7 +200,10 @@ export default function BatchAssessmentDrawer({
   return (
     <Drawer
       open={open}
-      title="批量检测"
+      title={intl.formatMessage({
+        id: 'component.assetCatalog.batch.title',
+        defaultMessage: '批量检测',
+      })}
       onClose={() => !busy && onClose()}
       size={540}
       destroyOnHidden
@@ -171,7 +211,15 @@ export default function BatchAssessmentDrawer({
       footer={
         <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
           <Button onClick={onClose} disabled={busy}>
-            {done ? '关闭' : '取消'}
+            {done
+              ? intl.formatMessage({
+                  id: 'component.assetCatalog.batch.close',
+                  defaultMessage: '关闭',
+                })
+              : intl.formatMessage({
+                  id: 'component.assetCatalog.batch.cancel',
+                  defaultMessage: '取消',
+                })}
           </Button>
           {!done && (
             <Button
@@ -180,16 +228,27 @@ export default function BatchAssessmentDrawer({
               disabled={checking || !targets.length}
               onClick={() => void start()}
             >
-              创建 {targets.length} 个检测任务
+              {intl.formatMessage(
+                {
+                  id: 'component.assetCatalog.batch.createTasks',
+                  defaultMessage: '创建 {count} 个检测任务',
+                },
+                { count: targets.length },
+              )}
             </Button>
           )}
         </Space>
       }
     >
       <Typography.Paragraph type="secondary">
-        将为选中的 {targets.length} 个 Skill
-        各创建一条检测任务，使用各自最新可检测的内容版本；内容尚未就绪的 Skill
-        会自动跳过。
+        {intl.formatMessage(
+          {
+            id: 'component.assetCatalog.batch.description',
+            defaultMessage:
+              '将为选中的 {count} 个 Skill 各创建一条检测任务，使用各自最新可检测的内容版本；内容尚未就绪的 Skill 会自动跳过。',
+          },
+          { count: targets.length },
+        )}
       </Typography.Paragraph>
       {error && (
         <Alert
@@ -204,9 +263,28 @@ export default function BatchAssessmentDrawer({
           <Alert
             type={problems.length ? 'warning' : 'success'}
             showIcon
-            title={`成功创建 ${createdCount} 个检测任务`}
-            description={`跳过 ${skippedCount} 个，失败 ${failedCount} 个`}
-            action={<Link to="/detection/skills">查看检测任务</Link>}
+            title={intl.formatMessage(
+              {
+                id: 'component.assetCatalog.batch.createdTitle',
+                defaultMessage: '成功创建 {count} 个检测任务',
+              },
+              { count: createdCount },
+            )}
+            description={intl.formatMessage(
+              {
+                id: 'component.assetCatalog.batch.outcomeDescription',
+                defaultMessage: '跳过 {skipped} 个，失败 {failed} 个',
+              },
+              { skipped: skippedCount, failed: failedCount },
+            )}
+            action={
+              <Link to="/detection/skills">
+                {intl.formatMessage({
+                  id: 'component.assetCatalog.batch.viewTasks',
+                  defaultMessage: '查看检测任务',
+                })}
+              </Link>
+            }
             style={{ marginBottom: 16 }}
           />
           {problems.length > 0 && (
@@ -215,8 +293,8 @@ export default function BatchAssessmentDrawer({
                 <div key={item.id}>
                   <Space size={8}>
                     <span>{item.name}</span>
-                    <Tag color={STATUS_META[item.status].color}>
-                      {STATUS_META[item.status].label}
+                    <Tag color={STATUS_COLOR[item.status]}>
+                      {statusLabel(item.status)}
                     </Tag>
                   </Space>
                   {item.message && (
@@ -233,7 +311,12 @@ export default function BatchAssessmentDrawer({
         </>
       ) : (
         <>
-          <Typography.Text strong>检测方式</Typography.Text>
+          <Typography.Text strong>
+            {intl.formatMessage({
+              id: 'component.assetCatalog.batch.mode',
+              defaultMessage: '检测方式',
+            })}
+          </Typography.Text>
           <Radio.Group
             value={mode}
             disabled={busy || checking}
@@ -242,18 +325,44 @@ export default function BatchAssessmentDrawer({
           >
             <Space orientation="vertical" size={12}>
               <Radio value="static">
-                规则检查：危险命令、凭据、敏感路径与指令模式，结果确定且可复现
+                {intl.formatMessage({
+                  id: 'component.assetCatalog.batch.modeStatic',
+                  defaultMessage:
+                    '规则检查：危险命令、凭据、敏感路径与指令模式，结果确定且可复现',
+                })}
               </Radio>
               <Radio value="ai" disabled={!models.length}>
-                规则 + AI 分析：
                 {models.length
-                  ? `补充语义风险判断，使用 ${models.find((item) => item.id === modelProfile)?.name || '默认模型'}`
-                  : '暂无可用模型'}
+                  ? intl.formatMessage(
+                      {
+                        id: 'component.assetCatalog.batch.modeAi',
+                        defaultMessage:
+                          '规则 + AI 分析：补充语义风险判断，使用 {model}',
+                      },
+                      {
+                        model:
+                          models.find((item) => item.id === modelProfile)
+                            ?.name ||
+                          intl.formatMessage({
+                            id: 'component.assetCatalog.batch.defaultModel',
+                            defaultMessage: '默认模型',
+                          }),
+                      },
+                    )
+                  : intl.formatMessage({
+                      id: 'component.assetCatalog.batch.modeAiUnavailable',
+                      defaultMessage:
+                        '规则 + AI 分析：暂无可用模型',
+                    })}
               </Radio>
             </Space>
           </Radio.Group>
           <Typography.Paragraph type="secondary" style={{ marginTop: 16 }}>
-            任务提交后在后台执行，可关闭此窗口，稍后在检测任务列表查看结果。
+            {intl.formatMessage({
+              id: 'component.assetCatalog.batch.backgroundNote',
+              defaultMessage:
+                '任务提交后在后台执行，可关闭此窗口，稍后在检测任务列表查看结果。',
+            })}
           </Typography.Paragraph>
         </>
       )}

@@ -1,4 +1,5 @@
 import { FileSearchOutlined } from '@ant-design/icons';
+import { getIntl, useIntl } from '@umijs/max';
 import {
   Alert,
   Button,
@@ -27,7 +28,7 @@ import FindingTraceCanvas from './finding-trace';
 import {
   categoryName,
   detectorName,
-  EXAMPLE_CONTEXT_HINT,
+  exampleContextHint,
   exampleContextLabel,
   type EvidenceView,
   findingStateLabels,
@@ -37,7 +38,7 @@ import {
   severityColors,
   severityLabels,
 } from './presentation';
-import styles from './style.less';
+import styles from './style.module.less';
 import TriageForm from './triage-form';
 
 const SEVERITY_RANK = ['critical', 'high', 'medium', 'low', 'info'];
@@ -49,16 +50,21 @@ const SEVERITY_TINT: Record<string, string> = {
   info: 'rgba(152, 162, 179, 0.12)',
 };
 const SEVERITY_EDGE: Record<string, string> = {
-  critical: '#b42318',
-  high: '#f04438',
-  medium: '#f79009',
-  low: '#2e90fa',
-  info: '#98a2b3',
+  critical: 'var(--ant-color-error-text, #b42318)',
+  high: 'var(--ant-color-error, #f04438)',
+  medium: 'var(--ant-color-warning, #f79009)',
+  low: 'var(--ant-color-info, #2e90fa)',
+  info: 'var(--ant-color-text-tertiary, #98a2b3)',
 };
 const MAX_RENDERED_LINES = 1200;
 
 type TraceStatus = 'idle' | 'loading' | 'ready' | 'empty' | 'error';
-const TRACE_EMPTY_HINT = '暂无可展示的链路：该 finding 没有可用的证据或 AST 路径';
+function traceEmptyHint() {
+  return getIntl().formatMessage({
+    id: 'pages.skills.detail.traceEmptyHint',
+    defaultMessage: '暂无可展示的链路：该 finding 没有可用的证据或 AST 路径',
+  });
+}
 
 function findingSeverity(finding: Finding) {
   return SEVERITY_RANK.indexOf(finding.severity);
@@ -110,6 +116,7 @@ function EvidenceViewer({
   /** 数据流节点联动到的行；为空时保持 finding 所在行为焦点。 */
   focusLine?: number;
 }) {
+  const intl = useIntl();
   const scrollRef = useRef<HTMLDivElement>(null);
   const activeRef = useRef<HTMLDivElement>(null);
   const focusRef = useRef<HTMLDivElement>(null);
@@ -133,11 +140,17 @@ function EvidenceViewer({
       <Alert
         type="warning"
         showIcon
-        title="无法读取 Skill 文件内容"
+        title={intl.formatMessage({
+          id: 'pages.skills.detail.fileContentLoadFailed',
+          defaultMessage: '无法读取 Skill 文件内容',
+        })}
         description={error}
         action={
           <Button size="small" onClick={onRetry}>
-            重试
+            {intl.formatMessage({
+              id: 'pages.skills.detail.retry',
+              defaultMessage: '重试',
+            })}
           </Button>
         }
       />
@@ -148,15 +161,28 @@ function EvidenceViewer({
       <Alert
         type="warning"
         showIcon
-        title="该文件不在内容预览中"
-        description="文件可能为二进制、已被截断，或当前账号没有读取 Skill 内容的权限。"
+        title={intl.formatMessage({
+          id: 'pages.skills.detail.fileNotInPreview',
+          defaultMessage: '该文件不在内容预览中',
+        })}
+        description={intl.formatMessage({
+          id: 'pages.skills.detail.fileNotInPreviewDescription',
+          defaultMessage:
+            '文件可能为二进制、已被截断，或当前账号没有读取 Skill 内容的权限。',
+        })}
       />
     );
   }
   if (file.binary || typeof file.content !== 'string') {
     return (
       <Typography.Paragraph type="secondary">
-        二进制文件不展示内容：{file.path} · {file.size} 字节
+        {intl.formatMessage(
+          {
+            id: 'pages.skills.detail.binaryNoContent',
+            defaultMessage: '二进制文件不展示内容：{path} · {size} 字节',
+          },
+          { path: file.path, size: file.size },
+        )}
       </Typography.Paragraph>
     );
   }
@@ -192,32 +218,84 @@ function EvidenceViewer({
       <div className={styles.codeFileBar}>
         <span className={styles.codeFileName}>{file.path}</span>
         <span className={styles.codeFileMeta}>
-          本文件 {fileFindings.length} 处风险
+          {intl.formatMessage(
+            {
+              id: 'pages.skills.detail.fileRiskCount',
+              defaultMessage: '本文件 {count} 处风险',
+            },
+            { count: fileFindings.length },
+          )}
           {highest
-            ? ` · 最高${severityLabels[highest.severity] ?? highest.severity}`
+            ? intl.formatMessage(
+                {
+                  id: 'pages.skills.detail.highestSeverity',
+                  defaultMessage: ' · 最高{level}',
+                },
+                {
+                  level:
+                    severityLabels[highest.severity] ?? highest.severity,
+                },
+              )
             : ''}
-          {file.truncated ? ' · 预览已截断' : ''}
+          {file.truncated
+            ? intl.formatMessage({
+                id: 'pages.skills.detail.previewTruncated',
+                defaultMessage: ' · 预览已截断',
+              })
+            : ''}
         </span>
       </div>
       <div className={styles.codeToolbar}>
-        <span className={styles.codeViewLabel}>视图</span>
+        <span className={styles.codeViewLabel}>
+          {intl.formatMessage({
+            id: 'pages.skills.detail.view',
+            defaultMessage: '视图',
+          })}
+        </span>
         <Segmented
           size="small"
           value={view}
           onChange={(value) => setView(value as EvidenceView)}
           options={[
-            { value: 'raw', label: '原文' },
+            {
+              value: 'raw',
+              label: intl.formatMessage({
+                id: 'pages.skills.detail.viewRaw',
+                defaultMessage: '原文',
+              }),
+            },
             { value: 'nfkc', label: 'NFKC' },
-            { value: 'dehidden', label: '去隐藏字符' },
+            {
+              value: 'dehidden',
+              label: intl.formatMessage({
+                id: 'pages.skills.detail.viewDehidden',
+                defaultMessage: '去隐藏字符',
+              }),
+            },
           ]}
         />
         <span className={styles.sectionHint}>
-          {view === 'raw' ? '按原文行列高亮' : '归一化视图，列号按原行'}
+          {view === 'raw'
+            ? intl.formatMessage({
+                id: 'pages.skills.detail.viewRawHint',
+                defaultMessage: '按原文行列高亮',
+              })
+            : intl.formatMessage({
+                id: 'pages.skills.detail.viewNormalizedHint',
+                defaultMessage: '归一化视图，列号按原行',
+              })}
         </span>
       </div>
       {lines.length > MAX_RENDERED_LINES && (
         <p className={styles.codeNotice}>
-          文件较大，仅显示第 {from}–{to} 行（共 {lines.length} 行）。
+          {intl.formatMessage(
+            {
+              id: 'pages.skills.detail.renderRange',
+              defaultMessage:
+                '文件较大，仅显示第 {from}–{to} 行（共 {total} 行）。',
+            },
+            { from, to, total: lines.length },
+          )}
         </p>
       )}
       <div className={styles.codeScroll} ref={scrollRef}>
@@ -261,12 +339,13 @@ function EvidenceViewer({
                         : focused
                           ? 'var(--ant-color-primary-bg, #f0f3ff)'
                           : 'var(--ant-color-fill-quaternary)',
-                      boxShadow: `inset 3px 0 0 ${focused ? '#3158d9' : tone}`,
+                      boxShadow: `inset 3px 0 0 ${focused ? 'var(--ant-color-primary, #3158d9)' : tone}`,
                     }
                   : focused
                     ? {
                         background: 'var(--ant-color-primary-bg, #f0f3ff)',
-                        boxShadow: 'inset 3px 0 0 #3158d9',
+                        boxShadow:
+                          'inset 3px 0 0 var(--ant-color-primary, #3158d9)',
                       }
                     : undefined
               }
@@ -286,7 +365,13 @@ function EvidenceViewer({
               {lineMarks && (
                 <span className={styles.codeLineMark}>
                   {lineMarks.length > 1
-                    ? `${lineMarks.length} 项`
+                    ? intl.formatMessage(
+                        {
+                          id: 'pages.skills.detail.lineFindingCount',
+                          defaultMessage: '{count} 项',
+                        },
+                        { count: lineMarks.length },
+                      )
                     : (severityLabels[lineMarks[0].severity] ??
                       lineMarks[0].severity)}
                 </span>
@@ -318,6 +403,7 @@ export default function FindingsPanel({
   focusFinding?: Finding;
   onFocusHandled?: () => void;
 }) {
+  const intl = useIntl();
   const [severity, setSeverity] = useState('all');
   const [stateFilter, setStateFilter] = useState('all');
   const [query, setQuery] = useState('');
@@ -347,12 +433,22 @@ export default function FindingsPanel({
     try {
       const data = await getSkillContentPreview(assetId, contentHash);
       if (contentHash && data.sha256 !== contentHash) {
-        throw new Error('Skill 内容版本与风险证据不一致，已停止展示');
+        throw new Error(
+          getIntl().formatMessage({
+            id: 'pages.skills.detail.contentHashMismatch',
+            defaultMessage: 'Skill 内容版本与风险证据不一致，已停止展示',
+          }),
+        );
       }
       setPreview(data);
     } catch (error) {
       setPreviewError(
-        error instanceof Error ? error.message : 'Skill 内容加载失败',
+        error instanceof Error
+          ? error.message
+          : getIntl().formatMessage({
+              id: 'pages.skills.detail.contentLoadFailed',
+              defaultMessage: 'Skill 内容加载失败',
+            }),
       );
     } finally {
       setPreviewLoading(false);
@@ -403,7 +499,12 @@ export default function FindingsPanel({
         }
         setTrace(undefined);
         setTraceError(
-          error instanceof Error ? error.message : '数据流加载失败',
+          error instanceof Error
+            ? error.message
+            : getIntl().formatMessage({
+                id: 'pages.skills.detail.traceLoadFailed',
+                defaultMessage: '数据流加载失败',
+              }),
         );
         setTraceStatus('error');
       });
@@ -450,31 +551,55 @@ export default function FindingsPanel({
       <section className={styles.panel}>
         <div className={styles.panelHead}>
           <h2>
-            风险发现{' '}
+            {intl.formatMessage({
+              id: 'pages.skills.detail.findingsTitle',
+              defaultMessage: '风险发现',
+            })}{' '}
             <span style={{ fontWeight: 400 }}>· {riskCount}</span>
             {coverageCount > 0 && (
               <span style={{ fontWeight: 400, marginLeft: 8 }}>
-                · {coverageCount} 个覆盖缺口
+                {intl.formatMessage(
+                  {
+                    id: 'pages.skills.detail.coverageGapCount',
+                    defaultMessage: '· {count} 个覆盖缺口',
+                  },
+                  { count: coverageCount },
+                )}
               </span>
             )}
           </h2>
         </div>
         <div className={styles.toolbar}>
           <Input.Search
-            aria-label="搜索风险"
-            placeholder="搜索风险或文件路径"
+            aria-label={intl.formatMessage({
+              id: 'pages.skills.detail.searchFindings',
+              defaultMessage: '搜索风险',
+            })}
+            placeholder={intl.formatMessage({
+              id: 'pages.skills.detail.searchFindingsPlaceholder',
+              defaultMessage: '搜索风险或文件路径',
+            })}
             allowClear
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             style={{ maxWidth: 300 }}
           />
           <Select
-            aria-label="按严重度筛选"
+            aria-label={intl.formatMessage({
+              id: 'pages.skills.detail.filterBySeverity',
+              defaultMessage: '按严重度筛选',
+            })}
             value={severity}
             onChange={setSeverity}
             style={{ width: 150 }}
             options={[
-              { value: 'all', label: '全部严重度' },
+              {
+                value: 'all',
+                label: intl.formatMessage({
+                  id: 'pages.skills.detail.allSeverities',
+                  defaultMessage: '全部严重度',
+                }),
+              },
               ...Object.entries(severityLabels).map(([value, label]) => ({
                 value,
                 label,
@@ -482,12 +607,21 @@ export default function FindingsPanel({
             ]}
           />
           <Select
-            aria-label="处置状态筛选"
+            aria-label={intl.formatMessage({
+              id: 'pages.skills.detail.filterByState',
+              defaultMessage: '处置状态筛选',
+            })}
             value={stateFilter}
             onChange={setStateFilter}
             style={{ width: 150 }}
             options={[
-              { value: 'all', label: '全部处置状态' },
+              {
+                value: 'all',
+                label: intl.formatMessage({
+                  id: 'pages.skills.detail.allStates',
+                  defaultMessage: '全部处置状态',
+                }),
+              },
               ...Object.entries(findingStateLabels).map(([value, label]) => ({
                 value,
                 label,
@@ -512,19 +646,34 @@ export default function FindingsPanel({
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
                 description={
                   !hasRun
-                    ? '完成检测后，风险和证据会显示在这里'
+                    ? intl.formatMessage({
+                        id: 'pages.skills.detail.emptyNoRun',
+                        defaultMessage: '完成检测后，风险和证据会显示在这里',
+                      })
                     : !complete
-                      ? '已完成检查暂无风险发现'
+                      ? intl.formatMessage({
+                          id: 'pages.skills.detail.emptyIncomplete',
+                          defaultMessage: '已完成检查暂无风险发现',
+                        })
                       : query || severity !== 'all'
-                        ? '没有符合筛选条件的风险'
-                        : '本次检测未发现风险'
+                        ? intl.formatMessage({
+                            id: 'pages.skills.detail.emptyFiltered',
+                            defaultMessage: '没有符合筛选条件的风险',
+                          })
+                        : intl.formatMessage({
+                            id: 'pages.skills.detail.emptyNoRisk',
+                            defaultMessage: '本次检测未发现风险',
+                          })
                 }
               />
             ),
           }}
           columns={[
             {
-              title: '风险与位置',
+              title: intl.formatMessage({
+                id: 'pages.skills.detail.col.riskAndLocation',
+                defaultMessage: '风险与位置',
+              }),
               render: (_, finding) => (
                 <>
                   <Button
@@ -535,31 +684,48 @@ export default function FindingsPanel({
                     {categoryName(finding.category)}
                   </Button>
                   <span className={styles.findingPath}>
-                    {finding.file || '组件行为'}
+                    {finding.file ||
+                      intl.formatMessage({
+                        id: 'pages.skills.detail.componentBehavior',
+                        defaultMessage: '组件行为',
+                      })}
                     {finding.line ? `:${finding.line}` : ''}
                   </span>
                   {isExampleContext(finding.context) && (
                     <Tag
                       color="gold"
                       className={styles.contextTag}
-                      title={EXAMPLE_CONTEXT_HINT}
+                      title={exampleContextHint()}
                     >
-                      示例/需复核
+                      {intl.formatMessage({
+                        id: 'pages.skills.detail.exampleNeedsReview',
+                        defaultMessage: '示例/需复核',
+                      })}
                     </Tag>
                   )}
                 </>
               ),
             },
             {
-              title: '严重度',
+              title: intl.formatMessage({
+                id: 'pages.skills.detail.col.severity',
+                defaultMessage: '严重度',
+              }),
               width: 95,
               render: (_, finding) =>
                 isCoverageCategory(finding.category) ? (
                   <Tag
                     color="default"
-                    title="覆盖缺口：检测器未能完整分析此处，不代表已确认风险"
+                    title={intl.formatMessage({
+                      id: 'pages.skills.detail.coverageGapTooltip',
+                      defaultMessage:
+                        '覆盖缺口：检测器未能完整分析此处，不代表已确认风险',
+                    })}
                   >
-                    覆盖缺口
+                    {intl.formatMessage({
+                      id: 'pages.skills.detail.coverageGap',
+                      defaultMessage: '覆盖缺口',
+                    })}
                   </Tag>
                 ) : (
                   <Tag color={severityColors[finding.severity]}>
@@ -568,12 +734,18 @@ export default function FindingsPanel({
                 ),
             },
             {
-              title: '检查来源',
+              title: intl.formatMessage({
+                id: 'pages.skills.detail.col.source',
+                defaultMessage: '检查来源',
+              }),
               width: 130,
               render: (_, finding) => detectorName(finding.detector),
             },
             {
-              title: '处置状态',
+              title: intl.formatMessage({
+                id: 'pages.skills.detail.col.disposition',
+                defaultMessage: '处置状态',
+              }),
               width: 110,
               render: (_, finding) =>
                 findingStateLabels[finding.state] || finding.state,
@@ -583,7 +755,10 @@ export default function FindingsPanel({
               width: 80,
               render: (_, finding) => (
                 <Button type="link" onClick={() => setSelected(finding)}>
-                  详情
+                  {intl.formatMessage({
+                    id: 'pages.skills.detail.details',
+                    defaultMessage: '详情',
+                  })}
                 </Button>
               ),
             },
@@ -592,7 +767,10 @@ export default function FindingsPanel({
       </section>
       <Drawer
         open={Boolean(selected)}
-        title="风险详情"
+        title={intl.formatMessage({
+          id: 'pages.skills.detail.findingDetailTitle',
+          defaultMessage: '风险详情',
+        })}
         onClose={closeDrawer}
         size={760}
       >
@@ -601,7 +779,12 @@ export default function FindingsPanel({
             <div className={styles.evidenceHeader}>
               <div className={styles.evidenceTags}>
                 {isCoverageCategory(selected.category) ? (
-                  <Tag color="default">覆盖缺口</Tag>
+                  <Tag color="default">
+                    {intl.formatMessage({
+                      id: 'pages.skills.detail.coverageGap',
+                      defaultMessage: '覆盖缺口',
+                    })}
+                  </Tag>
                 ) : (
                   <Tag color={severityColors[selected.severity]}>
                     {severityLabels[selected.severity]}
@@ -609,7 +792,12 @@ export default function FindingsPanel({
                 )}
                 <Tag>{detectorName(selected.detector)}</Tag>
                 {isExampleContext(selected.context) && (
-                  <Tag color="gold">示例/需复核</Tag>
+                  <Tag color="gold">
+                    {intl.formatMessage({
+                      id: 'pages.skills.detail.exampleNeedsReview',
+                      defaultMessage: '示例/需复核',
+                    })}
+                  </Tag>
                 )}
                 <Tag color="default">
                   {findingStateLabels[selected.state] || selected.state}
@@ -619,15 +807,36 @@ export default function FindingsPanel({
                 {categoryName(selected.category)}
               </h2>
               <p className={styles.evidenceLocation}>
-                <FileSearchOutlined /> {selected.file || '组件行为'}
-                {selected.line ? ` · 第 ${selected.line} 行` : ''}
+                <FileSearchOutlined />{' '}
+                {selected.file ||
+                  intl.formatMessage({
+                    id: 'pages.skills.detail.componentBehavior',
+                    defaultMessage: '组件行为',
+                  })}
+                {selected.line
+                  ? intl.formatMessage(
+                      {
+                        id: 'pages.skills.detail.lineNumber',
+                        defaultMessage: ' · 第 {line} 行',
+                      },
+                      { line: selected.line },
+                    )
+                  : ''}
                 {selected.column_start
-                  ? ` · 第 ${selected.column_start}${
-                      selected.column_end &&
-                      selected.column_end !== selected.column_start
-                        ? `–${selected.column_end}`
-                        : ''
-                    } 列`
+                  ? intl.formatMessage(
+                      {
+                        id: 'pages.skills.detail.columnRange',
+                        defaultMessage: ' · 第 {start}{end} 列',
+                      },
+                      {
+                        start: selected.column_start,
+                        end:
+                          selected.column_end &&
+                          selected.column_end !== selected.column_start
+                            ? `–${selected.column_end}`
+                            : '',
+                      },
+                    )
                   : ''}
               </p>
             </div>
@@ -636,8 +845,15 @@ export default function FindingsPanel({
               <Alert
                 type="warning"
                 showIcon
-                title="这是覆盖缺口，不是已确认风险"
-                description="检测器未能完整分析这里的文件或位置（例如语法解析失败、文件超限），该结果表示检查不完整，请人工复核。"
+                title={intl.formatMessage({
+                  id: 'pages.skills.detail.coverageGapAlertTitle',
+                  defaultMessage: '这是覆盖缺口，不是已确认风险',
+                })}
+                description={intl.formatMessage({
+                  id: 'pages.skills.detail.coverageGapAlertDescription',
+                  defaultMessage:
+                    '检测器未能完整分析这里的文件或位置（例如语法解析失败、文件超限），该结果表示检查不完整，请人工复核。',
+                })}
               />
             )}
 
@@ -645,39 +861,87 @@ export default function FindingsPanel({
               <Alert
                 type="warning"
                 showIcon
-                title={`${exampleContextLabel(selected.context)}，需人工确认`}
-                description={`${EXAMPLE_CONTEXT_HINT}该命中严重度已按规则降一级，但不会被自动忽略。`}
+                title={intl.formatMessage(
+                  {
+                    id: 'pages.skills.detail.exampleContextAlertTitle',
+                    defaultMessage: '{context}，需人工确认',
+                  },
+                  { context: exampleContextLabel(selected.context) },
+                )}
+                description={intl.formatMessage(
+                  {
+                    id: 'pages.skills.detail.exampleContextAlertDescription',
+                    defaultMessage:
+                      '{hint}该命中严重度已按规则降一级，但不会被自动忽略。',
+                  },
+                  { hint: exampleContextHint() },
+                )}
               />
             )}
 
             <section className={styles.evidenceSection}>
               <div className={styles.sectionHead}>
                 <h3>
-                  {selected.detector === 'ai' ? 'AI 判定依据' : '规则判定依据'}
+                  {selected.detector === 'ai'
+                    ? intl.formatMessage({
+                        id: 'pages.skills.detail.aiJudgementBasis',
+                        defaultMessage: 'AI 判定依据',
+                      })
+                    : intl.formatMessage({
+                        id: 'pages.skills.detail.ruleJudgementBasis',
+                        defaultMessage: '规则判定依据',
+                      })}
                 </h3>
                 <span className={styles.sectionHint}>
                   {selected.detector === 'ai'
-                    ? '模型给出的触发条件与影响，需结合原文复核'
-                    : '基于模式匹配，命中不等于恶意'}
+                    ? intl.formatMessage({
+                        id: 'pages.skills.detail.aiJudgementHint',
+                        defaultMessage:
+                          '模型给出的触发条件与影响，需结合原文复核',
+                      })
+                    : intl.formatMessage({
+                        id: 'pages.skills.detail.ruleJudgementHint',
+                        defaultMessage: '基于模式匹配，命中不等于恶意',
+                      })}
                 </span>
               </div>
               <dl className={styles.judgement}>
                 <div>
-                  <dt>触发条件</dt>
+                  <dt>
+                    {intl.formatMessage({
+                      id: 'pages.skills.detail.trigger',
+                      defaultMessage: '触发条件',
+                    })}
+                  </dt>
                   <dd className={styles.reasonText}>{selected.trigger || '—'}</dd>
                 </div>
                 <div>
-                  <dt>可能影响</dt>
+                  <dt>
+                    {intl.formatMessage({
+                      id: 'pages.skills.detail.impact',
+                      defaultMessage: '可能影响',
+                    })}
+                  </dt>
                   <dd className={styles.reasonText}>{selected.impact || '—'}</dd>
                 </div>
                 <div>
-                  <dt>修复建议</dt>
+                  <dt>
+                    {intl.formatMessage({
+                      id: 'pages.skills.detail.recommendation',
+                      defaultMessage: '修复建议',
+                    })}
+                  </dt>
                   <dd className={styles.reasonText}>
                     {selected.recommendation || '—'}
                   </dd>
                 </div>
                 <div>
-                  <dt>规则 ID</dt>
+                  <dt>
+                    {intl.formatMessage({
+                      id: 'pages.skills.detail.ruleId',
+                      defaultMessage: '规则 ID',
+                    })}
+                  </dt>
                   <dd>
                     {selected.rule_id ? (
                       <code>{selected.rule_id}</code>
@@ -687,7 +951,12 @@ export default function FindingsPanel({
                   </dd>
                 </div>
                 <div>
-                  <dt>命中片段</dt>
+                  <dt>
+                    {intl.formatMessage({
+                      id: 'pages.skills.detail.matchedExcerpt',
+                      defaultMessage: '命中片段',
+                    })}
+                  </dt>
                   <dd>
                     {selected.quote ? (
                       <code className={styles.evidenceQuote}>
@@ -698,17 +967,37 @@ export default function FindingsPanel({
                     )}
                     {selected.evidence_redacted && (
                       <span className={styles.redactedHint}>
-                        <Tag color="default">已脱敏</Tag>
-                        原文需授权预览，此页不展示密钥原文。
+                        <Tag color="default">
+                          {intl.formatMessage({
+                            id: 'pages.skills.detail.redacted',
+                            defaultMessage: '已脱敏',
+                          })}
+                        </Tag>
+                        {intl.formatMessage({
+                          id: 'pages.skills.detail.redactedHint',
+                          defaultMessage:
+                            '原文需授权预览，此页不展示密钥原文。',
+                        })}
                       </span>
                     )}
                   </dd>
                 </div>
                 {isExampleContext(selected.context) && (
                   <div>
-                    <dt>示例上下文</dt>
+                    <dt>
+                      {intl.formatMessage({
+                        id: 'pages.skills.detail.exampleContext',
+                        defaultMessage: '示例上下文',
+                      })}
+                    </dt>
                     <dd>
-                      {exampleContextLabel(selected.context)}（严重度已降一级）
+                      {intl.formatMessage(
+                        {
+                          id: 'pages.skills.detail.exampleContextValue',
+                          defaultMessage: '{context}（严重度已降一级）',
+                        },
+                        { context: exampleContextLabel(selected.context) },
+                      )}
                     </dd>
                   </div>
                 )}
@@ -717,9 +1006,17 @@ export default function FindingsPanel({
 
             <section className={styles.evidenceSection}>
               <div className={styles.sectionHead}>
-                <h3>证据高亮</h3>
+                <h3>
+                  {intl.formatMessage({
+                    id: 'pages.skills.detail.evidenceHighlight',
+                    defaultMessage: '证据高亮',
+                  })}
+                </h3>
                 <span className={styles.sectionHint}>
-                  同文件内的所有风险行都会标出
+                  {intl.formatMessage({
+                    id: 'pages.skills.detail.evidenceHighlightHint',
+                    defaultMessage: '同文件内的所有风险行都会标出',
+                  })}
                 </span>
               </div>
               <EvidenceViewer
@@ -751,19 +1048,42 @@ export default function FindingsPanel({
                     key: 'trace',
                     label: (
                       <span className={styles.traceSectionLabel}>
-                        {trace?.origin === 'evidence' ? '判定链路' : '数据流'}
+                        {trace?.origin === 'evidence'
+                          ? intl.formatMessage({
+                              id: 'pages.skills.detail.judgementChain',
+                              defaultMessage: '判定链路',
+                            })
+                          : intl.formatMessage({
+                              id: 'pages.skills.detail.dataFlow',
+                              defaultMessage: '数据流',
+                            })}
                         <span className={styles.sectionHint}>
                           {trace?.origin === 'evidence'
-                            ? '证据 → 判定依据 → 结论，由命中字段合成'
-                            : 'AST 来源 → 危险汇聚点路径'}
+                            ? intl.formatMessage({
+                                id: 'pages.skills.detail.judgementChainHint',
+                                defaultMessage:
+                                  '证据 → 判定依据 → 结论，由命中字段合成',
+                              })
+                            : intl.formatMessage({
+                                id: 'pages.skills.detail.dataFlowHint',
+                                defaultMessage: 'AST 来源 → 危险汇聚点路径',
+                              })}
                         </span>
                       </span>
                     ),
                     extra:
                       traceStatus === 'ready' && trace ? (
                         <Tag color="default">
-                          {trace.nodes?.length ?? 0} 节点 ·{' '}
-                          {trace.edges?.length ?? 0} 条边
+                          {intl.formatMessage(
+                            {
+                              id: 'pages.skills.detail.traceNodeEdgeCount',
+                              defaultMessage: '{nodes} 节点 · {edges} 条边',
+                            },
+                            {
+                              nodes: trace.nodes?.length ?? 0,
+                              edges: trace.edges?.length ?? 0,
+                            },
+                          )}
                         </Tag>
                       ) : undefined,
                     children:
@@ -773,19 +1093,27 @@ export default function FindingsPanel({
                         <Alert
                           type="warning"
                           showIcon
-                          title="数据流加载失败"
+                          title={intl.formatMessage({
+                            id: 'pages.skills.detail.traceLoadFailed',
+                            defaultMessage: '数据流加载失败',
+                          })}
                           description={traceError}
                           action={
                             <Button
                               size="small"
                               onClick={() => setTraceReload((n) => n + 1)}
                             >
-                              重试
+                              {intl.formatMessage({
+                                id: 'pages.skills.detail.retry',
+                                defaultMessage: '重试',
+                              })}
                             </Button>
                           }
                         />
                       ) : traceStatus === 'empty' ? (
-                        <p className={styles.traceEmpty}>{TRACE_EMPTY_HINT}</p>
+                        <p className={styles.traceEmpty}>
+                          {traceEmptyHint()}
+                        </p>
                       ) : trace ? (
                         <FindingTraceCanvas
                           trace={trace}
@@ -796,7 +1124,9 @@ export default function FindingsPanel({
                           onFocusLine={setFocusLine}
                         />
                       ) : (
-                        <p className={styles.traceEmpty}>{TRACE_EMPTY_HINT}</p>
+                        <p className={styles.traceEmpty}>
+                          {traceEmptyHint()}
+                        </p>
                       ),
                   },
                 ]}
@@ -813,28 +1143,49 @@ export default function FindingsPanel({
                     key: 'meta',
                     label: (
                       <span className={styles.traceSectionLabel}>
-                        检测信息
+                        {intl.formatMessage({
+                          id: 'pages.skills.detail.detectionInfo',
+                          defaultMessage: '检测信息',
+                        })}
                         <span className={styles.sectionHint}>
-                          检测器、内容版本与证据哈希
+                          {intl.formatMessage({
+                            id: 'pages.skills.detail.detectionInfoHint',
+                            defaultMessage: '检测器、内容版本与证据哈希',
+                          })}
                         </span>
                       </span>
                     ),
                     children: (
                       <dl className={styles.judgement}>
                         <div>
-                          <dt>检测器</dt>
+                          <dt>
+                            {intl.formatMessage({
+                              id: 'pages.skills.detail.detector',
+                              defaultMessage: '检测器',
+                            })}
+                          </dt>
                           <dd>{detectorName(selected.detector)}</dd>
                         </div>
                         {selected.detector_version && (
                           <div>
-                            <dt>检测器版本</dt>
+                            <dt>
+                              {intl.formatMessage({
+                                id: 'pages.skills.detail.detectorVersion',
+                                defaultMessage: '检测器版本',
+                              })}
+                            </dt>
                             <dd>
                               <code>{selected.detector_version}</code>
                             </dd>
                           </div>
                         )}
                         <div>
-                          <dt>内容版本</dt>
+                          <dt>
+                            {intl.formatMessage({
+                              id: 'pages.skills.detail.contentVersion',
+                              defaultMessage: '内容版本',
+                            })}
+                          </dt>
                           <dd>
                             <code title={selected.content_hash}>
                               {selected.content_hash
@@ -844,7 +1195,12 @@ export default function FindingsPanel({
                           </dd>
                         </div>
                         <div>
-                          <dt>证据哈希</dt>
+                          <dt>
+                            {intl.formatMessage({
+                              id: 'pages.skills.detail.evidenceHash',
+                              defaultMessage: '证据哈希',
+                            })}
+                          </dt>
                           <dd>
                             <code title={selected.evidence_hash}>
                               {selected.evidence_hash

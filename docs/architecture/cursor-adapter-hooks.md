@@ -58,6 +58,15 @@ Cursor Hooks 当前为 **beta**。本文只把官方文档明确写出的行为�
 
 同步控制点共 7 个：`preToolUse`、`subagentStart`、`beforeShellExecution`、`beforeMCPExecution`、`beforeReadFile`、`beforeTabFileRead`、`beforeSubmitPrompt`。其中只有 `preToolUse` 支持改写输入。其余 14 个事件只 Observe。
 
+### 2.1 Trace 与会话回放的折叠规则
+
+`preToolUse` 对每个工具触发；`beforeShellExecution`、`beforeMCPExecution`、`beforeReadFile` 会在同一次调用上额外触发（官方文档未逐条声明叠加关系，社区实现一致按“叠加”处理）。Backend Trace Profile 把这些专用事件声明为通用事件的别名（`alias_of`），投影时折叠为一次调用：
+
+- `beforeShellExecution`/`afterShellExecution`、`beforeMCPExecution`/`afterMCPExecution` 是 `preToolUse`/`postToolUse` 的附加来源。两族事件同时到达（任意先后顺序）只生成一个工具项与一个工具区间；重复的结束事件作为附加证据挂在同一项上，不产生“结果未观测”幽灵项。
+- `beforeReadFile` 只补充 `preToolUse`（Read）。Cursor 没有 `afterReadFile`，`afterFileEdit` 是编辑完成的观察点，**不得**与 `beforeReadFile` 配对，否则每次读文件都会留下未配对工具项。`afterFileEdit` 在 Trace 中保持 point，不单独成为工具项。
+- 只交付专用事件的表面（例如只触发 `beforeShellExecution` 的 CLI）仍由专用开始/结束事件独立成项，工具名显示为 `Shell`/`Read`。
+- 别名折叠依赖 Profile 的 `alias_of`/`pair_with` 声明，不改写原生事件、不合并事件记录；原始事件仍逐条可查。
+
 事件目录、策略事件名校验与安装条目都只接受上表 21 个事件。策略引用其他名称必须得到明确的“未支持事件”解析错误，不得静默忽略。
 
 ## 3. matcher 语义

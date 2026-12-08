@@ -61,6 +61,12 @@ type traceBatchStore interface {
 	WriteBatch(ctx context.Context, traces []trace.Trace) error
 }
 
+// heartbeatStore persists gateway instance liveness. It is optional so test and
+// legacy trace stores without it still answer the usage endpoints.
+type heartbeatStore interface {
+	RecordHeartbeat(ctx context.Context, hb persist.Heartbeat) error
+}
+
 // contentBatchStore is implemented by content stores that upsert a batch in
 // one round trip. Stores without it fall back to per-item PutContent.
 type contentBatchStore interface {
@@ -453,7 +459,18 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		id := strings.TrimPrefix(r.URL.Path, "/api/v1/gateway/request-logs/")
+		rawID := strings.TrimPrefix(r.URL.Path, "/api/v1/gateway/request-logs/")
+		// Metadata reports availability without returning or auditing content,
+		// so the console can pre-check a body read before offering it.
+		if metaID, ok := strings.CutSuffix(rawID, "/metadata"); ok {
+			if metaID == "" || strings.Contains(metaID, "/") {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+				return
+			}
+			s.handleRequestLogMetadata(w, r, metaID)
+			return
+		}
+		id := rawID
 		if id == "" || strings.Contains(id, "/") {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
@@ -472,7 +489,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			return
 		}
 		if !ok {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "request_log_not_found"})
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": s.requestLogMissReason(r.Context(), id)})
 			return
 		}
 		plain, err := s.openSealed(sealed, upstream.RequestLogAAD(id))
@@ -565,6 +582,41 @@ func (s *Store) Handler(sig Signer) http.Handler {
 		}
 		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": len(body.Items)})
 	})
+	mux.HandleFunc("/api/v1/gateway/heartbeat", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.controlAuthorized(r, scopeIngest) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		hs, ok := s.traces.(heartbeatStore)
+		if s.traces == nil || !ok {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "heartbeat_storage_disabled"})
+			return
+		}
+		var body struct {
+			InstanceID string    `json:"instance_id"`
+			Version    string    `json:"version"`
+			StartedAt  time.Time `json:"started_at"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+			return
+		}
+		body.InstanceID = strings.TrimSpace(body.InstanceID)
+		if body.InstanceID == "" || len(body.InstanceID) > 200 || len(body.Version) > 100 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_instance"})
+			return
+		}
+		hb := persist.Heartbeat{InstanceID: body.InstanceID, Version: body.Version, StartedAt: body.StartedAt}
+		if err := hs.RecordHeartbeat(r.Context(), hb); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "write_failed"})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true})
+	})
 	mux.HandleFunc("/api/v1/gateway/bundles", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -620,11 +672,22 @@ func (s *Store) Handler(sig Signer) http.Handler {
 				reason = "signing_key_missing"
 			case errors.Is(err, ErrNonNumericRevisionVersion):
 				reason = "revision_version_invalid"
+			case errors.Is(err, ErrBlockRequiresStrictStreaming):
+				reason = "block_requires_strict_streaming"
 			}
 			ev.Decision = "deny"
 			s.recordControlAudit(r.Context(), ControlAuditEvent{Event: ev, Outcome: ControlOutcomeDenied, Reason: reason})
 			if errors.Is(err, ErrSigningKeyMissing) {
 				writeJSON(w, 400, map[string]string{"error": "signing_key_missing"})
+				return
+			}
+			if errors.Is(err, ErrBlockRequiresStrictStreaming) {
+				// The operator can fix this from the route editor; return the
+				// actionable constraint instead of a generic publish failure.
+				writeJSON(w, http.StatusConflict, map[string]string{
+					"error":   "block_requires_strict_streaming",
+					"message": err.Error(),
+				})
 				return
 			}
 			// The revision is only published once it is persisted; a store
@@ -708,10 +771,11 @@ func (s *Store) Handler(sig Signer) http.Handler {
 	mux.HandleFunc("/api/v1/gateway/audit", func(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-		from := parseTimeOr(r.URL.Query().Get("from"), time.Time{})
-		to := parseTimeOr(r.URL.Query().Get("to"), time.Time{})
-		decision := r.URL.Query().Get("decision")
-		search := strings.TrimSpace(r.URL.Query().Get("q"))
+		filter, code := parseAuditQuery(r)
+		if code != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": code})
+			return
+		}
 		if s.pg != nil {
 			want := limit
 			if want <= 0 || want > 200 {
@@ -722,28 +786,65 @@ func (s *Store) Handler(sig Signer) http.Handler {
 				writeJSON(w, 500, map[string]string{"error": err.Error()})
 				return
 			}
-			items, hasMore, err := persist.QueryAuditEvents(r.Context(), s.pg.pool, persist.AuditSearchFilter{
-				OrganizationID: orgID,
-				Decision:       decision,
-				Search:         search,
-				From:           from,
-				To:             to,
-				Limit:          want,
-				Offset:         offset,
-			})
+			filter.OrganizationID = orgID
+			filter.Limit = want
+			filter.Offset = offset
+			items, hasMore, err := persist.QueryAuditEvents(r.Context(), s.pg.pool, filter)
 			if err != nil {
 				writeJSON(w, 500, map[string]string{"error": err.Error()})
 				return
 			}
-			writeJSON(w, 200, map[string]any{"items": items, "has_more": hasMore})
+			total, err := persist.CountAuditEvents(r.Context(), s.pg.pool, filter)
+			if err != nil {
+				writeJSON(w, 500, map[string]string{"error": err.Error()})
+				return
+			}
+			kindCounts, err := persist.CountAuditKinds(r.Context(), s.pg.pool, filter)
+			if err != nil {
+				writeJSON(w, 500, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, 200, map[string]any{
+				"items": items, "has_more": hasMore, "total": total, "kind_counts": kindCounts,
+			})
 			return
 		}
-		items := s.QueryAudit(decision, from, to, limit)
-		if search != "" {
-			items = filterAuditEvents(items, search)
+		// In-memory fallback (tests and deployments without audit storage):
+		// filters are applied to the bounded recent ring, then paginated here.
+		all := s.inMemoryAudit(filter.Decision, filter.From, filter.To)
+		matches := filterAuditFallback(all, filter)
+		kindFilter := filter.Kind
+		filter.Kind = ""
+		kindCounts := map[string]int64{
+			audit.KindRequest: 0, audit.KindBodyRead: 0,
+			audit.KindManagement: 0, audit.KindOther: 0,
 		}
-		writeJSON(w, 200, map[string]any{"items": items})
+		for _, ev := range filterAuditFallback(all, filter) {
+			kindCounts[audit.Classify(ev)]++
+		}
+		filter.Kind = kindFilter
+		total := len(matches)
+		if offset < 0 {
+			offset = 0
+		}
+		if offset > total {
+			offset = total
+		}
+		want := limit
+		if want <= 0 || want > 200 {
+			want = 50
+		}
+		end := offset + want
+		if end > total {
+			end = total
+		}
+		writeJSON(w, 200, map[string]any{
+			"items": matches[offset:end], "has_more": end < total,
+			"total": total, "kind_counts": kindCounts,
+		})
 	})
+	mux.HandleFunc("/api/v1/gateway/audit/export", s.handleAuditExport)
+	mux.HandleFunc("/api/v1/gateway/requests/", s.handleRelatedEvents)
 	mux.HandleFunc("/api/v1/gateway/routes", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut {
 			var body struct {
@@ -753,6 +854,11 @@ func (s *Store) Handler(sig Signer) http.Handler {
 				writeJSON(w, 400, map[string]string{"error": "invalid_body"})
 				return
 			}
+			for i := range body.Items {
+				if body.Items[i].ID == "" {
+					body.Items[i].ID = body.Items[i].EffectiveID()
+				}
+			}
 			if err := s.UpdateRoutes(r.Context(), body.Items); err != nil {
 				writeConfigError(w, err)
 				return
@@ -761,6 +867,11 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			return
 		}
 		routes, _ := s.Config()
+		for i := range routes {
+			if routes[i].ID == "" {
+				routes[i].ID = routes[i].EffectiveID()
+			}
+		}
 		writeJSON(w, 200, map[string]any{"items": routes})
 	})
 	mux.HandleFunc("/api/v1/gateway/providers", func(w http.ResponseWriter, r *http.Request) {
@@ -896,11 +1007,12 @@ func (s *Store) Handler(sig Signer) http.Handler {
 	})
 	mux.HandleFunc("/api/v1/gateway/usage", func(w http.ResponseWriter, r *http.Request) {
 		if s.pg == nil {
-			writeJSON(w, 200, map[string]any{"requests": 0, "tokens": 0, "ttft_ms": 0, "blocked": 0})
+			writeJSON(w, 200, UsageSummary{})
 			return
 		}
+		f := usageFilter(r)
 		since := parseTimeOr(r.URL.Query().Get("from"), time.Now().Add(-24*time.Hour))
-		u, err := s.pg.Usage(r.Context(), since)
+		u, err := s.pg.UsageSummary(r.Context(), since, f)
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
@@ -914,8 +1026,9 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, 200, persist.Health{})
 			return
 		}
+		f := usageFilter(r)
 		since := parseTimeOr(r.URL.Query().Get("from"), time.Now().Add(-24*time.Hour))
-		h, err := s.traces.Health(r.Context(), since)
+		h, err := s.traces.HealthFiltered(r.Context(), since, f)
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
@@ -927,8 +1040,9 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, 200, map[string]any{"items": []any{}})
 			return
 		}
+		f := usageFilter(r)
 		since := parseTimeOr(r.URL.Query().Get("from"), time.Now().Add(-24*time.Hour))
-		items, err := s.traces.Series(r.Context(), since)
+		items, err := s.traces.SeriesFiltered(r.Context(), since, f)
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
@@ -943,8 +1057,9 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, 200, map[string]any{"items": []any{}})
 			return
 		}
+		f := usageFilter(r)
 		since := parseTimeOr(r.URL.Query().Get("from"), time.Now().Add(-24*time.Hour))
-		items, err := s.traces.Models(r.Context(), since)
+		items, err := s.traces.ModelsFiltered(r.Context(), since, f)
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
@@ -964,6 +1079,13 @@ func (s *Store) Handler(sig Signer) http.Handler {
 func (s *Store) publishRevision(ctx context.Context, sig Signer) (Revision, error) {
 	if sig == nil {
 		return Revision{}, ErrSigningKeyMissing
+	}
+	// Every bundle publish signs the current platform DLP policy. Without this
+	// refresh, a key create/disable that auto-publishes right after a policy
+	// change would re-sign the rules loaded at startup and could clear the
+	// pending-change flag while shipping a stale policy to the data plane.
+	if err := s.reloadPolicy(ctx, policyReloadQuiet); err != nil {
+		return Revision{}, fmt.Errorf("refresh policy: %w", err)
 	}
 	// A restarted process must resume from the persisted version instead of
 	// reusing labels the data plane may have already cached via ETag.
@@ -1053,23 +1175,6 @@ func parseTimeOr(raw string, fallback time.Time) time.Time {
 	return fallback
 }
 
-// filterAuditEvents applies the q substring filter to the in-memory audit ring.
-// The PostgreSQL path filters in SQL; this keeps memory-only deployments
-// consistent with the documented search fields.
-func filterAuditEvents(items []audit.Event, search string) []audit.Event {
-	needle := strings.ToLower(search)
-	out := make([]audit.Event, 0, len(items))
-	for _, ev := range items {
-		for _, field := range []string{ev.EventID, ev.AppID, ev.Model, ev.KeyID} {
-			if strings.Contains(strings.ToLower(field), needle) {
-				out = append(out, ev)
-				break
-			}
-		}
-	}
-	return out
-}
-
 // newAuditEventID returns a unique audit event id for one gateway audit row.
 // Repeated control actions and sensitive body reads of the same record must each
 // produce a distinct row, so the id carries a random suffix instead of relying
@@ -1089,18 +1194,20 @@ func newAuditEventID(prefix, id string) string {
 }
 
 // actorFromRequest reads the internal router actor headers. Only an explicit
-// user actor with a non-empty id is honored; anything else keeps the previous
-// (empty) attribution so a malformed header cannot claim a non-user actor. The
-// name is recorded for the ledger snapshot only, never used for authorization.
+// user or api_key actor with a non-empty id is honored; anything else keeps the
+// previous (empty) attribution so a malformed header cannot claim a non-user
+// actor. The name is recorded for the ledger snapshot only, never used for
+// authorization.
 func actorFromRequest(r *http.Request) (kind, id, name string) {
-	if strings.TrimSpace(r.Header.Get(ActorTypeHeader)) != ActorKindUser {
+	kind = strings.TrimSpace(r.Header.Get(ActorTypeHeader))
+	if kind != ActorKindUser && kind != ActorKindAPIKey {
 		return "", "", ""
 	}
 	id = strings.TrimSpace(r.Header.Get(ActorIDHeader))
 	if id == "" {
 		return "", "", ""
 	}
-	return ActorKindUser, id, strings.TrimSpace(r.Header.Get(ActorNameHeader))
+	return kind, id, strings.TrimSpace(r.Header.Get(ActorNameHeader))
 }
 
 // withActor copies the internal router actor headers onto an audit event.

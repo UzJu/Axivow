@@ -3,6 +3,8 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -140,9 +142,9 @@ type fakeSandboxRunner struct {
 	keys  []string
 }
 
-func (r *fakeSandboxRunner) Evaluate(_ context.Context, key, _ string, _ []byte) (sandbox.Observation, error) {
+func (r *fakeSandboxRunner) Evaluate(_ context.Context, _, key, _ string, attempt int, _ []byte) (sandbox.Observation, error) {
 	r.calls++
-	r.keys = append(r.keys, key)
+	r.keys = append(r.keys, fmt.Sprintf("%s-%d", key, attempt))
 	if r.delay > 0 {
 		time.Sleep(r.delay)
 	}
@@ -695,5 +697,61 @@ func TestSandboxWorkerGapFindingsCarryContentHash(t *testing.T) {
 		if f.ContentHash != store.task.ContentHash {
 			t.Fatalf("finding %s content_hash=%q, want %q", f.Category, f.ContentHash, store.task.ContentHash)
 		}
+	}
+}
+
+type cancelStateStore struct {
+	*fakeSandboxStore
+	state atomic.Value
+}
+
+func (s *cancelStateStore) RunState(context.Context, string, string) (assessment.RunState, error) {
+	return s.state.Load().(assessment.RunState), nil
+}
+
+type cancelAwareRunner struct {
+	started chan struct{}
+	stopped chan struct{}
+}
+
+func (r *cancelAwareRunner) Evaluate(ctx context.Context, _, _, _ string, _ int, _ []byte) (sandbox.Observation, error) {
+	close(r.started)
+	<-ctx.Done()
+	close(r.stopped)
+	return sandbox.Observation{}, ctx.Err()
+}
+
+func TestSandboxWorkerStopsRunnerWhenRunLeavesSandboxRunning(t *testing.T) {
+	base := newFakeSandboxStore()
+	store := &cancelStateStore{fakeSandboxStore: base}
+	store.state.Store(assessment.RunSandboxRunning)
+	runner := &cancelAwareRunner{started: make(chan struct{}), stopped: make(chan struct{})}
+	worker := NewSandboxWorker(nil, store, runner, 1)
+	done := make(chan struct{})
+	go func() {
+		worker.processOne(context.Background())
+		close(done)
+	}()
+	select {
+	case <-runner.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("runner did not start")
+	}
+	store.state.Store(assessment.RunCancelled)
+	select {
+	case <-runner.stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runner request was not cancelled")
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not finish")
+	}
+	if len(base.cancelled) == 0 || base.cancelled[0] != "run_not_running" {
+		t.Fatalf("cancelled = %+v, want run_not_running", base.cancelled)
+	}
+	if len(base.failed) != 0 || len(base.released) != 0 {
+		t.Fatalf("failed=%v released=%v, want neither", base.failed, base.released)
 	}
 }

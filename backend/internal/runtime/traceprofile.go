@@ -44,10 +44,17 @@ const (
 
 // ProfileEvent 是 Profile 中一条已注册事件及其 Trace 语义。
 // PairWith 指向同一 Profile 内预期的配对结束事件；空表示无固定配对。
+// AliasOf 标记该事件与另一事件描述同一次原生调用（例如 Cursor 的
+// beforeShellExecution 与 preToolUse 同时触发）。Trace 与会话回放把两者
+// 折叠为一个工具项；被引用事件缺席时（只触发专用事件的表面）别名仍可
+// 独立呈现。ToolName 用于载荷本身不带 tool_name 的调用型事件，只作展示名，
+// 不覆盖事件里实际观察到的工具名。
 type ProfileEvent struct {
 	Name        string `json:"name"`
 	Role        string `json:"role"`
 	PairWith    string `json:"pair_with,omitempty"`
+	AliasOf     string `json:"alias_of,omitempty"`
+	ToolName    string `json:"tool_name,omitempty"`
 	NodeKind    string `json:"node_kind"`
 	EndStatus   string `json:"end_status,omitempty"`
 	MessageRole string `json:"message_role,omitempty"`
@@ -350,6 +357,11 @@ func openclawHookProfile() TraceProfile {
 			{Name: "llm_output", Role: RolePoint, NodeKind: nodeKindEvent, MessageRole: MessageRoleAssistantFinal},
 			{Name: "message_received", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "message_sent", Role: RolePoint, NodeKind: nodeKindEvent},
+			// 旧版兼容观察点：2026.4.x（也可能由新版回退得到）没有
+			// before_agent_run，Agent 会观察这两个事件。载荷与触发次数尚未
+			// 实机验证，因此不声明用户消息角色；用户轮次由 llm_input 回退派生。
+			{Name: "before_agent_start", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "before_prompt_build", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "before_compaction", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "after_compaction", Role: RolePoint, NodeKind: nodeKindEvent},
 		},
@@ -470,12 +482,18 @@ func cursorHookProfile() TraceProfile {
 			{Name: "postToolUseFailure", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "error"},
 			{Name: "subagentStart", Role: RoleSubagentStart, NodeKind: nodeKindSubagent},
 			{Name: "subagentStop", Role: RoleSubagentEnd, NodeKind: nodeKindSubagent},
-			{Name: "beforeShellExecution", Role: RoleToolStart, PairWith: "afterShellExecution", NodeKind: nodeKindTool},
-			{Name: "afterShellExecution", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
-			{Name: "beforeMCPExecution", Role: RoleToolStart, PairWith: "afterMCPExecution", NodeKind: nodeKindTool},
-			{Name: "afterMCPExecution", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
-			{Name: "beforeReadFile", Role: RoleToolStart, PairWith: "afterFileEdit", NodeKind: nodeKindTool},
-			{Name: "afterFileEdit", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
+			// preToolUse 对每个工具触发，专用事件（Shell/MCP/读文件）还会叠加
+			// 触发一次；AliasOf 让 Trace 与会话回放把两者折叠为同一次调用，
+			// 避免一次调用出现两条工具项。专用事件不带 tool_name/tool_use_id，
+			// 用 ToolName 给出事实上的动作名（官方事件语义）。
+			// afterFileEdit 是编辑完成的观察事件，不是读文件的结束事件，
+			// 因此保持 point，不与 beforeReadFile 配对。
+			{Name: "beforeShellExecution", Role: RoleToolStart, PairWith: "afterShellExecution", AliasOf: "preToolUse", ToolName: "Shell", NodeKind: nodeKindTool},
+			{Name: "afterShellExecution", Role: RoleToolEnd, AliasOf: "postToolUse", NodeKind: nodeKindTool, EndStatus: "ok"},
+			{Name: "beforeMCPExecution", Role: RoleToolStart, PairWith: "afterMCPExecution", AliasOf: "preToolUse", NodeKind: nodeKindTool},
+			{Name: "afterMCPExecution", Role: RoleToolEnd, AliasOf: "postToolUse", NodeKind: nodeKindTool, EndStatus: "ok"},
+			{Name: "beforeReadFile", Role: RoleToolStart, AliasOf: "preToolUse", ToolName: "Read", NodeKind: nodeKindTool},
+			{Name: "afterFileEdit", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "preCompact", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "workspaceOpen", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "afterAgentResponse", Role: RolePoint, NodeKind: nodeKindEvent, MessageRole: MessageRoleAssistantFinal},

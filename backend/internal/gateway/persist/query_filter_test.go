@@ -207,10 +207,10 @@ func seedAuditRows(t *testing.T, pool *pgxpool.Pool) time.Time {
 		decision string
 		ev       audit.Event
 	}{
-		{testOrg, now.Add(-3 * time.Hour), "allow", audit.Event{EventID: "e1", AppID: "app-a", Model: "gpt", KeyID: "k1"}},
-		{testOrg, now.Add(-2 * time.Hour), "deny", audit.Event{EventID: "e2", AppID: "app-b", Model: "claude", KeyID: "k2"}},
-		{testOrg, now.Add(-time.Hour), "redact", audit.Event{EventID: "e3", AppID: "app-a", Model: "claude", KeyID: "k3"}},
-		{testOrgB, now.Add(-30 * time.Minute), "deny", audit.Event{EventID: "e4", AppID: "app-a", Model: "claude", KeyID: "k1"}},
+		{testOrg, now.Add(-3 * time.Hour), "allow", audit.Event{EventID: "e1", AppID: "app-a", Model: "gpt", KeyID: "k1", RouteID: "route-a"}},
+		{testOrg, now.Add(-2 * time.Hour), "deny", audit.Event{EventID: "e2", AppID: "app-b", Model: "claude", KeyID: "k2", RouteID: "route-b"}},
+		{testOrg, now.Add(-time.Hour), "redact", audit.Event{EventID: "e3", AppID: "app-a", Model: "claude", KeyID: "k3", RouteID: "route-a"}},
+		{testOrgB, now.Add(-30 * time.Minute), "deny", audit.Event{EventID: "e4", AppID: "app-a", Model: "claude", KeyID: "k1", RouteID: "route-a"}},
 	}
 	for _, row := range rows {
 		row.ev.OccurredAt = row.at
@@ -305,6 +305,36 @@ func TestQueryAuditEventsSearch(t *testing.T) {
 				return f
 			}(),
 			want: []string{"e3"},
+		},
+		{
+			name:   "route_id 精确匹配且不跨组织",
+			filter: func() AuditSearchFilter { f := base; f.RouteID = "route-a"; return f }(),
+			want:   []string{"e3", "e1"},
+		},
+		{
+			name: "route_id 与 decision 组合",
+			filter: func() AuditSearchFilter {
+				f := base
+				f.RouteID = "route-a"
+				f.Decision = "allow"
+				return f
+			}(),
+			want: []string{"e1"},
+		},
+		{
+			name: "route_id 与 q 组合",
+			filter: func() AuditSearchFilter {
+				f := base
+				f.RouteID = "route-a"
+				f.Search = "claude"
+				return f
+			}(),
+			want: []string{"e3"},
+		},
+		{
+			name:   "route_id 不存在",
+			filter: func() AuditSearchFilter { f := base; f.RouteID = "route-none"; return f }(),
+			want:   nil,
 		},
 	}
 	for _, tc := range cases {

@@ -1,5 +1,15 @@
-import { Link } from '@umijs/max';
-import { Alert, Button, Table, Tag, Typography } from 'antd';
+import { Link, useIntl } from '@umijs/max';
+import {
+  Alert,
+  Button,
+  Card,
+  Flex,
+  Listy,
+  Space,
+  Table,
+  Tag,
+  Typography,
+} from 'antd';
 import { useEffect, useState } from 'react';
 import type {
   AlertRelatedSkill,
@@ -8,7 +18,6 @@ import type {
 } from '@/services/axivow/skill-linkage';
 import { getAlertRelatedSkills } from '@/services/axivow/skill-linkage';
 import { formatAlertTime } from './model';
-import './style.less';
 
 /**
  * 告警 → Skill 的反向关联。匹配必须同时满足：告警会话内确有
@@ -16,6 +25,7 @@ import './style.less';
  * 端点已观测到该 Skill 资产。同会话出现不是因果证据。
  */
 export default function AlertRelatedSkills({ alertId }: { alertId: string }) {
+  const intl = useIntl();
   const [data, setData] = useState<AlertRelatedSkillsResponse>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -31,7 +41,13 @@ export default function AlertRelatedSkills({ alertId }: { alertId: string }) {
       })
       .catch(() => {
         if (!cancelled)
-          setError('关联 Skill 加载失败，可能已过保留期或无访问权限。');
+          setError(
+            intl.formatMessage({
+              id: 'pages.runtime.alerts.relatedSkills.loadFailed',
+              defaultMessage:
+                '关联 Skill 加载失败，可能已过保留期或无访问权限。',
+            }),
+          );
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -39,209 +55,358 @@ export default function AlertRelatedSkills({ alertId }: { alertId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [alertId, retry]);
+  }, [alertId, retry, intl]);
 
   return (
-    <section className="alert-drawer__section">
-      <div className="alert-drawer__section-head">
-        <h3>关联 Skill 资产</h3>
+    <Card
+      size="small"
+      title={intl.formatMessage({
+        id: 'pages.runtime.alerts.relatedSkills.title',
+        defaultMessage: '关联 Skill 资产',
+      })}
+      extra={
         <Button
           size="small"
           loading={loading}
           onClick={() => setRetry((n) => n + 1)}
         >
-          刷新
+          {intl.formatMessage({
+            id: 'pages.runtime.alerts.relatedSkills.refresh',
+            defaultMessage: '刷新',
+          })}
         </Button>
-      </div>
-      <Typography.Text type="secondary">
-        按告警会话内的 Skill 调用名称，与同一终端上已观测的 Skill
-        资产做精确匹配；仅作为排查线索。
-      </Typography.Text>
-      {error ? (
-        <Alert
-          type="warning"
-          showIcon
-          title={error}
-          action={<Button onClick={() => setRetry((n) => n + 1)}>重试</Button>}
-        />
-      ) : null}
-      {loading && !data ? <p role="status">正在加载关联 Skill…</p> : null}
-      {data ? (
-        <div className="alert-detail-stack">
-          <Typography.Text type="secondary">
-            关联不代表因果。{data.note}
+      }
+    >
+      <Flex vertical gap={12}>
+        <Typography.Text type="secondary">
+          {intl.formatMessage({
+            id: 'pages.runtime.alerts.relatedSkills.intro',
+            defaultMessage:
+              '按告警会话内的 Skill 调用名称，与同一终端上已观测的 Skill 资产做精确匹配；仅作为排查线索。',
+          })}
+        </Typography.Text>
+        {error ? (
+          <Alert
+            type="warning"
+            showIcon
+            title={error}
+            action={
+              <Button onClick={() => setRetry((n) => n + 1)}>
+                {intl.formatMessage({
+                  id: 'pages.runtime.alerts.relatedSkills.retry',
+                  defaultMessage: '重试',
+                })}
+              </Button>
+            }
+          />
+        ) : null}
+        {loading && !data ? (
+          <Typography.Text type="secondary" role="status">
+            {intl.formatMessage({
+              id: 'pages.runtime.alerts.relatedSkills.loading',
+              defaultMessage: '正在加载关联 Skill…',
+            })}
           </Typography.Text>
-          <div>
-            <Typography.Text strong>匹配依据</Typography.Text>
-            <ul className="alert-drawer__list">
-              {data.basis.map((item) => (
-                <li key={item}>
-                  <Typography.Text>{item}</Typography.Text>
-                </li>
-              ))}
-            </ul>
-          </div>
-          <div>
-            <div className="alert-drawer__section-head">
-              <h3>已确认的 Skill 资产</h3>
-              <span>{data.matched.length} 项</span>
-            </div>
-            <Table<AlertRelatedSkill>
-              rowKey={(item) => `${item.session_id ?? ''}:${item.asset_id}`}
-              size="small"
-              loading={loading}
-              dataSource={data.matched}
-              pagination={false}
-              scroll={{ x: 760 }}
-              columns={[
+        ) : null}
+        {data ? (
+          <Flex vertical gap={16}>
+            <Typography.Text type="secondary">
+              {intl.formatMessage(
                 {
-                  title: 'Skill',
-                  key: 'skill',
-                  render: (_, item) => (
-                    <div>
-                      <Typography.Text strong>{item.name}</Typography.Text>
-                      {item.version ? <Tag>{item.version}</Tag> : null}
-                      {item.ambiguous ? (
-                        <Tag color="gold">同名多资产</Tag>
-                      ) : null}
-                      {item.source_path ? (
-                        <div>
+                  id: 'pages.runtime.alerts.relatedSkills.notCausal',
+                  defaultMessage: '关联不代表因果。{note}',
+                },
+                { note: data.note },
+              )}
+            </Typography.Text>
+            <Flex vertical gap={4}>
+              <Typography.Text strong>
+                {intl.formatMessage({
+                  id: 'pages.runtime.alerts.relatedSkills.basis',
+                  defaultMessage: '匹配依据',
+                })}
+              </Typography.Text>
+              <Listy
+                items={data.basis}
+                rowKey={(item) => item}
+                itemRender={(item) => <Typography.Text>{item}</Typography.Text>}
+              />
+            </Flex>
+            <Flex vertical gap={8}>
+              <Flex justify="space-between" align="center" gap={12} wrap>
+                <Typography.Text strong>
+                  {intl.formatMessage({
+                    id: 'pages.runtime.alerts.relatedSkills.matchedTitle',
+                    defaultMessage: '已确认的 Skill 资产',
+                  })}
+                </Typography.Text>
+                <Typography.Text type="secondary">
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.runtime.alerts.relatedSkills.itemCount',
+                      defaultMessage: '{count} 项',
+                    },
+                    { count: data.matched.length },
+                  )}
+                </Typography.Text>
+              </Flex>
+              <Table<AlertRelatedSkill>
+                rowKey={(item) => `${item.session_id ?? ''}:${item.asset_id}`}
+                size="small"
+                loading={loading}
+                dataSource={data.matched}
+                pagination={false}
+                scroll={{ x: 760 }}
+                columns={[
+                  {
+                    title: 'Skill',
+                    key: 'skill',
+                    render: (_, item) => (
+                      <Flex vertical gap={2}>
+                        <Space size={4} wrap>
+                          <Typography.Text strong>{item.name}</Typography.Text>
+                          {item.version ? <Tag>{item.version}</Tag> : null}
+                          {item.ambiguous ? (
+                            <Tag color="gold">
+                              {intl.formatMessage({
+                                id: 'pages.runtime.alerts.relatedSkills.ambiguous',
+                                defaultMessage: '同名多资产',
+                              })}
+                            </Tag>
+                          ) : null}
+                        </Space>
+                        {item.source_path ? (
                           <Typography.Text code>
                             {item.source_path}
                           </Typography.Text>
-                        </div>
-                      ) : (
-                        <Typography.Text type="secondary">
-                          安装路径未上报
-                        </Typography.Text>
-                      )}
-                    </div>
-                  ),
-                },
-                {
-                  title: '终端',
-                  key: 'endpoint',
-                  render: (_, item) => (
-                    <Link
-                      to={`/inventory/endpoints?endpoint=${encodeURIComponent(item.endpoint_id)}`}
-                    >
-                      {item.endpoint_hostname || item.endpoint_id}
-                    </Link>
-                  ),
-                },
-                {
-                  title: '会话',
-                  key: 'session',
-                  render: (_, item) =>
-                    item.session_id ? (
-                      <Link
-                        to={`/runtime/sessions/${encodeURIComponent(item.session_id)}`}
-                      >
-                        {item.native_session_id || item.session_id}
-                      </Link>
-                    ) : (
-                      item.native_session_id || '未关联内部会话'
-                    ),
-                },
-                {
-                  title: '调用',
-                  key: 'invocations',
-                  render: (_, item) => (
-                    <div>
-                      <div>{item.invocation_count} 次</div>
-                      <Typography.Text type="secondary">
-                        {formatAlertTime(item.last_invoked_at)}
-                      </Typography.Text>
-                    </div>
-                  ),
-                },
-                {
-                  title: '会话告警',
-                  dataIndex: 'alert_count',
-                  render: (value: number) => `${value} 条`,
-                },
-                {
-                  title: '匹配依据',
-                  key: 'evidence',
-                  render: (_, item) => (
-                    <div>
-                      <ul className="alert-drawer__list">
-                        {item.evidence.map((evidence) => (
-                          <li key={evidence}>
-                            <Typography.Text code>{evidence}</Typography.Text>
-                          </li>
-                        ))}
-                      </ul>
-                      {item.ambiguous && item.candidates?.length ? (
-                        <div>
-                          <Typography.Text type="warning">
-                            候选资产（未自动选择）
+                        ) : (
+                          <Typography.Text type="secondary">
+                            {intl.formatMessage({
+                              id: 'pages.runtime.alerts.relatedSkills.pathNotReported',
+                              defaultMessage: '安装路径未上报',
+                            })}
                           </Typography.Text>
-                          <ul className="alert-drawer__list">
-                            {item.candidates.map((candidate) => (
-                              <li key={candidate.asset_id}>
-                                <Typography.Text code>
-                                  {candidate.source_path || candidate.asset_id}
-                                </Typography.Text>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      ) : null}
-                    </div>
-                  ),
-                },
-              ]}
-              locale={{
-                emptyText:
-                  '未找到能确认的 Skill 资产。这不表示会话未调用 Skill，可能是资产未观测、名称不一致或不在当前终端。',
-              }}
-            />
-          </div>
-          <div>
-            <div className="alert-drawer__section-head">
-              <h3>未匹配到已观测资产的 Skill 名称</h3>
-              <span>{data.unmatched.length} 项</span>
-            </div>
-            {data.unmatched.length ? (
-              <Table<UnmatchedSkillName>
-                rowKey={(item) => `${item.endpoint_id ?? ''}:${item.name}`}
-                size="small"
-                dataSource={data.unmatched}
-                pagination={false}
-                scroll={{ x: 600 }}
-                columns={[
-                  { title: 'Skill 名称', dataIndex: 'name' },
-                  {
-                    title: '终端',
-                    key: 'endpoint',
-                    render: (_, item) =>
-                      item.endpoint_hostname || item.endpoint_id || '未上报',
+                        )}
+                      </Flex>
+                    ),
                   },
                   {
-                    title: '调用',
+                    title: intl.formatMessage({
+                      id: 'pages.runtime.alerts.relatedSkills.endpoint',
+                      defaultMessage: '终端',
+                    }),
+                    key: 'endpoint',
+                    render: (_, item) => (
+                      <Link
+                        to={`/inventory/endpoints?endpoint=${encodeURIComponent(item.endpoint_id)}`}
+                      >
+                        {item.endpoint_hostname || item.endpoint_id}
+                      </Link>
+                    ),
+                  },
+                  {
+                    title: intl.formatMessage({
+                      id: 'pages.runtime.alerts.relatedSkills.session',
+                      defaultMessage: '会话',
+                    }),
+                    key: 'session',
+                    render: (_, item) =>
+                      item.session_id ? (
+                        <Link
+                          to={`/runtime/sessions/${encodeURIComponent(item.session_id)}`}
+                        >
+                          {item.native_session_id || item.session_id}
+                        </Link>
+                      ) : (
+                        item.native_session_id ||
+                        intl.formatMessage({
+                          id: 'pages.runtime.alerts.relatedSkills.noInternalSession',
+                          defaultMessage: '未关联内部会话',
+                        })
+                      ),
+                  },
+                  {
+                    title: intl.formatMessage({
+                      id: 'pages.runtime.alerts.relatedSkills.invocations',
+                      defaultMessage: '调用',
+                    }),
                     key: 'invocations',
                     render: (_, item) => (
-                      <div>
-                        <div>{item.invocation_count} 次</div>
+                      <Flex vertical gap={0}>
+                        <Typography.Text>
+                          {intl.formatMessage(
+                            {
+                              id: 'pages.runtime.alerts.relatedSkills.times',
+                              defaultMessage: '{count} 次',
+                            },
+                            { count: item.invocation_count },
+                          )}
+                        </Typography.Text>
                         <Typography.Text type="secondary">
                           {formatAlertTime(item.last_invoked_at)}
                         </Typography.Text>
-                      </div>
+                      </Flex>
                     ),
                   },
-                  { title: '未匹配原因', dataIndex: 'reason' },
+                  {
+                    title: intl.formatMessage({
+                      id: 'pages.runtime.alerts.relatedSkills.sessionAlerts',
+                      defaultMessage: '会话告警',
+                    }),
+                    dataIndex: 'alert_count',
+                    render: (value: number) =>
+                      intl.formatMessage(
+                        {
+                          id: 'pages.runtime.alerts.relatedSkills.alertCount',
+                          defaultMessage: '{count} 条',
+                        },
+                        { count: value },
+                      ),
+                  },
+                  {
+                    title: intl.formatMessage({
+                      id: 'pages.runtime.alerts.relatedSkills.basis',
+                      defaultMessage: '匹配依据',
+                    }),
+                    key: 'evidence',
+                    render: (_, item) => (
+                      <Flex vertical gap={4}>
+                        <Listy
+                          items={item.evidence}
+                          rowKey={(evidence) => evidence}
+                          itemRender={(evidence) => (
+                            <Typography.Text code>{evidence}</Typography.Text>
+                          )}
+                        />
+                        {item.ambiguous && item.candidates?.length ? (
+                          <Flex vertical gap={2}>
+                            <Typography.Text type="warning">
+                              {intl.formatMessage({
+                                id: 'pages.runtime.alerts.relatedSkills.candidates',
+                                defaultMessage: '候选资产（未自动选择）',
+                              })}
+                            </Typography.Text>
+                            <Listy
+                              items={item.candidates}
+                              rowKey={(candidate) => candidate.asset_id}
+                              itemRender={(candidate) => (
+                                <Typography.Text code>
+                                  {candidate.source_path || candidate.asset_id}
+                                </Typography.Text>
+                              )}
+                            />
+                          </Flex>
+                        ) : null}
+                      </Flex>
+                    ),
+                  },
                 ]}
-                locale={{ emptyText: '没有未匹配的 Skill 名称。' }}
+                locale={{
+                  emptyText: intl.formatMessage({
+                    id: 'pages.runtime.alerts.relatedSkills.matchedEmpty',
+                    defaultMessage:
+                      '未找到能确认的 Skill 资产。这不表示会话未调用 Skill，可能是资产未观测、名称不一致或不在当前终端。',
+                  }),
+                }}
               />
-            ) : (
-              <Typography.Text type="secondary">
-                没有未匹配的 Skill 名称。
-              </Typography.Text>
-            )}
-          </div>
-        </div>
-      ) : null}
-    </section>
+            </Flex>
+            <Flex vertical gap={8}>
+              <Flex justify="space-between" align="center" gap={12} wrap>
+                <Typography.Text strong>
+                  {intl.formatMessage({
+                    id: 'pages.runtime.alerts.relatedSkills.unmatchedTitle',
+                    defaultMessage: '未匹配到已观测资产的 Skill 名称',
+                  })}
+                </Typography.Text>
+                <Typography.Text type="secondary">
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.runtime.alerts.relatedSkills.itemCount',
+                      defaultMessage: '{count} 项',
+                    },
+                    { count: data.unmatched.length },
+                  )}
+                </Typography.Text>
+              </Flex>
+              {data.unmatched.length ? (
+                <Table<UnmatchedSkillName>
+                  rowKey={(item) => `${item.endpoint_id ?? ''}:${item.name}`}
+                  size="small"
+                  dataSource={data.unmatched}
+                  pagination={false}
+                  scroll={{ x: 600 }}
+                  columns={[
+                    {
+                      title: intl.formatMessage({
+                        id: 'pages.runtime.alerts.relatedSkills.skillName',
+                        defaultMessage: 'Skill 名称',
+                      }),
+                      dataIndex: 'name',
+                    },
+                    {
+                      title: intl.formatMessage({
+                        id: 'pages.runtime.alerts.relatedSkills.endpoint',
+                        defaultMessage: '终端',
+                      }),
+                      key: 'endpoint',
+                      render: (_, item) =>
+                        item.endpoint_hostname ||
+                        item.endpoint_id ||
+                        intl.formatMessage({
+                          id: 'pages.runtime.alerts.common.notReported',
+                          defaultMessage: '未上报',
+                        }),
+                    },
+                    {
+                      title: intl.formatMessage({
+                        id: 'pages.runtime.alerts.relatedSkills.invocations',
+                        defaultMessage: '调用',
+                      }),
+                      key: 'invocations',
+                      render: (_, item) => (
+                        <Flex vertical gap={0}>
+                          <Typography.Text>
+                            {intl.formatMessage(
+                              {
+                                id: 'pages.runtime.alerts.relatedSkills.times',
+                                defaultMessage: '{count} 次',
+                              },
+                              { count: item.invocation_count },
+                            )}
+                          </Typography.Text>
+                          <Typography.Text type="secondary">
+                            {formatAlertTime(item.last_invoked_at)}
+                          </Typography.Text>
+                        </Flex>
+                      ),
+                    },
+                    {
+                      title: intl.formatMessage({
+                        id: 'pages.runtime.alerts.relatedSkills.unmatchedReason',
+                        defaultMessage: '未匹配原因',
+                      }),
+                      dataIndex: 'reason',
+                    },
+                  ]}
+                  locale={{
+                    emptyText: intl.formatMessage({
+                      id: 'pages.runtime.alerts.relatedSkills.unmatchedEmpty',
+                      defaultMessage: '没有未匹配的 Skill 名称。',
+                    }),
+                  }}
+                />
+              ) : (
+                <Typography.Text type="secondary">
+                  {intl.formatMessage({
+                    id: 'pages.runtime.alerts.relatedSkills.unmatchedEmpty',
+                    defaultMessage: '没有未匹配的 Skill 名称。',
+                  })}
+                </Typography.Text>
+              )}
+            </Flex>
+          </Flex>
+        ) : null}
+      </Flex>
+    </Card>
   );
 }

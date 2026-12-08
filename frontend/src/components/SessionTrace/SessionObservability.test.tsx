@@ -1,8 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { render } from 'vitest-browser-react';
 import { page } from 'vitest/browser';
-import SessionObservability from './SessionObservability';
+import { render } from 'vitest-browser-react';
 import type { SessionTrace } from '@/services/axivow/runtime';
+import SessionObservability from './SessionObservability';
 
 const api = vi.hoisted(() => ({
   getSessionTrace: vi.fn(),
@@ -15,11 +15,20 @@ vi.mock('@/services/axivow/runtime', () => api);
 vi.mock('@/services/axivow/alerts', () => ({
   listRuntimeAlerts: vi.fn().mockResolvedValue({ total: 0, items: [] }),
 }));
-vi.mock('@umijs/max', () => ({
-  Link: ({ to, children }: { to: string; children: React.ReactNode }) => (
-    <a href={to}>{children}</a>
-  ),
-}));
+vi.mock('@umijs/max', () => {
+  const intl = {
+    formatMessage: ({ defaultMessage }: { defaultMessage?: string }) =>
+      defaultMessage,
+  };
+  return {
+    Link: ({ to, children }: { to: string; children: React.ReactNode }) => (
+      <a href={to}>{children}</a>
+    ),
+    useIntl: () => intl,
+    getIntl: () => intl,
+    getLocale: () => 'zh-CN',
+  };
+});
 vi.mock('./SessionTraceWorkspace', () => ({
   default: ({ trace }: { trace: SessionTrace }) => (
     <div data-testid="workspace">{trace.session.id}</div>
@@ -60,7 +69,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   api.listRuntimeEndpoints.mockResolvedValue({ items: [], next: '' });
   api.getSessionTrace.mockResolvedValue(traceWith('active'));
-  api.getSessionConversation.mockResolvedValue({ messages: [], next_cursor: '' });
+  api.getSessionConversation.mockResolvedValue({
+    messages: [],
+    next_cursor: '',
+  });
   api.openSessionStream.mockReturnValue(() => {});
 });
 

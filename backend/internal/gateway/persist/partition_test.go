@@ -38,6 +38,8 @@ func newPartitionTestPool(t *testing.T) *pgxpool.Pool {
 		`CREATE TABLE gwtest.gateway_traces (
 				organization_id uuid NOT NULL,
 				id text NOT NULL, session_id text NOT NULL DEFAULT '', app_id text NOT NULL DEFAULT '',
+				key_id text NOT NULL DEFAULT '', provider text NOT NULL DEFAULT '',
+				route_id text NOT NULL DEFAULT '',
 				model text NOT NULL DEFAULT '', status text NOT NULL DEFAULT '',
 				started_at timestamptz NOT NULL, latency_ms integer NOT NULL DEFAULT 0,
 				ttft_ms integer NOT NULL DEFAULT 0, input_tokens integer NOT NULL DEFAULT 0,

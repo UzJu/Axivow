@@ -79,19 +79,17 @@ func managedFileEditTouches(path, oldText, newText, marker string) bool {
 }
 
 // shellWritesManagedPath 报告破坏性命令是否指向含所有权标记的托管文件。
+// 只检查真正的删除/覆盖目标，命令里顺带出现的托管目录（例如 cd 进去）不算。
 func shellWritesManagedPath(command string, roots []string, paths []string, marker string) bool {
-	original := strings.TrimSpace(command)
-	lower := strings.ToLower(original)
-	if lower == "" || (!codexDestructiveRE.MatchString(lower) && !codexRedirectRE.MatchString(lower)) {
+	if strings.TrimSpace(command) == "" {
 		return false
 	}
-	for _, token := range shellPathTokens(original) {
-		path := resolveEventPath(token, roots)
-		if path == "" {
+	for _, target := range shellDestructiveTargets(command, firstRoot(roots)) {
+		if target.glob || target.path == "" {
 			continue
 		}
 		for _, candidate := range paths {
-			if path == filepath.Clean(candidate) && fileContainsMarker(candidate, marker) {
+			if target.path == filepath.Clean(candidate) && fileContainsMarker(candidate, marker) {
 				return true
 			}
 		}
@@ -101,12 +99,15 @@ func shellWritesManagedPath(command string, roots []string, paths []string, mark
 
 // shellDeletesManagedDir 报告破坏性命令是否删除包含托管文件的配置目录。
 func shellDeletesManagedDir(command string, roots []string, dir string, paths []string, marker string) bool {
-	lower := strings.ToLower(strings.TrimSpace(command))
-	if lower == "" || !codexDestructiveRE.MatchString(lower) {
+	if strings.TrimSpace(command) == "" {
 		return false
 	}
-	for _, token := range shellPathTokens(command) {
-		if filepath.Clean(resolveEventPath(token, roots)) != filepath.Clean(dir) {
+	dir = filepath.Clean(dir)
+	if dir == "" || dir == "." {
+		return false
+	}
+	for _, target := range shellDestructiveTargets(command, firstRoot(roots)) {
+		if target.glob || target.path != dir {
 			continue
 		}
 		for _, candidate := range paths {
@@ -163,35 +164,4 @@ func resolveEventPath(path string, roots []string) string {
 		path = filepath.Join(roots[0], path)
 	}
 	return cleanUserPath(path)
-}
-
-// shellPathTokens 提取一条命令中看起来像路径的片段：去引号、去重定向符、去
-// 尾部的 /* 或 /**。只用于路径归属判断，不执行命令。
-func shellPathTokens(command string) []string {
-	var tokens []string
-	seen := map[string]bool{}
-	add := func(raw string) {
-		raw = strings.TrimSpace(raw)
-		raw = strings.Trim(raw, `"'`)
-		raw = strings.TrimLeft(raw, "<>")
-		raw = strings.TrimRight(raw, ";|&,")
-		for _, suffix := range []string{"/**", "/*", `\**`, `\*`} {
-			raw = strings.TrimSuffix(raw, suffix)
-		}
-		raw = strings.TrimRight(raw, `/\`)
-		if raw == "" || seen[raw] {
-			return
-		}
-		seen[raw] = true
-		tokens = append(tokens, raw)
-	}
-	for _, token := range strings.Fields(command) {
-		add(token)
-	}
-	for _, match := range codexRedirectRE.FindAllStringSubmatch(command, -1) {
-		if len(match) >= 2 {
-			add(match[1])
-		}
-	}
-	return tokens
 }

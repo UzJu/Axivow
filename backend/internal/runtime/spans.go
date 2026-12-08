@@ -45,6 +45,9 @@ const (
 	// 工具区间配对方式，写入闭合后 Span 的 pairing 属性。
 	spanPairingNativeID = "native_id"
 	spanPairingName     = "name"
+	// spanPairingAlias 表示区间由别名结束事件（如 Cursor afterShellExecution）
+	// 闭合；它和开始事件同属一次原生调用。
+	spanPairingAlias = "alias"
 
 	// 子代理区间配对方式，写入闭合后 Span 的 pairing 属性。
 	spanPairingAgentID = "native_agent_id"
@@ -112,7 +115,7 @@ func BuildSpansFor(profiles []TraceProfile, status SessionStatus, sessionID stri
 }
 
 type spanBuilder struct {
-	sessionID        string
+	sessionID string
 	// idPrefix 是 Span ID 的作用域前缀；run 分组构建时包含 run 身份，
 	// 避免不同 run 的同名事件聚合到同一节点。
 	idPrefix         string
@@ -229,11 +232,34 @@ func (b *spanBuilder) observe(e StoredEvent) {
 	case RoleTurnEnd:
 		b.closeTurn(e.ObservedAt, endStatusSpan(event.EndStatus), false)
 	case RoleToolStart:
+		if event.AliasOf != "" {
+			// 别名事件（Cursor beforeShellExecution 等）与通用 preToolUse 是
+			// 同一次调用：已有通用区间时只登记来源，不另开区间。
+			if idx := b.openToolByAttr("native_event_name", event.AliasOf); idx >= 0 {
+				b.markAliasSpan(idx, e.EventID, event.PairWith)
+				return
+			}
+		} else if idx := b.openToolByAttr("alias_of", event.Name); idx >= 0 && b.spans[idx].Attributes["primary_event_id"] == nil {
+			// 别名先到：把它提升为通用调用的区间，后续通用结束事件按原生 ID
+			// 闭合同一区间。
+			b.adoptPrimaryStart(idx, e)
+			return
+		}
 		attrs := baseAttrs(e)
 		name := spanKindTool
 		if tool := normalizedToolName(e); tool != "" {
 			name = spanKindTool + ":" + tool
 			attrs["tool_name"] = tool
+		} else if event.ToolName != "" {
+			// 别名事件载荷没有 tool_name；Profile 声明的动作名只作展示。
+			name = spanKindTool + ":" + event.ToolName
+			attrs["tool_name"] = event.ToolName
+		}
+		if event.AliasOf != "" {
+			attrs["alias_of"] = event.AliasOf
+			if event.PairWith != "" {
+				attrs["alias_end"] = event.PairWith
+			}
 		}
 		if e.NativeToolID != "" {
 			attrs["native_tool_id"] = e.NativeToolID
@@ -244,6 +270,14 @@ func (b *spanBuilder) observe(e StoredEvent) {
 		}
 		b.tools = append(b.tools, b.open(e.EventID, spanKindTool, name, e.ObservedAt, parent, attrs))
 	case RoleToolEnd:
+		if event.AliasOf != "" {
+			// 别名结束事件只闭合由对应别名开始事件打开的区间；通用区间由
+			// postToolUse 闭合，重复结束不再生成第二个区间。
+			if idx := b.openToolByAttr("alias_end", e.NativeEventName); idx >= 0 {
+				b.closeToolByIndex(idx, e.ObservedAt, toolEndStatus(e, endStatusSpan(event.EndStatus)), spanPairingAlias)
+			}
+			return
+		}
 		b.closeTool(e, toolSpanName(e), e.ObservedAt, toolEndStatus(e, endStatusSpan(event.EndStatus)))
 	case RoleSubagentStart:
 		attrs := baseAttrs(e)
@@ -320,6 +354,71 @@ func (b *spanBuilder) closeTurn(at time.Time, status string, fallback bool) {
 	if b.turn >= 0 {
 		b.closeAt(b.turn, at, status, fallback)
 		b.turn = -1
+	}
+}
+
+// openToolByAttr returns the newest open tool span whose attribute equals
+// value. Alias events use it to find the generic call of the same invocation.
+func (b *spanBuilder) openToolByAttr(key, value string) int {
+	for i := len(b.tools) - 1; i >= 0; i-- {
+		idx := b.tools[i]
+		if attr, _ := b.spans[idx].Attributes[key].(string); attr == value {
+			return idx
+		}
+	}
+	return -1
+}
+
+// markAliasSpan records an alias start event on the generic call's span and
+// remembers its end event, so a missing generic end can still close the
+// interval without opening a second span.
+func (b *spanBuilder) markAliasSpan(idx int, eventID, endName string) {
+	if idx < 0 || idx >= len(b.spans) {
+		return
+	}
+	s := &b.spans[idx]
+	if s.Attributes == nil {
+		s.Attributes = make(map[string]any)
+	}
+	if eventID != "" {
+		ids, _ := s.Attributes["alias_event_ids"].([]string)
+		s.Attributes["alias_event_ids"] = append(ids, eventID)
+	}
+	if endName != "" {
+		if _, exists := s.Attributes["alias_end"]; !exists {
+			s.Attributes["alias_end"] = endName
+		}
+	}
+}
+
+// adoptPrimaryStart attaches the generic start event to a span that was opened
+// by its alias first, so later ends pair by native id instead of by name.
+func (b *spanBuilder) adoptPrimaryStart(idx int, e StoredEvent) {
+	if idx < 0 || idx >= len(b.spans) {
+		return
+	}
+	s := &b.spans[idx]
+	if s.Attributes == nil {
+		s.Attributes = make(map[string]any)
+	}
+	s.Attributes["primary_event_id"] = e.EventID
+	if e.NativeToolID != "" {
+		s.Attributes["native_tool_id"] = e.NativeToolID
+	}
+	if tool := normalizedToolName(e); tool != "" {
+		s.Name = spanKindTool + ":" + tool
+		s.Attributes["tool_name"] = tool
+	}
+}
+
+// closeToolByIndex closes tools[pos] by span index and records how it paired.
+func (b *spanBuilder) closeToolByIndex(idx int, at time.Time, status, pairing string) {
+	for pos, toolIdx := range b.tools {
+		if toolIdx != idx {
+			continue
+		}
+		b.closeToolAt(pos, idx, at, status, pairing)
+		return
 	}
 }
 

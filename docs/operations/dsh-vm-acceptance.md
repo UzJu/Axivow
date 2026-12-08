@@ -2,6 +2,8 @@
 
 本文件是执行清单，不是通过证据。当前仓库只有 E0/E1/E2 证据；在专用 VM 上按本文件跑完并记录结果之前，不得声称阻断、安装或三平台兼容已实机通过。
 
+> 2026-12-05 注：2026-11-03 的 [E3 报告](../superpowers/reports/2026-11-03-dsh-capability-completion.md) 记录过三平台托管 runner 的安装、真实会话与自保护门禁；其中规则级 deny 与 `RulesUnverified` 已随提交 `bce2394` 退役。由于本地同步门禁和 Skill 发现已变化，仍需按本清单在当前版本重新执行并留档。
+
 前置（缺一不可）：
 
 - 专用测试 VM：Windows 10/11、macOS 12+、Linux（amd64 或 arm64）各一台；不得使用开发机或真实用户环境。
@@ -43,16 +45,18 @@ ls ~/.dsh/profiles           # 记录实际 profile
    - 端点 spool 首个事件的 `event_id`、`native_session_id`、`run_id`；
    - 后端 Session/Trace 页是否出现同一事件。
 
-## 4. 观察与阻断对照
+## 4. 观察与自保护拦截对照
 
-1. Observe：策略为 observe，确认工具执行且记录 would_block（若有命中）。
-2. Block：只对 `tools/pre-execute` 配置 deny，使用**会产生副作用**的测试命令（例如写入沙箱标记文件）：
+> 2026-12-05 现状：本地同步门禁只执行 always-on 自保护，不读取平台策略或内置规则；平台策略的 deny/redact 不会在本机产生 would_block 或阻断。不得用“发布一条 deny 策略”作为 DSH 拦截验证。
+
+1. 观察（Observe）：确认工具执行，并在 spool 中看到对应 `tool/call`、`tool/result` 观察事件；平台策略不参与本地判定。
+2. 自保护拦截：对 `tools/pre-execute` 构造一次篡改 Axivow 自有 bundle/状态目录的写入或 shell 调用（测试用临时文件，不修改真实安装）：
    - 先跑 allow 对照，确认标记文件出现；
-   - 再跑 deny，确认标记文件不出现，且宿主正常结束。
+   - 再跑自保护目标，确认被 deny、标记文件不出现，且宿主正常结束。
 3. 分别制造：helper 失败、CLI 失败、两者同时失败、`fail_closed` 开/关。
 4. 记录每次实际执行次数、标记文件状态与 spool 覆盖缺口。
 
-注意：当前代码在未验证控制点只输出 would_block。若现场必须验证真实 deny，需要先完成本文件的 E3 并把 `RulesUnverified` 的放开作为独立变更评审，不能直接改代码后声称已验证。
+注意：`tools/pre-execute` 与 `agent/pre-step` 在真实 Harness 验证前保持 `pending_review`；`RulesUnverified` 与规则执行链已随提交 `bce2394` 删除。不能通过改代码把平台策略变成本地 deny 来声称已验证阻断。
 
 ## 5. 资产与运行时观察
 
@@ -87,7 +91,7 @@ DSH 版本：            制品 hash：
 profile：
 注册：pass/fail        首事件：时间 / event_id
 安装：pass/fail        页面状态：发现 / 未启用 / 已保护
-Observe：pass/fail     Block 对照：allow 标记 / deny 标记
+观察：pass/fail         自保护拦截对照：allow 标记 / deny 标记
 资产：Skill 数 / MCP 数 / 指令数 / 模型端点
 卸载：pass/fail        残留：
 未执行项与原因：

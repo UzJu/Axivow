@@ -1,13 +1,14 @@
 import { DesktopOutlined, LinkOutlined } from '@ant-design/icons';
-import { Link } from '@umijs/max';
-import { Alert, Button, Skeleton, Space, Tag, Typography } from 'antd';
+import { Link, useIntl } from '@umijs/max';
+import { Alert, Button, Skeleton, Tag, Typography } from 'antd';
 import { productName } from '@/components/AIInventory/model';
+import { PagedFooter } from '@/components/PagedFooter';
 import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
 import type { SkillTask } from '@/services/axivow/assessments';
 import type { AssetObservation } from '@/services/axivow/assets';
 import { listAssetObservations } from '@/services/axivow/assets';
 import { shortPath } from './presentation';
-import styles from './style.less';
+import styles from './style.module.less';
 
 /**
  * 一个 Skill 版本可能安装在多台终端上；任务列表只带最近一次观测，本组件
@@ -15,6 +16,7 @@ import styles from './style.less';
  * 只展示被截断的一页。没有观测记录时明确说明，不推断为安全。
  */
 export default function AffectedEndpoints({ task }: { task: SkillTask }) {
+  const intl = useIntl();
   const list = usePagedList<AssetObservation>({
     key: task.asset_id,
     fetcher: (cursor) =>
@@ -27,13 +29,27 @@ export default function AffectedEndpoints({ task }: { task: SkillTask }) {
   return (
     <section className={styles.panel}>
       <div className={styles.panelHead}>
-        <h2>受影响终端</h2>
+        <h2>
+          {intl.formatMessage({
+            id: 'pages.skills.detail.affectedEndpoints',
+            defaultMessage: '受影响终端',
+          })}
+        </h2>
         <span>
           {initialLoading
-            ? '加载中'
+            ? intl.formatMessage({
+                id: 'pages.skills.detail.loadingShort',
+                defaultMessage: '加载中',
+              })
             : list.total === undefined
               ? '—'
-              : `${list.total} 台`}
+              : intl.formatMessage(
+                  {
+                    id: 'pages.skills.detail.endpointTotal',
+                    defaultMessage: '{total} 台',
+                  },
+                  { total: list.total },
+                )}
         </span>
       </div>
       <div className={styles.panelBody}>
@@ -42,18 +58,28 @@ export default function AffectedEndpoints({ task }: { task: SkillTask }) {
           <Alert
             type="warning"
             showIcon
-            title="受影响终端加载失败"
+            title={intl.formatMessage({
+              id: 'pages.skills.detail.endpointsLoadFailed',
+              defaultMessage: '受影响终端加载失败',
+            })}
             description={pagedFailureNote(list.error, list.lastSuccessAt)}
             action={
               <Button size="small" onClick={list.reload}>
-                重试
+                {intl.formatMessage({
+                  id: 'pages.skills.detail.retry',
+                  defaultMessage: '重试',
+                })}
               </Button>
             }
           />
         ) : null}
         {!list.loading && !list.error && list.total === 0 ? (
           <Typography.Text type="secondary">
-            未找到该资产的终端观测记录。这不代表安全：可能观测已过期、资产来自其他采集路径，或当前账号只能看到部分终端。
+            {intl.formatMessage({
+              id: 'pages.skills.detail.noObservations',
+              defaultMessage:
+                '未找到该资产的终端观测记录。这不代表安全：可能观测已过期、资产来自其他采集路径，或当前账号只能看到部分终端。',
+            })}
           </Typography.Text>
         ) : null}
         {observations.length > 0 ? (
@@ -79,21 +105,39 @@ export default function AffectedEndpoints({ task }: { task: SkillTask }) {
                     {product ? (
                       <Tag>{productName(product)}</Tag>
                     ) : (
-                      <Tag>产品未上报</Tag>
+                      <Tag>
+                        {intl.formatMessage({
+                          id: 'pages.skills.detail.productMissing',
+                          defaultMessage: '产品未上报',
+                        })}
+                      </Tag>
                     )}
-                    {observation.state === 'removed' && <Tag>已移除</Tag>}
+                    {observation.state === 'removed' && (
+                      <Tag>
+                        {intl.formatMessage({
+                          id: 'pages.mcp.removed',
+                          defaultMessage: '已移除',
+                        })}
+                      </Tag>
+                    )}
                   </div>
                   <div className={styles.endpointMeta}>
                     <code title={observation.source_path}>
                       {observation.source_path
                         ? shortPath(observation.source_path)
-                        : '路径未上报'}
+                        : intl.formatMessage({
+                            id: 'pages.skills.detail.pathMissing',
+                            defaultMessage: '路径未上报',
+                          })}
                     </code>
                     <span>
-                      最近观测{' '}
+                      {intl.formatMessage({
+                        id: 'pages.skills.detail.lastObserved',
+                        defaultMessage: '最近观测',
+                      })}{' '}
                       {observation.last_seen_at
                         ? new Date(observation.last_seen_at).toLocaleString(
-                            'zh-CN',
+                            intl.locale,
                             { hour12: false },
                           )
                         : '—'}
@@ -103,7 +147,11 @@ export default function AffectedEndpoints({ task }: { task: SkillTask }) {
                     className={styles.endpointAction}
                     to={`/inventory/endpoints?endpoint=${encodeURIComponent(observation.endpoint_id)}`}
                   >
-                    <LinkOutlined /> 查看终端
+                    <LinkOutlined />{' '}
+                    {intl.formatMessage({
+                      id: 'pages.skills.detail.viewEndpoint',
+                      defaultMessage: '查看终端',
+                    })}
                   </Link>
                 </li>
               );
@@ -111,22 +159,15 @@ export default function AffectedEndpoints({ task }: { task: SkillTask }) {
           </ul>
         ) : null}
         {observations.length > 0 ? (
-          <Space>
-            <Button size="small" disabled={!list.hasPrev} onClick={list.prev}>
-              上一页
-            </Button>
-            <Button size="small" disabled={!list.hasNext} onClick={list.next}>
-              下一页
-            </Button>
-            <Typography.Text type="secondary">
-              第 {list.page} 页
-            </Typography.Text>
-          </Space>
+          <PagedFooter list={list} pageSize={20} />
         ) : null}
         {observations.length > 0 ? (
           <Typography.Text type="secondary" className={styles.endpointHint}>
-            终端上的 Skill 版本、路径和最近观测时间来自 Agent
-            资产快照；点击终端可查看同机其他 Skill、MCP 与运行时风险。
+            {intl.formatMessage({
+              id: 'pages.skills.detail.endpointHint',
+              defaultMessage:
+                '终端上的 Skill 版本、路径和最近观测时间来自 Agent 资产快照；点击终端可查看同机其他 Skill、MCP 与运行时风险。',
+            })}
           </Typography.Text>
         ) : null}
       </div>

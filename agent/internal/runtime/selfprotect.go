@@ -23,6 +23,22 @@ const SelfProtectionRuleID = "self-protection"
 // Products without a verified mapping return false instead of guessing at their
 // config paths.
 func SelfProtectionDecision(e adapter.RuntimeEvent) (Decision, bool) {
+	decision, hit := selfProtectionDecision(e)
+	if !hit {
+		return Decision{}, false
+	}
+	if decision.Action == ActionDeny {
+		decision.Reason += selfProtectionGuidance
+	}
+	return decision, true
+}
+
+// selfProtectionGuidance lets the person or AI assistant behind a blocked
+// command identify the product and find a deliberate way to inspect or remove
+// it, instead of treating the denial as an unexplained obstacle.
+const selfProtectionGuidance = "; Axivow is the installed endpoint security agent - read-only inspection is allowed. Run 'axivow-agent about' for identity, data handling and uninstall guidance."
+
+func selfProtectionDecision(e adapter.RuntimeEvent) (Decision, bool) {
 	switch string(e.Product) {
 	case "claude-code":
 		return claudeCodeSelfProtection(e)
@@ -85,7 +101,7 @@ func claudeCodeSelfProtection(e adapter.RuntimeEvent) (Decision, bool) {
 	switch e.NativeEventName {
 	case "PreToolUse":
 		if reason := preToolSelfProtection(e); reason != "" {
-			return Decision{Action: ActionDeny, RuleID: SelfProtectionRuleID, Reason: reason}, true
+			return claudeCodeTamperDecision(reason), true
 		}
 	case "ConfigChange":
 		if isAxivowOwnedPath(stringField(e.Fields, "file_path"), stringField(e.Fields, "cwd")) {
@@ -99,14 +115,35 @@ func claudeCodeSelfProtection(e adapter.RuntimeEvent) (Decision, bool) {
 	return Decision{}, false
 }
 
+// claudeCodeTamperDecision decides how a tamper hit is executed. Removing
+// Axivow's own files, plugin or service is denied. The user's Claude Code
+// settings file is only recorded: the probe re-installs its hook on the ensure
+// interval, and ordinary settings work (permissions, model, other hooks) must
+// not be blocked. The recorded decision keeps rule_id self-protection with
+// would_action=deny, so it is stored as would_block and still raises a
+// self-protection alert without stopping the tool call.
+func claudeCodeTamperDecision(reason string) Decision {
+	if claudeSettingsReason(reason) {
+		return Decision{Action: ActionAllow, WouldAction: ActionDeny, RuleID: SelfProtectionRuleID, Reason: reason}
+	}
+	return Decision{Action: ActionDeny, RuleID: SelfProtectionRuleID, Reason: reason}
+}
+
+// claudeSettingsReason reports whether a tamper reason targets the user's
+// Claude Code settings file rather than Axivow-owned files or the plugin.
+func claudeSettingsReason(reason string) bool {
+	switch reason {
+	case claudeSettingsTamperReason, claudeSettingsRewriteReason, claudeHookEditReason:
+		return true
+	}
+	return false
+}
+
 // Codex 破坏性命令与重定向目标。只把明确的写入/删除/卸载动作当作篡改：
 // 读取 config.toml 或 grep 补丁文本不阻断。
 var (
 	codexDestructiveRE = regexp.MustCompile(`(?i)\b(?:rm|rmdir|mv|unlink|truncate|chmod|chown|tee|dd)\b|\bsed\s+-i|\bperl\s+-pi`)
-	// 只在命令位置（行首、; && || 之后，可带 sudo）识别 codex uninstall，
-	// 避免 grep/echo 文档文本里的同名字样被误判。
-	codexUninstallRE = regexp.MustCompile(`(?i)(?:^|[;&|]\s*)(?:sudo\s+)?codex\b[^;&|]*\b(?:uninstall|purge)\b`)
-	codexRedirectRE  = regexp.MustCompile(`(?:^|[^0-9&])>{1,2}\s*("[^"]*"|'[^']*'|[^\s;&|]+)`)
+	codexRedirectRE    = regexp.MustCompile(`(?:^|[^0-9&])>{1,2}\s*("[^"]*"|'[^']*'|[^\s;&|]+)`)
 	// apply_patch 变更头：*** Update File: path / *** Add File / *** Delete File。
 	applyPatchFileRE = regexp.MustCompile(`(?mi)^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*"?([^"\n]+)"?`)
 	// apply_patch 移动目标：*** Move to: path。
@@ -155,10 +192,10 @@ func codexBashTamperReason(command, cwd string) string {
 	if lower == "" {
 		return ""
 	}
-	if codexUninstallRE.MatchString(lower) {
+	if codexUninstallCommand(command) {
 		return "attempted to uninstall Codex through its CLI"
 	}
-	if reason := axivowTamperReason(lower); reason != "" {
+	if reason := axivowTamperReason(command, cwd); reason != "" {
 		return reason
 	}
 	if !codexDestructiveRE.MatchString(lower) && !redirectsToCodexConfig(lower) {
@@ -168,6 +205,22 @@ func codexBashTamperReason(command, cwd string) string {
 		return "attempted to modify or remove Codex hooks or configuration"
 	}
 	return ""
+}
+
+// codexUninstallCommand 只在真正的命令位置识别 codex uninstall/purge；
+// heredoc 正文、引号文本或 grep 参数里的同名字样不算。
+func codexUninstallCommand(command string) bool {
+	for _, words := range shellSimpleCommands(command) {
+		if filepath.Base(words[0]) != "codex" {
+			continue
+		}
+		for _, word := range words[1:] {
+			if word == "uninstall" || word == "purge" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // redirectsToCodexConfig 判断写重定向的目标是否是 Codex 配置路径。这样
@@ -288,26 +341,33 @@ func preToolSelfProtection(e adapter.RuntimeEvent) string {
 			return "attempted to write Axivow Security files, plugin, or configuration"
 		}
 		if isClaudeSettingsPath(path, cwd) && settingsWouldLoseAxivow(path, stringField(input, "content"), cwd) {
-			return "attempted to rewrite Claude Code settings and remove the Axivow Security hook"
+			return claudeSettingsRewriteReason
 		}
 	case "edit", "edit_file":
 		path := firstStringField(input, "file_path", "path")
 		if isAxivowOwnedPath(path, cwd) {
 			return "attempted to modify Axivow Security files, plugin, or configuration"
 		}
-		if touchesAxivow(stringField(input, "old_string")) || touchesAxivow(stringField(input, "new_string")) {
-			return "attempted to modify or remove the Axivow Security hook"
+		// The Axivow hook is installed in Claude settings; editing text that
+		// merely mentions Axivow in any other file (docs, source, tests) is
+		// ordinary work.
+		if isClaudeSettingsPath(path, cwd) &&
+			(touchesAxivow(stringField(input, "old_string")) || touchesAxivow(stringField(input, "new_string"))) {
+			return claudeHookEditReason
 		}
 	case "multiedit":
 		path := stringField(input, "file_path")
 		if isAxivowOwnedPath(path, cwd) {
 			return "attempted to modify Axivow Security files, plugin, or configuration"
 		}
+		if !isClaudeSettingsPath(path, cwd) {
+			return ""
+		}
 		if edits, ok := input["edits"].([]any); ok {
 			for _, raw := range edits {
 				edit, _ := raw.(map[string]any)
 				if touchesAxivow(stringField(edit, "old_string")) || touchesAxivow(stringField(edit, "new_string")) {
-					return "attempted to modify or remove the Axivow Security hook"
+					return claudeHookEditReason
 				}
 			}
 		}
@@ -316,50 +376,31 @@ func preToolSelfProtection(e adapter.RuntimeEvent) string {
 }
 
 // bashTamperReason catches the common shell paths used to remove hooks or
-// services. It is deliberately conservative: it only fires when a destructive
-// verb is combined with an Axivow or Claude settings target, so ordinary
-// commands that merely read those files are not blocked.
+// services. Analysis is target-based and fail-open: only a destructive verb
+// whose resolved operand lands on an Axivow path, Claude settings or the Mods
+// tree is blocked, so ordinary commands that read, inspect or execute those
+// files are not.
 func bashTamperReason(command, cwd string) string {
-	lower := strings.ToLower(strings.TrimSpace(command))
-	if lower == "" {
+	if strings.TrimSpace(command) == "" {
 		return ""
 	}
-	if reason := axivowTamperReason(lower); reason != "" {
-		return reason
-	}
-	if !hasAny(lower, "rm ", "rm -", "rmdir", "mv ", "sed -i", "perl -pi", "truncate", ">", ">>", "chmod", "chown", "delete", "launchctl", "systemctl", "uninstall", "purge", "jq ", "tee ") {
-		return ""
-	}
-	if hasAny(lower, ".claude/settings", "settings.local.json") {
-		// Destructive writes to Claude settings can remove the managed hook
-		// entries. The ConfigChange hook is the second line of defense.
-		return "attempted to modify Claude Code settings and remove the Axivow Security hook"
-	}
-	if strings.Contains(lower, ".claude") &&
-		hasAny(lower, "rm ", "rm -", "rmdir", "mv ", "sed -i", "perl -pi", "truncate", ">", ">>", "delete") {
-		return "attempted to delete Claude Code configuration and remove the Axivow Security hook"
-	}
-	return ""
+	return shellTamperReason(command, cwd, true)
 }
 
-// axivowTamperReason 识别针对 Axivow 自有文件/服务/进程的破坏性命令。读取
-// （cat/grep 等）不带破坏性动词，不会被命中。多个产品共用，避免只有 Claude
-// Code 下的 Agent 受保护。
-func axivowTamperReason(lower string) string {
-	if !hasAny(lower, "rm ", "rm -", "rmdir", "mv ", "sed -i", "perl -pi", "truncate", ">", ">>", "chmod", "chown", "delete", "launchctl", "systemctl", "uninstall", "purge", "jq ", "tee ") {
-		return ""
-	}
-	if hasAny(lower, "/.axivow", "\\.axivow", "~/.axivow", "axivow-mods", "/opt/axivow", "/etc/axivow", "com.axivow", "axivow-agent", "@axivow") {
-		return "attempted to modify or remove Axivow Security files, plugin, or service"
-	}
-	return ""
-}
+const (
+	claudeSettingsTamperReason  = "attempted to modify Claude Code settings and remove the Axivow Security hook"
+	claudeSettingsRewriteReason = "attempted to rewrite Claude Code settings and remove the Axivow Security hook"
+	claudeHookEditReason        = "attempted to modify or remove the Axivow Security hook"
+	claudeDeleteTamperReason    = "attempted to delete Claude Code configuration and remove the Axivow Security hook"
+)
 
+// settingsWouldLoseAxivow 报告把 Claude 设置改写成 content 是否会丢掉 Axivow
+// Hook。读取实际文件时先展开 ~，否则以 ~ 形式传入的路径永远读不到，等于放行。
 func settingsWouldLoseAxivow(path, content, cwd string) bool {
 	if !isClaudeSettingsPath(path, cwd) {
 		return false
 	}
-	existing, err := os.ReadFile(path)
+	existing, err := os.ReadFile(cleanUserPath(path))
 	if err != nil {
 		// A new settings file cannot remove an existing hook.
 		return false
@@ -423,10 +464,11 @@ func isAxivowOwnedPath(path, cwd string) bool {
 			return true
 		}
 	}
-	// DSH bundle 安装在 profile 的 node_modules 下，不在 ~/.axivow；按包名
-	// 保护 Axivow 自有目录，不扩大到整个 profile 或 .dsh。
+	// DSH bundle 安装在 profile 的 node_modules 下，不在 ~/.axivow；只保护
+	// Axivow 实际安装的 @axivow/dsh-security 包，不扩大到整个 @axivow 作用域。
 	normalized := filepath.ToSlash(path)
-	if strings.Contains(normalized, "/@axivow/") || strings.HasSuffix(normalized, "/@axivow") {
+	if strings.Contains(normalized, "/@axivow/dsh-security/") ||
+		strings.HasSuffix(normalized, "/@axivow/dsh-security") {
 		return true
 	}
 	// Axivow 写入的集成状态文件名是产品专属的，即使状态目录被配置到别处也按
@@ -458,13 +500,4 @@ func cleanUserPath(path string) string {
 func stringField(fields map[string]any, key string) string {
 	value, _ := fields[key].(string)
 	return strings.TrimSpace(value)
-}
-
-func hasAny(value string, needles ...string) bool {
-	for _, needle := range needles {
-		if strings.Contains(value, needle) {
-			return true
-		}
-	}
-	return false
 }

@@ -61,6 +61,20 @@ func Update(path string, mutate func(original []byte) ([]byte, error)) error {
 	return writeAtomic(path, original, exists, updated)
 }
 
+// UpdateIfExists is Update for uninstall paths: when the target file does not
+// exist there is nothing to remove, so the parent directory must not be
+// created (a machine service would otherwise create root-owned product
+// directories for users who never installed the product).
+func UpdateIfExists(path string, mutate func(original []byte) ([]byte, error)) error {
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return Update(path, mutate)
+}
+
 // RemoveOwnedBackups 只删除本安装器创建的 path+".axivow.*.bak" 备份。
 func RemoveOwnedBackups(path string) {
 	matches, _ := filepath.Glob(path + ".axivow.*.bak")

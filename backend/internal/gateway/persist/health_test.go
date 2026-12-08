@@ -16,11 +16,12 @@ func TestHealthAggregatesDerivedMetrics(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 
 	rows := []trace.Trace{
-		{ID: "t1", Status: "200", StartedAt: now.Add(-3 * time.Minute), LatencyMS: 10,
-			Spans: []trace.Span{{Name: "inspect", DurationMS: 4}, {Name: "upstream", DurationMS: 10}}},
+		{ID: "t1", Status: "200", StartedAt: now.Add(-3 * time.Minute), LatencyMS: 10, TTFTMS: 100,
+			Spans:    []trace.Span{{Name: "inspect", DurationMS: 4}, {Name: "upstream", DurationMS: 10}},
+			Findings: []trace.Finding{{RuleID: "r1", Action: "alert"}}},
 		{ID: "t2", Status: "201", StartedAt: now.Add(-2 * time.Minute), LatencyMS: 20,
 			Spans: []trace.Span{{Name: "inspect", DurationMS: 6}}},
-		{ID: "t3", Status: "500", StartedAt: now.Add(-time.Minute), LatencyMS: 30},
+		{ID: "t3", Status: "500", StartedAt: now.Add(-time.Minute), LatencyMS: 30, TTFTMS: 300},
 		{ID: "t4", Status: "blocked", StartedAt: now, LatencyMS: 40, Spans: []trace.Span{}},
 	}
 	for _, row := range rows {
@@ -73,6 +74,12 @@ VALUES ($1, $2, $3, 'allow', jsonb_build_object('action', $4::text))`, ev.id, te
 	}
 	if h.Coverage.Inspected != 2 || h.Coverage.Unchecked != 2 {
 		t.Fatalf("coverage = %+v", h.Coverage)
+	}
+	if h.Coverage.Hit != 1 || h.Coverage.NoHit != 1 {
+		t.Fatalf("coverage hit split = %+v", h.Coverage)
+	}
+	if h.TTFTSamples != 2 || h.TTFTMS != 200 {
+		t.Fatalf("ttft = %d / %d samples, want 200 / 2", h.TTFTMS, h.TTFTSamples)
 	}
 	if h.Coverage.ParseFailed != 1 || h.Coverage.SkippedLarge != 1 {
 		t.Fatalf("coverage audit = %+v", h.Coverage)

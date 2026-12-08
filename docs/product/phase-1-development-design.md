@@ -35,14 +35,14 @@
 
 - Go Agent 生命周期、Settings Hooks 与随 Agent 发布的 JS/TS Mods adapter 均接入统一事件和策略管线；按 Claude Code 版本、CLI/Desktop/VS Code 表面逐事件报告覆盖能力。
 - 同一端点支持多个并行/恢复 Session。运行事件按 Agent Instance、Session、Trace、Span/Event 关联；乱序、重复、断网重连不会串 Session，服务端幂等处理并可审计 ACK。
-- 提供用户输入、模型回合可见扩展点、工具调用前后、权限请求、工具失败、子 Agent、会话结束等客户端支持事件；同步控制点支持 Observe/Block 策略，不把事后检测描述为事前阻断。
+- 提供用户输入、模型回合可见扩展点、工具调用前后、权限请求、工具失败、子 Agent、会话结束等客户端支持事件；同步控制点支持观察/拦截策略，不把事后检测描述为事前阻断。
 - 三平台 Probe 提供已批准范围内的 Hook 外可视证据，包括 Agent 进程、子进程、文件活动和网络端点；逐 OS 显示需要的权限、观察/阻断差异和未知范围。实际模型端点与配置声明分开记录，提供批准/已知中转/未知等可解释分类。
 - Agent 对 Hooks/Mods/Probe 实际可见的发送前和运行时数据尽力检测并脱敏；记录未观察/未检查字段。阻断归平台策略配置，端点负责执行并回报下发、确认和可验证效果状态。
 - 提供平台 Kill Switch/紧急停止控制，按 OS 和动作能力执行并显示命令、确认、失败、不支持、恢复及审计状态。
 
 ### 控制台与自托管交付
 
-- 前端完成管理登录、用户/角色管理、Agent 下载/安装入口、端点在线/版本/策略状态、AI BOM 资产清单与关系、Skill 内容/扫描结果、Agent 与 Session 运行时 Trace、模型端点证据、Observe/Block 策略、事件调查、Kill Switch、审计和部署/覆盖缺口视图。
+- 前端完成管理登录、用户/角色管理、Agent 下载/安装入口、端点在线/版本/策略状态、AI BOM 资产清单与关系、Skill 内容/扫描结果、Agent 与 Session 运行时 Trace、模型端点证据、观察/拦截策略、事件调查、Kill Switch、审计和部署/覆盖缺口视图。
 - 列表、详情、筛选、分页、时间线、加载/空/错误/无权限/未检测状态均使用 Backend API；不在前端做安全授权或策略判定。
 - 以 Docker Engine + Compose v2 部署 Control Plane、Console、PostgreSQL；Gateway 不进入首阶段 Compose 发布包。隔离评测 runner 在独立 Linux 主机运行。配置、Secret、升级/迁移/备份遵守部署架构文档。
 
@@ -56,7 +56,7 @@
 
 ## 首阶段完成判定
 
-首阶段不是以“服务能启动”或“收到事件”作为完成。必须在自托管环境中完成以下端到端验收：管理员建用户并分配角色；从控制台获取正确 OS 的 Agent 安装物；探针安装、注册、心跳、资产上报、在线升级和完整卸载可用；资产与完整 Skill 内容可查看并完成规则/AI/隔离评测；Claude Code 多 Session 运行时事件与策略结果可在 Trace 中追溯；Observe 不改变行为，已验证控制点的 Block 可拒绝命中动作；模型端点证据、Agent 可见字段 DLP 覆盖范围、Kill Switch 与审计在平台中可见；macOS/Windows/Linux 分别通过声明能力的验收；Docker Compose 安装、升级、备份恢复流程通过部署验收。Gateway 不作为本阶段部署或通过条件。
+首阶段不是以“服务能启动”或“收到事件”作为完成。必须在自托管环境中完成以下端到端验收：管理员建用户并分配角色；从控制台获取正确 OS 的 Agent 安装物；探针安装、注册、心跳、资产上报、在线升级和完整卸载可用；资产与完整 Skill 内容可查看并完成规则/AI/隔离评测；Claude Code 多 Session 运行时事件与策略结果可在 Trace 中追溯；观察模式不改变行为，已验证控制点的拦截可拒绝命中动作；模型端点证据、Agent 可见字段 DLP 覆盖范围、Kill Switch 与审计在平台中可见；macOS/Windows/Linux 分别通过声明能力的验收；Docker Compose 安装、升级、备份恢复流程通过部署验收。Gateway 不作为本阶段部署或通过条件。
 
 ## 后续迭代方向
 

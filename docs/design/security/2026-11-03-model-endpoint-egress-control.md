@@ -1,6 +1,6 @@
 # 大模型 URL 访问控制方案（多执行面版）
 
-> 状态：调研与设计提案，未实现。
+> 状态：调研与设计提案，已被 2026-11-12 接口设计取代/部分实现；当前状态以 [`2026-11-12-model-egress-interface-design.md`](2026-11-12-model-egress-interface-design.md) 和代码为准。
 > 修订说明：前两版都在"端点硬拦截流量"这一条路上加码（先是系统扩展/内核驱动，后是强制 CONNECT 代理）。本版改为**一个策略、四个可插拔执行面**，按产品能力组合使用，不再要求任何单一机制覆盖全部场景。
 
 ## 1. 设计原则
@@ -24,7 +24,7 @@ spec:
           hosts: ["*.relay.example.com", "api.deepseek.com"]
           ports: [443]
           address_classes: [relay, aggregator, unknown]
-          products: [claudecode, codex, openclaw, cursor]
+          products: [claude-code, codex, openclaw, cursor]
           reason: "未批准的模型中转站"
       unknown_class_action: observe
     enforcement:
@@ -97,14 +97,6 @@ spec:
 | 配置准入（托管配置写 `HTTPS_PROXY`） | Claude Code、Codex、OpenClaw、Cline 扩展 | 改客户应用配置 |
 | 系统代理 / PAC（只把模型域名指向代理，其余 DIRECT） | Chromium/Electron、系统 WebView、部分 CLI | Node 默认不读系统代理 |
 | 系统级过滤（本期不做，见 3.6） | 所有进程，含 Cursor | 系统扩展 / 内核驱动 / eBPF |
-
-### 3.6 系统级过滤（本期不做）
-
-本期不引入系统扩展或内核驱动，因此不做系统级过滤。影响：
-
-- Cursor 等不读系统代理、也没有可写托管配置的客户端，只受 DNS 层约束：域名被黑洞，但**没有连接记录，也没有进程级策略**。
-- 控制台必须把这类产品标为"仅 DNS 阻断"，不能显示为完整防护。
-- 如果后续客户要求覆盖 Cursor 的连接记录与进程级控制，再启用 macOS Network Extension / Windows WFP / Linux eBPF；这是独立的平台工程，不与本期用户态方案混做。
 | 不导入 | 仍受 DNS 层约束，但没有连接记录与进程归因 | 无 |
 
 ### 3.6 系统级过滤（本期不做）

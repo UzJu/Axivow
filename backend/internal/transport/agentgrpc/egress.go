@@ -12,6 +12,7 @@ import (
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
+	"github.com/UzJu/Axivow/backend/internal/policy"
 )
 
 const (
@@ -40,10 +41,7 @@ func (s *Server) handleEgressReport(ctx context.Context, inst inventory.AgentIns
 	if policySource == "" {
 		policySource = "none"
 	}
-	deliveryState := "not_applicable"
-	if report.GetHasEgressPolicy() {
-		deliveryState = "delivered"
-	}
+	deliveryState := s.egressDeliveryState(ctx, inst, report)
 	observedAt := report.GetObservedAtUnixNano()
 	if observedAt <= 0 {
 		observedAt = 0
@@ -90,6 +88,33 @@ func (s *Server) handleEgressReport(ctx context.Context, inst inventory.AgentIns
 		})
 	}
 	return s.egress.UpsertModelEgress(ctx, inst.OrganizationID, rows)
+}
+
+// egressDeliveryState 由服务端派生 delivery_state，而不是直接采用 Agent 的
+// has_egress_policy。组织已发布 egress 策略、但该端点没有声明
+// policy:egress:v1=supported 时，后端会整段剔除 egress；此时必须记为
+// withheld，否则控制台只看到"未上报"，无法区分"策略被扣下"和"还没有证据"。
+func (s *Server) egressDeliveryState(ctx context.Context, inst inventory.AgentInstallation, report *agentv1.EgressReport) string {
+	delivered := report.GetHasEgressPolicy()
+	if s.policies == nil || s.inventory == nil {
+		// 无法查询策略或端点能力时保留报告语义；测试/旧部署走这条路径。
+		if delivered {
+			return "delivered"
+		}
+		return "not_applicable"
+	}
+	pol, err := s.policies.GetPolicyByCategory(ctx, inst.OrganizationID, policy.CategoryEgress)
+	if err != nil || !egressPolicyPublished(pol.Status) {
+		return "not_applicable"
+	}
+	if delivered || s.includeEgressPolicy(ctx, inst) {
+		return "delivered"
+	}
+	return "withheld"
+}
+
+func egressPolicyPublished(status policy.Status) bool {
+	return status == policy.StatusObservePublished || status == policy.StatusBlockPublished
 }
 
 func sanitizeLayerResults(items []*agentv1.LayerResult) []map[string]string {

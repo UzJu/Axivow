@@ -195,9 +195,17 @@ export type BuildGraphStats = {
   collapsed: number;
 };
 
+/** 主图未纳入的事件按原因与原生事件名聚合，用于向操作者解释缺口。 */
+export type UnknownEventGroup = {
+  reason: 'unmapped' | 'other_family' | 'unplaced';
+  name: string;
+  count: number;
+};
+
 export type BuildGraphResult = {
   nodes: GraphNode[];
   edges: GraphEdge[];
   unknownEvents: TraceEvent[];
+  unknownGroups: UnknownEventGroup[];
   stats: BuildGraphStats;
 };

@@ -276,7 +276,72 @@ Codex 不返回“策略已生效”确认。spool 中的 `execution_status` 只
 - Windows 实机：仅在 macOS 上运行，`commandWindows` 只做命令字符串断言，未验证 `cmd.exe` 实际执行。
 - Codex Desktop/IDE/VS Code 运行表面的事件集合。
 
-## 11. 参考
+## 11. 系统托管 hooks（scope=system）
+
+研究结论与证据见 [`codex-hooks-managed-trust.md`](codex-hooks-managed-trust.md) 方案 A。本节描述当前实现。
+
+### 11.1 scope 语义与互斥
+
+- `integrations.codex.scope` 只接受 `user`（默认，空串等价）或 `system`；显式 `both` 及其他值在 YAML 严格校验时拒绝。`both` 的错误文案说明系统 hooks 与用户 hooks 会叠加，每个事件执行两次。
+- `user`：只写 `$CODEX_HOME/hooks.json`，用户在 Codex TUI 信任后生效；`codex exec` 静默跳过未信任 hooks。
+- `system`：只写 `/etc/codex/hooks.json`，Codex 标记 `source=system`、`isManaged=true`、`trustStatus=managed`，不进入用户审核队列，`codex exec` 无头可用。per-user helper 在 system scope 下不写用户级 hooks，并删除旧的 Axivow 用户级条目与用户级安装状态，避免系统 + 用户重复执行。
+- 操作系统：Linux/macOS。Windows 的系统 hooks 位于 `%ProgramData%\OpenAI\Codex\hooks.json`，当前未实现；`axivow-agent system-install` 返回 `ErrProductUnsupported` 并以非 0 退出，不静默成功。
+
+### 11.2 安装入口
+
+- `axivow-agent system-install --config /etc/axivow/agent.yaml`：仅 root（Unix `euid==0`）；`scope != system` 时打印 skipped 并退出 0。
+- `axivow-agent system-uninstall --config /etc/axivow/agent.yaml`：同样的 root/scope 门槛。
+- daemon `run` 启动时若 `scope=system` 且为 root，后台幂等补装一次；失败只写日志，不阻塞或终止 Agent，因此平台升级重启后可自动修复系统文件。
+- Linux 安装脚本在服务注册完成后调用 `system-install`，失败只打印 Warning；systemd unit 的 `ReadWritePaths` 增加 `-/etc/codex`（目录可能不存在，必须带 `-`）。macOS 由 root 直接写 `/etc/codex`。
+
+### 11.3 包装器
+
+系统 hooks 的 12 个 command handler 形如：
+
+```text
+/opt/axivow/axivow-codex-hook PreToolUse --managed-by axivow
+```
+
+`axivow-codex-hook` 安装在 Agent 可执行文件同目录（通常 `/opt/axivow`），`0755 root:root`，由 `system-install` 写入/升级：
+
+- 使用绝对路径调用 `<installDir>/axivow-agent hook --config "$HOME/.axivow/agent.yaml" --agent codex --event "$1" --managed-by axivow`，不依赖 PATH。
+- 先校验 `HOME` 非空且 `$HOME/.axivow/agent.yaml` 存在；不满足时消费 stdin 并 `exit 0`（fail-open）。
+- `$1` 只接受 12 个官方事件名，其他值同样消费 stdin 并 `exit 0`；额外参数忽略。
+- 所有变量加引号，不展开未定义变量。
+- 不写 `commandWindows`；Windows 不支持系统托管安装。
+
+系统 `hooks.json` 不写死任何用户路径，因此同一端点所有用户的事件仍进入各自 `~/.axivow` 的 spool/策略缓存。
+
+### 11.4 权限与安全
+
+安装前检查，失败即拒绝并返回带路径的错误：
+
+- `/etc/codex` 不存在时创建 `0755 root:root`；已存在时必须是非符号链接目录、owner 为 root、组/其他不可写（`mode&022==0`）。
+- `hooks.json` 已存在时必须是常规文件（非符号链接）、owner 为 root；写入后强制 `0644 root:root`。
+- 包装器目标已有文件时同样拒绝符号链接与非 root 属主；写入通过同目录临时文件 + rename，避免半写。
+- hooks.json 使用 `installfile.Update`（锁 + 备份 + 原子替换），只管理命令含 `--managed-by axivow` 的条目；JSON 损坏时拒绝写入且原文件不变。
+- 状态记录 `/var/lib/axivow/codex-system-integration.json`（0600，root 所有）保存 `scope=system`、`hooks_hash`、包装器路径、`created_hooks_file` 与 `installed_at`，不写用户目录。
+
+### 11.5 卸载
+
+`system-uninstall` 只删除 hooks.json 中带 Axivow 标记的 handler（组空删组、事件空删事件），保留管理员条目、`description` 与其他顶层字段；删除包装器与状态文件；仅当 hooks.json 由 Axivow 创建且只剩空 `hooks` 时删除该文件；不删除 `/etc/codex` 目录。卸载不修改任何用户级 hooks；用户级清理由 per-user `install`/`uninstall` 完成。
+
+### 11.6 能力上报
+
+- 系统 `/etc/codex/hooks.json` 可读且含 Axivow 标记条目时，`hook:trust` 上报 `supported`，reason 明确写“系统托管 hooks（managed），无需用户信任”；`hook:integrity` 以系统文件作为完整性来源。
+- `scope=system` 但系统 hooks 未安装时，`hook:trust` 保持 `pending_review`，reason 提示以 root 重新运行安装器或 `system-install`。
+- `hook:runtime` 仍要求首个 hook 事件证据；安装成功不等于事件已实际产生。`scope=system` 下 root 安装器不写用户目录，per-user helper 负责在用户 `$CODEX_HOME/.axivow-hook-state.json` 维护 `trust_required=false` 的运行状态：文件缺失或 `trust_required=true` 时触发一次 Install 补建，首个真实事件刷新 `last_hook_event_at`，之后 `hook:runtime` 才转为 `supported`。
+- 用户级 `[hooks.state]` 信任逻辑不变：untrusted/modified 仍 `pending_review`，trusted 仍需首事件证据。Axivow 从不写 `trusted_hash`，也不使用 `--dangerously-bypass-hook-trust`。
+
+### 11.7 升级与回滚注意事项
+
+- 系统 hooks 的命令指向稳定包装器路径；升级 Agent 二进制通常不改变 hook 定义，因此 Codex 的 managed 身份不受影响。若调整事件集合、timeout 或包装器路径，`system-install` 会原地替换自有条目并更新状态指纹。
+- unit 升级：新增 `ReadWritePaths` 依赖安装脚本重新生成 systemd unit。旧 unit 未含 `-/etc/codex` 时，`system-install`（安装脚本阶段）仍可写文件，但 daemon 启动期自动补装会被 `ProtectSystem=strict` 拒绝，只记录日志；重新运行安装器即可修复。
+- 从 `user` 切到 `system`：root 阶段安装系统 hooks；per-user helper 不再写用户 hooks。用户级 `install` 以“系统 `/etc/codex/hooks.json` 含 Axivow 标记”为权威跳过条件并清理旧用户条目，因此安装脚本的常规流程（root 阶段 `system-install` + 各用户 `install`）不会留下重复条目。系统 hooks 生效时 `NeedsInstall` 只在检测到旧用户级自有条目或运行状态文件缺失/`trust_required=true` 时返回 true，触发一次清理与补建，之后回到 false。
+- 从 `system` 切回 `user`：需运行 `system-uninstall` 移除系统条目，再让 per-user `install` 写用户级 hooks，避免两者叠加。
+- 回滚 Agent 版本不会自动删除系统 hooks；按需运行 `system-uninstall`。卸载 Agent 的 purge 流程当前未自动清理 `/etc/codex`，需在回滚/下线清单中单独执行。
+
+## 12. 参考
 
 - [Codex hooks 官方文档](https://learn.chatgpt.com/docs/hooks)
 - Codex 源码：`codex-rs/hooks/src/lib.rs`、`codex-rs/hooks/src/engine/command_runner.rs`、`codex-rs/config/src/hook_config.rs`

@@ -2,7 +2,8 @@
 
 > 状态：P0a / P0b / P0c 已实现并通过单元测试；DNS、本地 DNS、IP 规则三层已在
 > macOS 测试 VM（10.211.55.9）以 root 真实执行并验证回滚。P1 的本地代理、
-> 可达性探测与 egress 汇总已实现；配置准入与系统代理导入尚未实现（见 §11）。
+> 可达性探测与 egress 汇总已实现；配置准入（Claude Code / OpenClaw / Codex / Cline）
+> 与 macOS 系统代理导入也已实现，见下方“实现状态”表。
 >
 > 版本：v3。经两轮代码核对与对抗性评审，修正初稿 8 处事实错误、修订版 11 处遗留问题。
 
@@ -129,15 +130,15 @@ spec:
       hosts: [api.deepseek.com, "*.relay.example.com"]
       ports: [443]
       address_classes: [relay, aggregator, unknown]
-      products: [claudecode, codex, openclaw, cursor]
+      products: [claude-code, codex, openclaw, cursor]
       endpoints: ["ea72e636-819d-4802-aa22-c10d2428d4ed"]  # 安装 ID；留空=全部终端
       processes: ["/usr/bin/curl"]     # 可选：仅代理层可归因
       reason: "未批准的模型中转站"
   enforcement:
-    config: enforce                  # enforce | observe | off
+    config: enforce                  # enforce | off（层级 observe 已移除，旧文档按 off 处理）
     dns: enforce
     ip_rules: enforce
-    proxy: observe
+    proxy: off
     fail_mode: hold                  # hold | revert（revert 为 fail-open，需显式确认）
 ```
 

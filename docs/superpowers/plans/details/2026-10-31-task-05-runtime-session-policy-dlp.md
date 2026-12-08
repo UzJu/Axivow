@@ -49,7 +49,7 @@ Claude Code Mods (ES module) ──短时 IPC──> axivow-agent daemon ──�
 
 - Agent installer 对 `~/.claude/settings.json` 做 JSON AST merge，写入仅属于 Axivow 的 Hook command；marker 用固定 `AXIVOW_MANAGED_HOOK` ID。升级只替换该 marker 对应的 command；卸载只删该 marker。若 Claude Code/管理员 managed settings 禁止 Hook，记录能力 `unsupported/managed_override`，不能覆盖企业配置。
 - Settings Hook command 为签名 Agent 可执行文件的 `hook --agent claude-code --event <event>` 子命令。它只读 stdin 单个 JSON（上限 1 MiB）、严格 parse outer fields、保留原始 JSON 扩展字段、读本地策略快照和调用事件 sink；不能把原始事件写 stdout，否则污染 Claude Code hook response。
-- Mods 为随 Agent 签名的 ES module plugin，订阅[当前官方 Mods API 事件/方法](../../../architecture/agent-distribution-and-hooks.md#claude-code-mods-agent-必须支持的函数式-hook-系统)。它只负责 Claude Mod 对象到共享 RuntimeEvent 的映射、必要的 async generator 透传及本地 IPC；不持久化事件、不保存策略或设备密钥、不直连 Backend。IPC 逐 Claude 进程/Session 发短期随机 capability，绑定 loopback、限制方法、body ≤1 MiB、超时 ≤500 ms。若 `$.http.fetch` 被管理员策略禁用，报告 bridge unavailable；其他 Go Hook 保持工作。
+- Mods 为随 Agent 签名的 ES module plugin，订阅[当前官方 Mods API 事件/方法](../../../architecture/agent-distribution-and-hooks.md#claude-code-modsagent-必须支持的函数式-hook-系统)。它只负责 Claude Mod 对象到共享 RuntimeEvent 的映射、必要的 async generator 透传及本地 IPC；不持久化事件、不保存策略或设备密钥、不直连 Backend。IPC 逐 Claude 进程/Session 发短期随机 capability，绑定 loopback、限制方法、body ≤1 MiB、超时 ≤500 ms。若 `$.http.fetch` 被管理员策略禁用，报告 bridge unavailable；其他 Go Hook 保持工作。
 - 经典 Settings event 由 Go 主入口处理；Mods 对 `classic.<Event>` 只在 Go Hook 无法注册该事件时启用，注册表保证一个 native event 只有单一主采集源，保留切换原因。
 
 必须以官方事件 schema 回归，而不是把所有事件都当相同结构。每个 event descriptor 定义 `source/input_schema/control_schema/sync_deadline`。PreToolUse 是 tool 运行前同步决策；UserPromptSubmit 可 block 但不能把原 prompt 当作任意替换字段；PostToolUse 只能改写暴露的结果，副作用已经发生；纯通知/SessionEnd 等事件只观察。完整事件表与决策输出格式见 [Claude Code Hooks reference](https://code.claude.com/docs/en/hooks)。

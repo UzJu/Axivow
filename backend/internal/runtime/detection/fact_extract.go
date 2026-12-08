@@ -23,6 +23,11 @@ func classifyEvent(product, name string, fields map[string]any) (FactKind, Actor
 	if isMemoryEvent(lower, fields) {
 		return FactMemory, ActorAgent, ""
 	}
+	// Mods tool.describe 是 MCP 工具描述事件，不是一次调用；按 TOOLDESC 事实
+	// 建模，避免把描述当成执行过的工具。
+	if lower == "modstooldescribe" {
+		return FactMCPTool, ActorMCP, ""
+	}
 	if isToolCallEvent(lower) {
 		return FactToolCall, ActorAgent, ""
 	}
@@ -57,7 +62,10 @@ func isToolCallEvent(lower string) bool {
 	switch lower {
 	case "pretooluse", "permissionrequest", "before_tool_call", "pre_tool_call",
 		"tool.execute.before", "tools/pre-execute", "tool/call",
-		"beforeshellexecution", "beforemcpexecution", "beforereadfile", "beforetabfileread":
+		"beforeshellexecution", "beforemcpexecution", "beforereadfile", "beforetabfileread",
+		// Mods 归一化事件名（bridge 把 tool.call/tool.check 映射为
+		// ModsToolCall/ModsToolCheck）。
+		"modstoolcall", "modstoolcheck":
 		return true
 	}
 	return false
@@ -76,7 +84,9 @@ func isMemoryEvent(lower string, fields map[string]any) bool {
 func isAssistantEvent(lower string) bool {
 	return strings.Contains(lower, "assistant") || strings.Contains(lower, "llm_output") ||
 		lower == "turn_end" || lower == "message_sent" || lower == "messagedisplay" ||
-		lower == "message_display" || lower == "agent/decision"
+		lower == "message_display" || lower == "agent/decision" ||
+		// 轮次/子代理结束事件携带最终助手文本。
+		lower == "stop" || lower == "subagentstop" || lower == "agent_end"
 }
 
 // integrityFor derives trust from the fact kind, never from payload fields. A

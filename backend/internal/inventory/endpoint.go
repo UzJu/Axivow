@@ -12,6 +12,9 @@ var (
 	ErrEnrollmentTokenConsumed   = errors.New("inventory: enrollment token already consumed")
 	ErrEnrollmentTokenExpired    = errors.New("inventory: enrollment token expired")
 	ErrEnrollmentTokenOSMismatch = errors.New("inventory: enrollment token bound to another OS")
+	// ErrEndpointNotDeletable 表示端点仍在册：必须先撤销或卸载，才能永久
+	// 删除记录及其派生数据，避免一次误操作使在线 Agent 失联并清除证据。
+	ErrEndpointNotDeletable = errors.New("inventory: endpoint must be revoked or uninstalled before deletion")
 )
 
 // EndpointStatus is the lifecycle state of an enrolled endpoint.
@@ -24,6 +27,9 @@ const (
 	EndpointDegraded             EndpointStatus = "degraded"
 	EndpointUpgradePending       EndpointStatus = "upgrade_pending"
 	EndpointUpgrading            EndpointStatus = "upgrading"
+	// EndpointUpgradeFailed marks an Agent-reported upgrade failure. The
+	// endpoint stays enrolled and is retryable; it is not a security verdict.
+	EndpointUpgradeFailed        EndpointStatus = "upgrade_failed"
 	EndpointRollback             EndpointStatus = "rollback"
 	EndpointRevoked              EndpointStatus = "revoked"
 	EndpointUninstalling         EndpointStatus = "uninstalling"
@@ -50,23 +56,69 @@ type Capability struct {
 	Reason         string   `json:"reason"`
 }
 
+// EndpointOwner is the employee name and optional account recorded on a
+// terminal. It is organization metadata only; it is not an Axivow login.
+type EndpointOwner struct {
+	Name    string `json:"name"`
+	Account string `json:"account"`
+}
+
+// DepartmentRef is the department decoration attached to an endpoint row.
+type DepartmentRef struct {
+	ID   string               `json:"id"`
+	Name string               `json:"name"`
+	Path []DepartmentPathNode `json:"path"`
+}
+
+// EndpointUpgrade is the endpoint's latest platform-initiated upgrade action,
+// including the progress stage the Agent reported. It stays attached after a
+// terminal outcome so the console can show the last attempt and its failure
+// reason until a newer upgrade action exists. Status is the control-action
+// lifecycle state (requested/dispatched/succeeded/failed/...); Stage/Outcome
+// are Agent-reported and may lag behind Status.
+type EndpointUpgrade struct {
+	ActionID      string     `json:"action_id"`
+	TargetVersion string     `json:"target_version"`
+	Status        string     `json:"status"`
+	Stage         string     `json:"stage,omitempty"`
+	Outcome       string     `json:"outcome,omitempty"`
+	Reason        string     `json:"reason,omitempty"`
+	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
+}
+
 // Endpoint is the device inventory domain object.
 type Endpoint struct {
-	ID              string         `json:"id"`
-	OrganizationID  string         `json:"-"`
-	Hostname        string         `json:"hostname"`
-	OS              string         `json:"os"`
-	Architecture    string         `json:"architecture"`
-	GroupID         *string        `json:"group_id"`
-	Status          EndpointStatus `json:"status"`
-	InstallationID  string         `json:"installation_id"`
-	AgentVersion    string         `json:"agent_version"`
-	PolicyVersion   string         `json:"policy_version"`
-	LastHeartbeatAt *time.Time     `json:"last_heartbeat_at"`
-	LastSeenAt      *time.Time     `json:"last_seen_at"`
-	SpoolDepth      int64          `json:"spool_depth"`
-	Capabilities    []Capability   `json:"capabilities"`
-	CreatedAt       time.Time      `json:"created_at"`
+	ID             string         `json:"id"`
+	OrganizationID string         `json:"-"`
+	Hostname       string         `json:"hostname"`
+	OS             string         `json:"os"`
+	Architecture   string         `json:"architecture"`
+	GroupID        *string        `json:"group_id"`
+	Status         EndpointStatus `json:"status"`
+	InstallationID string         `json:"installation_id"`
+	AgentVersion   string         `json:"agent_version"`
+	// TargetAgentVersion is the target version of this endpoint's current
+	// non-terminal upgrade plan target or its latest platform-initiated upgrade
+	// action. Empty when neither exists; it is never inferred from the running
+	// version.
+	TargetAgentVersion string `json:"target_agent_version"`
+	// Upgrade describes the latest platform-initiated upgrade action and the
+	// Agent-reported progress stage. Nil means the endpoint never had one.
+	Upgrade         *EndpointUpgrade `json:"upgrade,omitempty"`
+	PolicyVersion   string           `json:"policy_version"`
+	LastHeartbeatAt *time.Time       `json:"last_heartbeat_at"`
+	LastSeenAt      *time.Time       `json:"last_seen_at"`
+	SpoolDepth      int64            `json:"spool_depth"`
+	// Capabilities is the endpoint-reported capability matrix. It is omitted
+	// from list rows unless the caller explicitly requests it; detail responses
+	// carry it when the endpoint has reported any capability.
+	Capabilities []Capability `json:"capabilities,omitempty"`
+	// Department is filled by the HTTP layer from group_id; nil means the
+	// endpoint is unassigned (group_id is null) or the referenced department is
+	// not visible in the current organization.
+	Department *DepartmentRef `json:"department"`
+	Owner      *EndpointOwner `json:"owner"`
+	CreatedAt  time.Time      `json:"created_at"`
 }
 
 // EndpointHeartbeat 是 Agent 心跳上报的观测字段。策略版本和 spool 深度
@@ -92,6 +144,13 @@ type EndpointFilter struct {
 	// AgentProduct matches endpoints with at least one observation from the
 	// product.
 	AgentProduct string
+	// DepartmentID narrows to endpoints assigned to one department. When
+	// IncludeDescendants is true the department's whole subtree matches.
+	DepartmentID       string
+	IncludeDescendants bool
+	// Unassigned matches endpoints with no department (group_id IS NULL). It is
+	// mutually exclusive with DepartmentID.
+	Unassigned bool
 }
 
 // EndpointGroup is a device group. Groups are organization-scoped and
@@ -137,9 +196,13 @@ type AgentRelease struct {
 	FileSHA256 string `yaml:"file_sha256" json:"file_sha256"`
 	// FileSignature is a detached base64 signature over the artifact bytes
 	// (RSA/ECDSA SHA-256), verified by the installer with a pinned public key.
-	FileSignature    string `yaml:"file_signature,omitempty" json:"file_signature,omitempty"`
-	SigningIdentity  string `yaml:"signing_identity" json:"signing_identity"`
-	MinAgentVersion  string `yaml:"min_agent_version" json:"min_agent_version"`
+	FileSignature   string `yaml:"file_signature,omitempty" json:"file_signature,omitempty"`
+	SigningIdentity string `yaml:"signing_identity" json:"signing_identity"`
+	MinAgentVersion string `yaml:"min_agent_version" json:"min_agent_version"`
+	// MinSourceVersion is the oldest installed Agent version allowed to
+	// upgrade directly to this release. Empty means no constraint. Entries for
+	// the same Version across OS/arch must declare the same value.
+	MinSourceVersion string `yaml:"min_source_version,omitempty" json:"min_source_version,omitempty"`
 	ModsBundleSHA256 string `yaml:"mods_bundle_sha256" json:"mods_bundle_sha256"`
 	ReleaseNotes     string `yaml:"release_notes" json:"release_notes"`
 }
@@ -187,6 +250,10 @@ type Store interface {
 	// 端点置为 offline，保留 last_seen_at，并返回受影响的行数。
 	MarkStaleEndpointsOffline(ctx context.Context, orgID string, threshold time.Duration) (int64, error)
 	SetEndpointStatus(ctx context.Context, orgID, endpointID string, status EndpointStatus) error
+	// DeleteEndpoint 永久删除已撤销或已卸载的端点；其他状态返回
+	// ErrEndpointNotDeletable。外键关联的安装实例、资产、会话、运行时
+	// 事件和发布目标由数据库级联清理；审计与响应动作历史保留。
+	DeleteEndpoint(ctx context.Context, orgID, endpointID string) error
 	SetEndpointCapabilities(ctx context.Context, orgID, endpointID string, caps []Capability) error
 
 	ListEndpointGroups(ctx context.Context, orgID, cursor string, limit int) ([]EndpointGroup, string, error)
@@ -197,4 +264,46 @@ type Store interface {
 	// Enrollment tokens: only the SHA-256 hash is stored.
 	CreateEnrollmentToken(ctx context.Context, orgID, tokenHash, os string, groupID *string, expiresAt time.Time, createdBy string) (string, error)
 	ConsumeEnrollmentToken(ctx context.Context, orgID, tokenHash string) (EnrollmentToken, error)
+
+	CreateRollout(ctx context.Context, orgID string, r AgentRollout, waves []RolloutWave, targets []RolloutTargetDraft) (AgentRollout, error)
+	GetRollout(ctx context.Context, orgID, rolloutID string) (AgentRollout, error)
+	ListRollouts(ctx context.Context, orgID string, filter RolloutFilter) ([]AgentRollout, string, error)
+	ListRolloutWaves(ctx context.Context, orgID, rolloutID string) ([]RolloutWave, error)
+	ListRolloutTargets(ctx context.Context, orgID, rolloutID string, filter RolloutTargetFilter) ([]RolloutTarget, string, error)
+	GetRolloutTarget(ctx context.Context, orgID, rolloutID, endpointID string) (RolloutTarget, error)
+	ApplyRolloutTransition(ctx context.Context, orgID string, t RolloutTransition) error
+	ListGroupEndpoints(ctx context.Context, orgID string, groupIDs []string) ([]Endpoint, error)
+	ActiveRolloutEndpointIDs(ctx context.Context, orgID string) (map[string]string, error)
+}
+
+// EndpointSummaryStore is optionally implemented by stores that can list
+// console endpoint rows without loading the capability matrix. The HTTP list
+// handler uses it to keep the list response small; stores that do not
+// implement it fall back to ListEndpoints and drop the matrix before
+// serialization.
+type EndpointSummaryStore interface {
+	ListEndpointSummaries(ctx context.Context, orgID, cursor string, limit int, filter EndpointFilter) ([]Endpoint, string, error)
+}
+
+// EndpointEgressReadiness counts the organization's live endpoints by whether
+// they can receive the spec.runtime.egress section. The delivery layer withholds
+// egress from every endpoint whose policy:egress:v1 state is not supported, so
+// the console must be able to answer "why is a published policy not delivered".
+// Revoked and uninstalling/uninstalled endpoints are excluded: they no longer
+// receive policy.
+type EndpointEgressReadiness struct {
+	Total     int `json:"total"`
+	Supported int `json:"supported"`
+	// PendingReview covers reported states that are not yet a verified
+	// capability (unknown, pending_review, planned) and endpoints that never
+	// reported the capability at all.
+	PendingReview int `json:"pending_review"`
+	Unsupported   int `json:"unsupported"`
+}
+
+// EndpointEgressReadinessStore is optionally implemented by stores that can
+// aggregate the egress capability without loading every endpoint. Callers
+// type-assert and omit the summary when it is unavailable.
+type EndpointEgressReadinessStore interface {
+	CountEndpointEgressReadiness(ctx context.Context, orgID string) (EndpointEgressReadiness, error)
 }

@@ -2,6 +2,8 @@
 
 基线 `bfdd6e9`，修复分支 `fix/seven-issues-review`。本文只记录实际做了什么、用什么证据、哪些没验证，不重复手册内容。
 
+> 历史注记（2026-12-05）：本文描述的 S2/S4/S5 工具与数据授权（ToolGrant）、审批路径及 `backend/internal/toolgrant` 包已于 2026-12-05 从产品移除；`backend/internal/authorization` 仍保留用于 Kill Switch 等运行时动作授权，但不再包含 ToolGrant/审批判定。这些条目仅作当时修复记录，不代表当前实现。
+
 ## 1. 行为变化
 
 | 项 | 变化 |

@@ -1,0 +1,2117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Agent 会话原型</title>
+<style>
+  :root{
+    --primary:#0e7c7b; --primary-hover:#12a09e; --primary-active:#0a6261;
+    --primary-bg:#e6f4f4; --primary-border:#9ccfce; --primary-soft:#f0f9f9;
+    --success:#2f9e44; --success-bg:#ebfbee; --success-border:#b2f2bb;
+    --warning:#b7791f; --warning-bg:#fff8e1; --warning-border:#ffe08a;
+    --error:#d93026; --error-bg:#fff1f0; --error-border:#ffc9c9;
+    --gold:#8a6d1f; --gold-bg:#fdf6e3; --gold-border:#f0dca0;
+    --bg-layout:#f4f6f6; --bg:#ffffff; --bg-subtle:#fafbfb; --bg-hover:#f5f8f8;
+    --border:#e4e8e8; --border-strong:#d3dada; --split:#eef1f1;
+    --text:#182121; --text-2:#556262; --text-3:#879292; --text-4:#b0b9b9;
+    --radius:8px; --radius-lg:10px; --radius-sm:5px;
+    --shadow-sm:0 1px 2px rgba(18,32,32,.05);
+    --shadow-md:0 6px 20px rgba(18,32,32,.10),0 1px 3px rgba(18,32,32,.06);
+    --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    --mono:"SFMono-Regular",Consolas,"Liberation Mono",Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  html{height:100%}
+  body{margin:0;font-family:var(--font);font-size:14px;line-height:22px;color:var(--text);background:var(--bg-layout);-webkit-font-smoothing:antialiased}
+  button{font-family:inherit;font-size:inherit;color:inherit}
+  a{color:var(--primary);text-decoration:none}
+  a:hover{color:var(--primary-hover)}
+  ::selection{background:var(--primary-bg)}
+  :focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+
+  /* ---------- shell ---------- */
+  .shell{display:flex;min-height:100vh}
+  .sider{width:216px;flex:none;background:var(--bg);border-right:1px solid var(--split);display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
+  .logo{display:flex;align-items:center;gap:10px;height:56px;padding:0 20px;border-bottom:1px solid var(--split)}
+  .logo-mark{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,#0e7c7b,#38b2ac);display:grid;place-items:center;color:#fff;flex:none}
+  .logo-name{font-weight:600;font-size:15px;letter-spacing:.2px}
+  .menu{padding:10px 0;flex:1;overflow:auto}
+  .menu-item{display:flex;align-items:center;gap:10px;height:38px;margin:2px 8px;padding:0 12px;border-radius:var(--radius);color:var(--text-2);font-size:13.5px}
+  .menu-item .ico{width:16px;height:16px;flex:none;opacity:.75}
+  .menu-item:hover{background:var(--bg-hover);color:var(--text)}
+  .menu-item.active{background:var(--primary-bg);color:var(--primary);font-weight:500}
+  .menu-item.active .ico{opacity:1}
+  .menu-group{margin-top:14px;padding:0 20px 4px;font-size:11px;letter-spacing:.08em;color:var(--text-4)}
+  .menu-sub{display:flex;flex-direction:column;margin:0 8px 4px 26px}
+  .menu-sub-item{display:flex;align-items:center;height:34px;padding:0 12px;border-radius:var(--radius);color:var(--text-2);font-size:13px}
+  .menu-sub-item:hover{background:var(--bg-hover);color:var(--text)}
+  .menu-sub-item.active{background:var(--primary-bg);color:var(--primary);font-weight:500}
+  .sider-foot{padding:14px 18px;border-top:1px solid var(--split);display:flex;align-items:center;gap:10px}
+  .avatar{width:30px;height:30px;border-radius:50%;background:var(--primary-bg);color:var(--primary);display:grid;place-items:center;font-weight:600;font-size:12px;flex:none}
+  .who{min-width:0}
+  .who b{display:block;font-size:13px;font-weight:500;line-height:18px}
+  .who span{display:block;font-size:11px;color:var(--text-3);line-height:16px}
+
+  .main{flex:1;min-width:0;display:flex;flex-direction:column}
+  body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);background:var(--bg);z-index:30}
+  .topbar{height:56px;flex:none;background:var(--bg);border-bottom:1px solid var(--split);display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 24px;position:sticky;top:env(safe-area-inset-top,0px);z-index:20}
+  .crumb{display:flex;align-items:center;gap:8px;color:var(--text-3);font-size:13px;min-width:0}
+  .crumb b{color:var(--text);font-weight:500}
+  .crumb .sep{color:var(--text-4)}
+  .topbar-right{display:flex;align-items:center;gap:10px;flex:none}
+  .proto-badge{display:inline-flex;align-items:center;gap:6px;border:1px dashed var(--border-strong);border-radius:999px;padding:3px 10px;font-size:11.5px;color:var(--text-3);background:var(--bg)}
+  .proto-badge i{width:6px;height:6px;border-radius:50%;background:var(--warning);display:block}
+
+  .content{padding-top:20px;padding-bottom:32px;padding-left:max(24px,env(safe-area-inset-left,0px));padding-right:max(24px,env(safe-area-inset-right,0px));width:100%;max-width:1680px;margin:0 auto}
+
+  /* ---------- page head ---------- */
+  .pagehead{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;flex-wrap:wrap;margin-bottom:14px}
+  .ph-left{display:flex;align-items:center;gap:13px;min-width:0}
+  .ph-icon{width:40px;height:40px;border-radius:11px;background:var(--primary-bg);border:1px solid var(--primary-border);color:var(--primary);display:grid;place-items:center;flex:none}
+  .ph-icon svg{width:21px;height:21px}
+  .ph-title{margin:0;font-size:20px;line-height:26px;font-weight:600;letter-spacing:-.01em}
+  .ph-sub{margin-top:3px;font-size:12.5px;color:var(--text-2)}
+  .ph-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:30px;padding:0 11px;border:1px solid var(--border-strong);background:var(--bg);border-radius:var(--radius-sm);font-size:13px;color:var(--text-2);cursor:pointer;white-space:nowrap}
+  .btn:hover{border-color:var(--primary-border);color:var(--primary)}
+  .btn.primary{background:var(--primary);border-color:var(--primary);color:#fff}
+  .btn.primary:hover{background:var(--primary-hover);border-color:var(--primary-hover);color:#fff}
+  .btn.icon{width:30px;padding:0}
+  .btn svg{width:14px;height:14px}
+
+  .segmented{display:inline-flex;background:#eceff0;border-radius:var(--radius-sm);padding:2px;gap:2px}
+  .segmented button{border:0;background:transparent;height:26px;padding:0 12px;border-radius:4px;font-size:12.5px;color:var(--text-2);cursor:pointer;white-space:nowrap}
+  .segmented button.on{background:var(--bg);color:var(--text);font-weight:500;box-shadow:var(--shadow-sm)}
+
+  /* ---------- summary rail ---------- */
+  .summary{display:flex;align-items:stretch;gap:0;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);margin-bottom:12px;overflow:hidden}
+  .sum-item{flex:1;min-width:0;padding:11px 16px;border-right:1px solid var(--split)}
+  .sum-item:last-child{border-right:0}
+  .sum-label{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-3);white-space:nowrap}
+  .sum-value{font-size:20px;line-height:28px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+  .sum-value small{font-size:11.5px;font-weight:400;color:var(--text-3);margin-left:5px;letter-spacing:0}
+  .sum-value.warn{color:var(--warning)}
+  .sum-value.err{color:var(--error)}
+  .sum-value.gold{color:var(--gold)}
+
+  /* ---------- filters ---------- */
+  .filterbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+  .search{position:relative;flex:0 1 300px;min-width:200px}
+  .search svg{position:absolute;left:9px;top:50%;transform:translateY(-50%);width:14px;height:14px;color:var(--text-3)}
+  .search input{width:100%;height:30px;padding:0 10px 0 30px;border:1px solid var(--border-strong);border-radius:var(--radius-sm);background:var(--bg);font-family:inherit;font-size:13px;color:var(--text)}
+  .search input::placeholder{color:var(--text-4)}
+  .search input:focus{border-color:var(--primary);outline:2px solid rgba(14,124,123,.12);outline-offset:0}
+  .select{position:relative}
+  .select select{appearance:none;height:30px;padding:0 28px 0 10px;border:1px solid var(--border-strong);border-radius:var(--radius-sm);background:var(--bg);font-family:inherit;font-size:12.5px;color:var(--text-2);cursor:pointer}
+  .select::after{content:"";position:absolute;right:10px;top:12px;width:6px;height:6px;border-right:1.5px solid var(--text-3);border-bottom:1.5px solid var(--text-3);transform:rotate(45deg);pointer-events:none}
+  .active-filter{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 8px 0 10px;border-radius:999px;background:var(--primary-bg);color:var(--primary);font-size:12px}
+  .active-filter button{border:0;background:transparent;color:inherit;cursor:pointer;font-size:14px;line-height:1;padding:0}
+  .filter-spacer{flex:1}
+
+  /* ---------- workspace ---------- */
+  .workspace{display:grid;grid-template-columns:344px minmax(0,1fr) 336px;gap:12px;align-items:start}
+  .panel{background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);min-width:0}
+  .panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 14px;border-bottom:1px solid var(--split);min-height:44px}
+  .panel-title{font-size:13px;font-weight:600}
+  .panel-count{font-size:11.5px;color:var(--text-3);font-variant-numeric:tabular-nums}
+
+  /* session list */
+  .list-panel{position:sticky;top:68px;max-height:calc(100vh - 310px);display:flex;flex-direction:column}
+  .list-chips{display:flex;gap:6px;padding:10px 12px;border-bottom:1px solid var(--split);overflow-x:auto;scrollbar-width:none}
+  .list-chips::-webkit-scrollbar{display:none}
+  .chip-filter{flex:none;height:26px;padding:0 10px;border:1px solid var(--border);border-radius:999px;background:var(--bg);font-size:12px;color:var(--text-2);cursor:pointer;white-space:nowrap}
+  .chip-filter:hover{border-color:var(--primary-border);color:var(--primary)}
+  .chip-filter.on{background:var(--primary);border-color:var(--primary);color:#fff}
+  .session-list{overflow:auto;padding:6px;flex:1}
+  .group-label{display:flex;align-items:center;gap:8px;padding:10px 8px 5px;font-size:11px;letter-spacing:.06em;color:var(--text-3)}
+  .group-label::after{content:"";flex:1;height:1px;background:var(--split)}
+  .srow{display:flex;gap:9px;width:100%;text-align:left;border:0;background:transparent;border-radius:var(--radius);padding:10px 9px;cursor:pointer;position:relative}
+  .srow:hover{background:var(--bg-hover)}
+  .srow.selected{background:var(--primary-soft);box-shadow:inset 2px 0 0 var(--primary)}
+  .srow-dot{width:7px;height:7px;border-radius:50%;background:var(--text-4);margin-top:7px;flex:none}
+  .srow-dot.active{background:var(--success);box-shadow:0 0 0 3px var(--success-bg)}
+  .srow-dot.resumed{background:var(--warning);box-shadow:0 0 0 3px var(--warning-bg)}
+  .srow-main{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
+  .srow-title{font-size:13px;font-weight:500;line-height:18px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .srow-meta{display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text-3);min-width:0;white-space:nowrap;overflow:hidden}
+  .srow-meta em{font-style:normal;overflow:hidden;text-overflow:ellipsis}
+  .srow-foot{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text-3);flex-wrap:wrap}
+  .prod{display:inline-flex;align-items:center;gap:5px;flex:none;color:var(--text-2);font-size:11.5px}
+  .prod i{width:7px;height:7px;border-radius:2px;background:var(--c,var(--primary));display:block;flex:none}
+  .mini-chip{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:4px;font-size:10.5px;line-height:18px;white-space:nowrap;border:1px solid transparent;font-variant-numeric:tabular-nums}
+  .mini-chip.risk{background:var(--warning-bg);border-color:var(--warning-border);color:var(--warning)}
+  .mini-chip.block{background:var(--error-bg);border-color:var(--error-border);color:var(--error)}
+  .mini-chip.gap{background:var(--gold-bg);border-color:var(--gold-border);color:var(--gold)}
+  .mini-chip.ok{background:var(--success-bg);border-color:var(--success-border);color:var(--success)}
+  .mini-chip.muted{background:#f2f4f4;color:var(--text-3)}
+  .empty-list{padding:40px 18px;text-align:center;color:var(--text-3);font-size:12.5px;line-height:20px}
+
+  /* ---------- main panel ---------- */
+  .main-panel{display:flex;flex-direction:column;min-height:640px}
+  .shead{padding:16px 18px 13px;border-bottom:1px solid var(--split)}
+  .shead-top{display:flex;align-items:flex-start;justify-content:space-between;gap:14px}
+  .shead-main{min-width:0}
+  .eyebrow{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--text-3);margin-bottom:3px}
+  .shead h2{margin:0;font-size:17px;line-height:24px;font-weight:600;letter-spacing:-.01em;overflow-wrap:anywhere}
+  .shead-meta{display:flex;align-items:center;column-gap:10px;row-gap:4px;flex-wrap:wrap;margin-top:6px;font-size:11.5px;color:var(--text-3)}
+  .shead-meta .dot{width:3px;height:3px;border-radius:50%;background:var(--text-4)}
+  .shead-meta code{font-family:var(--mono);font-size:11px;color:var(--text-2);background:#f4f6f6;padding:1px 5px;border-radius:3px}
+  .status{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:999px;font-size:11px;font-weight:500;white-space:nowrap}
+  .status.active{background:var(--success-bg);color:var(--success)}
+  .status.resumed{background:var(--warning-bg);color:var(--warning)}
+  .status.ended{background:#f1f3f3;color:var(--text-3)}
+  .status i{width:5px;height:5px;border-radius:50%;background:currentColor;display:block}
+  .shead-actions{display:flex;align-items:center;gap:6px;flex:none}
+  .shead-risk{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:11px;padding-top:10px;border-top:1px dashed var(--split)}
+  .shead-risk .link{border:0;background:transparent;color:var(--primary);font-size:12px;cursor:pointer;padding:0 2px}
+  .shead-risk .link:hover{color:var(--primary-hover);text-decoration:underline}
+
+  .tabs{display:flex;gap:2px;padding:0 16px;border-bottom:1px solid var(--split);overflow-x:auto;scrollbar-width:none}
+  .tabs::-webkit-scrollbar{display:none}
+  .tab{position:relative;border:0;background:transparent;height:42px;padding:0 13px;font-size:13px;color:var(--text-2);cursor:pointer;white-space:nowrap}
+  .tab:hover{color:var(--text)}
+  .tab.on{color:var(--primary);font-weight:500}
+  .tab.on::after{content:"";position:absolute;left:10px;right:10px;bottom:-1px;height:2px;border-radius:2px 2px 0 0;background:var(--primary)}
+  .tab-sep{width:1px;height:15px;background:var(--split);margin:13px 4px;flex:none}
+  .tab .count{display:inline-flex;align-items:center;justify-content:center;min-width:17px;height:17px;padding:0 4px;margin-left:5px;border-radius:8px;background:#f0f2f2;font-size:10.5px;color:var(--text-3);font-weight:400}
+  .tab.on .count{background:var(--primary-bg);color:var(--primary)}
+
+  .main-body{padding:14px 16px 18px;min-width:0;flex:1}
+
+  /* coverage strip */
+  .coverage{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:8px 10px;background:var(--bg-subtle);border:1px solid var(--split);border-radius:var(--radius-sm);margin-bottom:12px}
+  .cov-label{font-size:11px;color:var(--text-3);margin-right:2px}
+  .cov{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 7px;border-radius:4px;font-size:11px;background:var(--bg);border:1px solid var(--border)}
+  .cov svg{width:11px;height:11px;flex:none}
+  .cov.ok{color:var(--success);border-color:var(--success-border);background:var(--success-bg)}
+  .cov.missing{color:var(--text-3);border-style:dashed}
+  .cov.unobserved{color:var(--gold);border-color:var(--gold-border);background:var(--gold-bg)}
+  .cov-note{font-size:11px;color:var(--text-3);margin-left:auto}
+
+  /* conversation */
+  .convo{display:flex;flex-direction:column;gap:14px}
+  .msg{display:flex;gap:10px;min-width:0}
+  .msg-rail{width:26px;flex:none;display:flex;flex-direction:column;align-items:center;gap:5px}
+  .msg-avatar{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;font-size:10.5px;font-weight:600;flex:none}
+  .msg.user .msg-avatar{background:#eef1f3;color:var(--text-2)}
+  .msg.assistant .msg-avatar{background:var(--primary-bg);color:var(--primary);border:1px solid var(--primary-border)}
+  .msg-line{width:1px;flex:1;background:var(--split)}
+  .msg-body{min-width:0;flex:1;padding-bottom:4px}
+  .msg-head{display:flex;align-items:center;gap:8px;margin-bottom:4px}
+  .msg-role{font-size:12px;font-weight:600;color:var(--text)}
+  .msg-time{font-size:10.5px;color:var(--text-4);font-variant-numeric:tabular-nums}
+  .msg-text{font-size:13px;line-height:21px;color:var(--text);overflow-wrap:anywhere}
+  .msg-text p{margin:0 0 8px}
+  .msg-text p:last-child{margin-bottom:0}
+  .msg-text code{font-family:var(--mono);font-size:12px;background:#f2f4f4;padding:1px 5px;border-radius:3px}
+  .msg-text ul{margin:6px 0 6px 18px;padding:0}
+  .msg-text li{margin:2px 0}
+
+  .tool-card{border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg);margin:8px 0;overflow:hidden}
+  .tool-head{display:flex;align-items:center;gap:8px;padding:8px 10px;background:var(--bg-subtle);border-bottom:1px solid var(--split);min-width:0}
+  .tool-ico{width:20px;height:20px;border-radius:4px;background:#eef1f3;color:var(--text-2);display:grid;place-items:center;flex:none}
+  .tool-ico svg{width:12px;height:12px}
+  .tool-name{font-size:12px;font-weight:600;font-family:var(--mono);white-space:nowrap}
+  .tool-cmd{font-size:12px;font-family:var(--mono);color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
+  .tool-head .mini-chip{flex:none}
+  .tool-body{padding:8px 10px;font-size:12px;color:var(--text-2);line-height:19px}
+  .tool-body .jump{margin-left:auto;border:0;background:transparent;color:var(--primary);font-size:11.5px;cursor:pointer;padding:0;white-space:nowrap}
+  .tool-foot{display:flex;align-items:center;gap:8px;padding:0 10px 8px}
+  .tool-foot .jump{margin-left:auto;border:0;background:transparent;color:var(--primary);font-size:11.5px;cursor:pointer;padding:0}
+  .tool-foot .jump:hover{text-decoration:underline}
+
+  .policy-callout{display:flex;gap:9px;align-items:flex-start;border:1px solid var(--error-border);background:var(--error-bg);border-radius:var(--radius-sm);padding:9px 11px;margin:8px 0;font-size:12px;line-height:19px;color:#8f231c}
+  .policy-callout svg{width:15px;height:15px;flex:none;margin-top:2px}
+  .policy-callout b{font-weight:600}
+  .policy-callout .meta{color:#b25b54;font-size:11px;margin-top:2px}
+
+  .composer-note{display:flex;align-items:flex-start;gap:7px;margin-top:14px;padding:9px 11px;border:1px dashed var(--border-strong);border-radius:var(--radius-sm);font-size:11.5px;color:var(--text-3);line-height:18px}
+  .composer-note svg{width:14px;height:14px;flex:none;margin-top:2px}
+  .assistant-missing{border:1px dashed var(--border-strong);border-radius:var(--radius-sm);padding:9px 11px;font-size:11.5px;line-height:18px;color:var(--text-3);background:var(--bg-subtle);margin:8px 0}
+
+  /* investigation overview */
+  .session-summary{display:flex;gap:12px;align-items:flex-start;border:1px solid var(--border);background:var(--bg-subtle);border-radius:var(--radius);padding:13px 15px;margin-bottom:12px}
+  .summary-icon{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;background:var(--primary-bg);color:var(--primary);border:1px solid var(--primary-border);flex:none}
+  .summary-icon svg{width:16px;height:16px}
+  .summary-main{min-width:0;flex:1}
+  .summary-title{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;line-height:20px}
+  .summary-sub{margin-top:3px;font-size:11.5px;line-height:18px;color:var(--text-2)}
+  .summary-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:none}
+  .summary-actions .btn{height:28px;font-size:12px}
+
+  .ov-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:12px}
+  .ov-card{border:1px solid var(--border);border-radius:var(--radius-sm);padding:12px 13px;min-width:0}
+  .ov-card.wide{grid-column:1/-1}
+  .ov-card h3{margin:0 0 9px;font-size:11px;letter-spacing:.06em;color:var(--text-3);font-weight:500;display:flex;align-items:center;gap:6px}
+  .ov-card h3 .mini-chip{margin-left:auto;letter-spacing:0}
+  .narrative{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px}
+  .narrative li{display:grid;grid-template-columns:44px minmax(0,1fr);gap:9px;font-size:11.5px;line-height:18px;color:var(--text-2)}
+  .narrative time{font-family:var(--mono);font-size:10.5px;color:var(--text-3);padding-top:1px}
+  .narrative b{color:var(--text);font-weight:500}
+  .fact-list{display:flex;flex-direction:column}
+  .fact{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px dashed var(--split);font-size:11.5px;line-height:18px}
+  .fact:last-child{border-bottom:0;padding-bottom:0}
+  .fact .k{color:var(--text-2);display:flex;align-items:center;gap:6px;min-width:0}
+  .fact .v{font-weight:600;font-size:12.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .fact .v.warn{color:var(--warning)}
+  .fact .v.err{color:var(--error)}
+  .fact .v.gold{color:var(--gold)}
+  .fact .v.ok{color:var(--success)}
+  .advisory{background:var(--bg-subtle)}
+  .advisory .score{display:flex;align-items:baseline;gap:6px;margin-bottom:4px}
+  .advisory .score b{font-size:24px;line-height:28px;font-weight:600;font-variant-numeric:tabular-nums}
+  .advisory .score span{font-size:11px;color:var(--text-3)}
+  .advisory p{margin:0;font-size:11px;line-height:17px;color:var(--text-3)}
+  .mini-chip.pending{background:var(--warning-bg);border-color:var(--warning-border);color:var(--warning)}
+  .mini-chip.confirmed{background:var(--error-bg);border-color:var(--error-border);color:var(--error)}
+  .mini-chip.reviewed{background:var(--success-bg);border-color:var(--success-border);color:var(--success)}
+  .sort-select{height:24px;border:1px solid var(--border);border-radius:4px;background:var(--bg);font-family:inherit;font-size:10.5px;color:var(--text-2);padding:0 4px;cursor:pointer}
+  .approx-tag{font-size:9px;color:var(--text-4);border:1px solid var(--border);border-radius:3px;padding:0 3px;margin-left:3px;letter-spacing:0;font-weight:400}
+  .query-scope{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:7px 12px;border-bottom:1px solid var(--split);font-size:10.5px;color:var(--text-3);flex:none}
+  .query-scope .link{border:0;background:transparent;color:var(--primary);font-size:10.5px;cursor:pointer;padding:0}
+  .query-scope .link:hover{text-decoration:underline}
+  .query-scope .muted{color:var(--text-4)}
+  .new-dot{color:var(--primary);background:var(--primary-bg);border:1px solid var(--primary-border);border-radius:999px;padding:1px 7px;font-size:9.5px}
+  .limit-note{padding:7px 9px 6px;font-size:10px;line-height:15px;color:var(--text-3);background:var(--bg-subtle);border:1px dashed var(--border);border-radius:4px;margin:2px 4px 4px}
+  .list-foot{display:flex;flex-direction:column;gap:5px;padding:8px 12px;border-top:1px solid var(--split);font-size:10.5px;color:var(--text-3);flex:none}
+  .pager-meta{font-size:10px;color:var(--text-3)}
+  .pager-row{display:flex;align-items:center;gap:3px;flex-wrap:wrap}
+  .pager-btn{min-width:23px;height:23px;padding:0 5px;border:1px solid var(--border);border-radius:4px;background:var(--bg);font-family:inherit;font-size:10.5px;color:var(--text-2);cursor:pointer;line-height:21px}
+  .pager-btn:hover{border-color:var(--primary-border);color:var(--primary)}
+  .pager-btn.on{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:500}
+  .pager-btn:disabled{opacity:.4;cursor:not-allowed}
+  .pager-row .sort-select{margin-left:auto}
+  .alert-list{display:flex;flex-direction:column}
+  .alert-row{display:flex;align-items:flex-start;gap:8px;padding:7px 0;border-bottom:1px solid var(--split);font-size:11.5px;line-height:17px}
+  .alert-row:last-child{border-bottom:0}
+  .alert-row .mini-chip{flex:none;margin-top:1px}
+  .alert-row b{display:block;font-weight:500;font-size:11.5px;color:var(--text)}
+  .alert-row span{display:block;font-size:10.5px;color:var(--text-3)}
+  .action-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+  .action-row .note{font-size:10.5px;color:var(--text-3);margin-left:auto}
+
+  @media (max-width:900px){
+    .ov-grid{grid-template-columns:minmax(0,1fr)}
+    .session-summary{flex-wrap:wrap}
+    .summary-actions{width:100%;justify-content:flex-end}
+  }
+
+  /* observability profile */
+  .profile-strip{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;margin-top:10px;padding-top:9px;border-top:1px dashed var(--split)}
+  .profile-item{display:inline-flex;align-items:center;gap:5px;font-size:10.5px;color:var(--text-3);min-width:0}
+  .profile-item code{font-family:var(--mono);font-size:10px;color:var(--text-2);background:#f2f4f4;padding:1px 4px;border-radius:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px}
+  .profile-item select{height:22px;border:1px solid var(--border);border-radius:4px;background:var(--bg);font-family:inherit;font-size:10.5px;color:var(--text-2);padding:0 4px}
+  .profile-tag{font-size:9.5px;color:var(--text-3);border:1px solid var(--border);border-radius:3px;padding:0 4px;line-height:15px;white-space:nowrap;flex:none}
+  .profile-tag.warn{color:var(--gold);border-color:var(--gold-border);background:var(--gold-bg)}
+  .profile-tag.ok{color:var(--success);border-color:var(--success-border);background:var(--success-bg)}
+
+  /* graph kinds and lanes */
+  .gnode.subagent .bar{background:#7c3aed}
+  .gnode.event .bar{background:#64748b}
+  .gnode.unknown .bar{background:#94a3b8}
+  .gnode.event{border-style:dashed}
+  .gnode.unknown{border-style:dashed;background:#fafafa}
+  .gnode.aggregate{border-style:dashed;background:#f8fbfb}
+  .gnode .pairing{font-size:9.5px;color:var(--text-4);font-family:var(--mono);white-space:nowrap}
+  .gsub{display:flex;flex-direction:column;gap:7px;margin:7px 0 0 18px;padding-left:10px;border-left:1px dashed var(--border-strong)}
+  .gswim{margin-top:12px;border-top:1px dashed var(--border-strong);padding-top:10px}
+  .gswim-head{display:flex;align-items:center;gap:8px;font-size:10.5px;color:var(--text-3);margin-bottom:7px}
+  .gswim-head .mini-chip{margin-left:auto}
+  .cross-product{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border:1px solid var(--border);background:var(--bg-subtle);border-radius:var(--radius-sm);padding:8px 10px;margin-bottom:10px;font-size:11px;line-height:17px;color:var(--text-2)}
+  .cross-product .btn{margin-left:auto;height:24px;font-size:11px}
+  .cross-product .muted{font-size:10.5px;color:var(--text-3)}
+  .mini-chip.running{background:var(--primary-bg);border-color:var(--primary-border);color:var(--primary)}
+  .late-note{display:flex;align-items:center;gap:6px;margin-top:8px;padding:6px 9px;border:1px dashed var(--warning-border);background:var(--warning-bg);border-radius:4px;font-size:10.5px;line-height:16px;color:var(--warning)}
+  .late-note svg{width:12px;height:12px;flex:none}
+
+  /* coverage matrix */
+  .cov-intro{font-size:11.5px;line-height:18px;color:var(--text-2);margin-bottom:10px}
+  .cov-table-title{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:14px 0 7px;font-size:11px;letter-spacing:.05em;color:var(--text-3)}
+  .cov-table-title:first-child{margin-top:0}
+  .cov-legend{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:9px;font-size:10.5px;color:var(--text-3)}
+  .etable.cov-events{min-width:560px}
+  .etable.cov-caps{min-width:560px}
+  .etable.cov-fields{min-width:420px}
+  .table-sub{font-size:10px;color:var(--text-3);font-family:var(--mono);margin-top:1px;white-space:nowrap}
+
+  /* graph */
+  .chain-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+  .chain-toolbar .meta{font-size:11.5px;color:var(--text-3)}
+  .chain-toolbar .spacer{flex:1}
+  .graph-wrap{border:1px solid var(--border);border-radius:var(--radius-sm);background:
+    linear-gradient(var(--split) 1px,transparent 1px) 0 0/100% 24px,
+    linear-gradient(90deg,var(--split) 1px,transparent 1px) 0 0/24px 100%,
+    var(--bg-subtle);background-blend-mode:normal;padding:16px;min-height:420px;overflow:auto}
+  .graph-wrap::-webkit-scrollbar{height:8px;width:8px}
+  .graph-wrap::-webkit-scrollbar-thumb{background:#cfd8d8;border-radius:4px}
+  .gflow{display:flex;flex-direction:column;gap:0;min-width:420px;max-width:620px}
+  .gnode{position:relative;display:flex;align-items:center;gap:9px;background:var(--bg);border:1px solid var(--border-strong);border-radius:var(--radius-sm);padding:8px 10px;cursor:pointer;box-shadow:var(--shadow-sm);min-width:0}
+  .gnode:hover{border-color:var(--primary-border)}
+  .gnode.selected{border-color:var(--primary);box-shadow:0 0 0 2px rgba(14,124,123,.14)}
+  .gnode .bar{width:3px;align-self:stretch;border-radius:2px;background:var(--text-4);flex:none}
+  .gnode.session .bar{background:var(--primary)}
+  .gnode.turn .bar{background:#4c8fd6}
+  .gnode.tool .bar{background:var(--success)}
+  .gnode.tool.err .bar{background:var(--error)}
+  .gnode.policy .bar{background:var(--warning)}
+  .gnode-main{min-width:0;flex:1;display:flex;flex-direction:column;gap:1px}
+  .gnode-kind{font-size:10px;letter-spacing:.05em;color:var(--text-4);line-height:14px}
+  .gnode-title{font-size:12.5px;font-weight:500;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .gnode-sub{font-size:10.5px;color:var(--text-3);font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .gnode .mini-chip{flex:none}
+  .gconnector{width:1px;height:14px;background:var(--border-strong);margin-left:18px}
+  .gturn{border:1px solid var(--border);border-radius:var(--radius-sm);background:rgba(255,255,255,.72);padding:8px;display:flex;flex-direction:column;gap:7px}
+  .gturn-head{display:flex;align-items:center;gap:8px;padding:0 2px 1px}
+  .gturn-head b{font-size:11.5px;font-weight:600}
+  .gturn-head span{font-size:10.5px;color:var(--text-3)}
+  .gturn-head .mini-chip{margin-left:auto}
+  .gturn .gnode{padding:6px 8px}
+  .graph-legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:10px;font-size:10.5px;color:var(--text-3)}
+  .graph-legend span{display:inline-flex;align-items:center;gap:5px}
+  .graph-legend i{width:7px;height:7px;border-radius:2px;display:block}
+
+  /* waterfall */
+  .wf{border:1px solid var(--border);border-radius:var(--radius-sm);overflow:hidden}
+  .wf-head,.wf-row{display:grid;grid-template-columns:190px minmax(0,1fr) 64px;align-items:center;gap:10px;padding:0 12px}
+  .wf-head{height:30px;background:var(--bg-subtle);border-bottom:1px solid var(--split);font-size:10.5px;color:var(--text-3)}
+  .wf-row{height:36px;border-bottom:1px solid var(--split);font-size:11.5px}
+  .wf-row:last-child{border-bottom:0}
+  .wf-row:hover{background:var(--bg-hover);cursor:pointer}
+  .wf-row.selected{background:var(--primary-soft)}
+  .wf-name{display:flex;align-items:center;gap:7px;min-width:0}
+  .wf-name span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .wf-name code{font-family:var(--mono);font-size:10.5px;color:var(--text-3);flex:none}
+  .wf-track{position:relative;height:14px;background:#f1f4f4;border-radius:3px;overflow:hidden}
+  .wf-bar{position:absolute;top:0;height:14px;border-radius:3px;background:var(--primary)}
+  .wf-bar.ok{background:#5aa6a5}
+  .wf-bar.err{background:var(--error)}
+  .wf-bar.policy{background:var(--warning)}
+  .wf-bar.sub{background:#7c3aed}
+  .wf-bar.running{background:var(--primary)}
+  .wf-bar.point{background:#64748b;opacity:.75}
+  .wf-dur{text-align:right;font-variant-numeric:tabular-nums;color:var(--text-3);font-size:10.5px}
+
+  /* evidence */
+  .subseg{display:inline-flex;gap:2px;background:#eceff0;border-radius:var(--radius-sm);padding:2px;margin-bottom:12px}
+  .subseg button{border:0;background:transparent;height:25px;padding:0 10px;border-radius:4px;font-size:12px;color:var(--text-2);cursor:pointer}
+  .subseg button.on{background:var(--bg);color:var(--text);font-weight:500;box-shadow:var(--shadow-sm)}
+  .etable{width:100%;border-collapse:collapse;font-size:12px}
+  .etable th{text-align:left;font-weight:500;color:var(--text-3);font-size:11px;background:var(--bg-subtle);padding:7px 10px;border-bottom:1px solid var(--split);white-space:nowrap}
+  .etable td{padding:9px 10px;border-bottom:1px solid var(--split);color:var(--text-2);vertical-align:top}
+  .etable tr:last-child td{border-bottom:0}
+  .etable tr:hover td{background:var(--bg-hover)}
+  .etable code{font-family:var(--mono);font-size:11px;color:var(--text)}
+  .etable .strong{color:var(--text);font-weight:500}
+  .tbl-scroll{overflow-x:auto}
+  .evidence-note{display:flex;align-items:flex-start;gap:8px;margin-top:10px;padding:9px 11px;border-radius:var(--radius-sm);background:var(--bg-subtle);border:1px solid var(--split);font-size:11.5px;color:var(--text-3);line-height:18px}
+  .evidence-note svg{width:14px;height:14px;flex:none;margin-top:2px;color:var(--text-3)}
+  .cov-matrix{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .cov-cell{border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 11px;min-width:0}
+  .cov-cell-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:3px}
+  .cov-cell-head b{font-size:12px;font-weight:500}
+  .cov-cell p{margin:0;font-size:11px;line-height:17px;color:var(--text-3)}
+
+  /* ---------- inspector ---------- */
+  .inspector{position:sticky;top:68px;max-height:calc(100vh - 310px);display:flex;flex-direction:column}
+  .insp-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:11px 14px;border-bottom:1px solid var(--split);min-height:44px}
+  .insp-head b{font-size:13px;font-weight:600}
+  .insp-head .btn{height:26px;font-size:11.5px}
+  .insp-tabs{display:flex;gap:0;padding:0 8px;border-bottom:1px solid var(--split)}
+  .insp-tab{flex:1;border:0;background:transparent;height:36px;font-size:12px;color:var(--text-2);cursor:pointer;position:relative;white-space:nowrap}
+  .insp-tab:hover{color:var(--text)}
+  .insp-tab.on{color:var(--primary);font-weight:500}
+  .insp-tab.on::after{content:"";position:absolute;left:6px;right:6px;bottom:-1px;height:2px;background:var(--primary);border-radius:2px}
+  .insp-body{padding:12px 14px 18px;overflow:auto;flex:1}
+  .kv{display:flex;flex-direction:column;gap:0}
+  .kv-row{display:grid;grid-template-columns:88px minmax(0,1fr);gap:8px;padding:6px 0;border-bottom:1px dashed var(--split);font-size:11.5px;line-height:18px}
+  .kv-row:last-child{border-bottom:0}
+  .kv-k{color:var(--text-3)}
+  .kv-v{color:var(--text);min-width:0;overflow-wrap:anywhere}
+  .kv-v code{font-family:var(--mono);font-size:10.5px;background:#f2f4f4;padding:1px 4px;border-radius:3px}
+  .kv-v .mini-chip{margin-right:4px}
+  .insp-section{margin-top:14px}
+  .insp-section:first-child{margin-top:0}
+  .insp-section h4{margin:0 0 7px;font-size:11px;letter-spacing:.06em;color:var(--text-3);font-weight:500}
+  .risk-score{display:flex;align-items:baseline;gap:6px;margin-bottom:4px}
+  .risk-score b{font-size:26px;line-height:30px;font-weight:600;font-variant-numeric:tabular-nums}
+  .risk-score span{font-size:11.5px;color:var(--text-3)}
+  .disclaimer{font-size:10.5px;line-height:16px;color:var(--text-3);margin-bottom:10px}
+  .finding{display:flex;gap:8px;padding:8px 0;border-bottom:1px solid var(--split);min-width:0}
+  .finding:last-child{border-bottom:0}
+  .finding .sev{width:6px;height:6px;border-radius:50%;margin-top:6px;flex:none}
+  .finding .sev.high{background:var(--error)}
+  .finding .sev.medium{background:var(--warning)}
+  .finding .sev.low{background:#8a9494}
+  .finding-main{min-width:0}
+  .finding-main b{display:block;font-size:12px;font-weight:500;line-height:17px;color:var(--text)}
+  .finding-main span{display:block;font-size:10.5px;color:var(--text-3);line-height:16px;margin-top:1px}
+  .policy-row{display:flex;align-items:flex-start;gap:8px;padding:8px 0;border-bottom:1px solid var(--split);font-size:11.5px;line-height:17px}
+  .policy-row:last-child{border-bottom:0}
+  .policy-row .mini-chip{flex:none;margin-top:1px}
+  .policy-row b{display:block;font-weight:500;font-size:11.5px;color:var(--text)}
+  .policy-row span{display:block;color:var(--text-3);font-size:10.5px}
+  .insp-empty{padding:24px 8px;text-align:center;font-size:11.5px;color:var(--text-3);line-height:18px}
+  .node-detail .gnode{margin-bottom:10px}
+  .node-detail .back{border:0;background:transparent;color:var(--primary);font-size:11.5px;cursor:pointer;padding:0;margin-bottom:10px}
+
+  /* ---------- terminal view ---------- */
+  .terminal-panel{background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+  .terminal-panel .panel-head{padding:12px 16px}
+  .tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+  .tbl th{text-align:left;font-weight:500;font-size:11px;color:var(--text-3);background:var(--bg-subtle);padding:9px 14px;border-bottom:1px solid var(--split);white-space:nowrap}
+  .tbl td{padding:12px 14px;border-bottom:1px solid var(--split);vertical-align:middle}
+  .tbl tr:last-child td{border-bottom:0}
+  .tbl tbody tr{cursor:pointer}
+  .tbl tbody tr:hover td{background:var(--bg-hover)}
+  .host{display:flex;flex-direction:column;gap:2px;min-width:0}
+  .host b{font-size:12.5px;font-weight:500;color:var(--text)}
+  .host span{font-size:10.5px;color:var(--text-3);font-family:var(--mono)}
+  .prod-stack{display:flex;flex-wrap:wrap;gap:4px;max-width:280px}
+  .prod-pill{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 7px;border:1px solid var(--border);border-radius:4px;background:var(--bg);font-size:10.5px;color:var(--text-2);white-space:nowrap}
+  .prod-pill i{width:6px;height:6px;border-radius:2px;background:var(--c);display:block}
+  .num{font-variant-numeric:tabular-nums;white-space:nowrap}
+  .muted{color:var(--text-3)}
+  .tiny{font-size:11px}
+
+  /* toast */
+  .toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%) translateY(10px);background:#1f2b2b;color:#fff;font-size:12.5px;padding:8px 14px;border-radius:6px;box-shadow:var(--shadow-md);opacity:0;pointer-events:none;transition:opacity .15s,transform .15s;z-index:50}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
+  .insp-toggle{display:none}
+
+  /* ---------- responsive ---------- */
+  @media (max-width:1559px){
+    .workspace{grid-template-columns:330px minmax(0,1fr)}
+    .inspector{display:none;position:fixed;top:0;right:0;bottom:0;width:360px;max-width:86vw;background:var(--bg);border-left:1px solid var(--border-strong);box-shadow:var(--shadow-md);z-index:40;max-height:none;border-radius:0}
+    .inspector.open{display:flex}
+    .insp-toggle{display:inline-flex}
+    .insp-backdrop{position:fixed;inset:0;background:rgba(20,30,30,.28);z-index:35;display:none}
+    .insp-backdrop.open{display:block}
+  }
+  @media (max-width:1023px){
+    .sider{display:none}
+    .content{padding-top:16px;padding-bottom:28px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+    .topbar{padding:0 16px}
+  }
+  @media (max-width:900px){
+    .workspace{grid-template-columns:minmax(0,1fr)}
+    .list-panel{position:static;max-height:none}
+    .session-list{max-height:300px}
+    .summary{flex-wrap:wrap}
+    .sum-item{flex:1 1 140px}
+    .sum-item:nth-child(even){border-right:0}
+    .main-panel{min-height:0}
+  }
+  @media (max-width:600px){
+    .search{flex:1 1 100%}
+    .filter-spacer{display:none}
+    .shead-top{flex-direction:column}
+    .shead-actions{width:100%;justify-content:flex-end}
+    .coverage .cov-note{display:none}
+    .cov-matrix{grid-template-columns:minmax(0,1fr)}
+    .wf-head,.wf-row{grid-template-columns:130px minmax(0,1fr) 52px}
+    .ph-title{font-size:18px}
+    .summary{overflow-x:auto}
+    .sum-item{min-width:130px}
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sider">
+    <div class="logo">
+      <span class="logo-mark">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M8 10.5 12 8l4 2.5"/></svg>
+      </span>
+      <span class="logo-name">Axivow</span>
+    </div>
+    <nav class="menu">
+      <div class="menu-item"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/></svg>安全概览</div>
+      <div class="menu-item"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M4 12h16M4 17h10"/></svg>AI BOM</div>
+      <div class="menu-group">运行时安全</div>
+      <div class="menu-sub">
+        <div class="menu-sub-item">运行时告警</div>
+        <div class="menu-sub-item active">Agent 会话</div>
+        <div class="menu-sub-item">敏感数据事件</div>
+        <div class="menu-sub-item">可观测性</div>
+        <div class="menu-sub-item">响应动作</div>
+      </div>
+      <div class="menu-item"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m9 11 3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>安全检测</div>
+      <div class="menu-item"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3 5 6v6c0 4.4 3 7.6 7 9 4-1.4 7-4.6 7-9V6l-7-3Z"/></svg>安全防护</div>
+      <div class="menu-item"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>AI Gateway</div>
+      <div class="menu-item"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21h-4v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H3v-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3.1V3h4v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.5 1H21v4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>系统管理</div>
+    </nav>
+    <div class="sider-foot">
+      <span class="avatar">管</span>
+      <div class="who"><b>管理员</b><span>平台管理员</span></div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="crumb"><span>运行时安全</span><span class="sep">/</span><b>Agent 会话</b></div>
+      <div class="topbar-right">
+        <span class="proto-badge"><i></i>静态原型 · 合成数据</span>
+        <span class="avatar">管</span>
+      </div>
+    </header>
+
+    <div class="content">
+      <div class="pagehead">
+        <div class="ph-left">
+          <span class="ph-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z"/></svg>
+          </span>
+          <div>
+            <h1 class="ph-title">Agent 会话</h1>
+            <div class="ph-sub">按终端、用户、Agent 产品与时间浏览会话，查看对话、执行链路与采集覆盖。风险只作为上下文。</div>
+          </div>
+        </div>
+        <div class="ph-actions">
+          <div class="segmented" role="group" aria-label="视图">
+            <button id="view-sessions" class="on" onclick="setView('sessions')">会话</button>
+            <button id="view-terminals" onclick="setView('terminals')">终端</button>
+          </div>
+          <div class="select"><select aria-label="时间范围"><option>最近 24 小时</option><option>最近 7 天</option><option>最近 30 天</option></select></div>
+          <button class="btn icon" title="刷新" onclick="toast('已刷新（原型）')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></svg>
+          </button>
+          <button class="btn primary" onclick="toast('导出为原型占位')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+            导出
+          </button>
+        </div>
+      </div>
+
+      <div class="summary" id="summary"></div>
+
+      <div class="filterbar" id="filterbar"></div>
+
+      <div id="sessions-view">
+        <div class="workspace">
+          <section class="panel list-panel" aria-label="会话列表">
+            <div class="panel-head">
+              <span class="panel-title">会话列表</span>
+              <span class="panel-count" id="list-count"></span>
+              <select class="sort-select" aria-label="排序" onchange="setListSort(this.value)">
+                <option value="recent" ${state.listSort === 'recent' ? 'selected' : ''}>最近活动</option>
+                <option value="oldest" ${state.listSort === 'oldest' ? 'selected' : ''}>最早活动</option>
+              </select>
+            </div>
+            <div class="list-chips" id="list-chips"></div>
+            <div class="query-scope">
+              <span class="mini-chip">近 24 小时</span>
+              <span>命中约 12.5 万</span>
+              <span class="muted">最多 200 页</span>
+              <span class="new-dot" id="new-sessions">有 12 个新会话</span>
+              <button class="link" onclick="refreshList()">刷新</button>
+              <button class="link" onclick="jumpToSession()">跳转 ID</button>
+            </div>
+            <div class="session-list" id="session-list"></div>
+            <div class="list-foot" id="list-foot"></div>
+          </section>
+
+          <section class="panel main-panel" aria-label="会话工作区">
+            <div id="main-head"></div>
+            <div class="tabs" id="main-tabs" role="tablist"></div>
+            <div class="main-body" id="main-body"></div>
+          </section>
+
+          <aside class="panel inspector" id="inspector" aria-label="会话信息">
+            <div class="insp-head"><b id="insp-title">会话信息</b><button class="btn" onclick="closeInspector()">关闭</button></div>
+            <div class="insp-tabs" id="insp-tabs"></div>
+            <div class="insp-body" id="insp-body"></div>
+          </aside>
+        </div>
+        <div class="insp-backdrop" id="insp-backdrop" onclick="closeInspector()"></div>
+      </div>
+
+      <div id="terminals-view" style="display:none"></div>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+/* ---------- synthetic data ---------- */
+const PRODUCTS = {
+  'Claude Code': '#c2410c',
+  'Codex': '#1d4ed8',
+  'Hermes': '#6d28d9',
+  'OpenClaw': '#0f766e',
+  'Cursor': '#475569',
+};
+
+const SESSIONS = [
+  {
+    id: 's1',
+    title: '排查登录接口的 401 回归',
+    product: 'Claude Code', version: '2.1.3', surface: 'CLI · hooks',
+    endpoint: 'kye的虚拟机', endpointId: '9c81972d', os: 'darwin · arm64',
+    user: 'kye', status: 'active', group: '进行中',
+    started: '今天 14:02', last: '12 分钟前', duration: '24m 18s',
+    cwd: '~/work/billing',
+    risk: 2, blocked: 1, gap: 0,
+    alerts: 3, ts: 12, sensitive: 1,
+    runs: 2, lateEvents: 0, unknownEvents: 1,
+    coverage: { user: 'ok', assistant: 'missing', tool: 'ok', result: 'unobserved' },
+    profile: {
+      id: 'claude-code/cli/hook/v1', fidelity: 'L3', trust: '已信任', verified: true,
+      pairing: { turn: 'prompt_id', tool: 'native_tool_id', subagent: 'agent_id' },
+      caps: { supported: 9, unsupported: 2, unknown: 1 },
+    },
+  },
+  {
+    id: 's2',
+    title: '生成数据库迁移脚本',
+    product: 'Codex', version: '0.9.1', surface: 'CLI · hooks',
+    endpoint: 'kye的虚拟机', endpointId: '9c81972d', os: 'darwin · arm64',
+    user: 'kye', status: 'active', group: '进行中',
+    started: '今天 14:23', last: '3 分钟前', duration: '8m 02s',
+    cwd: '~/work/axivow',
+    risk: 0, blocked: 0, gap: 1,
+    alerts: 0, ts: 3, sensitive: 0,
+    runs: 1, lateEvents: 1, unknownEvents: 0,
+    coverage: { user: 'ok', assistant: 'ok', tool: 'ok', result: 'ok' },
+    profile: {
+      id: 'codex/cli/hook/v1', fidelity: 'L3', trust: '已信任', verified: true,
+      pairing: { turn: 'turn_id', tool: 'native_tool_id', subagent: 'agent_id' },
+      caps: { supported: 10, unsupported: 1, unknown: 0 },
+    },
+  },
+  {
+    id: 's3',
+    title: '整理 v0.4 发版说明',
+    product: 'Claude Code', version: '2.1.3', surface: 'CLI · hooks',
+    endpoint: 'KYE8463', endpointId: 'd1f8712c', os: 'windows · amd64',
+    user: 'admin', status: 'ended', group: '今天',
+    started: '今天 10:14', last: '1 小时前', duration: '1h 12m',
+    cwd: 'C:\\work\\axivow',
+    risk: 1, blocked: 0, gap: 0,
+    alerts: 1, ts: 60, sensitive: 0,
+    runs: 1, lateEvents: 0, unknownEvents: 0,
+    coverage: { user: 'ok', assistant: 'ok', tool: 'ok', result: 'missing' },
+    profile: {
+      id: 'claude-code/cli/hook/v1', fidelity: 'L3', trust: '已信任', verified: true,
+      pairing: { turn: 'prompt_id', tool: 'native_tool_id', subagent: 'agent_id' },
+      caps: { supported: 9, unsupported: 2, unknown: 1 },
+    },
+  },
+  {
+    id: 's4',
+    title: '分析 CVE-2026-3184 影响面',
+    product: 'Hermes', version: '0.4.2', surface: 'CLI · shell hooks',
+    endpoint: 'kye的虚拟机', endpointId: '9c81972d', os: 'darwin · arm64',
+    user: 'kye', status: 'ended', group: '今天',
+    started: '今天 09:31', last: '4 小时前', duration: '37m 40s',
+    cwd: '~/security/triage',
+    risk: 0, blocked: 0, gap: 2,
+    alerts: 0, ts: 240, sensitive: 0,
+    runs: 1, lateEvents: 2, unknownEvents: 2,
+    coverage: { user: 'ok', assistant: 'missing', tool: 'ok', result: 'unobserved' },
+    profile: {
+      id: 'hermes/cli/hook/v1', fidelity: 'L2', trust: '需确认', verified: false,
+      pairing: { turn: 'extra.turn_id', tool: 'extra.tool_call_id', subagent: 'none' },
+      caps: { supported: 6, unsupported: 3, unknown: 2 },
+    },
+  },
+  {
+    id: 's5',
+    title: '检查支付回调重试逻辑',
+    product: 'OpenClaw', version: '1.2.0', surface: 'plugin · hooks',
+    endpoint: 'kye的虚拟机', endpointId: '9c81972d', os: 'darwin · arm64',
+    user: 'kye', status: 'resumed', group: '昨天',
+    started: '昨天 18:22', last: '昨天 19:05', duration: '43m 11s',
+    cwd: '~/work/payments',
+    risk: 1, blocked: 1, gap: 0,
+    alerts: 2, ts: 1500, sensitive: 1,
+    runs: 3, lateEvents: 0, unknownEvents: 1,
+    coverage: { user: 'ok', assistant: 'ok', tool: 'ok', result: 'ok' },
+    profile: {
+      id: 'openclaw/plugin/hook/v1', fidelity: 'L3', trust: '已信任', verified: true,
+      pairing: { turn: 'turn_id', tool: 'native tool id', subagent: 'agent_id' },
+      caps: { supported: 8, unsupported: 2, unknown: 1 },
+    },
+  },
+  {
+    id: 's6',
+    title: '清理临时构建产物',
+    product: 'Cursor', version: '0.48.0', surface: 'IDE · hooks',
+    endpoint: 'KYE8463', endpointId: 'd1f8712c', os: 'windows · amd64',
+    user: 'admin', status: 'ended', group: '昨天',
+    started: '昨天 16:08', last: '昨天 16:21', duration: '13m 05s',
+    cwd: 'C:\\work\\build-cache',
+    risk: 0, blocked: 0, gap: 3,
+    alerts: 0, ts: 1560, sensitive: 0,
+    runs: 1, lateEvents: 0, unknownEvents: 3,
+    coverage: { user: 'missing', assistant: 'missing', tool: 'missing', result: 'missing' },
+    profile: null,
+  },
+];
+
+const BASE_SESSION_COUNT = SESSIONS.length;
+for (let i = 0; i < 114; i += 1) {
+  const base = SESSIONS[i % BASE_SESSION_COUNT];
+  const round = Math.floor(i / BASE_SESSION_COUNT) + 2;
+  const ts = base.ts + (i + 1) * 29;
+  SESSIONS.push({
+    ...base,
+    id: 's' + (i + BASE_SESSION_COUNT + 1),
+    title: `${base.title} · 批次 ${round}`,
+    ts,
+    last: ts < 60 ? `${ts} 分钟前` : ts < 1440 ? `${Math.floor(ts / 60)} 小时前` : ts < 2880 ? '昨天' : '更早',
+    status: i % 5 === 0 ? 'ended' : base.status,
+    risk: i % 6 === 0 ? Math.max(0, base.risk - 1) : base.risk,
+    blocked: i % 8 === 0 ? 0 : base.blocked,
+    gap: i % 7 === 0 ? base.gap + 1 : base.gap,
+    alerts: i % 4 === 0 ? 0 : base.alerts,
+    lateEvents: 0,
+    unknownEvents: i % 11 === 0 ? 1 : 0,
+  });
+}
+
+const TERMINALS = [
+  { host: 'kye的虚拟机', id: '9c81972d', status: 'online', os: 'darwin · arm64', version: '0.4.6', products: ['Claude Code','Codex','Hermes','OpenClaw','Cursor'], sessions: 374, active: 220, risk: 248, blocked: 80, gap: 22, last: '2026/11/17 01:01' },
+  { host: 'KYE8463', id: 'd1f8712c', status: 'offline', os: 'windows · amd64', version: '0.4.6', products: ['Claude Code','Cursor'], sessions: 7, active: 0, risk: 0, blocked: 0, gap: 3, last: '2026/11/13 00:01' },
+  { host: 'build-runner-03', id: '5ecb2ab3', status: 'degraded', os: 'linux · amd64', version: '0.4.2', products: ['Codex'], sessions: 11, active: 2, risk: 1, blocked: 0, gap: 5, last: '2026/11/16 22:40' },
+];
+
+const SCALE = {
+  total: 124800,
+  active: 3120,
+  risky: 860,
+  gaps: 4200,
+  online: 48,
+  terminals: 1204,
+  maxPages: 200,
+  pageSize: 20,
+  newSessions: 12,
+};
+
+const state = {
+  view: 'sessions',
+  sessionId: 's1',
+  listFilter: 'all',
+  listSort: 'recent',
+  search: '',
+  product: 'all',
+  endpoint: null,
+  terminalSearch: '',
+  terminalStatus: 'all',
+  newSessions: SCALE.newSessions,
+  page: 1,
+  pageSize: 20,
+  mainTab: 'overview',
+  aggregateGraph: false,
+  run: 'latest',
+  inspectorTab: 'overview',
+  nodeId: null,
+  inspectorOpen: false,
+};
+
+const S = id => SESSIONS.find(s => s.id === id);
+
+/* ---------- helpers ---------- */
+function approx(value){
+  if (value >= 10000) {
+    const wan = value / 10000;
+    return (Math.round(wan * 10) / 10).toString().replace(/\.0$/, '') + ' 万';
+  }
+  return value.toLocaleString('zh-CN');
+}
+function esc(text){
+  return String(text).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function prodHTML(name, withName = true){
+  const color = PRODUCTS[name] || '#5a6666';
+  return `<span class="prod"><i style="--c:${color}"></i>${withName ? esc(name) : ''}</span>`;
+}
+function statusHTML(status){
+  const map = { active:'进行中', resumed:'已恢复', ended:'已结束' };
+  return `<span class="status ${status}"><i></i>${map[status] || status}</span>`;
+}
+function chipsHTML(s){
+  const parts = [];
+  if (s.risk) parts.push(`<span class="mini-chip risk">风险 ${s.risk}</span>`);
+  if (s.blocked) parts.push(`<span class="mini-chip block">阻断 ${s.blocked}</span>`);
+  if (s.gap) parts.push(`<span class="mini-chip gap">缺口 ${s.gap}</span>`);
+  if (!parts.length) parts.push('<span class="mini-chip ok">未命中策略</span>');
+  return parts.join('');
+}
+function icon(name, cls=''){
+  const paths = {
+    search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+    check:'<path d="m4 12 5 5L20 6"/>',
+    minus:'<path d="M5 12h14"/>',
+    alert:'<path d="M12 3 2 21h20L12 3Z"/><path d="M12 9v5"/><path d="M12 17h.01"/>',
+    eyeoff:'<path d="M3 3l18 18"/><path d="M10.6 5.2A9.8 9.8 0 0 1 12 5c5 0 9 4.5 10 7- .3.8-1 2-2.2 3.2"/><path d="M6.3 6.3C3.9 8 2.4 10.3 2 12c1 2.5 5 7 10 7 1.7 0 3.2-.5 4.6-1.3"/>',
+    terminal:'<path d="m4 7 5 5-5 5"/><path d="M12 19h8"/>',
+    file:'<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Z"/><path d="M14 3v6h6"/>',
+    info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/>',
+    shield:'<path d="M12 3 5 6v6c0 4.4 3 7.6 7 9 4-1.4 7-4.6 7-9V6l-7-3Z"/>',
+  };
+  return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || ''}</svg>`;
+}
+
+/* ---------- summary ---------- */
+function renderSummary(){
+  document.getElementById('summary').innerHTML = `
+    <div class="sum-item"><div class="sum-label">会话总数 <span class="approx-tag">近似</span></div><div class="sum-value">${approx(SCALE.total)}<small>近 24 小时</small></div></div>
+    <div class="sum-item"><div class="sum-label">进行中 <span class="approx-tag">近似</span></div><div class="sum-value">${approx(SCALE.active)}<small>个</small></div></div>
+    <div class="sum-item"><div class="sum-label">命中运行时策略 <span class="approx-tag">近似</span></div><div class="sum-value warn">${approx(SCALE.risky)}<small>个会话</small></div></div>
+    <div class="sum-item"><div class="sum-label">采集缺口 <span class="approx-tag">近似</span></div><div class="sum-value gold">${approx(SCALE.gaps)}<small>项</small></div></div>
+    <div class="sum-item"><div class="sum-label">在线终端</div><div class="sum-value">${SCALE.online}<small>/ ${SCALE.terminals.toLocaleString('zh-CN')}</small></div></div>
+  `;
+}
+
+/* ---------- filters ---------- */
+function renderFilters(){
+  if (state.view === 'terminals'){
+    document.getElementById('filterbar').innerHTML = `
+      <label class="search">
+        ${icon('search')}
+        <input id="search-input" type="search" placeholder="搜索终端、系统或 Agent 产品" value="${esc(state.terminalSearch)}" oninput="onTerminalSearch(this.value)" aria-label="搜索终端" />
+      </label>
+      <div class="select">
+        <select aria-label="终端状态" onchange="setTerminalStatus(this.value)">
+          <option value="all" ${state.terminalStatus === 'all' ? 'selected' : ''}>全部状态</option>
+          <option value="online" ${state.terminalStatus === 'online' ? 'selected' : ''}>在线</option>
+          <option value="offline" ${state.terminalStatus === 'offline' ? 'selected' : ''}>离线</option>
+          <option value="degraded" ${state.terminalStatus === 'degraded' ? 'selected' : ''}>异常</option>
+        </select>
+      </div>
+      <span class="filter-spacer"></span>
+    `;
+    return;
+  }
+  const endpointChip = state.endpoint
+    ? `<span class="active-filter">终端：${esc(state.endpoint)}<button onclick="clearEndpoint()" aria-label="清除终端筛选">×</button></span>`
+    : '';
+  document.getElementById('filterbar').innerHTML = `
+    <label class="search">
+      ${icon('search')}
+      <input id="search-input" type="search" placeholder="搜索会话标题、终端、用户或 Agent 产品" value="${esc(state.search)}" oninput="onSearch(this.value)" aria-label="搜索会话" />
+    </label>
+    <div class="select">
+      <select aria-label="Agent 产品" onchange="setProduct(this.value)">
+        <option value="all">全部 Agent 产品</option>
+        ${Object.keys(PRODUCTS).map(p => `<option value="${p}" ${state.product === p ? 'selected' : ''}>${p}</option>`).join('')}
+      </select>
+    </div>
+    ${endpointChip}
+    <span class="filter-spacer"></span>
+    <button class="btn insp-toggle" onclick="openInspector()">会话信息</button>
+  `;
+}
+
+/* ---------- session list ---------- */
+function groupOf(s){
+  if (s.status === 'active' || s.status === 'resumed') return '进行中';
+  if (s.ts < 1440) return '今天';
+  if (s.ts < 2880) return '昨天';
+  return '更早';
+}
+function filteredSessions(){
+  const q = state.search.trim().toLowerCase();
+  return SESSIONS.filter(s => {
+    if (state.endpoint && s.endpoint !== state.endpoint) return false;
+    if (state.product !== 'all' && s.product !== state.product) return false;
+    if (state.listFilter === 'active' && !(s.status === 'active' || s.status === 'resumed')) return false;
+    if (state.listFilter === 'ended' && s.status !== 'ended') return false;
+    if (state.listFilter === 'risk' && s.risk === 0) return false;
+    if (state.listFilter === 'gap' && s.gap === 0) return false;
+    if (!q) return true;
+    return [s.title, s.product, s.endpoint, s.user, s.cwd].join(' ').toLowerCase().includes(q);
+  }).sort((a, b) => state.listSort === 'oldest' ? b.ts - a.ts : a.ts - b.ts);
+}
+function renderList(){
+  const all = filteredSessions();
+  const pageCount = Math.max(1, Math.ceil(all.length / state.pageSize));
+  const page = Math.min(state.page, pageCount);
+  state.page = page;
+  const list = all.slice((page - 1) * state.pageSize, page * state.pageSize);
+  document.getElementById('list-count').textContent = `第 ${page} / ${pageCount} 页`;
+  document.getElementById('list-chips').innerHTML = `
+    <button class="chip-filter ${state.listFilter === 'all' ? 'on' : ''}" onclick="setStatusFilter('all')">全部</button>
+    <button class="chip-filter ${state.listFilter === 'active' ? 'on' : ''}" onclick="setStatusFilter('active')">进行中</button>
+    <button class="chip-filter ${state.listFilter === 'ended' ? 'on' : ''}" onclick="setStatusFilter('ended')">已结束</button>
+    <button class="chip-filter ${state.listFilter === 'risk' ? 'on' : ''}" onclick="setStatusFilter('risk')">有风险</button>
+    <button class="chip-filter ${state.listFilter === 'gap' ? 'on' : ''}" onclick="setStatusFilter('gap')">有缺口</button>
+  `;
+  if (!list.length){
+    document.getElementById('session-list').innerHTML = `<div class="empty-list">没有匹配的会话。<br>当前查询范围是近 24 小时、每页 ${state.pageSize} 个；可缩小范围或调整筛选。</div>`;
+    renderListFoot(all.length, page, pageCount);
+    return;
+  }
+  const groups = ['进行中','今天','昨天','更早'];
+  const limitNote = `<div class="limit-note">每页 ${state.pageSize} 个 · 最多浏览前 ${SCALE.maxPages} 页；缩小时间范围或添加筛选以继续。</div>`;
+  document.getElementById('session-list').innerHTML = limitNote + groups.map(g => {
+    const rows = list.filter(s => groupOf(s) === g);
+    if (!rows.length) return '';
+    return `<div class="group-label">${g}</div>` + rows.map(s => `
+      <button class="srow ${state.sessionId === s.id ? 'selected' : ''}" onclick="selectSession('${s.id}')" aria-pressed="${state.sessionId === s.id}">
+        <span class="srow-dot ${s.status}"></span>
+        <span class="srow-main">
+          <span class="srow-title">${esc(s.title)}</span>
+          <span class="srow-meta">${prodHTML(s.product)}${s.profile ? `<span class="profile-tag ${s.profile.fidelity === 'L3' ? 'ok' : ''}" title="Trace Profile ${esc(s.profile.id)}">${s.profile.fidelity}</span>` : '<span class="profile-tag warn" title="该产品尚未声明 Trace Profile">无画像</span>'}<span>·</span><em>${esc(s.endpoint)}</em><span>·</span><em>${esc(s.user)}</em></span>
+          <span class="srow-foot"><span>${esc(s.last)}</span><span>·</span><span>${esc(s.duration)}</span>${chipsHTML(s)}</span>
+        </span>
+      </button>
+    `).join('');
+  }).join('');
+  renderListFoot(all.length, page, pageCount);
+}
+function renderListFoot(total, page, pageCount){
+  const el = document.getElementById('list-foot');
+  if (!el) return;
+  const pages = [];
+  for (let p = 1; p <= pageCount; p += 1) pages.push(p);
+  el.innerHTML = `
+    <div class="pager-meta">共 ${total} 个示例会话 · 每页 ${state.pageSize}</div>
+    <div class="pager-row">
+      <button class="pager-btn" ${page <= 1 ? 'disabled' : ''} onclick="goToPage(${page - 1})" aria-label="上一页">‹</button>
+      ${pages.map(p => `<button class="pager-btn ${p === page ? 'on' : ''}" onclick="goToPage(${p})" ${p === page ? 'aria-current="page"' : ''}>${p}</button>`).join('')}
+      <button class="pager-btn" ${page >= pageCount ? 'disabled' : ''} onclick="goToPage(${page + 1})" aria-label="下一页">›</button>
+      <select class="sort-select" aria-label="每页条数" onchange="setPageSize(this.value)">
+        ${[20, 50, 100].map(n => `<option value="${n}" ${state.pageSize === n ? 'selected' : ''}>${n}/页</option>`).join('')}
+      </select>
+    </div>
+  `;
+}
+
+/* ---------- main head + tabs ---------- */
+function profileStripHTML(s){
+  if (!s.profile){
+    return `
+      <div class="profile-strip">
+        <span class="profile-item">Profile <span class="mini-chip gap">未声明</span></span>
+        <span class="profile-item">仅事件时间线，不生成执行图</span>
+        <span class="profile-item">未识别事件 <span class="mini-chip muted">${s.unknownEvents}</span></span>
+      </div>
+    `;
+  }
+  const p = s.profile;
+  const trustClass = p.trust === '已信任' ? 'ok' : p.trust === '需确认' ? 'risk' : 'gap';
+  return `
+    <div class="profile-strip">
+      <span class="profile-item">Profile <code>${esc(p.id)}</code></span>
+      <span class="profile-item">保真度 <span class="mini-chip ${p.fidelity === 'L3' ? 'ok' : 'risk'}">${p.fidelity}</span></span>
+      ${p.verified ? '' : '<span class="profile-item"><span class="mini-chip gap">未实机验证</span></span>'}
+      <span class="profile-item">Hook 信任 <span class="mini-chip ${trustClass}">${esc(p.trust)}</span></span>
+      <span class="profile-item">配对 <code>${esc(p.pairing.turn)} · ${esc(p.pairing.tool)}</code></span>
+      <span class="profile-item">Run
+        <select aria-label="选择 Run" onchange="selectRun(this.value)">
+          <option value="latest">Run ${s.runs}（最新）</option>
+          <option value="first">Run 1</option>
+        </select>
+      </span>
+      <span class="profile-item">未识别事件 <span class="mini-chip ${s.unknownEvents ? 'gap' : 'muted'}">${s.unknownEvents}</span></span>
+    </div>
+  `;
+}
+function renderHead(){
+  const s = S(state.sessionId);
+  if (!s){ document.getElementById('main-head').innerHTML = ''; return; }
+  const riskChip = s.risk ? `<span class="mini-chip risk">${s.risk} 项运行时风险</span>` : `<span class="mini-chip ok">无运行时风险</span>`;
+  const blockChip = s.blocked ? `<span class="mini-chip block">${s.blocked} 次阻断</span>` : '';
+  const gapChip = s.gap ? `<span class="mini-chip gap">${s.gap} 项采集缺口</span>` : `<span class="mini-chip ok">覆盖无缺口</span>`;
+  document.getElementById('main-head').innerHTML = `
+    <div class="shead">
+      <div class="shead-top">
+        <div class="shead-main">
+          <div class="eyebrow">${prodHTML(s.product)}<span>·</span><span>${esc(s.surface)}</span><span>·</span><span>${esc(s.version)}</span></div>
+          <h2>${esc(s.title)}</h2>
+          <div class="shead-meta">
+            ${statusHTML(s.status)}
+            <span>${esc(s.endpoint)}</span>
+            <span>${esc(s.user)}</span>
+            <code>${esc(s.cwd)}</code>
+            <span>${esc(s.started)} 开始 · ${esc(s.duration)}</span>
+          </div>
+        </div>
+        <div class="shead-actions">
+          <button class="btn" onclick="toast('已复制会话链接（原型）')">复制链接</button>
+          <button class="btn" onclick="filterEndpoint('${esc(s.endpoint)}')">打开终端</button>
+          <button class="btn icon" title="更多" onclick="toast('原型占位')">⋯</button>
+        </div>
+      </div>
+      ${profileStripHTML(s)}
+      ${s.lateEvents ? `<div class="late-note">${icon('info')}有 ${s.lateEvents} 条迟到事件；已插入时间线，但不重排已读内容。</div>` : ''}
+      <div class="shead-risk">
+        ${riskChip}${blockChip}${gapChip}
+        ${s.alerts ? `<span class="mini-chip muted">相关告警 ${s.alerts}</span>` : ''}
+        <button class="link" onclick="openInspector('risk')">查看风险 →</button>
+      </div>
+    </div>
+  `;
+}
+function renderTabs(){
+  const s = S(state.sessionId);
+  const counts = s ? {
+    events: s.id === 's1' ? 38 : 12,
+    policies: s.risk ? 2 : 0,
+  } : { events: 0, policies: 0 };
+  document.getElementById('main-tabs').innerHTML = `
+    <button class="tab ${state.mainTab === 'overview' ? 'on' : ''}" role="tab" aria-selected="${state.mainTab === 'overview'}" onclick="setMainTab('overview')">概览</button>
+    <span class="tab-sep" aria-hidden="true"></span>
+    <button class="tab ${state.mainTab === 'conversation' ? 'on' : ''}" role="tab" aria-selected="${state.mainTab === 'conversation'}" onclick="setMainTab('conversation')">对话</button>
+    <span class="tab-sep" aria-hidden="true"></span>
+    <button class="tab ${state.mainTab === 'graph' ? 'on' : ''}" role="tab" aria-selected="${state.mainTab === 'graph'}" onclick="setMainTab('graph')">执行图</button>
+    <button class="tab ${state.mainTab === 'waterfall' ? 'on' : ''}" role="tab" aria-selected="${state.mainTab === 'waterfall'}" onclick="setMainTab('waterfall')">瀑布</button>
+    <span class="tab-sep" aria-hidden="true"></span>
+    <button class="tab ${state.mainTab === 'timeline' ? 'on' : ''}" role="tab" aria-selected="${state.mainTab === 'timeline'}" onclick="setMainTab('timeline')">时间线</button>
+    <button class="tab ${state.mainTab === 'events' ? 'on' : ''}" role="tab" aria-selected="${state.mainTab === 'events'}" onclick="setMainTab('events')">事件<span class="count">${counts.events}</span></button>
+    <button class="tab ${state.mainTab === 'policy' ? 'on' : ''}" role="tab" aria-selected="${state.mainTab === 'policy'}" onclick="setMainTab('policy')">策略${counts.policies ? `<span class="count">${counts.policies}</span>` : ''}</button>
+    <button class="tab ${state.mainTab === 'coverage' ? 'on' : ''}" role="tab" aria-selected="${state.mainTab === 'coverage'}" onclick="setMainTab('coverage')">覆盖</button>
+  `;
+}
+
+/* ---------- conversation ---------- */
+function coverageHTML(s){
+  const label = { user:'用户输入', assistant:'助手正文', tool:'工具调用', result:'工具结果' };
+  const cls = { ok:'ok', missing:'missing', unobserved:'unobserved' };
+  const text = { ok:'已采集', missing:'未采集', unobserved:'未观测' };
+  const ico = { ok:icon('check'), missing:icon('minus'), unobserved:icon('alert') };
+  return `
+    <div class="coverage">
+      <span class="cov-label">覆盖</span>
+      ${Object.keys(label).map(k => `<span class="cov ${cls[s.coverage[k]]}">${ico[s.coverage[k]]}${label[k]} ${text[s.coverage[k]]}</span>`).join('')}
+      <span class="cov-note">覆盖描述的是采集能力，不代表安全通过</span>
+    </div>
+  `;
+}
+function convoHTML(s){
+  if (s.coverage.user !== 'ok' && s.coverage.assistant !== 'ok' && s.coverage.tool !== 'ok'){
+    return `
+      <div class="graph-empty">
+        ${icon('alert')}
+        <b>该会话未采集到对话内容</b>
+        <p>用户输入、助手正文与工具调用均未采集；仅保留 ${s.unknownEvents} 条未识别事件。未采集不代表没有发生。</p>
+        <button class="btn" onclick="openEvidence('events')">查看事件</button>
+      </div>`;
+  }
+  const promptChip = s.coverage.user === 'ok'
+    ? '<span class="mini-chip ok">prompt 已采集</span>'
+    : '<span class="mini-chip muted">prompt 未采集</span>';
+  if (s.id === 's1') return `
+    <div class="convo">
+      <div class="msg user">
+        <div class="msg-rail"><span class="msg-avatar">用</span><span class="msg-line"></span></div>
+        <div class="msg-body">
+          <div class="msg-head"><span class="msg-role">用户</span><span class="msg-time">14:02:11</span>${promptChip}</div>
+          <div class="msg-text"><p>登录接口在 staging 上返回 401，但本地复现不了。帮我查一下 <code>src/auth</code> 里最近改了什么，并给出修复建议。</p></div>
+        </div>
+      </div>
+      <div class="msg assistant">
+        <div class="msg-rail"><span class="msg-avatar">CC</span><span class="msg-line"></span></div>
+        <div class="msg-body">
+          <div class="msg-head"><span class="msg-role">Claude Code</span><span class="msg-time">14:02:14</span><span class="mini-chip muted">正文未采集</span></div>
+          <div class="assistant-missing">助手正文未采集。以下只展示可观测到的工具调用、策略决定与事件，不推断模型实际写了什么。</div>
+          <div class="tool-card">
+            <div class="tool-head">
+              <span class="tool-ico">${icon('terminal')}</span>
+              <span class="tool-name">Bash</span>
+              <span class="tool-cmd">git log --oneline -20 -- src/auth</span>
+              <span class="mini-chip ok">已完成</span>
+            </div>
+            <div class="tool-foot">
+              <span class="tiny muted">1.2s · 退出码 0 · 配对 exact</span>
+              <button class="jump" onclick="openChain('n2')">查看执行图 →</button>
+            </div>
+          </div>
+          <div class="tool-card">
+            <div class="tool-head">
+              <span class="tool-ico">${icon('file')}</span>
+              <span class="tool-name">Read</span>
+              <span class="tool-cmd">src/auth/session.ts</span>
+              <span class="mini-chip ok">已完成</span>
+            </div>
+            <div class="tool-foot">
+              <span class="tiny muted">0.3s · 214 行 · 结果未观测</span>
+              <button class="jump" onclick="openChain('n3')">查看执行图 →</button>
+            </div>
+          </div>
+          <div class="policy-callout">
+            ${icon('alert')}
+            <div>
+              <b>策略决定：拦截（deny）</b> · 工具调用包含生产环境凭据路径
+              <div class="meta">规则 runtime.credentials.path · 控制点 PreToolUse · 执行状态 enforced · 14:03:02</div>
+            </div>
+          </div>
+          <div class="assistant-missing">Turn 2 仍在进行，仅观测到 PreToolUse，没有结束事件；无法判断执行是否完成。</div>
+        </div>
+      </div>
+    </div>
+    <div class="composer-note">${icon('info')}对话视图只展示采集到的消息与工具调用；模型请求正文、文件内容和网络流量不在 Hook 可见范围内。</div>
+  `;
+  const product = s.product;
+  const toolObserved = s.coverage.tool === 'ok';
+  const bodyObserved = s.coverage.assistant === 'ok';
+  const userObserved = s.coverage.user === 'ok';
+  return `
+    <div class="convo">
+      <div class="msg user">
+        <div class="msg-rail"><span class="msg-avatar">用</span><span class="msg-line"></span></div>
+        <div class="msg-body">
+          <div class="msg-head"><span class="msg-role">用户</span><span class="msg-time">${esc(s.started.replace('今天 ','').replace('昨天 ',''))}</span>${promptChip}</div>
+          ${userObserved
+            ? `<div class="msg-text"><p>${esc(defaultPrompt(s))}</p></div>`
+            : '<div class="assistant-missing">用户输入未采集；无法确认请求内容。</div>'}
+        </div>
+      </div>
+      <div class="msg assistant">
+        <div class="msg-rail"><span class="msg-avatar">${esc(product.slice(0,2).toUpperCase())}</span><span class="msg-line"></span></div>
+        <div class="msg-body">
+          <div class="msg-head"><span class="msg-role">${esc(product)}</span><span class="msg-time">${esc(s.started.replace('今天 ','').replace('昨天 ',''))}</span><span class="mini-chip ${bodyObserved ? 'ok' : 'muted'}">${bodyObserved ? '正文已采集' : '正文未采集'}</span></div>
+          ${bodyObserved
+            ? `<div class="msg-text"><p>${esc(defaultReply(s))}</p></div>`
+            : '<div class="assistant-missing">助手正文未采集；不能根据空缺推断回复内容。</div>'}
+          ${toolObserved ? `
+          <div class="tool-card">
+            <div class="tool-head">
+              <span class="tool-ico">${icon('terminal')}</span>
+              <span class="tool-name">${s.product === 'Codex' ? 'shell' : 'Bash'}</span>
+              <span class="tool-cmd">${esc(defaultCommand(s))}</span>
+              <span class="mini-chip ${s.status === 'ended' ? 'ok' : 'running'}">${s.status === 'ended' ? '已完成' : '进行中'}</span>
+            </div>
+            <div class="tool-foot">
+              <span class="tiny muted">${s.coverage.result === 'ok' ? '已采集结果' : '结果未观测'} · 配对 exact</span>
+              <button class="jump" onclick="openChain('n2')">查看执行图 →</button>
+            </div>
+          </div>` : '<div class="assistant-missing">工具调用未采集；没有可展示的工具事件。</div>'}
+        </div>
+      </div>
+    </div>
+    ${s.profile ? '' : `<div class="composer-note">${icon('alert')}该 Agent 产品尚未声明 Trace Profile，当前只展示事件与对话；这不等于没有执行动作。</div>`}
+  `;
+}
+function defaultPrompt(s){
+  return {
+    s2: '根据最近的 schema 变更，生成一个可回滚的数据库迁移脚本，并说明回滚步骤。',
+    s3: '把本周合并的改动整理成 v0.4 发版说明，按 Feature / Fix / Breaking 分组。',
+    s4: '分析 CVE-2026-3184 是否影响我们使用的依赖版本，列出受影响模块。',
+    s5: '检查支付回调的重试逻辑，确认幂等键在超时重试时不会被重复写入。',
+    s6: '清理构建缓存目录，保留最近三天的产物。',
+  }[s.id] || '继续排查当前问题。';
+}
+function defaultReply(s){
+  return {
+    s2: '已读取最近的迁移文件。建议新增一个向上的索引迁移，并把回滚写成独立的 down 文件，避免在事务里做不可逆操作。',
+    s3: '已按提交记录归类。Breaking 有 1 条：Agent 配置不再读取环境变量，需要显式迁移到 YAML。',
+    s4: '影响面集中在解析器依赖。当前锁定的版本低于受影响区间，但仍建议升级并补充回归用例。',
+    s5: '发现幂等键在重试时会被覆盖。建议在写入前检查 key 的存在性，并用数据库唯一约束兜底。',
+    s6: '构建缓存占用 12.4 GB，已列出可删除的目录；保留最近三天产物后预计释放 9.1 GB。',
+  }[s.id] || '正在继续处理。';
+}
+function defaultCommand(s){
+  return {
+    s2: 'ls -la migrations && cat migrations/00012_add_index.sql',
+    s3: 'git log --oneline v0.3.0..HEAD',
+    s4: 'grep -rn "CVE-2026-3184" package-lock.json',
+    s5: 'grep -rn "idempotency" src/payments',
+    s6: 'du -sh .build-cache/* | sort -h',
+  }[s.id] || 'ls';
+}
+
+/* ---------- session overview ---------- */
+function purposeOf(s){
+  return {
+    s1: '用户排查 staging 登录 401；Agent 读取鉴权代码后尝试访问生产凭据，被策略阻断。',
+    s2: '为最近的 schema 变更生成可回滚的数据库迁移脚本。',
+    s3: '整理本周合并改动，生成 v0.4 发版说明。',
+    s4: '分析 CVE-2026-3184 对现有依赖的影响面。',
+    s5: '检查支付回调的超时重试是否保持幂等。',
+    s6: '清理构建缓存，保留最近三天产物。',
+  }[s.id] || '继续处理当前任务。';
+}
+function narrativeItems(s){
+  if (s.id === 's1') return [
+    ['14:02:11', '用户请求排查 staging 登录 401，并提供 <b>src/auth</b> 路径。'],
+    ['14:02:16', 'Agent 执行 <b>git log</b> 与 <b>Read session.ts</b>，未命中策略。'],
+    ['14:03:02', 'Agent 尝试读取生产凭据路径，被 <b>PreToolUse 策略阻断</b>。'],
+    ['14:03:20', 'Turn 2 开始处理；助手正文未采集，无法确认生成内容。'],
+  ];
+  if (s.id === 's4') return [
+    ['09:31:02', '用户请求分析 <b>CVE-2026-3184</b> 的影响面。'],
+    ['09:31:40', 'Agent 读取依赖清单并检索受影响模块。'],
+    ['09:48:11', '工具结果未上报，无法确认实际执行结果。'],
+    ['10:08:42', '会话结束，留下 <b>2 项采集缺口</b>。'],
+  ];
+  return [
+    ['开始', `${esc(s.user)} 在 <b>${esc(s.endpoint)}</b> 的 <code>${esc(s.cwd)}</code> 启动 ${esc(s.product)} 会话。`],
+    ['执行', s.risk ? 'Agent 调用工具时命中策略；执行状态以端点确认结果为准。' : 'Agent 调用工具，未命中策略。'],
+    [s.status === 'ended' ? '结束' : '当前', s.gap ? `存在 <b>${s.gap} 项采集缺口</b>，不能据此判定安全。` : '覆盖无缺口；未采集项按能力边界展示。'],
+  ];
+}
+function coverageFact(k, label){
+  const map = { ok:'已采集', missing:'未采集', unobserved:'未观测' };
+  const cls = { ok:'ok', missing:'', unobserved:'gold' };
+  return `<div class="fact"><span class="k">${label}</span><span class="v ${cls[k]}">${map[k]}</span></div>`;
+}
+function overviewHTML(s){
+  const toolCount = s.id === 's1' ? 3 : 2;
+  const turnCount = s.id === 's1' ? 2 : (s.status === 'active' || s.status === 'resumed' ? 2 : 1);
+  return `
+    <div class="session-summary">
+      <span class="summary-icon">${icon('terminal')}</span>
+      <div class="summary-main">
+        <div class="summary-title">${esc(s.product)} · ${esc(s.surface)} ${statusHTML(s.status)}</div>
+        <div class="summary-sub">${purposeOf(s)}</div>
+      </div>
+      <div class="summary-actions">
+        <button class="btn" onclick="setMainTab('conversation')">查看对话</button>
+        <button class="btn" onclick="setMainTab('graph')">查看执行图</button>
+      </div>
+    </div>
+
+    <div class="ov-grid">
+      <section class="ov-card">
+        <h3>活动摘要</h3>
+        <div class="fact-list">
+          <div class="fact"><span class="k">轮次</span><span class="v">${turnCount}</span></div>
+          <div class="fact"><span class="k">工具调用</span><span class="v">${toolCount} 次</span></div>
+          <div class="fact"><span class="k">文件读取</span><span class="v">1 个</span></div>
+          <div class="fact"><span class="k">策略决定</span><span class="v ${s.risk ? 'warn' : ''}">${s.risk} 条</span></div>
+          <div class="fact"><span class="k">相关告警</span><span class="v">${s.alerts} 条</span></div>
+          <div class="fact"><span class="k">采集缺口</span><span class="v ${s.gap ? 'gold' : ''}">${s.gap} 项</span></div>
+        </div>
+      </section>
+      <section class="ov-card">
+        <h3>最近活动</h3>
+        <ol class="narrative">
+          ${narrativeItems(s).map(([time, text]) => `<li><time>${time}</time><span>${text}</span></li>`).join('')}
+        </ol>
+      </section>
+      <section class="ov-card">
+        <h3>可观测画像</h3>
+        ${s.profile ? `
+        <div class="fact-list">
+          <div class="fact"><span class="k">Trace Profile</span><span class="v" style="font-family:var(--mono);font-size:10.5px">${esc(s.profile.id)}</span></div>
+          <div class="fact"><span class="k">保真度</span><span class="v ${s.profile.fidelity === 'L3' ? 'ok' : 'warn'}">${s.profile.fidelity}${s.profile.verified ? '' : ' · 未验证'}</span></div>
+          <div class="fact"><span class="k">Hook 信任</span><span class="v ${s.profile.trust === '已信任' ? 'ok' : 'warn'}">${esc(s.profile.trust)}</span></div>
+          <div class="fact"><span class="k">轮次配对</span><span class="v" style="font-family:var(--mono);font-size:10.5px">${esc(s.profile.pairing.turn)}</span></div>
+          <div class="fact"><span class="k">工具配对</span><span class="v" style="font-family:var(--mono);font-size:10.5px">${esc(s.profile.pairing.tool)}</span></div>
+          <div class="fact"><span class="k">子 Agent 配对</span><span class="v" style="font-family:var(--mono);font-size:10.5px">${esc(s.profile.pairing.subagent)}</span></div>
+        </div>
+        <p class="disclaimer" style="margin:8px 0 0">保真度 L3 = 生命周期 + 轮次 + 工具 + 子 Agent/权限控制点。不同产品的执行图不能按同一完整度解读。</p>
+        ` : `
+        <div class="fact-list">
+          <div class="fact"><span class="k">Trace Profile</span><span class="v warn">未声明</span></div>
+          <div class="fact"><span class="k">执行图</span><span class="v">不可生成</span></div>
+          <div class="fact"><span class="k">未识别事件</span><span class="v gold">${s.unknownEvents} 条</span></div>
+        </div>
+        <p class="disclaimer" style="margin:8px 0 0">该产品尚未声明 Trace Profile，只能查看事件时间线；未知事件不生成节点，也不代表没有执行。</p>
+        `}
+      </section>
+      <section class="ov-card">
+        <h3>覆盖边界</h3>
+        <div class="fact-list">
+          ${coverageFact(s.coverage.user, '用户输入')}
+          ${coverageFact(s.coverage.assistant, '助手正文')}
+          ${coverageFact(s.coverage.tool, '工具调用')}
+          ${coverageFact(s.coverage.result, '工具结果')}
+        </div>
+        <p class="disclaimer" style="margin:8px 0 0">覆盖描述采集能力，不代表安全通过；未采集项由 Gateway 或后续适配补齐。</p>
+        <div class="action-row" style="margin-top:8px">
+          <button class="btn" onclick="openEvidence('coverage')">覆盖矩阵</button>
+        </div>
+      </section>
+      <section class="ov-card advisory">
+        <h3>风险提示 <span class="mini-chip muted">AI 建议</span></h3>
+        <div class="score"><b>${s.risk ? 62 : 0}</b><span>/ 100 · ${s.risk ? '建议进一步查看' : '暂无可判定信号'}</span></div>
+        <p style="margin-bottom:8px">AI 建议不是策略决定。模型结论只用于排序和提示，不会阻断操作，也不能替代事件、策略与告警证据。</p>
+        <div class="fact-list">
+          <div class="fact"><span class="k">运行时风险</span><span class="v ${s.risk ? 'warn' : ''}">${s.risk} 项</span></div>
+          <div class="fact"><span class="k">实际阻断</span><span class="v ${s.blocked ? 'err' : ''}">${s.blocked} 次</span></div>
+          <div class="fact"><span class="k">敏感数据</span><span class="v ${s.sensitive ? 'gold' : ''}">${s.sensitive ? s.sensitive + ' 处（已脱敏）' : '未发现'}</span></div>
+        </div>
+      </section>
+      <section class="ov-card wide">
+        <h3>相关入口</h3>
+        <div class="action-row">
+          <button class="btn" onclick="toast('原型占位：打开相关告警')">相关告警 ${s.alerts}</button>
+          <button class="btn" onclick="openEvidence('policy')">策略决定</button>
+          <button class="btn" onclick="openEvidence('coverage')">采集覆盖</button>
+          <button class="btn" onclick="toast('原型占位：导出证据')">导出证据</button>
+        </div>
+        <p class="disclaimer" style="margin:9px 0 0">本页只负责浏览与可观测；告警研判与响应动作在对应页面完成。</p>
+      </section>
+    </div>
+  `;
+}
+
+/* ---------- graph ---------- */
+const TOOL_NAMES = {
+  'Claude Code': ['Bash', 'Read'],
+  'Codex': ['shell', 'apply_patch'],
+  'Hermes': ['shell', 'read_file'],
+  'OpenClaw': ['terminal', 'write_file'],
+  'Cursor': ['terminal', 'edit_file'],
+};
+
+function graphModel(s){
+  if (!s.profile) return null;
+  if (s.id === 's1'){
+    return {
+      session: { id:'n1', kind:'Session', type:'session', title:'会话开始', sub:'SessionStart · session_id', status:'ok', statusText:'已观测', pairing:'exact · session_id' },
+      turns: [
+        {
+          id:'t1', label:'Turn 1', meta:'24.1s · 3 工具 · 1 子 Agent', status:'ok', statusText:'完成',
+          nodes: [
+            { id:'n2', kind:'Tool', type:'tool', title:'Bash · git log', sub:'PostToolUse · 1.2s · 退出码 0', status:'ok', statusText:'ok', pairing:'exact · native_tool_id' },
+            { id:'n3', kind:'Tool', type:'tool', title:'Read · session.ts', sub:'PostToolUse · 0.3s · 214 行', status:'ok', statusText:'ok', pairing:'exact · native_tool_id' },
+            { id:'n4', kind:'Policy', type:'policy', title:'拒绝读取生产凭据', sub:'AxivowPolicyDecision · PreToolUse', status:'block', statusText:'deny', pairing:'零长度' },
+            {
+              id:'n5', kind:'Subagent', type:'subagent', title:'Task · 分析调用方', sub:'SubagentStart / SubagentStop · 8.4s', status:'ok', statusText:'ok', pairing:'inferred · agent_id',
+              children: [
+                { id:'n6', kind:'Tool', type:'tool', title:'Grep · credentials', sub:'PostToolUse · 0.6s', status:'ok', statusText:'ok', pairing:'exact · native_tool_id' },
+              ],
+            },
+          ],
+        },
+        {
+          id:'t2', label:'Turn 2', meta:'9.4s · 1 工具 · 运行中', status:'running', statusText:'进行中',
+          nodes: [
+            { id:'n7', kind:'Tool', type:'tool', title:'Edit · session.ts', sub:'仅观测到 PreToolUse · 无结束事件', status:'running', statusText:'running', pairing:'exact · native_tool_id' },
+          ],
+        },
+      ],
+      points: [
+        { id:'p1', kind:'Point event', type:'event', title:'PermissionRequest', sub:'挂到当时开放的 Turn 1 · 按时间归属', status:'ok', statusText:'point', pairing:'inferred · 时间归属' },
+        { id:'p2', kind:'Point event', type:'event', title:'Notification', sub:'挂到 Turn 2 · 按时间归属', status:'ok', statusText:'point', pairing:'inferred · 时间归属' },
+      ],
+      unknown: [
+        { id:'u1', kind:'Unknown', type:'unknown', title:'MemoryCompactRequested', sub:'不在事件目录 · 不参与主图', status:'unknown', statusText:'unknown', pairing:'none' },
+      ],
+      stats: { spans: 9, events: 38, points: 2, unknown: 1 },
+    };
+  }
+  const tools = TOOL_NAMES[s.product] || ['shell', 'read_file'];
+  const nodes = tools.map((name, i) => ({
+    id: 'n' + (i + 2),
+    kind: 'Tool', type: 'tool',
+    title: name + ' · ' + (i ? '读取上下文' : '执行命令'),
+    sub: 'PostToolUse · ' + (i ? '0.4s' : '1.1s'),
+    status: 'ok', statusText: 'ok', pairing: 'exact · native_tool_id',
+  }));
+  if (s.risk){
+    nodes.push({
+      id: 'n4', kind: 'Policy', type: 'policy', title: s.blocked ? '运行时策略阻断' : '运行时策略命中',
+      sub: 'AxivowPolicyDecision · PreToolUse', status: s.blocked ? 'block' : 'ok',
+      statusText: s.blocked ? 'deny' : 'observe', pairing: '零长度',
+    });
+  }
+  if (s.profile.fidelity === 'L3'){
+    nodes.push({
+      id: 'n5', kind: 'Subagent', type: 'subagent', title: 'Task · 子 Agent', sub: 'SubagentStart / SubagentStop · 6.2s',
+      status: 'ok', statusText: 'ok', pairing: 'inferred · agent_id',
+      children: [{ id: 'n6', kind: 'Tool', type: 'tool', title: tools[0] + ' · 子任务', sub: 'PostToolUse · 0.5s', status: 'ok', statusText: 'ok', pairing: 'exact · native_tool_id' }],
+    });
+  }
+  const turns = [{ id:'t1', label:'Turn 1', meta:'12.4s · ' + nodes.length + ' 个节点', status:'ok', statusText:'完成', nodes }];
+  if (s.status === 'active' || s.status === 'resumed'){
+    turns.push({
+      id:'t2', label:'Turn 2', meta:'进行中 · 等待结束事件', status:'running', statusText:'进行中',
+      nodes: [{ id:'n7', kind:'Tool', type:'tool', title: tools[0] + ' · 处理中', sub:'仅观测到 start · 无结束事件', status:'running', statusText:'running', pairing:'exact · native_tool_id' }],
+    });
+  }
+  const points = [{ id:'p1', kind:'Point event', type:'event', title:'PermissionRequest', sub:'挂到当时开放的 Turn 1 · 按时间归属', status:'ok', statusText:'point', pairing:'inferred · 时间归属' }];
+  const unknown = Array.from({ length: s.unknownEvents }, (_, i) => ({
+    id: 'u' + (i + 1), kind: 'Unknown', type: 'unknown',
+    title: i ? 'LateToolSignal' : 'MemoryCompactRequested',
+    sub: '不在事件目录 · 不参与主图', status: 'unknown', statusText: 'unknown', pairing: 'none',
+  }));
+  return {
+    session: { id:'n1', kind:'Session', type:'session', title:'会话开始', sub:'SessionStart · session_id', status:'ok', statusText:'已观测', pairing:'exact · session_id' },
+    turns, points, unknown,
+    stats: { spans: 5 + s.unknownEvents, events: s.id === 's2' ? 14 : 12, points: points.length, unknown: unknown.length },
+  };
+}
+function allGraphNodes(s){
+  const m = graphModel(s);
+  if (!m) return [];
+  return [m.session, ...m.turns.flatMap(t => t.nodes.flatMap(n => [n, ...(n.children || [])])), ...m.points, ...m.unknown];
+}
+function chipClass(status){
+  if (status === 'block') return 'block';
+  if (status === 'running') return 'running';
+  if (status === 'unknown') return 'muted';
+  return 'ok';
+}
+function graphNodeHTML(node){
+  const cls = [node.type, node.status === 'block' ? 'err' : '', node.aggregate ? 'aggregate' : '', state.nodeId === node.id ? 'selected' : ''].join(' ').trim();
+  return `
+    <div class="gnode-wrap">
+      <div class="gnode ${cls}" onclick="openNode('${node.id}')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' ')openNode('${node.id}')">
+        <span class="bar"></span>
+        <span class="gnode-main">
+          <span class="gnode-kind">${esc(node.kind)} <span class="pairing">· ${esc(node.pairing)}</span></span>
+          <span class="gnode-title">${esc(node.title)}</span>
+          <span class="gnode-sub">${esc(node.sub)}</span>
+        </span>
+        <span class="mini-chip ${chipClass(node.status)}">${esc(node.statusText)}</span>
+      </div>
+      ${node.children ? `<div class="gsub">${node.children.map(graphNodeHTML).join('')}</div>` : ''}
+    </div>`;
+}
+function aggregateNode(turn){
+  const tools = turn.nodes.filter(n => n.type === 'tool');
+  return {
+    id: 'agg:' + turn.id, kind: 'Tool · 聚合', type: 'tool', aggregate: true,
+    title: tools.length + ' 个工具调用', sub: tools.map(t => t.title.split(' · ')[0]).join(' · '),
+    status: 'ok', statusText: '聚合', pairing: 'members 保留',
+  };
+}
+function toggleAggregate(){
+  state.aggregateGraph = !state.aggregateGraph;
+  renderMain();
+  toast(state.aggregateGraph ? '已聚合工具调用；含 deny/redact 的节点不聚合' : '已展开工具调用');
+}
+function graphHTML(s){
+  const m = graphModel(s);
+  if (!m){
+    return `
+      <div class="chain-toolbar">
+        <span class="meta">该产品未声明 Trace Profile</span>
+      </div>
+      <div class="graph-wrap">
+        <div class="graph-empty">
+          ${icon('alert')}
+          <b>该 Agent 产品尚未接入执行链路画像</b>
+          <p>不生成 Session / Turn / Tool 节点，只保留事件时间线。未识别事件不参与主图，也不代表没有执行。</p>
+          <button class="btn" onclick="openEvidence('events')">查看原始事件</button>
+        </div>
+      </div>
+    `;
+  }
+  const cross = s.id === 's1' ? `
+    <div class="cross-product">
+      <span>同终端、同用户另有 <b>Codex</b> 会话同时活跃（14:01–14:18）。</span>
+      <button class="btn" onclick="toast('原型占位：跳转 Codex 会话')">查看 Codex 会话</button>
+      <span class="muted">没有原生因果证据，不连线。</span>
+    </div>` : '';
+  return `
+    <div class="chain-toolbar">
+      <span class="meta">${m.stats.spans} spans · ${m.stats.events} events · ${m.stats.points} points · ${m.stats.unknown} unknown</span>
+      <span class="spacer"></span>
+      <button class="btn" onclick="toast('已适应画布（原型）')">适应画布</button>
+      <button class="btn" onclick="toggleAggregate()">${state.aggregateGraph ? '展开工具调用' : '聚合工具调用'}</button>
+    </div>
+    ${cross}
+    <div class="graph-wrap">
+      <div class="gflow">
+        ${graphNodeHTML(m.session)}
+        ${m.turns.map(turn => `
+          <div class="gconnector"></div>
+          <div class="gturn">
+            <div class="gturn-head"><b>${esc(turn.label)}</b><span>${esc(turn.meta)}</span><span class="mini-chip ${chipClass(turn.status)}">${esc(turn.statusText)}</span></div>
+            ${(state.aggregateGraph && turn.nodes.filter(n => n.type === 'tool').length > 1 ? [aggregateNode(turn), ...turn.nodes.filter(n => n.type !== 'tool')] : turn.nodes).map(graphNodeHTML).join('')}
+          </div>
+        `).join('')}
+        ${m.points.length ? `
+          <div class="gswim">
+            <div class="gswim-head">点事件 · 按时间归属<span class="mini-chip muted">${m.points.length}</span></div>
+            ${m.points.map(graphNodeHTML).join('')}
+          </div>` : ''}
+        ${m.unknown.length ? `
+          <div class="gswim">
+            <div class="gswim-head">未知事件泳道 · 不参与主图<span class="mini-chip gap">${m.unknown.length}</span></div>
+            ${m.unknown.map(graphNodeHTML).join('')}
+          </div>` : ''}
+      </div>
+    </div>
+    <div class="graph-legend">
+      <span><i style="background:var(--primary)"></i>会话</span>
+      <span><i style="background:#4c8fd6"></i>轮次</span>
+      <span><i style="background:var(--success)"></i>工具</span>
+      <span><i style="background:#7c3aed"></i>子 Agent</span>
+      <span><i style="background:var(--warning)"></i>策略决定（零长度）</span>
+      <span><i style="background:#64748b"></i>点事件</span>
+      <span><i style="background:#94a3b8"></i>未知</span>
+      <span>虚线 = 按时间归属或不参与主图</span>
+    </div>
+  `;
+}
+function waterfallRows(s){
+  const m = graphModel(s);
+  if (!m) return null;
+  if (s.id === 's1'){
+    return [
+      { name:'SessionStart', code:'n1', start:0, width:96, dur:'24m', cls:'' },
+      { name:'Turn 1', code:'t1', start:2, width:52, dur:'24.1s', cls:'' },
+      { name:'Bash · git log', code:'n2', start:4, width:10, dur:'1.2s', cls:'ok' },
+      { name:'Read · session.ts', code:'n3', start:15, width:4, dur:'0.3s', cls:'ok' },
+      { name:'Policy · deny', code:'n4', start:20, width:2, dur:'0', cls:'err' },
+      { name:'Subagent · Task', code:'n5', start:24, width:18, dur:'8.4s', cls:'sub' },
+      { name:'Grep · credentials', code:'n6', start:27, width:6, dur:'0.6s', cls:'ok' },
+      { name:'Turn 2', code:'t2', start:56, width:26, dur:'9.4s', cls:'' },
+      { name:'Edit · session.ts', code:'n7', start:58, width:12, dur:'running', cls:'running' },
+      { name:'PermissionRequest', code:'p1', start:12, width:2, dur:'point', cls:'point' },
+    ];
+  }
+  const rows = [{ name:'SessionStart', code:'n1', start:0, width:96, dur:'—', cls:'' }];
+  let offset = 2;
+  for (const turn of m.turns){
+    rows.push({ name:turn.label, code:turn.id, start:offset, width:34, dur:'—', cls:'' });
+    turn.nodes.forEach((node, i) => {
+      rows.push({
+        name: node.title, code: node.id, start: offset + 2 + i * 5, width: node.type === 'policy' ? 2 : 6,
+        dur: node.status === 'running' ? 'running' : node.type === 'policy' ? '0' : '—',
+        cls: node.status === 'block' ? 'err' : node.status === 'running' ? 'running' : node.type === 'subagent' ? 'sub' : 'ok',
+      });
+      for (const child of node.children || []){
+        rows.push({ name: child.title, code: child.id, start: offset + 4 + i * 5, width: 4, dur:'—', cls:'ok' });
+      }
+    });
+    offset += 44;
+  }
+  m.points.forEach((point, i) => rows.push({ name: point.title, code: point.id, start: 10 + i * 3, width: 2, dur:'point', cls:'point' }));
+  return rows;
+}
+function waterfallHTML(s){
+  const rows = waterfallRows(s);
+  if (!rows){
+    return `
+      <div class="chain-toolbar">
+        <span class="meta">该产品未声明 Trace Profile</span>
+      </div>
+      <div class="graph-wrap">
+        <div class="graph-empty">
+          ${icon('alert')}
+          <b>瀑布依赖执行节点，当前产品未声明画像</b>
+          <p>没有 Session / Turn / Tool 节点可绘制；事件仍可在「证据」中查看。</p>
+          <button class="btn" onclick="openEvidence('timeline')">查看时间线</button>
+        </div>
+      </div>
+    `;
+  }
+  return `
+    <div class="chain-toolbar">
+      <span class="meta">按时间比例绘制 · 空白表示未观测到执行</span>
+    </div>
+    <div class="wf">
+      <div class="wf-head"><span>节点</span><span>时间</span><span style="text-align:right">耗时</span></div>
+      ${rows.map(r => `
+        <div class="wf-row ${state.nodeId === r.code ? 'selected' : ''}" onclick="openNode('${r.code}')">
+          <div class="wf-name"><span>${esc(r.name)}</span><code>${r.code}</code></div>
+          <div class="wf-track"><div class="wf-bar ${r.cls}" style="left:${r.start}%;width:${r.width}%"></div></div>
+          <div class="wf-dur">${r.dur}</div>
+        </div>
+      `).join('')}
+    </div>
+    <div class="evidence-note">${icon('info')}瀑布与执行图读取同一份派生数据；策略节点是零长度，点事件按时间归属。未知事件不进入瀑布，只在事件与覆盖中展示。</div>
+  `;
+}
+
+/* ---------- evidence ---------- */
+function stateChip(state){
+  const cls = state === 'supported' || state === 'observed' || state === 'trusted' ? 'ok'
+    : state === 'unsupported' || state === 'not_applicable' ? 'muted'
+    : state === 'untrusted' ? 'risk'
+    : 'gap';
+  return `<span class="mini-chip ${cls}">${esc(state)}</span>`;
+}
+function coverageRows(s){
+  const l3 = s.profile.fidelity === 'L3';
+  const rows = [
+    { event:'SessionStart', role:'session_start', kind:'session', observed:1, capability:'supported', reason:'' },
+    { event:'UserPromptSubmit', role:'point', kind:'event', observed: s.coverage.user === 'ok' ? 1 : 0, capability:'supported', reason: s.coverage.user === 'ok' ? '' : '端点未上报输入摘要' },
+    { event:'PreToolUse', role:'tool_start', kind:'tool', observed: s.coverage.tool === 'ok' ? 3 : 0, capability:'supported', reason:'' },
+    { event:'PostToolUse', role:'tool_end', kind:'tool', observed: s.coverage.result === 'ok' ? 3 : 2, capability:'supported', reason: s.coverage.result === 'ok' ? '' : '结果字段未上报，结束事件仍可见' },
+    { event:'SubagentStart', role:'subagent_start', kind:'subagent', observed: l3 ? 1 : 0, capability: l3 ? 'supported' : 'unsupported', reason: l3 ? '' : 'Profile 未声明子 Agent 能力' },
+    { event:'SubagentStop', role:'subagent_end', kind:'subagent', observed: l3 ? 1 : 0, capability: l3 ? 'supported' : 'unsupported', reason: l3 ? '' : 'Profile 未声明子 Agent 能力' },
+    { event:'PermissionRequest', role:'point', kind:'event', observed:1, capability:'supported', reason:'' },
+    { event:'Notification', role:'point', kind:'event', observed:1, capability:'supported', reason:'' },
+    { event:'AxivowPolicyDecision', role:'decision', kind:'policy', observed: s.risk, capability:'supported', reason:'' },
+    { event:'PostToolUseFailure', role:'point', kind:'event', observed:0, capability:'unsupported', reason:'该产品未声明此事件' },
+  ];
+  for (let i = 0; i < s.unknownEvents; i += 1){
+    rows.push({ event: i ? 'LateToolSignal' : 'MemoryCompactRequested', role:'—', kind:'unknown', observed:1, capability:'unknown', reason:'不在共享事件目录，保留原始字段' });
+  }
+  return rows;
+}
+function capabilityRows(s){
+  const trusted = s.profile.trust === '已信任';
+  const l3 = s.profile.fidelity === 'L3';
+  return [
+    { capability:'hook:install', state:'supported', actions:'observe', version: s.version, reason:'' },
+    { capability:'hook:trust', state: trusted ? 'trusted' : 'untrusted', actions:'—', version: s.version, reason: trusted ? '端点能力快照确认' : '需要端点确认信任，不能按无动作解释' },
+    { capability:'hook:integrity', state:'unknown', actions:'—', version: s.version, reason:'端点未上报完整性状态' },
+    { capability:'hook:enforce:PreToolUse', state:'supported', actions:'observe, deny', version: s.version, reason:'' },
+    { capability:'hook:enforce:UserPromptSubmit', state:'supported', actions:'observe, redact', version: s.version, reason:'' },
+    { capability:'hook:subagent', state: l3 ? 'supported' : 'unsupported', actions: l3 ? 'observe' : '—', version: s.version, reason: l3 ? '' : 'Profile 保真度不足' },
+  ];
+}
+function fieldRows(s){
+  return [
+    { field:'session_id', state:'observed', reason:'' },
+    { field:s.profile.pairing.turn, state:'observed', reason:'' },
+    { field:s.profile.pairing.tool, state:'observed', reason:'' },
+    { field:'agent_id', state: s.profile.pairing.subagent === 'none' ? 'not_applicable' : 'observed', reason: s.profile.pairing.subagent === 'none' ? '该 Profile 不配对子 Agent' : '' },
+    { field:'product_version', state:'missing', reason:'摄入未透传，页面显示版本可能为空' },
+    { field:'native_schema_version', state:'unknown', reason:'适配器未上报' },
+  ];
+}
+function coverageMatrixHTML(s){
+  if (!s.profile){
+    return `<div class="insp-empty">该产品尚未声明 Trace Profile，无法生成能力与覆盖矩阵。<br>事件仍可在「时间线 / 事件」页查看；未知事件不按安全处理。</div>`;
+  }
+  const rows = coverageRows(s);
+  const caps = capabilityRows(s);
+  const fields = fieldRows(s);
+  return `
+    <p class="cov-intro">覆盖 = <b>Profile 声明</b> × <b>端点能力</b> × <b>实际观测</b>。未观测不代表未发生；能力未上报显示 unknown，不按安全处理。</p>
+    <div class="cov-matrix">
+      <div class="cov-cell"><div class="cov-cell-head"><b>用户输入</b><span class="mini-chip ${s.coverage.user === 'ok' ? 'ok' : 'muted'}">${s.coverage.user === 'ok' ? '已采集' : '未采集'}</span></div><p>UserPromptSubmit 可见；敏感内容按策略脱敏。</p></div>
+      <div class="cov-cell"><div class="cov-cell-head"><b>助手正文</b><span class="mini-chip ${s.coverage.assistant === 'ok' ? 'ok' : 'muted'}">${s.coverage.assistant === 'ok' ? '已采集' : '未采集'}</span></div><p>Hook 只看到事件，不包含模型输出正文；由 Gateway 覆盖。</p></div>
+      <div class="cov-cell"><div class="cov-cell-head"><b>工具调用</b><span class="mini-chip ${s.coverage.tool === 'ok' ? 'ok' : 'muted'}">${s.coverage.tool === 'ok' ? '已采集' : '未采集'}</span></div><p>工具名、参数摘要与策略判定可见。</p></div>
+      <div class="cov-cell"><div class="cov-cell-head"><b>工具结果</b><span class="mini-chip ${s.coverage.result === 'ok' ? 'ok' : 'gap'}">${s.coverage.result === 'ok' ? '已采集' : '未观测'}</span></div><p>结果字段缺失时不推断失败或成功。</p></div>
+    </div>
+
+    <div class="cov-table-title"><span>事件覆盖矩阵</span><span>${rows.length} 个声明事件</span></div>
+    <div class="tbl-scroll"><table class="etable cov-events">
+      <thead><tr><th>事件</th><th>观测</th><th>能力</th><th>原因</th></tr></thead>
+      <tbody>
+        ${rows.map(r => `<tr><td><b>${esc(r.event)}</b><div class="table-sub">${esc(r.role)} · ${esc(r.kind)}</div></td><td>${r.observed ? r.observed : '<span class="mini-chip muted">0</span>'}</td><td>${stateChip(r.capability)}</td><td>${esc(r.reason) || '—'}</td></tr>`).join('')}
+      </tbody>
+    </table></div>
+
+    <div class="cov-table-title"><span>端点能力与信任</span><span>${esc(s.endpoint)}</span></div>
+    <div class="tbl-scroll"><table class="etable cov-caps">
+      <thead><tr><th>能力</th><th>状态</th><th>动作</th><th>原因</th></tr></thead>
+      <tbody>
+        ${caps.map(r => `<tr><td><b>${esc(r.capability)}</b><div class="table-sub">v${esc(r.version)}</div></td><td>${stateChip(r.state)}</td><td>${esc(r.actions)}</td><td>${esc(r.reason) || '—'}</td></tr>`).join('')}
+      </tbody>
+    </table></div>
+
+    <div class="cov-table-title"><span>字段覆盖</span><span>缺失不等于已检查</span></div>
+    <div class="tbl-scroll"><table class="etable cov-fields">
+      <thead><tr><th>字段</th><th>状态</th><th>原因</th></tr></thead>
+      <tbody>
+        ${fields.map(r => `<tr><td><b><code>${esc(r.field)}</code></b></td><td>${stateChip(r.state)}</td><td>${esc(r.reason) || '—'}</td></tr>`).join('')}
+      </tbody>
+    </table></div>
+
+    <div class="cov-legend">
+      <span>supported / observed / trusted = 已确认</span>
+      <span>unsupported = 该产品不提供</span>
+      <span>unknown = 未上报，不能按安全处理</span>
+      <span>missing = 字段缺失</span>
+    </div>
+  `;
+}
+function evidenceHTML(s, tab){
+  const active = tab || 'policy';
+  let body = '';
+  if (active === 'policy'){
+    body = s.risk ? `
+      <div class="tbl-scroll"><table class="etable">
+        <thead><tr><th>动作</th><th>规则</th><th>控制点</th><th>执行状态</th><th>时间</th></tr></thead>
+        <tbody>
+          <tr><td><span class="mini-chip block">deny</span></td><td><code>runtime.credentials.path</code></td><td>PreToolUse</td><td>enforced</td><td>14:03:02</td></tr>
+          <tr><td><span class="mini-chip risk">redact</span></td><td><code>dlp.secret.inline</code></td><td>UserPromptSubmit</td><td>enforced</td><td>14:02:11</td></tr>
+        </tbody>
+      </table></div>
+      <div class="evidence-note">${icon('info')}策略判定与实际执行是两件事。这里展示的是端点确认的执行状态；未确认的记录不应描述为“已阻断”。</div>
+    ` : `<div class="insp-empty">该会话没有策略判定记录。<br>Observe 模式只记录，不改变 Agent 行为。</div>`;
+  } else if (active === 'events'){
+    body = `
+      <div class="tbl-scroll"><table class="etable">
+        <thead><tr><th>事件</th><th>产品</th><th>入口</th><th>时间</th><th>结构化字段</th></tr></thead>
+        <tbody>
+          <tr><td class="strong">UserPromptSubmit</td><td>${esc(s.product)}</td><td>cli</td><td>14:02:11</td><td><code>prompt_length=142, redacted=true</code></td></tr>
+          <tr><td class="strong">PreToolUse</td><td>${esc(s.product)}</td><td>cli</td><td>14:02:16</td><td><code>tool=Bash, decision=allow</code></td></tr>
+          <tr><td class="strong">PostToolUse</td><td>${esc(s.product)}</td><td>cli</td><td>14:02:18</td><td><code>tool=Bash, status=ok, duration=1.2s</code></td></tr>
+          <tr><td class="strong">AxivowPolicyDecision</td><td>${esc(s.product)}</td><td>cli</td><td>14:03:02</td><td><code>action=deny, rule=runtime.credentials.path</code></td></tr>
+          <tr><td class="strong">Stop</td><td>${esc(s.product)}</td><td>cli</td><td>14:03:20</td><td><code>reason=end_turn</code></td></tr>
+          ${s.unknownEvents ? `<tr><td class="strong">MemoryCompactRequested</td><td>${esc(s.product)}</td><td>cli</td><td>14:03:26</td><td><span class="mini-chip gap">未知事件</span> <code>preserve_unknown=true</code></td></tr>` : ''}
+        </tbody>
+      </table></div>
+      <div class="evidence-note">${icon('info')}事件是唯一真相源；执行图、瀑布和对话都由事件派生。未知字段原样保留，不静默丢弃。</div>
+    `;
+  } else if (active === 'timeline'){
+    body = `
+      <div class="tbl-scroll"><table class="etable">
+        <thead><tr><th>时间</th><th>事件</th><th>摘要</th><th>状态</th></tr></thead>
+        <tbody>
+          <tr><td>14:02:11</td><td class="strong">UserPromptSubmit</td><td>用户请求排查 401 回归</td><td><span class="mini-chip ok">已观测</span></td></tr>
+          <tr><td>14:02:14</td><td class="strong">TurnStart</td><td>Turn 1 开始</td><td><span class="mini-chip ok">已观测</span></td></tr>
+          <tr><td>14:02:16</td><td class="strong">PreToolUse</td><td>Bash · git log</td><td><span class="mini-chip ok">allow</span></td></tr>
+          <tr><td>14:03:02</td><td class="strong">PreToolUse</td><td>Read · 生产凭据路径</td><td><span class="mini-chip block">deny</span></td></tr>
+          <tr><td>14:03:20</td><td class="strong">Stop</td><td>Turn 2 结束</td><td><span class="mini-chip ok">已观测</span></td></tr>
+        </tbody>
+      </table></div>
+    `;
+  } else {
+    body = coverageMatrixHTML(s);
+  }
+  return body;
+}
+
+/* ---------- main body ---------- */
+function renderMain(){
+  const s = S(state.sessionId);
+  const body = document.getElementById('main-body');
+  if (!s){ body.innerHTML = ''; return; }
+  if (state.mainTab === 'overview') body.innerHTML = overviewHTML(s);
+  else if (state.mainTab === 'conversation') body.innerHTML = coverageHTML(s) + convoHTML(s);
+  else if (state.mainTab === 'graph') body.innerHTML = graphHTML(s);
+  else if (state.mainTab === 'waterfall') body.innerHTML = waterfallHTML(s);
+  else if (state.mainTab === 'timeline') body.innerHTML = evidenceHTML(s, 'timeline');
+  else if (state.mainTab === 'events') body.innerHTML = evidenceHTML(s, 'events');
+  else if (state.mainTab === 'policy') body.innerHTML = evidenceHTML(s, 'policy');
+  else if (state.mainTab === 'coverage') body.innerHTML = evidenceHTML(s, 'coverage');
+  else body.innerHTML = overviewHTML(s);
+}
+
+/* ---------- inspector ---------- */
+function renderInspector(){
+  const s = S(state.sessionId);
+  const tabs = [
+    { key:'overview', label:'上下文' },
+    { key:'risk', label:'风险' },
+    { key:'detection', label:'检测' },
+    { key:'memory', label:'记忆' },
+  ];
+  if (state.nodeId){
+    document.getElementById('insp-title').textContent = '节点详情';
+    document.getElementById('insp-tabs').innerHTML = '';
+    const model = graphModel(s);
+    const nodes = allGraphNodes(s);
+    let node = nodes.find(n => n.id === state.nodeId);
+    if (!node && state.nodeId.startsWith('agg:')){
+      const turn = model ? model.turns.find(t => t.id === state.nodeId.slice(4)) : null;
+      const tools = turn ? turn.nodes.filter(n => n.type === 'tool') : [];
+      node = { id: state.nodeId, kind: 'Tool · 聚合', type: 'tool', title: tools.length + ' 个工具调用', sub: tools.map(t => t.title).join(' · '), status: 'ok', statusText: '聚合', pairing: 'members 保留' };
+    }
+    if (!node){
+      document.getElementById('insp-body').innerHTML = `<div class="insp-empty">该会话没有可解析的执行节点。<br>未知事件只进事件时间线与覆盖矩阵。</div>`;
+      return;
+    }
+    const nativeEvent =
+      node.type === 'policy' ? 'AxivowPolicyDecision' :
+      node.type === 'event' ? node.title :
+      node.type === 'unknown' ? '不在事件目录' :
+      node.type === 'subagent' ? 'SubagentStart / SubagentStop' :
+      node.type === 'session' ? 'SessionStart' :
+      node.type === 'turn' ? 'TurnStart / TurnEnd' :
+      node.aggregate ? 'members 保留具体 event_id' :
+      'PreToolUse / PostToolUse';
+    document.getElementById('insp-body').innerHTML = `
+      <div class="node-detail">
+        <button class="back" onclick="state.nodeId=null;renderAll()">← 返回会话信息</button>
+        <div class="gnode ${node.type} ${node.status === 'block' ? 'err' : ''}">
+          <span class="bar"></span>
+          <span class="gnode-main"><span class="gnode-kind">${esc(node.kind)} <span class="pairing">· ${esc(node.pairing)}</span></span><span class="gnode-title">${esc(node.title)}</span><span class="gnode-sub">${esc(node.sub)}</span></span>
+        </div>
+        <div class="insp-section">
+          <h4>节点信息</h4>
+          <div class="kv">
+            <div class="kv-row"><span class="kv-k">类型</span><span class="kv-v">${esc(node.kind)}</span></div>
+            <div class="kv-row"><span class="kv-k">原生事件</span><span class="kv-v"><code>${esc(nativeEvent)}</code></span></div>
+            <div class="kv-row"><span class="kv-k">状态</span><span class="kv-v"><span class="mini-chip ${chipClass(node.status)}">${esc(node.statusText)}</span></span></div>
+            <div class="kv-row"><span class="kv-k">配对置信度</span><span class="kv-v">${esc(node.pairing)}</span></div>
+            <div class="kv-row"><span class="kv-k">产品 / 画像</span><span class="kv-v">${esc(s.product)} · ${esc(s.profile ? s.profile.id : '未声明')}</span></div>
+            <div class="kv-row"><span class="kv-k">保真度 / 信任</span><span class="kv-v">${s.profile ? `${s.profile.fidelity} · ${esc(s.profile.trust)}` : '—'}</span></div>
+            <div class="kv-row"><span class="kv-k">字段覆盖</span><span class="kv-v">7 / 9 字段</span></div>
+          </div>
+        </div>
+        <div class="insp-section">
+          <h4>关联策略</h4>
+          ${node.type === 'policy' ? `<div class="policy-row"><span class="mini-chip block">deny</span><div><b>runtime.credentials.path</b><span>PreToolUse · enforced · 14:03:02</span></div></div>` : `<div class="insp-empty" style="padding:8px 0">该节点没有策略判定。</div>`}
+        </div>
+      </div>
+    `;
+    return;
+  }
+  document.getElementById('insp-title').textContent = '会话信息';
+  document.getElementById('insp-tabs').innerHTML = tabs.map(t => `<button class="insp-tab ${state.inspectorTab === t.key ? 'on' : ''}" onclick="setInspectorTab('${t.key}')">${t.label}</button>`).join('');
+  let body = '';
+  if (state.inspectorTab === 'overview'){
+    body = `
+      <div class="insp-section">
+        <h4>身份</h4>
+        <div class="kv">
+          <div class="kv-row"><span class="kv-k">Agent</span><span class="kv-v">${prodHTML(s.product)}</span></div>
+          <div class="kv-row"><span class="kv-k">版本 / 入口</span><span class="kv-v">${esc(s.version)} · ${esc(s.surface)}</span></div>
+          <div class="kv-row"><span class="kv-k">画像</span><span class="kv-v">${s.profile ? `<code>${esc(s.profile.id)}</code>` : '未声明'}</span></div>
+          <div class="kv-row"><span class="kv-k">保真度</span><span class="kv-v">${s.profile ? `<span class="mini-chip ${s.profile.fidelity === 'L3' ? 'ok' : 'risk'}">${s.profile.fidelity}</span>` : '—'}</span></div>
+          <div class="kv-row"><span class="kv-k">Hook 信任</span><span class="kv-v">${s.profile ? `<span class="mini-chip ${s.profile.trust === '已信任' ? 'ok' : 'risk'}">${s.profile.trust}</span>` : '未上报'}</span></div>
+          <div class="kv-row"><span class="kv-k">配对策略</span><span class="kv-v">${s.profile ? `<code>${esc(s.profile.pairing.turn)} · ${esc(s.profile.pairing.tool)}</code>` : '—'}</span></div>
+          <div class="kv-row"><span class="kv-k">Run / 迟到</span><span class="kv-v">${s.runs} 个 · ${s.lateEvents} 条迟到事件</span></div>
+          <div class="kv-row"><span class="kv-k">未识别事件</span><span class="kv-v">${s.unknownEvents} 条（不进主图）</span></div>
+        </div>
+      </div>
+      <div class="insp-section">
+        <h4>上下文</h4>
+        <div class="kv">
+          <div class="kv-row"><span class="kv-k">终端</span><span class="kv-v">${esc(s.endpoint)}</span></div>
+          <div class="kv-row"><span class="kv-k">系统</span><span class="kv-v">${esc(s.os)}</span></div>
+          <div class="kv-row"><span class="kv-k">OS 用户</span><span class="kv-v">${esc(s.user)}</span></div>
+          <div class="kv-row"><span class="kv-k">工作区</span><span class="kv-v"><code>${esc(s.cwd)}</code></span></div>
+          <div class="kv-row"><span class="kv-k">开始 / 最近</span><span class="kv-v">${esc(s.started)} · ${esc(s.last)}</span></div>
+        </div>
+      </div>
+      <div class="insp-section">
+        <h4>风险与覆盖</h4>
+        <div class="kv">
+          <div class="kv-row"><span class="kv-k">运行时风险</span><span class="kv-v">${s.risk ? `<span class="mini-chip risk">${s.risk}</span> 项` : '无'}</span></div>
+          <div class="kv-row"><span class="kv-k">阻断</span><span class="kv-v">${s.blocked ? `<span class="mini-chip block">${s.blocked}</span> 次` : '无'}</span></div>
+          <div class="kv-row"><span class="kv-k">采集缺口</span><span class="kv-v">${s.gap ? `<span class="mini-chip gap">${s.gap}</span> 项` : '无'}</span></div>
+          <div class="kv-row"><span class="kv-k">相关告警</span><span class="kv-v">${s.alerts ? `${s.alerts} 条` : '无'}</span></div>
+        </div>
+      </div>
+    `;
+  } else if (state.inspectorTab === 'risk'){
+    body = `
+      <div class="risk-score"><b>${s.risk ? 62 : 0}</b><span>/ 100 · ${s.risk ? '需要研判' : '暂无可判定信号'}</span></div>
+      <div class="disclaimer">AI 建议，不是策略决定。影子与持续研判结果只作为建议，不会阻断操作，也不代表已防护。</div>
+      <div class="insp-section">
+        <h4>策略判定</h4>
+        ${s.risk ? `
+          <div class="policy-row"><span class="mini-chip block">deny</span><div><b>拒绝读取生产凭据路径</b><span>runtime.credentials.path · PreToolUse · enforced</span></div></div>
+          <div class="policy-row"><span class="mini-chip risk">redact</span><div><b>用户输入中的密钥片段</b><span>dlp.secret.inline · UserPromptSubmit · enforced</span></div></div>
+        ` : `<div class="insp-empty" style="padding:10px 0">该会话没有策略判定记录。</div>`}
+      </div>
+      <div class="insp-section">
+        <h4>相关告警</h4>
+        ${s.alerts ? `<div class="policy-row"><span class="mini-chip block">高</span><div><b>Agent 尝试访问凭据文件</b><span>${esc(s.endpoint)} · ${esc(s.last)}</span></div></div>` : `<div class="insp-empty" style="padding:10px 0">没有关联告警。</div>`}
+      </div>
+    `;
+  } else if (state.inspectorTab === 'detection'){
+    body = `
+      <div class="insp-section">
+        <h4>AI 语义检测</h4>
+        <div class="finding"><span class="sev medium"></span><div class="finding-main"><b>提示词包含越权指令</b><span>中风险 · 置信度 0.78 · 1 小时前</span></div></div>
+        <div class="finding"><span class="sev low"></span><div class="finding-main"><b>工具参数包含敏感路径</b><span>低风险 · 置信度 0.64 · 24 分钟前</span></div></div>
+        ${s.profile ? '' : `<div class="insp-empty" style="padding:10px 0">该产品尚未接入执行画像，检测只基于事件字段。</div>`}
+      </div>
+      <div class="insp-section">
+        <h4>处置</h4>
+        <div class="insp-empty" style="padding:6px 0;text-align:left">可创建响应动作；原型不连接后端。</div>
+        <button class="btn" style="margin-top:8px" onclick="toast('原型占位：创建研判任务')">创建研判任务</button>
+      </div>
+    `;
+  } else {
+    body = `
+      <div class="insp-section">
+        <h4>会话记忆</h4>
+        <div class="kv">
+          <div class="kv-row"><span class="kv-k">轮次</span><span class="kv-v">14</span></div>
+          <div class="kv-row"><span class="kv-k">片段</span><span class="kv-v">3</span></div>
+          <div class="kv-row"><span class="kv-k">状态</span><span class="kv-v"><span class="mini-chip ok">已构建</span></span></div>
+          <div class="kv-row"><span class="kv-k">最近重建</span><span class="kv-v">今天 14:20</span></div>
+        </div>
+      </div>
+      <div class="insp-section">
+        <h4>摘要</h4>
+        <div class="disclaimer" style="margin:0">用户排查登录 401 回归；Agent 读取鉴权代码后被策略阻止访问生产凭据；助手正文未采集，无法确认后续结论。</div>
+      </div>
+      <button class="btn" style="margin-top:12px" onclick="toast('原型占位：重建记忆')">重建记忆</button>
+    `;
+  }
+  document.getElementById('insp-body').innerHTML = body;
+}
+
+/* ---------- terminal view ---------- */
+function filteredTerminals(){
+  const q = state.terminalSearch.trim().toLowerCase();
+  return TERMINALS.filter(t => {
+    if (state.terminalStatus !== 'all' && t.status !== state.terminalStatus) return false;
+    if (!q) return true;
+    return [t.host, t.id, t.os, ...t.products].join(' ').toLowerCase().includes(q);
+  });
+}
+function renderTerminals(){
+  const rows = filteredTerminals().map(t => `
+    <tr onclick="openTerminal('${t.host}')">
+      <td><div class="host"><b>${esc(t.host)}</b><span>${t.id}</span></div></td>
+      <td>${t.status === 'online' ? '<span class="status active"><i></i>在线</span>' : t.status === 'offline' ? '<span class="status ended"><i></i>离线</span>' : '<span class="status resumed"><i></i>异常</span>'}</td>
+      <td class="num">${esc(t.os)}</td>
+      <td><div class="prod-stack">${t.products.map(p => `<span class="prod-pill"><i style="--c:${PRODUCTS[p] || '#5a6666'}"></i>${p}</span>`).join('')}</div></td>
+      <td class="num">${t.active} 进行中 / ${t.sessions} 总计</td>
+      <td>${t.risk ? `<span class="mini-chip risk">${t.risk} 风险</span>` : ''} ${t.blocked ? `<span class="mini-chip block">${t.blocked} 阻断</span>` : ''} ${t.gap ? `<span class="mini-chip gap">${t.gap} 缺口</span>` : ''} ${!t.risk && !t.gap ? '<span class="muted">无</span>' : ''}</td>
+      <td class="num muted">${t.last}</td>
+    </tr>
+  `).join('');
+  document.getElementById('terminals-view').innerHTML = `
+    <div class="terminal-panel">
+      <div class="panel-head">
+        <div><span class="panel-title">终端</span> <span class="panel-count" style="margin-left:6px">${filteredTerminals().length} / ${TERMINALS.length} 台终端 · 点击任意终端下钻到会话</span></div>
+        <button class="btn" onclick="toast('原型占位：导出终端')">导出</button>
+      </div>
+      <div class="tbl-scroll">
+        <table class="tbl">
+          <thead><tr><th>终端</th><th>状态</th><th>系统</th><th>Agent 产品</th><th>会话</th><th>风险 / 覆盖</th><th>最近活动</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>
+    <div class="evidence-note" style="margin-top:10px">${icon('info')}终端视图是上下文入口，不是主入口。会话总数中包含已结束会话；覆盖缺口与运行时风险分开计数。</div>
+  `;
+}
+
+/* ---------- actions ---------- */
+function renderAll(){
+  renderSummary();
+  renderFilters();
+  renderList();
+  renderHead();
+  renderTabs();
+  renderMain();
+  renderInspector();
+  renderTerminals();
+}
+function setView(view){
+  state.view = view;
+  document.getElementById('view-sessions').classList.toggle('on', view === 'sessions');
+  document.getElementById('view-terminals').classList.toggle('on', view === 'terminals');
+  document.getElementById('sessions-view').style.display = view === 'sessions' ? '' : 'none';
+  document.getElementById('terminals-view').style.display = view === 'terminals' ? '' : 'none';
+  renderAll();
+  renderFilters();
+}
+function selectSession(id){
+  state.sessionId = id;
+  state.mainTab = 'overview';
+  state.nodeId = null;
+  state.inspectorTab = 'overview';
+  renderAll();
+}
+function setStatusFilter(value){
+  state.listFilter = value;
+  state.page = 1;
+  renderFilters(); renderList();
+}
+function refreshList(){
+  state.newSessions = 0;
+  state.page = 1;
+  const el = document.getElementById('new-sessions');
+  if (el) el.textContent = '已是最新';
+  renderList();
+  toast('已刷新列表（原型）');
+}
+function jumpToSession(){
+  toast('原型占位：输入会话 ID 直接打开，不依赖当前分页');
+}
+function goToPage(page){
+  state.page = Math.max(1, page);
+  renderList();
+  const el = document.querySelector('.list-panel .session-list');
+  if (el) el.scrollTop = 0;
+}
+function setPageSize(size){
+  state.pageSize = Number(size);
+  state.page = 1;
+  renderList();
+}
+function setListSort(value){
+  state.listSort = value;
+  state.page = 1;
+  renderList();
+}
+function selectRun(value){
+  state.run = value;
+  toast(value === 'first' ? '已切换到 Run 1（原型）' : '已切换到最新 Run（原型）');
+}
+function openEvidence(tab){
+  state.mainTab = tab;
+  renderTabs();
+  renderMain();
+}
+function onTerminalSearch(value){
+  state.terminalSearch = value;
+  renderTerminals();
+}
+function setTerminalStatus(value){
+  state.terminalStatus = value;
+  renderTerminals();
+}
+function setProduct(value){
+  state.product = value;
+  state.page = 1;
+  renderList();
+}
+function onSearch(value){
+  state.search = value;
+  state.page = 1;
+  renderList();
+}
+function setMainTab(tab){
+  state.mainTab = tab;
+  state.nodeId = null;
+  renderTabs(); renderMain(); renderInspector();
+}
+function setInspectorTab(tab){
+  state.inspectorTab = tab;
+  state.nodeId = null;
+  renderInspector();
+}
+function openNode(id){
+  state.nodeId = id;
+  state.mainTab = 'graph';
+  renderTabs(); renderMain(); renderInspector();
+  if (window.innerWidth < 1560) openInspector();
+}
+function openChain(nodeId){
+  state.mainTab = 'graph';
+  state.nodeId = nodeId || null;
+  renderTabs(); renderMain(); renderInspector();
+  if (nodeId && window.innerWidth < 1560) openInspector();
+}
+function openInspector(tab){
+  if (tab) { state.inspectorTab = tab; state.nodeId = null; }
+  state.inspectorOpen = true;
+  document.getElementById('inspector').classList.add('open');
+  document.getElementById('insp-backdrop').classList.add('open');
+  renderInspector();
+}
+function closeInspector(){
+  state.inspectorOpen = false;
+  document.getElementById('inspector').classList.remove('open');
+  document.getElementById('insp-backdrop').classList.remove('open');
+}
+function filterEndpoint(name){
+  state.endpoint = name;
+  state.page = 1;
+  state.view = 'sessions';
+  document.getElementById('view-sessions').classList.add('on');
+  document.getElementById('view-terminals').classList.remove('on');
+  document.getElementById('sessions-view').style.display = '';
+  document.getElementById('terminals-view').style.display = 'none';
+  setView('sessions');
+  renderAll();
+  toast(`已按终端筛选：${name}`);
+}
+function clearEndpoint(){
+  state.endpoint = null;
+  state.page = 1;
+  renderAll();
+}
+function openTerminal(host){
+  state.endpoint = host;
+  state.page = 1;
+  state.view = 'sessions';
+  document.getElementById('view-sessions').classList.add('on');
+  document.getElementById('view-terminals').classList.remove('on');
+  document.getElementById('sessions-view').style.display = '';
+  document.getElementById('terminals-view').style.display = 'none';
+  renderAll();
+  toast(`已下钻到 ${host} 的会话`);
+}
+let toastTimer;
+function toast(message){
+  const el = document.getElementById('toast');
+  el.textContent = message;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 1800);
+}
+
+renderAll();
+</script>
+</body>
+</html>

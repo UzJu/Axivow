@@ -1,0 +1,19 @@
+[Unit]
+Description=Axivow Sandbox Manager
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/axivow-sandbox-manager --config /etc/axivow/sandbox-manager.yaml
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadOnlyPaths=/etc/axivow
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

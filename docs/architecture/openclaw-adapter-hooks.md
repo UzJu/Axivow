@@ -10,8 +10,8 @@
 
 | 项 | 结论 |
 | --- | --- |
-| 支持基线 | 当前最新稳定版；本契约基线 `2026.10.9` |
-| 最低支持 | `2026.10.9`（低于此版本拒绝安装） |
+| 支持基线 | 完整验证基线 `2026.10.9`；本契约的字段抓取与事件目录以该版本为准 |
+| 最低支持 | `2026.4.15`（旧版兼容基线；低于此版本能力按 `unsupported` 上报，不声明已接入）；`2026.4.16`–`2026.10.8` 未逐一验证，能力保持 `unknown`，见 §17 |
 | 高于基线的版本 | 允许安装，能力标 `untested_version` / `unknown`，直到跑完兼容检查 |
 | 兼容检查 | 每次 OpenClaw 新稳定版与最新 beta：加载插件 → 抓取 P0 事件 → 验证两个阻断点 → 校验配置补丁 |
 | 不写死上限 | 代码中不设置最高版本；差异通过 capability 探测与字段覆盖表达 |
@@ -155,6 +155,12 @@ OpenClaw 只有两套 hook 系统：
 ```
 
 `usage` 的 token 字段在不同 provider 下可能不同；adapter 按存在字段映射，缺失标 `not_observed`。
+
+字段形态随网关版本变化：较早版本把 `lastAssistant` 作为纯文本字符串；2026.12.3
+发送 OpenAI 风格消息对象，正文在 `content` 分片的 `text` 中（`thinking` /
+`tool_use` 分片不属于助手正文），且 `assistantTexts` 可能为空数组。适配器先按
+消息对象提取可见文本分片，再回退到字符串形态与 `assistantTexts`，把结果写入
+规范化字段 `output`；否则会话页只能看到用户输入，助手正文显示“未采集”。
 
 ### 4.6 `before_tool_call`
 
@@ -390,14 +396,106 @@ OpenClaw 只有两套 hook 系统：
 仍未覆盖：`message_received`、`message_sent`、`before_compaction`、`after_compaction`、`subagent_spawned` 的实机触发；incognito 会话；Windows/Linux 实机。
 
 
-## 15. 逐规则阻断验证状态（2026-11-03）
+## 15. 逐规则阻断验证状态（2026-11-03；2026-12-05 修订）
 
-OpenClaw 的 `before_tool_call` 是同步控制点，但内置规则按逐规则白名单决定是否允许实际 deny；未列入白名单的规则即使策略为 block，也只记录 `would_block`。
+> **2026-12-05 更新：** 本地规则引擎与 `agent/internal/adapter/openclaw/hook.go` 的 `VerifiedBlockRules` 已随提交 `bce2394` 删除。当前 `before_tool_call` 同步门禁只执行 always-on 自保护（`runtime.SynchronousDecision`），不再按平台策略规则 deny；`hook:block:before_tool_call` 保持 `pending_review`。下表是已删除规则引擎的历史验证记录，不代表当前能力。
 
-当前 macOS VM 已验证：
+历史上 OpenClaw 的 `before_tool_call` 曾按逐规则白名单决定是否允许实际 deny；未列入白名单的规则即使策略为 block，也只记录 `would_block`。
+
+当时 macOS VM 已验证：
 
 | 规则 | 控制点 | 结果 |
 | --- | --- | --- |
 | `rt.command.download_exec` | `before_tool_call` | `denied` / `emitted_block`，工具调用失败，agent 收到品牌化 `Axivow Security blocked` 原因 |
 
-白名单实现位于 `agent/internal/adapter/openclaw/hook.go` 的 `VerifiedBlockRules`。新增规则前必须在真实 OpenClaw 版本完成同样的端到端阻断验证。`before_tool_call` 目前不携带 cwd/workspace 事实；依赖工作区边界的规则（如 `rt.command.recursive_delete`）不得据此声明确认检查或阻断。
+`before_tool_call` 目前不携带 cwd/workspace 事实；依赖工作区边界的规则不得据此声明确认检查或阻断。
+
+## 16. Skill 资产发现（2026-12-05，OpenClaw 2026.12.3）
+
+`openclaw skills list --json` 是 Skill 清单的权威来源。2026.12.3 的输出包含
+`workspaceDir`、`managedSkillsDir` 和 `skills[]`；每项含 `name`、`description`、
+`eligible`、`disabled`、`source`（如 `openclaw-bundled`、`openclaw-custodian`、
+`openclaw-extra`）、`bundled`、可见性标志、`missing`（bins/anyBins/env/config/os
+名称，不含取值）与可选 `homepage`。bundled、custodian、plugin-skills 与本地
+安装的 Skill 都通过该命令枚举。
+
+发现规则：
+
+1. 清单读取成功时，每个 Skill 生成一个资产，`SourceKey=openclaw:skill:<name>`，
+   `metadata.name` 写入显示名；`eligible/disabled/source/bundled/missing_*` 原样
+   记录，用于解释未生效原因。
+2. `openclaw config get skills` 的 `entries` 只补充清单缺失项与启用状态，不重复
+   上报同名 Skill。
+3. 目录扫描（`skills.load.extraDirs`、`<workspace>/skills`、`managedSkillsDir`、
+   `<openclaw-home>/plugin-skills`，以及安装包内的 `skills/`、`custodian-skills/`
+   与 `dist/extensions/*/skills`）记录 `SKILL.md` 路径、大小与 mtime；与清单同名
+   时合并到同一资产。安装包目录由 CLI 入口（符号链接解析后的 package.json）
+   或全局 node_modules 定位，`skills list --json` 本身不提供路径。合并后的
+   `SourcePath` 是授权内容采集（归档上传）定位 Skill 目录的依据，因此包内
+   bundled/custodian/扩展 Skill 也必须补齐路径，否则资产没有可上传内容。
+4. 清单命令失败或超时标记来源不完整（`Complete=false`），不能当作空清单让
+   Backend 退役既有资产；config entries 与目录证据仍会上报。
+
+只读边界：Skill 描述与缺失依赖名称属于资产元数据；`SKILL.md` 正文仍走独立的
+授权内容采集流程，不进入运行时事件 DLP。
+
+## 17. 版本回退与 2026.4.x 兼容（2026-12-05）
+
+端点可能先安装新版、再回退到旧版（例如 2026.12.3 → 2026.4.15）。回退后插件
+文件仍在，但两端的 hook 目录和配置 schema 不同，需要按“版本兼容”而不是
+“插件故障”处理。
+
+事实与已实现行为：
+
+1. 2026.4.15 的 typed hook 目录没有 `before_agent_run`（2026.5.12 才加入）；
+   未知事件名在 4.15 被警告并忽略，在部分新版注册器会抛错。插件因此对 16 个
+   事件逐个 `api.on` 并逐项 try/catch，单个事件失败不影响其它事件；注册失败
+   只在 Gateway 日志告警。
+2. 旧版用户输入观察点：新增 `before_agent_start`（4.15–7.1 存在）与
+   `before_prompt_build`（4.15 起存在）作为观察事件。它们只写 spool，不参与
+   同步门禁，TraceProfile 不声明 `message.user`。2026-12-05 在 Ubuntu 24.04
+   ARM64 + OpenClaw 2026.4.15 实测一次 agent 往返，两个事件均携带 prompt 与
+   sessionId；它们仍不作为阻断依据。
+3. `plugins.entries.<id>.hooks.allowConversationAccess` 在 2026.4.24 前不存在；
+   安装器按探测到的版本决定是否写入该键（<4.24 省略，未知版本保持写入），
+   避免回退后配置校验失败。实测 4.15 下条目保持 `{"enabled":true}`。
+4. 用户会话投影：当一个完整的 OpenClaw 窗口里没有任何 `message.user` 事件时，
+   Backend 从 `llm_input.prompt` 派生用户轮次（相同 prompt 折叠，条目标注
+   `derived_from=llm_input_fallback`），并让 `llm_output` 助手回复附着到该轮次。
+   有 `before_agent_run` 的会话不走该回退。实测 4.15 事件入库并产生可读的用户
+   轮次与助手回复。
+5. `bridge.json` 的 `gatewayVersion` 与 `openclaw-integration.json` 的
+   `openclaw_version` 是安装时快照。插件在网关进程内按
+   `OPENCLAW_SERVICE_VERSION`（systemd 服务环境）或运行入口上溯到的
+   `openclaw/package.json` 取得实时版本：事件信封始终使用实时版本作为
+   `gateway_version`，并把新值写回 `bridge.json`（插件以用户身份运行，系统
+   服务无法写家目录时回退为只读旧快照）。Go hook 与诊断因此不再依赖安装时值；
+   `openclaw-integration.json` 的版本字段仍可能滞后，只作展示用途。
+6. 旧版 CLI 差异：2026.4.15 没有 `config patch` 子命令，且未设置路径时把
+   `Config path not found: <path>` 写到 stderr 而不是 JSON 信封。安装器在识别
+   这两类提示后回退到 `config set --batch-file` / `config unset`：把 patch 展开
+   为 dot-path 写入，插件条目整体覆盖以清除旧版不认识的 `hooks` 键；未设置的
+   路径按空值处理，其他失败仍然报错。配置文件是严格 JSON 时，能力探测与安装
+   直接读取文件（4.15 的 `config get` 单次约 6 秒，会超出 4 秒的产品探测预算）；
+   JSON5 注释等无法直接解析的情况仍回退到 CLI。
+7. 4.15 的 `message_received` 载荷没有 `sessionKey`/`sessionId`：`messageId`、
+   `senderId` 在 `metadata`，`channelId` 只在插件 context。事件因此保持
+   `session_id` 为空、不伪造会话绑定；归一化保留 `message_id`、`sender_id`、
+   `sender_name`、`channel_id`、`conversation_id` 作为独立证据。用户轮次仍由
+   `llm_input` 回退投影得到。
+8. OpenClaw 自身的回退门槛安装器无法绕过：4.15 拒绝读取由 2026.12.3 写入的
+   配置（`meta.lastTouchedVersion` 较新），并会因悬空的
+   `plugins.load.paths`（插件目录已删除）判定整份配置无效。此时 `config get`
+   全部失败，安装器只能如实报错；需要先把配置降为旧版可读、移除失效的
+   Axivow 路径/条目，再重新 install。已在 `agent/CLAUDE.md` 的
+   `integrations.openclaw` 条目记录该行为。
+
+能力上报：2026.4.15 作为“旧版兼容基线”上报 supported（版本、bridge、观察事件、
+`before_tool_call` 同步点），但 `before_agent_run` 的 observe/sync 明确
+unsupported，`hook:block:before_tool_call` 仍为 pending_review，不声明阻断。
+2026.4.16–2026.10.8 之间未逐一验证的版本保持 unknown；低于 2026.4.15 仍为
+unsupported；2026.10.9 及以上维持原有基线语义。
+
+未验证/待办：控制台（control-ui）路径下两个旧版观察点的触发次数，以及 4.15
+在既有会话中派发 `session_start` 的时机。4.15 不提供任何会话标识，
+`message_received` 的安全会话绑定不做内容猜测，保持未绑定观察。

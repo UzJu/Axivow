@@ -11,12 +11,14 @@ import {
   Descriptions,
   Drawer,
   Input,
+  Popconfirm,
   Select,
   Space,
   Table,
   Tag,
   Typography,
 } from 'antd';
+import { getIntl, useIntl, useModel } from '@umijs/max';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AgentIdentity,
@@ -43,6 +45,7 @@ import { AssetRiskBadge } from '@/components/AssetRisk/AssetRiskBadge';
 import AssetRiskPanel from '@/components/AssetRisk/AssetRiskPanel';
 import { aggregateAssetRisks } from '@/components/AssetRisk/model';
 import { useAssetRiskSummaries } from '@/components/AssetRisk/useAssetRiskSummaries';
+import { PagedFooter } from '@/components/PagedFooter';
 import { PageHeading } from '@/components/SecurityPage';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useDrawerParam } from '@/hooks/useDrawerParam';
@@ -80,6 +83,7 @@ function GovernanceTable({
   assets: EndpointAsset[];
   onInspect: (assetId: string) => void;
 }) {
+  const intl = useIntl();
   const [query, setQuery] = useState('');
   const unique = [
     ...new Map(assets.map((asset) => [asset.asset_id, asset])).values(),
@@ -97,16 +101,28 @@ function GovernanceTable({
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
       <Space wrap>
         <Input
-          aria-label="搜索资产"
+          aria-label={intl.formatMessage({
+            id: 'pages.assets.governance.searchAria',
+            defaultMessage: '搜索资产',
+          })}
           prefix={<SearchOutlined />}
-          placeholder="搜索资产名称、类型或路径"
+          placeholder={intl.formatMessage({
+            id: 'pages.assets.governance.searchPlaceholder',
+            defaultMessage: '搜索资产名称、类型或路径',
+          })}
           allowClear
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           style={{ width: 280 }}
         />
         <Typography.Text type="secondary">
-          {rows.length} / {unique.length} 个资产
+          {intl.formatMessage(
+            {
+              id: 'pages.assets.governance.count',
+              defaultMessage: '{shown} / {total} 个资产',
+            },
+            { shown: rows.length, total: unique.length },
+          )}
         </Typography.Text>
       </Space>
       <Table<EndpointAsset>
@@ -114,10 +130,18 @@ function GovernanceTable({
         rowKey="asset_id"
         dataSource={rows}
         pagination={{ pageSize: 8, showSizeChanger: true }}
-        locale={{ emptyText: '该终端没有可治理的资产' }}
+        locale={{
+          emptyText: intl.formatMessage({
+            id: 'pages.assets.governance.empty',
+            defaultMessage: '该终端没有可治理的资产',
+          }),
+        }}
         columns={[
           {
-            title: '资产',
+            title: intl.formatMessage({
+              id: 'pages.assets.governance.columnAsset',
+              defaultMessage: '资产',
+            }),
             render: (_, asset) => (
               <Space size={6} wrap>
                 <span>{asset.name}</span>
@@ -126,12 +150,18 @@ function GovernanceTable({
             ),
           },
           {
-            title: '来源',
+            title: intl.formatMessage({
+              id: 'pages.assets.governance.columnSource',
+              defaultMessage: '来源',
+            }),
             width: 140,
             render: (_, asset) => asset.source_scope,
           },
           {
-            title: '路径',
+            title: intl.formatMessage({
+              id: 'pages.assets.governance.columnPath',
+              defaultMessage: '路径',
+            }),
             ellipsis: true,
             render: (_, asset) => (
               <span className="inventory-mono" title={asset.source_path}>
@@ -140,11 +170,17 @@ function GovernanceTable({
             ),
           },
           {
-            title: '操作',
+            title: intl.formatMessage({
+              id: 'pages.assets.governance.columnActions',
+              defaultMessage: '操作',
+            }),
             width: 130,
             render: (_, asset) => (
               <Button size="small" onClick={() => onInspect(asset.asset_id)}>
-                版本与审批
+                {intl.formatMessage({
+                  id: 'pages.assets.governance.versionApproval',
+                  defaultMessage: '版本与审批',
+                })}
               </Button>
             ),
           },
@@ -155,21 +191,35 @@ function GovernanceTable({
 }
 
 function installSummary(product: ProductSummary) {
+  const intl = getIntl();
   const surfaces = Object.entries(product.install_surfaces ?? {}).filter(
     ([, count]) => count > 0,
   );
   if (surfaces.length === 0) {
     return product.install_unreadable > 0
-      ? '安装证据不可读'
-      : '未检测到安装 · 仅有接入/配置文件';
+      ? intl.formatMessage({
+          id: 'pages.assets.install.unreadable',
+          defaultMessage: '安装证据不可读',
+        })
+      : intl.formatMessage({
+          id: 'pages.assets.install.none',
+          defaultMessage: '未检测到安装 · 仅有接入/配置文件',
+        });
   }
   const total = surfaces.reduce((sum, [, count]) => sum + count, 0);
-  return `${total} 个安装位置 · ${surfaces
+  return `${intl.formatMessage(
+    {
+      id: 'pages.assets.install.positions',
+      defaultMessage: '{total} 个安装位置',
+    },
+    { total },
+  )} · ${surfaces
     .map(([surface, count]) => `${installationSurfaceLabel(surface)} ${count}`)
     .join(' · ')}`;
 }
 
 function ProductModelCell({ product }: { product: ProductSummary }) {
+  const intl = useIntl();
   if (!product.model_total) {
     return <Typography.Text type="secondary">—</Typography.Text>;
   }
@@ -180,7 +230,12 @@ function ProductModelCell({ product }: { product: ProductSummary }) {
   };
   return (
     <Space size={[4, 4]} wrap>
-      <span className="endpoint-model-total">{status.total} 个</span>
+      <span className="endpoint-model-total">
+        {intl.formatMessage(
+          { id: 'pages.endpoints.model.total', defaultMessage: '{count} 个' },
+          { count: status.total },
+        )}
+      </span>
       {modelAddressClassRows(status).map((row) => (
         <Tag
           key={row.class}
@@ -193,7 +248,10 @@ function ProductModelCell({ product }: { product: ProductSummary }) {
       {status.relay > 0 && (
         <span className="inventory-signal is-gap">
           <i />
-          需关注
+          {intl.formatMessage({
+            id: 'pages.endpoints.model.attention',
+            defaultMessage: '需关注',
+          })}
         </span>
       )}
     </Space>
@@ -211,6 +269,7 @@ function ProductDetailDrawer({
   onOpenHost: (endpointId: string) => void;
   onInspect: (assetId: string) => void;
 }) {
+  const intl = useIntl();
   const open = product !== null;
   const endpoints = usePagedList<Endpoint>({
     key: product?.agent_product ?? 'none',
@@ -245,7 +304,12 @@ function ProductDetailDrawer({
       .catch(() => {
         if (!active) return;
         setSummaries(new Map());
-        setSummaryError('终端资产明细加载失败，当前页的资产列可能为空。');
+        setSummaryError(
+          intl.formatMessage({
+            id: 'pages.assets.detail.summaryError',
+            defaultMessage: '终端资产明细加载失败，当前页的资产列可能为空。',
+          }),
+        );
       });
     return () => {
       active = false;
@@ -268,7 +332,10 @@ function ProductDetailDrawer({
         product ? (
           <AgentIdentity product={product.agent_product} />
         ) : (
-          'Agent 详情'
+          intl.formatMessage({
+            id: 'pages.assets.detail.agentTitle',
+            defaultMessage: 'Agent 详情',
+          })
         )
       }
       size="large"
@@ -280,33 +347,67 @@ function ProductDetailDrawer({
             items={[
               {
                 key: 'hosts',
-                label: '覆盖终端',
-                children: `${product.endpoint_count} 台`,
+                label: intl.formatMessage({
+                  id: 'pages.assets.detail.coveredEndpoints',
+                  defaultMessage: '覆盖终端',
+                }),
+                children: intl.formatMessage(
+                  {
+                    id: 'pages.rollouts.count.endpoints',
+                    defaultMessage: '{count} 台',
+                  },
+                  { count: product.endpoint_count },
+                ),
               },
               {
                 key: 'install',
-                label: '安装位置',
+                label: intl.formatMessage({
+                  id: 'pages.assets.detail.installPositions',
+                  defaultMessage: '安装位置',
+                }),
                 children: installSummary(product),
               },
               {
                 key: 'counts',
-                label: '组件资产',
-                children: `${Object.values(product.components).reduce(
-                  (sum, count) => sum + count,
-                  0,
-                )} 个`,
+                label: intl.formatMessage({
+                  id: 'pages.assets.detail.componentAssets',
+                  defaultMessage: '组件资产',
+                }),
+                children: intl.formatMessage(
+                  {
+                    id: 'pages.assets.detail.componentCount',
+                    defaultMessage: '{count} 个',
+                  },
+                  {
+                    count: Object.values(product.components).reduce(
+                      (sum, count) => sum + count,
+                      0,
+                    ),
+                  },
+                ),
               },
               {
                 key: 'versions',
-                label: '版本',
+                label: intl.formatMessage({
+                  id: 'pages.assets.detail.versions',
+                  defaultMessage: '版本',
+                }),
                 children: product.versions.length
                   ? product.versions.map((version) => `v${version}`).join(' / ')
-                  : '版本未知',
+                  : intl.formatMessage({
+                      id: 'pages.assets.versionUnknown',
+                      defaultMessage: '版本未知',
+                    }),
               },
             ]}
           />
           <div>
-            <Typography.Title level={5}>观测终端</Typography.Title>
+            <Typography.Title level={5}>
+              {intl.formatMessage({
+                id: 'pages.assets.detail.observedEndpoints',
+                defaultMessage: '观测终端',
+              })}
+            </Typography.Title>
             {summaryError && (
               <Alert type="warning" showIcon title={summaryError} />
             )}
@@ -323,32 +424,54 @@ function ProductDetailDrawer({
                   cursor: 'pointer',
                   background:
                     record.id === (selectedEndpoint ?? endpoints.items[0]?.id)
-                      ? 'var(--inv-canvas, #fafbfc)'
+                      ? 'var(--ant-color-fill-quaternary, #fafbfc)'
                       : undefined,
                 },
               })}
               columns={[
                 {
-                  title: '终端',
+                  title: intl.formatMessage({
+                    id: 'pages.assets.detail.columnEndpoint',
+                    defaultMessage: '终端',
+                  }),
                   render: (_, endpoint) => endpoint.hostname,
                 },
                 {
-                  title: '系统',
+                  title: intl.formatMessage({
+                    id: 'pages.assets.detail.columnOs',
+                    defaultMessage: '系统',
+                  }),
                   width: 150,
                   render: (_, endpoint) => endpoint.os,
                 },
                 {
-                  title: '资产',
+                  title: intl.formatMessage({
+                    id: 'pages.assets.detail.columnAssets',
+                    defaultMessage: '资产',
+                  }),
                   width: 100,
                   render: (_, endpoint) => {
                     const summary = summaries.get(endpoint.id);
                     return summary
-                      ? `${new Set(summary.assets.map((asset) => asset.asset_id)).size} 个`
+                      ? intl.formatMessage(
+                          {
+                            id: 'pages.assets.detail.assetCount',
+                            defaultMessage: '{count} 个',
+                          },
+                          {
+                            count: new Set(
+                              summary.assets.map((asset) => asset.asset_id),
+                            ).size,
+                          },
+                        )
                       : '—';
                   },
                 },
                 {
-                  title: '覆盖缺口',
+                  title: intl.formatMessage({
+                    id: 'pages.assets.detail.columnCoverage',
+                    defaultMessage: '覆盖缺口',
+                  }),
                   width: 140,
                   render: (_, endpoint) => {
                     const summary = summaries.get(endpoint.id);
@@ -356,7 +479,10 @@ function ProductDetailDrawer({
                   },
                 },
                 {
-                  title: '操作',
+                  title: intl.formatMessage({
+                    id: 'pages.assets.detail.columnActions',
+                    defaultMessage: '操作',
+                  }),
                   width: 110,
                   render: (_, endpoint) => (
                     <Button
@@ -366,39 +492,34 @@ function ProductDetailDrawer({
                         onOpenHost(endpoint.id);
                       }}
                     >
-                      查看终端
+                      {intl.formatMessage({
+                        id: 'pages.assets.detail.viewEndpoint',
+                        defaultMessage: '查看终端',
+                      })}
                     </Button>
                   ),
                 },
               ]}
             />
-            <Space style={{ marginTop: 8 }}>
-              <Button
-                size="small"
-                disabled={!endpoints.hasPrev}
-                onClick={endpoints.prev}
-              >
-                上一页
-              </Button>
-              <Button
-                size="small"
-                disabled={!endpoints.hasNext}
-                onClick={endpoints.next}
-              >
-                下一页
-              </Button>
-              <Typography.Text type="secondary">
-                第 {endpoints.page} 页
-                {endpoints.total === undefined
-                  ? ''
-                  : ` · 共 ${endpoints.total} 台`}
-              </Typography.Text>
-            </Space>
+            <PagedFooter
+              list={endpoints}
+              pageSize={ENDPOINT_PAGE_SIZE}
+              totalUnit={intl.formatMessage({
+                id: 'pages.assets.footer.unitEndpoints',
+                defaultMessage: '台',
+              })}
+              style={{ marginTop: 8 }}
+            />
           </div>
           {host && (
             <Space orientation="vertical" size="large" style={{ width: '100%' }}>
               <ComponentTable assets={host.assets} />
-              <Typography.Title level={5}>资产治理</Typography.Title>
+              <Typography.Title level={5}>
+                {intl.formatMessage({
+                  id: 'pages.assets.detail.governance',
+                  defaultMessage: '资产治理',
+                })}
+              </Typography.Title>
               <GovernanceTable assets={host.assets} onInspect={onInspect} />
             </Space>
           )}
@@ -409,6 +530,7 @@ function ProductDetailDrawer({
 }
 
 function UnattributedPanel({ count }: { count: number }) {
+  const intl = useIntl();
   const list = usePagedList<EndpointAsset>({
     key: 'unattributed',
     enabled: count > 0,
@@ -423,42 +545,63 @@ function UnattributedPanel({ count }: { count: number }) {
           <Typography.Title level={5} style={{ margin: 0 }}>
             {UNATTRIBUTED_LABEL}
           </Typography.Title>
-          <Tag>{count} 个组件</Tag>
+          <Tag>
+            {intl.formatMessage(
+              {
+                id: 'pages.assets.unattributed.componentCount',
+                defaultMessage: '{count} 个组件',
+              },
+              { count },
+            )}
+          </Tag>
         </Space>
         <Typography.Text type="secondary">
-          这些组件未上报 agent_product，无法归属到任何 AI Agent
-          产品；仅在此单独列出，不计入 AI Agent 产品统计。
+          {intl.formatMessage({
+            id: 'pages.assets.unattributed.desc',
+            defaultMessage:
+              '这些组件未上报 agent_product，无法归属到任何 AI Agent 产品；仅在此单独列出，不计入 AI Agent 产品统计。',
+          })}
         </Typography.Text>
         {list.error && (
           <Alert
             type="warning"
             showIcon
-            title="未归属组件加载失败"
-            description={`${pagedFailureNote(list.error, list.lastSuccessAt)}列表不完整，不代表只有这些组件。`}
+            title={intl.formatMessage({
+              id: 'pages.assets.unattributed.loadFailed',
+              defaultMessage: '未归属组件加载失败',
+            })}
+            description={intl.formatMessage(
+              {
+                id: 'pages.assets.unattributed.loadFailedDesc',
+                defaultMessage:
+                  '{note}列表不完整，不代表只有这些组件。',
+              },
+              { note: pagedFailureNote(list.error, list.lastSuccessAt) },
+            )}
             action={
               <Button size="small" onClick={list.reload}>
-                重试
+                {intl.formatMessage({
+                  id: 'common.action.retry',
+                  defaultMessage: '重试',
+                })}
               </Button>
             }
           />
         )}
         <ComponentTable assets={list.items} paginate={false} />
-        <Space>
-          <Button size="small" disabled={!list.hasPrev} onClick={list.prev}>
-            上一页
-          </Button>
-          <Button size="small" disabled={!list.hasNext} onClick={list.next}>
-            下一页
-          </Button>
-          <Typography.Text type="secondary">第 {list.page} 页</Typography.Text>
-        </Space>
+        <PagedFooter list={list} pageSize={20} />
       </Space>
     </Card>
   );
 }
 
 export default function AssetsPage() {
+  const intl = useIntl();
   const { message } = App.useApp();
+  const { initialState } = useModel('@@initialState');
+  const permissions = initialState?.currentUser?.permissions ?? [];
+  // 按钮可见性只是 UX；审批授权由 Backend 每个请求重新校验。
+  const canApprove = permissions.includes('assets:approve');
   const [query, setQuery] = useState('');
   const search = useDebouncedValue(query, 300);
   const [endpointFilter, setEndpointFilter] = useState<string>();
@@ -502,7 +645,12 @@ export default function AssetsPage() {
       setStatsError('');
     } catch (error) {
       setStatsError(
-        error instanceof Error ? error.message : '资产统计加载失败',
+        error instanceof Error
+          ? error.message
+          : intl.formatMessage({
+              id: 'pages.assets.error.statsLoad',
+              defaultMessage: '资产统计加载失败',
+            }),
       );
     }
   };
@@ -562,7 +710,12 @@ export default function AssetsPage() {
       const result = await getEndpointInventory(id);
       if (request === hostRequest.current) setHostDetail(result);
     } catch {
-      message.error('加载终端详情失败');
+      message.error(
+        intl.formatMessage({
+          id: 'pages.assets.error.hostLoad',
+          defaultMessage: '加载终端详情失败',
+        }),
+      );
     } finally {
       if (request === hostRequest.current) setHostLoading(false);
     }
@@ -583,7 +736,12 @@ export default function AssetsPage() {
       const result = await getAssetDetail(id);
       if (request === assetRequest.current) setDetail(result);
     } catch {
-      message.error('加载资产详情失败');
+      message.error(
+        intl.formatMessage({
+          id: 'pages.assets.error.assetLoad',
+          defaultMessage: '加载资产详情失败',
+        }),
+      );
     } finally {
       if (request === assetRequest.current) setDetailLoading(false);
     }
@@ -630,8 +788,14 @@ export default function AssetsPage() {
     <>
       <PageHeading
         icon={<ClusterOutlined />}
-        title="AI Agent 资产"
-        subtitle="以 Agent 为中心，查看终端分布、组件清单与安装证据"
+        title={intl.formatMessage({
+          id: 'pages.assets.title',
+          defaultMessage: 'AI Agent 资产',
+        })}
+        subtitle={intl.formatMessage({
+          id: 'pages.assets.subtitle',
+          defaultMessage: '以 Agent 为中心，查看终端分布、组件清单与安装证据',
+        })}
       />
       <InventoryStats
         endpoints={stats?.endpoints ?? 0}
@@ -660,17 +824,29 @@ export default function AssetsPage() {
       />
       <Space wrap className="inventory-filters">
         <Input
-          aria-label="搜索 AI 资产"
+          aria-label={intl.formatMessage({
+            id: 'pages.assets.filter.searchAria',
+            defaultMessage: '搜索 AI 资产',
+          })}
           prefix={<SearchOutlined />}
-          placeholder="搜索 AI 产品、Agent 或组件"
+          placeholder={intl.formatMessage({
+            id: 'pages.assets.filter.searchPlaceholder',
+            defaultMessage: '搜索 AI 产品、Agent 或组件',
+          })}
           allowClear
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           style={{ width: 300 }}
         />
         <Select
-          aria-label="所在终端"
-          placeholder="全部终端（可搜索）"
+          aria-label={intl.formatMessage({
+            id: 'pages.assets.filter.endpointAria',
+            defaultMessage: '所在终端',
+          })}
+          placeholder={intl.formatMessage({
+            id: 'pages.assets.filter.endpointPlaceholder',
+            defaultMessage: '全部终端（可搜索）',
+          })}
           allowClear
           showSearch={{
             optionFilterProp: 'label',
@@ -684,18 +860,33 @@ export default function AssetsPage() {
           style={{ width: 220 }}
         />
         <Button icon={<ReloadOutlined />} onClick={refresh} loading={list.loading}>
-          刷新
+          {intl.formatMessage({
+            id: 'common.action.refresh',
+            defaultMessage: '刷新',
+          })}
         </Button>
       </Space>
       {statsError && (
         <Alert
           type="warning"
           showIcon
-          title="资产统计加载失败"
-          description={`${statsError}。顶部统计可能不完整，列表不受影响。`}
+          title={intl.formatMessage({
+            id: 'pages.assets.alert.statsTitle',
+            defaultMessage: '资产统计加载失败',
+          })}
+          description={intl.formatMessage(
+            {
+              id: 'pages.assets.alert.statsDesc',
+              defaultMessage: '{error}。顶部统计可能不完整，列表不受影响。',
+            },
+            { error: statsError },
+          )}
           action={
             <Button size="small" onClick={() => void loadStats()}>
-              重试
+              {intl.formatMessage({
+                id: 'common.action.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
@@ -704,11 +895,23 @@ export default function AssetsPage() {
         <Alert
           type="error"
           showIcon
-          title="AI 产品列表加载失败"
-          description={`${pagedFailureNote(list.error, list.lastSuccessAt)}当前列表不完整，不代表没有更多产品。`}
+          title={intl.formatMessage({
+            id: 'pages.assets.alert.listTitle',
+            defaultMessage: 'AI 产品列表加载失败',
+          })}
+          description={intl.formatMessage(
+            {
+              id: 'pages.assets.alert.listDesc',
+              defaultMessage: '{note}当前列表不完整，不代表没有更多产品。',
+            },
+            { note: pagedFailureNote(list.error, list.lastSuccessAt) },
+          )}
           action={
             <Button size="small" onClick={list.reload}>
-              重试
+              {intl.formatMessage({
+                id: 'common.action.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
@@ -717,11 +920,24 @@ export default function AssetsPage() {
         <Alert
           type="warning"
           showIcon
-          title="风险摘要加载失败"
-          description={`${riskError}。风险列显示“风险未加载”，不代表资产无风险。`}
+          title={intl.formatMessage({
+            id: 'pages.assets.alert.riskTitle',
+            defaultMessage: '风险摘要加载失败',
+          })}
+          description={intl.formatMessage(
+            {
+              id: 'pages.assets.alert.riskDesc',
+              defaultMessage:
+                '{error}。风险列显示“风险未加载”，不代表资产无风险。',
+            },
+            { error: riskError },
+          )}
           action={
             <Button size="small" onClick={reloadRisks}>
-              重试
+              {intl.formatMessage({
+                id: 'common.action.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
@@ -732,10 +948,18 @@ export default function AssetsPage() {
         dataSource={list.items}
         pagination={false}
         scroll={{ x: 1180 }}
-        locale={{ emptyText: '暂无 AI Agent 产品；终端上报后会出现在这里' }}
+        locale={{
+          emptyText: intl.formatMessage({
+            id: 'pages.assets.empty.products',
+            defaultMessage: '暂无 AI Agent 产品；终端上报后会出现在这里',
+          }),
+        }}
         columns={[
           {
-            title: 'AI 产品',
+            title: intl.formatMessage({
+              id: 'pages.assets.column.product',
+              defaultMessage: 'AI 产品',
+            }),
             width: 280,
             render: (_, product) => (
               <Space orientation="vertical" size={4}>
@@ -743,7 +967,10 @@ export default function AssetsPage() {
                 <span className="inventory-plate-meta">
                   {product.versions.length
                     ? product.versions.map((version) => `v${version}`).join(' / ')
-                    : '版本未知'}
+                    : intl.formatMessage({
+                        id: 'pages.assets.versionUnknown',
+                        defaultMessage: '版本未知',
+                      })}
                   {' · '}
                   {installSummary(product)}
                 </span>
@@ -751,12 +978,21 @@ export default function AssetsPage() {
             ),
           },
           {
-            title: '终端',
+            title: intl.formatMessage({
+              id: 'pages.assets.column.endpoints',
+              defaultMessage: '终端',
+            }),
             width: 150,
             render: (_, product) => (
               <Space orientation="vertical" size={4}>
                 <Typography.Text strong>
-                  {product.endpoint_count} 台
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.rollouts.count.endpoints',
+                      defaultMessage: '{count} 台',
+                    },
+                    { count: product.endpoint_count },
+                  )}
                 </Typography.Text>
                 <Button
                   size="small"
@@ -764,13 +1000,19 @@ export default function AssetsPage() {
                   style={{ padding: 0 }}
                   onClick={() => openProduct(product)}
                 >
-                  查看终端与组件
+                  {intl.formatMessage({
+                    id: 'pages.assets.column.viewEndpointsComponents',
+                    defaultMessage: '查看终端与组件',
+                  })}
                 </Button>
               </Space>
             ),
           },
           {
-            title: '组件构成',
+            title: intl.formatMessage({
+              id: 'pages.assets.column.composition',
+              defaultMessage: '组件构成',
+            }),
             width: 260,
             render: (_, product) => {
               const total = Object.values(product.components).reduce(
@@ -784,26 +1026,41 @@ export default function AssetsPage() {
                     legend
                   />
                   <span className="inventory-caption inventory-muted">
-                    {total} 个组件
+                    {intl.formatMessage(
+                      {
+                        id: 'pages.assets.column.componentCount',
+                        defaultMessage: '{count} 个组件',
+                      },
+                      { count: total },
+                    )}
                   </span>
                 </div>
               );
             },
           },
           {
-            title: '模型地址',
+            title: intl.formatMessage({
+              id: 'pages.assets.column.modelAddress',
+              defaultMessage: '模型地址',
+            }),
             width: 220,
             render: (_, product) => <ProductModelCell product={product} />,
           },
           {
-            title: '覆盖',
+            title: intl.formatMessage({
+              id: 'pages.assets.column.coverage',
+              defaultMessage: '覆盖',
+            }),
             width: 140,
             render: (_, product) => (
               <CoveragePill count={product.coverage_count} />
             ),
           },
           {
-            title: '风险',
+            title: intl.formatMessage({
+              id: 'pages.assets.column.risk',
+              defaultMessage: '风险',
+            }),
             width: 230,
             render: (_, product) => {
               const found = product.risk_asset_ids
@@ -821,7 +1078,10 @@ export default function AssetsPage() {
                   />
                   {product.risk_ids_truncated && (
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      仅按前 200 个组件汇总风险
+                      {intl.formatMessage({
+                        id: 'pages.assets.column.riskTruncated',
+                        defaultMessage: '仅按前 200 个组件汇总风险',
+                      })}
                     </Typography.Text>
                   )}
                 </Space>
@@ -829,28 +1089,31 @@ export default function AssetsPage() {
             },
           },
           {
-            title: '操作',
+            title: intl.formatMessage({
+              id: 'pages.assets.column.actions',
+              defaultMessage: '操作',
+            }),
             width: 100,
             render: (_, product) => (
               <Button size="small" onClick={() => setSelected(product)}>
-                详情
+                {intl.formatMessage({
+                  id: 'common.action.detail',
+                  defaultMessage: '详情',
+                })}
               </Button>
             ),
           },
         ]}
       />
-      <Space style={{ marginTop: 12 }}>
-        <Button size="small" disabled={!list.hasPrev} onClick={list.prev}>
-          上一页
-        </Button>
-        <Button size="small" disabled={!list.hasNext} onClick={list.next}>
-          下一页
-        </Button>
-        <Typography.Text type="secondary">
-          第 {list.page} 页
-          {list.total === undefined ? '' : ` · 共 ${list.total} 个产品`}
-        </Typography.Text>
-      </Space>
+      <PagedFooter
+        list={list}
+        pageSize={PRODUCT_PAGE_SIZE}
+        totalUnit={intl.formatMessage({
+          id: 'pages.assets.footer.unitProducts',
+          defaultMessage: '个产品',
+        })}
+        style={{ marginTop: 12 }}
+      />
       <UnattributedPanel count={stats?.unattributed ?? 0} />
       <ProductDetailDrawer
         product={selected}
@@ -869,7 +1132,13 @@ export default function AssetsPage() {
           setEndpointParam(undefined);
         }}
         loading={hostLoading}
-        title={hostDetail?.endpoint.hostname ?? '终端详情'}
+        title={
+          hostDetail?.endpoint.hostname ??
+          intl.formatMessage({
+            id: 'pages.assets.drawer.endpointTitle',
+            defaultMessage: '终端详情',
+          })
+        }
         size="large"
         styles={{ wrapper: { width: 'min(1120px, 100vw)' } }}
       >
@@ -888,7 +1157,13 @@ export default function AssetsPage() {
           setAssetParam(undefined);
         }}
         loading={detailLoading}
-        title={detail?.name || '资产治理'}
+        title={
+          detail?.name ||
+          intl.formatMessage({
+            id: 'pages.assets.drawer.governanceTitle',
+            defaultMessage: '资产治理',
+          })
+        }
         size="large"
         styles={{ wrapper: { width: 'min(1120px, 100vw)' } }}
       >
@@ -899,17 +1174,34 @@ export default function AssetsPage() {
               items={[
                 {
                   key: 'type',
-                  label: '类型',
+                  label: intl.formatMessage({
+                    id: 'pages.assets.drawer.type',
+                    defaultMessage: '类型',
+                  }),
                   children: <AssetTypeBadge type={detail.asset_type} />,
                 },
                 {
                   key: 'approval',
-                  label: '审批',
-                  children: detail.approved ? '已批准' : '未批准',
+                  label: intl.formatMessage({
+                    id: 'pages.assets.drawer.approval',
+                    defaultMessage: '审批',
+                  }),
+                  children: detail.approved
+                    ? intl.formatMessage({
+                        id: 'pages.assets.drawer.approved',
+                        defaultMessage: '已批准',
+                      })
+                    : intl.formatMessage({
+                        id: 'pages.assets.drawer.notApproved',
+                        defaultMessage: '未批准',
+                      }),
                 },
                 {
                   key: 'created',
-                  label: '创建时间',
+                  label: intl.formatMessage({
+                    id: 'pages.assets.drawer.createdAt',
+                    defaultMessage: '创建时间',
+                  }),
                   children: detail.created_at,
                 },
               ]}
@@ -918,26 +1210,93 @@ export default function AssetsPage() {
               assetId={detail.id}
               initialSummary={riskIndex.get(detail.id)}
             />
-            <Button
-              onClick={async () => {
-                try {
-                  await approveAsset(detail.id, !detail.approved);
-                  setDetail(await getAssetDetail(detail.id));
-                  message.success('审批状态已更新');
-                } catch {
-                  message.error('更新审批失败');
+            {canApprove ? (
+              <Popconfirm
+                title={
+                  detail.approved
+                    ? intl.formatMessage({
+                        id: 'pages.assets.approval.revokeTitle',
+                        defaultMessage: '撤销该资产的审批？',
+                      })
+                    : intl.formatMessage({
+                        id: 'pages.assets.approval.approveTitle',
+                        defaultMessage: '批准该资产？',
+                      })
                 }
-              }}
-            >
-              {detail.approved ? '撤销审批' : '批准资产'}
-            </Button>
-            <Typography.Title level={5}>版本</Typography.Title>
+                description={
+                  detail.approved
+                    ? intl.formatMessage({
+                        id: 'pages.assets.approval.revokeDesc',
+                        defaultMessage: '撤销后该资产回到未批准状态。',
+                      })
+                    : intl.formatMessage({
+                        id: 'pages.assets.approval.approveDesc',
+                        defaultMessage:
+                          '批准代表人工确认该资产可接受，请先核对风险。',
+                      })
+                }
+                okText={
+                  detail.approved
+                    ? intl.formatMessage({
+                        id: 'pages.assets.approval.revokeOk',
+                        defaultMessage: '撤销审批',
+                      })
+                    : intl.formatMessage({
+                        id: 'pages.assets.approval.approveOk',
+                        defaultMessage: '批准',
+                      })
+                }
+                okButtonProps={{ danger: detail.approved }}
+                onConfirm={async () => {
+                  try {
+                    await approveAsset(detail.id, !detail.approved);
+                    setDetail(await getAssetDetail(detail.id));
+                    message.success(
+                      intl.formatMessage({
+                        id: 'pages.assets.approval.updated',
+                        defaultMessage: '审批状态已更新',
+                      }),
+                    );
+                  } catch {
+                    message.error(
+                      intl.formatMessage({
+                        id: 'pages.assets.approval.updateFailed',
+                        defaultMessage: '更新审批失败',
+                      }),
+                    );
+                  }
+                }}
+              >
+                <Button>
+                  {detail.approved
+                    ? intl.formatMessage({
+                        id: 'pages.assets.approval.revokeOk',
+                        defaultMessage: '撤销审批',
+                      })
+                    : intl.formatMessage({
+                        id: 'pages.assets.approval.approveAsset',
+                        defaultMessage: '批准资产',
+                      })}
+                </Button>
+              </Popconfirm>
+            ) : null}
+            <Typography.Title level={5}>
+              {intl.formatMessage({
+                id: 'pages.assets.detail.versions',
+                defaultMessage: '版本',
+              })}
+            </Typography.Title>
             <AssetVersionPanel
               assetType={detail.asset_type}
               versions={detail.versions}
               productVersion={detailProductVersion}
             />
-            <Typography.Title level={5}>终端观测（含历史）</Typography.Title>
+            <Typography.Title level={5}>
+              {intl.formatMessage({
+                id: 'pages.assets.detail.observations',
+                defaultMessage: '终端观测（含历史）',
+              })}
+            </Typography.Title>
             <AssetObservationTable
               assetId={detail.id}
               showProduct

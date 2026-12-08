@@ -1,4 +1,4 @@
-import { request } from '@umijs/max';
+import { getIntl, request } from '@umijs/max';
 import { currentUser as queryMe, getCsrfToken, setCsrfToken } from '@/services/ant-design-pro/api';
 import type { CurrentUser, List, User } from '@/services/ant-design-pro/api';
 
@@ -34,7 +34,12 @@ export async function fetchCurrentUser(options?: { [key: string]: any }): Promis
   // 代理/网关异常时可能返回 HTML 或空响应；不能把非用户对象当成“已登录但无权限”，
   // 否则 access 会渲染 403 页而不是回到登录页。
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    throw new Error('当前用户响应无效');
+    throw new Error(
+      getIntl().formatMessage({
+        id: 'service.identity.invalidResponse',
+        defaultMessage: '当前用户响应无效',
+      }),
+    );
   }
   const raw = payload as MeResponse;
   const nested = raw.user;
@@ -57,7 +62,12 @@ export async function fetchCurrentUser(options?: { [key: string]: any }): Promis
     csrf_token: raw.csrf_token ?? user.csrf_token ?? '',
   };
   if (!current.username && !current.id) {
-    throw new Error('当前用户响应缺少身份信息');
+    throw new Error(
+      getIntl().formatMessage({
+        id: 'service.identity.missingIdentity',
+        defaultMessage: '当前用户响应缺少身份信息',
+      }),
+    );
   }
   if (current.csrf_token) setCsrfToken(current.csrf_token);
   return current;
@@ -95,7 +105,13 @@ export async function changeOwnPassword(
     }),
   });
   if (!response.ok) {
-    let message = `修改密码失败（${response.status}）`;
+    let message = getIntl().formatMessage(
+      {
+        id: 'service.identity.changePasswordFailed',
+        defaultMessage: '修改密码失败（{status}）',
+      },
+      { status: response.status },
+    );
     try {
       const body = (await response.json()) as { message?: string };
       if (body.message) message = body.message;
@@ -109,6 +125,34 @@ export async function changeOwnPassword(
 /** 管理端用户列表；Backend 单页上限 200。 */
 export async function listAllUsers(limit = 200) {
   return request<List<ManagedUser>>(`/api/v1/users?limit=${limit}`, { method: 'GET' });
+}
+
+export type UsersPage = {
+  items: ManagedUser[];
+  total: number;
+  page: number;
+  page_size: number;
+  summary: { total: number; enabled: number; pending_password: number };
+};
+
+/** 管理端用户分页列表：服务端筛选、分页并返回筛选总数与组织统计。 */
+export async function listUsersPage(params: {
+  page: number;
+  pageSize: number;
+  query?: string;
+  role?: string;
+  status?: 'active' | 'disabled';
+}) {
+  const search = new URLSearchParams({
+    page: String(params.page),
+    page_size: String(params.pageSize),
+  });
+  if (params.query?.trim()) search.set('query', params.query.trim());
+  if (params.role) search.set('role', params.role);
+  if (params.status) search.set('status', params.status);
+  return request<UsersPage>(`/api/v1/users?${search.toString()}`, {
+    method: 'GET',
+  });
 }
 
 /** 更新显示名、角色或启用状态 PATCH /api/v1/users/{id} */

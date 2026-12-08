@@ -31,6 +31,7 @@ type counters struct {
 	commandDropped  atomic.Uint64
 	commandSlow     atomic.Uint64
 	upgradeRejected atomic.Uint64
+	upgradeDeduped  atomic.Uint64
 	outboxDropped   atomic.Uint64
 	controlDropped  atomic.Uint64
 }

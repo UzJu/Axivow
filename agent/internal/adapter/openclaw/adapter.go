@@ -25,9 +25,13 @@ const (
 	adapterVersion = "0.1.0"
 	versionTimeout = 3 * time.Second
 	versionMaxLen  = 64
-	// MinSupportedVersion 是当前完成兼容验证的最低 OpenClaw 版本。高于该版本
+	// MinSupportedVersion 是当前完成完整兼容验证的 OpenClaw 版本。高于该版本
 	// 允许安装，但能力保持 unknown，直到跑完同一套兼容检查。
 	MinSupportedVersion = "2026.10.9"
+	// LegacySupportedVersion 是完成旧版回退兼容验证的基线（2026.4.x）。该版本的
+	// 观察采集已实机验证，但没有 before_agent_run、也不需要
+	// allowConversationAccess；能力按“旧版兼容”降级上报，不声称阻断。
+	LegacySupportedVersion = "2026.4.15"
 )
 
 // versionPattern extracts a CalVer version from `openclaw --version`
@@ -150,16 +154,22 @@ func resolveOpenClawBinaryForOS(home, goos string) (string, string) {
 	return "", "未在 PATH 或用户目录中发现 OpenClaw CLI"
 }
 
-// versionState maps an OpenClaw version to a capability state. Versions newer
-// than the verified baseline are allowed but reported unknown, never supported.
+// versionState maps an OpenClaw version to a capability state. The verified
+// full baseline and the verified legacy (2026.4.x) baseline are supported;
+// versions between them are untested and stay unknown; versions below the
+// legacy baseline or above the full baseline are never silently supported.
 func versionState(version string) adapter.CapabilityState {
 	switch {
 	case version == "":
 		return adapter.CapabilityUnknown
-	case compareVersions(version, MinSupportedVersion) < 0:
+	case compareVersions(version, LegacySupportedVersion) < 0:
 		return adapter.CapabilityUnsupported
+	case compareVersions(version, LegacySupportedVersion) == 0:
+		return adapter.CapabilitySupported
 	case compareVersions(version, MinSupportedVersion) == 0:
 		return adapter.CapabilitySupported
+	case compareVersions(version, MinSupportedVersion) < 0:
+		return adapter.CapabilityUnknown
 	default:
 		return adapter.CapabilityUnknown
 	}

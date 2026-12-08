@@ -44,7 +44,6 @@ var prefilterSamples = map[string][]string{
 	"pii.credit_card":          {"card 4111 1111 1111 1111"},
 	"pii.us_ssn":               {"ssn: 123-45-6789"},
 	"pii.passport":             {"passport no: E12345678"},
-	"pii.email":                {"contact alice@example.com for details"},
 }
 
 // prefilterCounterExamples 是每条规则“看起来像但不该命中”的文本；用于确认
@@ -53,12 +52,11 @@ var prefilterCounterExamples = map[string][]string{
 	"pii.phone":       {"released 2026-11-01", "id 550e8400-e29b-41d4-a716-446655440000"},
 	"pii.credit_card": {"number 1234 5678 9012 3456", "commit 9fceb02d0ae598e95dc970b74767f19372d61af8"},
 	"pii.cn_id":       {"version v1.2.3", "2026-11-01T12:34:56Z"},
-	"pii.email":       {"http://127.0.0.1:8080/healthz"},
 }
 
 func TestPrefilterNecessityAllRules(t *testing.T) {
 	set := DefaultDetectorSet()
-	if got, want := len(set.detectors), 33; got != want {
+	if got, want := len(set.detectors), 32; got != want {
 		t.Fatalf("内置启用规则数=%d，期望 %d；新增/删除规则时必须同步样本表", got, want)
 	}
 	for _, d := range set.detectors {
@@ -111,7 +109,7 @@ func TestPrefilterCoverageAtLeast(t *testing.T) {
 	set := DefaultDetectorSet()
 	guarded, total := set.PrefilterCoverage()
 	t.Logf("prefilter coverage %d/%d", guarded, total)
-	if total != 33 || guarded < 32 {
+	if total != 32 || guarded < 31 {
 		t.Fatalf("门覆盖率 %d/%d 低于预期", guarded, total)
 	}
 	var ungated []string
@@ -128,30 +126,30 @@ func TestPrefilterCoverageAtLeast(t *testing.T) {
 // TestPrefilterFollowsPolicyOverride 确认平台策略覆盖 pattern 后，门从新
 // pattern 重新推导，不复用内置规则的字面量。
 func TestPrefilterFollowsPolicyOverride(t *testing.T) {
-	custom := []DetectorSpec{{Category: "pii.email", Pattern: `\bzzz-[a-z]{4}\b`}}
+	custom := []DetectorSpec{{Category: "pii.phone", Pattern: `\bzzz-[a-z]{4}\b`}}
 	set, err := CompileDetectorSet(custom)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var email *detector
+	var phone *detector
 	for i := range set.detectors {
-		if set.detectors[i].category == "pii.email" {
-			email = &set.detectors[i]
+		if set.detectors[i].category == "pii.phone" {
+			phone = &set.detectors[i]
 		}
 	}
-	if email == nil {
-		t.Fatal("策略覆盖后缺少 pii.email 规则")
+	if phone == nil {
+		t.Fatal("策略覆盖后缺少 pii.phone 规则")
 	}
 	// 门必须来自覆盖后的 pattern。
-	if len(email.gate.groups) == 0 || email.gate.groups[0][0].lit != "zzz-" {
-		t.Fatalf("门未跟随策略覆盖: %+v", email.gate.groups)
+	if len(phone.gate.groups) == 0 || phone.gate.groups[0][0].lit != "zzz-" {
+		t.Fatalf("门未跟随策略覆盖: %+v", phone.gate.groups)
 	}
 	var sc scanScratch
-	if email.gate.mayMatch("contact alice@example.com", &sc) {
-		t.Fatal("旧 email 字面量仍在门里（缓存未失效）")
+	if phone.gate.mayMatch("call +86 138 0013 8000", &sc) {
+		t.Fatal("旧电话字面量仍在门里（缓存未失效）")
 	}
 	sc.reset()
-	if !email.gate.mayMatch("id zzz-abcd", &sc) {
+	if !phone.gate.mayMatch("id zzz-abcd", &sc) {
 		t.Fatal("覆盖后的门拒绝了命中文本")
 	}
 }

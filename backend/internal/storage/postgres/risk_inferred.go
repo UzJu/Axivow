@@ -91,10 +91,12 @@ func (s *Store) ListInferredAssetRisks(ctx context.Context, orgID string, assetI
 
 // loadInferredAssets loads the requested assets that belong to the organization.
 func (s *Store) loadInferredAssets(ctx context.Context, orgID string, ids []string) (map[string]inferredAssetMeta, error) {
+	// 资产 id 来自 assets.id（UUID），按 uuid[] 绑定才能命中 (organization_id,
+	// asset_id, ...) 索引；id::text = ANY 会阻止索引。
 	rows, err := s.pool.Query(ctx, `
 SELECT id::text, asset_type, name, agent_product
 FROM assets
-WHERE organization_id = $1 AND id::text = ANY($2)`, orgID, ids)
+WHERE organization_id = $1 AND id = ANY($2::uuid[])`, orgID, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +125,7 @@ SELECT asset_id::text, count(*),
        count(*) FILTER (WHERE lower(severity) NOT IN ('critical', 'high', 'medium', 'low', 'info')),
        max(last_seen)
 FROM runtime_alerts
-WHERE organization_id = $1 AND asset_id::text = ANY($2)
+WHERE organization_id = $1 AND asset_id = ANY($2::uuid[])
   AND status NOT IN ('false_positive', 'resolved')
 GROUP BY asset_id`, orgID, ids)
 	if err != nil {
@@ -167,7 +169,7 @@ func (s *Store) directSensitiveSummaries(ctx context.Context, orgID string, ids 
 	rows, err := s.pool.Query(ctx, `
 SELECT asset_id::text, count(*), max(observed_at)
 FROM runtime_events
-WHERE organization_id = $1 AND asset_id::text = ANY($2)
+WHERE organization_id = $1 AND asset_id = ANY($2::uuid[])
   AND normalized_fields ? '_axivow_dlp'
 GROUP BY asset_id`, orgID, ids)
 	if err != nil {
@@ -326,7 +328,7 @@ func (s *Store) skillObservedEndpoints(ctx context.Context, orgID string, assetI
 	rows, err := s.pool.Query(ctx, `
 SELECT o.asset_id::text, o.endpoint_id::text
 FROM endpoint_asset_observations o
-WHERE o.organization_id = $1 AND o.asset_id::text = ANY($2) AND o.state = 'observed'`, orgID, assetIDs)
+WHERE o.organization_id = $1 AND o.asset_id = ANY($2::uuid[]) AND o.state = 'observed'`, orgID, assetIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -362,7 +364,7 @@ FROM assets a
 JOIN endpoint_asset_observations o
   ON o.asset_id = a.id AND o.organization_id = a.organization_id
 WHERE a.organization_id = $1 AND a.asset_type = 'skill'
-  AND a.name = ANY($2) AND o.endpoint_id::text = ANY($3) AND o.state = 'observed'`,
+  AND a.name = ANY($2) AND o.endpoint_id = ANY($3::uuid[]) AND o.state = 'observed'`,
 		orgID, names, endpointIDs)
 	if err != nil {
 		return nil, err
@@ -390,7 +392,7 @@ SELECT DISTINCT ev.endpoint_id::text, ev.agent_product,
        ev.session_id::text
 FROM runtime_events ev
 WHERE ev.organization_id = $1
-  AND ev.endpoint_id::text = ANY($2)
+  AND ev.endpoint_id = ANY($2::uuid[])
   AND ev.native_event_name = 'PreToolUse'
   AND ev.normalized_fields->>'tool_name' = 'Skill'
   AND ev.session_id IS NOT NULL
@@ -444,7 +446,7 @@ func (s *Store) inferredSessionRefs(ctx context.Context, orgID string, sessionID
 	rows, err := s.pool.Query(ctx, `
 SELECT id::text, endpoint_id::text, COALESCE(native_session_id, '')
 FROM agent_sessions
-WHERE organization_id = $1 AND id::text = ANY($2)`, orgID, sessionIDs)
+WHERE organization_id = $1 AND id = ANY($2::uuid[])`, orgID, sessionIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -586,7 +588,7 @@ func (s *Store) attachInferredSensitive(ctx context.Context, orgID string, sessi
 	rows, err := s.pool.Query(ctx, `
 SELECT session_id::text, count(*), max(observed_at)
 FROM runtime_events
-WHERE organization_id = $1 AND session_id::text = ANY($2)
+WHERE organization_id = $1 AND session_id = ANY($2::uuid[])
   AND normalized_fields ? '_axivow_dlp'
 GROUP BY session_id`, orgID, sessionIDs)
 	if err != nil {

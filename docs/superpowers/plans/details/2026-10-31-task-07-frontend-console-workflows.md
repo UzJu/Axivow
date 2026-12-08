@@ -1,5 +1,7 @@
 # Task 7 详细设计：Frontend 控制台实现
 
+> 2026-12-05 注记：本文为 2026-10-31 首阶段历史设计；`frontend/apps/console`、`frontend/packages/*` 与 pnpm 方案未落地，当前前端为 `frontend/` 单应用（Umi Max + npm），以 `frontend/CLAUDE.md` 为准。
+
 - 总体计划：[Axivow 首阶段产品闭环实施计划](../2026-10-31-axivow-phase-1-implementation-plan.md)
 - 共享设计索引：[首阶段功能实现细节](../../../architecture/phase-1-implementation-details.md)
 - 范围依据：[首阶段开发设计](../../../product/phase-1-development-design.md)

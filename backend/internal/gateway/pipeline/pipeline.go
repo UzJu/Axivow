@@ -22,6 +22,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/metrics"
 	"github.com/UzJu/Axivow/backend/internal/gateway/protocol"
 	"github.com/UzJu/Axivow/backend/internal/gateway/quota"
+	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
 	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
 )
 
@@ -118,7 +119,17 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 				if blocked {
 					label = "blocked"
 				}
-				i.traces.Write(rec.Trace(reqID, appID, label, time.Now()))
+				t := rec.Trace(reqID, appID, label, time.Now())
+				// Key and upstream dimensions come from the same request contexts
+				// the audit event uses, so trace filters stay aligned with audit.
+				if id, ok := auth.FromContext(r.Context()); ok {
+					t.KeyID = id.KeyID
+				}
+				if route, ok := routing.FromContext(r.Context()); ok {
+					t.Provider = route.Provider
+					t.RouteID = route.EffectiveID()
+				}
+				i.traces.Write(t)
 			}()
 		}
 		forward := func() { next.ServeHTTP(sw, r) }
@@ -456,6 +467,18 @@ func (i *Inspector) record(r *http.Request, ev audit.Event, start time.Time, sta
 		ev.KeyID = id.KeyID
 		if ev.AppID == "" {
 			ev.AppID = id.AppID
+		}
+	}
+	// The matched route identifies which gateway route carried the request.
+	// Legacy routes without an explicit id fall back to the deterministic
+	// EffectiveID the console also reads, so route filters stay aligned.
+	if route, ok := routing.FromContext(r.Context()); ok {
+		ev.RouteID = route.EffectiveID()
+		if ev.Provider == "" {
+			ev.Provider = route.Provider
+		}
+		if ev.Protocol == "" {
+			ev.Protocol = route.Protocol
 		}
 	}
 	// Always use the server-generated id; the client's own X-Request-Id stays

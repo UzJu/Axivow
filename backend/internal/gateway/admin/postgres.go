@@ -190,6 +190,28 @@ VALUES ($1,$2,$3,$4,$5) ON CONFLICT (event_id) DO NOTHING`, org, ev.EventID, ev.
 	return err
 }
 
+// AuditOccurredAt returns the newest audit time associated with a gateway
+// request id. It is used to explain a missing request-log capture: a request
+// whose audit is older than the log retention expired, while a recent one was
+// never captured. A request with no audit row reports found=false.
+func (p *PG) AuditOccurredAt(ctx context.Context, requestID string) (time.Time, bool, error) {
+	org, err := p.orgID()
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	var at time.Time
+	err = p.pool.QueryRow(ctx, `SELECT occurred_at FROM gateway_audit
+WHERE organization_id = $1 AND (event_id = $2 OR payload->>'request_id' = $2)
+ORDER BY occurred_at DESC LIMIT 1`, org, requestID).Scan(&at)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return at, true, nil
+}
+
 func (p *PG) QueryAudit(ctx context.Context, decision string, from, to time.Time, limit, offset int) ([]audit.Event, error) {
 	org, err := p.orgID()
 	if err != nil {

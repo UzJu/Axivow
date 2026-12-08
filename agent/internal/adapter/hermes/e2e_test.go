@@ -1013,11 +1013,48 @@ func e2eAssertObservationIdentity(t *testing.T, rec runtime.EventRecord, event s
 func e2eAssertNoSecret(t *testing.T, label string, values ...string) {
 	t.Helper()
 	for _, value := range values {
-		if strings.Contains(value, e2eSecret) {
+		if strings.Contains(e2eStripDLPSamples(t, value), e2eSecret) {
 			// 失败信息也不回显伪密钥原文，避免测试日志成为泄漏样本。
 			t.Fatalf("%s 泄漏伪密钥（原文已省略）", label)
 		}
 	}
+}
+
+// e2eStripDLPSamples 删除 JSON 对象或 JSONL 每行 fields._axivow_dlp 后返回文本。
+// 产品默认在 detections[].original 保存命中原文样本，属于受控元数据；字段
+// 正文、raw 与 stdout 仍必须完全脱敏。非 JSON 文本原样返回。
+func e2eStripDLPSamples(t *testing.T, value string) string {
+	t.Helper()
+	strip := func(raw string) (string, bool) {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(raw), &record); err != nil {
+			return "", false
+		}
+		if fields, ok := record["fields"].(map[string]any); ok {
+			delete(fields, "_axivow_dlp")
+		}
+		data, err := json.Marshal(record)
+		if err != nil {
+			return "", false
+		}
+		return string(data), true
+	}
+	if stripped, ok := strip(value); ok {
+		return stripped
+	}
+	if !strings.Contains(value, "\n") {
+		return value
+	}
+	lines := strings.Split(strings.TrimSpace(value), "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		stripped, ok := strip(line)
+		if !ok {
+			return value
+		}
+		out = append(out, stripped)
+	}
+	return strings.Join(out, "\n")
 }
 
 // e2eRedact 把伪密钥替换为占位符，供失败信息打印配置内容时使用。

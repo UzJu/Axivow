@@ -146,11 +146,9 @@ func (s *Store) ListSkillRuntimeInvocations(ctx context.Context, orgID, assetID 
 	}
 
 	page := runtime.SkillRuntimeInvocationPage{Items: []runtime.SkillRuntimeInvocation{}, Limit: limit, Offset: offset}
-	if err := s.pool.QueryRow(ctx, skillInvocationSessions+`
-SELECT COUNT(*) FROM session_hits`, orgID, assetID, name, product).Scan(&page.Total); err != nil {
-		return runtime.SkillRuntimeInvocationPage{}, err
-	}
 
+	// 分页窗口计数与页数据一次查出，避免同一份 skill_invocations 聚合执行两遍；
+	// 窗口函数在 LIMIT/OFFSET 之前计数，仍是“全部会话数”。
 	rows, err := s.pool.Query(ctx, skillInvocationSessions+`
 SELECT sh.session_id, sh.endpoint_id, sh.hostname, sh.agent_product,
        sh.native_session_id, sh.status, sh.last_invoked_at, sh.tool_use_id,
@@ -161,7 +159,8 @@ SELECT sh.session_id, sh.endpoint_id, sh.hostname, sh.agent_product,
           OR (sh.native_session_id <> ''
               AND a.scope->>'session_id' = sh.native_session_id
               AND a.scope->>'endpoint_id' = sh.endpoint_id::text)
-        )) AS alert_count
+        )) AS alert_count,
+       count(*) OVER() AS total
 FROM session_hits sh
 ORDER BY sh.last_invoked_at DESC, sh.session_id DESC
 LIMIT $5 OFFSET $6`, orgID, assetID, name, product, limit, offset)
@@ -169,18 +168,33 @@ LIMIT $5 OFFSET $6`, orgID, assetID, name, product, limit, offset)
 		return runtime.SkillRuntimeInvocationPage{}, err
 	}
 	defer rows.Close()
+	total := 0
 	for rows.Next() {
 		var item runtime.SkillRuntimeInvocation
 		if err := rows.Scan(
 			&item.SessionID, &item.EndpointID, &item.EndpointHostname, &item.AgentProduct,
 			&item.NativeSessionID, &item.SessionStatus, &item.LastInvokedAt, &item.ToolUseID,
 			&item.InvocationCount, &item.FailedCount, &item.AttemptedCount, &item.AlertCount,
+			&total,
 		); err != nil {
 			return runtime.SkillRuntimeInvocationPage{}, err
 		}
 		page.Items = append(page.Items, item)
 	}
-	return page, rows.Err()
+	if err := rows.Err(); err != nil {
+		return runtime.SkillRuntimeInvocationPage{}, err
+	}
+	if len(page.Items) == 0 && offset > 0 {
+		// 窗口计数只随结果行返回；空页（offset 越过末尾）时单独计数，保持 Total
+		// 始终表示全部会话数。
+		if err := s.pool.QueryRow(ctx, skillInvocationSessions+`
+SELECT COUNT(*) FROM session_hits`, orgID, assetID, name, product).Scan(&page.Total); err != nil {
+			return runtime.SkillRuntimeInvocationPage{}, err
+		}
+		return page, nil
+	}
+	page.Total = total
+	return page, nil
 }
 
 // alertSessionRef is the internal session resolved from an alert scope.

@@ -1,8 +1,13 @@
 # Agent 会话工作台设计与开发方案
 
-> 状态：方案 v1.2（多产品修订，实施中）。目标读者：前端、Backend、Agent adapter 负责人。
+> 状态：方案 v1.3（多产品修订与交互入口修正；入口部分已被下方重构方案取代）。目标读者：前端、Backend、Agent adapter 负责人。
 > 关联规范：[交互与数据契约](./interaction-and-data-contracts.md) FLOW-06 / FLOW-06a / FLOW-06b，NAV-01a。
 > 修订记录见附录 B。
+>
+> 现状注记（2026-12-05）：本文 5.1–5.3、6.1 的「终端列表作为唯一入口」已被
+> [`agent-session-browser-redesign.md`](./agent-session-browser-redesign.md) 取代。当前实现为全局会话浏览器：
+> `/runtime/sessions` 支持「按会话 / 按终端」切换，`/runtime/sessions/terminals/:endpointId` 仅保留为重定向。
+> 4.x 的 Profile、保真度、信任、配对、7 类节点与覆盖语义仍然有效。
 
 ## 0. 结论摘要
 

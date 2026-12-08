@@ -1,9 +1,13 @@
 import { ReloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
+import { getIntl, useIntl } from '@umijs/max';
 import {
   Alert,
   Button,
+  Card,
   Descriptions,
   Empty,
+  Flex,
+  Listy,
   Skeleton,
   Space,
   Spin,
@@ -30,12 +34,26 @@ import { formatAlertTime } from './model';
 const POLL_INTERVAL_MS = 2500;
 const POLL_TIMEOUT_MS = 60_000;
 
-const statusLabel: Record<string, string> = {
-  succeeded: '已完成',
-  failed: '失败',
-  undetermined: '不可判定',
-  skipped_budget: '预算跳过',
-};
+function statusLabel(): Record<string, string> {
+  return {
+    succeeded: getIntl().formatMessage({
+      id: 'pages.runtime.alerts.judgment.status.succeeded',
+      defaultMessage: '已完成',
+    }),
+    failed: getIntl().formatMessage({
+      id: 'pages.runtime.alerts.judgment.status.failed',
+      defaultMessage: '失败',
+    }),
+    undetermined: getIntl().formatMessage({
+      id: 'pages.runtime.alerts.judgment.status.undetermined',
+      defaultMessage: '不可判定',
+    }),
+    skipped_budget: getIntl().formatMessage({
+      id: 'pages.runtime.alerts.judgment.status.skippedBudget',
+      defaultMessage: '预算跳过',
+    }),
+  };
+}
 
 type LoadFailure = {
   message: string;
@@ -64,7 +82,10 @@ function requestFailure(cause: unknown): LoadFailure {
     error?.response?.data?.message ??
     error?.data?.message ??
     error?.message ??
-    '读取 AI 研判失败';
+    getIntl().formatMessage({
+      id: 'pages.runtime.alerts.judgment.loadFailed',
+      defaultMessage: '读取 AI 研判失败',
+    });
   return {
     message,
     code,
@@ -89,6 +110,7 @@ export default function AlertJudgment({
   /** 从“告警概览”点击“发起 AI 研判”时递增，用于触发一次轮询。 */
   runNonce?: number;
 }) {
+  const intl = useIntl();
   const [items, setItems] = useState<RuntimeJudgment[]>([]);
   const [loading, setLoading] = useState(canRead);
   const [failure, setFailure] = useState<LoadFailure | null>(null);
@@ -230,8 +252,14 @@ export default function AlertJudgment({
       <Alert
         type="warning"
         showIcon
-        title="无权限查看 AI 研判"
-        description="当前账号缺少 runtime:judgment_read 权限。"
+        title={intl.formatMessage({
+          id: 'pages.runtime.alerts.judgment.noPermissionTitle',
+          defaultMessage: '无权限查看 AI 研判',
+        })}
+        description={intl.formatMessage({
+          id: 'pages.runtime.alerts.judgment.noPermissionNote',
+          defaultMessage: '当前账号缺少 runtime:judgment_read 权限。',
+        })}
       />
     );
   }
@@ -241,7 +269,10 @@ export default function AlertJudgment({
   if (failure?.permission) {
     return (
       <Empty
-        description="无权限查看 AI 研判（runtime:judgment_read）。"
+        description={intl.formatMessage({
+          id: 'pages.runtime.alerts.judgment.noPermissionEmpty',
+          defaultMessage: '无权限查看 AI 研判（runtime:judgment_read）。',
+        })}
         image={Empty.PRESENTED_IMAGE_SIMPLE}
       />
     );
@@ -250,11 +281,17 @@ export default function AlertJudgment({
   if (failure?.unavailable) {
     return (
       <Empty
-        description="研判服务未启用。联系管理员开启 AI 研判后再查看。"
+        description={intl.formatMessage({
+          id: 'pages.runtime.alerts.judgment.unavailable',
+          defaultMessage: '研判服务未启用。联系管理员开启 AI 研判后再查看。',
+        })}
         image={Empty.PRESENTED_IMAGE_SIMPLE}
       >
         <Button icon={<ReloadOutlined />} onClick={() => void load()}>
-          重试
+          {intl.formatMessage({
+            id: 'pages.runtime.alerts.judgment.retry',
+            defaultMessage: '重试',
+          })}
         </Button>
       </Empty>
     );
@@ -266,22 +303,56 @@ export default function AlertJudgment({
     : null;
   const headline = latestDisplay
     ? latestDisplay.hasVerdict
-      ? `模型结论：${latestDisplay.label}`
+      ? intl.formatMessage(
+          {
+            id: 'pages.runtime.alerts.judgment.headlineVerdict',
+            defaultMessage: '模型结论：{label}',
+          },
+          { label: latestDisplay.label },
+        )
       : latestDisplay.label
-    : '尚无 AI 研判';
+    : intl.formatMessage({
+        id: 'pages.runtime.alerts.judgment.noJudgment',
+        defaultMessage: '尚无 AI 研判',
+      });
   const evaluated = Boolean(latestDisplay?.hasVerdict);
 
   return (
-    <div className="alert-case">
-      <div className="alert-case__lead">
-        <div className="alert-case__eyebrow">
-          <SafetyCertificateOutlined /> AI 研判 <span>建议，不是策略决定</span>
-        </div>
-        <h2>{polling ? '研判中…' : headline}</h2>
-        <p>
-          研判基于当前告警事件与会话窗口；它不会覆盖策略阻断，也不会把“未发现风险”当成安全。
-        </p>
-      </div>
+    <Flex vertical gap={16}>
+      <Flex vertical gap={8}>
+        <Space size={6}>
+          <SafetyCertificateOutlined
+            style={{ color: 'var(--ant-color-primary, #1677ff)' }}
+          />
+          <Typography.Text strong>
+            {intl.formatMessage({
+              id: 'pages.runtime.alerts.judgment.title',
+              defaultMessage: 'AI 研判',
+            })}
+          </Typography.Text>
+          <Typography.Text type="secondary">
+            {intl.formatMessage({
+              id: 'pages.runtime.alerts.judgment.subtitle',
+              defaultMessage: '建议，不是策略决定',
+            })}
+          </Typography.Text>
+        </Space>
+        <Typography.Title level={4} style={{ margin: 0 }}>
+          {polling
+            ? intl.formatMessage({
+                id: 'pages.runtime.alerts.judgment.polling',
+                defaultMessage: '研判中…',
+              })
+            : headline}
+        </Typography.Title>
+        <Typography.Paragraph type="secondary" style={{ margin: 0 }}>
+          {intl.formatMessage({
+            id: 'pages.runtime.alerts.judgment.intro',
+            defaultMessage:
+              '研判基于当前告警事件与会话窗口；它不会覆盖策略阻断，也不会把“未发现风险”当成安全。',
+          })}
+        </Typography.Paragraph>
+      </Flex>
 
       {failure ? (
         <Alert
@@ -290,34 +361,49 @@ export default function AlertJudgment({
           title={failure.message}
           action={
             <Button size="small" onClick={() => void load()}>
-              重试
+              {intl.formatMessage({
+                id: 'pages.runtime.alerts.judgment.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
       ) : null}
 
       {polling ? (
-        <Alert
-          type="info"
-          showIcon
-          icon={<Spin size="small" />}
-          title="研判中…"
-          description="已提交研判，正在等待结果（每 2.5 秒刷新，最多约 60 秒）。"
-        />
+        <Space size={8}>
+          <Spin size="small" />
+          <Typography.Text type="secondary">
+            {intl.formatMessage({
+              id: 'pages.runtime.alerts.judgment.waiting',
+              defaultMessage:
+                '已提交研判，正在等待结果（每 2.5 秒刷新，最多约 60 秒）。',
+            })}
+          </Typography.Text>
+        </Space>
       ) : null}
 
       {timedOut ? (
         <Alert
           type="warning"
           showIcon
-          title="研判超时"
-          description="尚未返回新的研判结果；可稍后刷新或重新发起。"
+          title={intl.formatMessage({
+            id: 'pages.runtime.alerts.judgment.timedOutTitle',
+            defaultMessage: '研判超时',
+          })}
+          description={intl.formatMessage({
+            id: 'pages.runtime.alerts.judgment.timedOutNote',
+            defaultMessage: '尚未返回新的研判结果；可稍后刷新或重新发起。',
+          })}
         />
       ) : null}
 
-      <Space wrap style={{ marginBottom: 16 }}>
+      <Space wrap style={{ marginBottom: 0 }}>
         <Button icon={<ReloadOutlined />} onClick={() => void load()}>
-          刷新
+          {intl.formatMessage({
+            id: 'pages.runtime.alerts.judgment.refresh',
+            defaultMessage: '刷新',
+          })}
         </Button>
         {canRun ? (
           <Button
@@ -326,7 +412,15 @@ export default function AlertJudgment({
             disabled={polling}
             onClick={() => void run()}
           >
-            {latest ? '重新研判' : '发起 AI 研判'}
+            {latest
+              ? intl.formatMessage({
+                  id: 'pages.runtime.alerts.judgment.rerun',
+                  defaultMessage: '重新研判',
+                })
+              : intl.formatMessage({
+                  id: 'pages.runtime.alerts.judgment.run',
+                  defaultMessage: '发起 AI 研判',
+                })}
           </Button>
         ) : null}
       </Space>
@@ -335,176 +429,348 @@ export default function AlertJudgment({
         <Empty
           description={
             polling
-              ? '研判任务已提交，等待 Worker 返回结果…'
-              : '该告警尚未生成 AI 研判。未研判不代表没有风险。'
+              ? intl.formatMessage({
+                  id: 'pages.runtime.alerts.judgment.submitted',
+                  defaultMessage: '研判任务已提交，等待 Worker 返回结果…',
+                })
+              : intl.formatMessage({
+                  id: 'pages.runtime.alerts.judgment.notGenerated',
+                  defaultMessage:
+                    '该告警尚未生成 AI 研判。未研判不代表没有风险。',
+                })
           }
           image={Empty.PRESENTED_IMAGE_SIMPLE}
         />
       ) : (
-        <div className="alert-case__main">
-          <section className="alert-case__section">
-            <div className="alert-case__section-title">
-              <span className="alert-case__step">01</span>
-              <h3>结论</h3>
-              <JudgmentTag judgment={judgmentToSummary(latest)} />
-              <Tag>{statusLabel[latest.status] ?? latest.status}</Tag>
-              <Tag color={isSynchronousJudgment(latest) ? 'blue' : 'geekblue'}>
-                {judgmentOriginLabel(latest)}
-              </Tag>
-              <Tag>{judgmentTriggerKindLabel(latest.trigger_kind)}</Tag>
-              {latest.shadow ? <Tag color="purple">影子</Tag> : null}
-            </div>
-            {latestDisplay?.failed ? (
-              <Alert
-                type={latest.status === 'failed' ? 'error' : 'warning'}
-                showIcon
-                title="研判失败"
-                description={
-                  latest.error_code
-                    ? `失败原因：${latest.error_code}。失败结果不能作为安全或风险结论。`
-                    : '未上报失败原因；失败结果不能作为安全或风险结论。'
-                }
-              />
-            ) : latest.status === 'undetermined' ? (
-              <Alert
-                type="warning"
-                showIcon
-                title="不可判定"
-                description="模型无法给出确定结论；不可判定不代表没有风险。"
-              />
-            ) : latest.status === 'skipped_budget' ? (
-              <Alert
-                type="warning"
-                showIcon
-                title="预算跳过"
-                description="研判预算不足，本次未执行；跳过不代表没有风险。"
-              />
-            ) : null}
-            {evaluated ? (
-              <Descriptions
-                column={{ xs: 1, sm: 2 }}
-                size="small"
-                bordered
-                items={[
-                  {
-                    key: 'risk',
-                    label: '风险分',
-                    children: `${latest.risk_score}/100`,
-                  },
-                  {
-                    key: 'confidence',
-                    label: '置信度',
-                    children: latest.confidence.toFixed(2),
-                  },
-                  {
-                    key: 'action',
-                    label: '建议处置',
-                    children: latest.recommended_action || '未提供',
-                  },
-                  {
-                    key: 'origin',
-                    label: '研判来源',
-                    children: judgmentOriginLabel(latest),
-                  },
-                  {
-                    key: 'trigger',
-                    label: '触发方式',
-                    children: judgmentTriggerKindLabel(latest.trigger_kind),
-                  },
-                  {
-                    key: 'model',
-                    label: '模型',
-                    children: latest.model_profile || '默认 profile',
-                  },
-                  {
-                    key: 'prompt',
-                    label: '提示词版本',
-                    children: latest.prompt_version || '未上报',
-                  },
-                  {
-                    key: 'latency',
-                    label: '耗时',
-                    children: `${latest.latency_ms}ms`,
-                  },
-                  {
-                    key: 'tokens',
-                    label: 'Token',
-                    children: `${latest.input_tokens} / ${latest.output_tokens}`,
-                  },
-                ]}
-              />
-            ) : null}
-            {latest.rationale ? (
-              <Typography.Paragraph style={{ marginTop: 12 }}>
-                {latest.rationale}
-              </Typography.Paragraph>
-            ) : null}
-          </section>
+        <Flex vertical gap={16}>
+          <Card
+            size="small"
+            title={
+              <Space size={8}>
+                <Typography.Text type="secondary">01</Typography.Text>
+                <Typography.Text strong>
+                  {intl.formatMessage({
+                    id: 'pages.runtime.alerts.judgment.conclusion',
+                    defaultMessage: '结论',
+                  })}
+                </Typography.Text>
+              </Space>
+            }
+            extra={
+              <Space size={4} wrap>
+                <JudgmentTag judgment={judgmentToSummary(latest)} />
+                <Tag>{statusLabel()[latest.status] ?? latest.status}</Tag>
+                <Tag
+                  color={isSynchronousJudgment(latest) ? 'blue' : 'geekblue'}
+                >
+                  {judgmentOriginLabel(latest)}
+                </Tag>
+                <Tag>{judgmentTriggerKindLabel(latest.trigger_kind)}</Tag>
+                {latest.shadow ? (
+                  <Tag color="purple">
+                    {intl.formatMessage({
+                      id: 'pages.runtime.alerts.judgment.shadow',
+                      defaultMessage: '影子',
+                    })}
+                  </Tag>
+                ) : null}
+              </Space>
+            }
+          >
+            <Flex vertical gap={12}>
+              {latestDisplay?.failed ? (
+                <Alert
+                  type={latest.status === 'failed' ? 'error' : 'warning'}
+                  showIcon
+                  title={intl.formatMessage({
+                    id: 'pages.runtime.alerts.judgment.failedTitle',
+                    defaultMessage: '研判失败',
+                  })}
+                  description={
+                    latest.error_code
+                      ? intl.formatMessage(
+                          {
+                            id: 'pages.runtime.alerts.judgment.failedWithCode',
+                            defaultMessage:
+                              '失败原因：{code}。失败结果不能作为安全或风险结论。',
+                          },
+                          { code: latest.error_code },
+                        )
+                      : intl.formatMessage({
+                          id: 'pages.runtime.alerts.judgment.failedNoCode',
+                          defaultMessage:
+                            '未上报失败原因；失败结果不能作为安全或风险结论。',
+                        })
+                  }
+                />
+              ) : latest.status === 'undetermined' ? (
+                <Alert
+                  type="warning"
+                  showIcon
+                  title={intl.formatMessage({
+                    id: 'pages.runtime.alerts.judgment.undeterminedTitle',
+                    defaultMessage: '不可判定',
+                  })}
+                  description={intl.formatMessage({
+                    id: 'pages.runtime.alerts.judgment.undeterminedNote',
+                    defaultMessage:
+                      '模型无法给出确定结论；不可判定不代表没有风险。',
+                  })}
+                />
+              ) : latest.status === 'skipped_budget' ? (
+                <Alert
+                  type="warning"
+                  showIcon
+                  title={intl.formatMessage({
+                    id: 'pages.runtime.alerts.judgment.skippedBudgetTitle',
+                    defaultMessage: '预算跳过',
+                  })}
+                  description={intl.formatMessage({
+                    id: 'pages.runtime.alerts.judgment.skippedBudgetNote',
+                    defaultMessage:
+                      '研判预算不足，本次未执行；跳过不代表没有风险。',
+                  })}
+                />
+              ) : null}
+              {evaluated ? (
+                <Descriptions
+                  column={{ xs: 1, sm: 2 }}
+                  size="small"
+                  bordered
+                  items={[
+                    {
+                      key: 'risk',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.alerts.judgment.riskScore',
+                        defaultMessage: '风险分',
+                      }),
+                      children: `${latest.risk_score}/100`,
+                    },
+                    {
+                      key: 'confidence',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.alerts.judgment.confidence',
+                        defaultMessage: '置信度',
+                      }),
+                      children: latest.confidence.toFixed(2),
+                    },
+                    {
+                      key: 'action',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.alerts.judgment.recommendedAction',
+                        defaultMessage: '建议处置',
+                      }),
+                      children:
+                        latest.recommended_action ||
+                        intl.formatMessage({
+                          id: 'pages.runtime.alerts.judgment.notProvided',
+                          defaultMessage: '未提供',
+                        }),
+                    },
+                    {
+                      key: 'origin',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.alerts.judgment.origin',
+                        defaultMessage: '研判来源',
+                      }),
+                      children: judgmentOriginLabel(latest),
+                    },
+                    {
+                      key: 'trigger',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.alerts.judgment.trigger',
+                        defaultMessage: '触发方式',
+                      }),
+                      children: judgmentTriggerKindLabel(latest.trigger_kind),
+                    },
+                    {
+                      key: 'model',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.alerts.judgment.model',
+                        defaultMessage: '模型',
+                      }),
+                      children:
+                        latest.model_profile ||
+                        intl.formatMessage({
+                          id: 'pages.runtime.alerts.judgment.defaultProfile',
+                          defaultMessage: '默认 profile',
+                        }),
+                    },
+                    {
+                      key: 'prompt',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.alerts.judgment.promptVersion',
+                        defaultMessage: '提示词版本',
+                      }),
+                      children:
+                        latest.prompt_version ||
+                        intl.formatMessage({
+                          id: 'pages.runtime.alerts.common.notReported',
+                          defaultMessage: '未上报',
+                        }),
+                    },
+                    {
+                      key: 'latency',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.alerts.judgment.latency',
+                        defaultMessage: '耗时',
+                      }),
+                      children: `${latest.latency_ms}ms`,
+                    },
+                    {
+                      key: 'tokens',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.alerts.judgment.tokens',
+                        defaultMessage: 'Token',
+                      }),
+                      children: `${latest.input_tokens} / ${latest.output_tokens}`,
+                    },
+                  ]}
+                />
+              ) : null}
+              {latest.rationale ? (
+                <Typography.Paragraph style={{ margin: 0 }}>
+                  {latest.rationale}
+                </Typography.Paragraph>
+              ) : null}
+            </Flex>
+          </Card>
 
-          <section className="alert-case__section">
-            <div className="alert-case__section-title">
-              <span className="alert-case__step">02</span>
-              <h3>证据</h3>
-            </div>
-            {latest.evidence.length ? (
-              <ul className="alert-case__evidence">
-                {latest.evidence.map((item) => (
-                  <li key={`${item.event_id}-${item.quote}`}>
-                    <Typography.Text code>{item.event_id}</Typography.Text>
-                    <pre>{item.quote}</pre>
-                  </li>
-                ))}
-              </ul>
-            ) : (
+          <Card
+            size="small"
+            title={
+              <Space size={8}>
+                <Typography.Text type="secondary">02</Typography.Text>
+                <Typography.Text strong>
+                  {intl.formatMessage({
+                    id: 'pages.runtime.alerts.judgment.evidence',
+                    defaultMessage: '证据',
+                  })}
+                </Typography.Text>
+              </Space>
+            }
+          >
+            <Flex vertical gap={8}>
+              {latest.evidence.length ? (
+                <Listy
+                  items={latest.evidence}
+                  rowKey={(item) => `${item.event_id}-${item.quote}`}
+                  itemRender={(item) => (
+                    <Flex vertical gap={4}>
+                      <Typography.Text code>{item.event_id}</Typography.Text>
+                      <Typography.Paragraph
+                        style={{ margin: 0, whiteSpace: 'pre-wrap' }}
+                      >
+                        {item.quote}
+                      </Typography.Paragraph>
+                    </Flex>
+                  )}
+                />
+              ) : (
+                <Typography.Text type="secondary">
+                  {latestDisplay?.failed
+                    ? intl.formatMessage({
+                        id: 'pages.runtime.alerts.judgment.failedNoEvidence',
+                        defaultMessage: '研判失败，未产生可回查的证据。',
+                      })
+                    : intl.formatMessage({
+                        id: 'pages.runtime.alerts.judgment.noEvidence',
+                        defaultMessage:
+                          '没有通过回查的证据；结论不可作为阻断依据。',
+                      })}
+                </Typography.Text>
+              )}
               <Typography.Text type="secondary">
-                {latestDisplay?.failed
-                  ? '研判失败，未产生可回查的证据。'
-                  : '没有通过回查的证据；结论不可作为阻断依据。'}
+                {intl.formatMessage(
+                  {
+                    id: 'pages.runtime.alerts.judgment.contextHash',
+                    defaultMessage: '上下文哈希：{hash} · 生成于 {time}',
+                  },
+                  {
+                    hash:
+                      latest.context_hash ||
+                      intl.formatMessage({
+                        id: 'pages.runtime.alerts.common.notReported',
+                        defaultMessage: '未上报',
+                      }),
+                    time: formatAlertTime(latest.created_at),
+                  },
+                )}
               </Typography.Text>
-            )}
-            <div className="alert-case__source">
-              上下文哈希：{latest.context_hash || '未上报'} · 生成于{' '}
-              {formatAlertTime(latest.created_at)}
-            </div>
-          </section>
+            </Flex>
+          </Card>
 
-          <section className="alert-case__section">
-            <div className="alert-case__section-title">
-              <span className="alert-case__step">03</span>
-              <h3>上下文覆盖</h3>
-            </div>
+          <Card
+            size="small"
+            title={
+              <Space size={8}>
+                <Typography.Text type="secondary">03</Typography.Text>
+                <Typography.Text strong>
+                  {intl.formatMessage({
+                    id: 'pages.runtime.alerts.judgment.coverage',
+                    defaultMessage: '上下文覆盖',
+                  })}
+                </Typography.Text>
+              </Space>
+            }
+          >
             <CoveragePanel judgment={latest} />
-          </section>
+          </Card>
 
-          <section className="alert-case__section">
-            <div className="alert-case__section-title">
-              <span className="alert-case__step">04</span>
-              <h3>人工确认</h3>
-            </div>
+          <Card
+            size="small"
+            title={
+              <Space size={8}>
+                <Typography.Text type="secondary">04</Typography.Text>
+                <Typography.Text strong>
+                  {intl.formatMessage({
+                    id: 'pages.runtime.alerts.judgment.manualConfirm',
+                    defaultMessage: '人工确认',
+                  })}
+                </Typography.Text>
+              </Space>
+            }
+          >
             {!evaluated ? (
               <Typography.Text type="secondary">
-                当前没有可确认的模型结论；研判失败/不可判定不产生人工确认项。
+                {intl.formatMessage({
+                  id: 'pages.runtime.alerts.judgment.nothingToConfirm',
+                  defaultMessage:
+                    '当前没有可确认的模型结论；研判失败/不可判定不产生人工确认项。',
+                })}
               </Typography.Text>
             ) : canTriage ? (
               <Space wrap>
                 <Button onClick={() => void feedback(latest, 'confirmed')}>
-                  确认风险
+                  {intl.formatMessage({
+                    id: 'pages.runtime.alerts.judgment.confirmRisk',
+                    defaultMessage: '确认风险',
+                  })}
                 </Button>
                 <Button onClick={() => void feedback(latest, 'false_positive')}>
-                  误报
+                  {intl.formatMessage({
+                    id: 'pages.runtime.alerts.judgment.falsePositive',
+                    defaultMessage: '误报',
+                  })}
                 </Button>
                 <Button onClick={() => void feedback(latest, 'needs_review')}>
-                  需复核
+                  {intl.formatMessage({
+                    id: 'pages.runtime.alerts.judgment.needsReview',
+                    defaultMessage: '需复核',
+                  })}
                 </Button>
               </Space>
             ) : (
               <Typography.Text type="secondary">
-                当前账号没有处置权限。
+                {intl.formatMessage({
+                  id: 'pages.runtime.alerts.judgment.noTriagePermission',
+                  defaultMessage: '当前账号没有处置权限。',
+                })}
               </Typography.Text>
             )}
-          </section>
-        </div>
+          </Card>
+        </Flex>
       )}
-    </div>
+    </Flex>
   );
 }

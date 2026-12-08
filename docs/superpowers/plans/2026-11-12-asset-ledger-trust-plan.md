@@ -65,9 +65,9 @@
 
 ---
 
-# Phase 1 任务
+## Phase 1 任务
 
-## Task 1: 合并产品级发现范围
+### Task 1: 合并产品级发现范围
 
 **Files:**
 - Modify: `agent/internal/app/discovery.go`（`discoverySnapshots` 内 home 循环与 `snap.Scopes` 赋值）
@@ -186,7 +186,7 @@ git add agent/internal/app/discovery.go agent/internal/app/discovery_scope_merge
 git commit -m "feat(agent): keep product discovery scopes in inventory snapshots"
 ```
 
-## Task 2: 让每个不完整 scope 带可定位原因
+### Task 2: 让每个不完整 scope 带可定位原因
 
 **Files:**
 - Modify: `agent/internal/app/discovery.go`（`buildScopeResults`）
@@ -280,7 +280,7 @@ git add agent/internal/app/discovery.go agent/internal/app/discovery_scope_merge
 git commit -m "feat(agent): explain incomplete discovery scopes with concrete sources"
 ```
 
-## Task 3: 多用户 home 默认枚举
+### Task 3: 多用户 home 默认枚举
 
 **Files:**
 - Modify: `agent/internal/config/config.go`（`DiscoveryConfig`、`applyDefaults`、`DefaultUserHomesGlob`）
@@ -403,7 +403,7 @@ git add agent/internal/config/config.go agent/internal/config/config_test.go age
 git commit -m "feat(agent): enumerate every user home by default"
 ```
 
-## Task 4.1: 新增跨平台路径解析包
+### Task 4.1: 新增跨平台路径解析包
 
 **Files:**
 - Create: `agent/internal/discovery/execpaths/execpaths.go`
@@ -565,7 +565,7 @@ git add agent/internal/discovery/execpaths
 git commit -m "feat(agent): share cross-platform CLI path resolution"
 ```
 
-## Task 4.2: 把共享解析接入 Windows 漏采的产品
+### Task 4.2: 把共享解析接入 Windows 漏采的产品
 
 **Files:**
 - Modify: `agent/internal/discovery/codex/discover.go`（`resolveCodexBinary`）
@@ -643,7 +643,7 @@ git add agent/internal/discovery/codex agent/internal/discovery/kilocode agent/i
 git commit -m "fix(agent): detect Windows CLI installs for codex, cursor, kilocode, openclaw and hermes"
 ```
 
-## Task 4.3: 收敛已有的重复路径逻辑
+### Task 4.3: 收敛已有的重复路径逻辑
 
 **Files:**
 - Modify: `agent/internal/discovery/cline/install_cli.go`（`cliModuleCandidates`）
@@ -669,7 +669,7 @@ git add agent/internal/discovery/cline/install_cli.go agent/internal/discovery/p
 git commit -m "refactor(agent): reuse shared binary path resolution"
 ```
 
-## Task 5: Claude Code 配置目录与 IDE 表面
+### Task 5: Claude Code 配置目录与 IDE 表面
 
 **Files:**
 - Modify: `agent/internal/adapter/claudecode`（新增 `ConfigDir(home string) string`）
@@ -758,7 +758,7 @@ git add agent/internal/adapter/claudecode agent/internal/discovery/claudecode
 git commit -m "feat(agent): discover Claude Code config dir and IDE surfaces"
 ```
 
-## Task 6: 终端列表显示采集覆盖状态
+### Task 6: 终端列表显示采集覆盖状态
 
 **Files:**
 - Modify: `frontend/src/components/AIInventory/model.ts`
@@ -863,7 +863,7 @@ git add frontend/src/components/AIInventory/model.ts frontend/src/components/AII
 git commit -m "feat(console): show discovery coverage on the endpoint list"
 ```
 
-## Task 7: 端到端验收
+### Task 7: 端到端验收
 
 - [ ] **Step 1: 跑 Go 全量检查**
 
@@ -889,7 +889,7 @@ Expected: PASS
 
 ---
 
-# Phase 2 / Phase 3 路线（另行出计划）
+## Phase 2 / Phase 3 路线（另行出计划）
 
 以下为审计确认的 P1/P2 项。它们涉及数据库迁移、proto 兼容或跨页口径调整，**不在本计划内执行**；Phase 1 合并后按下列顺序单独编写计划：
 

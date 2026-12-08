@@ -15,7 +15,7 @@ type BudgetLedger interface {
 	ReleaseModelTokens(context.Context, string, string, int64) error
 }
 
-func (s *Service) reserve(ctx context.Context, p *profileClient, inputBytes int) (func(int, int), error) {
+func (s *Service) reserve(ctx context.Context, p *profileClient, inputBytes int, maxOutputTokens int) (func(int, int), error) {
 	if p.profile.DailyTokenBudget == 0 {
 		return func(int, int) {}, nil
 	}
@@ -23,7 +23,7 @@ func (s *Service) reserve(ctx context.Context, p *profileClient, inputBytes int)
 		return nil, ErrBudgetExceeded
 	}
 	day := time.Now().UTC().Format("2006-01-02")
-	reserved := int64(inputBytes + p.profile.MaxOutputTokens + 8192)
+	reserved := int64(inputBytes + maxOutputTokens + 8192)
 	if err := s.ledger.ReserveModelTokens(ctx, p.profile.ID, day, reserved, p.profile.DailyTokenBudget); err != nil {
 		return nil, ErrBudgetExceeded
 	}

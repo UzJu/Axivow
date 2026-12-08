@@ -25,8 +25,13 @@ var (
 )
 
 // upstreamStatusError 保留模型服务的 HTTP 状态码，用于区分限流、鉴权失败和
-// 上游故障。错误文本与日志只包含状态码，不包含响应正文。
-type upstreamStatusError struct{ status int }
+// 上游故障。非 2xx 时读取有限正文片段，仅用于识别 IP 白名单与网页/WAF 响应；
+// 错误文本与日志只包含状态码，不包含响应正文。
+type upstreamStatusError struct {
+	status      int
+	detail      string
+	contentType string
+}
 
 func (e *upstreamStatusError) Error() string { return fmt.Sprintf("model_http_status_%d", e.status) }
 
@@ -34,6 +39,15 @@ func (e *upstreamStatusError) Unwrap() error { return ErrUnavailable }
 
 // HTTPStatus 返回上游状态码，供调用方写入执行详情。
 func (e *upstreamStatusError) HTTPStatus() int { return e.status }
+
+// upstreamBodyLimit bounds how much of a non-2xx response is inspected for
+// access-control error markers. The snippet never leaves this package.
+const upstreamBodyLimit = 2 << 10
+
+func newUpstreamStatusError(status int, body io.Reader, contentType string) *upstreamStatusError {
+	raw, _ := io.ReadAll(io.LimitReader(body, upstreamBodyLimit))
+	return &upstreamStatusError{status: status, detail: strings.ToLower(string(raw)), contentType: strings.ToLower(contentType)}
+}
 
 type profileClient struct {
 	profile  Profile
@@ -57,6 +71,9 @@ type ProviderView struct {
 	Protocol             string   `json:"protocol"`
 	BaseURL              string   `json:"base_url"`
 	CredentialConfigured bool     `json:"credential_configured"`
+	// CredentialUpdatedAt is the Secret file modification time. It is metadata
+	// only; the credential value itself is never readable through the API.
+	CredentialUpdatedAt *time.Time `json:"credential_updated_at,omitempty"`
 }
 type ConfigurationView struct {
 	ConfigurationHash   string         `json:"configuration_hash"`
@@ -111,6 +128,17 @@ func (s *Service) View() ConfigurationView {
 // Generate is the shared model invocation entry point for all server features. Callers enforce organization/data
 // authorization before supplying any content. No automatic retries/fallbacks.
 func (s *Service) Generate(ctx context.Context, profileID, system, input string) (Result, error) {
+	return s.generate(ctx, profileID, system, input, 0)
+}
+
+// GenerateLimited applies a per-call completion cap without changing the
+// shared profile. The synchronous judgment uses it to bound generation time;
+// maxOutputTokens <= 0 keeps the profile value.
+func (s *Service) GenerateLimited(ctx context.Context, profileID, system, input string, maxOutputTokens int) (Result, error) {
+	return s.generate(ctx, profileID, system, input, maxOutputTokens)
+}
+
+func (s *Service) generate(ctx context.Context, profileID, system, input string, maxOutputTokens int) (Result, error) {
 	if s == nil {
 		return Result{}, ErrNotConfigured
 	}
@@ -132,11 +160,15 @@ func (s *Service) Generate(ctx context.Context, profileID, system, input string)
 	}
 	ctx, cancel := context.WithTimeout(ctx, p.profile.Timeout())
 	defer cancel()
+	outputLimit := p.profile.MaxOutputTokens
+	if maxOutputTokens > 0 && maxOutputTokens < outputLimit {
+		outputLimit = maxOutputTokens
+	}
 	body := map[string]any{"model": p.profile.Model, "stream": false}
 	route := "/chat/completions"
 	if p.provider.Protocol == "anthropic" {
 		route = "/messages"
-		body["max_tokens"] = p.profile.MaxOutputTokens
+		body["max_tokens"] = outputLimit
 		body["system"] = system
 		body["messages"] = []map[string]string{{"role": "user", "content": input}}
 	} else {
@@ -144,10 +176,10 @@ func (s *Service) Generate(ctx context.Context, profileID, system, input string)
 		if field == "" {
 			field = "max_tokens"
 		}
-		body[field] = p.profile.MaxOutputTokens
+		body[field] = outputLimit
 		body["messages"] = []map[string]string{{"role": "system", "content": system}, {"role": "user", "content": input}}
 	}
-	settle, err := s.reserve(ctx, p, len(system)+len(input))
+	settle, err := s.reserve(ctx, p, len(system)+len(input), outputLimit)
 	if err != nil {
 		return Result{}, err
 	}
@@ -176,10 +208,18 @@ func (s *Service) Generate(ctx context.Context, profileID, system, input string)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return Result{}, &upstreamStatusError{status: resp.StatusCode}
+		return Result{}, newUpstreamStatusError(resp.StatusCode, resp.Body, resp.Header.Get("Content-Type"))
 	} // Never return provider bodies or credential-bearing errors.
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
-	if err != nil || len(raw) > 1<<20 {
+	if err != nil {
+		// A deadline or client cancellation during the body read is a timeout,
+		// not invalid model output; masking it hides the real failure class.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Result{}, ctxErr
+		}
+		return Result{}, ErrUnavailable
+	}
+	if len(raw) > 1<<20 {
 		return Result{}, ErrInvalidOutput
 	}
 	var wire struct {

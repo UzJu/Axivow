@@ -1,0 +1,69 @@
+# Axivow AI Security Gateway — Compose 部署配置（挂载到 /etc/axivow/gateway.yaml）。
+# 仅通过 --config 指定；严格 YAML 解析，未知字段会启动失败；禁止环境变量覆盖。
+#
+# 与 configs/gateway.yaml 的差异（本地/受控内网 Compose 组合专用）：
+#   - controlPlane.baseURL 指向 Compose 网络内的 http://api:8080，而不是
+#     https://backend.internal:8443（该主机名在 Compose 网络中不可达）。
+#   - listen.tls 默认关闭：8443 为明文监听，仅用于本机/受控内网联调。
+#     生产必须由外部 TLS 终止（反向代理/负载均衡），或取消注释 listen.tls
+#     并只读挂载证书目录（见 compose.gateway.yaml）。
+#   - 不配置 secrets.kekFile：网关数据面不持有 KEK，Provider 凭证与捕获正文
+#     的信封加密由 Backend 的 gateway.kek_file 完成。
+listen:
+  address: "0.0.0.0:8443"
+  # 生产 TLS：证书为 PEM 证书链，私钥为未加密 PEM（0600）；轮换后重启生效。
+  # tls:
+  #   certFile: /etc/axivow/tls/gateway.crt
+  #   keyFile: /etc/axivow/tls/gateway.key
+controlPlane:
+  baseURL: http://api:8080
+  tokenFile: /etc/axivow/secrets/gateway-control-token
+  bundlePublicKeyFile: /etc/axivow/secrets/bundle.pub
+  lkgFile: /var/lib/axivow/gateway/bundle.lkg
+  pollInterval: 15s
+  # Bundle 超过 expiresAt + maxStaleness 即视为不可用（failureMode.request=closed
+  # 时返回 503 policy_stale）。0 或省略按 10m 处理。
+  maxStaleness: 10m
+  # 仅用于升级兼容；默认 false，旧版无签名 LKG 会被拒绝加载。
+  allowUnsignedLKG: false
+secrets:
+  # 必须与 Backend policy_signing.key_file（deployments/docker/backend.yaml）
+  # 指向同一份文件：Backend 用它派生虚拟 Key 哈希，网关用它完成校验。
+  keyHMACFile: /etc/axivow/secrets/policy-signing-key.pem
+limits:
+  maxRequestBodyBytes: 33554432
+  maxInspectBodyBytes: 2097152
+  maxResponseBufferBytes: 4194304
+  maxStrictBufferBytes: 8388608
+  maxConcurrentStrict: 32
+  maxSSEEventBytes: 1048576
+  maxConcurrentRequests: 2000
+  serverReadTimeout: 30s
+  serverIdleTimeout: 120s
+  defaultKeyRpm: 600
+  defaultKeyTpm: 200000
+timeouts:
+  upstreamDial: 3s
+  upstreamTLSHandshake: 5s
+  upstreamResponseHeader: 120s
+  upstreamIdle: 120s
+failureMode:
+  request: closed
+  response: closed
+audit:
+  queueSize: 10000
+  batchSize: 500
+  flushInterval: 2s
+  # 把审计与请求记录上报 Backend（控制台「请求记录」展示真实流量）。
+  ingest: true
+  captureBodies: true
+  maxCaptureBytes: 1048576
+trace:
+  captureEnabled: false
+  contentRetentionDays: 7
+  captureSample: "20%"
+  rollupRetentionDays: 90
+  # 通过 Backend ingest API 上报 trace 与 DLP 发现（控制台「可观测」才能看到）。
+  # storage:
+  #   enabled: true
+  #   queueSize: 10000

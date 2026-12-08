@@ -1,8 +1,9 @@
-# syntax=docker/dockerfile:1
 # Axivow Web Console 镜像：Node 构建静态资源 → NGINX Unprivileged 提供。
 FROM node:26 AS build
 WORKDIR /src
-COPY frontend/package.json frontend/package-lock.json ./
+# .npmrc 必须一起复制：frontend/.npmrc 设置 legacy-peer-deps=true，
+# 缺少它时 npm 11 的严格 peer 解析会让 npm ci 直接失败。
+COPY frontend/package.json frontend/package-lock.json frontend/.npmrc ./
 RUN npm ci
 COPY frontend/ .
 RUN npm run build

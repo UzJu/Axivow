@@ -1,5 +1,7 @@
 # DeepSeek Harness 能力补齐：调研、分步实施提示词与测试方案
 
+> **追记（2026-12-05）**：提交 `bce2394` 已删除本地规则引擎、`agent/internal/integration/ruleexec`、`rulepack` 与评估回执机制。本计划中依赖这些路径的 S04/S05 等验收标准只作历史记录；DSH 当前同步门禁只执行 always-on 自保护联锁，以 `agent/README.md` 的当前状态段与 `docs/architecture/deepseek-harness-adapter-hooks.md` 为准。
+
 ## 0. 一句话命题
 
 在固定 Harness 版本、明确用户与 profile、保持事件身份和权限边界的条件下，补齐 DSH 从脚本安装、发现、规则评估、资产关联到页面证据的链路；每项能力只按实际取得的证据声明。

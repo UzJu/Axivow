@@ -1,5 +1,5 @@
 import { NodeIndexOutlined } from '@ant-design/icons';
-import { useModel, useParams } from '@umijs/max';
+import { useIntl, useModel, useParams } from '@umijs/max';
 import { Alert, Flex, Typography } from 'antd';
 import { PageHeading } from '@/components/SecurityPage';
 import SessionObservability from '@/components/SessionTrace/SessionObservability';
@@ -8,6 +8,7 @@ import SessionAiRisk from './ai-risk';
 import SessionMemoryCard from './memory';
 
 export default function SessionTracePage() {
+  const intl = useIntl();
   const { id } = useParams<{ id: string }>();
   const { initialState } = useModel('@@initialState');
   const permissions = initialState?.currentUser?.permissions ?? [];
@@ -16,13 +17,25 @@ export default function SessionTracePage() {
   const canTriage = permissions.includes('runtime:triage');
 
   if (!id) {
-    return <Alert type="warning" showIcon title="缺少会话 ID" />;
+    return (
+      <Alert
+        type="warning"
+        showIcon
+        title={intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.missingSessionId',
+          defaultMessage: '缺少会话 ID',
+        })}
+      />
+    );
   }
   return (
     <Flex vertical gap="middle">
       <PageHeading
         icon={<NodeIndexOutlined />}
-        title="会话详情"
+        title={intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.title',
+          defaultMessage: '会话详情',
+        })}
         meta={
           <Typography.Text code copyable>
             {id}

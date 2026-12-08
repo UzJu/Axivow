@@ -19,6 +19,8 @@
 - **复测**：4 条全部显示“已过期”；详情标签为“已过期”，展示“该请求已处理（已过期），不能再次审批”，审批按钮消失；接口 `all=4 / expired=4 / pending=0`，UI 选择“已过期”返回 4 行。
 - **证据**：[审批列表](screenshots/runtime-approvals.jpg)、[过期详情](screenshots/interaction-approval-expired.jpg)、[已过期筛选](screenshots/interaction-approvals-filter-expired.jpg)。
 
+> 注：本文为 2026-11-17 历史审查记录。文中引用的 `frontend/src/pages/approvals/service.ts`、`backend/internal/storage/postgres/approval.go` 等相关文件后续已调整/删除，审批中心与工具/数据授权也已于 2026-12-05 从产品移除；当前实现以代码为准。文中「32 个菜单页面」是当时的页面集合；此后菜单新增「AI BOM → Agent 发布」「系统管理 → 组织目录」「系统管理 → OpenAPI 密钥」，Agent 会话页也已改为全局会话浏览器，结论不覆盖这些新页面。
+
 ### P2（中）审批页 `useForm` 未连接 Form 的运行时告警
 
 - **现象**：打开审批中心 console 报 `Warning: Instance created by useForm is not connected to any Form element`；原因是决定表单与撤销表单只在抽屉/弹窗打开时渲染，而 `Form.useForm` 在页面加载即创建。
@@ -56,7 +58,7 @@
 
 ## 3. 页面级观察
 
-- 空态与权限提示完整：工具授权、委派、Gateway 请求/可观测/用量均给出明确空态与下一步入口。
+- 空态与权限提示完整：Gateway 请求/可观测/用量均给出明确空态与下一步入口。
 - 危险操作有二次确认：终端升级/卸载/撤销、用户禁用、策略发布均走 ModalForm 或确认弹窗，测试中未提交写操作。
 - 详情可返回：会话/终端/检测任务/策略/资产抽屉均可关闭或返回列表；告警详情提供“打开完整 Agent 会话”。
 - 数据口径基本自洽：统计卡与列表在本轮数据下吻合；仅审批过期状态存在上述 P1。

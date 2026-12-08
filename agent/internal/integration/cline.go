@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -61,16 +60,17 @@ func (*Cline) Paths(home, axivowStateDir string) InstallPaths {
 // phantom product card.
 func (c *Cline) Install(opts InstallOptions) error {
 	stateDir := clineStateDir(opts.Home, opts.ProductStatePath)
-	surfaces, reason := clinediscovery.InstallSurfaces(opts.Home)
+	surfaces, _ := clinediscovery.InstallSurfaces(opts.Home)
 	if len(surfaces) == 0 && !cline.HasRuntimeEvidence(stateDir) {
 		// 先确认是否真的存在旧版自有文件，再决定 skip 原因里是否声明已清理。
 		_, manifestErr := os.Stat(cline.ManifestPath(stateDir))
 		cleaned := manifestErr == nil
 		if err := cline.UninstallHooks(opts.Home, stateDir); err != nil {
-			return fmt.Errorf("清理未安装 Cline 的 Axivow Hook: %w", err)
+			return fmt.Errorf("remove Axivow hooks for uninstalled Cline: %w", err)
 		}
+		reason := "not installed (no VS Code extension, CLI, JetBrains plugin or Desktop install found)"
 		if cleaned {
-			reason = "未发现 Cline 安装：" + strings.TrimPrefix(reason, "未发现 ") + "（已清理 Axivow 自有 Hook）"
+			reason += "; removed Axivow-owned hooks"
 		}
 		c.setOutcome(InstallOutcome{Status: InstallStatusSkipped, Reason: reason})
 		return nil

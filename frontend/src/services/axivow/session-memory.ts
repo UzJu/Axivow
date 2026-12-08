@@ -1,4 +1,4 @@
-import { request } from '@umijs/max';
+import { getIntl, request } from '@umijs/max';
 import { mutationHeaders } from './mutations';
 
 /** 会话记忆状态由后端定义（ready / partial / degraded 等），未知值原样保留。 */
@@ -192,7 +192,12 @@ function normalizeSummary(value: unknown): SessionMemorySummary | undefined {
 export function normalizeSessionMemory(raw: unknown): SessionMemory {
   const record = asRecord(raw);
   if (!record) {
-    throw new Error('会话记忆响应格式无效');
+    throw new Error(
+      getIntl().formatMessage({
+        id: 'service.sessionMemory.invalidResponse',
+        defaultMessage: '会话记忆响应格式无效',
+      }),
+    );
   }
   const coverage = asRecord(record.coverage) ?? {};
   return {
@@ -256,7 +261,14 @@ export async function listSessionMemoryVersions(
     { method: 'GET' },
   );
   const record = asRecord(data);
-  if (!record) throw new Error('摘要版本响应格式无效');
+  if (!record) {
+    throw new Error(
+      getIntl().formatMessage({
+        id: 'service.sessionMemory.invalidVersionResponse',
+        defaultMessage: '摘要版本响应格式无效',
+      }),
+    );
+  }
   const items = Array.isArray(record.items)
     ? record.items
         .map(normalizeSummary)
@@ -280,7 +292,14 @@ export async function rebuildSessionMemory(
     },
   );
   const record = asRecord(data);
-  if (!record) throw new Error('摘要重建响应格式无效');
+  if (!record) {
+    throw new Error(
+      getIntl().formatMessage({
+        id: 'service.sessionMemory.invalidRebuildResponse',
+        defaultMessage: '摘要重建响应格式无效',
+      }),
+    );
+  }
   return {
     status: asText(record.status) ?? '',
     target_sequence: asCount(record.target_sequence) ?? 0,

@@ -1,3 +1,5 @@
+import { getIntl } from '@umijs/max';
+
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
 export type SeverityTone = 'danger' | 'warn' | 'info' | 'other';
 
@@ -20,10 +22,30 @@ const categorySeverity: Record<string, Severity> = {
 };
 
 export const severityLabel: Record<Severity, string> = {
-  critical: '严重',
-  high: '高',
-  medium: '中',
-  low: '低',
+  get critical() {
+    return getIntl().formatMessage({
+      id: 'utils.severity.critical',
+      defaultMessage: '严重',
+    });
+  },
+  get high() {
+    return getIntl().formatMessage({
+      id: 'utils.severity.high',
+      defaultMessage: '高',
+    });
+  },
+  get medium() {
+    return getIntl().formatMessage({
+      id: 'utils.severity.medium',
+      defaultMessage: '中',
+    });
+  },
+  get low() {
+    return getIntl().formatMessage({
+      id: 'utils.severity.low',
+      defaultMessage: '低',
+    });
+  },
 };
 
 const severityRank: Record<Severity, number> = {

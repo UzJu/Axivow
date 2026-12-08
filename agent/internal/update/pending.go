@@ -15,6 +15,10 @@ type Pending struct {
 	Version         string    `json:"version"`
 	PreviousVersion string    `json:"previous_version"`
 	CreatedAt       time.Time `json:"created_at"`
+	// FailureCode/FailureDetail 只在失败标记（.rolled-back）中出现：记录
+	// 就绪超时或版本不符导致回滚的稳定错误码与日志明细。
+	FailureCode   string `json:"failure_code,omitempty"`
+	FailureDetail string `json:"failure_detail,omitempty"`
 }
 
 // 待验证标记的消费结果状态。
@@ -38,6 +42,10 @@ type PendingResult struct {
 	RunningVersion string
 	// RestoredVersion 是回滚后恢复的版本，仅 RolledBack 时有意义。
 	RestoredVersion string
+	// FailureCode/FailureDetail 非空时表示这次回滚来自失败路径（就绪超时、
+	// 运行版本不符），调用方应上报 FAILED 而不是 ROLLED_BACK。
+	FailureCode   string
+	FailureDetail string
 }
 
 // ConsumePending 由 daemon 启动时调用：
@@ -52,7 +60,7 @@ func (i *Installer) ConsumePending(runningVersion string) (PendingResult, bool, 
 	}
 	p, err := readPending(i.pendingPath())
 	if errors.Is(err, os.ErrNotExist) {
-		path := i.ExePath + ".rolled-back"
+		path := i.rollbackMarkerPath()
 		rolled, err := readPending(path)
 		if errors.Is(err, os.ErrNotExist) {
 			return PendingResult{}, false, nil
@@ -67,7 +75,8 @@ func (i *Installer) ConsumePending(runningVersion string) (PendingResult, bool, 
 			Status: PendingStatusRolledBack, JobID: rolled.JobID,
 			Version: rolled.Version, PreviousVersion: rolled.PreviousVersion,
 			RunningVersion: runningVersion, RestoredVersion: runningVersion,
-			RecoveredAtStartup: true,
+			RecoveredAtStartup: true, FailureCode: rolled.FailureCode,
+			FailureDetail: rolled.FailureDetail,
 		}, true, nil
 	}
 	if err != nil {
@@ -92,6 +101,54 @@ func (i *Installer) ConsumePending(runningVersion string) (PendingResult, bool, 
 	}
 	res.Status = PendingStatusRolledBack
 	res.RestoredVersion = restored
+	// 运行版本与 pending 不一致说明新版本没有真正生效，按失败上报并留下
+	// 标记，避免进程在发送结果前退出导致控制面收不到结论。
+	res.FailureCode = "upgrade_failed"
+	res.FailureDetail = "重启后运行版本 " + strings.TrimSpace(runningVersion) +
+		" 与待验证版本 " + p.Version + " 不一致，已回滚到 " + restored
+	p.FailureCode = res.FailureCode
+	p.FailureDetail = res.FailureDetail
+	_ = writePending(i.rollbackMarkerPath(), *p)
+	return res, true, nil
+}
+
+// FailPending 用于就绪超时：恢复 .previous、删除 pending，并写入带失败码的
+// .rolled-back 标记，让下一次启动（旧版本）能上报失败。pending 不存在时返回
+// (zero, false, nil)；恢复失败返回 true 与错误。
+func (i *Installer) FailPending(code, detail string) (PendingResult, bool, error) {
+	if i.ExePath == "" {
+		return PendingResult{}, false, errors.New("未指定 ExePath")
+	}
+	p, err := readPending(i.pendingPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return PendingResult{}, false, nil
+	}
+	if err != nil {
+		return PendingResult{}, true, err
+	}
+	res := PendingResult{
+		JobID:           p.JobID,
+		Version:         p.Version,
+		PreviousVersion: p.PreviousVersion,
+		Status:          PendingStatusRolledBack,
+		FailureCode:     code,
+		FailureDetail:   detail,
+	}
+	restored := p.PreviousVersion
+	if err := i.restorePrevious(); err != nil {
+		return res, true, err
+	}
+	if restored == "" {
+		if v, ok := queryVersion(i.ExePath); ok {
+			restored = v
+		}
+	}
+	res.RestoredVersion = restored
+	p.FailureCode = code
+	p.FailureDetail = detail
+	if err := writePending(i.rollbackMarkerPath(), *p); err != nil {
+		return res, true, err
+	}
 	return res, true, nil
 }
 
@@ -132,12 +189,22 @@ func (i *Installer) IsPendingVersion(version string) bool {
 	return err == nil && normalizeVersion(p.Version) == normalizeVersion(version)
 }
 
+// HasPending reports whether a pending marker exists for any version.
+func (i *Installer) HasPending() bool {
+	_, err := os.Stat(i.pendingPath())
+	return err == nil
+}
+
 // HasStartupResult marks candidates and externally restored binaries before
-// transport starts. An offer received later belongs to the next process.
-func (i *Installer) HasStartupResult(version string) bool {
-	if i.IsPendingVersion(version) {
+// transport starts. It deliberately does not require the running version to
+// equal the pending version: a mismatched pending marker is exactly the
+// production state that ConsumePending must detect and roll back. Any pending
+// or rolled-back marker therefore returns true; an offer received later
+// belongs to the next process.
+func (i *Installer) HasStartupResult(string) bool {
+	if i.HasPending() {
 		return true
 	}
-	_, err := os.Stat(i.ExePath + ".rolled-back")
+	_, err := os.Stat(i.rollbackMarkerPath())
 	return err == nil
 }

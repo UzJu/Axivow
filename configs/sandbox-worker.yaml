@@ -1,0 +1,30 @@
+# Sandbox Worker：部署在预装 Docker 的专用 Linux 节点。
+# 默认 runc 是普通 Docker 容器；kata 需要 Kata Containers + /dev/kvm。
+listen: "0.0.0.0:9446"
+cert_file: "secrets/sandbox-worker.pem"
+key_file: "secrets/sandbox-worker-key.pem"
+client_ca_file: "secrets/sandbox-ca.pem"
+manager_url: "https://10.0.0.10:9445"
+advertise_url: "https://10.0.0.21:9446"
+worker_id: "sbx-worker-1"
+heartbeat_seconds: 15
+docker: "/usr/bin/docker"
+runtimes: ["runc"]
+max_sandboxes: 4
+concurrency: 2
+image: "registry.example/axivow/sandbox-eval@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+image_allowlist:
+  - "registry.example/axivow/sandbox-eval@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  - "registry.example/axivow/sandbox-session@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+workspace_root: "/var/lib/axivow/sandboxes"
+# 需要出站策略时启用：沙箱接入仅到达 Egress Gateway 的内部网络，
+# 代理地址固定为网关监听；默认空表示所有沙箱无网络。
+egress_network: ""
+egress_proxy: ""
+# Harness 需要模型 Profile 名称；真实 AI 判定必须在此或 models_file 中提供
+# Provider/Profile 与 secret_file，否则沙箱任务会因模型不可用记为 inconclusive。
+model_profile: "sandbox-eval"
+models_file: ""
+models: {}
+seccomp_profile: ""
+apparmor_profile: ""

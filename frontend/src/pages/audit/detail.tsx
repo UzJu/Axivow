@@ -1,3 +1,4 @@
+import { useIntl } from '@umijs/max';
 import { Descriptions, Drawer, Typography } from 'antd';
 import dayjs from 'dayjs';
 import { UserGlyph } from '@/components/AccessControl';
@@ -7,7 +8,7 @@ import {
   describeAction,
   describeResult,
   describeTarget,
-  outcomeMeta,
+  outcomeMetaOf,
   outcomeOf,
   shortId,
 } from './catalog';
@@ -19,26 +20,31 @@ type Props = {
 
 /** 单条审计记录的证据视图：动作、结果、目标、请求 ID 与脱敏变更摘要。 */
 export default function AuditDetail({ record, onClose }: Props) {
+  const intl = useIntl();
   const diff =
     record?.diff && Object.keys(record.diff).length > 0
       ? JSON.stringify(record.diff, null, 2)
       : '';
   const meta = record ? describeAction(record.action) : undefined;
   const outcome = record ? outcomeOf(record.result) : undefined;
+  const outcomeMeta = outcome ? outcomeMetaOf(outcome) : undefined;
 
   return (
     <Drawer
-      title="操作详情"
+      title={intl.formatMessage({
+        id: 'pages.audit.detailTitle',
+        defaultMessage: '操作详情',
+      })}
       open={Boolean(record)}
       onClose={onClose}
       size={480}
       className="access-drawer audit-drawer"
       destroyOnHidden
     >
-      {record && meta && outcome ? (
+      {record && meta && outcome && outcomeMeta ? (
         <div className="audit-detail">
           <div className="audit-detail__actor">
-            <UserGlyph seed={record.actor_id} size={36} />
+            <UserGlyph size={36} />
             <span className="access-identity-text">
               <strong>{actorLabel(record)}</strong>
               <small>
@@ -58,7 +64,10 @@ export default function AuditDetail({ record, onClose }: Props) {
             items={[
               {
                 key: 'action',
-                label: '动作',
+                label: intl.formatMessage({
+                  id: 'pages.audit.fieldAction',
+                  defaultMessage: '动作',
+                }),
                 children: (
                   <span className="audit-detail__action">
                     <span aria-hidden="true">{meta.icon}</span>
@@ -69,33 +78,59 @@ export default function AuditDetail({ record, onClose }: Props) {
               },
               {
                 key: 'outcome',
-                label: '结果',
+                label: intl.formatMessage({
+                  id: 'pages.audit.fieldOutcome',
+                  defaultMessage: '结果',
+                }),
                 children: (
-                  <span className={`audit-outcome is-${outcomeMeta[outcome].tone}`}>
+                  <span className={`audit-outcome is-${outcomeMeta.tone}`}>
                     <i aria-hidden="true" />
-                    {outcomeMeta[outcome].label}
+                    {outcomeMeta.label}
                     <small>{describeResult(record.result)}</small>
                   </span>
                 ),
               },
               {
                 key: 'target',
-                label: '目标',
+                label: intl.formatMessage({
+                  id: 'pages.audit.fieldTarget',
+                  defaultMessage: '目标',
+                }),
                 children: record.target_id
                   ? `${describeTarget(record.target_type)} · ${record.target_id}`
                   : describeTarget(record.target_type),
               },
               {
                 key: 'time',
-                label: '时间',
-                children: dayjs(record.created_at).format('YYYY-MM-DD HH:mm:ss'),
+                label: intl.formatMessage({
+                  id: 'pages.audit.fieldTime',
+                  defaultMessage: '时间',
+                }),
+                children: dayjs(record.created_at).format(
+                  'YYYY-MM-DD HH:mm:ss',
+                ),
               },
               {
                 key: 'request',
-                label: '请求 ID',
+                label: intl.formatMessage({
+                  id: 'pages.audit.fieldRequestId',
+                  defaultMessage: '请求 ID',
+                }),
                 children: record.request_id ? (
                   <Typography.Text
-                    copyable={{ text: record.request_id, tooltips: ['复制请求 ID', '已复制'] }}
+                    copyable={{
+                      text: record.request_id,
+                      tooltips: [
+                        intl.formatMessage({
+                          id: 'pages.audit.copyRequestId',
+                          defaultMessage: '复制请求 ID',
+                        }),
+                        intl.formatMessage({
+                          id: 'pages.audit.copied',
+                          defaultMessage: '已复制',
+                        }),
+                      ],
+                    }}
                     className="access-mono"
                   >
                     {record.request_id}
@@ -108,8 +143,22 @@ export default function AuditDetail({ record, onClose }: Props) {
           />
 
           <section className="audit-detail__diff">
-            <h3>变更摘要</h3>
-            {diff ? <pre>{diff}</pre> : <p>该操作没有记录变更摘要。</p>}
+            <h3>
+              {intl.formatMessage({
+                id: 'pages.audit.diffTitle',
+                defaultMessage: '变更摘要',
+              })}
+            </h3>
+            {diff ? (
+              <pre>{diff}</pre>
+            ) : (
+              <p>
+                {intl.formatMessage({
+                  id: 'pages.audit.noDiff',
+                  defaultMessage: '该操作没有记录变更摘要。',
+                })}
+              </p>
+            )}
           </section>
         </div>
       ) : null}

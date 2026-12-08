@@ -8,11 +8,16 @@ import (
 // Run 执行完整注册：用一次性注册码换取 Agent Bearer 令牌并保存身份材料。
 // code 只经 HTTP header 传递一次，绝不写入文件、日志或命令参数。
 func Run(ctx context.Context, backendURL, code, agentVersion, hostname, identityDir string) (Identity, error) {
+	installationID, err := EnsureEnrollmentID(identityDir)
+	if err != nil {
+		return Identity{}, err
+	}
 	identity, err := Enroll(ctx, NewHTTPClient(), backendURL, code, EnrollRequest{
-		OS:           runtime.GOOS,
-		Architecture: runtime.GOARCH,
-		AgentVersion: agentVersion,
-		Hostname:     hostname,
+		OS:             runtime.GOOS,
+		Architecture:   runtime.GOARCH,
+		AgentVersion:   agentVersion,
+		Hostname:       hostname,
+		InstallationID: installationID,
 	})
 	if err != nil {
 		return Identity{}, err

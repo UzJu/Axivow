@@ -14,8 +14,23 @@ import (
 func withServiceCommand(t *testing.T, fn func(string, ...string) error) {
 	t.Helper()
 	previous := runServiceCommand
+	previousOutput := runServiceCommandOutput
 	runServiceCommand = fn
-	t.Cleanup(func() { runServiceCommand = previous })
+	// 默认视为作业已加载且在运行；需要断言未运行的分支用 withServiceCommandOutput 覆盖。
+	runServiceCommandOutput = func(string, ...string) ([]byte, error) {
+		return []byte("state = running\n"), nil
+	}
+	t.Cleanup(func() {
+		runServiceCommand = previous
+		runServiceCommandOutput = previousOutput
+	})
+}
+
+func withServiceCommandOutput(t *testing.T, fn func(string, ...string) ([]byte, error)) {
+	t.Helper()
+	previous := runServiceCommandOutput
+	runServiceCommandOutput = fn
+	t.Cleanup(func() { runServiceCommandOutput = previous })
 }
 
 func TestDarwinRemoveServiceMissingPlistIsNotInstalled(t *testing.T) {

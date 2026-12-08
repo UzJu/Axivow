@@ -4,6 +4,7 @@ import {
   FileProtectOutlined,
   ReloadOutlined,
 } from '@ant-design/icons';
+import { useIntl } from '@umijs/max';
 import {
   Alert,
   App as AntApp,
@@ -40,15 +41,36 @@ import './style.less';
 const jobStatusMeta: Record<
   string,
   {
-    label: string;
+    id: string;
+    defaultMessage: string;
     tone: 'success' | 'warning' | 'error' | 'processing' | 'default';
   }
 > = {
-  pending: { label: '排队中', tone: 'default' },
-  retry: { label: '等待重试', tone: 'warning' },
-  running: { label: '生成中', tone: 'processing' },
-  completed: { label: '已完成', tone: 'success' },
-  failed: { label: '失败', tone: 'error' },
+  pending: {
+    id: 'pages.audit.jobPending',
+    defaultMessage: '排队中',
+    tone: 'default',
+  },
+  retry: {
+    id: 'pages.audit.jobRetry',
+    defaultMessage: '等待重试',
+    tone: 'warning',
+  },
+  running: {
+    id: 'pages.audit.jobRunning',
+    defaultMessage: '生成中',
+    tone: 'processing',
+  },
+  completed: {
+    id: 'pages.audit.jobCompleted',
+    defaultMessage: '已完成',
+    tone: 'success',
+  },
+  failed: {
+    id: 'pages.audit.jobFailed',
+    defaultMessage: '失败',
+    tone: 'error',
+  },
 };
 
 const isActive = (job: AuditExportJob) =>
@@ -65,6 +87,7 @@ export default function AuditExportJobsPanel({
   canExport: boolean;
   filter: AuditExportRequest;
 }) {
+  const intl = useIntl();
   const { message } = AntApp.useApp();
   const [form] = Form.useForm<{ from_seq?: number; to_seq?: number }>();
   const [jobs, setJobs] = useState<AuditExportJob[]>([]);
@@ -107,7 +130,12 @@ export default function AuditExportJobsPanel({
       });
       setJobs((prev) => [job, ...prev.filter((item) => item.id !== job.id)]);
       form.resetFields();
-      message.success('异步导出任务已创建');
+      message.success(
+        intl.formatMessage({
+          id: 'pages.audit.exportJobCreated',
+          defaultMessage: '异步导出任务已创建',
+        }),
+      );
     } catch {
       // 全局请求错误已提示。
     } finally {
@@ -120,7 +148,12 @@ export default function AuditExportJobsPanel({
     if (!id) return;
     setTrackError('');
     if (jobs.some((job) => job.id === id)) {
-      message.info('该任务已在列表中');
+      message.info(
+        intl.formatMessage({
+          id: 'pages.audit.exportJobAlreadyListed',
+          defaultMessage: '该任务已在列表中',
+        }),
+      );
       return;
     }
     setTracking(true);
@@ -128,7 +161,15 @@ export default function AuditExportJobsPanel({
       const job = await getAuditExportJob(id);
       setJobs((prev) => [job, ...prev.filter((item) => item.id !== job.id)]);
     } catch (err) {
-      setTrackError(messageOf(err, '导出任务读取失败，请确认任务 ID'));
+      setTrackError(
+        messageOf(
+          err,
+          intl.formatMessage({
+            id: 'pages.audit.exportJobLoadFailed',
+            defaultMessage: '导出任务读取失败，请确认任务 ID',
+          }),
+        ),
+      );
     } finally {
       setTracking(false);
     }
@@ -143,28 +184,72 @@ export default function AuditExportJobsPanel({
       const suffix = kind === 'signature' ? '.jsonl.sig' : '.jsonl';
       downloadBlob(blob, `axivow-audit-${job.id.slice(0, 8)}${suffix}`);
       message.success(
-        kind === 'signature' ? '签名已开始下载' : '导出文件已开始下载',
+        kind === 'signature'
+          ? intl.formatMessage({
+              id: 'pages.audit.signatureDownloadStarted',
+              defaultMessage: '签名已开始下载',
+            })
+          : intl.formatMessage({
+              id: 'pages.audit.exportDownloadStarted',
+              defaultMessage: '导出文件已开始下载',
+            }),
       );
     } catch (err) {
-      message.error(messageOf(err, '导出文件下载失败'));
+      message.error(
+        messageOf(
+          err,
+          intl.formatMessage({
+            id: 'pages.audit.exportDownloadFailed',
+            defaultMessage: '导出文件下载失败',
+          }),
+        ),
+      );
     } finally {
       setDownloading(undefined);
     }
   };
 
   const filterSummary = [
-    filter.action ? `动作 ${filter.action}` : '',
-    filter.target_type ? `目标 ${filter.target_type}` : '',
-    filter.outcome ? `结果 ${filter.outcome}` : '',
-    filter.since ? `自 ${dayjs(filter.since).format('MM-DD HH:mm')}` : '',
-    filter.until ? `至 ${dayjs(filter.until).format('MM-DD HH:mm')}` : '',
+    filter.action
+      ? intl.formatMessage(
+          { id: 'pages.audit.filterAction', defaultMessage: '动作 {action}' },
+          { action: filter.action },
+        )
+      : '',
+    filter.target_type
+      ? intl.formatMessage(
+          { id: 'pages.audit.filterTarget', defaultMessage: '目标 {target}' },
+          { target: filter.target_type },
+        )
+      : '',
+    filter.outcome
+      ? intl.formatMessage(
+          { id: 'pages.audit.filterOutcome', defaultMessage: '结果 {outcome}' },
+          { outcome: filter.outcome },
+        )
+      : '',
+    filter.since
+      ? intl.formatMessage(
+          { id: 'pages.audit.filterSince', defaultMessage: '自 {time}' },
+          { time: dayjs(filter.since).format('MM-DD HH:mm') },
+        )
+      : '',
+    filter.until
+      ? intl.formatMessage(
+          { id: 'pages.audit.filterUntil', defaultMessage: '至 {time}' },
+          { time: dayjs(filter.until).format('MM-DD HH:mm') },
+        )
+      : '',
   ]
     .filter(Boolean)
     .join(' · ');
 
   const columns: ColumnsType<AuditExportJob> = [
     {
-      title: '任务 ID',
+      title: intl.formatMessage({
+        id: 'pages.audit.jobId',
+        defaultMessage: '任务 ID',
+      }),
       dataIndex: 'id',
       key: 'id',
       width: 150,
@@ -175,18 +260,24 @@ export default function AuditExportJobsPanel({
       ),
     },
     {
-      title: '状态',
+      title: intl.formatMessage({
+        id: 'pages.audit.jobStatus',
+        defaultMessage: '状态',
+      }),
       key: 'status',
       width: 140,
       render: (_, job) => {
-        const meta = jobStatusMeta[job.status] ?? {
-          label: job.status,
-          tone: 'default' as const,
-        };
+        const def = jobStatusMeta[job.status];
+        const label = def
+          ? intl.formatMessage({
+              id: def.id,
+              defaultMessage: def.defaultMessage,
+            })
+          : job.status;
         return (
           <Tooltip title={job.error || undefined}>
             <span className="audit-job-status">
-              <StatusTag status={meta.tone} label={meta.label} />
+              <StatusTag status={def?.tone ?? 'default'} label={label} />
               {job.error ? (
                 <div className="audit-job-error">{job.error}</div>
               ) : null}
@@ -196,7 +287,10 @@ export default function AuditExportJobsPanel({
       },
     },
     {
-      title: '记录数',
+      title: intl.formatMessage({
+        id: 'pages.audit.jobRecordCount',
+        defaultMessage: '记录数',
+      }),
       dataIndex: 'record_count',
       key: 'record_count',
       width: 100,
@@ -207,27 +301,47 @@ export default function AuditExportJobsPanel({
       ),
     },
     {
-      title: '产物 SHA-256',
+      title: intl.formatMessage({
+        id: 'pages.audit.jobArtifactHash',
+        defaultMessage: '产物 SHA-256',
+      }),
       key: 'sha256',
       width: 160,
       render: (_, job) => <HashText value={job.artifact_sha256} />,
     },
     {
-      title: '创建时间',
+      title: intl.formatMessage({
+        id: 'pages.audit.jobCreatedAt',
+        defaultMessage: '创建时间',
+      }),
       dataIndex: 'created_at',
       key: 'created_at',
       width: 175,
       render: (value: string) => <TimeText value={value} />,
     },
     {
-      title: '完成时间',
+      title: intl.formatMessage({
+        id: 'pages.audit.jobCompletedAt',
+        defaultMessage: '完成时间',
+      }),
       dataIndex: 'completed_at',
       key: 'completed_at',
       width: 175,
-      render: (value?: string) => <TimeText value={value} empty="未完成" />,
+      render: (value?: string) => (
+        <TimeText
+          value={value}
+          empty={intl.formatMessage({
+            id: 'pages.audit.jobIncomplete',
+            defaultMessage: '未完成',
+          })}
+        />
+      ),
     },
     {
-      title: '操作',
+      title: intl.formatMessage({
+        id: 'pages.audit.colActions',
+        defaultMessage: '操作',
+      }),
       key: 'actions',
       width: 210,
       render: (_, job) => (
@@ -245,7 +359,10 @@ export default function AuditExportJobsPanel({
                 );
               }}
             >
-              刷新
+              {intl.formatMessage({
+                id: 'pages.audit.refresh',
+                defaultMessage: '刷新',
+              })}
             </Button>
           ) : null}
           {job.status === 'completed' && job.download_url ? (
@@ -267,7 +384,10 @@ export default function AuditExportJobsPanel({
               loading={downloading === `${job.id}:signature`}
               onClick={() => void download(job, 'signature')}
             >
-              签名
+              {intl.formatMessage({
+                id: 'pages.audit.jobSignature',
+                defaultMessage: '签名',
+              })}
             </Button>
           ) : null}
           {!isActive(job) && job.status !== 'completed' ? (
@@ -279,30 +399,66 @@ export default function AuditExportJobsPanel({
   ];
 
   return (
-    <section className="audit-panel" aria-label="异步导出任务">
+    <section
+      className="audit-panel"
+      aria-label={intl.formatMessage({
+        id: 'pages.audit.exportJobPanelAria',
+        defaultMessage: '异步导出任务',
+      })}
+    >
       <div className="audit-panel__head">
         <div className="audit-panel__title">
           <CloudDownloadOutlined />
-          <strong>异步导出</strong>
+          <strong>
+            {intl.formatMessage({
+              id: 'pages.audit.exportJobsTitle',
+              defaultMessage: '异步导出',
+            })}
+          </strong>
           <span className="audit-panel__hint">
-            由 Worker 生成 JSONL、计算 SHA-256
-            并写入分离签名；超过同步上限时使用。
+            {intl.formatMessage({
+              id: 'pages.audit.exportJobsHint',
+              defaultMessage:
+                '由 Worker 生成 JSONL、计算 SHA-256 并写入分离签名；超过同步上限时使用。',
+            })}
           </span>
         </div>
         <Input.Search
           allowClear
-          placeholder="输入任务 ID 载入"
-          enterButton="载入"
+          placeholder={intl.formatMessage({
+            id: 'pages.audit.trackJobPlaceholder',
+            defaultMessage: '输入任务 ID 载入',
+          })}
+          enterButton={intl.formatMessage({
+            id: 'pages.audit.trackJobButton',
+            defaultMessage: '载入',
+          })}
           loading={tracking}
           onSearch={(value) => void track(value)}
           style={{ width: 280 }}
-          aria-label="按任务 ID 载入导出任务"
+          aria-label={intl.formatMessage({
+            id: 'pages.audit.trackJobAria',
+            defaultMessage: '按任务 ID 载入导出任务',
+          })}
         />
       </div>
 
       <div className="audit-export-filter">
         <span className="audit-panel__hint">
-          当前筛选：{filterSummary || '全部账本事件'}
+          {intl.formatMessage(
+            {
+              id: 'pages.audit.exportFilter',
+              defaultMessage: '当前筛选：{filter}',
+            },
+            {
+              filter:
+                filterSummary ||
+                intl.formatMessage({
+                  id: 'pages.audit.exportFilterAll',
+                  defaultMessage: '全部账本事件',
+                }),
+            },
+          )}
         </span>
         {canExport ? (
           <Form
@@ -311,17 +467,29 @@ export default function AuditExportJobsPanel({
             onFinish={create}
             className="audit-job-form"
           >
-            <Form.Item label="起始 seq" name="from_seq">
+            <Form.Item
+              label={intl.formatMessage({
+                id: 'pages.audit.fromSeq',
+                defaultMessage: '起始 seq',
+              })}
+              name="from_seq"
+            >
               <InputNumber
                 min={1}
                 precision={0}
                 controls={false}
-                placeholder="不限"
+                placeholder={intl.formatMessage({
+                  id: 'pages.audit.unlimited',
+                  defaultMessage: '不限',
+                })}
                 style={{ width: 110 }}
               />
             </Form.Item>
             <Form.Item
-              label="结束 seq"
+              label={intl.formatMessage({
+                id: 'pages.audit.toSeq',
+                defaultMessage: '结束 seq',
+              })}
               name="to_seq"
               dependencies={['from_seq']}
               rules={[
@@ -332,7 +500,12 @@ export default function AuditExportJobsPanel({
                       | undefined;
                     if (value && from && value < from) {
                       return Promise.reject(
-                        new Error('结束 seq 不能小于起始 seq'),
+                        new Error(
+                          intl.formatMessage({
+                            id: 'pages.audit.seqOrderInvalid',
+                            defaultMessage: '结束 seq 不能小于起始 seq',
+                          }),
+                        ),
                       );
                     }
                     return Promise.resolve();
@@ -344,7 +517,10 @@ export default function AuditExportJobsPanel({
                 min={1}
                 precision={0}
                 controls={false}
-                placeholder="不限"
+                placeholder={intl.formatMessage({
+                  id: 'pages.audit.unlimited',
+                  defaultMessage: '不限',
+                })}
                 style={{ width: 110 }}
               />
             </Form.Item>
@@ -355,13 +531,19 @@ export default function AuditExportJobsPanel({
                 icon={<CloudDownloadOutlined />}
                 loading={creating}
               >
-                创建异步导出
+                {intl.formatMessage({
+                  id: 'pages.audit.createExportJob',
+                  defaultMessage: '创建异步导出',
+                })}
               </Button>
             </Form.Item>
           </Form>
         ) : (
           <span className="audit-panel__hint">
-            需要 audit:export 权限才能创建任务。
+            {intl.formatMessage({
+              id: 'pages.audit.exportPermissionHint',
+              defaultMessage: '需要 audit:export 权限才能创建任务。',
+            })}
           </span>
         )}
       </div>
@@ -370,7 +552,10 @@ export default function AuditExportJobsPanel({
         <Alert
           type="error"
           showIcon
-          title="任务载入失败"
+          title={intl.formatMessage({
+            id: 'pages.audit.trackJobFailed',
+            defaultMessage: '任务载入失败',
+          })}
           description={trackError}
           closable={{ onClose: () => setTrackError('') }}
           style={{ marginBottom: 12 }}
@@ -391,8 +576,11 @@ export default function AuditExportJobsPanel({
               image={Empty.PRESENTED_IMAGE_SIMPLE}
               description={
                 <span>
-                  本次会话还没有创建或载入异步导出任务。接口不提供任务列表，
-                  刷新页面后需按任务 ID 重新载入。
+                  {intl.formatMessage({
+                    id: 'pages.audit.exportJobsEmpty',
+                    defaultMessage:
+                      '本次会话还没有创建或载入异步导出任务。接口不提供任务列表，刷新页面后需按任务 ID 重新载入。',
+                  })}
                 </span>
               }
             />

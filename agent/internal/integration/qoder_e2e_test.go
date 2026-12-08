@@ -102,8 +102,13 @@ func TestQoderHandleHookEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(data, []byte("sk-abcdefghijklmnopqrstuvwxyz")) {
-		t.Fatalf("spool 泄漏密钥")
+	// 产品默认会在 _axivow_dlp.detections[].original 保存命中原文样本，供授权
+	// 查看；字段与 raw 正文必须完全脱敏。检查泄漏前先去掉该元数据。
+	if bytes.Contains(spoolWithoutDLPSamples(t, data), []byte("sk-abcdefghijklmnopqrstuvwxyz")) {
+		t.Fatalf("spool 正文泄漏密钥")
+	}
+	if !bytes.Contains(data, []byte("[已脱敏:secret.api_key]")) {
+		t.Fatalf("spool 未见脱敏占位符")
 	}
 	var sawObserved, sawDecision bool
 	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
@@ -130,4 +135,30 @@ func TestQoderHandleHookEndToEnd(t *testing.T) {
 	if sawDecision {
 		t.Fatal("本地规则已移除，不应产生策略决定事件")
 	}
+}
+
+// spoolWithoutDLPSamples 删除每行 fields._axivow_dlp 后重新编码，用于断言
+// 字段与 raw 正文没有未脱敏内容；命中原文样本本身按产品默认保留在该元数据中。
+func spoolWithoutDLPSamples(t *testing.T, data []byte) []byte {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("spool 行不是有效 JSON: %v", err)
+		}
+		if fields, ok := record["fields"].(map[string]any); ok {
+			delete(fields, "_axivow_dlp")
+		}
+		encoded, err := json.Marshal(record)
+		if err != nil {
+			t.Fatalf("重新编码 spool 行失败: %v", err)
+		}
+		out = append(out, string(encoded))
+	}
+	return []byte(strings.Join(out, "\n"))
 }

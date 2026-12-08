@@ -274,7 +274,6 @@ func auditListFilterFromMap(values map[string]any) (audit.ListFilter, error) {
 	filter.TargetID = stringField("target_id")
 	filter.RequestID = stringField("request_id")
 	filter.CommandID = stringField("command_id")
-	filter.ApprovalID = stringField("approval_id")
 	filter.ChainID = stringField("chain_id")
 	filter.Outcome = stringField("outcome")
 	intField := func(key string) (int64, error) {

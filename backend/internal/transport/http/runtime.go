@@ -38,7 +38,7 @@ func (s *server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	// The title is a prompt excerpt; callers without runtime:read_sensitive
 	// already lose the prompt itself, so they must not receive it via titles.
-	if identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive) {
+	if p.hasPermission(identity.PermRuntimeReadSensitive) {
 		sessions = s.attachSessionTitles(r.Context(), p.User.OrganizationID, sessions)
 	}
 	writeList(w, sessions, next)
@@ -59,7 +59,7 @@ func (s *server) handleSessionTree(w http.ResponseWriter, r *http.Request) {
 	}
 	// Same projection boundary as the session list: titles are prompt excerpts
 	// and stay behind runtime:read_sensitive.
-	if identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive) {
+	if p.hasPermission(identity.PermRuntimeReadSensitive) {
 		tree = s.attachSessionTreeTitles(r.Context(), p.User.OrganizationID, tree)
 	}
 	writeJSON(w, http.StatusOK, tree)
@@ -93,7 +93,7 @@ func (s *server) handleGetSessionTrace(w http.ResponseWriter, r *http.Request) {
 	}
 	// Event bodies and tool payloads are sensitive. Users without
 	// runtime:read_sensitive only receive structural fields.
-	sensitive := identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive)
+	sensitive := p.hasPermission(identity.PermRuntimeReadSensitive)
 	events = runtime.ProjectEvents(events, sensitive)
 	if decisions == nil {
 		decisions = []runtime.Decision{}
@@ -165,7 +165,7 @@ func (s *server) handleGetSessionEvent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询事件失败")
 		return
 	}
-	sensitive := identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive)
+	sensitive := p.hasPermission(identity.PermRuntimeReadSensitive)
 	projected := runtime.ProjectEvents([]runtime.StoredEvent{event}, sensitive)
 	writeJSON(w, http.StatusOK, projected[0])
 }
@@ -188,7 +188,7 @@ func (s *server) handleSessionStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "stream_unsupported", "当前服务不支持流式响应")
 		return
 	}
-	sensitive := identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive)
+	sensitive := p.hasPermission(identity.PermRuntimeReadSensitive)
 
 	// 游标优先级固定：浏览器重连的 Last-Event-ID > 显式 cursor > 旧 after/seq。
 	// 游标只表示“看到哪一条”；组织边界来自认证主体，token 里的 Session 必须
@@ -338,10 +338,8 @@ type killSwitchRequest struct {
 }
 
 type killSwitchBatchResponse struct {
-	Batch           runtime.ActionBatch  `json:"batch"`
-	Actions         []runtime.Action     `json:"actions"`
-	ApprovalRequest *approvalRequestJSON `json:"approval_request,omitempty"`
-	PendingApproval bool                 `json:"pending_approval"`
+	Batch   runtime.ActionBatch `json:"batch"`
+	Actions []runtime.Action    `json:"actions"`
 }
 
 func isBatchKillTarget(targetType string) bool {
@@ -353,7 +351,7 @@ func isBatchKillTarget(targetType string) bool {
 	}
 }
 
-// handleIssueKillSwitch 走 ActionService 的目标解析/授权/审批链路。单目标
+// handleIssueKillSwitch 走 ActionService 的目标解析/授权链路。单目标
 // （endpoint/session/agent）返回一个 action；组目标展开为批次与逐端点子
 // action。权限与审计保持既有 actions:issue / action.kill_switch 语义。
 func (s *server) handleIssueKillSwitch(w http.ResponseWriter, r *http.Request) {
@@ -405,13 +403,8 @@ func (s *server) handleIssueKillSwitch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out := killSwitchBatchResponse{
-			Batch:           result.Batch,
-			Actions:         result.Actions,
-			PendingApproval: result.PendingApproval,
-		}
-		if result.ApprovalRequest != nil {
-			request := approvalRequestResponse(*result.ApprovalRequest)
-			out.ApprovalRequest = &request
+			Batch:   result.Batch,
+			Actions: result.Actions,
 		}
 		writeJSON(w, http.StatusAccepted, out)
 		s.recordAudit(r, "action.kill_switch", req.TargetType, req.TargetID, "requested", nil)
@@ -422,8 +415,7 @@ func (s *server) handleIssueKillSwitch(w http.ResponseWriter, r *http.Request) {
 		s.writeActionError(w, r, err)
 		return
 	}
-	// Single-target responses keep the frozen Action schema shape; the linked
-	// approval request is visible through approval_request_id.
+	// Single-target responses keep the frozen Action schema shape.
 	writeJSON(w, http.StatusAccepted, result.Action)
 	s.recordAudit(r, "action.kill_switch", req.TargetType, req.TargetID, "requested", nil)
 }

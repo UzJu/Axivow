@@ -1,29 +1,72 @@
-import { ProFormText, ProTable, ModalForm } from '@ant-design/pro-components';
-import { Link } from '@umijs/max';
-import type { ProColumns } from '@ant-design/pro-components';
-import { useRef } from 'react';
-import type { ActionType } from '@ant-design/pro-components';
+import type { ActionType, ProColumns } from '@ant-design/pro-components';
+import { ModalForm, ProFormText, ProTable } from '@ant-design/pro-components';
+import { Link, useIntl } from '@umijs/max';
 import { Button, Tag } from 'antd';
-import { createPolicy, listPolicies } from '@/services/ant-design-pro/api';
+import { useRef } from 'react';
 import type { Policy } from '@/services/ant-design-pro/api';
+import { createPolicy, listPolicies } from '@/services/ant-design-pro/api';
 
 export default function PoliciesPage() {
+  const intl = useIntl();
   const actionRef = useRef<ActionType>(undefined);
 
   const columns: ProColumns<Policy>[] = [
     {
-      title: '名称',
+      title: intl.formatMessage({
+        id: 'pages.policies.name',
+        defaultMessage: '名称',
+      }),
       dataIndex: 'name',
-      render: (_, r) => <Link to={`/governance/policies/${r.id}`}>{r.name}</Link>,
+      render: (_, r) => (
+        <Link to={`/governance/policies/${r.id}`}>{r.name}</Link>
+      ),
     },
-    { title: '模式', dataIndex: 'mode', render: (_, r) => <Tag color={r.mode === 'block' ? 'red' : 'blue'}>{r.mode === 'block' ? 'Block' : 'Observe'}</Tag> },
-    { title: '状态', dataIndex: 'status', render: (_, r) => <Tag>{r.status}</Tag> },
-    { title: '当前版本', dataIndex: 'current_revision', search: false },
+    {
+      title: intl.formatMessage({
+        id: 'pages.policies.mode',
+        defaultMessage: '模式',
+      }),
+      dataIndex: 'mode',
+      render: (_, r) => (
+        <Tag color={r.mode === 'block' ? 'red' : 'blue'}>
+          {intl.formatMessage(
+            r.mode === 'block'
+              ? {
+                  id: 'pages.policies.modeBlock',
+                  defaultMessage: '拦截',
+                }
+              : {
+                  id: 'pages.policies.modeObserve',
+                  defaultMessage: '观察',
+                },
+          )}
+        </Tag>
+      ),
+    },
+    {
+      title: intl.formatMessage({
+        id: 'pages.policies.status',
+        defaultMessage: '状态',
+      }),
+      dataIndex: 'status',
+      render: (_, r) => <Tag>{r.status}</Tag>,
+    },
+    {
+      title: intl.formatMessage({
+        id: 'pages.policies.currentRevision',
+        defaultMessage: '当前版本',
+      }),
+      dataIndex: 'current_revision',
+      search: false,
+    },
   ];
 
   return (
     <ProTable<Policy>
-      headerTitle="策略 Observe/Block"
+      headerTitle={intl.formatMessage({
+        id: 'pages.policies.headerTitle',
+        defaultMessage: '策略观察/拦截',
+      })}
       actionRef={actionRef}
       rowKey="id"
       search={false}
@@ -36,15 +79,32 @@ export default function PoliciesPage() {
       toolBarRender={() => [
         <ModalForm
           key="create"
-          title="新建策略"
-          trigger={<Button type="primary">新建策略</Button>}
+          title={intl.formatMessage({
+            id: 'pages.policies.createTitle',
+            defaultMessage: '新建策略',
+          })}
+          trigger={
+            <Button type="primary">
+              {intl.formatMessage({
+                id: 'pages.policies.createTitle',
+                defaultMessage: '新建策略',
+              })}
+            </Button>
+          }
           onFinish={async (values) => {
             await createPolicy((values as { name: string }).name);
             actionRef.current?.reload();
             return true;
           }}
         >
-          <ProFormText name="name" label="策略名称" rules={[{ required: true }]} />
+          <ProFormText
+            name="name"
+            label={intl.formatMessage({
+              id: 'pages.policies.nameLabel',
+              defaultMessage: '策略名称',
+            })}
+            rules={[{ required: true }]}
+          />
         </ModalForm>,
       ]}
     />

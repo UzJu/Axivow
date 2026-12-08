@@ -1,19 +1,42 @@
 import type { Settings as LayoutSettings } from '@ant-design/pro-components';
 import type { RequestConfig, RunTimeLayoutConfig } from '@umijs/max';
 import { history, Link } from '@umijs/max';
-import { App as AntApp } from 'antd';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import { LangDropdown } from '@/components/RightContent';
+import ThemeToggle from '@/components/ThemeToggle';
 import UserMenu from '@/components/UserMenu';
+import { resolveLocale } from '@/locale';
 import type { CurrentUser } from '@/services/ant-design-pro/api';
 import { getCsrfToken, outLogin } from '@/services/ant-design-pro/api';
 import { fetchCurrentUser } from '@/services/axivow/identity';
+import { ThemeRoot, useThemeMode } from '@/theme';
 import { errorConfig } from './requestErrorConfig';
 
 dayjs.extend(relativeTime);
 
 const loginPath = '/user/login';
 const changePasswordPath = '/user/force-change-password';
+
+/**
+ * Umi locale 运行时配置：getLocale 优先于 baseNavigator 的原始匹配，
+ * 避免 en-GB、zh-TW 等变体因 locale 键不存在而回退到错误语言。
+ */
+export const locale = {
+  getLocale() {
+    if (typeof window === 'undefined') return 'zh-CN';
+    let stored: string | null = null;
+    try {
+      stored = window.localStorage?.getItem('umi_locale') ?? null;
+    } catch {
+      // localStorage 被禁用时按浏览器语言判定。
+    }
+    return resolveLocale(
+      typeof navigator === 'undefined' ? undefined : navigator.language,
+      stored,
+    );
+  },
+};
 
 /**
  * @see https://umijs.org/docs/api/runtime-config#getinitialstate
@@ -35,7 +58,10 @@ export async function getInitialState(): Promise<{
     return undefined;
   };
   const { location } = history;
-  if (![loginPath, changePasswordPath].includes(location.pathname)) {
+  // 反向代理对目录路由补斜杠（/user/login/），精确比较会误判为普通页面并触发
+  // /auth/me 401 跳转链，导致登录页反复重定向、登录后不跳转。
+  const pathname = location.pathname.replace(/\/+$/, '') || '/';
+  if (![loginPath, changePasswordPath].includes(pathname)) {
     const currentUser = await fetchUserInfo();
     return { fetchUserInfo, currentUser };
   }
@@ -47,6 +73,7 @@ export const layout: RunTimeLayoutConfig = ({
   setInitialState,
 }) => {
   const currentUser = initialState?.currentUser;
+  const { mode } = useThemeMode();
 
   const handleLogout = async () => {
     try {
@@ -72,10 +99,14 @@ export const layout: RunTimeLayoutConfig = ({
     title: 'Axivow',
     logo: '/logo-mark.webp',
     layout: 'side',
-    menu: { locale: false },
+    navTheme: mode === 'dark' ? 'realDark' : 'light',
+    menu: { locale: true },
     menuItemRender: (item, dom) =>
       item.path ? <Link to={item.path}>{dom}</Link> : dom,
-    actionsRender: () => [],
+    actionsRender: () => [
+      <LangDropdown key="lang" />,
+      <ThemeToggle key="theme" />,
+    ],
     avatarProps: {
       title: currentUser?.display_name || currentUser?.username,
       render: () => (
@@ -123,8 +154,8 @@ export const request: RequestConfig = {
   ...errorConfig,
 };
 
-// rootContainer 提供 antd App 上下文，使 message/modal/notification 的
-// 动态主题与静态调用在登录页等所有页面生效。
+// rootContainer 提供主题算法与 antd App 上下文，使 message/modal/notification
+// 的动态主题与静态调用在登录页等所有页面生效。
 export function rootContainer(container: React.ReactNode) {
-  return <AntApp>{container}</AntApp>;
+  return <ThemeRoot>{container}</ThemeRoot>;
 }

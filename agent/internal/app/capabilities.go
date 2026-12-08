@@ -22,21 +22,34 @@ import (
 // the other products' capabilities.
 const capabilityProbeTimeout = 4 * time.Second
 
-// aggregateCapabilities collects every registered adapter's capability report
-// plus the Agent core's own action capabilities. Each adapter entry keeps its
-// product ID and that adapter's Descriptor().Version, so one product's
+// aggregateCapabilities is the single-home form of the capability report. It
+// keeps existing callers (and tests) on one home while multi-user installs use
+// aggregateCapabilitiesForHomes.
+func (a *App) aggregateCapabilities(home string) []*agentv1.AgentCapability {
+	return a.aggregateCapabilitiesForHomes([]string{home})
+}
+
+// aggregateCapabilitiesForHomes collects every registered adapter's capability
+// report plus the Agent core's own action capabilities. Each adapter entry keeps
+// its product ID and that adapter's Descriptor().Version, so one product's
 // capability never masks another's. Core actions are attributed to a stable
 // Agent identity (coreCapabilityProductID) instead of any AI product, because
 // uninstall/scan/upgrade/Skill disposition are endpoint features that exist
 // regardless of which products are installed. Adapters that need deployment
 // settings (for example Hermes integrations.hermes.enabled) receive them
 // through the optional CapabilitiesWithSettings seam.
-func (a *App) aggregateCapabilities(home string) []*agentv1.AgentCapability {
+//
+// A machine service runs as root/SYSTEM and may enumerate several user homes;
+// probing only the first would report one user's integration as the endpoint's
+// capability. Per-adapter results are therefore probed per home and merged to
+// the worst state, with a reason that only counts homes (never names them).
+func (a *App) aggregateCapabilitiesForHomes(homes []string) []*agentv1.AgentCapability {
 	settings := integration.HookSettings{
 		Enabled:        a.config.Integrations.Hermes.Enabled,
 		TimeoutSeconds: a.config.Integrations.Hermes.HookTimeoutSeconds,
 		FailClosed:     a.config.Integrations.Hermes.FailClosed,
 	}
+	fallbackHome := a.capabilityHome()
 	// Probe products in parallel so the bounded budget applies to the whole
 	// report instead of accumulating per product.
 	adapters := a.adapterList()
@@ -46,7 +59,7 @@ func (a *App) aggregateCapabilities(home string) []*agentv1.AgentCapability {
 		wg.Add(1)
 		go func(i int, agentAdapter integration.Adapter) {
 			defer wg.Done()
-			results[i] = probeCapabilities(agentAdapter, home, settings)
+			results[i] = probeAdapterForHomes(agentAdapter, homes, fallbackHome, settings)
 		}(i, agentAdapter)
 	}
 	wg.Wait()
@@ -60,6 +73,125 @@ func (a *App) aggregateCapabilities(home string) []*agentv1.AgentCapability {
 	return out
 }
 
+// probeAdapterForHomes picks the homes one adapter is probed on. A
+// PresenceChecker adapter is only probed on homes where the product exists, so
+// an employee who never installed it cannot downgrade the endpoint and no
+// product config is created for them; when no home reports presence it is still
+// probed once on the fallback home to keep the "not installed" report. Adapters
+// without presence evidence are probed on a single home (the only one, else
+// the fallback), avoiding repeated OS probes for every user.
+func probeAdapterForHomes(agentAdapter integration.Adapter, homes []string, fallbackHome string, settings integration.HookSettings) []adapter.Capability {
+	presence, hasPresence := agentAdapter.(integration.PresenceChecker)
+	if !hasPresence {
+		if len(homes) == 1 {
+			return probeCapabilities(agentAdapter, homes[0], settings)
+		}
+		return probeCapabilities(agentAdapter, fallbackHome, settings)
+	}
+	present := make([]string, 0, len(homes))
+	for _, home := range homes {
+		if presence.Present(home) {
+			present = append(present, home)
+		}
+	}
+	if len(present) == 0 {
+		return probeCapabilities(agentAdapter, fallbackHome, settings)
+	}
+	return probeCapabilitiesForHomes(agentAdapter, present, settings)
+}
+
+// probeCapabilitiesForHomes probes one adapter on each home in parallel and
+// merges the per-home reports. The per-probe timeout applies to each home, but
+// homes run concurrently so the report budget does not grow with user count.
+func probeCapabilitiesForHomes(agentAdapter integration.Adapter, homes []string, settings integration.HookSettings) []adapter.Capability {
+	if len(homes) == 1 {
+		return probeCapabilities(agentAdapter, homes[0], settings)
+	}
+	perHome := make([][]adapter.Capability, len(homes))
+	var wg sync.WaitGroup
+	for i, home := range homes {
+		wg.Add(1)
+		go func(i int, home string) {
+			defer wg.Done()
+			perHome[i] = probeCapabilities(agentAdapter, home, settings)
+		}(i, home)
+	}
+	wg.Wait()
+	return mergeHomeCapabilities(perHome)
+}
+
+// capabilityMergeKey groups the same capability reported for different homes.
+// Actions participate because the same name/surface with different actions is a
+// different capability, not an installation difference.
+func capabilityMergeKey(capability adapter.Capability) string {
+	return capability.Name + "\x00" + capability.Surface + "\x00" + strings.Join(capability.Actions, ",")
+}
+
+// capabilityStateRank orders states from best to worst so merged entries always
+// carry the worst observed state: unsupported > unknown > pending_review >
+// supported.
+func capabilityStateRank(state adapter.CapabilityState) int {
+	switch state {
+	case adapter.CapabilityUnsupported:
+		return 3
+	case adapter.CapabilityUnknown:
+		return 2
+	case adapter.CapabilityPendingReview:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// mergeHomeCapabilities merges one adapter's per-home capability reports. For
+// each capability key the worst state wins and keeps that entry's fields
+// (Reason/ProductVersion/NativeSince), because the worst observation is the
+// honest description of the endpoint. When every participating home reports
+// supported the original entry is kept as-is; otherwise the reason counts
+// homes only ("N/M 个已检测用户已安装") and never contains a home path or user
+// name.
+func mergeHomeCapabilities(perHome [][]adapter.Capability) []adapter.Capability {
+	type mergedCapability struct {
+		entry     adapter.Capability
+		homes     int
+		supported int
+	}
+	order := make([]string, 0, len(perHome)*4)
+	byKey := make(map[string]*mergedCapability)
+	for _, caps := range perHome {
+		for _, capability := range caps {
+			key := capabilityMergeKey(capability)
+			current, ok := byKey[key]
+			if !ok {
+				merged := &mergedCapability{entry: capability, homes: 1}
+				if capability.State == adapter.CapabilitySupported {
+					merged.supported = 1
+				}
+				byKey[key] = merged
+				order = append(order, key)
+				continue
+			}
+			current.homes++
+			if capability.State == adapter.CapabilitySupported {
+				current.supported++
+			}
+			if capabilityStateRank(capability.State) > capabilityStateRank(current.entry.State) {
+				current.entry = capability
+			}
+		}
+	}
+	out := make([]adapter.Capability, 0, len(order))
+	for _, key := range order {
+		merged := byKey[key]
+		entry := merged.entry
+		if merged.supported < merged.homes {
+			entry.Reason = fmt.Sprintf("%d/%d 个已检测用户已安装", merged.supported, merged.homes)
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 const (
 	// coreCapabilityProductID attributes Agent-core capabilities. It is not an
 	// AI product adapter ID, so a core entry can never be mistaken for (or
@@ -69,6 +201,14 @@ const (
 	coreCapabilitySurface = "agent"
 	// coreProbeSurface matches the surface existing adapters use for OS probes.
 	coreProbeSurface = "os-probe"
+	// coreCapabilityUpgradeOfferV2 is the negotiated payload-version capability:
+	// the Control Plane signs v2 offer payloads only when the endpoint reports it.
+	coreCapabilityUpgradeOfferV2 = "agent:upgrade_offer_v2"
+	// coreCapabilityUpgradeOfferV3 additionally binds the payload to the local
+	// enrollment installation/endpoint IDs. It is only reported when both IDs
+	// are available locally, because the Agent must be able to recompute the
+	// payload before the Control Plane may sign v3.
+	coreCapabilityUpgradeOfferV3 = "agent:upgrade_offer_v3"
 )
 
 // coreCapabilityFacts is the runtime evidence behind the core capability
@@ -87,6 +227,10 @@ type coreCapabilityFacts struct {
 	// EndpointConfigured reports whether backend.endpoint is set, which the
 	// upgrade installer needs to download a signed artifact.
 	EndpointConfigured bool
+	// UpgradeBindingAvailable reports whether the local enrollment identity
+	// exposes both installation and endpoint IDs, which v3 offer verification
+	// needs to recompute the signed payload.
+	UpgradeBindingAvailable bool
 }
 
 // coreCapabilities returns the Agent core's own capability entries for the
@@ -95,10 +239,11 @@ type coreCapabilityFacts struct {
 // uses, so the reported matrix and local execution cannot diverge.
 func (a *App) coreCapabilities() []adapter.Capability {
 	facts := coreCapabilityFacts{
-		AgentVersion:       a.version,
-		ScanReady:          a.scanNow != nil,
-		SkillRoots:         len(a.discoveryHomes()) > 0,
-		EndpointConfigured: strings.TrimSpace(a.config.Backend.Endpoint) != "",
+		AgentVersion:            a.version,
+		ScanReady:               a.scanNow != nil,
+		SkillRoots:              len(a.discoveryHomes()) > 0,
+		EndpointConfigured:      strings.TrimSpace(a.config.Backend.Endpoint) != "",
+		UpgradeBindingAvailable: a.upgradeEndpointID() != "",
 	}
 	caps := make([]adapter.Capability, 0, 7)
 	for _, probe := range platform.CapabilitiesForOS(goruntime.GOOS) {
@@ -189,6 +334,34 @@ func coreActionCapabilities(goos string, facts coreCapabilityFacts) []adapter.Ca
 	}
 	caps = append(caps, upgrade)
 
+	offerV2 := base(coreCapabilityUpgradeOfferV2)
+	switch upgrade.State {
+	case adapter.CapabilitySupported:
+		offerV2.State = adapter.CapabilitySupported
+		offerV2.Reason = fmt.Sprintf("平台 %s：可校验 axivow-upgrade-v2 签名载荷（min_source_version/rollout_id/rollback），同时兼容 v1 载荷", goos)
+	default:
+		// v2 能力只对可执行的升级通道有意义；升级本身不可用时不得单独上报 supported。
+		offerV2.State = upgrade.State
+		offerV2.Reason = "升级通道不可用：" + upgrade.Reason
+	}
+	caps = append(caps, offerV2)
+
+	offerV3 := base(coreCapabilityUpgradeOfferV3)
+	switch {
+	case upgrade.State != adapter.CapabilitySupported:
+		offerV3.State = upgrade.State
+		offerV3.Reason = "升级通道不可用：" + upgrade.Reason
+	case !facts.UpgradeBindingAvailable:
+		// 没有本地 endpoint_id 就无法重算 v3 载荷；此时声明 supported 会让
+		// 控制面签发本机无法验证的 offer。保持 unknown，继续使用 v2。
+		offerV3.State = adapter.CapabilityUnknown
+		offerV3.Reason = "本地身份缺少 endpoint_id，无法重算 v3 载荷；升级继续使用 v2"
+	default:
+		offerV3.State = adapter.CapabilitySupported
+		offerV3.Reason = fmt.Sprintf("平台 %s：可校验 axivow-upgrade-v3 载荷（绑定 installation_id/endpoint_id），同时兼容 v1/v2", goos)
+	}
+	caps = append(caps, offerV3)
+
 	return caps
 }
 
@@ -272,7 +445,7 @@ func (a *App) reportCapabilities(client *transport.Client) {
 	if client == nil {
 		return
 	}
-	caps := a.aggregateCapabilities(a.capabilityHome())
+	caps := a.aggregateCapabilitiesForHomes(a.capabilityHomes())
 	sig := capabilityFingerprint(caps)
 	a.capMu.Lock()
 	changed := sig != a.capSig

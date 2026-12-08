@@ -48,6 +48,8 @@ type SessionResult struct {
 	OutputTokens      int       `json:"output_tokens"`
 	LatencyMS         int64     `json:"latency_ms"`
 	ModelName         string    `json:"model_name,omitempty"`
+	ModelProfile      string    `json:"model_profile,omitempty"`
+	PromptVersion     string    `json:"prompt_version,omitempty"`
 	ContextHash       string    `json:"context_hash,omitempty"`
 	Dropped           int       `json:"dropped_evidence_or_findings"`
 	// PersistenceSkipped states why findings/graph/state were not written for
@@ -59,6 +61,18 @@ type SessionResult struct {
 // AnalyzeSession runs detection over the supplied stored events. The caller
 // owns event loading and authorization.
 func (e *Engine) AnalyzeSession(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string) (SessionResult, error) {
+	return e.analyzeSession(ctx, orgID, sessionID, currentEventID, events, trigger, false)
+}
+
+// AnalyzeSessionSync runs the compact synchronous pass: the same fact, graph,
+// flow and risk-gate path, but one bounded model call with no findings, graph
+// or state persistence. State and full evidence remain owned by the
+// asynchronous deep pass.
+func (e *Engine) AnalyzeSessionSync(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string) (SessionResult, error) {
+	return e.analyzeSession(ctx, orgID, sessionID, currentEventID, events, trigger, true)
+}
+
+func (e *Engine) analyzeSession(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string, sync bool) (SessionResult, error) {
 	if e.Analyzer == nil {
 		return SessionResult{}, errors.New("analyzer_missing")
 	}
@@ -102,6 +116,7 @@ func (e *Engine) AnalyzeSession(ctx context.Context, orgID, sessionID, currentEv
 		pass = PassDeep
 	}
 	analyzer := *e.Analyzer
+	analyzer.Sync = sync
 	analyzer.Embedder = e.Embedder
 	analysis, err := analyzer.Analyze(ctx, orgID, sessionID, currentEventID, pass, facts, e.Plan, reasons)
 	result.Pass = pass
@@ -110,6 +125,8 @@ func (e *Engine) AnalyzeSession(ctx context.Context, orgID, sessionID, currentEv
 	result.OutputTokens = analysis.OutputTokens
 	result.LatencyMS = analysis.LatencyMS
 	result.ModelName = analysis.ModelName
+	result.ModelProfile = analyzer.Config.ProfileID
+	result.PromptVersion = ActivePromptVersion(sync)
 	result.ContextHash = analysis.ContextHash
 	result.Dropped = analysis.Dropped
 	result.Analyzed = true
@@ -132,7 +149,9 @@ func (e *Engine) AnalyzeSession(ctx context.Context, orgID, sessionID, currentEv
 			e.Logger.Warn("读取既有检测结论失败", "session", sessionID, "error", loadErr)
 		}
 	}
-	e.verifySignals(ctx, sessionID, facts, flows, analysis.Findings, e.Plan)
+	if !sync {
+		e.verifySignals(ctx, sessionID, facts, flows, analysis.Findings, e.Plan)
+	}
 	now := e.now()
 	for i := range analysis.Findings {
 		finding := analysis.Findings[i]

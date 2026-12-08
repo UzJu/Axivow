@@ -150,7 +150,7 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 		for _, path := range evidence {
 			a := newAgentAsset(scope, "claude:"+probe.Surface+":"+path)
 			a.SourcePath = path
-			a.Metadata = map[string]any{"surface": probe.Surface, "install_path": path, "canonical_install_path": path, "identity_source": "adapter-install-discovery"}
+			metadata := map[string]any{"surface": probe.Surface, "install_path": path, "canonical_install_path": path, "identity_source": "adapter-install-discovery"}
 			if probe.Surface == "vs-code" {
 				var manifest struct{ Publisher, Name, Version string }
 				data, err := fsread.ReadFileLimit(filepath.Join(path, "package.json"), 128<<10)
@@ -158,13 +158,28 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 					complete = false
 					continue
 				}
-				a.Metadata["identity_source"] = "claude-vscode-manifest"
+				metadata["identity_source"] = "claude-vscode-manifest"
 				if a.ProductVersion = runtime.VersionText(manifest.Version); a.ProductVersion != "" {
-					a.Metadata["version_source"] = "claude-vscode-manifest"
+					metadata["version_source"] = "claude-vscode-manifest"
 				}
 			} else if len(evidence) == 1 {
 				a = preserveSurfaceKey(a, scope, probe.Surface)
 			}
+			if probe.Surface == "desktop" {
+				// ProductVersion 必须是 Desktop 内置 Claude Code 引擎版本；
+				// app bundle 的 Info.plist 只是桌面应用版本，单独记录。
+				if appVersion, appSource := adapterclaudecode.DesktopVersionFromPath(path); appVersion != "" {
+					metadata["app_version"] = appVersion
+					metadata["app_version_source"] = appSource
+				}
+				if runtimeVersion, _ := adapterclaudecode.DesktopRuntimeVersion(opts.Home); runtimeVersion != "" {
+					a.ProductVersion = runtimeVersion
+					metadata["version_source"] = "runtime_dir"
+				} else {
+					metadata["version_unparsed"] = true
+				}
+			}
+			a.Metadata = metadata
 			assets = append(assets, a)
 		}
 	}
@@ -215,13 +230,8 @@ func parseVersionOutput(out string) string {
 func defaultSurfaceProbes(home string) []surfaceProbe {
 	return []surfaceProbe{
 		{
-			Surface: "desktop",
-			Patterns: []string{
-				"/Applications/Claude.app",
-				filepath.Join(home, "Applications", "Claude.app"),
-				filepath.Join(home, "AppData", "Local", "Programs", "Claude"),
-				filepath.Join(home, ".local", "share", "applications", "claude.desktop"),
-			},
+			Surface:  "desktop",
+			Patterns: adapterclaudecode.DesktopAppCandidates(home),
 		},
 		{
 			Surface: "vs-code",

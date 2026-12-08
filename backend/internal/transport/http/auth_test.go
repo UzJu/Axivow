@@ -32,7 +32,7 @@ func newTestServer(t *testing.T) (http.Handler, *postgres.Store, postgres.Config
 	if err := db.PingContext(ctx); err != nil {
 		t.Skipf("跳过：PostgreSQL 测试库不可用: %v", err)
 	}
-	if _, err := db.ExecContext(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
+	if _, err := db.ExecContext(ctx, `DROP SCHEMA IF EXISTS sandbox CASCADE; DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
 		t.Fatalf("重置测试库: %v", err)
 	}
 	db.Close()

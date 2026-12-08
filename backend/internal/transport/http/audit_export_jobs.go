@@ -46,7 +46,6 @@ func auditExportFilter(req auditExportRequest) (audit.ListFilter, error) {
 		TargetID:   strings.TrimSpace(req.TargetID),
 		RequestID:  strings.TrimSpace(req.RequestID),
 		CommandID:  strings.TrimSpace(req.CommandID),
-		ApprovalID: strings.TrimSpace(req.ApprovalID),
 		ChainID:    strings.TrimSpace(req.ChainID),
 		Outcome:    strings.TrimSpace(req.Outcome),
 		FromSeq:    req.FromSeq,

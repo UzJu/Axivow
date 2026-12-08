@@ -1,6 +1,6 @@
 // Package inventory 的 Skill 上传：把确定性归档经 HTTPS 上传到 Backend 的
-// PUT /api/v1/agent/skill-contents/{sha256}，带 Bearer 令牌、Idempotency-Key、
-// 声明长度。后端从归档重建文件清单。
+// PUT /api/v1/agent/skill-contents/{sha256}，带 Bearer 令牌、Idempotency-Key
+// 和声明长度。文件清单由 Backend 从归档中重建，不走请求头。
 package inventory
 
 import (
@@ -63,6 +63,7 @@ func UploadSkillWithOptions(ctx context.Context, client *http.Client, baseURL, a
 		delay = defaultUploadBackoff
 	}
 	endpoint := strings.TrimRight(baseURL, "/") + "/api/v1/agent/skill-contents/" + archive.SHA256
+
 	var lastErr error
 	for attempt := 1; attempt <= attempts; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, bytes.NewReader(archive.Archive))

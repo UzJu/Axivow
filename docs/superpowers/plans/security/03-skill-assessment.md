@@ -1,5 +1,7 @@
 # C：Skill 静态、语义检测与准入
 
+> **状态注记（2026-12-05）**：本文提出的 `detector_runs`、`skill_manifests`、`admission_decisions` 数据表未按方案落地。当前实现使用 `assessment_runs` + `policy_revision` + `sandbox_tasks`，检测能力已实现但数据模型不同；当前状态以 `backend/README.md` 的当前状态段为准，实现语义与约束见 `backend/CLAUDE.md` 的「Skill 沙箱与自动评估」。
+
 ## C0. 复用与改造
 
 复用 `backend/internal/assessment/{assessment,archive,static}.go`、`jobs/assessment_worker.go`、`storage/postgres/assessment.go` 以及现有 `/assessments`、finding API。现有 RunState 已包括 AI/沙箱状态，不再另建平行评估系统。当前单次 execute 改造成可恢复的分阶段编排。

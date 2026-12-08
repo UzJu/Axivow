@@ -31,6 +31,23 @@ func TestMergeCapabilitiesKeepsOtherProducts(t *testing.T) {
 	}
 }
 
+// 能力探测超时的占位条目没有 surface；同一产品恢复上报后必须被丢弃，
+// 不能与真实能力并存导致控制台同时看到 unknown 与 supported。
+func TestMergeCapabilitiesDropsTimeoutPlaceholder(t *testing.T) {
+	existing := []inventory.Capability{
+		{AgentProduct: "openclaw", Surface: "", Capability: "openclaw.version", State: "unknown"},
+		{AgentProduct: "openclaw", Surface: "gateway", Capability: "hook:observe:llm_output", State: "unsupported"},
+	}
+	incoming := []inventory.Capability{
+		{AgentProduct: "openclaw", Surface: "unknown", Capability: "openclaw.version", State: "supported"},
+		{AgentProduct: "openclaw", Surface: "gateway", Capability: "hook:observe:llm_output", State: "supported"},
+	}
+	got := mergeCapabilities(existing, incoming)
+	if !reflect.DeepEqual(got, incoming) {
+		t.Fatalf("mergeCapabilities = %+v，期望只保留新报告 %+v", got, incoming)
+	}
+}
+
 func TestMergeCapabilitiesLegacyReportReplacesEverything(t *testing.T) {
 	existing := []inventory.Capability{
 		{AgentProduct: "claude-code", Surface: "cli", Capability: "hook:PreToolUse", State: "supported"},

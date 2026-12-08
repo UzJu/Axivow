@@ -158,6 +158,135 @@ func TestProjectModsToolEventsAreNotMissing(t *testing.T) {
 	}
 }
 
+// TestProjectDedupesHookAndModsToolStart 确认同一次工具调用的 Mods tool.call
+// 与 Hook PreToolUse/PostToolUse 折叠成一个工具项：只有 Hook 家族有结果事件，
+// 各自成项会让 Mods 观测永远显示“结果未观测”。
+func TestProjectDedupesHookAndModsToolStart(t *testing.T) {
+	cases := []struct {
+		name      string
+		sensitive bool
+	}{
+		{name: "sensitive", sensitive: true},
+		{name: "non-sensitive", sensitive: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mods := conversationEvent("m1", 2, "ModsToolCall",
+				map[string]any{"tool": "Read", "mods_event": "tool.call"}, nil)
+			mods.NativeToolID = "call_1"
+			events := []runtime.StoredEvent{
+				conversationEvent("u1", 1, "UserPromptSubmit", map[string]any{"prompt": "run", "prompt_id": "p1"}, nil),
+				mods,
+				conversationEvent("h1", 3, "PreToolUse", map[string]any{
+					"tool_name": "Read", "tool_use_id": "call_1",
+					"tool_input": map[string]any{"file_path": "/tmp/a"},
+				}, nil),
+				conversationEvent("h2", 4, "PostToolUse", map[string]any{
+					"tool_name": "Read", "tool_use_id": "call_1",
+					"tool_response": map[string]any{"stdout": "ok"},
+				}, nil),
+			}
+			result := projectTest(events, tc.sensitive, DefaultTurnLimit)
+			tools := findItems(result, KindToolCall)
+			if len(tools) != 1 {
+				t.Fatalf("tool items = %d, want 1: %+v", len(tools), tools)
+			}
+			if tools[0].Tool.Status != ToolOK {
+				t.Fatalf("status = %q, want %q", tools[0].Tool.Status, ToolOK)
+			}
+			if tc.sensitive && tools[0].Tool.InputSummary == "" {
+				t.Fatalf("Hook tool_input must survive the merge: %+v", tools[0].Tool)
+			}
+			// The merged item keeps every source event for the event chain.
+			for _, id := range []string{"m1", "h1", "h2"} {
+				found := false
+				for _, eventID := range tools[0].EventIDs {
+					if eventID == id {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("event %s missing from %+v", id, tools[0].EventIDs)
+				}
+			}
+			if tools[0].Attrs["native_event_name"] != nil {
+				t.Fatalf("merged item must not claim the Mods event as primary: %+v", tools[0].Attrs)
+			}
+		})
+	}
+}
+
+// TestProjectDedupesIdlessModsToolStart 覆盖改动前落库的事件：Mods 事件没有
+// 原生工具 ID，只能按同名且分属不同事件族折叠，并采用 Hook 一侧的 ID 供结果
+// 精确配对。
+func TestProjectDedupesIdlessModsToolStart(t *testing.T) {
+	events := []runtime.StoredEvent{
+		conversationEvent("m1", 1, "ModsToolCall",
+			map[string]any{"tool": "PowerShell", "mods_event": "tool.call"}, nil),
+		conversationEvent("h1", 2, "PreToolUse", map[string]any{
+			"tool_name": "PowerShell", "tool_use_id": "call_2",
+			"tool_input": map[string]any{"command": "Get-ChildItem"},
+		}, nil),
+		conversationEvent("h2", 3, "PostToolUse", map[string]any{
+			"tool_name": "PowerShell", "tool_use_id": "call_2",
+			"tool_response": map[string]any{"stdout": "ok"},
+		}, nil),
+	}
+	result := projectTest(events, true, DefaultTurnLimit)
+	tools := findItems(result, KindToolCall)
+	if len(tools) != 1 || tools[0].Tool.Status != ToolOK {
+		t.Fatalf("id-less Mods start must fold into the Hook call: %+v", tools)
+	}
+	if tools[0].Attrs["tool_use_id"] != "call_2" {
+		t.Fatalf("merged item should adopt the Hook native id: %+v", tools[0].Attrs)
+	}
+}
+
+// TestProjectKeepsSameNameToolsWithDifferentIDs 确认同名但原生 ID 不同的两个
+// 调用不会被错误折叠，否则会隐藏一次真实工具调用。
+func TestProjectKeepsSameNameToolsWithDifferentIDs(t *testing.T) {
+	mods := conversationEvent("m1", 1, "ModsToolCall",
+		map[string]any{"tool": "Read", "mods_event": "tool.call"}, nil)
+	mods.NativeToolID = "call_a"
+	events := []runtime.StoredEvent{
+		mods,
+		conversationEvent("h1", 2, "PreToolUse", map[string]any{
+			"tool_name": "Read", "tool_use_id": "call_b",
+		}, nil),
+		conversationEvent("h2", 3, "PostToolUse", map[string]any{
+			"tool_name": "Read", "tool_use_id": "call_b",
+			"tool_response": map[string]any{"stdout": "ok"},
+		}, nil),
+	}
+	result := projectTest(events, true, DefaultTurnLimit)
+	if tools := findItems(result, KindToolCall); len(tools) != 2 {
+		t.Fatalf("different native ids must stay separate: %+v", tools)
+	}
+}
+
+// TestProjectFoldsModsFragmentAfterHookResult 覆盖 Mods 事件晚于结果到达的
+// 顺序：按已闭合记录的原生 ID 合并，不新增未配对工具项。
+func TestProjectFoldsModsFragmentAfterHookResult(t *testing.T) {
+	mods := conversationEvent("m1", 3, "ModsToolCall",
+		map[string]any{"tool": "Read", "mods_event": "tool.call"}, nil)
+	mods.NativeToolID = "call_3"
+	events := []runtime.StoredEvent{
+		conversationEvent("h1", 1, "PreToolUse", map[string]any{
+			"tool_name": "Read", "tool_use_id": "call_3",
+		}, nil),
+		conversationEvent("h2", 2, "PostToolUse", map[string]any{
+			"tool_name": "Read", "tool_use_id": "call_3",
+			"tool_response": map[string]any{"stdout": "ok"},
+		}, nil),
+		mods,
+	}
+	result := projectTest(events, true, DefaultTurnLimit)
+	tools := findItems(result, KindToolCall)
+	if len(tools) != 1 || tools[0].Tool.Status != ToolOK {
+		t.Fatalf("late Mods fragment must fold into the closed call: %+v", tools)
+	}
+}
+
 func TestProjectKeepsUserTurnsSeparatedByModsBoundaries(t *testing.T) {
 	events := []runtime.StoredEvent{
 		conversationEvent("u1", 1, "UserPromptSubmit", map[string]any{"prompt": "one", "prompt_id": "p1"}, nil),

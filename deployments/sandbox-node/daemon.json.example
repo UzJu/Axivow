@@ -1,0 +1,12 @@
+{
+  "runtimes": {
+    "kata": {
+      "path": "/opt/kata/bin/kata-runtime"
+    }
+  },
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "50m",
+    "max-file": "3"
+  }
+}

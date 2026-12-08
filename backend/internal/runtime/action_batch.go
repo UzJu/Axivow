@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/authorization"
 )
 
@@ -72,13 +71,10 @@ type ActionBatch struct {
 	CreatedAt      time.Time `json:"created_at"`
 }
 
-// ActionBatchResult 是批量创建结果。所有子 action 共享同一个（最多一个）
-// ApprovalRequest；审批激活会按 approval_request_id 更新全部 pending action。
+// ActionBatchResult 是批量创建结果。所有子 action 直接以 approved 创建。
 type ActionBatchResult struct {
-	Batch           ActionBatch
-	Actions         []Action
-	ApprovalRequest *approval.Request
-	PendingApproval bool
+	Batch   ActionBatch
+	Actions []Action
 }
 
 // ActionBatchStore 在一个事务内写入父批次和全部子 action。任一子 action
@@ -120,8 +116,8 @@ func validateBatchIntent(intent ActionIntent) error {
 }
 
 // CreateBatch 展开组目标并按端点创建子 action。授权按每个端点独立判定：
-// 任一目标被 deny 时整批拒绝且不落库；需要审批时只创建一个共享审批申请。
-// 同一 idempotency_key 重试会因派生子键冲突返回 ErrDuplicateAction。
+// 任一目标被 deny 时整批拒绝且不落库。同一 idempotency_key 重试会因派生子键
+// 冲突返回 ErrDuplicateAction。
 func (s *ActionService) CreateBatch(ctx context.Context, principal authorization.Principal, intent ActionIntent) (ActionBatchResult, error) {
 	if err := validateBatchIntent(intent); err != nil {
 		return ActionBatchResult{}, err
@@ -181,9 +177,6 @@ func (s *ActionService) CreateBatch(ctx context.Context, principal authorization
 		return ActionBatchResult{}, err
 	}
 
-	needApproval := false
-	requiredApprovals := 0
-	approverRole := ""
 	capability := ""
 	for _, target := range targets {
 		decision := s.evaluator.Evaluate(ctx, principal, mapping.action, authorization.Resource{
@@ -194,14 +187,6 @@ func (s *ActionService) CreateBatch(ctx context.Context, principal authorization
 		switch decision.Effect {
 		case authorization.EffectDeny:
 			return ActionBatchResult{}, &ActionDeniedError{ReasonCode: decision.ReasonCode}
-		case authorization.EffectRequireApproval:
-			if !needApproval {
-				needApproval = true
-				requiredApprovals, approverRole, _ = obligationApprovals(decision.Obligations)
-			}
-			if capability == "" {
-				capability = obligationCapability(decision.Obligations)
-			}
 		case authorization.EffectAllow:
 			if capability == "" {
 				capability = obligationCapability(decision.Obligations)
@@ -213,9 +198,6 @@ func (s *ActionService) CreateBatch(ctx context.Context, principal authorization
 	if capability == "" {
 		capability = requiredCapabilityFallback(mapping.action)
 	}
-	if needApproval && requiredApprovals <= 0 {
-		return ActionBatchResult{}, &ActionDeniedError{ReasonCode: "approval_obligation_missing"}
-	}
 
 	params := cloneParameters(intent.Parameters)
 	actorType, actorID := s.actor(principal)
@@ -224,49 +206,7 @@ func (s *ActionService) CreateBatch(ctx context.Context, principal authorization
 	}
 	baseKey := strings.TrimSpace(intent.IdempotencyKey)
 
-	var request *approval.Request
-	if needApproval {
-		if s.approvals == nil {
-			return ActionBatchResult{}, &ActionDeniedError{ReasonCode: "approval_unavailable"}
-		}
-		batchIntent := intent
-		batchIntent.Parameters = params
-		paramsHash, err := batchIntent.ParamsHash()
-		if err != nil {
-			return ActionBatchResult{}, fmt.Errorf("%w: %v", ErrInvalidIntent, err)
-		}
-		intentHash, err := batchIntent.IntentHash()
-		if err != nil {
-			return ActionBatchResult{}, fmt.Errorf("%w: %v", ErrInvalidIntent, err)
-		}
-		requestTTL := expires.Sub(now)
-		if requestTTL < time.Minute {
-			requestTTL = time.Minute
-		}
-		if requestTTL > approval.MaxRequestTTL {
-			requestTTL = approval.MaxRequestTTL
-		}
-		created, err := s.approvals.CreateRequest(ctx, principal.OrgID, principalID, approval.CreateInput{
-			Action:            string(mapping.action),
-			TargetType:        approvalScopeType(strings.TrimSpace(intent.TargetType)),
-			TargetID:          approvalScopeID(strings.TrimSpace(intent.TargetType), strings.TrimSpace(intent.TargetID)),
-			ParamsHash:        paramsHash,
-			IntentHash:        intentHash,
-			RequiredApprovals: requiredApprovals,
-			ApproverRole:      approverRole,
-			Reason:            strings.TrimSpace(intent.Reason),
-			ExpiresIn:         requestTTL,
-		})
-		if err != nil {
-			return ActionBatchResult{}, err
-		}
-		request = &created
-	}
-
 	status := ActionApproved
-	if needApproval {
-		status = ActionPendingApproval
-	}
 	children := make([]Action, 0, len(targets))
 	for _, target := range targets {
 		childIntent := ActionIntent{
@@ -293,9 +233,6 @@ func (s *ActionService) CreateBatch(ctx context.Context, principal authorization
 			CreatedByActorType: actorType,
 			CreatedByActorID:   actorID,
 		}
-		if request != nil {
-			child.ApprovalRequestID = request.ID
-		}
 		children = append(children, child)
 	}
 
@@ -314,10 +251,8 @@ func (s *ActionService) CreateBatch(ctx context.Context, principal authorization
 		return ActionBatchResult{}, err
 	}
 	return ActionBatchResult{
-		Batch:           createdBatch,
-		Actions:         createdActions,
-		ApprovalRequest: request,
-		PendingApproval: needApproval,
+		Batch:   createdBatch,
+		Actions: createdActions,
 	}, nil
 }
 
@@ -326,23 +261,6 @@ func (s *ActionService) CreateBatch(ctx context.Context, principal authorization
 func batchChildIdempotencyKey(baseKey, endpointID string) string {
 	sum := sha256.Sum256([]byte(endpointID))
 	return baseKey + "#" + hex.EncodeToString(sum[:6])
-}
-
-// approvalScopeType 把组目标映射为审批注册表允许的目标类型。审批枚举目前
-// 只有 endpoint/agent/session；组范围用 endpoint + 带前缀的 ID 显式标注，
-// 避免把组 ID 冒充成真实端点。
-func approvalScopeType(targetType string) string {
-	if targetType == TargetTypeEndpointGroup || targetType == TargetTypeDeviceGroup {
-		return TargetTypeEndpoint
-	}
-	return targetType
-}
-
-func approvalScopeID(targetType, targetID string) string {
-	if targetType == TargetTypeEndpointGroup || targetType == TargetTypeDeviceGroup {
-		return targetType + ":" + targetID
-	}
-	return targetID
 }
 
 // resolveSingleTarget 把单目标 intent 解析为可投递目标，并补齐 delivery 需要

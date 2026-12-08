@@ -315,3 +315,23 @@ func TestBaselineFileNameMatchesRulepack(t *testing.T) {
 		t.Fatalf("BaselineFileName = %q", BaselineFileName)
 	}
 }
+
+func TestScopeResultOutcome(t *testing.T) {
+	base := Result{Assets: []inventory.Asset{{}}}
+	scope := base.ScopeResult("")
+	if scope.Outcome != inventory.ScopeOutcomeUnsupported {
+		t.Fatalf("outcome = %q, want unsupported", scope.Outcome)
+	}
+	if scope.Complete {
+		t.Fatal("MCP 工具 scope 的 Complete 必须保持 false")
+	}
+
+	base.Incomplete = true
+	scope = base.ScopeResult("")
+	if scope.Outcome != inventory.ScopeOutcomePartial {
+		t.Fatalf("基线不完整时 outcome = %q, want partial", scope.Outcome)
+	}
+	if scope.Complete {
+		t.Fatal("即使基线不完整，Complete 也必须保持 false")
+	}
+}

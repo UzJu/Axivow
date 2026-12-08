@@ -42,8 +42,10 @@ func TestVersionState(t *testing.T) {
 		want    adapter.CapabilityState
 	}{
 		{"", adapter.CapabilityUnknown},
-		{"2026.9.36", adapter.CapabilityUnsupported},
-		{"2026.10.8", adapter.CapabilityUnsupported},
+		{"2026.4.14", adapter.CapabilityUnsupported},
+		{"2026.4.15", adapter.CapabilitySupported},
+		{"2026.9.36", adapter.CapabilityUnknown},
+		{"2026.10.8", adapter.CapabilityUnknown},
 		{"2026.10.9", adapter.CapabilitySupported},
 		{"2026.10.10", adapter.CapabilityUnknown},
 		{"2026.10.10-beta.5", adapter.CapabilityUnknown},

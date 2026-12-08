@@ -64,6 +64,7 @@ func buildAlertDetection(alert runtime.Alert, canReadJudgment bool) *runtime.Ale
 	aiHit := canReadJudgment && alert.Judgment != nil &&
 		alert.Judgment.Status == "succeeded" &&
 		(alert.Judgment.Verdict == "malicious" || alert.Judgment.Verdict == "suspicious")
+	selfProtection := alert.ProtectionID == runtime.SelfProtectionProtectionID
 
 	categoryLabel := alertCategoryLabel(alert.Category)
 	reason := strings.TrimSpace(alert.Reason)
@@ -72,7 +73,12 @@ func buildAlertDetection(alert runtime.Alert, canReadJudgment bool) *runtime.Ale
 	source := "unknown"
 	sourceLabel := "来源未知"
 	sourceNote := "后端未提供可读的检测来源；不能推断为 AI 命中。"
-	if aiHit {
+	switch {
+	case selfProtection:
+		source = "self_protection"
+		sourceLabel = "端点自保护"
+		sourceNote = "端点 always-on 自保护联锁拒绝了该操作；该结论来自确定性规则，不是 AI 研判。"
+	case aiHit:
 		source = "ai"
 		sourceLabel = "AI 上下文命中"
 		sourceNote = "模型基于会话上下文命中；AI 结论不能单独表示已阻断。"
@@ -102,6 +108,34 @@ func buildAlertDetection(alert runtime.Alert, canReadJudgment bool) *runtime.Ale
 		EvidenceLabel:     "AI 研判依据",
 		EmptyEvidenceNote: "该告警由会话上下文研判命中，没有单条工具证据；请查看 AI 研判理由与会话对话。",
 		ReasonLabel:       "查看 AI 研判摘要",
+	}
+
+	if selfProtection {
+		name := detectionName
+		if name == "" {
+			name = "修改或移除 Axivow"
+		}
+		actionNote := "端点自保护记录了该操作"
+		switch {
+		case alert.EffectStatus == "enforced" && alert.DecisionAction == "denied":
+			actionNote = "端点自保护已阻断该操作"
+		case alert.EffectStatus == "emitted_deny" || alert.EffectStatus == "emitted_block":
+			actionNote = "端点已写出自保护拒绝决定，但未确认已生效"
+		case alert.DecisionAction == "would_block" || alert.EffectStatus == "not_applied":
+			actionNote = "端点自保护识别到了该操作，未阻断，仅记录"
+		}
+		detection.Name = name
+		detection.DisplayTitle = "端点自保护：" + name
+		detection.BasisTitle = name
+		detection.HitObject = "Axivow 文件、插件或服务"
+		detection.EvidenceLabel = "关联事件"
+		detection.EmptyEvidenceNote = "该告警来自端点确定性联锁，没有 AI 证据；请查看会话中的工具调用与策略决定事件。"
+		detection.ReasonLabel = "查看端点拦截原因"
+		detection.Explanation = fmt.Sprintf(
+			"%s。该操作试图修改或移除 Axivow 的文件、插件或服务；结论来自端点 always-on 自保护联锁，不依赖下载策略，也不是 AI 研判。",
+			actionNote,
+		)
+		return detection
 	}
 
 	if source == "ai" {

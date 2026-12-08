@@ -1,7 +1,6 @@
 package helper
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,15 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/UzJu/Axivow/agent/internal/judgebridge"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 func TestHandleHookHonorsRequestBudget(t *testing.T) {
-	home := startToolAuthorizeBridge(t, func(ctx context.Context, _ judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
-		<-ctx.Done()
-		return judgebridge.AuthorizeResponse{}, ctx.Err()
-	})
+	home := t.TempDir()
 	srv, _ := startTestHelper(t, Options{Home: home, Adapter: &hookTestAdapter{handled: new([]string)}})
 	req := httptest.NewRequest(http.MethodPost, "/v1/hook",
 		strings.NewReader(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo hi"}}`))
@@ -37,6 +32,16 @@ func TestJudgeBudgetClampRecordsGap(t *testing.T) {
 	judge, clamped := judgeBudgetFor(runtime.JudgmentSync{Enabled: true, TimeoutMS: 5000}, b)
 	if !clamped || judge > b.JudgeDuration() {
 		t.Fatalf("policy 5000ms 研判必须被截断到 %v，实际 %v clamped=%v", b.JudgeDuration(), judge, clamped)
+	}
+}
+
+// Claude Code 预算按策略对齐后（15000ms 等待上限），策略声明的研判超时不再
+// 被裁剪，慢模型研判可以完整执行并产生可执行的阻断决策。
+func TestJudgeBudgetKeepsPolicyWhenAligned(t *testing.T) {
+	b := DeriveBudget(16000)
+	timeout, clamped := judgeBudgetFor(runtime.JudgmentSync{Enabled: true, TimeoutMS: 14950}, b)
+	if clamped || timeout != b.JudgeDuration() {
+		t.Fatalf("策略 14950ms 应完整生效，实际 %v clamped=%v budget=%+v", timeout, clamped, b)
 	}
 }
 

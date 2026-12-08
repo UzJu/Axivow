@@ -1,8 +1,19 @@
 import { ReloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
-import { useModel, useSearchParams } from '@umijs/max';
-import { Alert, Button, Input, Select, Space } from 'antd';
+import { useIntl, useModel, useSearchParams } from '@umijs/max';
+import {
+  Alert,
+  Button,
+  Card,
+  Col,
+  Input,
+  Row,
+  Select,
+  Space,
+  Statistic,
+  Typography,
+} from 'antd';
 import { useCallback, useState } from 'react';
-import { SectionCard, StatStrip } from '@/components/SecurityPage';
+import { SectionCard } from '@/components/SecurityPage';
 import DetectionFindings, {
   type DetectionFindingsFilters,
   type DetectionFindingsSummary,
@@ -41,6 +52,7 @@ export default function RuntimeDetectionFindingsView({
   onRefresh,
   paramPrefix = '',
 }: Props) {
+  const intl = useIntl();
   const { initialState } = useModel('@@initialState');
   const permissions = initialState?.currentUser?.permissions ?? [];
   const canRead = permissions.includes('runtime:judgment_read');
@@ -158,108 +170,212 @@ export default function RuntimeDetectionFindingsView({
 
   return (
     <>
-      <StatStrip
-        items={[
+      <Row gutter={[12, 12]}>
+        {[
           {
             key: 'total',
-            label: '筛选结果 · 结论总数',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.findingsView.totalLabel',
+              defaultMessage: '筛选结果 · 结论总数',
+            }),
             value: canRead ? (summary.total ?? findings.length) : '—',
             note:
               summary.total === undefined && canRead
-                ? '后端未返回总数'
+                ? intl.formatMessage({
+                    id: 'pages.runtime.alerts.findingsView.totalMissing',
+                    defaultMessage: '后端未返回总数',
+                  })
                 : undefined,
           },
           {
             key: 'malicious',
-            label: '已加载 · 恶意',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.findingsView.maliciousLabel',
+              defaultMessage: '已加载 · 恶意',
+            }),
             value: canRead ? malicious : '—',
+            note: undefined,
           },
           {
             key: 'review',
-            label: '已加载 · 待复核',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.findingsView.reviewLabel',
+              defaultMessage: '已加载 · 待复核',
+            }),
             value: canRead ? needsReview : '—',
+            note: undefined,
           },
           {
             key: 'coverage',
-            label: '已加载 · 覆盖不足',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.findingsView.coverageLabel',
+              defaultMessage: '已加载 · 覆盖不足',
+            }),
             value: canRead ? incompleteCoverage : '—',
-            note: '覆盖不足时结论不能当作安全通过',
+            note: intl.formatMessage({
+              id: 'pages.runtime.alerts.findingsView.coverageNote',
+              defaultMessage: '覆盖不足时结论不能当作安全通过',
+            }),
           },
-        ]}
-      />
+        ].map((item) => (
+          <Col key={item.key} xs={24} sm={12} xl={6}>
+            <Card
+              size="small"
+              variant="outlined"
+              styles={{ body: { padding: 16 } }}
+            >
+              <Statistic
+                title={item.label}
+                value={item.value}
+                styles={{ content: { fontSize: 22 } }}
+              />
+              {item.note ? (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {item.note}
+                </Typography.Text>
+              ) : null}
+            </Card>
+          </Col>
+        ))}
+      </Row>
 
       {!canRead ? (
         <Alert
           type="warning"
           showIcon
           icon={<SafetyCertificateOutlined />}
-          title="缺少 runtime:judgment_read 权限"
-          description="检测结论接口需要 runtime:judgment_read。当前账号可查看运行时基础数据，但不能查看 AI 检测结论。"
+          title={intl.formatMessage({
+            id: 'pages.runtime.alerts.findingsView.missingPermission',
+            defaultMessage: '缺少 runtime:judgment_read 权限',
+          })}
+          description={intl.formatMessage({
+            id: 'pages.runtime.alerts.findingsView.missingPermissionNote',
+            defaultMessage:
+              '检测结论接口需要 runtime:judgment_read。当前账号可查看运行时基础数据，但不能查看 AI 检测结论。',
+          })}
         />
       ) : null}
 
       <SectionCard
-        title="检测结论列表"
-        subtitle={`跨会话审查家族级检测结论、覆盖范围与原始证据；空结果不代表安全${activeFilters > 0 ? ` · ${activeFilters} 个筛选条件` : ''}`}
+        title={intl.formatMessage({
+          id: 'pages.runtime.alerts.findingsView.sectionTitle',
+          defaultMessage: '检测结论列表',
+        })}
+        subtitle={`${intl.formatMessage({
+          id: 'pages.runtime.alerts.findingsView.sectionSubtitle',
+          defaultMessage:
+            '跨会话审查家族级检测结论、覆盖范围与原始证据；空结果不代表安全',
+        })}${
+          activeFilters > 0
+            ? ` · ${intl.formatMessage(
+                {
+                  id: 'pages.runtime.alerts.findingsView.activeFilters',
+                  defaultMessage: '{count} 个筛选条件',
+                },
+                { count: activeFilters },
+              )}`
+            : ''
+        }`}
         extra={
           <Button
             size="small"
             icon={<ReloadOutlined />}
             onClick={() => onRefresh?.()}
           >
-            刷新
+            {intl.formatMessage({
+              id: 'pages.runtime.alerts.findingsView.refresh',
+              defaultMessage: '刷新',
+            })}
           </Button>
         }
       >
         <Space wrap size={[8, 8]}>
           <Input.Search
-            aria-label="搜索检测结论"
+            aria-label={intl.formatMessage({
+              id: 'pages.runtime.alerts.findingsView.searchAria',
+              defaultMessage: '搜索检测结论',
+            })}
             allowClear
-            placeholder="搜索检测名称、摘要或理由"
-            enterButton="搜索"
+            placeholder={intl.formatMessage({
+              id: 'pages.runtime.alerts.findingsView.searchPlaceholder',
+              defaultMessage: '搜索检测名称、摘要或理由',
+            })}
+            enterButton={intl.formatMessage({
+              id: 'pages.runtime.alerts.findingsView.search',
+              defaultMessage: '搜索',
+            })}
             value={qDraft}
             onChange={(event) => setQDraft(event.target.value)}
             onSearch={applySearch}
             style={{ width: 260 }}
           />
           <Select
-            aria-label="检测家族"
+            aria-label={intl.formatMessage({
+              id: 'pages.runtime.alerts.findingsView.familyAria',
+              defaultMessage: '检测家族',
+            })}
             allowClear
-            placeholder="全部家族"
+            placeholder={intl.formatMessage({
+              id: 'pages.runtime.alerts.findingsView.allFamilies',
+              defaultMessage: '全部家族',
+            })}
             value={filters.family}
             onChange={(value) => updateFilter('family', value)}
             options={metadata?.families}
             style={{ width: 150 }}
           />
           <Select
-            aria-label="检测结论"
+            aria-label={intl.formatMessage({
+              id: 'pages.runtime.alerts.findingsView.verdictAria',
+              defaultMessage: '检测结论',
+            })}
             allowClear
-            placeholder="全部结论"
+            placeholder={intl.formatMessage({
+              id: 'pages.runtime.alerts.findingsView.allVerdicts',
+              defaultMessage: '全部结论',
+            })}
             value={filters.verdict}
             onChange={(value) => updateFilter('verdict', value)}
             options={metadata?.verdicts}
             style={{ width: 140 }}
           />
           <Select
-            aria-label="结论状态"
+            aria-label={intl.formatMessage({
+              id: 'pages.runtime.alerts.findingsView.statusAria',
+              defaultMessage: '结论状态',
+            })}
             allowClear
-            placeholder="全部状态"
+            placeholder={intl.formatMessage({
+              id: 'pages.runtime.alerts.findingsView.allStatuses',
+              defaultMessage: '全部状态',
+            })}
             value={filters.status}
             onChange={(value) => updateFilter('status', value)}
             options={metadata?.statuses}
             style={{ width: 150 }}
           />
           <Select
-            aria-label="覆盖状态"
+            aria-label={intl.formatMessage({
+              id: 'pages.runtime.alerts.findingsView.coverageAria',
+              defaultMessage: '覆盖状态',
+            })}
             allowClear
-            placeholder="全部覆盖"
+            placeholder={intl.formatMessage({
+              id: 'pages.runtime.alerts.findingsView.allCoverage',
+              defaultMessage: '全部覆盖',
+            })}
             value={filters.coverage_state}
             onChange={(value) => updateFilter('coverage_state', value)}
             options={metadata?.coverage_states}
             style={{ width: 140 }}
           />
           {activeFilters > 0 ? (
-            <Button onClick={resetFilters}>重置筛选</Button>
+            <Button onClick={resetFilters}>
+              {intl.formatMessage({
+                id: 'pages.runtime.alerts.findingsView.resetFilters',
+                defaultMessage: '重置筛选',
+              })}
+            </Button>
           ) : null}
         </Space>
 
@@ -280,8 +396,15 @@ export default function RuntimeDetectionFindingsView({
           <Alert
             type="info"
             showIcon
-            title="暂无权限读取检测结论"
-            description="如需查看，请联系管理员授予 runtime:judgment_read。"
+            title={intl.formatMessage({
+              id: 'pages.runtime.alerts.findingsView.noReadPermission',
+              defaultMessage: '暂无权限读取检测结论',
+            })}
+            description={intl.formatMessage({
+              id: 'pages.runtime.alerts.findingsView.noReadPermissionNote',
+              defaultMessage:
+                '如需查看，请联系管理员授予 runtime:judgment_read。',
+            })}
           />
         )}
       </SectionCard>

@@ -1,6 +1,6 @@
 # Agent 分发与 Claude Code 首批 adapter 设计
 
-- 状态：技术基线建议，需在实现前按支持版本复核
+- 状态：主链路已实现（安装/升级/卸载/OS 探针/Hooks/Mods），Windows 与 Mods 运行时等项待专用 VM 实机验证；当前状态以代码和 [`agent/README.md`](../../agent/README.md) 的当前状态段为准，[`phase-1-implementation-status.md`](phase-1-implementation-status.md) 为 2026-10-31 历史快照，仅作参考
 - 调研日期：2026-10-31
 - 范围：Endpoint Agent 的系统兼容、安装/升级/卸载、Skill 内容上传和 Claude Code 扩展事件
 
@@ -60,6 +60,66 @@ Go 官方每个主版本在出现两个更新主版本前持续获得关键修�
 | Windows | 已签名 MSI；面向部署系统提供静默安装参数 | Windows Service Control Manager |
 | Linux | 自托管安装器下载签名包；提供 `.deb`/`.rpm` 及可审阅通用包 | `systemd` service；非 systemd 发行版是否支持需单独列明 |
 
+### macOS 代码签名与 TCC 授权稳定性
+
+macOS 把完全磁盘访问等 TCC 授权绑定到二进制的代码签名指定要求（designated
+requirement）。Go 对 darwin/arm64 默认只做 linker ad-hoc 签名，指定要求是
+cdhash；每次重新构建都会改变 cdhash，升级替换二进制后已有授权不再匹配，用户
+必须手动重新授权。这是探针升级后 FDA 失效的根本原因，与 launchd 重新注册或
+配置文件无关。
+
+darwin 制品必须在生成归档前用固定的代码签名身份重签：
+
+- 身份来自 `AXIVOW_CODESIGN_IDENTITY`，可以是 `Developer ID Application`，也可以
+  是自托管/离线部署自有的稳定证书；identifier 固定为 `com.axivow.agent`。
+- 签名身份可放在专用 keychain 中，通过 `AXIVOW_CODESIGN_KEYCHAIN` 与
+  `AXIVOW_CODESIGN_KEYCHAIN_PASSWORD_FILE`（0600）提供；构建脚本先解锁再签名，
+  避免 codesign 在构建时弹出交互授权。
+- 构建机不是 macOS 时（例如 Linux/ECS 发布机），可用 `rcodesign`
+  （apple-codesign，验证基线 0.29.0）完成 Mach-O 签名：设置
+  `AXIVOW_CODESIGN_TOOL=rcodesign`、`AXIVOW_CODESIGN_P12_FILE` 与
+  `AXIVOW_CODESIGN_P12_PASSWORD_FILE`。它生成与 codesign 一致的证书型指定要求；
+  Developer ID 身份走 Apple 时间戳服务，自管证书默认禁用时间戳。rcodesign
+  需固定版本并校验发布包 SHA-256，最终仍应在 macOS/VM 上用 Apple 工具或 TCC
+  跨升级实测确认。
+- rcodesign 0.29.0 只能解密传统 PKCS#12 加密；OpenSSL 3 默认的 AES/PBES2
+  导出会报 “incorrect password”。请用 `openssl pkcs12 -export -legacy ...`
+  导出 p12。证书必须包含 `Extended Key Usage: Code Signing`，否则 macOS 的
+  `codesign --verify` 会报 `Invalid Key Usage for policy`。
+- hardened runtime 只对 Developer ID 启用；自管证书不要启用。实测 macOS 27
+  上自签名证书 + hardened runtime 的二进制会被执行系统直接 SIGKILL
+  （`codesign --verify` 通过但进程无法启动），脚本已按身份前缀区分。
+- 自管证书方案：生成一张长期有效的**单证书自签名**代码签名证书（RSA 3072、
+  EKU codeSigning、basicConstraints CA:false），用单证书 p12 在 ECS 上经
+  rcodesign 签名。其指定要求为 `identifier "com.axivow.agent" and
+  certificate root = H"<证书哈希>"`，与二进制内容无关。证书有效期需覆盖部署
+  周期；到期或私钥泄露只能换新证书，届时所有端点必须重新授权一次。
+- rcodesign 0.29.0 实测不能正确处理包含 CA 证书链的 p12（会产出 CMS 校验失败
+  的签名），因此“内部 CA + 叶子轮换”目前不可用；如需避免换证重新授权，需要
+  macOS codesign 签名机或后续版本另行验证。
+- 重签后的指定要求由证书/团队与 identifier 决定，与二进制内容无关；同一身份
+  签名的后续版本升级后，已授予的 TCC 权限继续有效。
+- `scripts/package-agent.sh` 会执行 `codesign --verify --strict`，并检查指定要求
+  不是 cdhash；发布流水线产出 ad-hoc 构建应视为发布缺陷。运维可用
+  `codesign -d -r- /opt/axivow/axivow-agent` 核对。
+- macOS 27 上禁止原地覆盖已签名可执行文件（同一 inode）：实测先用 `cp`
+  覆盖再启动，进程会以 `OS_REASON_CODESIGNING` 被 SIGKILL。升级必须写入
+  临时文件后用 `mv` 原子替换；Agent 自更新与安装脚本已按此实现。
+- 从 ad-hoc 构建迁移到稳定身份签名时，已授权条目需要用户重新授权一次；之后的
+  升级不再需要。Developer ID 身份配合 hardened runtime/时间戳为后续公证做准备；
+  签名私钥必须与构建和自托管运行环境分离。
+
+### 多用户批量安装（桌管无人值守）
+
+桌管通常以 root/LocalSystem 无人值守执行，没有 `SUDO_USER`，也不能依赖员工手动运行 `install`。Agent 提供 `install --all-users --config <机器配置>` 作为机器服务入口：
+
+- 遍历 `app.DiscoveryHomes` 的真实用户 home，跳过 symlink home 与未检测到产品的用户；Claude Code 通过 `PresenceChecker` 只在已安装/已使用该产品的用户 home 创建接入，不给不使用产品的员工生成 `~/.claude`。机器服务账户（root / SYSTEM 等）自身的 home 显式跳过；按进程身份识别（Unix `euid==0`、Windows 进程令牌 SID），不按 home 属主，因为 Windows 普通用户目录属主也可能是 SYSTEM。机器级 CLI 安装会让服务账户 home 也通过 presence 检查，但它没有交互会话，注册 per-user helper 必然失败。
+- 每个用户生成独立的 `~/.axivow/agent.yaml`、spool 和 helper 状态；Hook 命令的 `--config` 指向该用户配置，不写机器凭证。root/SYSTEM 写入的用户文件在 Unix 上 chown、Windows 上补 DACL 给 home 属主。
+- 每个已安装用户注册 per-user helper：macOS LaunchAgent、Linux systemd user unit、Windows `AxivowAgentHelper-<SID>` 交互式计划任务（`InteractiveToken`，不需要保存其他用户密码）。helper 以 `~/.axivow/helper.lock` 单实例互斥（Unix `flock`、Windows `LockFileEx`），计划任务与手动启动重复拉起时后启动进程退出 0。
+- `integrations.install_all_users`（默认 false，安装器新装写 true）开启周期修复；`integrations.user_repair_interval_seconds`（默认 300）控制间隔。macOS/Windows 由机器服务子进程执行；Linux 因主服务 `ProtectHome=read-only`，由独立 `axivow-agent-users.timer/service` 执行，主服务权限不扩大。
+- 修复 pass 只重装 Axivow 自有 Hook/helper/配置，不覆盖用户其他 Hook；缺失或失败以 `AxivowCoverageGap` 上报，事件 detail 只含产品、阶段与 home 哈希。
+- 完整 per-user 能力上报（proto/Backend/Console）尚未落地；当前 Agent 对多个 home 按最差状态聚合并写明 N/M 用户已安装，不把单个用户的成功当成全部覆盖。WSL、容器、以及服务账户无法看到的 `CLAUDE_CONFIG_DIR` 自定义位置不在覆盖范围。
+
 ### 远程升级
 
 远程升级由 Control Plane 策略控制、Agent 本机执行，不能把“收到升级命令”误报为“升级成功”：
@@ -69,6 +129,9 @@ Go 官方每个主版本在出现两个更新主版本前持续获得关键修�
 3. 由独立、最小权限的 updater 完成服务停启和原子替换，保留一个已验证回退版本；重启后执行健康检查。
 4. 健康检查成功才提交升级并报告版本；失败自动恢复上一个已知可用版本，报告失败阶段与结果。
 5. 自托管/离线企业环境通过其 Control Plane 托管已签名更新包；不要求端点访问 Axivow 公网更新服务。
+
+计划级灰度（波次、失败率阈值、时间窗口、暂停/中止、计划级回滚）的操作入口、只读核查
+SQL 与演练清单见 [`docs/operations/agent-rollout.md`](../operations/agent-rollout.md)。
 
 签名密钥应与构建和自托管运行环境分离，支持密钥轮换、过期/撤销处理和防降级版本检查。更新内容必须经过企业批准的发布流程；自托管环境可以控制发布时机，但不能因本地可配置就跳过包签名校验。
 
@@ -96,7 +159,7 @@ Claude Code Hook / OS Probe ──运行时事件 DLP──> 本机事件缓冲 
 - Skill 上传发送文件完整内容和原始哈希，供完整性追踪与平台扫描。上传前可做类型/体积/访问许可检查，但不能用运行时 DLP 规则替换、截断或静默脱敏内容。
 - DLP 指 AI Agent 运行期间可见的用户提示、工具参数/结果、返回文本等 Hook/Probe 事件字段；按字段和接入路径尽力检测/脱敏，无法观察处标为未检查。经过 Gateway 的流量由 Gateway 进行完整模型请求/响应 DLP。
 - 敏感数据识别规则由平台策略的 `spec.detectors` 下发（控制台「安全防护 → 敏感信息防护」配置，Backend 版本化保存并签名分发）：同一 `category` 覆盖 Agent 内置规则，`enabled: false` 关闭内置分类。Agent 二进制内的同名规则只是未收到策略时的兜底，不再拥有最终话语权；两端对分类名与正则的一致性由契约测试守护。
-- 命中元数据写入 `normalized_fields._axivow_dlp`：`categories`、字段级 `detections`（字段路径、分类、次数）、`scrubbed` 与 `applied`。控制台据此展示命中字段和脱敏后的上下文片段。默认原始值在端点被不可逆替换，事件流不保留可还原明文；仅当平台配置 dlp.capture_original 且下发策略 `captureOriginal: true` 时，才保存每个“字段 + 分类”的首个命中原文样本（最多 512 字节）随事件上报，控制台必须凭 `dlp:reveal` 权限经专用接口读取，并记录审计。宽泛规则必须排除日期、时间戳等常见误报（例如 `pii.phone` 不得匹配 `2026-10-31`）。
+- 命中元数据写入 `normalized_fields._axivow_dlp`：`categories`、字段级 `detections`（字段路径、分类、次数）、`scrubbed` 与 `applied`。控制台据此展示命中字段和脱敏后的上下文片段。默认原始值在端点被不可逆替换，事件流不保留可还原明文；命中原文样本默认采集：未下发平台敏感策略时 Agent 用内置规则集并按产品默认保存每个“字段 + 分类”的首个原文样本（最多 512 字节），已发布策略显式 `captureOriginal: false` 且带检测器时以策略为准。样本随事件上报，控制台必须凭 `dlp:reveal` 权限经专用接口读取，并记录审计。宽泛规则必须排除日期、时间戳等常见误报（例如 `pii.phone` 不得匹配 `2026-10-31`）。
 - Skill 原文是受控资产：单独进行上传授权、访问审计、加密、保留期和删除控制。检测结果引用内容哈希和版本，安全分析人员按角色访问原文。
 
 ### 数据库存储方式比较
@@ -132,7 +195,16 @@ Claude Code Hook / OS Probe ──运行时事件 DLP──> 本机事件缓冲 
 
 **自动加载位置：** Axivow 安装到 `~/.claude/skills/axivow-mods/`。含 `.claude-plugin/plugin.json` 的 `~/.claude/skills/<name>/` 或项目 `.claude/skills/<name>/` 目录会被 Claude Code 作为 skills-dir 插件加载（origin 为 `@skills-dir`），不需要 `--plugin-dir`、`CLAUDE_CODE_PLUGIN_DIRS` 或 marketplace；`~/.claude/plugins/` 不会被扫描。依据：[Plugin loading reference](https://code.claude.com/docs/en/plugins/loading#find-where-a-plugin-came-from)、[Create a mod](https://code.claude.com/docs/en/plugins/mods/create)。管理员可用 `strictPluginOnlyCustomization`、`strictKnownMarketplaces` 或 `blockedMarketplaces` 跳过 skills-dir 插件，此时安装状态必须报告不可用，不能宣称已接入。
 
-**最低版本：** Mods 需要终端/CLI `2.1.287+`、Desktop `2.1.286+`；VS Code 扩展保守取 `2.1.299+`。安装器按 `runtime.DetectSurface()` 选择门槛；版本未探测到、无法解析或低于门槛时返回 `unsupported`，不安装、不静默降级为“已可用”，并把结果写入 `<axivow-state-dir>/mods-install.json`（0600）。Hook 安装不因 Mods 失败而中断。
+**最低版本：** Mods 需要终端/CLI `2.1.287+`、Desktop `2.1.286+`；VS Code 扩展保守取 `2.1.299+`。安装器按已安装表面选择门槛：Hook 进程内已识别为 Desktop/VS Code 时优先该运行表面，否则按 CLI → Desktop → VS Code 选择；版本也按表面读取（CLI 执行 `claude --version`，Desktop 读内置引擎目录，VS Code 读扩展 `package.json`）。Desktop 应用 bundle 的 Info.plist 版本只是桌面应用版本，记录为 `app_version`，不用于 Mods 门槛。版本未探测到、无法解析或低于门槛时返回 `unsupported`，不安装、不静默降级为“已可用”，并把结果写入 `<axivow-state-dir>/mods-install.json`（0600）。Hook 安装不因 Mods 失败而中断。
+
+### Claude Desktop 采集与能力归属
+
+Claude Desktop 的 Code 会话使用同一份 `~/.claude/settings.json`，因此 Axivow 的 Settings Hooks 对所有表面共享；Hook 进程按 `CLAUDE_CODE_ENTRYPOINT` 标记实际运行表面。为避免把“已安装”误报成“已验证”，能力按已检测到的安装表面分别上报：
+
+- **安装版本：** Desktop 的 Claude Code 引擎位于 `<support>/claude-code/<version>/<hash>/`（macOS 为 `~/Library/Application Support/Claude[-3p]/claude-code`），只有找到对应可执行文件才采信版本；`/Applications/Claude.app` 的 Info.plist 版本作为 `app_version` 单独记录。
+- **MCP：** 除 `~/.claude.json` 与项目 `.mcp.json` 外，发现层还解析 Claude Desktop 的 `claude_desktop_config.json`（macOS `~/Library/Application Support/Claude/`、Windows `%APPDATA%\Claude\`、Linux `~/.config/Claude/`），来源范围标记为 `desktop-mcp`，MCP 的 env/header 值仍只记录键名与存在性。
+- **能力：** CLI、Desktop、VS Code 各自上报 `hook:<event>` 能力与表面版本；共享 settings 中未安装的 Hook 仍报告 unknown。Mods 能力只归到 `mods-install.json` 记录的安装表面，其他表面不继承其状态。
+- **未覆盖：** Claude Desktop 的 3p 网关配置（`Claude-3p/configLibrary/`）与 CC Switch 的 `claude-desktop` 路由尚未纳入模型端点归属；Desktop Hook 的逐事件行为仍需专用 VM 实机验证。
 
 官方 Mods 参考涵盖：
 
@@ -167,6 +239,8 @@ Mods 的 `turn.step` 是 async generator，adapter 需要按 Claude 定义的 it
 Mods runtime 不等于在端点安装 Node.js。随 Agent 发布经审查的 JS/TS 插件制品及来源/哈希，安装时按 Claude Code 支持的插件配置方式登记；运行在 Claude Code 自带的受限环境。更新时 adapter 与 Go Agent 同批签名发布，可在能力兼容矩阵允许时独立灰度；卸载时只移除 Axivow 自己注册的插件/Hook。Agent 仍是设备身份、策略缓存、决策、事件 DLP、缓冲、传输、升级和审计的唯一权威。
 
 Mods 提供 `$.http.fetch` 和 `$.process.run` 等受限 API，但官方没有定义 Axivow Agent IPC 协议。桥接按表面统一走 `$.http.fetch` 到 Agent 仅绑定 loopback 的系统分配端口；`$.process.run` 是 CLI-only，可作为 CLI 本地调用 Agent 子命令的回退，不得把它当成 Desktop/VS Code 通用通道。Agent 每次启动生成新 capability 并把实际 URL/capability 写入 0600 state 文件，插件在 `session.start` 与收到 401 时用 `$.fs.read` 重读；不使用固定端口或长期 capability。管理员策略可以禁用 Mods 的 HTTP/文件系统 API，因此不能假设 loopback 与 state 读取必然可用；需验证权限提示、API policy、端口绑定、凭据引导、消息体/时延、并行 Session 隔离、Agent 重启恢复和失败行为后锁定 IPC。没有可用安全 IPC 时，该版本上 Mods 报告“已发现但桥接不可用”，不伪称已接入；Go Settings Hooks 和其他可用能力继续工作。事件与决策不经公网转发。
+
+- **模型地址阻断提示**：已发布的 egress 阻断规则命中会话当前模型地址（`ANTHROPIC_BASE_URL`，缺省 `api.anthropic.com`）时，Claude Code Go Hook 在 `UserPromptSubmit` 放行本次提问并输出 `systemMessage`，按策略实际启用的执行层如实提示：启用 IP 规则或本地代理层时使用策略配置的拦截文案；只启用 DNS/hosts 层时说明使用代理或自定义 DNS 的客户端仍可能访问；未启用任何作用于模型请求的执行层时明确告知请求不会被拦截。提示不改变提问决策；实际执行与证据仍按 egress 各层单独上报。
 
 **逐项能力协商：**Agent 扫描 CLI/Desktop/VS Code 安装，读取客户端版本、该客户端生成/携带的 Mods 类型定义及插件校验结果。Agent 的能力目录必须覆盖 Mods reference 中列出的全部 Mods 事件、`classic.<Event>` 和 Mods API 方法事件；当前插件默认注册 107 个观察事件，`classic.<Event>` 33 个仅在 `classicFallback` 启用时注册，其余 3 个名称（`ui.ask` 等非可订阅方法和 `plugin.name`/`plugin.root` 属性）列在 planned，不得注册空 handler，也不得把 planned 事件报告为 supported。API 方法事件只上报脱敏元数据（路径、去掉 query/fragment 的 URL、方法、大小、header 名称），不采集 body、header 值、env 或 prompt 原文；用模块级 re-entry 守卫、`next.origin` 和 bridge URL/state 路径跳过自身调用，并按事件 1 秒节流/合并（下一次上报带 `coalesced`）。UI 事件始终 `return next(e)` 委托，不伪造元素树。按实际注册/自检状态报告事件、字段、可观察能力、可修改能力和可阻断语义；官方参考版本仅作能力快照。旧客户端能用哪些事件就接入哪些；新版本新增事件在兼容目录更新后开启；单个事件失败不能关闭其余事件。会话启动和定期检查刷新能力快照。
 
@@ -221,7 +295,7 @@ Mods hook 有执行预算、API/schema 变化和 early access 风险；桥接调
 - **诚实能力**：插件加载失败、`KILO_PURE`、删除插件、项目插件覆盖全局插件都可能导致无保护或改写被撤销；能力状态依赖心跳与版本，Kilo 不返回生效回执，统一使用 `emitted_deny`/`emitted_redact`，不声称 `enforced`。
 - **验证状态**：VM 实测（mock provider，Kilo 7.8.18）已完成：第 1、2、3、5、6 项通过，第 4、8、9、10 项部分通过，第 7 项未测。`tool.execute.before` 的 throw/原地改写与 `tool.execute.after` 原地改写已验证；真实模型/provider、VS Code、Windows 与用户 `!`/skill 模板/PTY 绕过仍未验证。
 
-### OpenClaw（实施中）
+### OpenClaw（已实现；能力状态以 `agent/README.md` 当前状态段与代码为准）
 
 产品 ID 为 `openclaw`，adapter 通过 `agent/internal/integration` 注册。OpenClaw 没有 Claude Code 式的外部进程 hook；阻断能力只能由 Gateway 进程内的 TypeScript 桥接插件实现。因此采用双组件：Go adapter 负责发现、标准化、DLP、策略、spool 与上报，TS 插件只做事件转发与决策回传。
 

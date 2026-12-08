@@ -27,15 +27,33 @@ const api = vi.hoisted(() => ({
   triageDetectionFinding: vi.fn(),
 }));
 
-vi.mock('@umijs/max', () => ({
-  useModel: () => ({
-    initialState: { currentUser: { permissions: state.permissions } },
-  }),
-  useSearchParams: () => [searchState.params, searchState.set],
-  Link: ({ to, children }: { to: string; children: ReactNode }) => (
-    <a href={to}>{children}</a>
-  ),
-}));
+vi.mock('@umijs/max', () => {
+  const formatMessage = (
+    descriptor: { id: string; defaultMessage?: string },
+    values?: Record<string, string | number>,
+  ) => {
+    let text = descriptor.defaultMessage ?? descriptor.id;
+    if (values) {
+      for (const [key, value] of Object.entries(values)) {
+        text = text.replaceAll(`{${key}}`, String(value));
+      }
+    }
+    return text;
+  };
+  const intl = { formatMessage };
+  return {
+    useModel: () => ({
+      initialState: { currentUser: { permissions: state.permissions } },
+    }),
+    useSearchParams: () => [searchState.params, searchState.set],
+    Link: ({ to, children }: { to: string; children: ReactNode }) => (
+      <a href={to}>{children}</a>
+    ),
+    useIntl: () => intl,
+    getIntl: () => intl,
+    getLocale: () => 'zh-CN',
+  };
+});
 vi.mock('@/services/axivow/detection', () => api);
 
 function finding(
@@ -127,6 +145,16 @@ describe('RuntimeDetectionFindingsView', () => {
     );
     const params = searchState.set.mock.calls.at(-1)?.[0] as URLSearchParams;
     expect(params.get('q')).toBe('凭据');
+  });
+
+  it('opens the finding detail drawer with coverage and evidence', async () => {
+    await renderView();
+
+    await page.getByText('读取凭据并外传').click();
+
+    await expect.element(page.getByText('研判摘要')).toBeVisible();
+    await expect.element(page.getByText('缺失字段（1）')).toBeVisible();
+    await expect.element(page.getByText('cat ~/.ssh/id_rsa')).toBeVisible();
   });
 
   it('keeps the view read-only without runtime:triage', async () => {

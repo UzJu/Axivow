@@ -338,3 +338,75 @@ func TestSaveStateRoundTripsServerURL(t *testing.T) {
 		t.Fatalf("state 与运行中桥接不一致: %+v", state)
 	}
 }
+
+func explainRequest(t *testing.T, srv *Server, body []byte, auth func(*http.Request)) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, srv.URL()+"/explain", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if auth != nil {
+		auth(req)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("请求归因失败: %v", err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+func TestExplainReturnsMatchedBlockRule(t *testing.T) {
+	var got ExplainRequest
+	srv := startTestBridgeWithOptions(t, Options{
+		Explain: func(req ExplainRequest) ExplainResult {
+			got = req
+			return ExplainResult{
+				Blocked: true, Enforced: true,
+				RuleID:  "block-api-deepseek-com-443",
+				Message: "请求已被 Axivow 模型访问策略拦截：api.deepseek.com:443（规则 block-api-deepseek-com-443）。",
+			}
+		},
+	})
+	body, err := json.Marshal(ExplainRequest{Host: "api.deepseek.com", Port: 443, Product: "claude-code"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := explainRequest(t, srv, body, withCapability(srv))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("状态码 = %d", resp.StatusCode)
+	}
+	var result ExplainResult
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.Blocked || !result.Enforced || result.RuleID != "block-api-deepseek-com-443" {
+		t.Fatalf("归因结果 = %+v", result)
+	}
+	if result.Message != "请求已被 Axivow 模型访问策略拦截：api.deepseek.com:443（规则 block-api-deepseek-com-443）。" {
+		t.Fatalf("拦截文案未透传: %q", result.Message)
+	}
+	if got.Host != "api.deepseek.com" || got.Port != 443 || got.Product != "claude-code" {
+		t.Fatalf("请求未原样传入: %+v", got)
+	}
+}
+
+func TestExplainRequiresCapability(t *testing.T) {
+	srv := startTestBridgeWithOptions(t, Options{
+		Explain: func(ExplainRequest) ExplainResult { return ExplainResult{Blocked: true} },
+	})
+	resp := explainRequest(t, srv, []byte(`{"host":"api.deepseek.com"}`), nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("缺少 capability 时应 401，得到 %d", resp.StatusCode)
+	}
+}
+
+func TestExplainUnavailableWithoutWiring(t *testing.T) {
+	srv := startTestBridge(t, nil)
+	body, _ := json.Marshal(ExplainRequest{Host: "api.deepseek.com"})
+	resp := explainRequest(t, srv, body, withCapability(srv))
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("未装配 Explain 时应 404，得到 %d", resp.StatusCode)
+	}
+}

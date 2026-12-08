@@ -1,23 +1,46 @@
 import { request } from '@umijs/max';
 import type {
   SensitiveDetector,
-  SensitiveRule,
+  SensitiveRule as GeneratedSensitiveRule,
 } from '@/services/ant-design-pro/api';
 import { mutationHeaders } from './mutations';
 
+export type { SensitiveDetector };
+
 /**
- * 控制台专用的敏感信息防护契约。生成端点不包含 capture_original，而该开关
- * 直接决定 Agent 是否上报命中原文，因此单独维护，避免手工修改生成文件。
+ * 控制台专用的敏感信息防护契约。生成端点不包含 capture_original 和已发布
+ * 快照，而这两者决定 Agent 实际上报与执行的内容，因此单独维护，避免手工
+ * 修改生成文件。
  */
+export type SensitiveProtectionMode = 'observe' | 'block';
+
+/** 规则级 mode 由后端保存并在 Gateway 执行时使用；界面不编辑但必须回传。 */
+export type SensitiveRule = GeneratedSensitiveRule & {
+  mode?: '' | SensitiveProtectionMode;
+};
+
+export type SensitiveProtectionSnapshot = {
+  revision: number;
+  mode: SensitiveProtectionMode;
+  status: string;
+  detectors: SensitiveDetector[];
+  rules: SensitiveRule[];
+  capture_original: boolean;
+};
+
 export type SensitiveProtectionConfig = {
   policy_id: string;
   policy_name: string;
-  mode: 'observe' | 'block';
+  /** 当前修订（可能是尚未发布的草稿）。 */
+  mode: SensitiveProtectionMode;
   status: string;
   current_revision: number;
   detectors: SensitiveDetector[];
   rules: SensitiveRule[];
   capture_original: boolean;
+  /** 最近一次发布的不可变快照；未发布或不可解析时缺省。 */
+  published?: SensitiveProtectionSnapshot | null;
+  scope?: { products: string[] };
 };
 
 export type SensitiveProtectionSaveResult = {
@@ -34,7 +57,7 @@ export async function getSensitiveProtectionConfig() {
 }
 
 export async function saveSensitiveProtectionConfig(body: {
-  mode: 'observe' | 'block';
+  mode: SensitiveProtectionMode;
   detectors: SensitiveDetector[];
   rules: SensitiveRule[];
   capture_original: boolean;
@@ -50,7 +73,7 @@ export async function saveSensitiveProtectionConfig(body: {
 }
 
 export async function publishSensitiveProtectionConfig(
-  mode: 'observe' | 'block',
+  mode: SensitiveProtectionMode,
 ) {
   return request<{ status: string }>('/api/v1/sensitive-protection/publish', {
     method: 'POST',

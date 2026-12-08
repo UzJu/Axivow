@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
-	"github.com/UzJu/Axivow/backend/internal/sandbox"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -42,7 +41,7 @@ func (d Duration) D() time.Duration { return time.Duration(d) }
 // Config is the Backend runtime configuration, loaded exclusively from a
 // strictly validated YAML file. No environment variable overrides it.
 type Config struct {
-	Sandbox    sandbox.ClientConfig `yaml:"sandbox"`
+	Sandbox    SandboxRuntimeConfig `yaml:"sandbox"`
 	ModelsFile string               `yaml:"models_file"`
 	ModelsPath string               `yaml:"-"`
 	Models     modelprovider.Config `yaml:"models"`
@@ -61,17 +60,21 @@ type Config struct {
 	// GRPCTLS optionally serves the Agent control stream over server TLS. It
 	// is separate from the HTTP listener so a deployment can terminate browser
 	// TLS at NGINX while still encrypting Agent gRPC traffic.
-	GRPCTLS       TLS            `yaml:"grpc_tls"`
-	Database      Database       `yaml:"database"`
-	Session       Session        `yaml:"session"`
-	Auth          Auth           `yaml:"auth"`
-	Enrollment    Enrollment     `yaml:"enrollment"`
-	Assets        Assets         `yaml:"assets"`
-	Agent         Agent          `yaml:"agent"`
-	AgentReleases AgentReleases  `yaml:"agent_releases"`
-	PolicySigning PolicySigning  `yaml:"policy_signing"`
-	Gateway       GatewayControl `yaml:"gateway"`
-	DLP           DLPConfig      `yaml:"dlp"`
+	GRPCTLS       TLS           `yaml:"grpc_tls"`
+	Database      Database      `yaml:"database"`
+	Session       Session       `yaml:"session"`
+	Auth          Auth          `yaml:"auth"`
+	Enrollment    Enrollment    `yaml:"enrollment"`
+	Assets        Assets        `yaml:"assets"`
+	Agent         Agent         `yaml:"agent"`
+	AgentReleases AgentReleases `yaml:"agent_releases"`
+	// Installer controls the reusable install key and generated install commands.
+	Installer InstallerConfig `yaml:"installer"`
+	// AgentRollout controls the automatic wave-advancement worker.
+	AgentRollout  AgentRolloutConfig `yaml:"agent_rollout"`
+	PolicySigning PolicySigning      `yaml:"policy_signing"`
+	Gateway       GatewayControl     `yaml:"gateway"`
+	DLP           DLPConfig          `yaml:"dlp"`
 	// RuntimeJudgment controls asynchronous contextual adjudication. It reuses
 	// the platform model configuration; ProfileID empty means the configured
 	// default profile (for example an existing DeepSeek-v4-flash profile).
@@ -141,11 +144,11 @@ type SessionMemorySummaryConfig struct {
 	IdleTimeoutSeconds int    `yaml:"idle_timeout_seconds"`
 }
 
-// DLPConfig controls optional endpoint DLP behavior. CaptureOriginal makes the
-// Agent keep a truncated plaintext sample of each hit and upload it with the
-// event; the console can show it only through the permission-gated reveal
-// endpoint. Off by default because it changes the "originals never leave the
-// endpoint" guarantee.
+// DLPConfig controls endpoint DLP sample capture. CaptureOriginal is the
+// deployment default used by the console toggle and by newly rendered
+// sensitive policies; Agents also capture truncated samples by default when no
+// platform sensitive policy has been delivered. Samples are only readable
+// through the permission-gated reveal endpoint.
 type DLPConfig struct {
 	CaptureOriginal bool `yaml:"capture_original"`
 }
@@ -202,6 +205,20 @@ type PolicySigning struct {
 	KeyPath string `yaml:"-"`
 }
 
+// InstallerConfig controls the reusable install key.
+type InstallerConfig struct {
+	// SecretFile is the 32-byte AES key used to encrypt the displayable
+	// install key. A missing file is created with 0600; the path must be on a
+	// writable volume. Empty defaults to <config dir>/install-key-secret.
+	SecretFile string `yaml:"secret_file"`
+	SecretPath string `yaml:"-"`
+	// ExternalGRPCTLS declares that Agents reach the gRPC endpoint through a
+	// TLS-terminating load balancer or reverse proxy. The backend listener
+	// stays plaintext behind that proxy; generated Agent install configs must
+	// still enable client TLS.
+	ExternalGRPCTLS bool `yaml:"external_grpc_tls"`
+}
+
 // AgentReleases points at the read-only directory holding release-index.yaml
 // and signed agent artifacts, mounted by the deployment.
 type AgentReleases struct {
@@ -209,8 +226,13 @@ type AgentReleases struct {
 	// PublicKeyFile is the PEM public key used by the one-command installer to
 	// verify detached artifact signatures. Empty means SHA-256 only.
 	PublicKeyFile string `yaml:"public_key_file"`
-	DirPath       string `yaml:"-"`
-	PublicKeyPath string `yaml:"-"`
+	// UploadsDir receives release bundles published from the console. Empty
+	// means publishing writes into Dir, which requires a writable directory
+	// (local development). Container deployments mount a separate volume.
+	UploadsDir     string `yaml:"uploads_dir"`
+	DirPath        string `yaml:"-"`
+	PublicKeyPath  string `yaml:"-"`
+	UploadsDirPath string `yaml:"-"`
 }
 
 // TLS optionally serves the HTTP listener over TLS with a server certificate.
@@ -384,6 +406,7 @@ func (c *Config) applyDefaults() {
 		c.Gateway.TraceRetentionDays = defaultGatewayTraceRetentionDays
 	}
 	c.applyAssessmentAutoDefaults()
+	c.applyAgentRolloutDefaults()
 }
 
 // Load reads and strictly validates the YAML config at path, then loads the
@@ -477,6 +500,13 @@ func Load(path string) (Config, error) {
 		}
 		cfg.AgentReleases.DirPath = filepath.Clean(relDir)
 	}
+	if cfg.AgentReleases.UploadsDir != "" {
+		upDir := cfg.AgentReleases.UploadsDir
+		if !filepath.IsAbs(upDir) {
+			upDir = filepath.Join(filepath.Dir(path), upDir)
+		}
+		cfg.AgentReleases.UploadsDirPath = filepath.Clean(upDir)
+	}
 	if cfg.AgentReleases.PublicKeyFile != "" {
 		keyPath := resolvePath(filepath.Dir(path), cfg.AgentReleases.PublicKeyFile)
 		if _, err := os.Stat(keyPath); err != nil {
@@ -484,14 +514,24 @@ func Load(path string) (Config, error) {
 		}
 		cfg.AgentReleases.PublicKeyPath = keyPath
 	}
+	if cfg.Installer.SecretFile != "" {
+		secretPath := cfg.Installer.SecretFile
+		if !filepath.IsAbs(secretPath) {
+			secretPath = filepath.Join(filepath.Dir(path), secretPath)
+		}
+		cfg.Installer.SecretPath = filepath.Clean(secretPath)
+	} else {
+		cfg.Installer.SecretPath = filepath.Join(filepath.Dir(path), "install-key-secret")
+	}
 	if cfg.Audit.ExportDir != "" {
 		cfg.Audit.ExportDirPath = filepath.Clean(cfg.Audit.ExportDir)
 	}
 
-	if cfg.Sandbox.URL != "" {
-		cfg.Sandbox.CAFile = resolvePath(filepath.Dir(path), cfg.Sandbox.CAFile)
-		cfg.Sandbox.CertFile = resolvePath(filepath.Dir(path), cfg.Sandbox.CertFile)
-		cfg.Sandbox.KeyFile = resolvePath(filepath.Dir(path), cfg.Sandbox.KeyFile)
+	if cfg.Sandbox.Manager.URL != "" {
+		base := filepath.Dir(path)
+		cfg.Sandbox.Manager.CAFile = resolvePath(base, cfg.Sandbox.Manager.CAFile)
+		cfg.Sandbox.Manager.CertFile = resolvePath(base, cfg.Sandbox.Manager.CertFile)
+		cfg.Sandbox.Manager.KeyFile = resolvePath(base, cfg.Sandbox.Manager.KeyFile)
 	}
 	if err := cfg.loadModels(path); err != nil {
 		return Config{}, err
@@ -579,6 +619,9 @@ func (c Config) validate(path string) error {
 	}
 	if c.Enrollment.TokenTTL.D() <= 0 {
 		return fmt.Errorf("配置文件 %q 的 enrollment.token_ttl 必须为正数", path)
+	}
+	if c.Enrollment.TokenTTL.D() > 24*time.Hour {
+		return fmt.Errorf("配置文件 %q 的 enrollment.token_ttl 不能超过 24h", path)
 	}
 	if c.Assets.SkillUploadMaxBytes <= 0 {
 		return fmt.Errorf("配置文件 %q 的 assets.skill_upload_max_bytes 必须为正数", path)
@@ -689,6 +732,9 @@ func (c Config) validate(path string) error {
 		}
 	}
 	if err := c.validateAssessmentAuto(); err != nil {
+		return fmt.Errorf("配置文件 %q: %w", path, err)
+	}
+	if err := c.validateAgentRollout(); err != nil {
 		return fmt.Errorf("配置文件 %q: %w", path, err)
 	}
 	return nil

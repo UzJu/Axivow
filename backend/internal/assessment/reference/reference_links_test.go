@@ -152,6 +152,41 @@ func TestCodeBlockRelativePathsStillResolved(t *testing.T) {
 	}
 }
 
+// 代码块中的示例输入/输出文件名不是归档引用缺口；命令位置的缺失脚本仍上报。
+func TestCodeBlockExampleFilenamesAreNotCoverageGaps(t *testing.T) {
+	files := map[string][]byte{
+		"SKILL.md": []byte("```bash\n" +
+			"python3 process.py data.csv out.csv\n" +
+			"bash scripts/missing.sh\n" +
+			"./run-missing.sh\n" +
+			"```\n"),
+		"process.py": []byte("print('ok')\n"),
+	}
+	results := analyzeForTest(files, nil)
+	unresolved := resultsByRule(results, RuleUnresolvedReference)
+	got := map[string]bool{}
+	for _, item := range unresolved {
+		if item.Severity != SeverityLow || item.Category != CategoryReferenceCoverage {
+			t.Fatalf("覆盖缺口只应是低严重度：%+v", item)
+		}
+		got[item.Quote] = true
+	}
+	if len(unresolved) != 2 || !got["scripts/missing.sh"] || !got["./run-missing.sh"] {
+		t.Fatalf("只应上报命令位置的缺失脚本，实际：%+v", unresolved)
+	}
+}
+
+// 链接与行内代码的缺失引用仍按覆盖缺口上报，不受代码块规则影响。
+func TestProseUnresolvedReferencesStillReported(t *testing.T) {
+	files := map[string][]byte{
+		"SKILL.md": []byte("运行 `scripts/missing.sh` 完成安装。\n\n详见 [说明](docs/missing.md)。\n"),
+	}
+	results := analyzeForTest(files, nil)
+	if got := len(resultsByRule(results, RuleUnresolvedReference)); got != 2 {
+		t.Fatalf("行内代码与链接的缺失引用都应上报，实际 %d：%+v", got, results)
+	}
+}
+
 // 引用式链接指向越界路径时仍拒绝，并保留使用处位置。
 func TestReferenceStyleUnsafeTargetsRejected(t *testing.T) {
 	files := map[string][]byte{

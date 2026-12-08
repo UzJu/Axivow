@@ -1,6 +1,6 @@
 # AI Security Gateway 技术架构
 
-> 状态：技术调研与架构设计提案，未实现。
+> 状态：2026-11-03 设计提案；Gateway 已实现 P0–P3，当前运行状态见 [`docs/operations/gateway-runbook.md`](../operations/gateway-runbook.md)。
 > 日期：2026-11-03
 > 适用范围：Axivow 可选 AI Security Gateway（`backend/cmd/axivow-gateway`、`backend/internal/gateway/`）。
 > 结论置信度标注约定：**【已确认】** 有源码或官方文档直接依据；**【公开数据】** 有可追溯的公开资料；**【工程推断】** 基于协议/运行时原理的推演；**【待 POC】** 必须实测才能定论。
@@ -1487,7 +1487,7 @@ spec:
 
 - **deny 优先**：任一条 block 命中即阻断，与顺序无关。
 - **多规则脱敏**：按 priority 顺序应用；后一条规则在前一条的结果上继续匹配（避免重叠替换冲突，需要记录已替换区间）。
-- **observe 模式**：只记录 `would_block` / `would_redact`，不改变流量；这与现有 `Decide()` 的语义一致（见 `agent/internal/runtime/policy.go`）。
+- **observe 模式**：只记录 `would_block` / `would_redact`，不改变流量；这与运行时 observe 语义一致（本地规则引擎已删除，端点在 observe 下不改变流量）。
 
 ### 11.4 动作语义
 
@@ -2398,6 +2398,8 @@ type Verdict struct {
 | GET | `/api/v1/gateway/audit` | 查询请求审计 | `gateway:audit:read` |
 | GET | `/api/v1/gateway/usage` | 用量聚合 | `gateway:read` |
 
+> **实现对照（2026-12-05）：** 当前落地权限只有 `gateway:read`（只读元数据）、`gateway:write`（所有变更，含 Key 创建/禁用、策略发布/回滚）与 `gateway:body_read`（读取捕获的请求/响应正文，默认仅 platform_admin），见 `backend/internal/identity/rbac.go` 与 `backend/internal/transport/http/router.go`。上表中的 `gateway:admin`、`gateway:publish`、`gateway:audit:read`、`gateway:trace:read`、`gateway:trace:content` 是设计阶段拟定的细分权限，未按该粒度实现；实际路径与权限以 `api/openapi/axivow.yaml` 和 `docs/operations/gateway-runbook.md` 为准。
+
 约定：
 
 - 所有写操作记录管理审计。
@@ -2534,7 +2536,7 @@ type AuditSink interface {
 - 只展示**实际经过网关**的流量，不混入端点 Agent 的观测。
 - 原 `/runtime/observability` 迁移到 `/gateway/observability` 并完全重构；端点 Agent 的采集覆盖（权限不足、产品不支持等）仍留在终端详情的「发现覆盖」，不合并成"已覆盖全部 AI 使用"。
 - 策略编辑仍在「安全防护」；Gateway 页面只提供跳转。
-- 四个已有路由 + 新增可观测路由使用 `access: 'canGateway'`（对应 `gateway:read`）；写操作需 `gateway:write`，发布/回滚需 `gateway:publish`。
+- 四个已有路由 + 新增可观测路由使用 `access: 'canGateway'`（对应 `gateway:read`）；写操作需 `gateway:write`。当前实现中发布/回滚也归入 `gateway:write`，设计阶段的 `gateway:publish` 未单独实现（见 18.1 实现对照）。
 - `/protection/model-access`（模型访问控制）是端点出口控制，与 Gateway 是不同执行面。
 - 前端框架为 Umi Max v4 + antd v6 + ProComponents v3，使用 npm；不是 Vite/pnpm 多包结构。
 
@@ -2548,6 +2550,8 @@ Langfuse 式可观测需要独立的 trace 存储与查询接口，不能复用�
 | GET | `/api/v1/gateway/traces/{id}` | trace 详情（span、generation、Token、延迟、评分） | `gateway:trace:read` |
 | GET | `/api/v1/gateway/traces/{id}/content` | 输入输出正文（脱敏后） | `gateway:trace:content` |
 | GET | `/api/v1/gateway/sessions/{id}/traces` | 会话下的 trace 列表 | `gateway:trace:read` |
+
+> **实现对照（2026-12-05）：** 当前仅实现 `GET /api/v1/gateway/traces`（权限 `gateway:read`）与 `GET /api/v1/gateway/traces/{id}/content`（权限 `gateway:body_read`），见 `backend/internal/gateway/admin/http.go` 与 `api/openapi/axivow.yaml`。上表的 `gateway:trace:read` / `gateway:trace:content` 细分权限，以及 trace 详情、会话 trace 列表接口未按该设计实现；不要按上表权限码或未实现路径对接。
 
 约束：
 
@@ -2837,6 +2841,8 @@ SIGTERM
 
 ## 22. 部署架构
 
+> 本节为历史部署示例，当前以 [`docs/architecture/deployment.md`](deployment.md) 和 [`deployments/docker/`](../../deployments/docker/) 为准。下文表格与网络描述中的镜像名（`axivow/postgres` 并不存在，PostgreSQL 使用官方镜像）、API 端口 `8000`（现为容器 8080，Agent gRPC 宿主机发布 9443）、Gateway→Backend 的 HTTPS/mTLS（本地 Compose 为内网 HTTP，生产由部署边界终止 TLS）等细节仅作设计记录，不再逐行修订。
+
 ### 22.1 部署形态
 
 沿用 `docs/architecture/deployment.md`：
@@ -2886,7 +2892,7 @@ services:
 
 ### 22.4 升级
 
-- 顺序：migrator → API → Worker → Gateway。
+- 顺序：API（启动时执行 goose 迁移）→ Worker → Gateway。当前没有独立 migrator 服务，迁移由 API/Worker 启动时应用；本节其余升级细节仍为设计目标。
 - 网关升级前先让 LB 摘流，等待排空。
 - Bundle schema 带 `min_gateway_version`，旧网关拒绝新 schema 并告警。
 - 不承诺零停机（Compose 单机）。
@@ -3326,10 +3332,10 @@ Go 标准库（HTTP/加密/JSON）、`go.yaml.in/yaml/v3`、`golang.org/x/text`�
 | --- | --- |
 | `docs/architecture/deployment.md` | Gateway 部署定位与镜像基线 |
 | `docs/architecture/backend-stack.md` | Backend 技术栈与模块边界 |
-| `backend/CLAUDE.md` | Backend 配置、依赖方向与实现状态 |
+| `backend/CLAUDE.md` | Backend 配置与依赖方向（实现状态见 `backend/README.md`） |
 | `docs/design/security/2026-11-03-model-endpoint-egress-control.md` | 网关收口与四层执行面 |
 
 ---
 
-> 本文档为技术调研与架构设计，不代表任何能力已实现。所有性能数字除标注来源外均为设计目标，必须通过 POC 校准。
+> 本文为 2026-11-03 设计提案，部分设计已落地；当前实现状态见 [`docs/operations/gateway-runbook.md`](../operations/gateway-runbook.md)。所有性能数字除标注来源外均为设计目标，必须通过 POC 校准。
 

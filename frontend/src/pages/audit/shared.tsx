@@ -6,6 +6,7 @@ import {
   MinusCircleFilled,
   SyncOutlined,
 } from '@ant-design/icons';
+import { getIntl } from '@umijs/max';
 import { Tag, Tooltip } from 'antd';
 import dayjs from 'dayjs';
 import type { ReactNode } from 'react';
@@ -88,22 +89,50 @@ export function formatDateTime(value?: string | null, empty = '—') {
   return parsed.isValid() ? parsed.format('YYYY-MM-DD HH:mm:ss') : empty;
 }
 
-const reasonLabels: Record<string, string> = {
-  seq_gap: '序号不连续',
-  prev_hash_mismatch: '前序哈希不匹配',
-  hash_mismatch: '事件哈希不匹配',
-  canonical_invalid: '事件无法规范化',
-  missing_predecessor: '缺少前驱事件',
-  checkpoint_missing: 'Checkpoint 不存在',
-  checkpoint_signature_invalid: 'Checkpoint 签名无效',
-  checkpoint_key_mismatch: '签名密钥不匹配',
-  checkpoint_pruned: 'Checkpoint 所在事件已按保留策略清理',
-  verifier_unavailable: '部署未配置验签密钥',
+const reasonLabels: Record<string, { id: string; defaultMessage: string }> = {
+  seq_gap: { id: 'pages.audit.reasonSeqGap', defaultMessage: '序号不连续' },
+  prev_hash_mismatch: {
+    id: 'pages.audit.reasonPrevHashMismatch',
+    defaultMessage: '前序哈希不匹配',
+  },
+  hash_mismatch: {
+    id: 'pages.audit.reasonHashMismatch',
+    defaultMessage: '事件哈希不匹配',
+  },
+  canonical_invalid: {
+    id: 'pages.audit.reasonCanonicalInvalid',
+    defaultMessage: '事件无法规范化',
+  },
+  missing_predecessor: {
+    id: 'pages.audit.reasonMissingPredecessor',
+    defaultMessage: '缺少前驱事件',
+  },
+  checkpoint_missing: {
+    id: 'pages.audit.reasonCheckpointMissing',
+    defaultMessage: 'Checkpoint 不存在',
+  },
+  checkpoint_signature_invalid: {
+    id: 'pages.audit.reasonCheckpointSignatureInvalid',
+    defaultMessage: 'Checkpoint 签名无效',
+  },
+  checkpoint_key_mismatch: {
+    id: 'pages.audit.reasonCheckpointKeyMismatch',
+    defaultMessage: '签名密钥不匹配',
+  },
+  checkpoint_pruned: {
+    id: 'pages.audit.reasonCheckpointPruned',
+    defaultMessage: 'Checkpoint 所在事件已按保留策略清理',
+  },
+  verifier_unavailable: {
+    id: 'pages.audit.reasonVerifierUnavailable',
+    defaultMessage: '部署未配置验签密钥',
+  },
 };
 
 export function reasonLabel(reason?: string) {
   if (!reason) return '—';
-  return reasonLabels[reason] ?? reason;
+  const message = reasonLabels[reason];
+  return message ? getIntl().formatMessage(message) : reason;
 }
 
 export function shortHash(value?: string | null) {

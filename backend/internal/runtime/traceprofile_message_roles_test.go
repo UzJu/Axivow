@@ -123,6 +123,9 @@ func TestTraceProfileObservationEventsHaveNoMessageRole(t *testing.T) {
 		{"openclaw", "message_sent", "未验证载荷"},
 		{"openclaw", "llm_input", "模型请求而非消息"},
 		{"openclaw", "agent_end", "轮次结束"},
+		// 2026.4.x 兼容观察点：载荷与触发次数未实机验证，不声明用户消息角色。
+		{"openclaw", "before_agent_start", "旧版观察点，未验证载荷"},
+		{"openclaw", "before_prompt_build", "旧版观察点，未验证载荷"},
 		// Hermes pre_verify.final_response 是校验门，避免与 post_llm_call 重复。
 		{"hermes", "pre_verify", "校验门"},
 		{"hermes", "pre_tool_call", "工具事件"},

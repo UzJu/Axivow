@@ -1,0 +1,29 @@
+# Egress Gateway：Sandbox 的唯一出站代理。默认拒绝；仅允许显式白名单。
+# 部署时必须与 Sandbox Worker 的内部网络隔离，并把出站目标限制到本代理。
+listen: "0.0.0.0:8080"
+timeout_seconds: 30
+# 配置 Manager 后，Gateway 按沙箱 ID（来自 Proxy-Authorization / URL userinfo）
+# 向 Manager 查询该沙箱绑定策略，查询失败默认拒绝；policies 仅作为兜底静态策略。
+# manager:
+#   url: "https://sandbox-manager.internal:9445"
+#   ca_file: "/etc/axivow/pki/ca.pem"
+#   cert_file: "/etc/axivow/pki/egress-gateway.pem"
+#   key_file: "/etc/axivow/pki/egress-gateway-key.pem"
+#   timeout_seconds: 5
+#   cache_ttl_seconds: 30
+manager:
+  url: ""
+  ca_file: ""
+  cert_file: ""
+  key_file: ""
+  timeout_seconds: 5
+  cache_ttl_seconds: 30
+policies:
+  - name: "model-api"
+    rules:
+      - host: "api.anthropic.com"
+        port: 443
+        action: "allow"
+      - host: "*.openai.com"
+        port: 443
+        action: "allow"

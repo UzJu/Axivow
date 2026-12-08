@@ -76,12 +76,8 @@ func (s *Server) handleActionResult(ctx context.Context, inst inventory.AgentIns
 	// the delivery loop has not yet committed MarkActionDelivered. Record that
 	// delivery evidence first so the strict lifecycle can accept the result
 	// without weakening requested/approved -> acknowledged.
-	if requiresDeliveredBeforeResult(status) && action.Status != "" &&
-		runtime.CanTransition(action.Status, runtime.ActionDispatched) &&
-		!runtime.ActionStatusEquivalent(action.Status, runtime.ActionDispatched) {
-		action, err = s.runtime.TransitionAction(ctx, inst.OrganizationID, action.ID,
-			action.Status, runtime.ActionDispatched, "agent_grpc", inst.InstallationID,
-			"delivery_observed", nil)
+	if requiresDeliveredBeforeResult(status) && action.Status != "" {
+		action, err = s.recordDeliveryObservation(ctx, inst, action, "delivery_observed")
 		if err != nil {
 			return err
 		}

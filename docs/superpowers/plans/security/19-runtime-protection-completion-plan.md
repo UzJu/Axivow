@@ -6,6 +6,8 @@
 > 前提：AI 语义检测已完成，规则目录/规则执行/规则告警已删除；本方案不重新引入任何规则检测  
 > 目标：把“检测”补成“可授权、可审批、可执行、可验证、可审计、可灰度”的运行时防护闭环
 
+> 2026-12-05 核对：本方案的审批中心（`ApprovalRequest`/`ApprovalGrant`）、工具与数据授权（`ToolGrant`）和 `AuthorizeRuntimeAction` 未实施，已不作为现行方向；当前运行时防护以 AI 语义结论投影 + always-on 自保护联锁为准（见 `backend/CLAUDE.md`）。Kill Switch、灰度与审计账本的现状以代码为准。
+
 ---
 
 ## 1. 交付定义

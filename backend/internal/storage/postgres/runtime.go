@@ -25,37 +25,37 @@ func (s *Store) ListSessions(ctx context.Context, orgID, cursor string, limit in
 	if limit <= 0 {
 		limit = 50
 	}
-	q := `SELECT id, organization_id, endpoint_id, os_user_id, agent_instance_id, agent_product,
-       native_session_id, session_id_source, status, cwd, transcript_path, parent_session_id,
-       started_at, ended_at, last_event_at,
-       COALESCE((SELECT MAX(j.risk_score) FROM runtime_judgments j
-                 WHERE j.session_id = agent_sessions.id::text
-                   AND j.verdict IN ('malicious','suspicious')), 0)
-FROM agent_sessions WHERE organization_id = $1`
+	// 风险分在研判写入时固化到 agent_sessions.risk_score（恶意/可疑取最高），
+	// 列表直接读列，不再逐个会话探测 runtime_judgments。
+	q := `SELECT s.id, s.organization_id, s.endpoint_id, s.os_user_id, s.agent_instance_id, s.agent_product,
+       s.native_session_id, s.session_id_source, s.status, s.cwd, s.transcript_path, s.parent_session_id,
+       s.started_at, s.ended_at, s.last_event_at, s.risk_score
+FROM agent_sessions s
+WHERE s.organization_id = $1`
 	args := []any{orgID}
 	if filter.EndpointID != "" {
 		args = append(args, filter.EndpointID)
-		q += fmt.Sprintf(` AND endpoint_id = $%d`, len(args))
+		q += fmt.Sprintf(` AND s.endpoint_id = $%d`, len(args))
 	}
 	if filter.OSUserID != "" {
 		args = append(args, filter.OSUserID)
-		q += fmt.Sprintf(` AND os_user_id = $%d`, len(args))
+		q += fmt.Sprintf(` AND s.os_user_id = $%d`, len(args))
 	}
 	if filter.AgentProduct != "" {
 		args = append(args, filter.AgentProduct)
-		q += fmt.Sprintf(` AND agent_product = $%d`, len(args))
+		q += fmt.Sprintf(` AND s.agent_product = $%d`, len(args))
 	}
 	if filter.AgentInstanceID != "" {
 		args = append(args, filter.AgentInstanceID)
-		q += fmt.Sprintf(` AND agent_instance_id = $%d`, len(args))
+		q += fmt.Sprintf(` AND s.agent_instance_id = $%d`, len(args))
 	}
 	if filter.Status != "" {
 		args = append(args, string(filter.Status))
 		if filter.Status == runtime.SessionActive {
 			// resumed 表示恢复后仍在进行，筛选“进行中”必须包含它。
-			q += fmt.Sprintf(` AND status IN ($%d, 'resumed')`, len(args))
+			q += fmt.Sprintf(` AND s.status IN ($%d, 'resumed')`, len(args))
 		} else {
-			q += fmt.Sprintf(` AND status = $%d`, len(args))
+			q += fmt.Sprintf(` AND s.status = $%d`, len(args))
 		}
 	}
 	if filter.OrderRecent {
@@ -66,17 +66,17 @@ FROM agent_sessions WHERE organization_id = $1`
 			}
 			args = append(args, sortAt, cursor)
 			// keyset：返回严格早于游标 (ts, id) 的行，避免 offset 漂移。
-			q += fmt.Sprintf(` AND (COALESCE(last_event_at, started_at), id) < ($%d, $%d)`, len(args)-1, len(args))
+			q += fmt.Sprintf(` AND (COALESCE(s.last_event_at, s.started_at), s.id) < ($%d, $%d)`, len(args)-1, len(args))
 		}
 		args = append(args, limit+1)
-		q += fmt.Sprintf(` ORDER BY COALESCE(last_event_at, started_at) DESC, id DESC LIMIT $%d`, len(args))
+		q += fmt.Sprintf(` ORDER BY COALESCE(s.last_event_at, s.started_at) DESC, s.id DESC LIMIT $%d`, len(args))
 	} else {
 		if cursor != "" {
 			args = append(args, cursor)
-			q += fmt.Sprintf(` AND id > $%d`, len(args))
+			q += fmt.Sprintf(` AND s.id > $%d`, len(args))
 		}
 		args = append(args, limit+1)
-		q += fmt.Sprintf(` ORDER BY id ASC LIMIT $%d`, len(args))
+		q += fmt.Sprintf(` ORDER BY s.id ASC LIMIT $%d`, len(args))
 	}
 
 	rows, err := s.pool.Query(ctx, q, args...)
@@ -105,13 +105,11 @@ FROM agent_sessions WHERE organization_id = $1`
 
 func (s *Store) GetAgentSession(ctx context.Context, orgID, sessionID string) (runtime.Session, error) {
 	sess, err := scanSession(s.pool.QueryRow(ctx, `
-SELECT id, organization_id, endpoint_id, os_user_id, agent_instance_id, agent_product,
-       native_session_id, session_id_source, status, cwd, transcript_path, parent_session_id,
-       started_at, ended_at, last_event_at,
-       COALESCE((SELECT MAX(j.risk_score) FROM runtime_judgments j
-                 WHERE j.session_id = agent_sessions.id::text
-                   AND j.verdict IN ('malicious','suspicious')), 0)
-FROM agent_sessions WHERE organization_id = $1 AND id = $2`, orgID, sessionID))
+SELECT s.id, s.organization_id, s.endpoint_id, s.os_user_id, s.agent_instance_id, s.agent_product,
+       s.native_session_id, s.session_id_source, s.status, s.cwd, s.transcript_path, s.parent_session_id,
+       s.started_at, s.ended_at, s.last_event_at, s.risk_score
+FROM agent_sessions s
+WHERE s.organization_id = $1 AND s.id = $2`, orgID, sessionID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return runtime.Session{}, runtime.ErrNotFound
 	}
@@ -136,33 +134,44 @@ func (s *Store) SessionTree(ctx context.Context, orgID string, perInstanceLimit 
 	if err != nil {
 		return runtime.SessionTree{}, err
 	}
+	// 实例计数用 GROUP BY（覆盖索引 index-only scan）一次算出，实例内会话
+	// 用 LATERAL + LIMIT 走 (实例键, 活动时间 DESC) 索引取 Top-N。不要再用三个
+	// 窗口函数对全组织会话排序后丢弃 rn > limit 的行。
 	rows, err := s.pool.Query(ctx, `
-WITH ordered AS (
-  SELECT s.*,
-    COUNT(*) OVER (PARTITION BY s.endpoint_id, s.os_user_id, s.agent_product, s.agent_instance_id) AS instance_total,
-    COUNT(*) FILTER (WHERE s.status = 'active') OVER (
-      PARTITION BY s.endpoint_id, s.os_user_id, s.agent_product, s.agent_instance_id
-    ) AS instance_active,
-    ROW_NUMBER() OVER (
-      PARTITION BY s.endpoint_id, s.os_user_id, s.agent_product, s.agent_instance_id
-      ORDER BY COALESCE(s.last_event_at, s.started_at) DESC, s.id DESC
-    ) AS rn
+WITH instances AS (
+  SELECT s.endpoint_id, s.os_user_id, s.agent_product, s.agent_instance_id,
+         COUNT(*) AS instance_total,
+         COUNT(*) FILTER (WHERE s.status = 'active') AS instance_active
   FROM agent_sessions s
   WHERE s.organization_id = $1
+  GROUP BY s.endpoint_id, s.os_user_id, s.agent_product, s.agent_instance_id
 )
 SELECT o.id, o.endpoint_id, COALESCE(e.hostname, ''), COALESCE(e.status::text, 'unknown'),
        o.os_user_id, o.agent_instance_id, o.agent_product, COALESCE(o.native_session_id, ''),
        o.session_id_source, o.status, COALESCE(o.cwd, ''), COALESCE(o.transcript_path, ''),
-       o.parent_session_id, o.started_at, o.ended_at, o.last_event_at,
-       o.instance_total, o.instance_active,
+       o.parent_session_id, o.started_at, o.ended_at, o.last_event_at, o.risk_score,
+       i.instance_total, i.instance_active,
        COALESCE((SELECT r.surface FROM runtime_events r
                  WHERE r.session_id = o.id AND r.agent_product = o.agent_product
                    AND r.surface NOT IN ('', 'unknown')
                  ORDER BY r.observed_at DESC, r.sequence DESC, r.id DESC LIMIT 1), '')
-FROM ordered o
+FROM instances i
+CROSS JOIN LATERAL (
+  SELECT s.id, s.endpoint_id, s.os_user_id, s.agent_instance_id, s.agent_product,
+         s.native_session_id, s.session_id_source, s.status, s.cwd, s.transcript_path,
+         s.parent_session_id, s.started_at, s.ended_at, s.last_event_at, s.risk_score
+  FROM agent_sessions s
+  WHERE s.organization_id = $1
+    AND s.endpoint_id = i.endpoint_id
+    AND s.os_user_id = i.os_user_id
+    AND s.agent_product = i.agent_product
+    AND s.agent_instance_id = i.agent_instance_id
+  ORDER BY COALESCE(s.last_event_at, s.started_at) DESC, s.id DESC
+  LIMIT $2
+) o
 LEFT JOIN endpoints e ON e.id = o.endpoint_id
-WHERE o.rn <= $2
-ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id, o.rn`, orgID, perInstanceLimit)
+ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id,
+         COALESCE(o.last_event_at, o.started_at) DESC, o.id DESC`, orgID, perInstanceLimit)
 	if err != nil {
 		return runtime.SessionTree{}, err
 	}
@@ -195,7 +204,7 @@ ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id, o.rn
 			&sess.ID, &sess.EndpointID, &hostname, &endpointStatus,
 			&sess.OSUserID, &sess.AgentInstanceID, &sess.AgentProduct, &sess.NativeSessionID,
 			&sess.SessionIDSource, &sess.Status, &sess.Cwd, &sess.TranscriptPath,
-			&sess.ParentSessionID, &sess.StartedAt, &sess.EndedAt, &sess.LastEventAt,
+			&sess.ParentSessionID, &sess.StartedAt, &sess.EndedAt, &sess.LastEventAt, &sess.RiskScore,
 			&instanceTotal, &instanceActive, &sess.Surface,
 		); err != nil {
 			return runtime.SessionTree{}, err
@@ -304,8 +313,8 @@ func scanAction(row rowScanner) (runtime.Action, error) {
 	var params, evidence []byte
 	err := row.Scan(&a.ID, &a.OrganizationID, &a.Type, &a.TargetType, &a.TargetID, &a.Status,
 		&a.Reason, &a.IdempotencyKey, &params, &a.CreatedAt, &a.CompletedAt,
-		&a.IntentHash, &a.ExpiresAt, &a.ApprovalRequestID, &a.ApprovalGrantID,
-		&a.RequiredCapability, &a.DeliveredAt, &evidence, &a.ParentBatchID,
+		&a.IntentHash, &a.ExpiresAt, &a.RequiredCapability, &a.DeliveredAt,
+		&evidence, &a.ParentBatchID,
 		&a.StateVersion, &a.CreatedByActorType, &a.CreatedByActorID, &a.UpdatedAt)
 	if err != nil {
 		return a, err
@@ -350,10 +359,15 @@ ORDER BY started_at, run_id`, orgID, sessionID)
 
 // EndpointEvents returns the most recent events for one endpoint, optionally
 // filtered by native event name. Used by the endpoint detail view for OS probe
-// evidence (process/socket/file) and other runtime observations.
+// evidence (process/socket/file) and other runtime observations. Probe evidence
+// lives in the bounded endpoint_probe_events table, so the hot runtime_events
+// table is only scanned for non-probe event names.
 func (s *Store) EndpointEvents(ctx context.Context, orgID, endpointID, nativeEventName string, limit int) ([]runtime.StoredEvent, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
+	}
+	if nativeEventName == probeEventName {
+		return s.endpointProbeEvents(ctx, orgID, endpointID, limit)
 	}
 	rows, err := s.pool.Query(ctx, `
 SELECT id, event_id, sequence, agent_product, product_version, adapter_version, surface,
@@ -651,13 +665,12 @@ func (s *Store) CreateAction(ctx context.Context, orgID string, a runtime.Action
 	err = tx.QueryRow(ctx, `
 INSERT INTO control_actions
   (organization_id, type, target_type, target_id, status, reason, idempotency_key, parameters,
-   intent_hash, expires_at, approval_request_id, approval_grant_id, required_capability,
+   intent_hash, expires_at, required_capability,
    created_by_actor_type, created_by_actor_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 RETURNING id`, orgID, a.Type, a.TargetType, a.TargetID, string(runtime.CanonicalActionStatus(a.Status)),
 		a.Reason, a.IdempotencyKey, actionParameters(a.Parameters), a.IntentHash, a.ExpiresAt,
-		nullableID(a.ApprovalRequestID), nullableID(a.ApprovalGrantID), a.RequiredCapability,
-		a.CreatedByActorType, a.CreatedByActorID).Scan(&id)
+		a.RequiredCapability, a.CreatedByActorType, a.CreatedByActorID).Scan(&id)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return runtime.Action{}, fmt.Errorf("重复的幂等键: %s", a.IdempotencyKey)
@@ -673,8 +686,6 @@ RETURNING id`, orgID, a.Type, a.TargetType, a.TargetID, string(runtime.Canonical
 		Reason:             a.Reason,
 		RequiredCapability: a.RequiredCapability,
 		IntentHash:         a.IntentHash,
-		ApprovalRequestID:  a.ApprovalRequestID,
-		ApprovalGrantID:    a.ApprovalGrantID,
 		ActorType:          a.CreatedByActorType,
 		ActorID:            a.CreatedByActorID,
 	}); err != nil {
@@ -695,6 +706,22 @@ func (s *Store) GetAction(ctx context.Context, orgID, actionID string) (runtime.
 	a, err := scanAction(s.pool.QueryRow(ctx, `
 SELECT `+actionColumns+`
 FROM control_actions WHERE organization_id = $1 AND id = $2`, orgID, actionID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return runtime.Action{}, runtime.ErrNotFound
+	}
+	return a, err
+}
+
+// ActionByIdempotencyKey returns the action stored under an idempotency key in
+// the organization. Idempotency keys are globally unique, so the organization
+// scope only prevents returning another tenant's row.
+func (s *Store) ActionByIdempotencyKey(ctx context.Context, orgID, key string) (runtime.Action, error) {
+	if key == "" {
+		return runtime.Action{}, runtime.ErrNotFound
+	}
+	a, err := scanAction(s.pool.QueryRow(ctx, `
+SELECT `+actionColumns+`
+FROM control_actions WHERE organization_id = $1 AND idempotency_key = $2`, orgID, key))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return runtime.Action{}, runtime.ErrNotFound
 	}
@@ -742,17 +769,59 @@ FROM control_actions WHERE organization_id = $1`
 // UpdateActionStatus keeps the legacy per-report API but routes it through the
 // state machine: the current status is loaded first and the transition is
 // applied transactionally. It never performs an unconditional UPDATE.
+//
+// The read outside the transition's row lock can go stale: the delivery loop
+// may mark the same action dispatched between the read and the CAS. A stale
+// expectation is retried with a fresh read instead of surfacing a conflict to
+// the Agent stream; a transition the state machine really rejects still fails.
 func (s *Store) UpdateActionStatus(ctx context.Context, orgID, actionID string, status runtime.ActionStatus, reason string) (runtime.Action, error) {
-	current, err := s.GetAction(ctx, orgID, actionID)
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		current, err := s.GetAction(ctx, orgID, actionID)
+		if err != nil {
+			return runtime.Action{}, err
+		}
+		updated, err := s.TransitionAction(ctx, orgID, actionID, current.Status, status, "system", "", reason, nil)
+		if err == nil {
+			return updated, nil
+		}
+		if !errors.Is(err, runtime.ErrActionStateConflict) {
+			return runtime.Action{}, err
+		}
+		lastErr = err
+	}
+	return runtime.Action{}, lastErr
+}
+
+// RecordActionEvidence merges Agent-reported progress evidence into
+// result_evidence without changing the action status. It lets the console show
+// in-flight stages (for example an upgrade that is downloading or applying)
+// before the terminal outcome arrives. The merge keeps earlier keys so a later
+// report does not erase delivered_at-style evidence written by other paths.
+func (s *Store) RecordActionEvidence(ctx context.Context, orgID, actionID string, evidence map[string]any) (runtime.Action, error) {
+	data, err := actionEvidenceJSON(evidence)
 	if err != nil {
 		return runtime.Action{}, err
 	}
-	return s.TransitionAction(ctx, orgID, actionID, current.Status, status, "system", "", reason, nil)
+	if data == nil {
+		return s.GetAction(ctx, orgID, actionID)
+	}
+	tag, err := s.pool.Exec(ctx, `
+UPDATE control_actions
+SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || $3::jsonb,
+    updated_at = now()
+WHERE organization_id = $1 AND id = $2`, orgID, actionID, string(data))
+	if err != nil {
+		return runtime.Action{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		return runtime.Action{}, runtime.ErrNotFound
+	}
+	return s.GetAction(ctx, orgID, actionID)
 }
 
 func (s *Store) PendingActionsForEndpoint(ctx context.Context, orgID, endpointID string) ([]runtime.Action, error) {
-	// Only dispatchable states are delivered. pending_approval must stay queued
-	// until an approval grant moves it to approved.
+	// Only dispatchable states are delivered.
 	//
 	// The action target is resolved against this endpoint without trusting the
 	// row's own claim: endpoint targets match the endpoint id, session targets
@@ -927,7 +996,7 @@ ORDER BY e.id`, orgID, targetID)
 
 // CreateActionBatch writes the parent batch and every child action in one
 // transaction. Children carry parent_batch_id and get their own idempotency
-// key, approval request and state timeline. A duplicate child key aborts the
+// key and state timeline. A duplicate child key aborts the
 // whole transaction so a retried batch can never create a second batch row or
 // a partial set of children.
 func (s *Store) CreateActionBatch(ctx context.Context, orgID string, batch runtime.ActionBatch, actions []runtime.Action) (runtime.ActionBatch, []runtime.Action, error) {
@@ -954,16 +1023,15 @@ RETURNING id::text, created_at`,
 		err := tx.QueryRow(ctx, `
 INSERT INTO control_actions
   (organization_id, type, target_type, target_id, status, reason, idempotency_key, parameters,
-   intent_hash, expires_at, approval_request_id, approval_grant_id, required_capability,
+   intent_hash, expires_at, required_capability,
    created_by_actor_type, created_by_actor_id, parent_batch_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 RETURNING id::text`,
 			orgID, action.Type, action.TargetType, action.TargetID,
 			string(runtime.CanonicalActionStatus(action.Status)), action.Reason,
 			action.IdempotencyKey, actionParameters(action.Parameters), action.IntentHash,
-			action.ExpiresAt, nullableID(action.ApprovalRequestID), nullableID(action.ApprovalGrantID),
-			action.RequiredCapability, action.CreatedByActorType, action.CreatedByActorID,
-			batch.ID,
+			action.ExpiresAt, action.RequiredCapability, action.CreatedByActorType,
+			action.CreatedByActorID, batch.ID,
 		).Scan(&id)
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -980,8 +1048,6 @@ RETURNING id::text`,
 			Reason:             action.Reason,
 			RequiredCapability: action.RequiredCapability,
 			IntentHash:         action.IntentHash,
-			ApprovalRequestID:  action.ApprovalRequestID,
-			ApprovalGrantID:    action.ApprovalGrantID,
 			ActorType:          action.CreatedByActorType,
 			ActorID:            action.CreatedByActorID,
 		}); err != nil {
@@ -1004,23 +1070,6 @@ RETURNING id::text`,
 	return batch, created, nil
 }
 
-// RemainingBatchActions counts sibling actions of a batch that have not been
-// sent yet and may still need to validate the shared approval grant. Siblings
-// already dispatched (or terminal/withheld) no longer need it; the last action
-// leaving the queue consumes the grant.
-func (s *Store) RemainingBatchActions(ctx context.Context, orgID, batchID, excludeActionID string) (int, error) {
-	var count int
-	err := s.pool.QueryRow(ctx, `
-SELECT COUNT(*)
-FROM control_actions
-WHERE organization_id = $1
-  AND parent_batch_id::text = $2
-  AND id::text <> $3
-  AND status IN ('requested', 'authorized', 'approved')`,
-		orgID, batchID, excludeActionID).Scan(&count)
-	return count, err
-}
-
 // MarkActionDelivered performs a compare-and-set from a dispatchable state to
 // dispatched. Legacy rows already in "sent"/"dispatched" or any terminal state
 // are left untouched (idempotent no-op).
@@ -1031,13 +1080,13 @@ func (s *Store) MarkActionDelivered(ctx context.Context, orgID, actionID string)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var targetType, targetID, approvalID, status string
+	var targetType, targetID, status string
 	var stateVersion int64
 	err = tx.QueryRow(ctx, `
-SELECT target_type, target_id, COALESCE(approval_grant_id::text, ''), status, state_version
+SELECT target_type, target_id, status, state_version
 FROM control_actions
 WHERE organization_id = $1 AND id = $2
-FOR UPDATE`, orgID, actionID).Scan(&targetType, &targetID, &approvalID, &status, &stateVersion)
+FOR UPDATE`, orgID, actionID).Scan(&targetType, &targetID, &status, &stateVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return runtime.ErrNotFound
 	}
@@ -1074,7 +1123,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
 		return err
 	}
 	if err := s.appendActionTransitionAuditTx(ctx, tx, orgID, actionTransitionAudit{
-		TargetType: targetType, TargetID: targetID, ActionID: actionID, ApprovalID: approvalID,
+		TargetType: targetType, TargetID: targetID, ActionID: actionID,
 		Source: "system", ActorType: "system", Reason: "delivered",
 		FromStatus: status, ToStatus: string(runtime.ActionDispatched), StateVersion: newVersion,
 	}); err != nil {

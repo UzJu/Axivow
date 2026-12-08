@@ -1,4 +1,5 @@
-import { Alert, Descriptions, Space, Tag, Typography } from 'antd';
+import { getIntl, useIntl } from '@umijs/max';
+import { Alert, Descriptions, Flex, Space, Tag, Typography } from 'antd';
 import type { RuntimeJudgment } from '@/services/axivow/judgments';
 import { judgmentTriggerKindLabel } from '@/services/axivow/judgments';
 import { coverageStateColor, coverageStateLabel } from './judgment-ui';
@@ -120,17 +121,36 @@ export function coverageView(judgment: RuntimeJudgment): CoverageView {
 }
 
 function triggerText(trigger?: string): string {
-  return trigger ? judgmentTriggerKindLabel(trigger) : '未上报';
+  return trigger
+    ? judgmentTriggerKindLabel(trigger)
+    : msg('coverage.notReported', '未上报');
 }
 
 function detectionScale(view: CoverageView): string {
   const parts: string[] = [];
-  if (view.facts !== undefined) parts.push(`事实 ${view.facts}`);
-  if (view.graphNodes !== undefined) parts.push(`图节点 ${view.graphNodes}`);
-  if (view.graphEdges !== undefined) parts.push(`图边 ${view.graphEdges}`);
-  if (view.flowSignals !== undefined) parts.push(`流信号 ${view.flowSignals}`);
-  if (view.findings !== undefined) parts.push(`findings ${view.findings}`);
-  return parts.length ? parts.join(' · ') : '未上报';
+  if (view.facts !== undefined)
+    parts.push(msg('coverage.facts', '事实 {count}', { count: view.facts }));
+  if (view.graphNodes !== undefined)
+    parts.push(
+      msg('coverage.graphNodes', '图节点 {count}', { count: view.graphNodes }),
+    );
+  if (view.graphEdges !== undefined)
+    parts.push(
+      msg('coverage.graphEdges', '图边 {count}', { count: view.graphEdges }),
+    );
+  if (view.flowSignals !== undefined)
+    parts.push(
+      msg('coverage.flowSignals', '流信号 {count}', {
+        count: view.flowSignals,
+      }),
+    );
+  if (view.findings !== undefined)
+    parts.push(
+      msg('coverage.findings', 'findings {count}', { count: view.findings }),
+    );
+  return parts.length
+    ? parts.join(' · ')
+    : msg('coverage.notReported', '未上报');
 }
 
 function incompletenessAlert(state?: string) {
@@ -139,8 +159,13 @@ function incompletenessAlert(state?: string) {
     <Alert
       type="warning"
       showIcon
-      title={`上下文覆盖不完整（${coverageStateLabel(state)}）`}
-      description="模型没有看到完整会话窗口；不能把“未发现风险”当成安全结论。"
+      title={msg('coverage.incompleteTitle', '上下文覆盖不完整（{state}）', {
+        state: coverageStateLabel(state),
+      })}
+      description={msg(
+        'coverage.incompleteNote',
+        '模型没有看到完整会话窗口；不能把“未发现风险”当成安全结论。',
+      )}
     />
   );
 }
@@ -151,10 +176,14 @@ export function CoverageSummary({
 }: {
   judgment?: RuntimeJudgment | null;
 }) {
+  const intl = useIntl();
   if (!judgment) {
     return (
       <Typography.Text type="secondary">
-        该告警尚未生成 AI 研判，无法展示上下文覆盖。
+        {intl.formatMessage({
+          id: 'pages.runtime.alerts.coverage.noJudgment',
+          defaultMessage: '该告警尚未生成 AI 研判，无法展示上下文覆盖。',
+        })}
       </Typography.Text>
     );
   }
@@ -162,7 +191,10 @@ export function CoverageSummary({
   if (!view.reported && !view.modelMissing.length) {
     return (
       <Typography.Text type="secondary">
-        本次研判未上报上下文覆盖信息。
+        {intl.formatMessage({
+          id: 'pages.runtime.alerts.coverage.notReportedInfo',
+          defaultMessage: '本次研判未上报上下文覆盖信息。',
+        })}
       </Typography.Text>
     );
   }
@@ -171,29 +203,137 @@ export function CoverageSummary({
       {incompletenessAlert(view.state)}
       <Space wrap>
         <Tag color={coverageStateColor(view.state)}>
-          覆盖状态：{coverageStateLabel(view.state)}
+          {intl.formatMessage(
+            {
+              id: 'pages.runtime.alerts.coverage.stateTag',
+              defaultMessage: '覆盖状态：{state}',
+            },
+            { state: coverageStateLabel(view.state) },
+          )}
         </Tag>
         <Tag color={view.missing.length ? 'orange' : 'default'}>
-          缺失：
-          {view.missing.length ? view.missing.join('、') : '无'}
+          {intl.formatMessage(
+            {
+              id: 'pages.runtime.alerts.coverage.missingTag',
+              defaultMessage: '缺失：{items}',
+            },
+            {
+              items: view.missing.length
+                ? view.missing.join(
+                    intl.formatMessage({
+                      id: 'pages.runtime.alerts.coverage.listSeparator',
+                      defaultMessage: '、',
+                    }),
+                  )
+                : intl.formatMessage({
+                    id: 'pages.runtime.alerts.coverage.none',
+                    defaultMessage: '无',
+                  }),
+            },
+          )}
         </Tag>
         <Tag color={view.truncationReasons.length ? 'gold' : 'default'}>
-          截断原因：
-          {view.truncationReasons.length
-            ? view.truncationReasons.join('、')
-            : '无'}
+          {intl.formatMessage(
+            {
+              id: 'pages.runtime.alerts.coverage.truncatedTag',
+              defaultMessage: '截断原因：{items}',
+            },
+            {
+              items: view.truncationReasons.length
+                ? view.truncationReasons.join(
+                    intl.formatMessage({
+                      id: 'pages.runtime.alerts.coverage.listSeparator',
+                      defaultMessage: '、',
+                    }),
+                  )
+                : intl.formatMessage({
+                    id: 'pages.runtime.alerts.coverage.none',
+                    defaultMessage: '无',
+                  }),
+            },
+          )}
         </Tag>
         <Tag color={view.dropped ? 'volcano' : 'default'}>
-          丢弃证据/结论：
-          {view.dropped !== undefined ? `${view.dropped} 条` : '未上报'}
+          {intl.formatMessage(
+            {
+              id: 'pages.runtime.alerts.coverage.droppedTag',
+              defaultMessage: '丢弃证据/结论：{value}',
+            },
+            {
+              value:
+                view.dropped !== undefined
+                  ? intl.formatMessage(
+                      {
+                        id: 'pages.runtime.alerts.coverage.droppedCount',
+                        defaultMessage: '{count} 条',
+                      },
+                      { count: view.dropped },
+                    )
+                  : intl.formatMessage({
+                      id: 'pages.runtime.alerts.coverage.notReported',
+                      defaultMessage: '未上报',
+                    }),
+            },
+          )}
         </Tag>
-        <Tag>检测路径：{view.path ?? '未上报'}</Tag>
-        <Tag>检测通道：{view.pass ?? '未上报'}</Tag>
-        <Tag>触发来源：{triggerText(view.trigger)}</Tag>
+        <Tag>
+          {intl.formatMessage(
+            {
+              id: 'pages.runtime.alerts.coverage.pathTag',
+              defaultMessage: '检测路径：{path}',
+            },
+            {
+              path:
+                view.path ??
+                intl.formatMessage({
+                  id: 'pages.runtime.alerts.coverage.notReported',
+                  defaultMessage: '未上报',
+                }),
+            },
+          )}
+        </Tag>
+        <Tag>
+          {intl.formatMessage(
+            {
+              id: 'pages.runtime.alerts.coverage.passTag',
+              defaultMessage: '检测通道：{pass}',
+            },
+            {
+              pass:
+                view.pass ??
+                intl.formatMessage({
+                  id: 'pages.runtime.alerts.coverage.notReported',
+                  defaultMessage: '未上报',
+                }),
+            },
+          )}
+        </Tag>
+        <Tag>
+          {intl.formatMessage(
+            {
+              id: 'pages.runtime.alerts.coverage.triggerTag',
+              defaultMessage: '触发来源：{trigger}',
+            },
+            { trigger: triggerText(view.trigger) },
+          )}
+        </Tag>
       </Space>
       {view.modelMissing.length ? (
         <Typography.Text type="warning">
-          模型自报缺口：{view.modelMissing.join('、')}
+          {intl.formatMessage(
+            {
+              id: 'pages.runtime.alerts.coverage.modelMissing',
+              defaultMessage: '模型自报缺口：{items}',
+            },
+            {
+              items: view.modelMissing.join(
+                intl.formatMessage({
+                  id: 'pages.runtime.alerts.coverage.listSeparator',
+                  defaultMessage: '、',
+                }),
+              ),
+            },
+          )}
         </Typography.Text>
       ) : null}
     </Space>
@@ -206,12 +346,28 @@ export default function CoveragePanel({
 }: {
   judgment: RuntimeJudgment;
 }) {
+  const intl = useIntl();
+  const notReported = intl.formatMessage({
+    id: 'pages.runtime.alerts.coverage.notReported',
+    defaultMessage: '未上报',
+  });
+  const none = intl.formatMessage({
+    id: 'pages.runtime.alerts.coverage.none',
+    defaultMessage: '无',
+  });
+  const separator = intl.formatMessage({
+    id: 'pages.runtime.alerts.coverage.listSeparator',
+    defaultMessage: '、',
+  });
   const view = coverageView(judgment);
 
   if (!view.reported && !view.modelMissing.length) {
     return (
       <Typography.Text type="secondary">
-        该研判没有上下文覆盖信息。
+        {intl.formatMessage({
+          id: 'pages.runtime.alerts.coverage.noInfo',
+          defaultMessage: '该研判没有上下文覆盖信息。',
+        })}
       </Typography.Text>
     );
   }
@@ -226,7 +382,10 @@ export default function CoveragePanel({
         items={[
           {
             key: 'state',
-            label: '覆盖状态',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.coverage.state',
+              defaultMessage: '覆盖状态',
+            }),
             children: (
               <Tag color={coverageStateColor(view.state)}>
                 {coverageStateLabel(view.state)}
@@ -235,111 +394,192 @@ export default function CoveragePanel({
           },
           {
             key: 'scope',
-            label: '覆盖范围',
-            children: view.scope ?? '未上报',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.coverage.scope',
+              defaultMessage: '覆盖范围',
+            }),
+            children: view.scope ?? notReported,
           },
           {
             key: 'version',
-            label: 'Coverage 版本',
-            children: view.version ?? '旧格式',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.coverage.version',
+              defaultMessage: 'Coverage 版本',
+            }),
+            children:
+              view.version ??
+              intl.formatMessage({
+                id: 'pages.runtime.alerts.coverage.legacyFormat',
+                defaultMessage: '旧格式',
+              }),
           },
           {
             key: 'events',
-            label: '事件覆盖',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.coverage.events',
+              defaultMessage: '事件覆盖',
+            }),
             children:
               view.selected !== undefined || view.total !== undefined
-                ? `${valueText(view.selected)} / ${valueText(view.total)}，未覆盖 ${valueText(view.uncovered)}`
-                : '未上报',
+                ? intl.formatMessage(
+                    {
+                      id: 'pages.runtime.alerts.coverage.eventsValue',
+                      defaultMessage:
+                        '{selected} / {total}，未覆盖 {uncovered}',
+                    },
+                    {
+                      selected: valueText(view.selected),
+                      total: valueText(view.total),
+                      uncovered: valueText(view.uncovered),
+                    },
+                  )
+                : notReported,
           },
           {
             key: 'prompt',
-            label: '提示词历史',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.coverage.promptHistory',
+              defaultMessage: '提示词历史',
+            }),
             children:
               view.promptHistory.included !== undefined
-                ? `包含 ${String(view.promptHistory.included)}，省略 ${String(view.promptHistory.omitted ?? 0)}`
-                : '未上报',
+                ? intl.formatMessage(
+                    {
+                      id: 'pages.runtime.alerts.coverage.promptHistoryValue',
+                      defaultMessage: '包含 {included}，省略 {omitted}',
+                    },
+                    {
+                      included: String(view.promptHistory.included),
+                      omitted: String(view.promptHistory.omitted ?? 0),
+                    },
+                  )
+                : notReported,
           },
           {
             key: 'truncated',
-            label: '截断原因',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.coverage.truncationReasons',
+              defaultMessage: '截断原因',
+            }),
             children: view.truncationReasons.length
-              ? view.truncationReasons.join('、')
-              : '无',
+              ? view.truncationReasons.join(separator)
+              : none,
           },
           {
             key: 'path',
-            label: '检测路径',
-            children: view.path ?? '未上报',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.coverage.path',
+              defaultMessage: '检测路径',
+            }),
+            children: view.path ?? notReported,
           },
           {
             key: 'pass',
-            label: '检测通道',
-            children: view.pass ?? '未上报',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.coverage.pass',
+              defaultMessage: '检测通道',
+            }),
+            children: view.pass ?? notReported,
           },
           {
             key: 'trigger',
-            label: '触发来源',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.coverage.trigger',
+              defaultMessage: '触发来源',
+            }),
             children: triggerText(view.trigger),
           },
           {
             key: 'dropped',
-            label: '丢弃证据/结论',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.coverage.dropped',
+              defaultMessage: '丢弃证据/结论',
+            }),
             children:
-              view.dropped !== undefined ? `${view.dropped} 条` : '未上报',
+              view.dropped !== undefined
+                ? intl.formatMessage(
+                    {
+                      id: 'pages.runtime.alerts.coverage.droppedCount',
+                      defaultMessage: '{count} 条',
+                    },
+                    { count: view.dropped },
+                  )
+                : notReported,
           },
           {
             key: 'scale',
-            label: '检测规模',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.coverage.scale',
+              defaultMessage: '检测规模',
+            }),
             span: 2,
             children: detectionScale(view),
           },
         ]}
       />
       {Object.keys(view.visibility).length ? (
-        <div>
-          <Typography.Text strong>内容可见性</Typography.Text>
-          <div style={{ marginTop: 8 }}>
-            <Space wrap>
-              {Object.entries(view.visibility).map(([key, value]) => (
-                <Tag
-                  key={key}
-                  color={
-                    String(value).includes('included') ? 'green' : 'default'
-                  }
-                >
-                  {key}: {String(value)}
-                </Tag>
-              ))}
-            </Space>
-          </div>
-        </div>
+        <Flex vertical gap={4}>
+          <Typography.Text strong>
+            {intl.formatMessage({
+              id: 'pages.runtime.alerts.coverage.contentVisibility',
+              defaultMessage: '内容可见性',
+            })}
+          </Typography.Text>
+          <Space wrap>
+            {Object.entries(view.visibility).map(([key, value]) => (
+              <Tag
+                key={key}
+                color={String(value).includes('included') ? 'green' : 'default'}
+              >
+                {key}: {String(value)}
+              </Tag>
+            ))}
+          </Space>
+        </Flex>
       ) : null}
       {view.missing.length ? (
-        <div>
-          <Typography.Text strong>来源缺失</Typography.Text>
-          <div style={{ marginTop: 8 }}>
-            <Space wrap>
-              {view.missing.map((item) => (
-                <Tag key={item}>{item}</Tag>
-              ))}
-            </Space>
-          </div>
-        </div>
+        <Flex vertical gap={4}>
+          <Typography.Text strong>
+            {intl.formatMessage({
+              id: 'pages.runtime.alerts.coverage.sourcesMissing',
+              defaultMessage: '来源缺失',
+            })}
+          </Typography.Text>
+          <Space wrap>
+            {view.missing.map((item) => (
+              <Tag key={item}>{item}</Tag>
+            ))}
+          </Space>
+        </Flex>
       ) : null}
       {view.modelMissing.length ? (
-        <div>
-          <Typography.Text strong>模型自报缺口</Typography.Text>
-          <div style={{ marginTop: 8 }}>
-            <Space wrap>
-              {view.modelMissing.map((item) => (
-                <Tag key={item} color="orange">
-                  {item}
-                </Tag>
-              ))}
-            </Space>
-          </div>
-        </div>
+        <Flex vertical gap={4}>
+          <Typography.Text strong>
+            {intl.formatMessage({
+              id: 'pages.runtime.alerts.coverage.modelMissingTitle',
+              defaultMessage: '模型自报缺口',
+            })}
+          </Typography.Text>
+          <Space wrap>
+            {view.modelMissing.map((item) => (
+              <Tag key={item} color="orange">
+                {item}
+              </Tag>
+            ))}
+          </Space>
+        </Flex>
       ) : null}
     </Space>
+  );
+}
+
+function msg(
+  key: string,
+  defaultMessage: string,
+  values?: Record<string, string | number>,
+) {
+  return getIntl().formatMessage(
+    { id: `pages.runtime.alerts.${key}`, defaultMessage },
+    values,
   );
 }

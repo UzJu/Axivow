@@ -66,7 +66,9 @@ func installFixture(t *testing.T, fake *fakeCLI) (InstallConfig, string, string)
 	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(settings, []byte("{\"plugins\":{}}\n"), 0o600); err != nil {
+	// JSON5 形态（键不加引号）让安装器走 CLI 分支，保留 fake runner 提供的
+	// allow/loadPaths 语义；严格 JSON 快路径另有专门测试。
+	if err := os.WriteFile(settings, []byte("{ plugins: {} }\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	statePath := filepath.Join(t.TempDir(), "state", "openclaw-integration.json")

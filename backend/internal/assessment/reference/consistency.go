@@ -97,8 +97,14 @@ func Analyze(paths []string, files map[string][]byte, findings []Finding) []Resu
 	for _, ref := range graph.References {
 		switch ref.Status {
 		case StatusUnresolved:
+			if !reportableCoverageGap(ref) {
+				continue
+			}
 			out = append(out, unresolvedResult(ref))
 		case StatusUnsafe:
+			if !reportableCoverageGap(ref) {
+				continue
+			}
 			out = append(out, unsafeResult(ref))
 		}
 		if len(out) >= maxCoverageResults {
@@ -128,6 +134,17 @@ func Analyze(paths []string, files map[string][]byte, findings []Finding) []Resu
 		return a.RuleID < b.RuleID
 	})
 	return dedupeResults(out)
+}
+
+// reportableCoverageGap 决定未解析或被拒绝的引用是否按覆盖缺口上报。代码块是
+// 执行/示例命令，其中的文件名多为示例输入输出（如 python process.py data.csv），
+// 只有处于命令位置的引用（解释器前缀或 ./ 开头）才上报；链接、行内代码与链接
+// 定义仍全部上报，避免示例参数刷出噪音，也不放过“运行归档内不存在的脚本”。
+func reportableCoverageGap(ref Reference) bool {
+	if ref.Kind != KindCodeBlock {
+		return true
+	}
+	return ref.Verb == "command" || strings.HasPrefix(ref.Raw, "./")
 }
 
 // correlateInstructions 对“要求执行被引用脚本”的指令检查目标脚本风险。

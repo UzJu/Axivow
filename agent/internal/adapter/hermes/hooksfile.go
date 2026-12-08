@@ -129,7 +129,7 @@ func UninstallHooks(configPath string) error {
 	if strings.TrimSpace(configPath) == "" {
 		return errors.New("Hermes 配置路径不能为空")
 	}
-	err := installfile.Update(configPath, func(original []byte) ([]byte, error) {
+	err := installfile.UpdateIfExists(configPath, func(original []byte) ([]byte, error) {
 		if len(bytes.TrimSpace(original)) == 0 {
 			return nil, nil
 		}

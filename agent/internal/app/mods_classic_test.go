@@ -186,3 +186,34 @@ func TestIngestModsClassicOtherEventsKeepNormalizedName(t *testing.T) {
 		t.Fatalf("普通 Mods 事件名 = %q", records[1].NativeEventName)
 	}
 }
+
+// classic.PostToolBatch 回退路径必须保留 tool_calls，否则批次事实在
+// Settings Hook 不可用的端点上完全丢失。
+func TestIngestModsClassicPostToolBatchKeepsToolCalls(t *testing.T) {
+	a, spool := newModsTestApp(t)
+	a.ingestModsEvent("classic.PostToolBatch", modsBody(t, "classic.PostToolBatch", "session-1", map[string]any{
+		"hook_event_name": "PostToolBatch",
+		"session_id":      "session-1",
+		"tool_calls": []any{
+			map[string]any{"tool_name": "Read", "tool_use_id": "toolu_1", "tool_input": map[string]any{"file_path": "/tmp/a"}},
+			map[string]any{"tool_name": "Bash", "tool_use_id": "toolu_2", "tool_input": map[string]any{"command": "ls"}},
+		},
+	}))
+
+	records := readModsRecords(t, spool)
+	if len(records) != 1 {
+		t.Fatalf("事件数 = %d", len(records))
+	}
+	rec := records[0]
+	if rec.NativeEventName != "PostToolBatch" {
+		t.Fatalf("NativeEventName = %q，期望 PostToolBatch", rec.NativeEventName)
+	}
+	calls, ok := rec.Fields["tool_calls"].([]any)
+	if !ok || len(calls) != 2 {
+		t.Fatalf("tool_calls = %#v", rec.Fields["tool_calls"])
+	}
+	first, ok := calls[0].(map[string]any)
+	if !ok || first["tool_name"] != "Read" {
+		t.Fatalf("tool_calls[0] = %#v", calls[0])
+	}
+}

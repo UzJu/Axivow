@@ -406,6 +406,50 @@ func TestAssetSameIDAcrossProductsKeepsFirstOwner(t *testing.T) {
 	}
 }
 
+// TestAssetTypeRepairsUnknownForExplicitAgent 证明历史上落成 unknown 的资产
+// 会在后续快照携带正确类型时被修正，而不是永久停留在未知类型。
+func TestAssetTypeRepairsUnknownForExplicitAgent(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, orgID, "org-a", "admin")
+
+	endpoint, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: "asset-type-repair-host", OS: "windows", Architecture: "amd64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+
+	const assetID = "00000000-0000-4000-8000-00000000002a"
+	obs := inventory.EndpointAssetObservation{
+		EndpointID: endpoint.ID, AgentProduct: "claude-code",
+		SourceScope: "install:C:/Users/kye", SourceKey: "claude-code:install:cli",
+		PermissionState: "observed",
+		Metadata:        map[string]any{"surface": "cli", "product_version": "2.1.296"},
+	}
+	// 旧版本后端把 ASSET_TYPE_AGENT 落成 unknown。
+	if err := store.UpsertAssetObservation(ctx, orgID,
+		inventory.Asset{ID: assetID, AssetType: inventory.AssetTypeUnknown, Name: "Claude Code", AgentProduct: "claude-code", Observed: true},
+		inventory.AssetVersion{}, obs); err != nil {
+		t.Fatalf("UpsertAssetObservation(unknown): %v", err)
+	}
+	// 修复后的快照携带 agent 类型，同一资产 ID 的 upsert 应修正类型。
+	if err := store.UpsertAssetObservation(ctx, orgID,
+		inventory.Asset{ID: assetID, AssetType: inventory.AssetTypeAgent, Name: "Claude Code", AgentProduct: "claude-code", Observed: true},
+		inventory.AssetVersion{}, obs); err != nil {
+		t.Fatalf("UpsertAssetObservation(agent): %v", err)
+	}
+
+	var assetType string
+	if err := store.pool.QueryRow(ctx, `SELECT asset_type FROM assets WHERE id = $1`, assetID).Scan(&assetType); err != nil {
+		t.Fatalf("读取 asset_type: %v", err)
+	}
+	if assetType != string(inventory.AssetTypeAgent) {
+		t.Fatalf("asset_type = %q，期望 agent", assetType)
+	}
+}
+
 // TestEndpointProductsAggregate covers the inventory summary: positive assets
 // and coverage gaps are counted per product, and product-less observations are
 // excluded because their ownership is unknown.

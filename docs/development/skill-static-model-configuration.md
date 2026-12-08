@@ -4,7 +4,7 @@
 
 左侧“系统管理 → 系统配置”，页面内“AI 模型”选项卡，路由 `/system/settings`。全局模型目录包含供应商连接、模型和默认模型，与 Skill 等具体业务无关。供应商 API Key 通过表单 write-only 提交并保存为受控 Secret 文件，不回显；修改连接时留空保留原凭据。模型可复用一个连接。
 
-新增供应商 → 添加模型 → 测试连接 → 选择全局默认模型。未指定模型的业务通过 modelprovider.Service.Generate(ctx, "", system, input) 复用默认模型，也可传 Profile ID 使用显式模型。ResolveProfile 提供统一解析。当前支持文本生成；未实现的图像、嵌入、语音能力不在界面中宣称支持。
+新增供应商 → 添加模型 → 测试连接 → 选择全局默认模型。未指定模型的业务通过 modelprovider.Service.Generate(ctx, "", system, input) 复用默认模型，也可传 Profile ID 使用显式模型。ResolveProfile 提供统一解析。当前支持文本生成与 embedding Profile（OpenAI 兼容 `/embeddings`，用于语义检测的检索/向量用途）；未实现的图像、语音能力不在界面中宣称支持。
 
 后台配置唯一权威仍是 YAML：backend.yaml 的 models_file 指向独立文件，API 原子发布 revision，Worker 自动读取新版本；控制台通过结构化 API 提交，用户不需要编辑 YAML。ETag 与跨进程文件锁防止覆盖其他管理员的更新。凭据只以文件引用进入 YAML；Unix 权限为 0600。API/Worker 必须共享配置与 Secret 目录。
 

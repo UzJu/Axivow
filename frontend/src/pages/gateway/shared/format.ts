@@ -1,3 +1,5 @@
+import { getIntl } from '@umijs/max';
+
 export function formatCount(n?: number): string {
   if (n == null || Number.isNaN(n)) return '—';
   if (n >= 1e9) return `${(n / 1e9).toFixed(2).replace(/\.?0+$/, '')}B`;
@@ -38,7 +40,13 @@ export function formatTimeBySpan(value: string | undefined, withDate: boolean): 
  * 统一提取后端错误原因。后端同时存在 {code,message,request_id}（控制面）
  * 与 {error} / {error:{message,code}}（网关数据面）两种错误体。
  */
-export function apiErrorText(err: unknown, fallback = '请求失败'): string {
+export function apiErrorText(err: unknown, fallback?: string): string {
+  const fallbackText =
+    fallback ??
+    getIntl().formatMessage({
+      id: 'pages.gateway.shared.requestFailed',
+      defaultMessage: '请求失败',
+    });
   const error = err as {
     response?: {
       data?: {
@@ -57,7 +65,7 @@ export function apiErrorText(err: unknown, fallback = '请求失败'): string {
     body?.message ||
     nestedText ||
     body?.code ||
-    (err instanceof Error ? err.message : fallback)
+    (err instanceof Error ? err.message : fallbackText)
   );
 }
 
@@ -65,22 +73,59 @@ export function decisionLabel(decision?: string): {
   text: string;
   color: string;
 } {
+  const intl = getIntl();
   switch ((decision || '').toLowerCase()) {
     case 'allow':
     case 'pass':
-      return { text: '放行', color: 'green' };
+      return {
+        text: intl.formatMessage({
+          id: 'pages.gateway.shared.decision.allow',
+          defaultMessage: '放行',
+        }),
+        color: 'green',
+      };
     case 'redact':
-      return { text: '脱敏', color: 'blue' };
+      return {
+        text: intl.formatMessage({
+          id: 'pages.gateway.shared.decision.redact',
+          defaultMessage: '脱敏',
+        }),
+        color: 'blue',
+      };
     case 'alert':
-      return { text: '告警', color: 'orange' };
+      return {
+        text: intl.formatMessage({
+          id: 'pages.gateway.shared.decision.alert',
+          defaultMessage: '告警',
+        }),
+        color: 'orange',
+      };
     case 'block':
     case 'blocked':
-      return { text: '阻断', color: 'red' };
+      return {
+        text: intl.formatMessage({
+          id: 'pages.gateway.shared.decision.block',
+          defaultMessage: '阻断',
+        }),
+        color: 'red',
+      };
     case 'deny':
     case 'denied':
-      return { text: '拒绝', color: 'volcano' };
+      return {
+        text: intl.formatMessage({
+          id: 'pages.gateway.shared.decision.deny',
+          defaultMessage: '拒绝',
+        }),
+        color: 'volcano',
+      };
     case 'observe':
-      return { text: '仅记录', color: 'default' };
+      return {
+        text: intl.formatMessage({
+          id: 'pages.gateway.shared.decision.observe',
+          defaultMessage: '仅记录',
+        }),
+        color: 'default',
+      };
     default:
       return { text: decision || '—', color: 'default' };
   }

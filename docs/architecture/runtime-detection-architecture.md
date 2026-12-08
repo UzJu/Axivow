@@ -536,4 +536,4 @@ AI 不适合承担“确定性硬保证”，例如自保护。
 
 已落地：Canonical Facts、确定性 Session Graph、可重建 Semantic State、一次调用的多家族 Semantic Analyzer、证据逐字校验、Coverage/Confidence 融合门禁、Finding 持久化与人工处置、跨会话 campaign、质量聚合、规则告警退役开关、fast/deep 选择（SessionEnd 深分析）、L0/L1 语义污点、L2 token-shingle 回退、确定性 L3 与模型辅助反事实、metadata-only Critic（默认关闭）、行为基线 signal、`axivow-runtime-eval` 与 258 条内置语料。
 
-仍需生产验证/增强：L2 尚未接入 embedding provider；模型反事实和 Critic 只作为第二意见；同步 gRPC 已接入 fast semantic pass（失败时回退 legacy），fast pass 同时用于高频异步事件；外部 benchmark 仅有归一化导入器，需在合法数据上实际跑；全量 258 条语料的真实模型报告见 [`test/runtimeeval/reports/full-20261105.json`](../../test/runtimeeval/reports/full-20261105.json)：recall 100%、FPR 0%、evidence 100%、coverage 100%、errors 0；不把单次结果当作稳定准确率承诺。
+仍需生产验证/增强：L2 已支持 provider-backed embedding；真实第三方供应商凭据尚未接入。模型反事实和 Critic 只作为第二意见；同步 gRPC 已接入 fast semantic pass（失败时回退 legacy），fast pass 同时用于高频异步事件；外部 benchmark 仅有归一化导入器，需在合法数据上实际跑；全量 258 条语料的真实模型报告见 [`test/runtimeeval/reports/full-20261105.json`](../../test/runtimeeval/reports/full-20261105.json)：recall 100%、FPR 0%、evidence 100%、coverage 100%、errors 0；不把单次结果当作稳定准确率承诺。

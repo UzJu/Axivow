@@ -77,31 +77,26 @@ func cursorToolTamperReason(e adapter.RuntimeEvent, roots []string) string {
 }
 
 // cursorShellTamperReason 捕获删除/改写 Cursor hooks 或 Axivow 自有文件的明确
-// 命令。读取与普通命令不阻断。
+// 命令。只检查解析后的破坏性目标，命令里顺带出现的 Cursor 路径（例如 cd 进去
+// 或 grep 文本）不阻断。
 func cursorShellTamperReason(command string, roots []string) string {
-	original := strings.TrimSpace(command)
-	lower := strings.ToLower(original)
-	if lower == "" {
+	if strings.TrimSpace(command) == "" {
 		return ""
 	}
-	if reason := axivowTamperReason(lower); reason != "" {
+	if reason := axivowTamperReason(command, firstRoot(roots)); reason != "" {
 		return reason
 	}
-	if !codexDestructiveRE.MatchString(lower) && !redirectsToCursorHooks(original, roots) {
-		return ""
-	}
-	for _, token := range shellPathTokens(original) {
-		path := resolveEventPath(token, roots)
-		if path == "" {
+	for _, target := range shellDestructiveTargets(command, firstRoot(roots)) {
+		if target.glob || target.path == "" {
 			continue
 		}
-		if isCursorHooksPath(path, roots) {
-			if cursorHooksHasAxivow(path) {
+		if isCursorHooksPath(target.path, roots) {
+			if cursorHooksHasAxivow(target.path) {
 				return "attempted to modify Cursor hooks and remove the Axivow Security hook"
 			}
 			continue
 		}
-		if isCursorConfigDir(path, roots) && cursorHooksAnyManaged(roots) {
+		if isCursorConfigDir(target.path, roots) && cursorHooksAnyManaged(roots) {
 			return "attempted to delete Cursor configuration and remove the Axivow Security hook"
 		}
 	}
@@ -178,23 +173,6 @@ func isCursorConfigDir(path string, roots []string) bool {
 	}
 	for _, root := range roots {
 		if path == filepath.Join(filepath.Clean(root), ".cursor") {
-			return true
-		}
-	}
-	return false
-}
-
-func redirectsToCursorHooks(lower string, roots []string) bool {
-	for _, match := range codexRedirectRE.FindAllStringSubmatch(lower, -1) {
-		if len(match) < 2 {
-			continue
-		}
-		target := strings.Trim(strings.TrimSpace(match[1]), `"'`)
-		if target == "" || target == "/dev/null" {
-			continue
-		}
-		path := resolveEventPath(target, roots)
-		if isCursorHooksPath(path, roots) && cursorHooksHasAxivow(path) {
 			return true
 		}
 	}

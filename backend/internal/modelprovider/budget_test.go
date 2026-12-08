@@ -29,12 +29,12 @@ func TestBudgetFailsClosedAndSettlesKnownUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.reserve(context.Background(), service.profiles["review"], 100); err != ErrBudgetExceeded {
+	if _, err := service.reserve(context.Background(), service.profiles["review"], 100, 0); err != ErrBudgetExceeded {
 		t.Fatal("budget without ledger did not fail closed")
 	}
 	ledger := &testLedger{}
 	service.ledger = ledger
-	settle, err := service.reserve(context.Background(), service.profiles["review"], 100)
+	settle, err := service.reserve(context.Background(), service.profiles["review"], 100, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

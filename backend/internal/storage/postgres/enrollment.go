@@ -51,26 +51,60 @@ func (s *Store) EnrollAgent(ctx context.Context, orgID, codeHash string, in inve
 	}
 
 	var out inventory.Endpoint
-	err = tx.QueryRow(ctx, `
+	var existingEndpointID string
+	lookupErr := tx.QueryRow(ctx, `
+SELECT endpoint_id FROM agent_installations
+WHERE organization_id = $1 AND installation_id = $2`, orgID, in.InstallationID).Scan(&existingEndpointID)
+	switch {
+	case lookupErr == nil:
+		// 重装复用同一台设备：更新 endpoint 信息并换发新的设备令牌，
+		// 不新增设备记录。
+		err = tx.QueryRow(ctx, `
+UPDATE endpoints
+SET hostname = $1, os = $2, architecture = $3, status = $4, last_seen_at = now()
+WHERE organization_id = $5 AND id = $6
+RETURNING id, organization_id, hostname, os, architecture, group_id, status,
+          policy_version, spool_depth, last_heartbeat_at, last_seen_at, created_at`,
+			in.Hostname, in.OS, in.Architecture, string(inventory.EndpointRegistered),
+			orgID, existingEndpointID,
+		).Scan(
+			&out.ID, &out.OrganizationID, &out.Hostname, &out.OS, &out.Architecture, &out.GroupID,
+			&out.Status, &out.PolicyVersion, &out.SpoolDepth, &out.LastHeartbeatAt, &out.LastSeenAt, &out.CreatedAt,
+		)
+		if err != nil {
+			return inventory.Endpoint{}, err
+		}
+		if _, err := tx.Exec(ctx, `
+UPDATE agent_installations
+SET agent_version = $1, token_hash = $2, last_seen_at = now()
+WHERE organization_id = $3 AND installation_id = $4`,
+			in.AgentVersion, in.TokenHash, orgID, in.InstallationID); err != nil {
+			return inventory.Endpoint{}, err
+		}
+	case errors.Is(lookupErr, pgx.ErrNoRows):
+		err = tx.QueryRow(ctx, `
 INSERT INTO endpoints (organization_id, hostname, os, architecture, group_id, status)
 VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING id, organization_id, hostname, os, architecture, group_id, status,
           policy_version, spool_depth, last_heartbeat_at, last_seen_at, created_at`,
-		orgID, in.Hostname, in.OS, in.Architecture, tok.DeviceGroupID, string(inventory.EndpointRegistered),
-	).Scan(
-		&out.ID, &out.OrganizationID, &out.Hostname, &out.OS, &out.Architecture, &out.GroupID,
-		&out.Status, &out.PolicyVersion, &out.SpoolDepth, &out.LastHeartbeatAt, &out.LastSeenAt, &out.CreatedAt,
-	)
-	if err != nil {
-		return inventory.Endpoint{}, err
-	}
+			orgID, in.Hostname, in.OS, in.Architecture, tok.DeviceGroupID, string(inventory.EndpointRegistered),
+		).Scan(
+			&out.ID, &out.OrganizationID, &out.Hostname, &out.OS, &out.Architecture, &out.GroupID,
+			&out.Status, &out.PolicyVersion, &out.SpoolDepth, &out.LastHeartbeatAt, &out.LastSeenAt, &out.CreatedAt,
+		)
+		if err != nil {
+			return inventory.Endpoint{}, err
+		}
 
-	if _, err := tx.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 INSERT INTO agent_installations (organization_id, endpoint_id, installation_id, agent_version, token_hash)
 VALUES ($1, $2, $3, $4, $5)`,
-		orgID, out.ID, in.InstallationID, in.AgentVersion, in.TokenHash,
-	); err != nil {
-		return inventory.Endpoint{}, err
+			orgID, out.ID, in.InstallationID, in.AgentVersion, in.TokenHash,
+		); err != nil {
+			return inventory.Endpoint{}, err
+		}
+	default:
+		return inventory.Endpoint{}, lookupErr
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -161,10 +195,11 @@ func consumeEnrollmentToken(ctx context.Context, q rowQuerier, orgID, tokenHash,
 	var tok inventory.EnrollmentToken
 	err := q.QueryRow(ctx, `
 UPDATE enrollment_tokens
-SET use_count = use_count + 1, consumed_at = now()
+SET use_count = use_count + 1, consumed_at = now(), last_used_at = now()
 WHERE token_hash = $1 AND organization_id = $2
-  AND (os = '' OR os = $3)
-  AND revoked_at IS NULL AND expires_at > now() AND use_count < max_uses
+  AND ($3 = '' OR os = '' OR os = $3)
+  AND revoked_at IS NULL AND expires_at > now()
+  AND (max_uses = 0 OR use_count < max_uses)
 RETURNING id, organization_id, token_hash, os, device_group_id, expires_at,
           max_uses, use_count, consumed_at, created_by, revoked_at, created_at`,
 		tokenHash, orgID, osName,
@@ -200,7 +235,7 @@ FROM enrollment_tokens WHERE token_hash = $1 AND organization_id = $2`,
 	if time.Now().After(expiresAt) {
 		return inventory.EnrollmentToken{}, inventory.ErrEnrollmentTokenExpired
 	}
-	if useCount < maxUses && tokenOS != "" && tokenOS != osName {
+	if (maxUses == 0 || useCount < maxUses) && osName != "" && tokenOS != "" && tokenOS != osName {
 		return inventory.EnrollmentToken{}, inventory.ErrEnrollmentTokenOSMismatch
 	}
 	return inventory.EnrollmentToken{}, inventory.ErrEnrollmentTokenConsumed

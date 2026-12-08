@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -17,9 +16,16 @@ const (
 	sensitiveEventMaxLimit     = 100
 	maxSensitiveExcerpts       = 4
 	maxSensitiveExcerptRunes   = 420
+	// maxSensitiveSpans 限制单条检测保留的偏移数，避免异常上报放大读模型。
+	maxSensitiveSpans = 20
 )
 
 // ListSensitiveEvents 分页查询带 `_axivow_dlp` 元数据的运行时事件。
+//
+// 页面只读摄入时维护的专用读模型 runtime_dlp_events（见 dlp_projection.go）：
+// 先执行一次 facets 聚合（同时给出 Total，因为动作分组恰好覆盖全部匹配行），
+// 再按 (observed_at DESC, event_id DESC) 取当前页。两步共享同一组过滤条件，
+// 并命中读模型索引 runtime_dlp_events_read_idx，不再扫描原始 runtime_events。
 func (s *Store) ListSensitiveEvents(ctx context.Context, orgID string, filter runtime.SensitiveEventFilter) (runtime.SensitiveEventPage, error) {
 	limit := filter.Limit
 	if limit <= 0 {
@@ -33,75 +39,41 @@ func (s *Store) ListSensitiveEvents(ctx context.Context, orgID string, filter ru
 		offset = 0
 	}
 
-	where := []string{"e.organization_id = $1", "e.normalized_fields ? '_axivow_dlp'"}
-	args := []any{orgID}
-	add := func(condition string, value any) {
-		args = append(args, value)
-		where = append(where, fmt.Sprintf(condition, len(args)))
+	page := runtime.SensitiveEventPage{
+		Items:  []runtime.SensitiveEvent{},
+		Limit:  limit,
+		Offset: offset,
+		Facets: emptySensitiveFacets(),
 	}
-	if filter.EndpointID != "" {
-		add("e.endpoint_id::text = $%d", filter.EndpointID)
-	}
-	if filter.Category != "" {
-		add("e.normalized_fields->'_axivow_dlp'->'categories' ? ($%d::text)", filter.Category)
-	}
-	if filter.Event != "" {
-		add("e.native_event_name = $%d", filter.Event)
-	}
-	switch filter.Action {
-	case "applied":
-		where = append(where, "e.normalized_fields->'_axivow_dlp'->>'applied' = 'true'")
-	case "detected":
-		where = append(where, "(e.normalized_fields->'_axivow_dlp'->>'applied' IS NULL OR e.normalized_fields->'_axivow_dlp'->>'applied' = 'false')")
-	}
-	if filter.Search != "" {
-		add("(en.hostname ILIKE $%d OR COALESCE(s.native_session_id,'') ILIKE $%d OR e.native_event_name ILIKE $%d)", "%"+filter.Search+"%")
-	}
-	if filter.From != nil {
-		add("e.observed_at >= $%d", *filter.From)
-	}
-	if filter.To != nil {
-		add("e.observed_at <= $%d", *filter.To)
+	q := newSensitiveEventQuery(orgID, filter)
+	if q.noMatch {
+		return page, nil
 	}
 
-	joins := ` FROM runtime_events e
-LEFT JOIN endpoints en ON en.id = e.endpoint_id
-LEFT JOIN agent_sessions s ON s.id = e.session_id`
-	whereSQL := " WHERE " + strings.Join(where, " AND ")
-
-	var total int
-	if err := s.pool.QueryRow(ctx, "SELECT count(*)"+joins+whereSQL, args...).Scan(&total); err != nil {
-		return runtime.SensitiveEventPage{}, err
+	facets, total, err := s.sensitiveFacets(ctx, q)
+	if err != nil {
+		// 保持 facets 的 best-effort 语义：聚合失败只让 facets 为空，
+		// Total 与列表仍要可用。
+		facets = emptySensitiveFacets()
+		countSQL, countArgs := sensitiveEventCountSQL(q)
+		if err := s.pool.QueryRow(ctx, countSQL, countArgs...).Scan(&total); err != nil {
+			return runtime.SensitiveEventPage{}, err
+		}
 	}
-	facets := s.sensitiveFacets(ctx, joins, whereSQL, args)
+	page.Total = total
+	page.Facets = facets
 
-	query := `SELECT e.event_id, COALESCE(e.endpoint_id::text,''), COALESCE(en.hostname,''), e.agent_product,
-       COALESCE(s.native_session_id,''), e.native_event_name,
-       e.normalized_fields, e.observed_at,
-       COALESCE(e.asset_id::text, ''), COALESCE(e.asset_version_id::text, ''),
-       COALESCE(e.normalized_fields->>'tool_name', ''),
-       COALESCE(e.normalized_fields->'tool_input'->>'skill', '')` + joins + whereSQL +
-		fmt.Sprintf(" ORDER BY e.observed_at DESC, e.event_id DESC LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
-	args = append(args, limit, offset)
-
+	query, args := sensitiveEventListSQL(q, limit, offset)
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return runtime.SensitiveEventPage{}, err
 	}
 	defer rows.Close()
-
-	page := runtime.SensitiveEventPage{
-		Items:  []runtime.SensitiveEvent{},
-		Total:  total,
-		Limit:  limit,
-		Offset: offset,
-		Facets: facets,
-	}
 	for rows.Next() {
 		var e runtime.SensitiveEvent
 		var fields []byte
 		if err := rows.Scan(&e.EventID, &e.EndpointID, &e.Hostname, &e.AgentProduct,
-			&e.SessionID, &e.NativeEventName, &fields, &e.ObservedAt,
+			&e.SessionID, &e.UserID, &e.NativeEventName, &fields, &e.ObservedAt,
 			&e.AssetID, &e.AssetVersionID, &e.ToolName, &e.ToolInputSkill); err != nil {
 			return runtime.SensitiveEventPage{}, err
 		}
@@ -114,27 +86,26 @@ LEFT JOIN agent_sessions s ON s.id = e.session_id`
 	return page, nil
 }
 
-// GetSensitiveEvent 返回单个敏感事件（组织作用域）。原文样本只用于 reveal
-// 接口；未配置或未上报时 Original 为空。
+// GetSensitiveEvent 返回单个敏感事件（组织作用域）。读取与列表相同的读模型
+// runtime_dlp_events；Original 只用于 reveal 接口，未配置或未上报时为空。
 func (s *Store) GetSensitiveEvent(ctx context.Context, orgID, eventID string) (runtime.SensitiveEvent, error) {
 	var e runtime.SensitiveEvent
 	var fields []byte
 	err := s.pool.QueryRow(ctx, `
 SELECT e.event_id, COALESCE(e.endpoint_id::text,''), COALESCE(en.hostname,''), e.agent_product,
-       COALESCE(s.native_session_id,''), e.native_event_name,
+       COALESCE(s.native_session_id,''), COALESCE(s.os_user_id,''), e.native_event_name,
        e.normalized_fields, e.observed_at,
        COALESCE(e.asset_id::text, ''), COALESCE(e.asset_version_id::text, ''),
        COALESCE(e.normalized_fields->>'tool_name', ''),
        COALESCE(e.normalized_fields->'tool_input'->>'skill', '')
-FROM runtime_events e
+FROM runtime_dlp_events e
 LEFT JOIN endpoints en ON en.id = e.endpoint_id
 LEFT JOIN agent_sessions s ON s.id = e.session_id
-WHERE e.organization_id = $1 AND e.event_id::text = $2
-  AND e.normalized_fields ? '_axivow_dlp'`, orgID, eventID).Scan(
+WHERE e.organization_id = $1 AND e.event_id = $2`, orgID, eventID).Scan(
 		&e.EventID, &e.EndpointID, &e.Hostname, &e.AgentProduct,
-		&e.SessionID, &e.NativeEventName, &fields, &e.ObservedAt,
+		&e.SessionID, &e.UserID, &e.NativeEventName, &fields, &e.ObservedAt,
 		&e.AssetID, &e.AssetVersionID, &e.ToolName, &e.ToolInputSkill)
-	if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return runtime.SensitiveEvent{}, runtime.ErrNotFound
 	}
 	if err != nil {
@@ -177,6 +148,7 @@ func parseSensitiveEvent(fields []byte, e *runtime.SensitiveEvent) {
 						Category:  category,
 						Field:     field,
 						Count:     int(count),
+						Spans:     sensitiveSpans(rec["spans"]),
 						Original:  original,
 						Truncated: truncated,
 					})
@@ -189,39 +161,44 @@ func parseSensitiveEvent(fields []byte, e *runtime.SensitiveEvent) {
 	e.Excerpts = sensitiveExcerpts(normalized, e.Detections)
 }
 
-// sensitiveFacets 聚合当前筛选结果中的分类和动作分布。聚合失败时返回空结果，
-// 不影响主列表可用性。
-func (s *Store) sensitiveFacets(ctx context.Context, joins, whereSQL string, args []any) runtime.SensitiveEventFacets {
-	facets := runtime.SensitiveEventFacets{
-		Categories: []runtime.SensitiveFacet{},
-		Actions:    []runtime.SensitiveFacet{},
+// sensitiveSpans 解析 Agent 上报的命中偏移。只接受整数、start>=0 且
+// end>start 的项，最多保留 maxSensitiveSpans 个；缺失或损坏时返回空数组，
+// 不影响检测与事件本身。
+func sensitiveSpans(raw any) []runtime.SensitiveSpan {
+	spans := []runtime.SensitiveSpan{}
+	items, ok := raw.([]any)
+	if !ok {
+		return spans
 	}
-	categorySQL := `SELECT cat.category, count(*)` + joins +
-		` CROSS JOIN LATERAL jsonb_array_elements_text(e.normalized_fields->'_axivow_dlp'->'categories') AS cat(category)` +
-		whereSQL + ` GROUP BY cat.category ORDER BY count(*) DESC, cat.category`
-	rows, err := s.pool.Query(ctx, categorySQL, args...)
-	if err == nil {
-		for rows.Next() {
-			var item runtime.SensitiveFacet
-			if rows.Scan(&item.Value, &item.Count) == nil {
-				facets.Categories = append(facets.Categories, item)
-			}
+	for _, item := range items {
+		if len(spans) >= maxSensitiveSpans {
+			break
 		}
-		rows.Close()
-	}
-	actionSQL := `SELECT CASE WHEN e.normalized_fields->'_axivow_dlp'->>'applied' = 'true' THEN 'applied' ELSE 'detected' END AS action, count(*)` +
-		joins + whereSQL + ` GROUP BY action ORDER BY count(*) DESC`
-	rows, err = s.pool.Query(ctx, actionSQL, args...)
-	if err == nil {
-		for rows.Next() {
-			var item runtime.SensitiveFacet
-			if rows.Scan(&item.Value, &item.Count) == nil {
-				facets.Actions = append(facets.Actions, item)
-			}
+		rec, ok := item.(map[string]any)
+		if !ok {
+			continue
 		}
-		rows.Close()
+		start, okStart := sensitiveJSONInt(rec["start"])
+		end, okEnd := sensitiveJSONInt(rec["end"])
+		if !okStart || !okEnd || start < 0 || end <= start {
+			continue
+		}
+		spans = append(spans, runtime.SensitiveSpan{Start: start, End: end})
 	}
-	return facets
+	return spans
+}
+
+// sensitiveJSONInt 只接受 JSON 整数，拒绝小数与非数字类型。
+func sensitiveJSONInt(value any) (int, bool) {
+	number, ok := value.(float64)
+	if !ok {
+		return 0, false
+	}
+	integer := int(number)
+	if float64(integer) != number {
+		return 0, false
+	}
+	return integer, true
 }
 
 // sensitiveExcerpts 提取脱敏后的内容片段。优先按 detections 的字段路径定位，

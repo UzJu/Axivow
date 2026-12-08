@@ -852,7 +852,7 @@ client = Anthropic(
 
             <div class="trace-panel" data-trace-panel="io">
               <div class="capture-on">
-                <div style="font-size:12px;color:var(--text-3);margin-bottom:10px">正文已捕获（脱敏后）· 保留 7 天 · 读取需要 <span class="mono">gateway:trace:read</span> · 原文不落库</div>
+                <div style="font-size:12px;color:var(--text-3);margin-bottom:10px">正文已捕获（脱敏后）· 保留 7 天 · 读取需要 <span class="mono">gateway:body_read</span> · 原文不落库</div>
                 <div class="chat"><div class="chat-role"><span>system</span><span>缓存提示</span></div><div class="chat-body">你是风控助手，只回答与账户风险有关的问题。</div></div>
                 <div class="chat user"><div class="chat-role"><span>user</span><span>1 处脱敏</span></div><div class="chat-body">帮我查一下这个客户的手机号 [[PHONE_a1b2c3]] 最近的交易。</div></div>
                 <div class="chat assistant"><div class="chat-role"><span>assistant</span><span>gpt-5 · 400 tokens</span></div><div class="chat-body">该客户近 30 天共有 3 笔交易，其中 1 笔金额超过阈值，建议人工复核。</div></div>

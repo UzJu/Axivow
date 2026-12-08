@@ -1,3 +1,4 @@
+import { getIntl } from '@umijs/max';
 import { lookupEvent, primaryProfile, selectProfiles } from '../profiles';
 import type {
   BuildGraphResult,
@@ -10,6 +11,7 @@ import type {
   TraceNodeKind,
   TraceSpan,
   TurnPromptState,
+  UnknownEventGroup,
 } from '../types';
 import { aggregateToolSpans } from './aggregate';
 
@@ -31,6 +33,23 @@ const SPAN_NODE_KINDS: readonly TraceNodeKind[] = [
   'subagent',
   'policy',
 ];
+
+const UNKNOWN_REASON_ORDER: Record<UnknownEventGroup['reason'], number> = {
+  other_family: 0,
+  unmapped: 1,
+  unplaced: 2,
+};
+
+function sortUnknownGroups(
+  groups: Iterable<UnknownEventGroup>,
+): UnknownEventGroup[] {
+  return [...groups].sort(
+    (a, b) =>
+      UNKNOWN_REASON_ORDER[a.reason] - UNKNOWN_REASON_ORDER[b.reason] ||
+      b.count - a.count ||
+      a.name.localeCompare(b.name),
+  );
+}
 
 function parseTime(value?: string): number | undefined {
   if (!value) {
@@ -115,9 +134,7 @@ export function promptExcerpt(
   const text = compactText(value);
   if (!text) return undefined;
   const chars = Array.from(text);
-  return chars.length > limit
-    ? `${chars.slice(0, limit).join('')}…`
-    : text;
+  return chars.length > limit ? `${chars.slice(0, limit).join('')}…` : text;
 }
 
 function declaredPromptState(value: unknown): TurnPromptState | undefined {
@@ -508,6 +525,28 @@ export function buildGraph(
   const primary = primaryProfile(trace);
   const sessionSpan = spans.find((span) => span.kind === 'session');
   const unknownEvents: TraceEvent[] = [];
+  const unknownGroups = new Map<string, UnknownEventGroup>();
+  // 记录未纳入主图的原因，使提示能说明具体是哪些事件、为什么没进图，
+  // 而不是只给出一个无法核对的笼统原因。
+  const noteUnknown = (
+    event: TraceEvent,
+    reason: UnknownEventGroup['reason'],
+  ) => {
+    unknownEvents.push(event);
+    const name =
+      event.native_event_name ||
+      getIntl().formatMessage({
+        id: 'component.sessionTrace.buildGraph.unnamedEvent',
+        defaultMessage: '(未命名事件)',
+      });
+    const key = `${reason}\u0000${name}`;
+    const existing = unknownGroups.get(key);
+    if (existing) {
+      existing.count += 1;
+      return;
+    }
+    unknownGroups.set(key, { reason, name, count: 1 });
+  };
   const pointGroups = new Map<
     string,
     {
@@ -526,14 +565,14 @@ export function buildGraph(
     }
     const match = lookupEvent(profiles, event.native_event_name);
     if (!match) {
-      unknownEvents.push(event);
+      noteUnknown(event, 'unmapped');
       continue;
     }
     // Only the dominant family may contribute nodes. Events from a parallel
     // family (Claude Hooks + Mods in one session) are kept in the event tabs
     // instead of creating a second, disconnected tree.
     if (primary && match.profile.profile_id !== primary.profile_id) {
-      unknownEvents.push(event);
+      noteUnknown(event, 'other_family');
       continue;
     }
     if (match.event.role !== 'point') {
@@ -545,7 +584,7 @@ export function buildGraph(
     // inventing a parent; keep it out of the canvas rather than stacking
     // unconnected nodes in a column.
     if (!parent) {
-      if (!options.focus) unknownEvents.push(event);
+      if (!options.focus) noteUnknown(event, 'unplaced');
       continue;
     }
     points += 1;
@@ -637,6 +676,7 @@ export function buildGraph(
     nodes: orderParentsFirst(resultNodes),
     edges: resultEdges,
     unknownEvents,
+    unknownGroups: sortUnknownGroups(unknownGroups.values()),
     stats: {
       spans: trace.spans?.length ?? 0,
       events: trace.events?.length ?? 0,

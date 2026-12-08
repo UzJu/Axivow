@@ -1,3 +1,4 @@
+import { getIntl, useIntl } from '@umijs/max';
 import { Alert, Space, Table, Tag, Tooltip, Typography } from 'antd';
 import type {
   McpRiskFinding,
@@ -6,41 +7,91 @@ import type {
   McpServerRisk,
 } from '@/services/axivow/mcp-risk';
 
-export const SEVERITY_DISPLAY: Record<
-  McpRiskSeverity,
-  { label: string; color: string }
-> = {
-  high: { label: '高危', color: 'red' },
-  medium: { label: '中危', color: 'orange' },
-  low: { label: '低危', color: 'gold' },
-  info: { label: '提示', color: 'blue' },
-};
-
 export function severityDisplay(severity: McpRiskSeverity) {
-  return SEVERITY_DISPLAY[severity] ?? { label: severity, color: 'default' };
+  const intl = getIntl();
+  switch (severity) {
+    case 'high':
+      return {
+        label: intl.formatMessage({
+          id: 'pages.mcp.severity.high',
+          defaultMessage: '高危',
+        }),
+        color: 'red',
+      };
+    case 'medium':
+      return {
+        label: intl.formatMessage({
+          id: 'pages.mcp.severity.medium',
+          defaultMessage: '中危',
+        }),
+        color: 'orange',
+      };
+    case 'low':
+      return {
+        label: intl.formatMessage({
+          id: 'pages.mcp.severity.low',
+          defaultMessage: '低危',
+        }),
+        color: 'gold',
+      };
+    case 'info':
+      return {
+        label: intl.formatMessage({
+          id: 'pages.mcp.severity.info',
+          defaultMessage: '提示',
+        }),
+        color: 'blue',
+      };
+    default:
+      return { label: severity, color: 'default' };
+  }
+}
+
+function unknownRiskLabel() {
+  return getIntl().formatMessage({
+    id: 'pages.mcp.risk.unknown',
+    defaultMessage: '未知',
+  });
 }
 
 /** None is not a safety verdict; an unobserved tool list stays unknown. */
 export function riskLevelDisplay(risk: McpServerRisk) {
   if (risk.tool_inventory === 'not_observed' && risk.risk_level === 'none') {
-    return { label: '未知', color: 'default' };
+    return { label: unknownRiskLabel(), color: 'default' };
   }
   if (risk.risk_level === 'none') {
-    return { label: '未命中规则', color: 'default' };
+    return {
+      label: getIntl().formatMessage({
+        id: 'pages.mcp.risk.none',
+        defaultMessage: '未命中规则',
+      }),
+      color: 'default',
+    };
   }
   return severityDisplay(risk.risk_level as McpRiskSeverity);
 }
 
 export function riskLevelTag(level: McpRiskLevel, toolInventory: string) {
   if (toolInventory === 'not_observed' && level === 'none') {
-    return { label: '未知', color: 'default' };
+    return { label: unknownRiskLabel(), color: 'default' };
   }
-  if (level === 'none') return { label: '未命中规则', color: 'default' };
+  if (level === 'none')
+    return {
+      label: getIntl().formatMessage({
+        id: 'pages.mcp.risk.none',
+        defaultMessage: '未命中规则',
+      }),
+      color: 'default',
+    };
   return severityDisplay(level as McpRiskSeverity);
 }
 
 function findingTarget(finding: McpRiskFinding) {
-  if (!finding.tool) return '该 MCP Server';
+  if (!finding.tool)
+    return getIntl().formatMessage({
+      id: 'pages.mcp.risk.thisServer',
+      defaultMessage: '该 MCP Server',
+    });
   return finding.scope ? `${finding.tool} · ${finding.scope}` : finding.tool;
 }
 
@@ -72,33 +123,86 @@ function Evidence({ evidence }: { evidence: Record<string, string> }) {
  * 定义哈希和工具名；不读取工具描述、不执行工具、不做代码级静态检测。
  */
 export default function McpRiskPanel({ risk }: { risk: McpServerRisk }) {
+  const intl = useIntl();
   const level = riskLevelDisplay(risk);
   return (
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
       <Typography.Text type="secondary">
-        配置与清单风险核对，不含代码级静态检测；未命中不代表安全。
-        <Tooltip title="规则仅使用已观测的审批状态、传输方式、启动命令、工具定义哈希和工具名。未覆盖：工具描述语义、实现代码漏洞、实际调用行为、凭证与数据流、远程服务端实现。">
-          <span style={{ marginInlineStart: 8, cursor: 'help' }}>检测口径</span>
+        {intl.formatMessage({
+          id: 'pages.mcp.risk.panelNote',
+          defaultMessage:
+            '配置与清单风险核对，不含代码级静态检测；未命中不代表安全。',
+        })}
+        <Tooltip
+          title={intl.formatMessage({
+            id: 'pages.mcp.risk.panelNoteTooltip',
+            defaultMessage:
+              '规则仅使用已观测的审批状态、传输方式、启动命令、工具定义哈希和工具名。未覆盖：工具描述语义、实现代码漏洞、实际调用行为、凭证与数据流、远程服务端实现。',
+          })}
+        >
+          <span style={{ marginInlineStart: 8, cursor: 'help' }}>
+            {intl.formatMessage({
+              id: 'pages.mcp.risk.scope',
+              defaultMessage: '检测口径',
+            })}
+          </span>
         </Tooltip>
       </Typography.Text>
       {risk.tool_inventory === 'not_observed' ? (
         <Alert
           type="warning"
           showIcon
-          title="工具清单未观测"
-          description="没有该 Server 的工具观测数据，mcp.tool.* 规则未执行；工具层面状态为 unknown，不能据此判断工具安全。"
+          title={intl.formatMessage({
+            id: 'pages.mcp.risk.notObservedTitle',
+            defaultMessage: '工具清单未观测',
+          })}
+          description={intl.formatMessage({
+            id: 'pages.mcp.risk.notObservedDescription',
+            defaultMessage:
+              '没有该 Server 的工具观测数据，mcp.tool.* 规则未执行；工具层面状态为 unknown，不能据此判断工具安全。',
+          })}
         />
       ) : null}
       <Space wrap size={8}>
-        <Tag color={level.color}>风险等级：{level.label}</Tag>
+        <Tag color={level.color}>
+          {intl.formatMessage(
+            {
+              id: 'pages.mcp.risk.level',
+              defaultMessage: '风险等级：{level}',
+            },
+            { level: level.label },
+          )}
+        </Tag>
         <Typography.Text type="secondary">
-          命中 {risk.finding_count} 条规则 · 工具清单 {risk.tool_count} 项 （
-          {risk.tool_inventory === 'observed' ? '已观测' : '未观测'}）
+          {intl.formatMessage(
+            {
+              id: 'pages.mcp.risk.summary',
+              defaultMessage:
+                '命中 {findings} 条规则 · 工具清单 {tools} 项 （{inventory}）',
+            },
+            {
+              findings: risk.finding_count,
+              tools: risk.tool_count,
+              inventory:
+                risk.tool_inventory === 'observed'
+                  ? intl.formatMessage({
+                      id: 'pages.mcp.risk.inventoryObserved',
+                      defaultMessage: '已观测',
+                    })
+                  : intl.formatMessage({
+                      id: 'pages.mcp.risk.inventoryNotObserved',
+                      defaultMessage: '未观测',
+                    }),
+            },
+          )}
         </Typography.Text>
       </Space>
       <Typography.Text type="secondary">
-        规则集：未批准、远程传输、未固定运行器、定义漂移、定义变更、高风险能力名、采集缺口。总体等级取
-        finding 的最高严重度，不是独立评分。
+        {intl.formatMessage({
+          id: 'pages.mcp.risk.rulesetNote',
+          defaultMessage:
+            '规则集：未批准、远程传输、未固定运行器、定义漂移、定义变更、高风险能力名、采集缺口。总体等级取 finding 的最高严重度，不是独立评分。',
+        })}
       </Typography.Text>
       <Table<McpRiskFinding>
         size="small"
@@ -109,12 +213,18 @@ export default function McpRiskPanel({ risk }: { risk: McpServerRisk }) {
         pagination={{ pageSize: 10, showSizeChanger: true }}
         scroll={{ x: 1040 }}
         locale={{
-          emptyText:
-            '没有命中当前规则。这只说明已观测的配置与清单未触发规则，不代表工具或代码安全。',
+          emptyText: intl.formatMessage({
+            id: 'pages.mcp.risk.emptyFindings',
+            defaultMessage:
+              '没有命中当前规则。这只说明已观测的配置与清单未触发规则，不代表工具或代码安全。',
+          }),
         }}
         columns={[
           {
-            title: '严重度',
+            title: intl.formatMessage({
+              id: 'pages.mcp.risk.col.severity',
+              defaultMessage: '严重度',
+            }),
             dataIndex: 'severity',
             width: 86,
             render: (value: McpRiskSeverity) => {
@@ -123,7 +233,10 @@ export default function McpRiskPanel({ risk }: { risk: McpServerRisk }) {
             },
           },
           {
-            title: '规则 / 对象',
+            title: intl.formatMessage({
+              id: 'pages.mcp.risk.col.ruleTarget',
+              defaultMessage: '规则 / 对象',
+            }),
             key: 'rule',
             width: 230,
             render: (_, finding) => (
@@ -139,13 +252,19 @@ export default function McpRiskPanel({ risk }: { risk: McpServerRisk }) {
             ),
           },
           {
-            title: '证据（观测值）',
+            title: intl.formatMessage({
+              id: 'pages.mcp.risk.col.evidence',
+              defaultMessage: '证据（观测值）',
+            }),
             key: 'evidence',
             width: 280,
             render: (_, finding) => <Evidence evidence={finding.evidence} />,
           },
           {
-            title: '规则依据',
+            title: intl.formatMessage({
+              id: 'pages.mcp.risk.col.rationale',
+              defaultMessage: '规则依据',
+            }),
             dataIndex: 'rationale',
             render: (value: string) => (
               <Typography.Paragraph style={{ marginBottom: 0 }}>
@@ -154,7 +273,10 @@ export default function McpRiskPanel({ risk }: { risk: McpServerRisk }) {
             ),
           },
           {
-            title: '局限',
+            title: intl.formatMessage({
+              id: 'pages.mcp.risk.col.limitations',
+              defaultMessage: '局限',
+            }),
             dataIndex: 'limitations',
             render: (value: string) => (
               <Typography.Paragraph
@@ -171,7 +293,10 @@ export default function McpRiskPanel({ risk }: { risk: McpServerRisk }) {
         <Alert
           type="warning"
           showIcon
-          title="本次评估的已知盲区"
+          title={intl.formatMessage({
+            id: 'pages.mcp.risk.limitationsTitle',
+            defaultMessage: '本次评估的已知盲区',
+          })}
           description={
             <ul style={{ margin: 0, paddingInlineStart: 20 }}>
               {risk.limitations.map((item) => (

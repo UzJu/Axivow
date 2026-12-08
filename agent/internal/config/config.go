@@ -28,7 +28,23 @@ type Config struct {
 // switches. Product adapters are the only consumers; core discovery, inventory
 // and policy stay product-agnostic.
 type IntegrationsConfig struct {
+	// EnsureIntervalSeconds is the per-user helper's periodic integration
+	// ensure interval. The helper installs/repairs every selected product once
+	// at startup and then again every interval. Nil selects the 60 second
+	// default; an explicit value must stay within 30..1800 seconds.
+	EnsureIntervalSeconds *int `yaml:"ensure_interval_seconds"`
+
+	// InstallAllUsers makes the machine service install/repair per-user
+	// integrations for every detected real user home. New installations write
+	// true; existing deployments keep false until an administrator opts in.
+	InstallAllUsers bool `yaml:"install_all_users"`
+
+	// UserRepairIntervalSeconds is the all-users repair cadence. Nil selects
+	// 300 seconds; an explicit value must stay within 60..3600 seconds.
+	UserRepairIntervalSeconds *int `yaml:"user_repair_interval_seconds"`
+
 	Antigravity AntigravityIntegrationConfig `yaml:"antigravity"`
+	ClaudeCode  ClaudeCodeIntegrationConfig  `yaml:"claudecode"`
 	Cursor      CursorIntegrationConfig      `yaml:"cursor"`
 	Codex       CodexIntegrationConfig       `yaml:"codex"`
 	Kilocode    KilocodeIntegrationConfig    `yaml:"kilocode"`
@@ -46,6 +62,39 @@ type IntegrationsConfig struct {
 type AntigravityIntegrationConfig struct {
 	Enabled    bool `yaml:"enabled"`
 	FailClosed bool `yaml:"fail_closed"`
+}
+
+// EnsureInterval reports the effective per-user helper ensure interval in
+// seconds (default 60).
+func (c IntegrationsConfig) EnsureInterval() int {
+	if c.EnsureIntervalSeconds == nil {
+		return 60
+	}
+	return *c.EnsureIntervalSeconds
+}
+
+// UserRepairInterval reports the effective all-users repair interval in seconds
+// (default 300).
+func (c IntegrationsConfig) UserRepairInterval() int {
+	if c.UserRepairIntervalSeconds == nil {
+		return 300
+	}
+	return *c.UserRepairIntervalSeconds
+}
+
+// ClaudeCodeIntegrationConfig controls the Claude Code adapter's synchronous
+// hook decision budget. Claude Code's installer writes no per-hook timeout, so
+// the client allows its own built-in limit; the tightest synchronous control
+// point (UserPromptSubmit) allows 30 seconds. The probe must stay strictly
+// below it, so the assumed budget can never exceed 29 seconds.
+type ClaudeCodeIntegrationConfig struct {
+	// DecisionBudgetMS is the probe-side budget for one synchronous Claude Code
+	// hook decision. 0 (default) derives it from the platform-pushed sync
+	// judgment timeout plus a transport margin, so a policy that allows e.g.
+	// 15000ms is not cut off by the probe's 2000ms default. An explicit value
+	// must stay within 300..29000 and exceed the observe budget and the
+	// response reserve.
+	DecisionBudgetMS int `yaml:"decision_budget_ms"`
 }
 
 // DeepSeekHarnessIntegrationConfig controls the Axivow Cordis bundle installed
@@ -203,10 +252,18 @@ func (c Config) CursorProjectRoots() []string {
 	return c.Discovery.WorkspaceRoots
 }
 
-// CodexIntegrationConfig controls Codex hooks.json installation. Enabled is a
+// CodexIntegrationConfig controls Codex hooks installation. Enabled is a
 // pointer so a missing key means enabled instead of Go's zero value (false).
 type CodexIntegrationConfig struct {
 	Enabled *bool `yaml:"enabled"`
+	// Scope selects the hooks installation scope:
+	//   - "user" (default, empty equivalent): write $CODEX_HOME/hooks.json,
+	//     which Codex requires the user to trust once in the TUI.
+	//   - "system": install /etc/codex/hooks.json from the root machine
+	//     service, which Codex loads as managed and does not require trust.
+	// "both" is rejected: system and user hooks are additive, so every event
+	// would run twice.
+	Scope string `yaml:"scope"`
 	// HookTimeoutSeconds bounds every registered event handler except the
 	// short-timeout ones. Range 1..120 seconds.
 	HookTimeoutSeconds int `yaml:"hook_timeout_seconds"`
@@ -353,15 +410,14 @@ type RuntimeConfig struct {
 // HookBudgetConfig bounds the synchronous hook path. One budget root keeps the
 // probe from ever waiting longer than the calling client. decision_budget_ms=0
 // derives the budget from the product's hook timeout; an explicit value must
-// stay within 300..60000 and must exceed the observe and authorize budgets.
+// stay within 300..60000 and must exceed the observe budget and the response
+// reserve.
 type HookBudgetConfig struct {
 	// DecisionBudgetMS overrides the product-derived decision budget. 0 derives
 	// it from the product adapter; otherwise 300..60000.
 	DecisionBudgetMS int `yaml:"decision_budget_ms"`
 	// ObserveBudgetMS bounds observe-mode work inside the decision budget.
 	ObserveBudgetMS int `yaml:"observe_budget_ms"`
-	// AuthorizeMaxMS bounds the tool authorization call.
-	AuthorizeMaxMS int `yaml:"authorize_max_ms"`
 	// ResponseReserveMS is reserved for CLI startup, transport and serialization.
 	ResponseReserveMS int `yaml:"response_reserve_ms"`
 	// DeferPIDResolution moves cold-start PID resolution off the synchronous
@@ -376,16 +432,13 @@ func (c HookBudgetConfig) DeferPIDResolutionEnabled() bool {
 }
 
 // Validate enforces the per-field ranges and the cross-field budget ordering.
-// An explicit decision budget must leave room for both observe work and the
-// authorization call plus the CLI response reserve.
+// An explicit decision budget must leave room for observe work plus the CLI
+// response reserve.
 func (c HookBudgetConfig) Validate() error {
 	if c.DecisionBudgetMS != 0 && (c.DecisionBudgetMS < 300 || c.DecisionBudgetMS > 60000) {
 		return fmt.Errorf("runtime.hook.decision_budget_ms 只允许 0 或 300 到 60000 之间，实际 %d", c.DecisionBudgetMS)
 	}
 	if err := validateRange("runtime.hook.observe_budget_ms", c.ObserveBudgetMS, 50, 5000); err != nil {
-		return err
-	}
-	if err := validateRange("runtime.hook.authorize_max_ms", c.AuthorizeMaxMS, 50, 5000); err != nil {
 		return err
 	}
 	if err := validateRange("runtime.hook.response_reserve_ms", c.ResponseReserveMS, 20, 2000); err != nil {
@@ -395,23 +448,26 @@ func (c HookBudgetConfig) Validate() error {
 		if c.ObserveBudgetMS >= c.DecisionBudgetMS {
 			return fmt.Errorf("runtime.hook.observe_budget_ms 必须小于 runtime.hook.decision_budget_ms，实际 %d >= %d", c.ObserveBudgetMS, c.DecisionBudgetMS)
 		}
-		if c.AuthorizeMaxMS+c.ResponseReserveMS >= c.DecisionBudgetMS {
-			return fmt.Errorf("runtime.hook.authorize_max_ms 加 runtime.hook.response_reserve_ms 必须小于 runtime.hook.decision_budget_ms，实际 %d + %d >= %d", c.AuthorizeMaxMS, c.ResponseReserveMS, c.DecisionBudgetMS)
+		if c.ResponseReserveMS >= c.DecisionBudgetMS {
+			return fmt.Errorf("runtime.hook.response_reserve_ms 必须小于 runtime.hook.decision_budget_ms，实际 %d >= %d", c.ResponseReserveMS, c.DecisionBudgetMS)
 		}
 	}
 	return nil
 }
 
-// EgressConfig is the local YAML form of runtime.egress. Disabled by default.
+// EgressConfig is the local YAML form of runtime.egress. Local YAML rules are
+// disabled by default; the platform-delivered egress section is enabled by
+// default on every platform that implements it.
 type EgressConfig struct {
 	Enabled       bool          `yaml:"enabled"`
 	DefaultAction string        `yaml:"default_action"`
 	Rules         []egress.Rule `yaml:"rules"`
-	// Verified asserts that model-endpoint egress enforcement (DNS + IP rules)
-	// has been validated on this platform in a test VM. Until it is true the
-	// Agent reports policy:egress:v1 as pending_review and the control plane
-	// withholds the egress policy block.
-	Verified bool `yaml:"verified"`
+	// Verified is an explicit opt-out from platform egress enforcement. It is
+	// unset (nil) in shipped installs, which means verified: the Agent reports
+	// policy:egress:v1 as supported so the control plane includes the egress
+	// section without any operator edit. Set false only to keep the capability
+	// at pending_review on a deployment that has not been validated yet.
+	Verified *bool `yaml:"verified"`
 	// LocalDNS starts a loopback resolver so wildcard rules can be enforced.
 	// It is opt-in because pointing the system resolver at it changes DNS for
 	// the whole machine.
@@ -422,6 +478,14 @@ type EgressConfig struct {
 	// ConfigAdmission merges blocked hosts into Claude Code's managed settings
 	// as WebFetch deny rules. It is opt-in and only removes entries it added.
 	ConfigAdmission ConfigAdmissionConfig `yaml:"config_admission"`
+}
+
+// VerifiedEnabled reports the effective platform-egress assertion. The zero
+// value is enabled: egress support ships with the Agent and must not depend on
+// a manual config edit after install or upgrade. An explicit false restores the
+// pending_review capability for staged validation.
+func (c EgressConfig) VerifiedEnabled() bool {
+	return c.Verified == nil || *c.Verified
 }
 
 // ConfigAdmissionConfig configures managed-config rewriting.
@@ -683,9 +747,6 @@ func (c *Config) applyDefaults() {
 	if c.Runtime.Hook.ObserveBudgetMS == 0 {
 		c.Runtime.Hook.ObserveBudgetMS = 200
 	}
-	if c.Runtime.Hook.AuthorizeMaxMS == 0 {
-		c.Runtime.Hook.AuthorizeMaxMS = 500
-	}
 	if c.Runtime.Hook.ResponseReserveMS == 0 {
 		c.Runtime.Hook.ResponseReserveMS = 100
 	}
@@ -713,12 +774,19 @@ func (c *Config) applyDefaults() {
 	if c.Probe.FileReconcileSeconds == 0 {
 		c.Probe.FileReconcileSeconds = 30
 	}
+	if c.Integrations.EnsureIntervalSeconds == nil {
+		ensure := 60
+		c.Integrations.EnsureIntervalSeconds = &ensure
+	}
 	if c.Integrations.Cursor.Scope == "" {
 		c.Integrations.Cursor.Scope = "both"
 	}
 	if c.Integrations.Cursor.HookTimeoutSeconds == nil {
 		timeout := 10
 		c.Integrations.Cursor.HookTimeoutSeconds = &timeout
+	}
+	if c.Integrations.Codex.Scope == "" {
+		c.Integrations.Codex.Scope = "user"
 	}
 	if c.Integrations.Codex.HookTimeoutSeconds == 0 {
 		c.Integrations.Codex.HookTimeoutSeconds = 10
@@ -907,7 +975,16 @@ func (c Config) Validate() error {
 			return fmt.Errorf("%s 必须在 1 到 3600 之间（0 表示默认），实际 %d", name, value)
 		}
 	}
+	if err := validateRange("integrations.ensure_interval_seconds", c.Integrations.EnsureInterval(), 30, 1800); err != nil {
+		return err
+	}
+	if err := validateRange("integrations.user_repair_interval_seconds", c.Integrations.UserRepairInterval(), 60, 3600); err != nil {
+		return err
+	}
 	if err := validateRange("integrations.hermes.hook_timeout_seconds", c.Integrations.Hermes.HookTimeoutSeconds, 1, 120); err != nil {
+		return err
+	}
+	if err := validateClaudeCodeIntegration(c.Integrations.ClaudeCode, c.Runtime.Hook); err != nil {
 		return err
 	}
 	switch c.Integrations.Cursor.Scope {
@@ -917,6 +994,13 @@ func (c Config) Validate() error {
 	}
 	if err := validateRange("integrations.cursor.hook_timeout_seconds", c.Integrations.Cursor.TimeoutSeconds(), 1, 120); err != nil {
 		return err
+	}
+	switch c.Integrations.Codex.Scope {
+	case "user", "system":
+	case "both":
+		return errors.New("integrations.codex.scope 不支持 both：系统托管 hooks 与用户级 hooks 会叠加，每个事件将执行两次；请选择 user 或 system")
+	default:
+		return fmt.Errorf("integrations.codex.scope 必须是 user 或 system，实际 %q", c.Integrations.Codex.Scope)
 	}
 	if err := validateRange("integrations.codex.hook_timeout_seconds", c.Integrations.Codex.HookTimeoutSeconds, 1, 120); err != nil {
 		return err
@@ -971,6 +1055,27 @@ func (c Config) Validate() error {
 	}
 	if err := validateDeepSeekHarnessIntegration(c.Integrations.DeepSeekHarness); err != nil {
 		return err
+	}
+	return nil
+}
+
+// validateClaudeCodeIntegration bounds the Claude Code decision budget. The
+// installer writes no client timeout, so the probe must never assume more than
+// 29s: Claude Code's tightest synchronous hook (UserPromptSubmit) allows 30s.
+// An explicit budget must also leave room for observe work and the CLI reserve,
+// matching runtime.hook.decision_budget_ms.
+func validateClaudeCodeIntegration(c ClaudeCodeIntegrationConfig, hook HookBudgetConfig) error {
+	if c.DecisionBudgetMS == 0 {
+		return nil
+	}
+	if err := validateRange("integrations.claudecode.decision_budget_ms", c.DecisionBudgetMS, 300, 29000); err != nil {
+		return err
+	}
+	if hook.ObserveBudgetMS >= c.DecisionBudgetMS {
+		return fmt.Errorf("runtime.hook.observe_budget_ms 必须小于 integrations.claudecode.decision_budget_ms，实际 %d >= %d", hook.ObserveBudgetMS, c.DecisionBudgetMS)
+	}
+	if hook.ResponseReserveMS >= c.DecisionBudgetMS {
+		return fmt.Errorf("runtime.hook.response_reserve_ms 必须小于 integrations.claudecode.decision_budget_ms，实际 %d >= %d", hook.ResponseReserveMS, c.DecisionBudgetMS)
 	}
 	return nil
 }

@@ -23,15 +23,24 @@ export type GatewayAudit = {
   event_id: string;
   request_id?: string;
   occurred_at: string;
+  tenant_id?: string;
   app_id?: string;
+  key_id?: string;
+  route_id?: string;
+  provider?: string;
   model?: string;
   decision?: string;
+  action?: string;
+  matched_rule_ids?: string[];
   protocol?: string;
   http_status?: number;
   latency_ms?: number;
   ttft_ms?: number;
   stream?: boolean;
   findings?: GatewayFindingSummary[];
+  actor_type?: string;
+  actor_id?: string;
+  actor_name?: string;
 };
 
 export type GatewayTrace = {
@@ -86,15 +95,81 @@ export async function disableKey(
   });
 }
 
+export type GatewayAuditKindCounts = {
+  request: number;
+  body_read: number;
+  management: number;
+  other: number;
+};
+
 export async function listAudit(params?: {
   q?: string;
+  route_id?: string;
   decision?: string;
+  kind?: string;
+  http_status?: string;
   from?: string;
   to?: string;
   limit?: number;
   offset?: number;
-}): Promise<{ items: GatewayAudit[]; has_more?: boolean }> {
+}): Promise<{
+  items: GatewayAudit[];
+  has_more?: boolean;
+  total?: number;
+  kind_counts?: Partial<GatewayAuditKindCounts>;
+}> {
   return request('/api/v1/gateway/audit', { params });
+}
+
+/**
+ * 导出当前审计筛选范围（CSV，后端上限 10000 行）。与列表使用同一组筛选
+ * 参数，不受分页影响；截断状态通过响应头返回。
+ */
+export async function exportGatewayAudit(params?: {
+  q?: string;
+  route_id?: string;
+  decision?: string;
+  kind?: string;
+  http_status?: string;
+  from?: string;
+  to?: string;
+}): Promise<{ blob: Blob; truncated: boolean }> {
+  const res = await request<Blob>('/api/v1/gateway/audit/export', {
+    params,
+    responseType: 'blob',
+    getResponse: true,
+  });
+  return {
+    blob: res.data,
+    truncated: String(res.headers['x-axivow-export-truncated']) === 'true',
+  };
+}
+
+/** 按权威 Request ID 列出关联审计事件（请求自身、正文读取与派生事件）。 */
+export async function listRelatedEvents(
+  requestID: string,
+  params?: { limit?: number; offset?: number },
+): Promise<{ items: GatewayAudit[]; has_more?: boolean; total?: number }> {
+  return request(
+    `/api/v1/gateway/requests/${encodeURIComponent(requestID)}/events`,
+    { params },
+  );
+}
+
+export type GatewayRequestLogMetadata = {
+  request_id: string;
+  state: 'available' | 'expired' | 'not_captured' | 'not_found';
+  retention_days: number;
+  readable: boolean;
+};
+
+/** 正文可用性元数据：不返回正文，也不产生正文读取审计。 */
+export async function getRequestLogMetadata(
+  id: string,
+): Promise<GatewayRequestLogMetadata> {
+  return request(
+    `/api/v1/gateway/request-logs/${encodeURIComponent(id)}/metadata`,
+  );
 }
 
 export type GatewayProvider = {
@@ -105,6 +180,7 @@ export type GatewayProvider = {
 };
 
 export type GatewayRoute = {
+  id?: string;
   hosts: string[];
   paths: string[];
   protocol?: string;
@@ -115,6 +191,10 @@ export type GatewayRoute = {
 
 export async function listProviders(): Promise<{ items: GatewayProvider[] }> {
   return request('/api/v1/gateway/providers');
+}
+
+export async function listRoutes(): Promise<{ items: GatewayRoute[] }> {
+  return request('/api/v1/gateway/routes');
 }
 
 export async function replaceRoutes(items: GatewayRoute[]): Promise<{ items: GatewayRoute[] }> {
@@ -145,10 +225,18 @@ export type GatewaySeriesPoint = {
   requests: number;
   blocked: number;
   tokens: number;
+  input_tokens: number;
+  output_tokens: number;
   ttft_ms: number;
 };
 
-export type GatewayModelUsage = { model: string; requests: number; tokens: number };
+export type GatewayModelUsage = {
+  model: string;
+  requests: number;
+  tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+};
 
 export type GatewayPolicyStatus = {
   version: string;
@@ -183,15 +271,15 @@ export async function getRequestLog(id: string): Promise<GatewayRequestLog> {
   });
 }
 
-export async function getUsageSeries(params?: {
-  from?: string;
-}): Promise<{ items: GatewaySeriesPoint[] }> {
+export async function getUsageSeries(
+  params?: { from?: string } & GatewayUsageFilter,
+): Promise<{ items: GatewaySeriesPoint[] }> {
   return request('/api/v1/gateway/usage/series', { params });
 }
 
-export async function getUsageModels(params?: {
-  from?: string;
-}): Promise<{ items: GatewayModelUsage[] }> {
+export async function getUsageModels(
+  params?: { from?: string } & GatewayUsageFilter,
+): Promise<{ items: GatewayModelUsage[] }> {
   return request('/api/v1/gateway/usage/models', { params });
 }
 
@@ -219,6 +307,8 @@ export type GatewayUsageHealth = {
   p50_ms: number;
   p95_ms: number;
   p99_ms: number;
+  ttft_ms: number;
+  ttft_samples: number;
   latency: {
     inspect_avg_ms: number;
     upstream_avg_ms: number;
@@ -227,6 +317,8 @@ export type GatewayUsageHealth = {
   coverage: {
     inspected: number;
     unchecked: number;
+    hit: number;
+    no_hit: number;
     parse_failed: number;
     skipped_large: number;
   };
@@ -234,20 +326,34 @@ export type GatewayUsageHealth = {
     blocked: number;
     errors: number;
   };
+  heartbeat?: {
+    instances: number;
+    last_reported_at?: string | null;
+  } | null;
 };
 
-export async function getUsageHealth(params?: {
-  from?: string;
-}): Promise<GatewayUsageHealth> {
+export type GatewayUsageFilter = {
+  app_id?: string;
+  model?: string;
+  key_id?: string;
+  provider?: string;
+};
+
+export async function getUsageHealth(
+  params?: { from?: string } & GatewayUsageFilter,
+): Promise<GatewayUsageHealth> {
   return request('/api/v1/gateway/usage/health', { params });
 }
 
-export async function getUsage(params?: {
-  from?: string;
-}): Promise<{
+export async function getUsage(
+  params?: { from?: string } & GatewayUsageFilter,
+): Promise<{
   requests: number;
   tokens: number;
+  input_tokens: number;
+  output_tokens: number;
   ttft_ms: number;
+  ttft_samples: number;
   blocked: number;
 }> {
   return request('/api/v1/gateway/usage', { params });
