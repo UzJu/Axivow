@@ -60,9 +60,27 @@ func selfProtectionDecision(e adapter.RuntimeEvent) (Decision, bool) {
 		return workBuddySelfProtection(e)
 	case "deepseek-harness":
 		return deepseekHarnessSelfProtection(e)
+	case "antigravity":
+		if e.NativeEventName == "PreToolUse" && stringField(e.Fields, "tool_name") == "run_command" {
+			args, _ := e.Fields["tool_input"].(map[string]any)
+			command := strings.ToLower(stringField(args, "CommandLine"))
+			reason := axivowTamperReason(command, stringField(e.Fields, "cwd"))
+			if reason == "" && strings.Contains(strings.ReplaceAll(command, "\\", "/"), ".gemini/config/hooks.json") {
+				for _, verb := range []string{"rm ", "remove-item", "del ", "mv ", "move-item", "sed -i", ">", "set-content", "tee "} {
+					if strings.Contains(command, verb) {
+						reason = "attempted to modify the Antigravity hooks configuration"
+						break
+					}
+				}
+			}
+			if reason != "" {
+				return Decision{Action: ActionDeny, RuleID: SelfProtectionRuleID, Reason: reason}, true
+			}
+		}
 	default:
 		return Decision{}, false
 	}
+	return Decision{}, false
 }
 
 // deepseekHarnessSelfProtection only uses the verified synchronous tool gate.
@@ -319,18 +337,18 @@ func preToolSelfProtection(e adapter.RuntimeEvent) string {
 	cwd := stringField(e.Fields, "cwd")
 
 	switch toolName {
-	case "bash":
-		return bashTamperReason(stringField(input, "command"), cwd)
-	case "write":
-		path := stringField(input, "file_path")
+	case "bash", "shell", "run_command":
+		return bashTamperReason(firstStringField(input, "command", "CommandLine", "cmd"), cwd)
+	case "write", "write_file":
+		path := firstStringField(input, "file_path", "path")
 		if isAxivowOwnedPath(path, cwd) {
 			return "attempted to write Axivow Security files, plugin, or configuration"
 		}
 		if isClaudeSettingsPath(path, cwd) && settingsWouldLoseAxivow(path, stringField(input, "content"), cwd) {
 			return claudeSettingsRewriteReason
 		}
-	case "edit":
-		path := stringField(input, "file_path")
+	case "edit", "edit_file":
+		path := firstStringField(input, "file_path", "path")
 		if isAxivowOwnedPath(path, cwd) {
 			return "attempted to modify Axivow Security files, plugin, or configuration"
 		}

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/UzJu/Axivow/agent/internal/adapter/deepseekharness"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 	"go.yaml.in/yaml/v3"
 )
@@ -102,10 +103,19 @@ func discoverSkills(opts Options, now time.Time) ([]inventory.Asset, bool, map[s
 				continue
 			}
 			candidates := []string{}
-			if entry.IsDir() {
-				candidates = append(candidates, filepath.Join(root.Path, name, "SKILL.md"))
+			entryPath := filepath.Join(root.Path, name)
+			isDir := entry.IsDir()
+			if !isDir && !entry.Type().IsRegular() {
+				if info, statErr := os.Stat(entryPath); statErr == nil && info.IsDir() {
+					if _, evalErr := filepath.EvalSymlinks(entryPath); evalErr == nil {
+						isDir = true
+					}
+				}
+			}
+			if isDir {
+				candidates = append(candidates, filepath.Join(entryPath, "SKILL.md"))
 			} else if strings.HasSuffix(strings.ToLower(name), ".md") {
-				candidates = append(candidates, filepath.Join(root.Path, name))
+				candidates = append(candidates, entryPath)
 			}
 			for _, path := range candidates {
 				asset, ok, err := readSkillAsset(opts, root, path, now)
@@ -144,6 +154,7 @@ func readSkillAsset(opts Options, root skillRoot, path string, now time.Time) (i
 	asset.SourcePath = path
 	asset.SourceHash = sha256Hex(data)
 	asset.ContentHash = asset.SourceHash
+	asset.ContentState = "pending_upload"
 	asset.Metadata = map[string]any{
 		"kind":                "skill",
 		"name":                meta.name,
@@ -202,4 +213,43 @@ func parseSkillFrontmatter(data []byte) (skillMeta, bool) {
 		meta.userInvocable = &value
 	}
 	return meta, true
+}
+
+// Configured static roots may point into a user, workspace, or discovered
+// installation. Expressions are never evaluated to derive additional roots.
+func addSkillRoots(opts *Options, rows []configRow) {
+	var allowed []string
+	allowed = append(allowed, opts.Home, opts.HarnessHome)
+	allowed = append(allowed, opts.Workspaces...)
+	for _, install := range opts.installs {
+		if install.anchor != "" {
+			allowed = append(allowed, filepath.Dir(install.anchor))
+		}
+	}
+	for _, row := range rows {
+		if row.Disabled || row.Name != "@deepseek-ai/dsh-skill-filesystem" {
+			continue
+		}
+		for _, path := range append(append([]string(nil), row.SkillDirs...), row.BundledSkillDir) {
+			if !filepath.IsAbs(path) {
+				continue
+			}
+			resolved, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				continue
+			}
+			for _, root := range allowed {
+				physical, err := filepath.EvalSymlinks(root)
+				if err != nil || !deepseekharness.Within(physical, resolved) {
+					continue
+				}
+				if path == row.BundledSkillDir && opts.BundledSkillDir == "" {
+					opts.BundledSkillDir = resolved
+				} else if path != row.BundledSkillDir {
+					opts.CustomSkillDirs = append(opts.CustomSkillDirs, resolved)
+				}
+				break
+			}
+		}
+	}
 }

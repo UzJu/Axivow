@@ -21,9 +21,10 @@ import (
 type PurgeStatus string
 
 const (
-	PurgeOK      PurgeStatus = "ok"
-	PurgeSkipped PurgeStatus = "skipped"
-	PurgeFailed  PurgeStatus = "failed"
+	PurgeOK       PurgeStatus = "ok"
+	PurgeDeferred PurgeStatus = "deferred"
+	PurgeSkipped  PurgeStatus = "skipped"
+	PurgeFailed   PurgeStatus = "failed"
 )
 
 // PurgeStepResult 描述一个卸载步骤。Artifacts 记录实际删除/恢复的路径。
@@ -51,6 +52,16 @@ func (r PurgeReport) Failures() int {
 	return count
 }
 
+func (r PurgeReport) Deferred() int {
+	n := 0
+	for _, step := range r.Steps {
+		if step.Status == PurgeDeferred {
+			n++
+		}
+	}
+	return n
+}
+
 // Print 逐项打印 OK/Skipped/Failed；失败不得静默。
 func (r PurgeReport) Print(w io.Writer) {
 	if r.Notice != "" {
@@ -75,24 +86,30 @@ func (r PurgeReport) Print(w io.Writer) {
 		fmt.Fprintf(w, "卸载完成，但有 %d 项失败；请按上面提示手工处理。\n", failures)
 		return
 	}
+	if r.Deferred() > 0 {
+		fmt.Fprintln(w, "卸载仍有待完成项，请重启后核验。")
+		return
+	}
 	fmt.Fprintln(w, "卸载完成。用户 Skill、MCP、其他插件与项目代码未受影响。")
 }
 
 // PurgeOptions 是本地 purge 与远程卸载共用的输入。配置不可读时只填默认值
 // 也能执行；所有固定路径都可加 Prefix 供测试模拟文件系统。
 type PurgeOptions struct {
-	ConfigPath  string
-	StateDir    string
-	InstallDir  string
-	IdentityDir string
-	PolicyCache string
-	EventSpool  string
-	Homes       []string
-	ExePath     string
-	DryRun      bool
-	Prefix      string
+	ConfigPath   string
+	StateDir     string
+	InstallDir   string
+	IdentityDir  string
+	PolicyCache  string
+	EventSpool   string
+	Homes        []string
+	ExePath      string
+	DryRun       bool
+	Prefix       string
+	installPaths []string
 
 	RemoveService  func() error
+	InstallPurge   func() (removed, scheduled []string, failures map[string]error)
 	RemoveHelpers  func([]string) error
 	RestoreNetwork func(context.Context) error
 	// RestoreNetworkDirs 供测试注入：dirs 是探测到的候选状态目录，found 表示
@@ -346,11 +363,17 @@ func (p *purger) machineStateStep() PurgeStepResult {
 	return PurgeStepResult{Name: name, Status: PurgeOK, Artifacts: artifacts}
 }
 
+const purgeInstallStep = "删除 Agent 二进制与安装目录"
+
 func (p *purger) installStep() PurgeStepResult {
-	name := "删除 Agent 二进制与安装目录"
-	if p.usePlatformInstallPurge() {
+	name := purgeInstallStep
+	if !p.opts.DryRun && (p.opts.InstallPurge != nil || p.usePlatformInstallPurge()) {
 		// 运行中的 exe 无法自删；由平台登记重启后删除并逐项报告。
-		removed, scheduled, failures := platform.PurgeInstallDir()
+		purge := p.opts.InstallPurge
+		if purge == nil {
+			purge = platform.PurgeInstallDir
+		}
+		removed, scheduled, failures := purge()
 		step := PurgeStepResult{Name: name, Status: PurgeOK, Artifacts: append([]string(nil), removed...)}
 		for path, err := range failures {
 			step.Status = PurgeFailed
@@ -358,6 +381,9 @@ func (p *purger) installStep() PurgeStepResult {
 		}
 		for _, path := range scheduled {
 			step.Artifacts = append(step.Artifacts, path+"（重启后删除）")
+		}
+		if step.Status == PurgeOK && len(scheduled) != 0 {
+			step.Status = PurgeDeferred
 		}
 		if step.Status == PurgeOK && len(step.Artifacts) == 0 {
 			step.Status = PurgeSkipped
@@ -381,8 +407,10 @@ func (p *purger) usePlatformInstallPurge() bool {
 	return runtime.GOOS == "windows" && p.opts.Prefix == "" && !p.opts.DryRun
 }
 
+const purgeVerificationStep = "校验卸载结果"
+
 func (p *purger) verifyStep() PurgeStepResult {
-	name := "校验卸载结果"
+	name := purgeVerificationStep
 	if p.opts.DryRun {
 		return PurgeStepResult{Name: name, Status: PurgeSkipped}
 	}
@@ -424,8 +452,10 @@ func (p *purger) exePath() string {
 	if p.opts.ExePath != "" {
 		return p.opts.ExePath
 	}
-	if exe, err := os.Executable(); err == nil {
-		return exe
+	if p.opts.Prefix == "" {
+		if exe, err := os.Executable(); err == nil {
+			return exe
+		}
 	}
 	return ""
 }
@@ -557,6 +587,9 @@ func expandPatterns(dir string, patterns []string) []string {
 }
 
 func (p *purger) installPaths() []string {
+	if p.opts.installPaths != nil {
+		return p.opts.installPaths
+	}
 	var paths []string
 	if exe := p.exePath(); exe != "" {
 		paths = append(paths, exe)
@@ -577,7 +610,7 @@ func (p *purger) prefixed(path string) string {
 	if p.opts.Prefix == "" || path == "" {
 		return path
 	}
-	return filepath.Join(p.opts.Prefix, strings.TrimPrefix(path, string(filepath.Separator)))
+	return filepath.Join(p.opts.Prefix, strings.TrimLeft(path[len(filepath.VolumeName(path)):], `/\`))
 }
 
 func (p *purger) removePaths(paths []string) ([]string, error) {

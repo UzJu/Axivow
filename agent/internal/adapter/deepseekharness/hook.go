@@ -30,10 +30,9 @@ func (a *Adapter) HandleHook(stdin io.Reader, stdout io.Writer, source runtime.P
 	return handleHook(stdin, stdout, source, spoolPath, instanceID, a.Enabled(), synchronousDecision)
 }
 
-// hookEvaluator is the synchronous decision seam. Tests inject a deny-capable
-// evaluator so the deny output is exercised end to end without inventing a
-// DeepSeek self-protection mapping (there is none yet; an unknown product must
-// not be guessed at).
+// hookEvaluator is the synchronous decision seam. Production uses
+// synchronousDecision (always-on self-protection); tests may inject a custom
+// evaluator.
 type hookEvaluator func(adapter.RuntimeEvent) (runtime.Decision, bool)
 
 // synchronousDecision is the production evaluator: always-on self-protection,

@@ -13,7 +13,6 @@ import {
   SwapOutlined,
   WifiOutlined,
 } from '@ant-design/icons';
-import { getIntl, useIntl } from '@umijs/max';
 import {
   Alert,
   Avatar,
@@ -29,7 +28,7 @@ import {
   Typography,
   theme,
 } from 'antd';
-import { type CSSProperties, type ReactNode, useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useDrawerParam } from '@/hooks/useDrawerParam';
 import type {
@@ -37,6 +36,7 @@ import type {
   EndpointInventory,
   ProbeEvent,
 } from '@/pages/endpoints/service';
+import RiskPanel from '@/pages/endpoints/risk-panel';
 import {
   addressClassLabel,
   addressClassTone,
@@ -60,8 +60,9 @@ import {
   groupCoverageCount,
   groupInstallationSurfaces,
   groupInstallState,
+  groupSurfaceVersions,
   groupVersionError,
-  kindLabel,
+  kindNames,
   metadataLabel,
   permissionLabel,
   productGroups,
@@ -69,13 +70,18 @@ import {
   productName,
   productOf,
   scopeLabel,
+  scopeReasonLabel,
   typeColors,
+  UNATTRIBUTED_LABEL,
   unattributedGroup,
 } from './model';
+import { ProductTag } from './product-tag';
+import { EndpointProductVersions } from './product-versions';
 import { SkillPreviewDrawer } from './skill-preview';
 
 export { AssetVersionPanel } from './asset-version';
 export { DiscoveryScopeTable } from './discovery-scopes';
+export { ProductTag } from './product-tag';
 
 import './style.less';
 
@@ -135,73 +141,64 @@ export function AgentIdentity({
   );
 }
 
-export function ProductTag({ product }: { product?: string }) {
-  const icon = product ? agentIcons[product] : undefined;
-  return (
-    <span className={`inventory-product-tag ${productClass(product)}`}>
-      {icon ? (
-        <Avatar
-          size={14}
-          shape="square"
-          src={icon.url}
-          alt=""
-          style={{ background: '#fff', borderRadius: 3, flex: 'none' }}
-        />
-      ) : (
-        <RobotOutlined className="inventory-product-icon" />
-      )}
-      <span className="inventory-product-label">{productLabel(product)}</span>
-    </span>
-  );
-}
-
-const typeMeta: Record<string, { color: string; bg: string; icon: ReactNode }> =
-  {
-    agent: {
-      color: '#4b5560',
-      bg: '#f1f3f5',
-      icon: <RobotOutlined />,
-    },
-    skill: {
-      color: '#a94f2c',
-      bg: '#fbeee8',
-      icon: <FileTextOutlined />,
-    },
-    mcp_server: {
-      color: '#27635e',
-      bg: '#e9f4f2',
-      icon: <ApiOutlined />,
-    },
-    plugin: {
-      color: '#5b4bc4',
-      bg: '#efedfb',
-      icon: <AppstoreOutlined />,
-    },
-    prompt: {
-      color: '#7a5e30',
-      bg: '#f7f1e5',
-      icon: <FileTextOutlined />,
-    },
-    model_endpoint: {
-      color: '#2a47b8',
-      bg: '#ecf0fc',
-      icon: <CloudServerOutlined />,
-    },
-    hook: {
-      color: '#933a60',
-      bg: '#f8eaf0',
-      icon: <LinkOutlined />,
-    },
-    workspace: {
-      color: '#4b5560',
-      bg: '#f1f3f5',
-      icon: <FolderOutlined />,
-    },
-  };
+const typeMeta: Record<
+  string,
+  { label: string; color: string; bg: string; icon: ReactNode }
+> = {
+  agent: {
+    label: 'AI Agent',
+    color: '#4b5560',
+    bg: '#f1f3f5',
+    icon: <RobotOutlined />,
+  },
+  skill: {
+    label: 'Skill',
+    color: '#a94f2c',
+    bg: '#fbeee8',
+    icon: <FileTextOutlined />,
+  },
+  mcp_server: {
+    label: 'MCP',
+    color: '#27635e',
+    bg: '#e9f4f2',
+    icon: <ApiOutlined />,
+  },
+  plugin: {
+    label: '插件',
+    color: '#5b4bc4',
+    bg: '#efedfb',
+    icon: <AppstoreOutlined />,
+  },
+  prompt: {
+    label: '指令',
+    color: '#7a5e30',
+    bg: '#f7f1e5',
+    icon: <FileTextOutlined />,
+  },
+  model_endpoint: {
+    label: '模型端点',
+    color: '#2a47b8',
+    bg: '#ecf0fc',
+    icon: <CloudServerOutlined />,
+  },
+  hook: {
+    label: 'Hook',
+    color: '#933a60',
+    bg: '#f8eaf0',
+    icon: <LinkOutlined />,
+  },
+  workspace: {
+    label: '工作区',
+    color: '#4b5560',
+    bg: '#f1f3f5',
+    icon: <FolderOutlined />,
+  },
+};
 
 /** Icon + tinted pill for an asset type; colors match the composition bar. */
 export function AssetTypeBadge({ type }: { type: string }) {
   const meta = typeMeta[type] ?? {
+    label: kindNames[type] ?? type,
     color: '#4b5560',
     bg: '#f1f3f5',
     icon: <FolderOutlined />,
@@ -209,21 +206,15 @@ export function AssetTypeBadge({ type }: { type: string }) {
   return (
     <span
       className="inventory-type-badge"
-      style={
-        {
-          '--inv-badge-ink': meta.color,
-          '--inv-badge-bg': meta.bg,
-        } as CSSProperties
-      }
+      style={{ color: meta.color, background: meta.bg }}
     >
       <span className="inventory-type-icon">{meta.icon}</span>
-      {kindLabel(type)}
+      {meta.label}
     </span>
   );
 }
 
 export function AssetCounts({ assets }: { assets: EndpointAsset[] }) {
-  const intl = useIntl();
   const n = counts(assets);
   return (
     <Space size={12} wrap className="inventory-inline-counts">
@@ -237,11 +228,7 @@ export function AssetCounts({ assets }: { assets: EndpointAsset[] }) {
       </span>
       <span>
         <i style={{ background: typeColors.plugin }} />
-        <b>{n.plugin}</b>{' '}
-        {intl.formatMessage({
-          id: 'component.aiInventory.components.plugin',
-          defaultMessage: '插件',
-        })}
+        <b>{n.plugin}</b> 插件
       </span>
     </Space>
   );
@@ -258,36 +245,17 @@ export function CompositionBar({
   segments?: CompositionSegment[];
   legend?: boolean;
 }) {
-  const intl = useIntl();
   const segments = segmentsProp ?? composition(assets);
   const total = segments.reduce((sum, segment) => sum + segment.count, 0);
   const summary = segments
     .map((segment) => `${segment.label} ${segment.count}`)
-    .join(
-      intl.formatMessage({
-        id: 'component.aiInventory.composition.separator',
-        defaultMessage: '，',
-      }),
-    );
+    .join('，');
   return (
     <span className="inventory-composition">
       <span
         className="inventory-composition-track"
         role="img"
-        aria-label={
-          total
-            ? intl.formatMessage(
-                {
-                  id: 'component.aiInventory.composition.aria',
-                  defaultMessage: '组件构成：{summary}',
-                },
-                { summary },
-              )
-            : intl.formatMessage({
-                id: 'component.aiInventory.composition.emptyAria',
-                defaultMessage: '尚无组件上报',
-              })
-        }
+        aria-label={total ? `组件构成：${summary}` : '尚无组件上报'}
       >
         {total === 0 ? (
           <span className="inventory-composition-empty" />
@@ -318,31 +286,18 @@ export function CompositionBar({
 }
 
 export function CoveragePill({ count }: { count: number }) {
-  const intl = useIntl();
   return count > 0 ? (
     <span className="inventory-signal is-gap">
       <i />
-      {intl.formatMessage(
-        {
-          id: 'component.aiInventory.coverage.gaps',
-          defaultMessage: '{count} 个覆盖缺口',
-        },
-        { count },
-      )}
+      {count} 个覆盖缺口
     </span>
   ) : (
     <span
       className="inventory-signal is-neutral"
-      title={intl.formatMessage({
-        id: 'component.aiInventory.coverage.noneTitle',
-        defaultMessage: '没有上报覆盖缺口；不代表该范围的资产已确认完整',
-      })}
+      title="没有上报覆盖缺口；不代表该范围的资产已确认完整"
     >
       <i />
-      {intl.formatMessage({
-        id: 'component.aiInventory.coverage.none',
-        defaultMessage: '无缺口上报',
-      })}
+      无缺口上报
     </span>
   );
 }
@@ -357,128 +312,111 @@ export function AgentGroupCard({
   selected?: boolean;
   onSelect?: () => void;
 }) {
-  const intl = useIntl();
   const isProduct = group.kind === 'product';
-  const className = `inventory-plate ${selected ? 'is-selected' : ''} ${productClass(
-    isProduct ? group.id : undefined,
-  )}`;
   const surfaces = groupInstallationSurfaces(group);
   const installState = groupInstallState(group);
+  const surfaceVersions = groupSurfaceVersions(group);
+  const className = `inventory-plate ${selected ? 'is-selected' : ''} ${
+    isProduct && installState === 'config-only' ? 'is-config-only' : ''
+  } ${isProduct && installState === 'install-unreadable' ? 'is-install-unreadable' : ''} ${productClass(
+    isProduct ? group.id : undefined,
+  )}`.trim();
   const versionText =
     installState === 'config-only'
-      ? '—'
+      ? '仅配置'
       : group.versions.length
         ? `v${group.versions.join(' / v')}`
-        : intl.formatMessage({
-            id: 'component.aiInventory.group.versionUnknown',
-            defaultMessage: '版本未知',
-          });
+        : '版本未知';
   const versionError = groupVersionError(group);
   const versionHint =
     installState === 'config-only'
-      ? intl.formatMessage({
-          id: 'component.aiInventory.group.noInstallVersion',
-          defaultMessage: '未检测到安装，无法获取产品版本',
-        })
+      ? '未检测到主程序安装，仅检测到配置文件或组件'
       : installState === 'install-unreadable'
-        ? intl.formatMessage({
-            id: 'component.aiInventory.group.unreadableVersion',
-            defaultMessage: '安装证据不可读，无法确认产品版本',
-          })
+        ? '安装证据不可读，无法确认产品版本'
         : versionError ||
           (installState === 'version-unknown'
-            ? intl.formatMessage({
-                id: 'component.aiInventory.group.versionNotReported',
-                defaultMessage: '已检测到安装，但未上报产品版本',
-              })
+            ? '已检测到安装，但未上报产品版本'
             : undefined);
   const modelStatus = modelAddressStatus(group.assets);
+  const installCount = surfaces.reduce((sum, s) => sum + s.count, 0);
   const surfaceText = surfaces.length
-    ? intl.formatMessage(
-        {
-          id: 'component.aiInventory.group.surfaces',
-          defaultMessage: '{count} 个安装位置 · {surfaces}',
-        },
-        {
-          count: group.installations.length,
-          surfaces: surfaces
-            .map((surface) => `${surface.label} ${surface.count}`)
-            .join(' · '),
-        },
-      )
+    ? `${installCount} 个安装位置 · ${surfaces
+        .map((surface) => `${surface.label} ${surface.count}`)
+        .join(' · ')}`
     : installState === 'install-unreadable'
-      ? intl.formatMessage({
-          id: 'component.aiInventory.group.installUnreadable',
-          defaultMessage: '安装证据不可读',
-        })
-      : intl.formatMessage({
-          id: 'component.aiInventory.group.configOnly',
-          defaultMessage: '未检测到安装 · 仅有接入/配置文件',
-        });
+      ? '安装证据不可读'
+      : '未检测到安装 · 仅有接入/配置文件';
+  const formatVersion = (v: string) =>
+    v ? (/^\d/.test(v) ? `v${v}` : v) : '版本未知';
   const body = (
     <>
       <span className="inventory-plate-rail" aria-hidden />
       <span className="inventory-plate-head">
         <AgentIdentity
           product={group.id}
-          label={
-            isProduct
-              ? undefined
-              : getIntl().formatMessage({
-                  id: 'component.aiInventory.unattributed',
-                  defaultMessage: '未归属资产',
-                })
-          }
+          label={isProduct ? undefined : UNATTRIBUTED_LABEL}
         />
-        {isProduct && (
-          <span
-            className="inventory-plate-version"
-            title={
-              versionHint
-                ? intl.formatMessage(
-                    {
-                      id: 'component.aiInventory.group.versionHint',
-                      defaultMessage: '版本：{hint}',
-                    },
-                    { hint: versionHint },
-                  )
-                : undefined
-            }
-          >
-            {versionText}
-          </span>
-        )}
+        {isProduct &&
+          (installState === 'config-only' ? (
+            <span className="inventory-plate-config-only" title={versionHint}>
+              仅配置
+            </span>
+          ) : surfaceVersions.length > 1 ? (
+            <span className="inventory-plate-versions">
+              {surfaceVersions.map((sv) => (
+                <span
+                  key={`${sv.surface}:${sv.path}:${sv.version}`}
+                  className="inventory-plate-version"
+                  title={sv.path ? `路径：${sv.path}` : versionHint}
+                >
+                  {sv.surfaceLabel} {formatVersion(sv.version)}
+                </span>
+              ))}
+            </span>
+          ) : (
+            <span
+              className="inventory-plate-version"
+              title={
+                surfaceVersions[0]?.path
+                  ? `路径：${surfaceVersions[0].path}`
+                  : versionHint
+              }
+            >
+              {surfaceVersions.length === 1 && surfaceVersions[0].version
+                ? `安装 ${surfaceVersions[0].surface ? `${surfaceVersions[0].surfaceLabel} ` : ''}${formatVersion(surfaceVersions[0].version)}`
+                : versionText}
+            </span>
+          ))}
       </span>
       <span className="inventory-plate-meta">
-        {isProduct
-          ? surfaceText
-          : intl.formatMessage({
-              id: 'component.aiInventory.group.noProduct',
-              defaultMessage: '未上报 agent_product',
-            })}
+        {isProduct ? surfaceText : '未上报 agent_product'}
       </span>
+      {isProduct && surfaceVersions.some((sv) => sv.path) && (
+        <div className="inventory-plate-surface-paths">
+          {surfaceVersions.map((sv) =>
+            sv.path ? (
+              <span
+                key={`${sv.surface}:${sv.path}`}
+                className="inventory-mono inventory-ellipsis"
+                title={`${sv.surfaceLabel} ${formatVersion(sv.version)} · ${sv.path}`}
+              >
+                {sv.surfaceLabel}
+                {sv.version ? ` ${formatVersion(sv.version)}` : ''} · {sv.path}
+              </span>
+            ) : null,
+          )}
+        </div>
+      )}
       <CompositionBar assets={group.assets} />
       {modelStatus.total > 0 && (
         <span className="inventory-plate-meta">
-          {intl.formatMessage(
-            {
-              id: 'component.aiInventory.group.modelEndpoints',
-              defaultMessage: '模型端点 {count}',
-            },
-            { count: modelStatus.total },
-          )}
+          模型端点 {modelStatus.total}
           {modelStatus.relay > 0 && (
             <>
               {' · '}
               <span className="inventory-signal is-gap">
                 <i />
-                {intl.formatMessage(
-                  {
-                    id: 'component.aiInventory.group.relay',
-                    defaultMessage: '第三方中转 {count}',
-                  },
-                  { count: modelStatus.relay },
-                )}
+                第三方中转 {modelStatus.relay}
               </span>
             </>
           )}
@@ -486,25 +424,13 @@ export function AgentGroupCard({
       )}
       <span className="inventory-plate-foot">
         <span className="inventory-plate-count">
-          <b>{groupComponentCount(group)}</b>{' '}
-          {intl.formatMessage({
-            id: 'component.aiInventory.group.components',
-            defaultMessage: '个组件',
-          })}
+          <b>{groupComponentCount(group)}</b> 个组件
         </span>
         <CoveragePill count={groupCoverageCount(group)} />
       </span>
       {onSelect && (
         <span className="inventory-plate-action">
-          {selected
-            ? intl.formatMessage({
-                id: 'component.aiInventory.group.viewing',
-                defaultMessage: '当前查看',
-              })
-            : intl.formatMessage({
-                id: 'component.aiInventory.group.viewComponents',
-                defaultMessage: '查看组件',
-              })}
+          {selected ? '当前查看' : '查看组件'}
           <span aria-hidden>→</span>
         </span>
       )}
@@ -555,12 +481,7 @@ export function StatTile({
       <div className="inventory-stat-head">
         <span
           className="inventory-stat-icon"
-          style={
-            {
-              '--stat-accent': color,
-              background: `${color}14`,
-            } as CSSProperties
-          }
+          style={{ color, background: `${color}14` }}
         >
           {icon}
         </span>
@@ -584,6 +505,8 @@ export function StatTile({
 export function InventoryStats({
   endpoints,
   agents,
+  installedAgents,
+  configOnlyAgents,
   assets = [],
   unattributed,
   online,
@@ -593,6 +516,8 @@ export function InventoryStats({
 }: {
   endpoints: number;
   agents: number;
+  installedAgents?: number;
+  configOnlyAgents?: number;
   assets?: EndpointAsset[];
   unattributed?: number;
   online?: number;
@@ -602,7 +527,6 @@ export function InventoryStats({
   /** Server-computed model summary; preferred over scanning `assets`. */
   modelStatus?: ModelAddressStatus;
 }) {
-  const intl = useIntl();
   const { token } = theme.useToken();
   const segments = components
     ? compositionFromCounts(components)
@@ -624,33 +548,19 @@ export function InventoryStats({
       <StatTile
         icon={<CloudServerOutlined />}
         color={token.colorPrimary}
-        label={intl.formatMessage({
-          id: 'component.aiInventory.stats.endpoints',
-          defaultMessage: '终端',
-        })}
+        label="终端"
         value={endpoints}
-        unit={intl.formatMessage({
-          id: 'component.aiInventory.unit.endpoints',
-          defaultMessage: '台',
-        })}
+        unit="台"
         foot={
           typeof online === 'number' ? (
             <>
               <span className="inventory-foot-item">
                 <WifiOutlined style={{ color: token.colorSuccess }} />
-                {intl.formatMessage({
-                  id: 'component.aiInventory.stats.online',
-                  defaultMessage: '在线',
-                })}{' '}
-                <b>{online}</b> / {endpoints}
+                在线 <b>{online}</b> / {endpoints}
               </span>
               <span className="inventory-foot-item">
                 <DisconnectOutlined style={{ color: token.colorError }} />
-                {intl.formatMessage({
-                  id: 'component.aiInventory.stats.problem',
-                  defaultMessage: '异常',
-                })}{' '}
-                <b>{problem ?? 0}</b>
+                异常 <b>{problem ?? 0}</b>
               </span>
             </>
           ) : undefined
@@ -659,62 +569,38 @@ export function InventoryStats({
       <StatTile
         icon={<AppstoreOutlined />}
         color="#3155d9"
-        label={intl.formatMessage({
-          id: 'component.aiInventory.stats.products',
-          defaultMessage: 'AI 产品',
-        })}
+        label="AI 产品"
         value={agents}
-        unit={intl.formatMessage({
-          id: 'component.aiInventory.unit.items',
-          defaultMessage: '个',
-        })}
+        unit="个"
         foot={
-          unattributedCount > 0 ? (
-            <span className="inventory-foot-item">
-              <QuestionCircleOutlined />
-              {intl.formatMessage({
-                id: 'component.aiInventory.stats.unattributed',
-                defaultMessage: '未归属组件',
-              })}{' '}
-              <b>{unattributedCount}</b>
-            </span>
-          ) : (
-            <span className="inventory-foot-muted">
-              {intl.formatMessage({
-                id: 'component.aiInventory.stats.allAttributed',
-                defaultMessage: '全部资产已归属',
-              })}
-            </span>
-          )
+          <>
+            {typeof installedAgents === 'number' &&
+              typeof configOnlyAgents === 'number' && (
+                <span className="inventory-foot-item">
+                  已安装 <b>{installedAgents}</b> · 仅配置{' '}
+                  <b>{configOnlyAgents}</b>
+                </span>
+              )}
+            {unattributedCount > 0 ? (
+              <span className="inventory-foot-item">
+                <QuestionCircleOutlined />
+                未归属组件 <b>{unattributedCount}</b>
+              </span>
+            ) : typeof installedAgents !== 'number' ? (
+              <span className="inventory-foot-muted">全部资产已归属</span>
+            ) : null}
+          </>
         }
       />
       <StatTile
         icon={<DeploymentUnitOutlined />}
         color="#722ed1"
-        label={intl.formatMessage({
-          id: 'component.aiInventory.stats.components',
-          defaultMessage: '组件',
-        })}
+        label="组件"
         value={total}
-        unit={intl.formatMessage({
-          id: 'component.aiInventory.unit.entries',
-          defaultMessage: '项',
-        })}
+        unit="项"
         extra={
-          <Tooltip
-            title={intl.formatMessage({
-              id: 'component.aiInventory.stats.countTooltip',
-              defaultMessage: '按 asset_id 去重；同一组件在多台终端只计一次。',
-            })}
-          >
-            <span
-              className="inventory-help"
-              role="img"
-              aria-label={intl.formatMessage({
-                id: 'component.aiInventory.stats.countAria',
-                defaultMessage: '计数口径',
-              })}
-            >
+          <Tooltip title="按 asset_id 去重；同一组件在多台终端只计一次。">
+            <span className="inventory-help" role="img" aria-label="计数口径">
               ?
             </span>
           </Tooltip>
@@ -729,12 +615,7 @@ export function InventoryStats({
               </span>
             ))
           ) : (
-            <span className="inventory-foot-muted">
-              {intl.formatMessage({
-                id: 'component.aiInventory.stats.noComponents',
-                defaultMessage: '尚无组件上报',
-              })}
-            </span>
+            <span className="inventory-foot-muted">尚无组件上报</span>
           )
         }
       />
@@ -742,15 +623,9 @@ export function InventoryStats({
         <StatTile
           icon={<ApiOutlined />}
           color="#13a8a8"
-          label={intl.formatMessage({
-            id: 'component.aiInventory.stats.modelEndpoints',
-            defaultMessage: '模型端点',
-          })}
+          label="模型端点"
           value={modelStatus.total}
-          unit={intl.formatMessage({
-            id: 'component.aiInventory.unit.items',
-            defaultMessage: '个',
-          })}
+          unit="个"
           foot={modelClasses.map((row) => (
             <span key={row.class} className="inventory-mix-item">
               <i
@@ -769,21 +644,12 @@ export function InventoryStats({
         <StatTile
           icon={<SwapOutlined />}
           color={token.colorError}
-          label={intl.formatMessage({
-            id: 'component.aiInventory.stats.relay',
-            defaultMessage: '第三方中转',
-          })}
+          label="第三方中转"
           value={modelStatus.relay}
-          unit={intl.formatMessage({
-            id: 'component.aiInventory.unit.items',
-            defaultMessage: '个',
-          })}
+          unit="个"
           foot={
             <span className="inventory-foot-item inventory-foot-warn">
-              {intl.formatMessage({
-                id: 'component.aiInventory.stats.relayWarning',
-                defaultMessage: '存在第三方中转模型，建议核查',
-              })}
+              存在第三方中转模型，建议核查
             </span>
           }
         />
@@ -796,24 +662,41 @@ function coverageReason(asset: EndpointAsset) {
   const metadata = asset.metadata ?? {};
   for (const key of ['reason', 'version_error', 'error']) {
     const value = metadata[key];
-    if (typeof value === 'string' && value.trim()) return value;
+    if (typeof value === 'string' && value.trim()) {
+      const trimmed = value.trim();
+      // Try to map known short keys first (e.g. "profile_uninitialized")
+      const mapped = scopeReasonLabel(trimmed);
+      if (mapped && mapped !== trimmed) return mapped;
+      // Suppress verbose OS-level profile package.json errors – these are inventory
+      // discovery issues, not collection failures.  Surface a clean label instead.
+      if (
+        trimmed.includes('profile package.json') ||
+        trimmed.includes('profiles') ||
+        /open .+\.json/.test(trimmed)
+      ) {
+        return scopeReasonLabel('profile_uninitialized') || '配置档案未初始化';
+      }
+      return trimmed;
+    }
   }
   if (asset.state && asset.state !== 'observed')
-    return asset.state === 'removed'
-      ? getIntl().formatMessage({
-          id: 'component.aiInventory.coverage.removedReason',
-          defaultMessage: '当前快照未再观测到该资产',
-        })
-      : asset.state;
+    return asset.state === 'removed' ? '当前快照未再观测到该资产' : asset.state;
   return '—';
 }
 
+type CoverageGroupRow = {
+  key: string;
+  sample: EndpointAsset;
+  count: number;
+  paths: string[];
+  reason: string;
+};
+
 /** Coverage gaps. Kept separate from identified assets so gaps never inflate counts. */
 export function CoverageTable({ assets }: { assets: EndpointAsset[] }) {
-  const intl = useIntl();
   const [query, setQuery] = useState('');
   const search = useDebouncedValue(query, 300).trim().toLowerCase();
-  const rows = search
+  const filtered = search
     ? assets.filter((asset) =>
         [
           productLabel(productOf(asset)),
@@ -829,125 +712,138 @@ export function CoverageTable({ assets }: { assets: EndpointAsset[] }) {
           .includes(search),
       )
     : assets;
+  const grouped = new Map<string, CoverageGroupRow>();
+  for (const asset of filtered) {
+    const reason = coverageReason(asset);
+    const product = productOf(asset) ?? '';
+    const key = [
+      product,
+      asset.asset_type,
+      asset.permission_state ?? '',
+      asset.source_scope ?? '',
+      reason,
+    ].join('|');
+    const existing = grouped.get(key);
+    const path = asset.source_path?.trim() ?? '';
+    if (existing) {
+      existing.count += 1;
+      if (path && !existing.paths.includes(path)) existing.paths.push(path);
+    } else {
+      grouped.set(key, {
+        key,
+        sample: asset,
+        count: 1,
+        paths: path ? [path] : [],
+        reason,
+      });
+    }
+  }
+  const rows = [...grouped.values()];
   return (
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
       <Space wrap>
         <Input
-          aria-label={intl.formatMessage({
-            id: 'component.aiInventory.coverage.searchAria',
-            defaultMessage: '搜索覆盖缺口',
-          })}
+          aria-label="搜索覆盖缺口"
           prefix={<SearchOutlined />}
-          placeholder={intl.formatMessage({
-            id: 'component.aiInventory.coverage.searchPlaceholder',
-            defaultMessage: '搜索名称、路径或原因',
-          })}
+          placeholder="搜索名称、路径或原因"
           allowClear
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           style={{ width: 260 }}
         />
         <Typography.Text type="secondary">
-          {intl.formatMessage(
-            {
-              id: 'component.aiInventory.coverage.count',
-              defaultMessage: '{matched} / {total} 条',
-            },
-            { matched: rows.length, total: assets.length },
-          )}
+          {filtered.length} / {assets.length} 条
+          {rows.length < filtered.length ? `（已折叠为 ${rows.length} 组）` : ''}
         </Typography.Text>
       </Space>
-      <Table<EndpointAsset>
+      <Table<CoverageGroupRow>
         size="small"
-        rowKey={(a) => `${a.asset_id}:${a.source_scope}:${a.source_key}`}
+        rowKey="key"
         dataSource={rows}
         pagination={{ pageSize: 10, showSizeChanger: true }}
-        scroll={{ x: 1180 }}
-        locale={{
-          emptyText: intl.formatMessage({
-            id: 'component.aiInventory.coverage.empty',
-            defaultMessage: '无覆盖缺口',
-          }),
-        }}
+        scroll={{ x: 980 }}
+        locale={{ emptyText: '无覆盖缺口' }}
         columns={[
           {
-            title: intl.formatMessage({
-              id: 'component.aiInventory.table.product',
-              defaultMessage: 'AI 产品',
-            }),
-            width: 176,
-            render: (_, a) => <ProductTag product={productOf(a)} />,
+            title: 'AI 产品',
+            width: 150,
+            render: (_, row) => <ProductTag product={productOf(row.sample)} />,
           },
           {
-            title: intl.formatMessage({
-              id: 'component.aiInventory.table.type',
-              defaultMessage: '类型',
-            }),
-            dataIndex: 'asset_type',
-            width: 110,
-            render: (value) => <AssetTypeBadge type={value} />,
+            title: '类型',
+            width: 96,
+            render: (_, row) => <AssetTypeBadge type={row.sample.asset_type} />,
           },
           {
-            title: intl.formatMessage({
-              id: 'component.aiInventory.table.name',
-              defaultMessage: '名称',
-            }),
-            dataIndex: 'name',
-            width: 200,
+            title: '名称',
+            width: 170,
             ellipsis: true,
-            render: (_, a) => <AssetName asset={a} />,
+            render: (_, row) => (
+              <Space size={6} wrap={false}>
+                <AssetName asset={row.sample} />
+                {row.count > 1 && (
+                  <Tag style={{ marginInlineEnd: 0 }}>×{row.count}</Tag>
+                )}
+              </Space>
+            ),
           },
           {
-            title: intl.formatMessage({
-              id: 'component.aiInventory.table.status',
-              defaultMessage: '状态',
-            }),
-            width: 110,
-            render: (_, a) => (
+            title: '状态',
+            width: 96,
+            render: (_, row) => (
               <span className="inventory-signal is-gap">
                 <i />
-                {permissionLabel(a.permission_state)}
+                {permissionLabel(row.sample.permission_state)}
               </span>
             ),
           },
           {
-            title: intl.formatMessage({
-              id: 'component.aiInventory.table.source',
-              defaultMessage: '来源',
-            }),
-            dataIndex: 'source_scope',
-            width: 120,
-            render: (value) => <span title={value}>{scopeLabel(value)}</span>,
-          },
-          {
-            title: intl.formatMessage({
-              id: 'component.aiInventory.table.path',
-              defaultMessage: '路径',
-            }),
-            dataIndex: 'source_path',
-            width: 200,
-            ellipsis: true,
-            render: (value) => (
-              <span className="inventory-mono" title={value}>
-                {value || '—'}
+            title: '来源',
+            width: 110,
+            render: (_, row) => (
+              <span title={row.sample.source_scope}>
+                {scopeLabel(row.sample.source_scope)}
               </span>
             ),
           },
           {
-            title: intl.formatMessage({
-              id: 'component.aiInventory.table.reason',
-              defaultMessage: '原因',
-            }),
-            width: 240,
+            title: '路径',
+            width: 170,
             ellipsis: true,
-            render: (_, a) => {
-              const reason = coverageReason(a);
+            render: (_, row) => {
+              if (row.paths.length === 0) {
+                return <span className="inventory-muted">—</span>;
+              }
+              if (row.paths.length === 1) {
+                return (
+                  <span className="inventory-mono" title={row.paths[0]}>
+                    {row.paths[0]}
+                  </span>
+                );
+              }
+              const preview = row.paths.slice(0, 10).join('\n');
+              const suffix =
+                row.paths.length > 10
+                  ? `\n…共 ${row.paths.length} 个路径`
+                  : '';
               return (
-                <span className="inventory-ellipsis" title={reason}>
-                  {reason}
-                </span>
+                <Tooltip title={<pre style={{ margin: 0 }}>{preview}{suffix}</pre>}>
+                  <span className="inventory-mono">
+                    {row.paths[0]} 等 {row.paths.length} 处
+                  </span>
+                </Tooltip>
               );
             },
+          },
+          {
+            title: '原因',
+            width: 188,
+            ellipsis: true,
+            render: (_, row) => (
+              <span className="inventory-ellipsis" title={row.reason}>
+                {row.reason}
+              </span>
+            ),
           },
         ]}
       />
@@ -970,7 +866,6 @@ function metaText(asset: EndpointAsset, key: string) {
  * Raw JSON is never the primary surface; every metadata key gets a label.
  */
 function Evidence({ asset }: { asset: EndpointAsset }) {
-  const intl = useIntl();
   const meta = asset.metadata ?? {};
   const rows: { label: string; value: ReactNode }[] = [];
   const shown = new Set<string>();
@@ -982,31 +877,17 @@ function Evidence({ asset }: { asset: EndpointAsset }) {
   if (asset.asset_type === 'model_endpoint') {
     const provider = endpointProvider(asset);
     if (provider)
-      add(
-        intl.formatMessage({
-          id: 'component.aiInventory.evidence.provider',
-          defaultMessage: '提供方',
-        }),
-        <span className="inventory-provider">{provider}</span>,
-        ['name', 'provider'],
-      );
+      add('提供方', <span className="inventory-provider">{provider}</span>, [
+        'name',
+        'provider',
+      ]);
     const model = metaText(asset, 'model');
     if (model)
-      add(
-        intl.formatMessage({
-          id: 'component.aiInventory.metadata.model',
-          defaultMessage: '模型',
-        }),
-        <span className="inventory-mono">{model}</span>,
-        ['model'],
-      );
+      add('模型', <span className="inventory-mono">{model}</span>, ['model']);
     const url = metaText(asset, 'endpoint') || metaText(asset, 'base_url');
     if (url)
       add(
-        intl.formatMessage({
-          id: 'component.aiInventory.metadata.endpoint',
-          defaultMessage: '端点地址',
-        }),
+        '端点地址',
         <a
           className="inventory-mono inventory-link"
           href={url}
@@ -1019,92 +900,38 @@ function Evidence({ asset }: { asset: EndpointAsset }) {
       );
     if (asset.address_class)
       add(
-        intl.formatMessage({
-          id: 'component.aiInventory.evidence.addressClass',
-          defaultMessage: '地址类型',
-        }),
+        '地址类型',
         <Space size={6} wrap>
           <AddressClassTag value={asset.address_class} />
-          <span className="inventory-muted">
-            {intl.formatMessage({
-              id: 'component.aiInventory.evidence.addressClassHint',
-              defaultMessage: '按域名归属分类',
-            })}
-          </span>
+          <span className="inventory-muted">按域名归属分类</span>
         </Space>,
       );
     const env = metaText(asset, 'env_var') || metaText(asset, 'env_key');
     if (env)
-      add(
-        intl.formatMessage({
-          id: 'component.aiInventory.metadata.envVar',
-          defaultMessage: '环境变量',
-        }),
-        <span className="inventory-mono">{env}</span>,
-        ['env_var', 'env_key'],
-      );
+      add('环境变量', <span className="inventory-mono">{env}</span>, [
+        'env_var',
+        'env_key',
+      ]);
     add(
-      intl.formatMessage({
-        id: 'component.aiInventory.evidence.configFile',
-        defaultMessage: '配置文件',
-      }),
+      '配置文件',
       <span className="inventory-mono">{asset.source_path || '—'}</span>,
     );
-    add(
-      intl.formatMessage({
-        id: 'component.aiInventory.evidence.collectionSource',
-        defaultMessage: '采集来源',
-      }),
-      scopeLabel(asset.source_scope),
-      ['source'],
-    );
-    add(
-      intl.formatMessage({
-        id: 'component.aiInventory.metadata.adapterVersion',
-        defaultMessage: '适配器版本',
-      }),
-      adapterVersionOf(asset) || '—',
-      ['adapter_version'],
-    );
+    add('采集来源', scopeLabel(asset.source_scope), ['source']);
+    add('适配器版本', adapterVersionOf(asset) || '—', ['adapter_version']);
   } else {
-    add(
-      intl.formatMessage({
-        id: 'component.aiInventory.evidence.sourceKey',
-        defaultMessage: '来源标识',
-      }),
-      <span className="inventory-mono">{asset.source_key}</span>,
-    );
+    add('来源标识', <span className="inventory-mono">{asset.source_key}</span>);
     if (asset.source_path)
-      add(
-        intl.formatMessage({
-          id: 'component.aiInventory.table.path',
-          defaultMessage: '路径',
-        }),
-        <span className="inventory-mono">{asset.source_path}</span>,
-      );
+      add('路径', <span className="inventory-mono">{asset.source_path}</span>);
     if (asset.content_hash)
       add(
-        intl.formatMessage({
-          id: 'component.aiInventory.evidence.contentHash',
-          defaultMessage: '内容哈希',
-        }),
+        '内容哈希',
         <span className="inventory-mono">{asset.content_hash}</span>,
       );
-    add(
-      intl.formatMessage({
-        id: 'component.aiInventory.evidence.collectionSource',
-        defaultMessage: '采集来源',
-      }),
-      scopeLabel(asset.source_scope),
-    );
-    add(
-      intl.formatMessage({
-        id: 'component.aiInventory.metadata.adapterVersion',
-        defaultMessage: '适配器版本',
-      }),
-      adapterVersionOf(asset) || '—',
-      ['adapter_version', 'source'],
-    );
+    add('采集来源', scopeLabel(asset.source_scope));
+    add('适配器版本', adapterVersionOf(asset) || '—', [
+      'adapter_version',
+      'source',
+    ]);
   }
 
   for (const [key, value] of Object.entries(meta)) {
@@ -1123,14 +950,7 @@ function Evidence({ asset }: { asset: EndpointAsset }) {
   }
 
   const reason = coverageReason(asset);
-  if (reason !== '—')
-    add(
-      intl.formatMessage({
-        id: 'component.aiInventory.evidence.reason',
-        defaultMessage: '说明',
-      }),
-      reason,
-    );
+  if (reason !== '—') add('说明', reason);
 
   return (
     <div className="inventory-evidence">
@@ -1200,7 +1020,6 @@ export function ComponentTable({
   /** Disable the inner pager when the caller already pages the data. */
   paginate?: boolean;
 }) {
-  const intl = useIntl();
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState<string>();
   const [previewSkill, setPreviewSkill] = useState<EndpointAsset | null>(null);
@@ -1226,61 +1045,42 @@ export function ComponentTable({
       <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
         <Space wrap className="inventory-table-tools">
           <Input
-            aria-label={intl.formatMessage({
-              id: 'component.aiInventory.components.searchAria',
-              defaultMessage: '搜索组件',
-            })}
+            aria-label="搜索组件"
             prefix={<SearchOutlined />}
-            placeholder={intl.formatMessage({
-              id: 'component.aiInventory.components.searchPlaceholder',
-              defaultMessage: '搜索名称、路径或来源',
-            })}
+            placeholder="搜索名称、路径或来源"
             allowClear
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             style={{ width: 280 }}
           />
           <Select
-            aria-label={intl.formatMessage({
-              id: 'component.aiInventory.components.typeAria',
-              defaultMessage: '组件类型',
-            })}
-            placeholder={intl.formatMessage({
-              id: 'component.aiInventory.components.allTypes',
-              defaultMessage: '全部类型',
-            })}
+            aria-label="组件类型"
+            placeholder="全部类型"
             allowClear
             value={kind}
             onChange={setKind}
             style={{ width: 148 }}
             options={[...new Set(assets.map((a) => a.asset_type))].map(
-              (value) => ({ value, label: kindLabel(value) }),
+              (value) => ({ value, label: kindNames[value] ?? value }),
             )}
           />
           <Typography.Text type="secondary" className="inventory-caption">
-            {intl.formatMessage(
-              {
-                id: 'component.aiInventory.components.count',
-                defaultMessage: '{observations} 条观测 · {assets} 个资产',
-              },
-              { observations: filtered.length, assets: uniqueCount },
-            )}
+            {filtered.length} 条观测 · {uniqueCount} 个资产
           </Typography.Text>
         </Space>
         <Table<EndpointAsset>
           size="small"
           rowKey={(a) => `${a.asset_id}:${a.source_scope}:${a.source_key}`}
           dataSource={filtered}
-          pagination={paginate ? { pageSize: 8, showSizeChanger: true } : false}
-          scroll={{ x: 1120 }}
+          pagination={
+            paginate ? { pageSize: 8, showSizeChanger: true } : false
+          }
+          scroll={{ x: 980 }}
           columns={[
             ...(showProduct
               ? [
                   {
-                    title: intl.formatMessage({
-                      id: 'component.aiInventory.table.product',
-                      defaultMessage: 'AI 产品',
-                    }),
+                    title: '产品',
                     width: 176,
                     render: (_: unknown, a: EndpointAsset) => (
                       <ProductTag product={productOf(a)} />
@@ -1289,10 +1089,7 @@ export function ComponentTable({
                 ]
               : []),
             {
-              title: intl.formatMessage({
-                id: 'component.aiInventory.table.asset',
-                defaultMessage: '资产',
-              }),
+              title: '资产',
               dataIndex: 'name',
               width: 240,
               ellipsis: true,
@@ -1301,19 +1098,13 @@ export function ComponentTable({
               ),
             },
             {
-              title: intl.formatMessage({
-                id: 'component.aiInventory.table.type',
-                defaultMessage: '类型',
-              }),
+              title: '类型',
               dataIndex: 'asset_type',
               width: 92,
               render: (value) => <AssetTypeBadge type={value} />,
             },
             {
-              title: intl.formatMessage({
-                id: 'component.aiInventory.table.version',
-                defaultMessage: '版本',
-              }),
+              title: '版本',
               width: 110,
               render: (_, a) => {
                 const version = assetVersionLabel(a);
@@ -1328,10 +1119,7 @@ export function ComponentTable({
               },
             },
             {
-              title: intl.formatMessage({
-                id: 'component.aiInventory.table.evidence',
-                defaultMessage: '证据',
-              }),
+              title: '证据',
               dataIndex: 'permission_state',
               width: 96,
               render: (value) => (
@@ -1346,10 +1134,7 @@ export function ComponentTable({
               ),
             },
             {
-              title: intl.formatMessage({
-                id: 'component.aiInventory.table.source',
-                defaultMessage: '来源',
-              }),
+              title: '来源',
               dataIndex: 'source_scope',
               width: 120,
               render: (value) => (
@@ -1359,10 +1144,7 @@ export function ComponentTable({
               ),
             },
             {
-              title: intl.formatMessage({
-                id: 'component.aiInventory.table.path',
-                defaultMessage: '路径',
-              }),
+              title: '路径',
               dataIndex: 'source_path',
               ellipsis: true,
               render: (value) => (
@@ -1394,7 +1176,6 @@ function ProbeTable({
   probes: ProbeEvent[];
   kind: 'process' | 'socket';
 }) {
-  const intl = useIntl();
   const [query, setQuery] = useState('');
   const search = useDebouncedValue(query, 300).trim().toLowerCase();
   const keys =
@@ -1416,29 +1197,13 @@ function ProbeTable({
   return (
     <Space orientation="vertical" style={{ width: '100%' }} size="middle">
       <Input
-        aria-label={
-          kind === 'process'
-            ? intl.formatMessage({
-                id: 'component.aiInventory.probe.searchProcessAria',
-                defaultMessage: '搜索进程',
-              })
-            : intl.formatMessage({
-                id: 'component.aiInventory.probe.searchNetworkAria',
-                defaultMessage: '搜索网络连接',
-              })
-        }
+        aria-label={kind === 'process' ? '搜索进程' : '搜索网络连接'}
         prefix={<SearchOutlined />}
         allowClear
         placeholder={
           kind === 'process'
-            ? intl.formatMessage({
-                id: 'component.aiInventory.probe.searchProcessPlaceholder',
-                defaultMessage: '搜索 PID、进程名、可执行路径',
-              })
-            : intl.formatMessage({
-                id: 'component.aiInventory.probe.searchNetworkPlaceholder',
-                defaultMessage: '搜索 PID、协议、本地或远程地址',
-              })
+            ? '搜索 PID、进程名、可执行路径'
+            : '搜索 PID、协议、本地或远程地址'
         }
         value={query}
         onChange={(e) => setQuery(e.target.value)}
@@ -1461,17 +1226,11 @@ function ProbeTable({
           ...(kind === 'process'
             ? [
                 {
-                  title: intl.formatMessage({
-                    id: 'component.aiInventory.probe.processName',
-                    defaultMessage: '进程名',
-                  }),
+                  title: '进程名',
                   render: (_: unknown, p: ProbeEvent) => field(p, 'name'),
                 },
                 {
-                  title: intl.formatMessage({
-                    id: 'component.aiInventory.probe.executable',
-                    defaultMessage: '可执行路径',
-                  }),
+                  title: '可执行路径',
                   render: (_: unknown, p: ProbeEvent) => (
                     <span className="inventory-mono">
                       {field(p, 'executable')}
@@ -1481,17 +1240,11 @@ function ProbeTable({
               ]
             : [
                 {
-                  title: intl.formatMessage({
-                    id: 'component.aiInventory.probe.protocol',
-                    defaultMessage: '协议',
-                  }),
+                  title: '协议',
                   render: (_: unknown, p: ProbeEvent) => field(p, 'protocol'),
                 },
                 {
-                  title: intl.formatMessage({
-                    id: 'component.aiInventory.probe.localAddress',
-                    defaultMessage: '本地地址',
-                  }),
+                  title: '本地地址',
                   render: (_: unknown, p: ProbeEvent) => (
                     <span className="inventory-mono">
                       {field(p, 'local_addr')}
@@ -1499,10 +1252,7 @@ function ProbeTable({
                   ),
                 },
                 {
-                  title: intl.formatMessage({
-                    id: 'component.aiInventory.probe.remoteAddress',
-                    defaultMessage: '远程地址',
-                  }),
+                  title: '远程地址',
                   render: (_: unknown, p: ProbeEvent) => (
                     <span className="inventory-mono">
                       {field(p, 'remote_addr')}
@@ -1510,18 +1260,12 @@ function ProbeTable({
                   ),
                 },
                 {
-                  title: intl.formatMessage({
-                    id: 'component.aiInventory.probe.state',
-                    defaultMessage: '状态',
-                  }),
+                  title: '状态',
                   render: (_: unknown, p: ProbeEvent) => field(p, 'state'),
                 },
               ]),
           {
-            title: intl.formatMessage({
-              id: 'component.aiInventory.probe.observedAt',
-              defaultMessage: '观测时间',
-            }),
+            title: '观测时间',
             dataIndex: 'observed_at',
             width: 170,
             render: (value) => (
@@ -1535,7 +1279,6 @@ function ProbeTable({
 }
 
 function OtherEvidence({ probes }: { probes: ProbeEvent[] }) {
-  const intl = useIntl();
   const [query, setQuery] = useState('');
   const search = useDebouncedValue(query, 300).trim().toLowerCase();
   const rows = probes
@@ -1552,15 +1295,9 @@ function OtherEvidence({ probes }: { probes: ProbeEvent[] }) {
   return (
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
       <Input
-        aria-label={intl.formatMessage({
-          id: 'component.aiInventory.other.searchAria',
-          defaultMessage: '搜索其他探针证据',
-        })}
+        aria-label="搜索其他探针证据"
         prefix={<SearchOutlined />}
-        placeholder={intl.formatMessage({
-          id: 'component.aiInventory.other.searchPlaceholder',
-          defaultMessage: '搜索事件名或字段内容',
-        })}
+        placeholder="搜索事件名或字段内容"
         allowClear
         value={query}
         onChange={(event) => setQuery(event.target.value)}
@@ -1571,41 +1308,19 @@ function OtherEvidence({ probes }: { probes: ProbeEvent[] }) {
         rowKey="event_id"
         dataSource={rows}
         pagination={{ pageSize: 10, showSizeChanger: true }}
-        locale={{
-          emptyText: intl.formatMessage({
-            id: 'component.aiInventory.other.empty',
-            defaultMessage: '暂无其他探针证据',
-          }),
-        }}
-        columns={[
-          {
-            title: intl.formatMessage({
-              id: 'component.aiInventory.other.time',
-              defaultMessage: '时间',
-            }),
-            dataIndex: 'observed_at',
-            width: 180,
-          },
-          {
-            title: intl.formatMessage({
-              id: 'component.aiInventory.other.event',
-              defaultMessage: '事件',
-            }),
-            dataIndex: 'native_event_name',
-            width: 220,
-          },
-          {
-            title: intl.formatMessage({
-              id: 'component.aiInventory.other.detail',
-              defaultMessage: '详情',
-            }),
-            render: (_, p) => (
-              <span className="inventory-mono inventory-wrap">
-                {JSON.stringify(p.normalized_fields)}
-              </span>
-            ),
-          },
-        ]}
+        locale={{ emptyText: '暂无其他探针证据' }}
+      columns={[
+        { title: '时间', dataIndex: 'observed_at', width: 180 },
+        { title: '事件', dataIndex: 'native_event_name', width: 220 },
+        {
+          title: '详情',
+          render: (_, p) => (
+            <span className="inventory-mono inventory-wrap">
+              {JSON.stringify(p.normalized_fields)}
+            </span>
+          ),
+        },
+      ]}
       />
     </Space>
   );
@@ -1619,18 +1334,9 @@ export function EndpointInventoryView({
   /** Optional risk tab supplied by the page that owns the risk read model. */
   riskTab?: ReactNode;
 }) {
-  const intl = useIntl();
   const coverage = inventory.coverage ?? [];
   const groups = groupAgents(inventory.assets, coverage, inventory.products);
-  // 只有存在 Agent 安装证据（或安装证据不可读）的产品才算 AI 产品；仅有
-  // prompt/规则文件的产品不会被当作已安装 Agent 展示，也不计入产品数量。
-  const allProducts = productGroups(groups);
-  const products = allProducts.filter(
-    (group) => groupInstallState(group) !== 'config-only',
-  );
-  const configOnlyProducts = allProducts.filter(
-    (group) => groupInstallState(group) === 'config-only',
-  );
+  const products = productGroups(groups);
   const unattributed = unattributedGroup(groups);
   const [product, setProduct] = useState<string>();
   const [tabParam, setTabParam] = useDrawerParam('tab');
@@ -1651,6 +1357,12 @@ export function EndpointInventoryView({
     (p) => p.normalized_fields?.kind === 'socket',
   ).length;
   const otherCount = inventory.probes.length - processCount - socketCount;
+  const installedCount = products.filter(
+    (g) => groupInstallState(g) !== 'config-only',
+  ).length;
+  const configOnlyCount = products.length - installedCount;
+  const resolvedRiskTab =
+    riskTab ?? <RiskPanel endpointId={host.id} assets={inventory.assets} />;
   return (
     <div className="inventory-view">
       <div className="inventory-host">
@@ -1660,17 +1372,7 @@ export function EndpointInventoryView({
               host.status === 'online' ? 'is-ok' : 'is-idle'
             }`}
             role="img"
-            aria-label={
-              host.status === 'online'
-                ? intl.formatMessage({
-                    id: 'component.aiInventory.stats.online',
-                    defaultMessage: '在线',
-                  })
-                : intl.formatMessage({
-                    id: 'component.aiInventory.host.offline',
-                    defaultMessage: '离线',
-                  })
-            }
+            aria-label={host.status === 'online' ? '在线' : '离线'}
           />
           <strong>{host.hostname}</strong>
           <span className="inventory-host-meta">
@@ -1679,46 +1381,27 @@ export function EndpointInventoryView({
         </div>
         <div className="inventory-host-metrics">
           <span>
-            <b>{products.length}</b>{' '}
-            {intl.formatMessage({
-              id: 'component.aiInventory.host.products',
-              defaultMessage: '个 AI 产品',
-            })}
+            <b>{products.length}</b> 个 AI 产品
+            {configOnlyCount > 0
+              ? `（已安装 ${installedCount} · 仅配置 ${configOnlyCount}）`
+              : ''}
           </span>
           <span>
-            <b>{totalComponents}</b>{' '}
-            {intl.formatMessage({
-              id: 'component.aiInventory.host.assets',
-              defaultMessage: '个资产',
-            })}
+            <b>{totalComponents}</b> 个资产
           </span>
           {modelStatus.total > 0 && (
             <span>
-              <b>{modelStatus.total}</b>{' '}
-              {intl.formatMessage({
-                id: 'component.aiInventory.host.modelEndpoints',
-                defaultMessage: '个模型端点',
-              })}
+              <b>{modelStatus.total}</b> 个模型端点
             </span>
           )}
           {modelStatus.relay > 0 && (
             <span className="inventory-signal is-gap">
               <i />
-              {intl.formatMessage(
-                {
-                  id: 'component.aiInventory.group.relay',
-                  defaultMessage: '第三方中转 {count}',
-                },
-                { count: modelStatus.relay },
-              )}
+              第三方中转 {modelStatus.relay}
             </span>
           )}
           <span>
-            <b>{discoveryScopes.length}</b>{' '}
-            {intl.formatMessage({
-              id: 'component.aiInventory.host.discoveryScopes',
-              defaultMessage: '个发现范围',
-            })}
+            <b>{discoveryScopes.length}</b> 个发现范围
           </span>
           <CoveragePill count={coverage.length} />
         </div>
@@ -1728,15 +1411,8 @@ export function EndpointInventoryView({
           type="warning"
           showIcon
           className="inventory-fda-alert"
-          title={intl.formatMessage({
-            id: 'component.aiInventory.fda.title',
-            defaultMessage: 'macOS 未授予 Axivow Agent 完全磁盘访问权限',
-          })}
-          description={intl.formatMessage({
-            id: 'component.aiInventory.fda.description',
-            defaultMessage:
-              'Desktop、Documents、Downloads 下的项目文件无法读取。请在系统设置 → 隐私与安全性 → 完全磁盘访问权限中为 /opt/axivow/axivow-agent 授权，然后重启 Agent 服务。',
-          })}
+          title="macOS 未授予 Axivow Agent 完全磁盘访问权限"
+          description="Desktop、Documents、Downloads 下的项目文件无法读取。请在系统设置 → 隐私与安全性 → 完全磁盘访问权限中为 /opt/axivow/axivow-agent 授权，然后重启 Agent 服务。"
         />
       )}
       <Tabs
@@ -1744,27 +1420,17 @@ export function EndpointInventoryView({
         activeKey={activeTab}
         onChange={(key) => setTabParam(key === 'assets' ? undefined : key)}
         items={[
-          ...(riskTab
-            ? [
-                {
-                  key: 'risk',
-                  label: intl.formatMessage({
-                    id: 'component.aiInventory.tab.risk',
-                    defaultMessage: '风险',
-                  }),
-                  children: riskTab,
-                },
-              ]
-            : []),
+          { key: 'risk', label: '风险', children: resolvedRiskTab },
+          {
+            key: 'agent-versions',
+            label: 'Agent 版本',
+            children: activeTab === 'agent-versions' && (
+              <EndpointProductVersions key={host.id} inventory={inventory} />
+            ),
+          },
           {
             key: 'assets',
-            label: intl.formatMessage(
-              {
-                id: 'component.aiInventory.tab.assets',
-                defaultMessage: '资产 · {count} 个产品',
-              },
-              { count: products.length },
-            ),
+            label: `资产 · ${products.length} 个产品`,
             children: (
               <Space
                 orientation="vertical"
@@ -1783,32 +1449,14 @@ export function EndpointInventoryView({
                     ))}
                   </div>
                 )}
-                {configOnlyProducts.length > 0 && (
-                  <Typography.Text type="secondary">
-                    {intl.formatMessage(
-                      {
-                        id: 'component.aiInventory.configOnlyHidden',
-                        defaultMessage:
-                          '另有 {count} 个产品仅有配置文件或指令，未检测到安装，不计入 AI 产品；相关证据可在「全部组件」中查看。',
-                      },
-                      { count: configOnlyProducts.length },
-                    )}
-                  </Typography.Text>
-                )}
                 {unattributed && (
                   <div className="inventory-unattributed">
                     <Typography.Title level={5} style={{ marginBottom: 4 }}>
-                      {intl.formatMessage({
-                        id: 'component.aiInventory.unattributed',
-                        defaultMessage: '未归属资产',
-                      })}
+                      {UNATTRIBUTED_LABEL}
                     </Typography.Title>
                     <Typography.Paragraph type="secondary">
-                      {intl.formatMessage({
-                        id: 'component.aiInventory.unattributedDescription',
-                        defaultMessage:
-                          '这些组件没有上报 agent_product，无法归属到任何 AI 产品；单独列出，不计入产品统计。',
-                      })}
+                      这些组件没有上报 agent_product，无法归属到任何 AI
+                      产品；单独列出，不计入产品统计。
                     </Typography.Paragraph>
                     <div className="inventory-agent-grid inventory-unattributed-grid">
                       <AgentGroupCard
@@ -1825,10 +1473,7 @@ export function EndpointInventoryView({
                       <Typography.Title level={5}>
                         {selected.kind === 'product'
                           ? productName(selected.id)
-                          : intl.formatMessage({
-                              id: 'component.aiInventory.unattributed',
-                              defaultMessage: '未归属资产',
-                            })}
+                          : UNATTRIBUTED_LABEL}
                       </Typography.Title>
                       {selected.kind === 'product' && (
                         <ProductTag product={selected.id} />
@@ -1842,18 +1487,9 @@ export function EndpointInventoryView({
                 )}
                 {!selected && (
                   <div className="inventory-empty">
-                    <Typography.Text strong>
-                      {intl.formatMessage({
-                        id: 'component.aiInventory.empty.title',
-                        defaultMessage: '尚无 AI 资产上报',
-                      })}
-                    </Typography.Text>
+                    <Typography.Text strong>尚无 AI 资产上报</Typography.Text>
                     <Typography.Text type="secondary">
-                      {intl.formatMessage({
-                        id: 'component.aiInventory.empty.description',
-                        defaultMessage:
-                          '终端在线后，Agent 会按产品分别上报安装与组件清单。',
-                      })}
+                      终端在线后，Agent 会按产品分别上报安装与组件清单。
                     </Typography.Text>
                   </div>
                 )}
@@ -1862,13 +1498,7 @@ export function EndpointInventoryView({
           },
           {
             key: 'all',
-            label: intl.formatMessage(
-              {
-                id: 'component.aiInventory.tab.allComponents',
-                defaultMessage: '全部组件 · {count}',
-              },
-              { count: totalComponents },
-            ),
+            label: `全部组件 · ${totalComponents}`,
             children: (
               <Space
                 orientation="vertical"
@@ -1881,59 +1511,29 @@ export function EndpointInventoryView({
           },
           {
             key: 'scopes',
-            label: intl.formatMessage(
-              {
-                id: 'component.aiInventory.tab.scopes',
-                defaultMessage: '发现范围 · {count}',
-              },
-              { count: discoveryScopes.length },
-            ),
+            label: `发现范围 · ${discoveryScopes.length}`,
             children: <DiscoveryScopeTable scopes={discoveryScopes} />,
           },
           {
             key: 'coverage',
-            label: intl.formatMessage(
-              {
-                id: 'component.aiInventory.tab.coverage',
-                defaultMessage: '当前缺口 · {count}',
-              },
-              { count: coverage.length },
-            ),
+            label: `当前缺口 · ${coverage.length}`,
             children: <CoverageTable assets={coverage} />,
           },
           {
             key: 'process',
-            label: intl.formatMessage(
-              {
-                id: 'component.aiInventory.tab.process',
-                defaultMessage: '进程 · {count}',
-              },
-              { count: processCount },
-            ),
+            label: `进程 · ${processCount}`,
             children: <ProbeTable probes={inventory.probes} kind="process" />,
           },
           {
             key: 'network',
-            label: intl.formatMessage(
-              {
-                id: 'component.aiInventory.tab.network',
-                defaultMessage: '网络 · {count}',
-              },
-              { count: socketCount },
-            ),
+            label: `网络 · ${socketCount}`,
             children: <ProbeTable probes={inventory.probes} kind="socket" />,
           },
           ...(otherCount > 0
             ? [
                 {
                   key: 'other',
-                  label: intl.formatMessage(
-                    {
-                      id: 'component.aiInventory.tab.other',
-                      defaultMessage: '其他证据 · {count}',
-                    },
-                    { count: otherCount },
-                  ),
+                  label: `其他证据 · ${otherCount}`,
                   children: <OtherEvidence probes={inventory.probes} />,
                 },
               ]

@@ -362,3 +362,30 @@ func TestUploadSkillContentUsesConfiguredAutoModelProfile(t *testing.T) {
 		t.Fatal("AI policy must bind the configuration hash")
 	}
 }
+
+func TestUploadSkillBodyLimitAndLegacyHeader(t *testing.T) {
+	archive := skillArchive(t)
+	for _, tc := range []struct {
+		name  string
+		limit int64
+		want  int
+	}{
+		{"exact", int64(len(archive)), http.StatusCreated},
+		{"one byte too large", int64(len(archive)) - 1, http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assets := &uploadAssetStore{}
+			handler := NewRouter(Options{
+				Inventory: &uploadTokenStore{inst: inventory.AgentInstallation{OrganizationID: "org-1"}},
+				Assets:    assets, SkillUploadMaxBytes: tc.limit,
+			})
+			req := uploadRequest(t, archive)
+			req.Header.Set("X-Axivow-Manifest", "ignored legacy value")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.want || assets.stored != (tc.want == http.StatusCreated) {
+				t.Fatalf("status=%d stored=%v body=%s", rec.Code, assets.stored, rec.Body)
+			}
+		})
+	}
+}

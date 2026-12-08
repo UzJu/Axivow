@@ -254,3 +254,99 @@ WHERE organization_id = $1 AND session_id IS NOT NULL`, orgID).Scan(&bound); err
 		t.Fatalf("空 NativeSessionID 不应建会话/绑定: sessions=%d bound=%d", sessions, bound)
 	}
 }
+
+// TestIngestWeakProbeEventsDoNotCreateUnattributedSessions verifies that
+// OS-probe / unattributed synthetic events never create empty-product
+// ("未归属资产") sessions, and bind to an existing attributed session when one
+// uniquely matches.
+func TestIngestWeakProbeEventsDoNotCreateUnattributedSessions(t *testing.T) {
+	store := newIngestBatchStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-0000000000b5"
+	bootstrapOrg(ctx, t, store, orgID, "org-batch-weak-probe", "admin")
+	endpointID := ingestBatchEndpoint(t, store, orgID)
+	at := time.Date(2026, 11, 3, 5, 0, 0, 0, time.UTC)
+
+	orphanProbe := runtime.Event{
+		InstallationID:  "inst-daemon",
+		EndpointID:      endpointID,
+		EventID:         "probe-orphan-1",
+		Sequence:        1,
+		AgentProduct:    "",
+		Surface:         "os-probe",
+		NativeEventName: "AxivowOSProbe",
+		ObservedAt:      at,
+		NativeSessionID: "sess-orphan",
+		OSUserID:        "",
+		AgentInstanceID: "inst-daemon",
+		SessionIDSource: "synthetic",
+	}
+	realHook := runtime.Event{
+		InstallationID:  "inst-agy",
+		EndpointID:      endpointID,
+		EventID:         "agy-hook-1",
+		Sequence:        1,
+		AgentProduct:    "antigravity",
+		Surface:         "cli",
+		NativeEventName: "SessionStart",
+		ObservedAt:      at.Add(time.Second),
+		NativeSessionID: "sess-agy-1",
+		OSUserID:        "S-1-5-21-1001",
+		AgentInstanceID: "inst-agy",
+		SessionIDSource: "native",
+	}
+	matchedProbe := runtime.Event{
+		InstallationID:  "inst-daemon",
+		EndpointID:      endpointID,
+		EventID:         "probe-matched-1",
+		Sequence:        2,
+		AgentProduct:    "",
+		Surface:         "os-probe",
+		NativeEventName: "AxivowOSProbe",
+		ObservedAt:      at.Add(2 * time.Second),
+		NativeSessionID: "sess-agy-1",
+		OSUserID:        "",
+		AgentInstanceID: "inst-daemon",
+		SessionIDSource: "synthetic",
+	}
+
+	n, err := store.IngestEvents(ctx, orgID, []runtime.Event{orphanProbe, realHook, matchedProbe})
+	if err != nil || n != 3 {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+
+	var sessions int
+	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM agent_sessions WHERE organization_id = $1`, orgID).Scan(&sessions); err != nil {
+		t.Fatalf("count sessions: %v", err)
+	}
+	if sessions != 1 {
+		t.Fatalf("agent_sessions = %d, want 1 (only attributed antigravity session)", sessions)
+	}
+
+	var emptyProduct int
+	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM agent_sessions WHERE organization_id = $1 AND agent_product = ''`, orgID).Scan(&emptyProduct); err != nil {
+		t.Fatalf("count empty product sessions: %v", err)
+	}
+	if emptyProduct != 0 {
+		t.Fatalf("empty-product sessions = %d, want 0", emptyProduct)
+	}
+
+	var orphanBound bool
+	if err := store.pool.QueryRow(ctx, `SELECT session_id IS NOT NULL FROM runtime_events WHERE organization_id = $1 AND event_id = 'probe-orphan-1'`, orgID).Scan(&orphanBound); err != nil {
+		t.Fatalf("check orphan event: %v", err)
+	}
+	if orphanBound {
+		t.Fatal("orphan os-probe event should remain unbound")
+	}
+
+	var matchedProduct string
+	if err := store.pool.QueryRow(ctx, `
+SELECT s.agent_product FROM runtime_events e
+JOIN agent_sessions s ON s.id = e.session_id
+WHERE e.organization_id = $1 AND e.event_id = 'probe-matched-1'`, orgID).Scan(&matchedProduct); err != nil {
+		t.Fatalf("check matched probe event: %v", err)
+	}
+	if matchedProduct != "antigravity" {
+		t.Fatalf("matched probe bound to product %q, want antigravity", matchedProduct)
+	}
+}

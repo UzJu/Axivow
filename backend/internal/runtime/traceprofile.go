@@ -101,6 +101,8 @@ func ProfilesFor(product string) []TraceProfile {
 		return []TraceProfile{clineHookProfile()}
 	case "kilocode":
 		return []TraceProfile{kilocodeHookProfile()}
+	case "antigravity":
+		return []TraceProfile{antigravityHookProfile()}
 	case "deepseek-harness":
 		return []TraceProfile{deepseekHarnessProfileV2(), deepseekHarnessProfileV1()}
 	case "pi":
@@ -675,6 +677,22 @@ func piHookProfile() TraceProfile {
 			// input 是用户输入后、技能展开前的用户文本（prompt）；turn_start/
 			// turn_end 只有轮次序号，没有正文或角色证据，不声明对话角色。
 			{Name: "input", Role: RolePoint, NodeKind: nodeKindEvent, MessageRole: MessageRoleUser},
+		},
+	}
+}
+
+func antigravityHookProfile() TraceProfile {
+	return TraceProfile{
+		ID: "antigravity-hook", AgentProduct: "antigravity", Family: "hook", Fidelity: "L3", ProfileVersion: "v1",
+		Pairing: PairingStrategy{ToolPairing: "native_id"},
+		Events: []ProfileEvent{
+			{Name: "SessionStart", Role: RoleSessionStart, NodeKind: nodeKindSession},
+			{Name: "PreInvocation", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "PostInvocation", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "PreToolUse", Role: RoleToolStart, PairWith: "PostToolUse", NodeKind: nodeKindTool},
+			{Name: "PostToolUse", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
+			{Name: "Stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn},
+			{Name: "AxivowPolicyDecision", Role: RoleDecision, NodeKind: nodeKindPolicy},
 		},
 	}
 }

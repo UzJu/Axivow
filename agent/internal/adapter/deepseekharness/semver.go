@@ -125,7 +125,7 @@ func versionState(version string) adapter.CapabilityState {
 		return adapter.CapabilityUnknown
 	case compareVersions(version, MinSupportedVersion) < 0:
 		return adapter.CapabilityUnsupported
-	case compareVersions(version, MinSupportedVersion) == 0:
+	case compareVersions(version, MinSupportedVersion) == 0 || compareVersions(version, "0.2.2-rc.5") == 0:
 		return adapter.CapabilitySupported
 	default:
 		return adapter.CapabilityUnknown

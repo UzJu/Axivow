@@ -34,6 +34,25 @@ var runServiceCommand = func(name string, args ...string) error {
 	return exec.Command(name, args...).Run()
 }
 
+// The SCM completes deletion after the service has stopped.
+func UnregisterRunningService() (bool, error) {
+	if out, err := exec.Command("sc.exe", "query", serviceName).CombinedOutput(); err != nil {
+		if strings.Contains(string(out), "1060") {
+			return false, ErrNotInstalled
+		}
+		return false, fmt.Errorf("查询服务 %s: %w: %s", serviceName, err, strings.TrimSpace(string(out)))
+	}
+	if err := runServiceCommand("sc.exe", "config", serviceName, "start=", "disabled"); err != nil {
+		return false, err
+	}
+	if err := runServiceCommand("sc.exe", "delete", serviceName); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func FinishUnregisterRunningService() error { return nil }
+
 // RemoveService 停止并删除 AxivowAgent Windows 服务；不存在时返回 ErrNotInstalled。
 func RemoveService() error {
 	out, err := exec.Command("sc.exe", "query", serviceName).CombinedOutput()

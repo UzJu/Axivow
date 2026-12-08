@@ -61,7 +61,6 @@ func TestUploadSkillOmitsManifestHeader(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
-
 	exists, err := UploadSkill(context.Background(), srv.Client(), srv.URL, "tok-1", archive)
 	if err != nil {
 		t.Fatal(err)

@@ -72,6 +72,11 @@ export const agentIcons: Record<string, AgentIcon> = {
     'qoder-color',
     'https://lobehub.com/icons/qoder',
   ),
+  'qoder-cn': lobe(
+    '/icons/agents/qoder.svg',
+    'qoder-color',
+    'https://lobehub.com/icons/qoder',
+  ),
   cline: lobe(
     '/icons/agents/cline.svg',
     'cline',
@@ -175,4 +180,10 @@ export const agentIcons: Record<string, AgentIcon> = {
     'deepseek-color',
     'https://lobehub.com/icons/deepseek',
   ),
+  antigravity: {
+    url: '/icons/agents/antigravity.svg',
+    upstreamUrl: '/icons/agents/antigravity.svg',
+    source: 'native',
+    license: null,
+  },
 };

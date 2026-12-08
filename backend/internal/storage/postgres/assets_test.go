@@ -5,6 +5,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"github.com/UzJu/Axivow/internal/inventorywire"
+	"reflect"
 	"testing"
 	"time"
 
@@ -498,7 +501,7 @@ func TestEndpointProductsAggregate(t *testing.T) {
 		"codex":       {AgentProduct: "codex", AssetCount: 1, CoverageCount: 0},
 	}
 	for _, p := range products {
-		if p != want[p.AgentProduct] {
+		if !reflect.DeepEqual(p, want[p.AgentProduct]) {
 			t.Fatalf("product = %+v，期望 %+v", p, want[p.AgentProduct])
 		}
 	}
@@ -530,10 +533,7 @@ func newAssetTestEndpoint(t *testing.T, store *Store, ctx context.Context, orgID
 	return endpoint.ID
 }
 
-// TestEndpointProductsUsesLatestAgentObservationVersion 证明产品版本按
-// last_seen_at 取最新 agent 安装观测，而不是按字符串 MAX 聚合并把 1.9.0
-// 误判为比 1.10.0 新。
-func TestEndpointProductsUsesLatestAgentObservationVersion(t *testing.T) {
+func TestEndpointProductsKeepsAmbiguousScalarEmpty(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
 	orgID := "00000000-0000-4000-8000-000000000001"
@@ -567,10 +567,10 @@ func TestEndpointProductsUsesLatestAgentObservationVersion(t *testing.T) {
 	}
 	got := products[0]
 	want := inventory.EndpointProduct{
-		AgentProduct: "claude-code", ProductVersion: "1.10.0", AdapterVersion: "0.9.0",
+		AgentProduct: "claude-code", ProductVersion: "", AdapterVersion: "0.9.0",
 		AssetCount: 2, CoverageCount: 0,
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("product = %+v，期望 %+v", got, want)
 	}
 }
@@ -642,7 +642,7 @@ func TestEndpointProductsIgnoresRemovedAndNonAgentVersions(t *testing.T) {
 		// 有效识别：install-live + skill；覆盖缺口：不可读的 install-denied。
 		AssetCount: 2, CoverageCount: 1,
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("product = %+v，期望 %+v", got, want)
 	}
 }
@@ -674,7 +674,7 @@ func TestEndpointProductsVersionEmptyWithoutAgentObservation(t *testing.T) {
 	}
 	got := products[0]
 	want := inventory.EndpointProduct{AgentProduct: "codex", AssetCount: 1, CoverageCount: 0}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("product = %+v，期望 %+v", got, want)
 	}
 }
@@ -728,5 +728,67 @@ func TestEmptyProductScopeQueriesLeaveDeclaredProductsAlone(t *testing.T) {
 	}
 	if len(scopes) != 0 {
 		t.Fatalf("空产品 ObservedScopes = %v，期望不含任何声明产品的 scope", scopes)
+	}
+}
+
+func TestEndpointProductsRetainsMultipleInstallLocations(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	org := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, org, "org-a", "admin")
+	ep := newAssetTestEndpoint(t, store, ctx, org, "install-versions-host")
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	for _, fixture := range []struct{ id, location, version string }{
+		{"00000000-0000-4000-8000-000000000041", "D:/one/claude.exe", "2.1.328"},
+		{"00000000-0000-4000-8000-000000000042", "D:/two/claude.exe", "2.1.329"},
+	} {
+		seedObservation(t, store, ctx, org, inventory.Asset{ID: fixture.id, AssetType: inventory.AssetTypeAgent, Name: "Claude Code", Observed: true},
+			inventory.AssetVersion{}, inventory.EndpointAssetObservation{EndpointID: ep, AgentProduct: "claude-code", SourceScope: "install", SourcePath: fixture.location, SourceKey: fixture.location, PermissionState: "observed", Metadata: map[string]any{
+				"canonical_install_path": fixture.location, "surface": "cli", "identity_source": "claude-signed-pe", "version_source": "claude-npm-manifest", "product_version": fixture.version, "install_observed_at": at.Format(time.RFC3339Nano),
+			}}, at)
+	}
+	products, err := store.EndpointProducts(ctx, org, ep)
+	if err != nil || len(products) != 1 || products[0].ProductVersion != "" {
+		t.Fatalf("products=%+v err=%v", products, err)
+	}
+	assets, err := store.EndpointAssets(ctx, org, ep, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := inventory.InstallationObservations(assets, true)
+	if len(rows) != 2 || rows[0].Location != "D:/one/claude.exe" || rows[1].Version != "2.1.329" || rows[0].Version != "2.1.328" || rows[1].ObservedAt == nil || !rows[1].ObservedAt.Equal(at) {
+		t.Fatalf("observations=%+v", rows)
+	}
+}
+
+func TestEndpointProductsAntigravityDualInstallations(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	org := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, org, "org-a", "admin")
+	endpoint := newAssetTestEndpoint(t, store, ctx, org, "antigravity-host")
+	for _, fixture := range []inventory.EndpointProductInstallation{
+		{Surface: "cli", Version: "1.5.25", InstallPath: "D:/bin/agy.exe"},
+		{Surface: "desktop", Version: "44.9.1", InstallPath: "D:/Antigravity/Antigravity.exe"},
+	} {
+		asset := inventory.Asset{AssetType: inventory.AssetTypeAgent, AgentProduct: "antigravity", Name: "Antigravity", Observed: true}
+		obs := inventory.EndpointAssetObservation{
+			EndpointID: endpoint, AgentProduct: "antigravity", SourceScope: "install", SourceKey: fixture.Surface,
+			SourcePath: fixture.InstallPath, PermissionState: "observed",
+			Metadata: map[string]any{"surface": fixture.Surface, "product_version": fixture.Version, "install_path": fixture.InstallPath},
+		}
+		if err := store.UpsertAssetObservation(ctx, org, asset, inventory.AssetVersion{}, obs); err != nil {
+			t.Fatal(err)
+		}
+		obs.SourceKey += "\x00"
+		if err := store.UpsertAssetObservation(ctx, org, asset, inventory.AssetVersion{}, obs); !errors.Is(err, inventorywire.ErrInvalidText) {
+			t.Fatalf("invalid source key: %v", err)
+		}
+	}
+	products, err := store.EndpointProducts(ctx, org, endpoint)
+	if err != nil || len(products) != 1 || products[0].ProductVersion != "" ||
+		len(products[0].Installations) != 2 || products[0].Installations[0].Version != "1.5.25" ||
+		products[0].Installations[1].Version != "44.9.1" {
+		t.Fatalf("products=%+v, err=%v", products, err)
 	}
 }

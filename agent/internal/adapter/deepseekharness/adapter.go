@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
+	"github.com/UzJu/Axivow/agent/internal/discovery/packagejson"
 )
 
 const versionTimeout = 3 * time.Second
@@ -197,36 +199,51 @@ func findDSHBinary(home, configured string) (string, string) {
 		}
 		return "", "配置的 integrations.deepseek_harness.binary_path 不存在或不是文件"
 	}
-	if path, err := exec.LookPath("dsh"); err == nil && path != "" {
-		return path, ""
-	}
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
-	candidates := []string{
-		filepath.Join(home, ".local", "bin", "dsh"),
-		filepath.Join(home, ".npm-global", "bin", "dsh"),
-		filepath.Join(home, ".bun", "bin", "dsh"),
-		"/opt/homebrew/bin/dsh",
-		"/usr/local/bin/dsh",
-		"/usr/bin/dsh",
-	}
-	// Windows npm 全局包落在 %APPDATA%\npm，且服务 PATH 通常不含该目录；
-	// 只靠 LookPath 会在 LocalSystem 下漏掉已安装的 dsh.cmd。
-	if goruntime.GOOS == "windows" {
-		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
-			candidates = append(candidates,
-				filepath.Join(appData, "npm", "dsh.cmd"),
-				filepath.Join(appData, "npm", "dsh.exe"),
-			)
-		}
-	}
-	for _, candidate := range candidates {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate, ""
-		}
+	if paths := BinaryCandidates(home); len(paths) > 0 {
+		return paths[0], ""
 	}
 	return "", "未在 PATH 或用户目录中发现 dsh CLI"
+}
+
+// BinaryCandidates enumerates read-only discovery paths. PATH lookup is only
+// evidence for the current account; other homes supply their own paths.
+func BinaryCandidates(home string) []string {
+	current, _ := os.UserHomeDir()
+	if home == "" {
+		home = current
+	}
+	sameHome := filepath.Clean(home) == filepath.Clean(current)
+	if goruntime.GOOS == "windows" {
+		sameHome = strings.EqualFold(filepath.Clean(home), filepath.Clean(current))
+	}
+	var candidates []string
+	dirs := append(execpaths.BinDirs(home, goruntime.GOOS), execpaths.RegistryBinDirs(home)...)
+	if sameHome {
+		if path, err := exec.LookPath("dsh"); err == nil {
+			candidates = append(candidates, path)
+		}
+		if appData := os.Getenv("APPDATA"); goruntime.GOOS == "windows" && filepath.IsAbs(appData) {
+			dirs = append(dirs, filepath.Join(appData, "npm"))
+		}
+		if prefix := os.Getenv("NPM_CONFIG_PREFIX"); filepath.IsAbs(prefix) {
+			dirs = append(dirs, prefix, filepath.Join(prefix, "bin"))
+		}
+	}
+	for _, dir := range dirs {
+		candidates = append(candidates, execpaths.Candidates(dir, "dsh", goruntime.GOOS)...)
+		if goruntime.GOOS == "windows" {
+			candidates = append(candidates, filepath.Join(dir, "dsh.ps1"))
+		}
+	}
+	var found []string
+	seen := map[string]bool{}
+	for _, candidate := range candidates {
+		if path, key := execpaths.CanonicalFile(candidate); path != "" && !seen[key] {
+			seen[key] = true
+			found = append(found, path)
+		}
+	}
+	return found
 }
 
 // DetectVersion probes the installed Harness version with a short timeout. A
@@ -235,6 +252,11 @@ func findDSHBinary(home, configured string) (string, string) {
 func DetectVersion(home, configuredBinary string) (string, string) {
 	path, reason := resolveBinary(home, configuredBinary)
 	if path == "" {
+		return "", reason
+	}
+	if version, _, reason := packagejson.VersionFromBinary(path, "@deepseek-ai/dsh"); version != "" {
+		return version, ""
+	} else if execpaths.Privileged() || goruntime.GOOS == "windows" {
 		return "", reason
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), versionTimeout)
@@ -254,6 +276,9 @@ func DetectVersion(home, configuredBinary string) (string, string) {
 func command(ctx context.Context, path string, args ...string) *exec.Cmd {
 	if goruntime.GOOS == "windows" {
 		switch strings.ToLower(filepath.Ext(path)) {
+		case ".ps1":
+			all := append([]string{"-NoProfile", "-NonInteractive", "-File", path}, args...)
+			return exec.CommandContext(ctx, "powershell.exe", all...)
 		case ".cmd", ".bat":
 			all := append([]string{"/c", path}, args...)
 			return exec.CommandContext(ctx, "cmd.exe", all...)

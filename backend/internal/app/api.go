@@ -473,6 +473,9 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		InstallKeySecretPath:       cfg.Installer.SecretPath,
 		AgentCommandTTL:            cfg.Agent.CommandTTL.D(),
 		PolicySigner:               signer,
+
+		LocalUninstallTrustedTLSProxyIPs: cfg.LocalUninstallTrustedTLSProxyIPs,
+
 		// 管理与 Agent API 共用同一监听，安装器不再需要独立的 Agent 端口。
 		InstallerAgentPort: 0,
 		InstallerGRPCPort:  portOf(cfg.GRPCAddr),

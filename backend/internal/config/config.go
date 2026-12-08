@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -49,6 +50,9 @@ type Config struct {
 	// default deployment because NGINX terminates browser TLS; it must never be
 	// exposed directly to the public internet.
 	HTTPAddr string `yaml:"http_addr"`
+	// LocalUninstallTrustedTLSProxyIPs contains the exact, dedicated source IPs
+	// of TLS termination proxies trusted for local uninstall password requests.
+	LocalUninstallTrustedTLSProxyIPs []netip.Addr `yaml:"local_uninstall_trusted_tls_proxy_ips"`
 	// GRPCAddr is the agent control-stream listener. gRPC does not use TLS
 	// credentials; every stream is authenticated by the Agent Bearer token.
 	GRPCAddr string `yaml:"grpc_addr"`
@@ -570,6 +574,11 @@ func resolveScopedToken(base, field, path string) (string, error) {
 }
 
 func (c Config) validate(path string) error {
+	for _, ip := range c.LocalUninstallTrustedTLSProxyIPs {
+		if !ip.IsValid() || ip.Unmap().IsUnspecified() || ip.Unmap().IsMulticast() || ip.Zone() != "" {
+			return errors.New("local_uninstall_trusted_tls_proxy_ips requires exact unicast addresses without zones")
+		}
+	}
 	if c.HTTPAddr == "" {
 		return fmt.Errorf("配置文件 %q 缺少必填项 http_addr", path)
 	}

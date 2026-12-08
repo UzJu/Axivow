@@ -1,17 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import type { EndpointAsset } from '@/pages/endpoints/service';
+import { agentIcons } from './icons';
 import {
-  endpointCoverageLimitations,
   endpointCoverageOverview,
   endpointCoverageState,
   groupAgents,
   groupComponentCount,
   groupInstallationSurfaces,
   groupInstallState,
+  groupSurfaceVersions,
   groupVersionError,
   installationSurfaceLabel,
   isInstallationSurface,
-  isProblemEndpointStatus,
+  productName,
+  scopeLabel,
+  scopeReasonLabel,
 } from './model';
 
 function asset(overrides: Partial<EndpointAsset>): EndpointAsset {
@@ -155,17 +158,6 @@ describe('install evidence state', () => {
   });
 });
 
-describe('problem endpoint states', () => {
-  it('counts upgrade_failed as a problem but not the transient rollback state', () => {
-    expect(isProblemEndpointStatus('upgrade_failed')).toBe(true);
-    expect(isProblemEndpointStatus('offline')).toBe(true);
-    // rollback 是 Agent 正在回退的瞬时过程状态，与 upgrading 一样不计入异常。
-    expect(isProblemEndpointStatus('rollback')).toBe(false);
-    expect(isProblemEndpointStatus('upgrading')).toBe(false);
-    expect(isProblemEndpointStatus(undefined)).toBe(false);
-  });
-});
-
 describe('endpoint coverage state', () => {
   it('is unknown when the agent reported no scopes', () => {
     expect(endpointCoverageState(undefined)).toBe('unknown');
@@ -260,79 +252,162 @@ describe('endpoint coverage state', () => {
       firstReason: '未报告原因',
     });
   });
+});
 
-  it('is limited when only unsupported scopes remain', () => {
-    expect(
-      endpointCoverageState([
-        {
-          agent_product: 'cline', scope_key: 'cline-desktop', kind: 'install',
-          path: '', complete: false, asset_count: 0, reason: 'platform',
-          observed_at: '', outcome: 'unsupported',
-        },
-        {
-          agent_product: 'claude-code', scope_key: 'home:/a', kind: 'home',
-          path: '/a', complete: true, asset_count: 2, reason: '',
-          observed_at: '', outcome: 'complete',
-        },
-      ]),
-    ).toBe('limited');
+describe('antigravity & multi-surface support', () => {
+  it('registers antigravity product, icon, and qoder-cn icon', () => {
+    expect(productName('antigravity')).toBe('Antigravity');
+    expect(agentIcons.antigravity?.url).toBe('/icons/agents/antigravity.svg');
+    expect(agentIcons['qoder-cn']?.url).toBe('/icons/agents/qoder.svg');
   });
 
-  it('ignores not_applicable scopes', () => {
-    expect(
-      endpointCoverageState([
-        {
-          agent_product: 'cline', scope_key: 'cline-documents', kind: 'activity',
-          path: '', complete: false, asset_count: 0, reason: 'not installed',
-          observed_at: '', outcome: 'not_applicable',
-        },
-      ]),
-    ).toBe('complete');
+  it('maps antigravity and deepseek-harness scope labels', () => {
+    expect(scopeLabel('antigravity-install:/opt/agy')).toBe('Antigravity 安装');
+    expect(scopeLabel('antigravity-config:~/.gemini/config')).toBe(
+      'Antigravity 配置',
+    );
+    expect(scopeLabel('antigravity-mcp:~/.gemini/config/mcp_config.json')).toBe(
+      'Antigravity MCP',
+    );
+    expect(scopeLabel('antigravity-skills:~/.gemini/config/skills')).toBe(
+      'Antigravity Skills',
+    );
+    expect(scopeLabel('antigravity-plugins:~/.gemini/config/plugins')).toBe(
+      'Antigravity 插件',
+    );
+    expect(scopeLabel('antigravity-hooks:~/.gemini/config/hooks.json')).toBe(
+      'Antigravity Hook',
+    );
+    expect(scopeLabel('antigravity-models:~/.gemini/settings.json')).toBe(
+      'Antigravity 模型',
+    );
+    expect(scopeLabel('antigravity-custom:foo')).toBe('Antigravity');
+    expect(scopeLabel('deepseek-harness-install:/usr/bin/dsh')).toBe(
+      'DeepSeek Harness 安装',
+    );
+    expect(scopeLabel('deepseek-harness-skills:~/.dsh/skills')).toBe(
+      'DeepSeek Harness Skills',
+    );
+    expect(scopeLabel('deepseek-harness-other:x')).toBe('DeepSeek Harness');
   });
 
-  it('prefers a real gap over limitations', () => {
-    expect(
-      endpointCoverageState([
+  it('extracts per-surface versions for multi-surface products', () => {
+    const groups = groupAgents(
+      [
+        asset({
+          asset_id: 'agy-cli',
+          agent_product: 'antigravity',
+          source_path: 'C:/Users/demo/AppData/Local/agy/bin/agy.exe',
+          metadata: { surface: 'cli', product_version: '1.5.25' },
+        }),
+        asset({
+          asset_id: 'agy-desktop',
+          agent_product: 'antigravity',
+          source_path:
+            'C:/Users/demo/AppData/Local/Programs/antigravity/Antigravity.exe',
+          metadata: { surface: 'desktop', product_version: '44.9.1' },
+        }),
+      ],
+      [],
+      [
         {
-          agent_product: 'cline', scope_key: 'cline-desktop', kind: 'install',
-          path: '', complete: false, asset_count: 0, reason: 'platform',
-          observed_at: '', outcome: 'unsupported',
+          agent_product: 'antigravity',
+          product_version: '1.5.25',
+          asset_count: 2,
+          coverage_count: 0,
         },
-        {
-          agent_product: 'cline', scope_key: 'cline-documents', kind: 'activity',
-          path: '', complete: false, asset_count: 0, reason: 'documents unknown',
-          observed_at: '', outcome: 'partial',
-        },
-      ]),
-    ).toBe('partial');
-  });
-
-  it('treats outcome=complete with complete=false as a gap', () => {
-    expect(
-      endpointCoverageState([
-        {
-          agent_product: 'x', scope_key: 'home:/a', kind: 'home',
-          path: '/a', complete: false, asset_count: 0, reason: '',
-          observed_at: '', outcome: 'complete',
-        },
-      ]),
-    ).toBe('partial');
-  });
-
-  it('counts only unsupported scopes as limitations', () => {
-    const result = endpointCoverageLimitations([
+      ],
+    );
+    const agy = groups.find((g) => g.id === 'antigravity');
+    expect(agy ? groupSurfaceVersions(agy) : []).toEqual([
       {
-        agent_product: 'cline', scope_key: 'cline-desktop', kind: 'install',
-        path: '', complete: false, asset_count: 0, reason: 'platform',
-        observed_at: '', outcome: 'unsupported',
+        surface: 'cli',
+        surfaceLabel: 'CLI',
+        version: '1.5.25',
+        path: 'C:/Users/demo/AppData/Local/agy/bin/agy.exe',
       },
       {
-        agent_product: 'cline', scope_key: 'cline-documents', kind: 'activity',
-        path: '', complete: false, asset_count: 0, reason: 'not installed',
-        observed_at: '', outcome: 'not_applicable',
+        surface: 'desktop',
+        surfaceLabel: '桌面',
+        version: '44.9.1',
+        path: 'C:/Users/demo/AppData/Local/Programs/antigravity/Antigravity.exe',
       },
     ]);
-    expect(result.count).toBe(1);
-    expect(result.firstReason).toBe('platform');
+  });
+
+  it('consumes products[].installations from backend inventory summary', () => {
+    const groups = groupAgents(
+      [
+        asset({
+          asset_id: 'agy-skill',
+          asset_type: 'skill',
+          name: 'pptx',
+          agent_product: 'antigravity',
+          source_path: 'C:/Users/demo/.gemini/antigravity-cli/skills/pptx/SKILL.md',
+          metadata: {},
+        }),
+      ],
+      [],
+      [
+        {
+          agent_product: 'antigravity',
+          product_version: '1.5.25',
+          asset_count: 3,
+          coverage_count: 0,
+          installations: [
+            {
+              surface: 'cli',
+              version: '1.5.25',
+              install_path: 'C:/Users/demo/AppData/Local/agy/bin/agy.exe',
+            },
+            {
+              surface: 'desktop',
+              version: '44.9.1',
+              install_path:
+                'C:/Users/demo/AppData/Local/Programs/antigravity/Antigravity.exe',
+            },
+          ],
+        },
+      ],
+    );
+    const agy = groups.find((g) => g.id === 'antigravity');
+    if (!agy) throw new Error('expected antigravity group');
+    expect(groupInstallState(agy)).toBe('installed');
+    expect(groupInstallationSurfaces(agy)).toEqual([
+      { key: 'desktop', label: '桌面', count: 1 },
+      { key: 'cli', label: 'CLI', count: 1 },
+    ]);
+    expect(groupSurfaceVersions(agy)).toEqual([
+      {
+        surface: 'cli',
+        surfaceLabel: 'CLI',
+        version: '1.5.25',
+        path: 'C:/Users/demo/AppData/Local/agy/bin/agy.exe',
+      },
+      {
+        surface: 'desktop',
+        surfaceLabel: '桌面',
+        version: '44.9.1',
+        path: 'C:/Users/demo/AppData/Local/Programs/antigravity/Antigravity.exe',
+      },
+    ]);
+  });
+
+  it('maps all antigravity/dsh scopes and scope reason codes', () => {
+    expect(scopeLabel('antigravity-surface:cli:C:/agy')).toBe(
+      'Antigravity 运行表面',
+    );
+    expect(scopeLabel('antigravity-project:workspace:C:/repo')).toBe(
+      'Antigravity 项目',
+    );
+    expect(scopeLabel('deepseek-harness-profiles:C:/dsh')).toBe(
+      'DeepSeek Harness 配置档案',
+    );
+    expect(scopeLabel('deepseek-harness-runtime:inst1')).toBe(
+      'DeepSeek Harness 运行时',
+    );
+    expect(scopeReasonLabel('invalid_asset_text')).toBe(
+      '部分资产文本含非法字符',
+    );
   });
 });

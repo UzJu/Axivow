@@ -33,6 +33,7 @@ type Session struct {
 	OSUserID        string        `json:"os_user_id"`
 	AgentInstanceID string        `json:"agent_instance_id"`
 	AgentProduct    string        `json:"agent_product"`
+	Surface         string        `json:"surface,omitempty"`
 	NativeSessionID string        `json:"native_session_id"`
 	SessionIDSource string        `json:"session_id_source"`
 	Status          SessionStatus `json:"status"`
@@ -92,6 +93,7 @@ type SessionTreeUser struct {
 type SessionTreeAgent struct {
 	AgentProduct    string    `json:"agent_product"`
 	AgentInstanceID string    `json:"agent_instance_id"`
+	Surface         string    `json:"surface,omitempty"`
 	Sessions        []Session `json:"sessions"`
 	SessionCount    int       `json:"session_count"`
 	ActiveCount     int       `json:"active_count"`

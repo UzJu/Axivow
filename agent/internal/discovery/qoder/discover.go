@@ -104,7 +104,7 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 	}
 	// 版本优先读取本地包元数据：Qoder CLI 是 Node 脚本，守护进程 PATH 缺少
 	// node 时无法执行；~/.qoder/entry/qoder 只是 dispatcher，需要按包名找到
-	// @qoder-ai/qodercli 的 package.json。包元数据不可用时才执行 --version。
+	// @qoder-ai/qodercli 的 package.json。缺少关联元数据时保留未知。
 	readPackageVersion := opts.packageVersion
 	if readPackageVersion == nil {
 		readPackageVersion = func(path string) (string, string) {
@@ -112,14 +112,8 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 		}
 	}
 	version, reason := readPackageVersion(path)
-	if version == "" {
-		detect := opts.detectVersion
-		if detect == nil {
-			detect = func(path string) (string, string) {
-				return qoderadapter.VersionFromPath(path, opts.Variant)
-			}
-		}
-		execVersion, execReason := detect(path)
+	if version == "" && opts.detectVersion != nil {
+		execVersion, execReason := opts.detectVersion(path)
 		if execVersion != "" {
 			version, reason = execVersion, ""
 		} else if execReason != "" {
@@ -132,32 +126,21 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 	}
 	if version == "" {
 		if reason == "" {
-			reason = "无法从 package.json 或 " + string(opts.Variant.ProductID) + " --version 取得版本"
+			reason = "缺少与入口关联的 Qoder 包清单"
 		}
 		a.Metadata["version_error"] = reason
 		a.Confidence = 0.5
 		return []inventory.Asset{a}, false
 	}
 	a.ProductVersion = version
+	a.Metadata["version_source"] = "npm-manifest"
 	return []inventory.Asset{a}, true
 }
 
-// installPackageVersion 从已解析入口向上找 package.json；入口只是 dispatcher
-// （例如 ~/.qoder/entry/qoder）时按变体包名查全局 node_modules。
-func installPackageVersion(home, path string, v qoderadapter.Variant) (string, string) {
-	version, _, reason := packagejson.VersionFromBinary(path)
-	if version != "" {
-		return version, ""
-	}
-	if v2, _, why := packagejson.VersionFromNodeModules(home, v.PackageNames...); v2 != "" {
-		return v2, ""
-	} else if why != "" && reason == "" {
-		reason = why
-	}
-	if reason == "" {
-		reason = "未找到 " + string(v.ProductID) + " 的 package.json"
-	}
-	return "", reason
+// A dispatcher outside the package is only a location observation.
+func installPackageVersion(_ string, path string, v qoderadapter.Variant) (string, string) {
+	version, _, reason := packagejson.VersionFromBinary(path, v.PackageNames...)
+	return version, reason
 }
 
 func discoverSettings(opts Options) ([]inventory.Asset, bool) {

@@ -120,7 +120,8 @@ type App struct {
 	healthInterval time.Duration
 	// healthStopped prevents the periodic writer from recreating the state
 	// directory after a remote purge removed it.
-	healthStopped atomic.Bool
+	healthStopped    atomic.Bool
+	uninstallStarted atomic.Bool
 }
 
 func New(logger *slog.Logger, version string, cfg config.Config, configPath string) *App {
@@ -239,6 +240,7 @@ func (a *App) Run(ctx context.Context) error {
 	stopUpgradeDeadline := a.startUpgradeDeadline()
 	defer stopUpgradeDeadline()
 	ctx = runCtx
+	a.startUninstallDenialIngress(ctx)
 	a.logFullDiskAccess()
 	// The helper cannot reach the Backend itself: the daemon keeps the token and
 	// publishes session risk to the shared cache the helper reads per hook.
@@ -605,6 +607,7 @@ func (a *App) runOffline(ctx context.Context) error {
 		defer bg.Done()
 		a.discoveryLoop(ctx, nil)
 	}()
+	a.startUninstallDenialIngress(ctx)
 	// 离线模式同样要维持每用户接入：本机安装/修复不依赖 Control Plane。
 	// Linux 的 runUserRepair 是 no-op，由独立 systemd timer 执行。
 	bg.Add(1)

@@ -459,6 +459,10 @@ func (c *Client) Run(ctx context.Context) error {
 	// sentThrough tracks what this connection already transmitted so a wake
 	// signal does not resend events the backend has not ACKed yet. A new
 	// connection starts from lastAcked, replaying anything unconfirmed.
+	// Establish liveness before replaying queued observations and events.
+	if err := c.sendHeartbeat(sr); err != nil {
+		return err
+	}
 	sentThrough, more, err := c.flush(stream, c.spool.LastAcked())
 	if err != nil {
 		_ = stream.CloseSend()

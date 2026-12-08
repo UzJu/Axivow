@@ -108,6 +108,10 @@ func directoryManifest(root string) (manifestResult, bool) {
 		result.reason = "清单路径不是目录"
 		return result, false
 	}
+	walkRoot := root
+	if resolved, evalErr := filepath.EvalSymlinks(root); evalErr == nil {
+		walkRoot = resolved
+	}
 
 	complete := true
 	var total int64
@@ -117,7 +121,7 @@ func directoryManifest(root string) (manifestResult, bool) {
 		if len(result.skipped) >= maxRecordedSkippedFiles {
 			return
 		}
-		rel, relErr := filepath.Rel(root, path)
+		rel, relErr := filepath.Rel(walkRoot, path)
 		if relErr != nil {
 			return
 		}
@@ -127,79 +131,85 @@ func directoryManifest(root string) (manifestResult, bool) {
 			"reason": reason,
 		})
 	}
-	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			complete = false
-			if d != nil && d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() {
-			switch d.Name() {
-			case "node_modules", ".git", "cache":
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if len(collected) >= maxManifestFiles || processed >= maxManifestFiles {
-			result.complete = false
-			result.reason = "目录文件数超过清单上限"
-			return filepath.SkipAll
-		}
-		processed++
-		fileInfo, infoErr := d.Info()
-		if infoErr != nil {
-			result.skippedOther++
-			complete = false
-			return nil
-		}
-		if !fileInfo.Mode().IsRegular() {
-			result.skippedOther++
-			recordSkipped(path, fileInfo.Size(), "not_regular")
-			return nil
-		}
-		if fileInfo.Size() > maxManifestFileBytes || total+fileInfo.Size() > maxManifestTotalBytes {
-			result.skippedOversized++
-			recordSkipped(path, fileInfo.Size(), "oversized")
-			return nil
-		}
-		// 常见二进制资源不读取内容；扩展名未知的文件读取后有界检查。
-		if knownBinaryExtensions[strings.ToLower(filepath.Ext(path))] {
-			result.skippedBinary++
-			recordSkipped(path, fileInfo.Size(), "binary")
-			return nil
-		}
-		data, readErr := fsread.ReadFileLimit(path, maxManifestFileBytes)
+	var walk func(dir string) bool
+	walk = func(dir string) bool {
+		dirEntries, readErr := os.ReadDir(dir)
 		if readErr != nil {
-			if readErr == fsread.ErrTooLarge {
-				result.skippedOversized++
-				recordSkipped(path, fileInfo.Size(), "oversized")
-			} else {
+			complete = false
+			return true
+		}
+		for _, d := range dirEntries {
+			path := filepath.Join(dir, d.Name())
+			if d.IsDir() {
+				switch d.Name() {
+				case "node_modules", ".git", "cache":
+					continue
+				}
+				if !walk(path) {
+					return false
+				}
+				continue
+			}
+			if len(collected) >= maxManifestFiles || processed >= maxManifestFiles {
+				result.complete = false
+				result.reason = "目录文件数超过清单上限"
+				return false
+			}
+			processed++
+			fileInfo, infoErr := d.Info()
+			if infoErr != nil {
 				result.skippedOther++
 				complete = false
+				continue
 			}
-			return nil
+			if !fileInfo.Mode().IsRegular() {
+				result.skippedOther++
+				recordSkipped(path, fileInfo.Size(), "not_regular")
+				continue
+			}
+			if fileInfo.Size() > maxManifestFileBytes || total+fileInfo.Size() > maxManifestTotalBytes {
+				result.skippedOversized++
+				recordSkipped(path, fileInfo.Size(), "oversized")
+				continue
+			}
+			// 常见二进制资源不读取内容；扩展名未知的文件读取后有界检查。
+			if knownBinaryExtensions[strings.ToLower(filepath.Ext(path))] {
+				result.skippedBinary++
+				recordSkipped(path, fileInfo.Size(), "binary")
+				continue
+			}
+			data, readErr := fsread.ReadFileLimit(path, maxManifestFileBytes)
+			if readErr != nil {
+				if readErr == fsread.ErrTooLarge {
+					result.skippedOversized++
+					recordSkipped(path, fileInfo.Size(), "oversized")
+				} else {
+					result.skippedOther++
+					complete = false
+				}
+				continue
+			}
+			if isBinaryContent(data) {
+				result.skippedBinary++
+				recordSkipped(path, fileInfo.Size(), "binary")
+				continue
+			}
+			rel, relErr := filepath.Rel(walkRoot, path)
+			if relErr != nil {
+				result.skippedOther++
+				complete = false
+				continue
+			}
+			total += int64(len(data))
+			collected = append(collected, manifestEntry{
+				rel:  filepath.ToSlash(rel),
+				size: int64(len(data)),
+				hash: hashBytes(data),
+			})
 		}
-		if isBinaryContent(data) {
-			result.skippedBinary++
-			recordSkipped(path, fileInfo.Size(), "binary")
-			return nil
-		}
-		rel, relErr := filepath.Rel(root, path)
-		if relErr != nil {
-			result.skippedOther++
-			complete = false
-			return nil
-		}
-		total += int64(len(data))
-		collected = append(collected, manifestEntry{
-			rel:  filepath.ToSlash(rel),
-			size: int64(len(data)),
-			hash: hashBytes(data),
-		})
-		return nil
-	})
+		return true
+	}
+	walk(walkRoot)
 
 	sort.Slice(collected, func(i, j int) bool { return collected[i].rel < collected[j].rel })
 	if len(collected) > 0 {

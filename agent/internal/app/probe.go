@@ -79,6 +79,9 @@ func (a *App) probeRoots() []string {
 		add(filepath.Join(home, ".codex"))
 		add(filepath.Join(home, ".hermes"))
 		add(filepath.Join(home, ".agents"))
+		for _, root := range []string{"config", "antigravity-cli", "antigravity"} {
+			add(filepath.Join(home, ".gemini", root))
+		}
 	}
 	// 工作区根覆盖项目级 .claude/.agents 与直接落在仓库里的配置；观察实现
 	// 有监听数/速率上限，超出部分通过 coverage 上报。
@@ -97,6 +100,7 @@ func (a *App) evidenceToProto(ev platform.Evidence, assoc *probeSessionAssoc) *a
 	var coverage []*agentv1.FieldCoverage
 	osUserID := ev.OSUserID
 	pid := 0
+	image := ""
 
 	switch ev.Kind {
 	case platform.EvidenceKindProcess:
@@ -104,6 +108,7 @@ func (a *App) evidenceToProto(ev platform.Evidence, assoc *probeSessionAssoc) *a
 			return nil
 		}
 		pid = ev.Process.PID
+		image = ev.Process.Executable
 		fields["pid"] = ev.Process.PID
 		fields["ppid"] = ev.Process.PPID
 		fields["name"] = ev.Process.Name
@@ -127,6 +132,7 @@ func (a *App) evidenceToProto(ev platform.Evidence, assoc *probeSessionAssoc) *a
 			return nil
 		}
 		pid = ev.Socket.PID
+		image = ev.SocketImage
 		fields["protocol"] = ev.Socket.Protocol
 		fields["local_addr"] = ev.Socket.LocalAddr
 		fields["remote_addr"] = ev.Socket.RemoteAddr
@@ -159,6 +165,20 @@ func (a *App) evidenceToProto(ev platform.Evidence, assoc *probeSessionAssoc) *a
 		return nil
 	}
 
+	product := ""
+	for _, candidate := range []string{"antigravity", "deepseek-harness"} {
+		process := platform.Process{Executable: image}
+		if surface := agentruntime.ProductSurfaceFromPath(candidate, agentruntime.ProcessBasename(process)); surface != "unknown" {
+			product = candidate
+			fields["process_agent_product"] = candidate
+			fields["process_surface"] = surface
+			if ev.Kind == platform.EvidenceKindSocket {
+				fields["process_attribution"] = "recent_owner_pid"
+			}
+			break
+		}
+	}
+
 	// OS 探针实际可见的字段在进入事件流前按内置规则脱敏：命令行可能包含
 	// 令牌或密钥，不能以原文上报。产品策略的检测规则作用于 Hook/Mods 事件；
 	// 这里只做凭证兜底过滤，不改变字段存在性（coverage 另行说明）。
@@ -171,8 +191,11 @@ func (a *App) evidenceToProto(ev platform.Evidence, assoc *probeSessionAssoc) *a
 		}
 		sessionID := ""
 		if assoc != nil {
-			if matched, ok, reason := assoc.lookup(pid, ev.ObservedAt); ok {
+			if matched, matchedProduct, ok, reason := assoc.lookupWithProduct(pid, ev.ObservedAt); ok {
 				sessionID = matched
+				if product == "" && matchedProduct != "" {
+					product = matchedProduct
+				}
 				coverage = append(coverage, coverageField("session_id",
 					agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_OBSERVED, "由 client PID 与时间窗弱关联，不代表该事件由会话工具直接触发"))
 			} else {
@@ -184,13 +207,13 @@ func (a *App) evidenceToProto(ev platform.Evidence, assoc *probeSessionAssoc) *a
 		coverage = append(coverage, coverageField("native_tool_id",
 			agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_NOT_COLLECTED, "OS 探针不可见工具调用，未关联具体工具"))
 		event := &agentv1.RuntimeEvent{
-			EventId:          newRecordID(),
-			Surface:          "os-probe",
-			NativeEventName:  "AxivowOSProbe",
-			NormalizedFields: mustStruct(fields),
-			OsUserId:         osUserID,
-			FieldCoverage:    coverage,
-			// OS 探针是端点点位证据，不属于任何 AI 产品；不盖产品标签。
+			EventId:            newRecordID(),
+			Surface:            "os-probe",
+			NativeEventName:    "AxivowOSProbe",
+			NormalizedFields:   mustStruct(fields),
+			OsUserId:           osUserID,
+			FieldCoverage:      coverage,
+			AgentProduct:       product,
 			ObservedAtUnixNano: ev.ObservedAt.UTC().UnixNano(),
 		}
 		if sessionID != "" {

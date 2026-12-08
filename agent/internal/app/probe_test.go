@@ -76,6 +76,9 @@ func TestEvidenceToProtoProcessFieldsAndCoverage(t *testing.T) {
 	if event.SessionId != "sess-1" || event.SessionIdSource != "synthetic" {
 		t.Errorf("会话弱关联失败: session=%q source=%q", event.SessionId, event.SessionIdSource)
 	}
+	if event.AgentProduct != agentruntime.ProductClaudeCode {
+		t.Errorf("弱关联应继承会话产品 %q，实际 %q", agentruntime.ProductClaudeCode, event.AgentProduct)
+	}
 	if got := coverageState(t, event, "session_id"); got != agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_OBSERVED {
 		t.Errorf("session_id coverage = %v", got)
 	}

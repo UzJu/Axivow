@@ -149,20 +149,27 @@ func (a *Adapter) Capabilities(home string) []adapter.Capability {
 	if state == adapter.CapabilityUnknown && reason == "" {
 		reason = "DeepSeek Harness 版本高于已核对基线，尚未完成兼容检查"
 	}
+	eventReason := reason
+	switch gate.State {
+	case "profile_missing", "manifest_unreadable", "manifest_invalid":
+		// A survey of the configured profile cannot explain observations
+		// emitted by an already running bundle in a different profile.
+		eventReason = ""
+	}
 	caps = append(caps,
 		adapter.Capability{Name: "hook:install", State: state, Reason: reason, ProductVersion: gate.Version, Surface: "plugin"},
-		adapter.Capability{Name: "hook:plugin", State: state, Reason: reason, ProductVersion: gate.Version, Surface: "plugin"},
-		adapter.Capability{Name: "hook:surface:plugin", State: state, Reason: reason, ProductVersion: gate.Version, Surface: "plugin"},
+		adapter.Capability{Name: "hook:plugin", State: state, ProductVersion: gate.Version, Surface: "plugin"},
+		adapter.Capability{Name: "hook:surface:plugin", State: state, ProductVersion: gate.Version, Surface: "plugin"},
 	)
 	for _, event := range observeEvents {
 		caps = append(caps, adapter.Capability{
 			Name: "hook:observe:" + event, State: state, Actions: []string{"observe"},
-			Reason: reason, ProductVersion: gate.Version, Surface: "plugin",
+			Reason: eventReason, ProductVersion: gate.Version, Surface: "plugin",
 		})
 	}
 	for _, event := range synchronousEvents {
 		syncState := state
-		syncReason := reason
+		syncReason := eventReason
 		if state == adapter.CapabilitySupported {
 			if a.RulesVerified() {
 				syncReason = "控制点已由部署显式声明在目标 Harness 版本完成实机验证；策略与内置规则可实际拒绝"
@@ -182,12 +189,12 @@ func (a *Adapter) Capabilities(home string) []adapter.Capability {
 	caps = append(caps,
 		adapter.Capability{
 			Name: "hook:redact", State: adapter.CapabilityUnsupported,
-			Reason: "工具参数在策略前已解析、冻结并写入日志，不提供原地改写；策略 redact 仅记录 would_redact",
+			Reason:         "工具参数在策略前已解析、冻结并写入日志，不提供原地改写；策略 redact 仅记录 would_redact",
 			ProductVersion: gate.Version, Surface: "plugin",
 		},
 		adapter.Capability{
 			Name: "kill:session", State: killSessionState(state),
-			Reason: killSessionReason(state),
+			Reason:         killSessionReason(state),
 			ProductVersion: gate.Version, Surface: "plugin",
 		},
 	)

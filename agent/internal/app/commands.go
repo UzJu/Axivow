@@ -22,6 +22,7 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/integration"
 	"github.com/UzJu/Axivow/agent/internal/platform"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -215,11 +216,14 @@ func (a *App) executeCommand(cmd *agentv1.ControlCommand, result *agentv1.Action
 			result.Reason = "扫描已在进行中，已合并本次请求"
 		}
 	case agentv1.ControlAction_CONTROL_ACTION_UNINSTALL:
-		// 先回报受理，控制台显示 uninstalling。清理完成后、停服务之前再回报
-		// 成功或失败，避免端点永远停在 uninstalling。
+		if !a.uninstallStarted.CompareAndSwap(false, true) {
+			result.Status = agentv1.ActionStatus_ACTION_STATUS_FAILED
+			result.Reason = "端点已有卸载正在执行"
+			return result
+		}
 		result.Status = agentv1.ActionStatus_ACTION_STATUS_ACKNOWLEDGED
 		result.Reason = "已受理卸载：即将恢复主机网络并按 purge 顺序清理；清理结束后回报最终结果"
-		a.scheduleRemoteCleanup(cmd.GetCommandId())
+		a.scheduleRemoteCleanup(cmd.GetCommandId(), proto.CloneOf(cmd))
 	case agentv1.ControlAction_CONTROL_ACTION_KILL_SWITCH:
 		if cmd.TargetType == agentv1.ControlTargetType_CONTROL_TARGET_TYPE_SESSION {
 			// 旧版命令可能仍把会话目标放在 KILL_SWITCH 中；按会话语义执行。
@@ -760,9 +764,9 @@ var remotePurgeDelay = 3 * time.Second
 // remotePurge is a test seam over the unified purge implementation.
 var remotePurge = Purge
 
-// remoteRemoveService is a test seam over the platform service removal that
-// runs after the in-process purge.
-var remoteRemoveService = platform.RemoveService
+// Unregister without killing the daemon before it reports.
+var remoteRemoveService = platform.UnregisterRunningService
+var finishRemoteServiceRemoval = platform.FinishUnregisterRunningService
 
 // sendUninstallResult delivers a follow-up uninstall result. Tests replace it.
 var sendUninstallResult = func(a *App, result *agentv1.ActionResult) {
@@ -783,11 +787,32 @@ var remoteResultSettle = 200 * time.Millisecond
 // the same app.Purge path as the local `purge` command, so the host network is
 // restored before any Axivow file is deleted. The final result is sent before
 // the service stops.
-func (a *App) scheduleRemoteCleanup(commandID string) {
+func (a *App) scheduleRemoteCleanup(commandID string, cmd *agentv1.ControlCommand) {
 	time.AfterFunc(remotePurgeDelay, func() {
-		// 卸载会删除状态目录；停止周期健康写入，避免在 purge 之后又把它建回来。
 		a.healthStopped.Store(true)
-		report := remotePurge(context.Background(), a.remotePurgeOptions())
+		var report PurgeReport
+		var pending, stopAgent bool
+		if inSystemdUnit(systemdAgentUnit) {
+			report, stopAgent = runSystemdCleanup(cmd)
+			pending = stopAgent
+		} else {
+			pendingService, err := remoteRemoveService()
+			if err != nil && !errors.Is(err, platform.ErrNotInstalled) {
+				report.Steps = append(report.Steps, PurgeStepResult{Name: "注销系统服务", Status: PurgeFailed, Err: err})
+			} else {
+				pending, stopAgent = pendingService, true
+				report = remotePurge(context.Background(), a.remotePurgeOptions())
+				service := PurgeStepResult{Name: "注销系统服务", Status: PurgeOK}
+				if pending {
+					service.Status = PurgeDeferred
+				}
+				report.Steps = append(report.Steps, service)
+			}
+		}
+		if stopAgent {
+			// This process is still transmitting. Observe its actual exit separately.
+			report.Steps = append(report.Steps, PurgeStepResult{Name: "Agent 服务和进程退出后核验", Status: PurgeDeferred})
+		}
 		for _, step := range report.Steps {
 			switch step.Status {
 			case PurgeFailed:
@@ -797,16 +822,24 @@ func (a *App) scheduleRemoteCleanup(commandID string) {
 			}
 		}
 		a.publishUninstallResult(commandID, report)
+		if !stopAgent {
+			a.healthStopped.Store(false)
+			a.uninstallStarted.Store(false)
+			return
+		}
 		if a.client != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = a.client.WaitOutboxDrained(ctx)
+			err := a.client.WaitOutboxDrained(ctx)
 			cancel()
+			if err != nil {
+				a.logger.Warn("退出前卸载结果发送未确认", "command_id", commandID, "error", err)
+			}
 			time.Sleep(remoteResultSettle)
 		}
-		// purge 在 daemon 进程内执行，停服务会终止本进程。服务移除因此放到
-		// 结果发出和文件清理之后，否则后续步骤不会执行。
-		if err := remoteRemoveService(); err != nil && !errors.Is(err, platform.ErrNotInstalled) {
-			a.logger.Warn("远程卸载：停止服务失败", "error", err)
+		if pending {
+			if err := finishRemoteServiceRemoval(); err != nil {
+				a.logger.Warn("远程卸载：停止服务失败", "error", err)
+			}
 		}
 		if a.stop != nil {
 			a.stop()
@@ -814,44 +847,67 @@ func (a *App) scheduleRemoteCleanup(commandID string) {
 	})
 }
 
-// publishUninstallResult reports the purge outcome. Success must pass through
-// executing, because acknowledged cannot jump straight to succeeded.
+// publishUninstallResult reports whether local OS post-checks confirmed cleanup.
 func (a *App) publishUninstallResult(commandID string, report PurgeReport) {
 	if strings.TrimSpace(commandID) == "" {
 		return
 	}
 	status, reason := uninstallOutcome(report)
-	if status == agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED {
-		sendUninstallResult(a, &agentv1.ActionResult{
-			ActionId:            commandID,
-			CommandId:           commandID,
-			Status:              agentv1.ActionStatus_ACTION_STATUS_EXECUTING,
-			Reason:              "正在完成卸载清理",
-			CompletedAtUnixNano: time.Now().UnixNano(),
-		})
-	}
-	sendUninstallResult(a, &agentv1.ActionResult{
+	result := &agentv1.ActionResult{
 		ActionId:            commandID,
 		CommandId:           commandID,
 		Status:              status,
 		Reason:              reason,
 		CompletedAtUnixNano: time.Now().UnixNano(),
-	})
+		DeliveredStatus:     agentv1.DeliveredStatus_DELIVERED_STATUS_DELIVERED,
+	}
+	switch status {
+	case agentv1.ActionStatus_ACTION_STATUS_VERIFIED:
+		result.EffectStatus = agentv1.EffectStatus_EFFECT_STATUS_VERIFIED
+		result.Evidence = &agentv1.ActionEvidence{
+			EvidenceType:       "uninstall_postcheck",
+			SubjectType:        "endpoint",
+			SubjectId:          a.currentEndpointID(),
+			ObservedAtUnixNano: result.CompletedAtUnixNano,
+			Verified:           true,
+			VerificationSource: "local_os_postcheck",
+		}
+	case agentv1.ActionStatus_ACTION_STATUS_PARTIAL:
+		result.Partial = true
+		result.EffectStatus = agentv1.EffectStatus_EFFECT_STATUS_PARTIAL
+	}
+	for _, step := range report.Steps {
+		if step.Name == purgeInstallStep && step.Status == PurgeDeferred {
+			result.Evidence = &agentv1.ActionEvidence{EvidenceType: "uninstall_pending_reboot"}
+			result.Reason += "（已登记重启后删除）"
+		}
+	}
+	sendUninstallResult(a, result)
 }
 
 func uninstallOutcome(report PurgeReport) (agentv1.ActionStatus, string) {
-	var failed []string
+	var failed, deferred []string
+	verified := false
 	ok := 0
 	for _, step := range report.Steps {
 		switch step.Status {
 		case PurgeFailed:
 			failed = append(failed, step.Name)
+		case PurgeDeferred:
+			deferred = append(deferred, step.Name)
 		case PurgeOK:
+			verified = verified || step.Name == purgeVerificationStep
 			ok++
 		}
 	}
 	if len(failed) == 0 {
-		return agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED, "卸载清理已完成"
+		if len(deferred) != 0 {
+			return agentv1.ActionStatus_ACTION_STATUS_PARTIAL, "卸载待完成并核验：" + strings.Join(deferred, "、")
+		}
+		if !verified {
+			return agentv1.ActionStatus_ACTION_STATUS_PARTIAL, "缺少卸载后的文件校验"
+		}
+		return agentv1.ActionStatus_ACTION_STATUS_VERIFIED, "已核验服务注册与 Agent 文件清理，报告进程随后退出"
 	}
 	reason := "清理失败：" + strings.Join(failed, "、")
 	if ok > 0 {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -128,7 +129,7 @@ func TestDiscoverCLIFromNPMGlobal(t *testing.T) {
 	if !snap.Complete {
 		t.Fatal("可解析的 package.json 不应使快照不完整")
 	}
-	a, ok := findAsset(snap.Assets, "cline:install:cli:"+shortFingerprint(home))
+	a, ok := findAsset(snap.Assets, "cline:install:cli:"+shortFingerprint(canonicalClineKey(opts.moduleCandidates[0])))
 	if !ok {
 		t.Fatalf("缺少 CLI 安装资产: %+v", snap.Assets)
 	}
@@ -302,4 +303,21 @@ func jsonString(s string) string {
 		panic(err)
 	}
 	return string(data)
+}
+
+func TestDiscoverCLIKeepsSeparatePackageLocations(t *testing.T) {
+	home := t.TempDir()
+	opts := testOptions(home)
+	opts.moduleCandidates = []string{filepath.Join(home, "a", "cline"), filepath.Join(home, "b", "cline")}
+	for i, dir := range opts.moduleCandidates {
+		writeFile(t, filepath.Join(dir, "package.json"), fmt.Sprintf(`{"name":"cline","version":"3.0.%d"}`, i+73), 0o600)
+	}
+	// This shim is unrelated to either manifest and carries no version.
+	path := filepath.Join(home, "bin", "cline")
+	writeFile(t, path, "fixture", 0o600)
+	opts.lookPath = func(string) (string, error) { return path, nil }
+	rows, _ := discoverCLIInstall(&environment{opts: opts})
+	if len(rows) != 3 || rows[0].ProductVersion != "3.0.73" || rows[1].ProductVersion != "3.0.74" || rows[0].AssetID == rows[1].AssetID || rows[2].ProductVersion != "" {
+		t.Fatalf("installations: %+v", rows)
+	}
 }

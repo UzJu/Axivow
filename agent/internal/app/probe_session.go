@@ -69,11 +69,18 @@ func (a *App) newProbeSessionAssoc() *probeSessionAssoc {
 // window of at. It returns ok=false with a reason when no record matches or
 // when multiple sessions match (never guesses).
 func (s *probeSessionAssoc) lookup(pid int, at time.Time) (string, bool, string) {
+	sessionID, _, ok, reason := s.lookupWithProduct(pid, at)
+	return sessionID, ok, reason
+}
+
+// lookupWithProduct returns the single client session record and its product
+// matching pid within the time window of at.
+func (s *probeSessionAssoc) lookupWithProduct(pid int, at time.Time) (string, string, bool, string) {
 	if s == nil || len(s.dirs) == 0 {
-		return "", false, "没有可读取的会话记录目录"
+		return "", "", false, "没有可读取的会话记录目录"
 	}
 	if pid <= 0 {
-		return "", false, "证据不含进程 PID，无法关联会话"
+		return "", "", false, "证据不含进程 PID，无法关联会话"
 	}
 	s.mu.Lock()
 	if s.byPID == nil || s.loadedAt.IsZero() || at.Sub(s.loadedAt) >= s.refreshAfter || s.loadedAt.Sub(at) >= s.refreshAfter {
@@ -83,6 +90,7 @@ func (s *probeSessionAssoc) lookup(pid int, at time.Time) (string, bool, string)
 	s.mu.Unlock()
 
 	matches := map[string]struct{}{}
+	products := map[string]struct{}{}
 	for _, rec := range records {
 		if rec.EffectivePIDKind() != agentruntime.PIDKindClient {
 			// Hook-kind records point at short-lived hook processes; reusing
@@ -93,18 +101,27 @@ func (s *probeSessionAssoc) lookup(pid int, at time.Time) (string, bool, string)
 			continue
 		}
 		matches[rec.SessionID] = struct{}{}
+		if prod := rec.EffectiveProduct(); prod != "" {
+			products[prod] = struct{}{}
+		}
 	}
 	switch len(matches) {
 	case 1:
+		var matchedProduct string
+		if len(products) == 1 {
+			for prod := range products {
+				matchedProduct = prod
+			}
+		}
 		for sessionID := range matches {
-			return sessionID, true, ""
+			return sessionID, matchedProduct, true, ""
 		}
 	case 0:
-		return "", false, "时间窗内没有 client PID 匹配的会话记录"
+		return "", "", false, "时间窗内没有 client PID 匹配的会话记录"
 	default:
-		return "", false, "多个会话记录匹配同一 PID/时间窗，拒绝猜测"
+		return "", "", false, "多个会话记录匹配同一 PID/时间窗，拒绝猜测"
 	}
-	return "", false, "时间窗内没有 client PID 匹配的会话记录"
+	return "", "", false, "时间窗内没有 client PID 匹配的会话记录"
 }
 
 // clock returns the assoc's notion of now, defaulting to time.Now.

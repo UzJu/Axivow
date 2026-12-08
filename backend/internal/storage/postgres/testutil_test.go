@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -21,6 +24,10 @@ func testDatabaseName() string {
 }
 
 func testConfig() Config {
+	if fixturePort := os.Getenv("AXIVOW_MIGRATION_COMPAT_PORT"); fixturePort != "" {
+		port, _ := strconv.Atoi(fixturePort)
+		return Config{Host: "127.0.0.1", Port: port, Database: "compat_versions_cases", User: "postgres", SSLMode: "disable"}
+	}
 	return Config{
 		Host:     "127.0.0.1",
 		Port:     5432,
@@ -32,7 +39,7 @@ func testConfig() Config {
 }
 
 func testDSN() string {
-	return "postgres://axivow:" + testDBPassword + "@127.0.0.1:5432/" + testDatabaseName() + "?sslmode=disable"
+	return testConfig().DSN()
 }
 
 // resetTestSchema drops and recreates the public schema, then applies
@@ -47,6 +54,16 @@ func resetTestSchema(t *testing.T) {
 	defer db.Close()
 	if err := db.PingContext(ctx); err != nil {
 		t.Skipf("跳过：PostgreSQL 测试库不可用: %v", err)
+	}
+	if os.Getenv("AXIVOW_MIGRATION_COMPAT_PORT") != "" {
+		var directory string
+		if err := db.QueryRowContext(ctx, "SHOW data_directory").Scan(&directory); err != nil {
+			t.Fatal(err)
+		}
+		fixture := os.Getenv("AXIVOW_MIGRATION_COMPAT_DATA")
+		if fixture == "" || !strings.EqualFold(filepath.Clean(directory), filepath.Clean(fixture)) {
+			t.Fatalf("refusing to reset unrelated fixture: %q", directory)
+		}
 	}
 	if _, err := db.ExecContext(ctx, `DROP SCHEMA IF EXISTS sandbox CASCADE; DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
 		t.Fatalf("重置测试库: %v", err)

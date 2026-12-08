@@ -2,12 +2,14 @@ package agentgrpc
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"testing"
 	"time"
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
+	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -123,8 +125,10 @@ func TestAssetSnapshotSkipsCandidatesForAbsentProduct(t *testing.T) {
 func TestAssetSnapshotStoresMetadataAndFriendlyNames(t *testing.T) {
 	store := &fakeAssetStore{}
 	srv := NewServer(nil, &fakeStatusStore{}, store, nil, nil, nil)
+	observed := time.Date(2026, 12, 4, 17, 50, 49, 0, time.UTC)
 	metaAgent, _ := structpb.NewStruct(map[string]any{
 		"surface": "cli", "install_path": "/Users/alice/.local/bin/claude",
+		"canonical_install_path": "/opt/claude/bin/claude", "identity_source": "claude-npm-manifest", "version_source": "claude-npm-manifest",
 	})
 	metaPlugin, _ := structpb.NewStruct(map[string]any{
 		"plugin": "foo", "version": "1.2.3", "components": 4,
@@ -136,7 +140,8 @@ func TestAssetSnapshotStoresMetadataAndFriendlyNames(t *testing.T) {
 		ObservedAtUnixNano: time.Now().UnixNano(),
 		Items: []*agentv1.AssetItem{
 			{
-				AssetId: "a1", AssetType: agentv1.AssetType_ASSET_TYPE_AGENT,
+				ObservedAtUnixNano: observed.UnixNano(),
+				AssetId:            "a1", AssetType: agentv1.AssetType_ASSET_TYPE_AGENT,
 				Version: "2.1.0", SourceScope: "install:/Users/alice",
 				SourceKey: "claude:cli", Metadata: metaAgent,
 				AgentProduct: "claude-code", ProductVersion: "2.1.0", AdapterVersion: "1.0.0",
@@ -166,7 +171,7 @@ func TestAssetSnapshotStoresMetadataAndFriendlyNames(t *testing.T) {
 	if got := store.upserts[0].version.Version; got != "2.1.0" {
 		t.Fatalf("agent 版本 = %q", got)
 	}
-	for key, want := range map[string]string{"agent_product": "claude-code", "product_version": "2.1.0", "adapter_version": "1.0.0"} {
+	for key, want := range map[string]string{"agent_product": "claude-code", "product_version": "2.1.0", "adapter_version": "1.0.0", "canonical_install_path": "/opt/claude/bin/claude", "identity_source": "claude-npm-manifest", "version_source": "claude-npm-manifest", "install_observed_at": observed.Format(time.RFC3339Nano)} {
 		if got := store.upserts[0].obs.Metadata[key]; got != want {
 			t.Fatalf("%s = %v, want %s", key, got, want)
 		}
@@ -477,5 +482,88 @@ func TestAssetDisplayNameUsesProductMapping(t *testing.T) {
 				t.Fatalf("assetDisplayName = %q，期望 %q", got, tc.want)
 			}
 		})
+	}
+}
+
+type snapshotScopeStore struct {
+	fakeAssetStore
+	scopes   []inventory.DiscoveryScope
+	complete bool
+}
+
+func (f *snapshotScopeStore) ReplaceDiscoveryScopes(_ context.Context, _, _, _ string, scopes []inventory.DiscoveryScope, complete bool) error {
+	f.scopes, f.complete = scopes, complete
+	return nil
+}
+
+func (f *snapshotScopeStore) ListDiscoveryScopes(context.Context, string, string) ([]inventory.DiscoveryScope, error) {
+	return f.scopes, nil
+}
+
+type snapshotRuntimeStore struct{ recordingRuntimeStore }
+
+func (*snapshotRuntimeStore) PendingActionsForEndpoint(context.Context, string, string) ([]runtime.Action, error) {
+	return nil, nil
+}
+
+func TestConnectRejectsMalformedSnapshotItemsAndContinues(t *testing.T) {
+	good, _ := structpb.NewStruct(map[string]any{"name": "GitHub"})
+	bad, _ := structpb.NewStruct(map[string]any{"nested": []any{map[string]any{"bad\x00key": "value"}}})
+	snapshot := &agentv1.AssetSnapshot{
+		SourceScope: "dsh-mcp", AgentProduct: "deepseek-harness", Complete: true,
+		Scopes: []*agentv1.ScanScope{{ScopeKey: "dsh-mcp", Kind: "mcp", Complete: true}},
+		Items: []*agentv1.AssetItem{
+			{AssetId: "legacy", AssetType: agentv1.AssetType_ASSET_TYPE_MCP_SERVER,
+				SourceKey: "deepseek-harness:mcp:cordis.patch.yml:@deepseek-ai/dsh-mcp-client\x00stdio\x00npx\x00"},
+			{AssetId: "friendly", AssetType: agentv1.AssetType_ASSET_TYPE_MCP_SERVER, SourceKey: "server\x00key", Metadata: good},
+			{AssetId: "metadata", AssetType: agentv1.AssetType_ASSET_TYPE_MCP_SERVER, SourceKey: "metadata", Metadata: bad},
+			{AssetId: "valid", AssetType: agentv1.AssetType_ASSET_TYPE_MCP_SERVER, SourceKey: "valid", Metadata: good},
+		},
+	}
+	inst := endpointInst()
+	store := &snapshotScopeStore{fakeAssetStore: fakeAssetStore{observedScopes: []string{"dsh-mcp", "old-scope"}}}
+	inv := &fakeHeartbeatStore{}
+	srv := NewServer(nil, inv, store, nil, &snapshotRuntimeStore{}, nil)
+	stream := &fakeStream{ctx: withAuthContext(context.Background(), authContext{Installation: inst}),
+		incoming: []*agentv1.AgentMessage{
+			{Body: &agentv1.AgentMessage_Hello{Hello: &agentv1.AgentHello{InstallationId: inst.InstallationID}}},
+			{Body: &agentv1.AgentMessage_AssetSnapshot{AssetSnapshot: snapshot}},
+			{Body: &agentv1.AgentMessage_Heartbeat{Heartbeat: &agentv1.AgentHeartbeat{PolicyVersion: "v2"}}},
+			{Body: &agentv1.AgentMessage_Events{Events: &agentv1.RuntimeEventBatch{Events: []*agentv1.RuntimeEvent{
+				{EventId: "after-snapshot", Sequence: 9},
+			}}}},
+		},
+	}
+	if err := srv.Connect(stream); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.upserts) != 1 || store.upserts[0].asset.Name != "GitHub" || len(store.tombstones) != 0 ||
+		store.complete || len(store.scopes) != 1 || store.scopes[0].Complete || store.scopes[0].Reason != "invalid_asset_text" {
+		t.Fatalf("observations=%+v tombstones=%+v scopes=%+v", store.upserts, store.tombstones, store.scopes)
+	}
+	sent := stream.sentFrames()
+	if !inv.called || inv.got.PolicyVersion != "v2" || sent[len(sent)-1].GetAck().GetAcknowledgedThroughSequence() != 9 {
+		t.Fatalf("heartbeat=%+v, frames=%+v", inv.got, sent)
+	}
+}
+
+type unavailableAssetStore struct {
+	fakeAssetStore
+	err error
+}
+
+func (f *unavailableAssetStore) UpsertAssetObservation(context.Context, string, inventory.Asset, inventory.AssetVersion, inventory.EndpointAssetObservation) error {
+	return f.err
+}
+
+func TestAssetSnapshotReturnsStorageFailureForReplay(t *testing.T) {
+	outage := errors.New("database unavailable")
+	store := &unavailableAssetStore{err: outage}
+	srv := NewServer(nil, nil, store, nil, nil, nil)
+	err := srv.handleAssetSnapshot(context.Background(), endpointInst(), &agentv1.AssetSnapshot{
+		Complete: true, Items: []*agentv1.AssetItem{{SourceKey: "valid"}},
+	})
+	if !errors.Is(err, outage) || len(store.tombstones) != 0 {
+		t.Fatalf("err=%v tombstones=%v", err, store.tombstones)
 	}
 }

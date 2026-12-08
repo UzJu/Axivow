@@ -1,4 +1,3 @@
-import { getIntl } from '@umijs/max';
 import type {
   DiscoveryScope,
   EndpointAsset,
@@ -13,14 +12,11 @@ import type { AssetRiskSummary } from '@/services/axivow/asset-risk';
 export const UNATTRIBUTED_ID = 'unattributed';
 export const UNATTRIBUTED_LABEL = '未归属资产';
 
-// 「异常」端点状态：升级失败需要人工处理；rollback 是 Agent 正在回退的
-// 瞬时过程状态，不计入异常（与 upgrading 一致，等 Agent 回报终态）。
 const problemEndpointStates = new Set([
   'offline',
   'degraded',
   'uninstall_failed',
   'uninstall_partial',
-  'upgrade_failed',
 ]);
 
 /** Endpoint statuses that summaries count as 「异常」. */
@@ -35,6 +31,7 @@ export const productNames: Record<string, string> = {
   'qoder-cn': 'Qoder CLI（国内版）',
   cursor: 'Cursor',
   'gemini-cli': 'Gemini CLI',
+  antigravity: 'Antigravity',
   openclaw: 'OpenClaw',
   'deepseek-harness': 'DeepSeek Harness',
   hermes: 'Hermes',
@@ -59,39 +56,18 @@ export const productNames: Record<string, string> = {
   anthropic: 'Anthropic',
   gemini: 'Gemini',
 };
-const kindNameMessages: Record<
-  string,
-  { id: string; defaultMessage: string }
-> = {
-  agent: { id: 'component.aiInventory.kind.agent', defaultMessage: 'AI Agent' },
-  skill: { id: 'component.aiInventory.kind.skill', defaultMessage: 'Skill' },
-  mcp_server: { id: 'component.aiInventory.kind.mcpServer', defaultMessage: 'MCP' },
-  mcp_tool: {
-    id: 'component.aiInventory.kind.mcpTool',
-    defaultMessage: 'MCP 工具',
-  },
-  plugin: { id: 'component.aiInventory.kind.plugin', defaultMessage: '插件' },
-  prompt: { id: 'component.aiInventory.kind.prompt', defaultMessage: '指令' },
-  hook: { id: 'component.aiInventory.kind.hook', defaultMessage: 'Hook' },
-  workspace: {
-    id: 'component.aiInventory.kind.workspace',
-    defaultMessage: '工作区',
-  },
-  model_endpoint: {
-    id: 'component.aiInventory.kind.modelEndpoint',
-    defaultMessage: '模型端点',
-  },
-  unknown: {
-    id: 'component.aiInventory.kind.unknown',
-    defaultMessage: '未知类型',
-  },
+export const kindNames: Record<string, string> = {
+  agent: 'AI Agent',
+  skill: 'Skill',
+  mcp_server: 'MCP',
+  mcp_tool: 'MCP 工具',
+  plugin: '插件',
+  prompt: '指令',
+  hook: 'Hook',
+  workspace: '工作区',
+  model_endpoint: '模型端点',
+  unknown: '未归类',
 };
-
-export function kindLabel(type: string): string {
-  const message = kindNameMessages[type];
-  return message ? getIntl().formatMessage(message) : type;
-}
-
 export const productName = (id: string) => productNames[id] ?? id;
 
 /** Muted, instrument-panel colors for component composition. */
@@ -154,173 +130,108 @@ export function compositionFromCounts(
   return ordered
     .map((type) => ({
       type,
-      label: kindLabel(type),
+      label: kindNames[type] ?? type,
       count: byType.get(type) ?? 0,
       color: typeColors[type] ?? '#9AA3AD',
     }))
     .sort((a, b) => b.count - a.count);
 }
 
-const permissionMessages: Record<
-  string,
-  { id: string; defaultMessage: string }
-> = {
-  observed: {
-    id: 'component.aiInventory.permission.observed',
-    defaultMessage: '已观测',
-  },
-  permission_denied: {
-    id: 'component.aiInventory.permission.permissionDenied',
-    defaultMessage: '无权限',
-  },
-  not_found: {
-    id: 'component.aiInventory.permission.notFound',
-    defaultMessage: '未发现',
-  },
-  unsupported: {
-    id: 'component.aiInventory.permission.unsupported',
-    defaultMessage: '不支持',
-  },
-  removed: {
-    id: 'component.aiInventory.permission.removed',
-    defaultMessage: '已移除',
-  },
+const permissionNames: Record<string, string> = {
+  observed: '已观测',
+  permission_denied: '无权限',
+  not_found: '未发现',
+  unsupported: '不支持',
+  removed: '已移除',
 };
 
 export function permissionLabel(state?: string): string {
-  if (!state)
-    return getIntl().formatMessage(permissionMessages.observed);
-  const message = permissionMessages[state];
-  return message ? getIntl().formatMessage(message) : state;
+  if (!state) return '已观测';
+  return permissionNames[state] ?? state;
 }
 
-const scopeMessages: Record<string, { id: string; defaultMessage: string }> = {
-  install: { id: 'component.aiInventory.scope.install', defaultMessage: 'CLI 安装' },
-  'user-settings': {
-    id: 'component.aiInventory.scope.userSettings',
-    defaultMessage: '用户设置',
-  },
-  'user-mcp': {
-    id: 'component.aiInventory.scope.userMcp',
-    defaultMessage: '用户 MCP',
-  },
-  'user-skills': {
-    id: 'component.aiInventory.scope.userSkills',
-    defaultMessage: '用户 Skills',
-  },
-  'user-plugins': {
-    id: 'component.aiInventory.scope.userPlugins',
-    defaultMessage: '用户插件',
-  },
-  'user-prompts': {
-    id: 'component.aiInventory.scope.userPrompts',
-    defaultMessage: '用户指令',
-  },
-  'user-hooks': {
-    id: 'component.aiInventory.scope.userHooks',
-    defaultMessage: '用户 Hook',
-  },
-  'user-models': {
-    id: 'component.aiInventory.scope.userModels',
-    defaultMessage: '用户模型',
-  },
-  'codex-install': {
-    id: 'component.aiInventory.scope.codexInstall',
-    defaultMessage: 'Codex 安装',
-  },
-  'codex-user-config': {
-    id: 'component.aiInventory.scope.codexUserConfig',
-    defaultMessage: 'Codex 配置',
-  },
-  'codex-user-skills': {
-    id: 'component.aiInventory.scope.codexUserSkills',
-    defaultMessage: 'Codex Skills',
-  },
-  'codex-shared-agents': {
-    id: 'component.aiInventory.scope.codexSharedAgents',
-    defaultMessage: '共享指令',
-  },
-  'codex-user-agents': {
-    id: 'component.aiInventory.scope.codexUserAgents',
-    defaultMessage: 'Codex 指令',
-  },
-  'qoder-install': {
-    id: 'component.aiInventory.scope.qoderInstall',
-    defaultMessage: 'Qoder CLI 安装',
-  },
-  'qoder-settings': {
-    id: 'component.aiInventory.scope.qoderSettings',
-    defaultMessage: 'Qoder CLI 配置',
-  },
-  'qoder-mcp': {
-    id: 'component.aiInventory.scope.qoderMcp',
-    defaultMessage: 'Qoder CLI MCP',
-  },
-  'qoder-plugin': {
-    id: 'component.aiInventory.scope.qoderPlugin',
-    defaultMessage: 'Qoder CLI 插件',
-  },
-  'qoder-skill': {
-    id: 'component.aiInventory.scope.qoderSkill',
-    defaultMessage: 'Qoder CLI Skills',
-  },
-  'qoder-cn-install': {
-    id: 'component.aiInventory.scope.qoderCnInstall',
-    defaultMessage: 'Qoder CLI（国内版）安装',
-  },
-  'qoder-cn-settings': {
-    id: 'component.aiInventory.scope.qoderCnSettings',
-    defaultMessage: 'Qoder CLI（国内版）配置',
-  },
-  'qoder-cn-mcp': {
-    id: 'component.aiInventory.scope.qoderCnMcp',
-    defaultMessage: 'Qoder CLI（国内版）MCP',
-  },
-  'qoder-cn-plugin': {
-    id: 'component.aiInventory.scope.qoderCnPlugin',
-    defaultMessage: 'Qoder CLI（国内版）插件',
-  },
-  'qoder-cn-skill': {
-    id: 'component.aiInventory.scope.qoderCnSkill',
-    defaultMessage: 'Qoder CLI（国内版）Skills',
-  },
+const scopeNames: Record<string, string> = {
+  install: 'CLI 安装',
+  'user-settings': '用户设置',
+  'user-mcp': '用户 MCP',
+  'user-skills': '用户 Skills',
+  'user-plugins': '用户插件',
+  'user-prompts': '用户指令',
+  'user-hooks': '用户 Hook',
+  'user-models': '用户模型',
+  'codex-install': 'Codex 安装',
+  'codex-user-config': 'Codex 配置',
+  'codex-user-skills': 'Codex Skills',
+  'codex-shared-agents': '共享指令',
+  'codex-user-agents': 'Codex 指令',
+  'qoder-install': 'Qoder CLI 安装',
+  'qoder-settings': 'Qoder CLI 配置',
+  'qoder-mcp': 'Qoder CLI MCP',
+  'qoder-plugin': 'Qoder CLI 插件',
+  'qoder-skill': 'Qoder CLI Skills',
+  'qoder-cn-install': 'Qoder CLI（国内版）安装',
+  'qoder-cn-settings': 'Qoder CLI（国内版）配置',
+  'qoder-cn-mcp': 'Qoder CLI（国内版）MCP',
+  'qoder-cn-plugin': 'Qoder CLI（国内版）插件',
+  'qoder-cn-skill': 'Qoder CLI（国内版）Skills',
+  'antigravity-install': 'Antigravity 安装',
+  'antigravity-config': 'Antigravity 配置',
+  'antigravity-surface': 'Antigravity 运行表面',
+  'antigravity-project': 'Antigravity 项目',
+  'antigravity-mcp': 'Antigravity MCP',
+  'antigravity-skills': 'Antigravity Skills',
+  'antigravity-plugins': 'Antigravity 插件',
+  'antigravity-hooks': 'Antigravity Hook',
+  'antigravity-models': 'Antigravity 模型',
+  'antigravity-prompts': 'Antigravity 指令',
+  'deepseek-harness-install': 'DeepSeek Harness 安装',
+  'deepseek-harness-config': 'DeepSeek Harness 配置',
+  'deepseek-harness-profiles': 'DeepSeek Harness 配置档案',
+  'deepseek-harness-profile': 'DeepSeek Harness 配置档案',
+  'deepseek-harness-home': 'DeepSeek Harness 主目录',
+  'deepseek-harness-invalid-asset': 'DeepSeek Harness 异常资产',
+  'deepseek-harness-instructions': 'DeepSeek Harness 指令',
+  'deepseek-harness-runtime': 'DeepSeek Harness 运行时',
+  'deepseek-harness-mcp': 'DeepSeek Harness MCP',
+  'deepseek-harness-skills': 'DeepSeek Harness Skills',
+  'deepseek-harness-plugins': 'DeepSeek Harness 插件',
+  'deepseek-harness-hooks': 'DeepSeek Harness Hook',
+  'deepseek-harness-models': 'DeepSeek Harness 模型',
+  'deepseek-harness-prompts': 'DeepSeek Harness 指令',
 };
 
-function formatMessageEntry(entry: { id: string; defaultMessage: string }) {
-  return getIntl().formatMessage(entry);
+const scopeReasonNames: Record<string, string> = {
+  invalid_asset_text: '部分资产文本含非法字符',
+  uninitialized: '未初始化',
+  profile_uninitialized: '配置档案未初始化',
+  not_found: '目标路径不存在',
+  permission_denied: '无权限读取',
+  unreadable: '无法读取',
+  invalid_directory: '目录无效',
+  entry_limit: '目录条目超出上限',
+  invalid_json: 'JSON 配置解析失败',
+  cancelled: '扫描已取消',
+  profiles_unreadable: '配置档案目录不可读',
+};
+
+export function scopeReasonLabel(reason?: string): string {
+  const trimmed = reason?.trim() ?? '';
+  if (!trimmed) return '';
+  return scopeReasonNames[trimmed] ?? trimmed;
 }
 
 /** Human label for a source scope such as `user-skills:/Users/kye`. */
 export function scopeLabel(scope?: string): string {
   if (!scope) return '—';
   const [prefix] = scope.split(':');
-  const message = scopeMessages[prefix];
-  if (message) return formatMessageEntry(message);
-  if (prefix.startsWith('codex-project-'))
-    return formatMessageEntry({
-      id: 'component.aiInventory.scope.codexProject',
-      defaultMessage: 'Codex 项目',
-    });
-  if (prefix.startsWith('codex-'))
-    return formatMessageEntry({
-      id: 'component.aiInventory.scope.codex',
-      defaultMessage: 'Codex',
-    });
-  if (prefix.startsWith('qoder-cn-'))
-    return formatMessageEntry({
-      id: 'component.aiInventory.scope.qoderCn',
-      defaultMessage: 'Qoder CLI（国内版）',
-    });
-  if (prefix.startsWith('qoder-'))
-    return formatMessageEntry({
-      id: 'component.aiInventory.scope.qoder',
-      defaultMessage: 'Qoder CLI',
-    });
-  if (prefix.startsWith('project-'))
-    return formatMessageEntry({
-      id: 'component.aiInventory.scope.project',
-      defaultMessage: '项目',
-    });
+  if (scopeNames[prefix]) return scopeNames[prefix];
+  if (prefix.startsWith('codex-project-')) return 'Codex 项目';
+  if (prefix.startsWith('codex-')) return 'Codex';
+  if (prefix.startsWith('qoder-cn-')) return 'Qoder CLI（国内版）';
+  if (prefix.startsWith('qoder-')) return 'Qoder CLI';
+  if (prefix.startsWith('antigravity-')) return 'Antigravity';
+  if (prefix.startsWith('deepseek-harness-')) return 'DeepSeek Harness';
+  if (prefix.startsWith('project-')) return '项目';
   return prefix;
 }
 
@@ -332,6 +243,13 @@ const providerNames: Record<string, string> = {
   gemini: 'Google Gemini',
   generativelanguage: 'Google Gemini',
   moonshot: 'Moonshot',
+  aliyun: '阿里云',
+  aliyuncs: '阿里云',
+  dashscope: '阿里云百炼',
+  zhipu: '智谱',
+  bigmodel: '智谱',
+  baidu: '百度',
+  qianfan: '百度千帆',
   xai: 'xAI',
   mistral: 'Mistral',
   groq: 'Groq',
@@ -339,70 +257,18 @@ const providerNames: Record<string, string> = {
   ollama: 'Ollama',
   lmstudio: 'LM Studio',
   azure: 'Azure OpenAI',
+  siliconflow: '硅基流动',
+  volcengine: '火山引擎',
+  ark: '火山方舟',
   together: 'Together AI',
   fireworks: 'Fireworks',
   deepinfra: 'DeepInfra',
   cohere: 'Cohere',
   perplexity: 'Perplexity',
   minimax: 'MiniMax',
-};
-
-const providerMessages: Record<
-  string,
-  { id: string; defaultMessage: string }
-> = {
-  aliyun: {
-    id: 'component.aiInventory.provider.aliyun',
-    defaultMessage: '阿里云',
-  },
-  aliyuncs: {
-    id: 'component.aiInventory.provider.aliyun',
-    defaultMessage: '阿里云',
-  },
-  dashscope: {
-    id: 'component.aiInventory.provider.dashscope',
-    defaultMessage: '阿里云百炼',
-  },
-  zhipu: {
-    id: 'component.aiInventory.provider.zhipu',
-    defaultMessage: '智谱',
-  },
-  bigmodel: {
-    id: 'component.aiInventory.provider.zhipu',
-    defaultMessage: '智谱',
-  },
-  baidu: {
-    id: 'component.aiInventory.provider.baidu',
-    defaultMessage: '百度',
-  },
-  qianfan: {
-    id: 'component.aiInventory.provider.qianfan',
-    defaultMessage: '百度千帆',
-  },
-  siliconflow: {
-    id: 'component.aiInventory.provider.siliconflow',
-    defaultMessage: '硅基流动',
-  },
-  volcengine: {
-    id: 'component.aiInventory.provider.volcengine',
-    defaultMessage: '火山引擎',
-  },
-  ark: {
-    id: 'component.aiInventory.provider.ark',
-    defaultMessage: '火山方舟',
-  },
-  hunyuan: {
-    id: 'component.aiInventory.provider.hunyuan',
-    defaultMessage: '腾讯混元',
-  },
-  tencent: {
-    id: 'component.aiInventory.provider.tencent',
-    defaultMessage: '腾讯',
-  },
-  localhost: {
-    id: 'component.aiInventory.provider.localhost',
-    defaultMessage: '本地服务',
-  },
+  hunyuan: '腾讯混元',
+  tencent: '腾讯',
+  localhost: '本地服务',
 };
 
 function metaString(meta: Record<string, unknown> | undefined, key: string) {
@@ -441,8 +307,6 @@ function providerKeyFromHost(host: string): string {
 function prettyProvider(value: string): string {
   const key = value.trim().toLowerCase();
   if (!key) return '';
-  const message = providerMessages[key];
-  if (message) return getIntl().formatMessage(message);
   return providerNames[key] ?? value.trim();
 }
 
@@ -508,85 +372,50 @@ export function assetSubtitle(asset: EndpointAsset): string {
   );
 }
 
-const metadataMessages: Record<
-  string,
-  { id: string; defaultMessage: string }
-> = {
-  adapter_version: {
-    id: 'component.aiInventory.metadata.adapterVersion',
-    defaultMessage: '适配器版本',
-  },
-  agent_product: {
-    id: 'component.aiInventory.metadata.agentProduct',
-    defaultMessage: 'AI 产品',
-  },
-  base_url: {
-    id: 'component.aiInventory.metadata.baseUrl',
-    defaultMessage: '基础地址',
-  },
-  command: {
-    id: 'component.aiInventory.metadata.command',
-    defaultMessage: '启动命令',
-  },
-  endpoint: {
-    id: 'component.aiInventory.metadata.endpoint',
-    defaultMessage: '端点地址',
-  },
-  env_key: {
-    id: 'component.aiInventory.metadata.envKey',
-    defaultMessage: '凭证变量',
-  },
-  env_var: {
-    id: 'component.aiInventory.metadata.envVar',
-    defaultMessage: '环境变量',
-  },
-  install_path: {
-    id: 'component.aiInventory.metadata.installPath',
-    defaultMessage: '安装路径',
-  },
-  kind: { id: 'component.aiInventory.metadata.kind', defaultMessage: '记录类型' },
-  model: {
-    id: 'component.aiInventory.metadata.model',
-    defaultMessage: '模型',
-  },
-  model_provider: {
-    id: 'component.aiInventory.metadata.provider',
-    defaultMessage: '提供方',
-  },
-  name: { id: 'component.aiInventory.metadata.name', defaultMessage: '名称' },
-  product_version: {
-    id: 'component.aiInventory.metadata.productVersion',
-    defaultMessage: '产品版本',
-  },
-  provider: {
-    id: 'component.aiInventory.metadata.provider',
-    defaultMessage: '提供方',
-  },
-  reason: {
-    id: 'component.aiInventory.metadata.reason',
-    defaultMessage: '说明',
-  },
-  source: {
-    id: 'component.aiInventory.metadata.source',
-    defaultMessage: '采集方式',
-  },
-  surface: {
-    id: 'component.aiInventory.metadata.surface',
-    defaultMessage: '运行表面',
-  },
-  version_error: {
-    id: 'component.aiInventory.metadata.versionError',
-    defaultMessage: '版本错误',
-  },
-  wire_api: {
-    id: 'component.aiInventory.metadata.protocol',
-    defaultMessage: '协议',
-  },
+const metadataLabels: Record<string, string> = {
+  adapter_version: '适配器版本',
+  agent_product: 'AI 产品',
+  base_url: '基础地址',
+  candidate: '候选配置',
+  canonical_install_path: '规范安装路径',
+  command: '启动命令',
+  configured: '已配置',
+  disabled: '已禁用',
+  endpoint: '端点地址',
+  env_key: '凭证变量',
+  env_var: '环境变量',
+  install_evidence: '安装证据',
+  install_path: '安装路径',
+  installed_on_disk: '磁盘已安装',
+  kind: '记录类型',
+  layer: '配置层级',
+  loaded: '已加载',
+  mcp_source: '工具归属来源',
+  model: '模型',
+  model_provider: '提供方',
+  name: '名称',
+  process_agent_product: '进程所属产品',
+  process_surface: '进程运行表面',
+  product_version: '产品版本',
+  profile: '配置档案',
+  provider: '提供方',
+  reason: '说明',
+  runtime_provider: '运行时提供方',
+  runtime_source: '运行时来源',
+  runtime_visible: '运行时可见',
+  server: 'MCP 服务器',
+  server_source_key: '所属服务器标识',
+  source: '采集方式',
+  source_confidence: '归属置信度',
+  surface: '运行表面',
+  tool: '工具名称',
+  version_error: '版本错误',
+  version_source: '版本来源',
+  wire_api: '协议',
 };
 
 export function metadataLabel(key: string): string {
-  const message = metadataMessages[key];
-  return message ? getIntl().formatMessage(message) : key;
+  return metadataLabels[key] ?? key;
 }
 
 export const countingNote =
@@ -613,15 +442,11 @@ export function productOf(asset: EndpointAsset): string | undefined {
 }
 
 export function productLabel(product?: string): string {
-  return product
-    ? productName(product)
-    : getIntl().formatMessage({
-        id: 'component.aiInventory.unattributed',
-        defaultMessage: '未归属资产',
-      });
+  return product ? productName(product) : UNATTRIBUTED_LABEL;
 }
 
 export function assetProductVersion(asset: EndpointAsset): string {
+  if (asset.metadata?.install_version_conflict === true) return '';
   const version = asset.product_version ?? asset.metadata?.product_version;
   return typeof version === 'string' ? version.trim() : '';
 }
@@ -641,43 +466,17 @@ export function installationSurfaceOf(asset: EndpointAsset): string {
   return typeof surface === 'string' && surface.trim() ? surface.trim() : '';
 }
 
-const surfaceMessages: Record<
-  string,
-  { id: string; defaultMessage: string }
-> = {
-  cli: { id: 'component.aiInventory.surface.cli', defaultMessage: 'CLI' },
-  desktop: {
-    id: 'component.aiInventory.surface.desktop',
-    defaultMessage: '桌面',
-  },
-  'vs-code': {
-    id: 'component.aiInventory.surface.vsCode',
-    defaultMessage: 'VS Code',
-  },
-  jetbrains: {
-    id: 'component.aiInventory.surface.jetbrains',
-    defaultMessage: 'JetBrains',
-  },
-  gateway: {
-    id: 'component.aiInventory.surface.gateway',
-    defaultMessage: 'Gateway',
-  },
-  app: {
-    id: 'component.aiInventory.surface.app',
-    defaultMessage: '桌面应用',
-  },
+const surfaceLabels: Record<string, string> = {
+  cli: 'CLI',
+  desktop: '桌面',
+  'vs-code': 'VS Code',
+  jetbrains: 'JetBrains',
+  gateway: 'Gateway',
+  app: '桌面应用',
 };
 
 export function installationSurfaceLabel(surface: string): string {
-  const message = surfaceMessages[surface];
-  if (message) return getIntl().formatMessage(message);
-  return (
-    surface ||
-    getIntl().formatMessage({
-      id: 'component.aiInventory.surface.unknown',
-      defaultMessage: '未知表面',
-    })
-  );
+  return surfaceLabels[surface] ?? (surface || '未知表面');
 }
 
 export function assetVersion(asset: EndpointAsset): string {
@@ -697,48 +496,23 @@ export function assetVersionLabel(asset: EndpointAsset): {
   text: string;
   title: string;
 } {
-  const intl = getIntl();
   if (asset.asset_type === 'agent') {
     const productVersion = assetProductVersion(asset);
     return {
       text: productVersion || '—',
-      title: productVersion
-        ? intl.formatMessage({
-            id: 'component.aiInventory.version.productVersion',
-            defaultMessage: '产品版本',
-          })
-        : intl.formatMessage({
-            id: 'component.aiInventory.version.productVersionMissing',
-            defaultMessage: '产品版本未上报',
-          }),
+      title: productVersion ? '产品版本' : '产品版本未上报',
     };
   }
   const version = assetVersion(asset);
   if (asset.asset_type === 'skill') {
     return {
       text: version || '—',
-      title: version
-        ? intl.formatMessage({
-            id: 'component.aiInventory.version.contentVersion',
-            defaultMessage: '内容版本',
-          })
-        : intl.formatMessage({
-            id: 'component.aiInventory.version.contentVersionMissing',
-            defaultMessage: '内容版本未上报',
-          }),
+      title: version ? '内容版本' : '内容版本未上报',
     };
   }
   return {
     text: version || '—',
-    title: version
-      ? intl.formatMessage({
-          id: 'component.aiInventory.version.configVersion',
-          defaultMessage: '配置版本（来源哈希）',
-        })
-      : intl.formatMessage({
-          id: 'component.aiInventory.version.noContentVersion',
-          defaultMessage: '该类型不产生内容版本',
-        }),
+    title: version ? '配置版本（来源哈希）' : '该类型不产生内容版本',
   };
 }
 
@@ -868,6 +642,9 @@ export function groupAgents(
     ensure(id).summary = summary;
   }
   for (const group of groups.values()) {
+    const summaryInstallVersions = (group.summary?.installations ?? [])
+      .map((item) => item.version?.trim())
+      .filter((v): v is string => Boolean(v));
     const summaryVersion = group.summary?.product_version?.trim();
     const derived = [
       ...new Set(
@@ -876,7 +653,19 @@ export function groupAgents(
           .filter(Boolean),
       ),
     ];
-    group.versions = summaryVersion ? [summaryVersion] : derived;
+    if (derived.length > 0) {
+      group.versions = derived;
+    } else if (summaryInstallVersions.length > 0) {
+      group.versions = [...new Set(summaryInstallVersions)];
+    } else if (
+      group.installations.length === 0 &&
+      (group.summary?.installations?.length ?? 0) === 0 &&
+      summaryVersion
+    ) {
+      group.versions = [summaryVersion];
+    } else {
+      group.versions = [];
+    }
   }
   return [...groups.values()].sort(
     (a, b) => groupRank(a) - groupRank(b) || a.id.localeCompare(b.id),
@@ -920,7 +709,10 @@ export type GroupInstallState =
  * state implied by the installations.
  */
 export function groupInstallState(group: AgentGroup): GroupInstallState {
-  if (group.installations.length > 0) {
+  if (
+    group.installations.length > 0 ||
+    (group.summary?.installations?.length ?? 0) > 0
+  ) {
     return group.versions.length ? 'installed' : 'version-unknown';
   }
   const unreadable = group.coverage.some(
@@ -938,9 +730,22 @@ export function groupInstallationSurfaces(
   group: AgentGroup,
 ): { key: string; label: string; count: number }[] {
   const counts = new Map<string, number>();
-  for (const asset of group.installations) {
-    const key = installationSurfaceOf(asset) || 'unknown';
-    counts.set(key, (counts.get(key) ?? 0) + 1);
+  const summaryInstallations = group.summary?.installations ?? [];
+  if (summaryInstallations.length > 0) {
+    const seen = new Set<string>();
+    for (const item of summaryInstallations) {
+      const key = item.surface?.trim() || 'unknown';
+      const path = item.install_path?.trim() ?? '';
+      const dedupeKey = `${key}|${path}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  } else {
+    for (const asset of group.installations) {
+      const key = installationSurfaceOf(asset) || 'unknown';
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
   }
   return [...counts.entries()]
     .map(([key, count]) => ({
@@ -949,6 +754,71 @@ export function groupInstallationSurfaces(
       count,
     }))
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+}
+
+export type SurfaceVersion = {
+  surface: string;
+  surfaceLabel: string;
+  version: string;
+  path: string;
+};
+
+/**
+ * Per-surface installed versions for one product group (e.g. CLI v1.5.25 and
+ * Desktop v44.9.1). Prefers backend `products[].installations` when present,
+ * falling back to observed installation assets and then `summary.product_version`.
+ */
+export function groupSurfaceVersions(group: AgentGroup): SurfaceVersion[] {
+  const summaryInstallations = group.summary?.installations ?? [];
+  if (summaryInstallations.length > 0) {
+    const seen = new Set<string>();
+    const result: SurfaceVersion[] = [];
+    for (const item of summaryInstallations) {
+      const surface = item.surface?.trim() ?? '';
+      const version = item.version?.trim() ?? '';
+      const path = item.install_path?.trim() ?? '';
+      const key = `${surface}|${version}|${path}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push({
+        surface,
+        surfaceLabel: surface ? installationSurfaceLabel(surface) : '安装',
+        version,
+        path,
+      });
+    }
+    return result;
+  }
+  if (group.installations.length === 0) {
+    const summaryVersion = group.summary?.product_version?.trim();
+    return summaryVersion
+      ? [
+          {
+            surface: '',
+            surfaceLabel: '安装',
+            version: summaryVersion,
+            path: '',
+          },
+        ]
+      : [];
+  }
+  const seen = new Set<string>();
+  const result: SurfaceVersion[] = [];
+  for (const asset of group.installations) {
+    const surface = installationSurfaceOf(asset);
+    const version = assetProductVersion(asset);
+    const path = asset.source_path?.trim() ?? '';
+    const key = `${surface}|${version}|${path}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({
+      surface,
+      surfaceLabel: surface ? installationSurfaceLabel(surface) : '安装',
+      version,
+      path,
+    });
+  }
+  return result;
 }
 
 export function groupComponentCount(group: AgentGroup): number {
@@ -970,35 +840,17 @@ export function groupCoverageCount(group: AgentGroup): number {
   return group.summary?.coverage_count ?? group.coverage.length;
 }
 
-export type EndpointCoverageState = 'complete' | 'limited' | 'partial' | 'unknown';
-
-/** Per-scope status used by the detail matrix and endpoint aggregation. */
-export type ScopeOutcomeState =
-  | 'complete'
-  | 'partial'
-  | 'unsupported'
-  | 'not_applicable';
+export type EndpointCoverageState = 'complete' | 'partial' | 'unknown';
 
 /**
- * Resolves one scope's status. Known limitations are honoured even when the
- * agent also reported complete=false; missing outcome falls back to the complete
- * flag, so old agents keep the conservative "incomplete means gap" behaviour.
+ * Coverage of one endpoint's last scan. No scopes means the agent never
+ * reported scan coverage — that is "unknown", never "complete".
  */
-export function scopeOutcomeState(scope: DiscoveryScope): ScopeOutcomeState {
-  if (scope.outcome === 'unsupported') return 'unsupported';
-  if (scope.outcome === 'not_applicable') return 'not_applicable';
-  if (scope.outcome === 'partial' || !scope.complete) return 'partial';
-  return 'complete';
-}
-
 export function endpointCoverageState(
   scopes: DiscoveryScope[] | undefined,
 ): EndpointCoverageState {
   if (!scopes || scopes.length === 0) return 'unknown';
-  const states = scopes.map(scopeOutcomeState);
-  if (states.includes('partial')) return 'partial';
-  if (states.includes('unsupported')) return 'limited';
-  return 'complete';
+  return scopes.some((scope) => !scope.complete) ? 'partial' : 'complete';
 }
 
 export type EndpointCoverageOverview = {
@@ -1008,49 +860,24 @@ export type EndpointCoverageOverview = {
 };
 
 /**
- * Explain a partial coverage state: how many scanned roots are real gaps
- * (outcome partial) and why. Platform limitations (unsupported) and
- * not_applicable scopes are excluded because they are not fixable gaps. The
- * first reported reason is shown verbatim; a gap with no reason still counts
- * and falls back to an explicit placeholder.
+ * Explain a partial coverage state: how many scanned roots are incomplete and
+ * why. The first reported reason is shown verbatim; an incomplete scope with
+ * no reason still counts and falls back to an explicit placeholder.
  */
 export function endpointCoverageOverview(
   scopes: DiscoveryScope[] | undefined,
 ): EndpointCoverageOverview {
   const all = scopes ?? [];
-  const gaps = all.filter((scope) => scopeOutcomeState(scope) === 'partial');
+  const incompleteScopes = all.filter((scope) => !scope.complete);
   const firstReason =
-    gaps
+    incompleteScopes
       .map((scope) => scope.reason?.trim())
-      .find((reason): reason is string => Boolean(reason)) ||
-    getIntl().formatMessage({
-      id: 'component.aiInventory.coverage.noReason',
-      defaultMessage: '未报告原因',
-    });
-  return { incomplete: gaps.length, total: all.length, firstReason };
-}
-
-export type EndpointCoverageLimitations = {
-  count: number;
-  firstReason: string;
-};
-
-/** Counts platform limitations. not_applicable scopes are not limitations. */
-export function endpointCoverageLimitations(
-  scopes: DiscoveryScope[] | undefined,
-): EndpointCoverageLimitations {
-  const limits = (scopes ?? []).filter(
-    (scope) => scopeOutcomeState(scope) === 'unsupported',
-  );
-  const firstReason =
-    limits
-      .map((scope) => scope.reason?.trim())
-      .find((reason): reason is string => Boolean(reason)) ||
-    getIntl().formatMessage({
-      id: 'component.aiInventory.coverage.noReason',
-      defaultMessage: '未报告原因',
-    });
-  return { count: limits.length, firstReason };
+      .find((reason): reason is string => Boolean(reason)) || '未报告原因';
+  return {
+    incomplete: incompleteScopes.length,
+    total: all.length,
+    firstReason,
+  };
 }
 
 export type CatalogEndpoint = {

@@ -2,10 +2,26 @@ package agentgrpc
 
 import (
 	"context"
+	"strings"
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
+
+// sanitizeCapabilityReason strips profile-level manifest/directory survey
+// diagnostics from per-event hook capabilities so an uninitialized profile
+// error on one profile never broadcasts onto unrelated observed events.
+func sanitizeCapabilityReason(capability, reason string) string {
+	if reason == "" {
+		return ""
+	}
+	if strings.HasPrefix(capability, "hook:observe:") || strings.HasPrefix(capability, "hook:sync:") {
+		if strings.Contains(reason, "profile package.json") || strings.Contains(reason, "Harness profile 目录不存在") {
+			return ""
+		}
+	}
+	return reason
+}
 
 // handleCapabilities persists the endpoint's reported capability matrix.
 func (s *Server) handleCapabilities(ctx context.Context, inst inventory.AgentInstallation, report *agentv1.CapabilityReport) error {
@@ -37,7 +53,7 @@ func (s *Server) handleCapabilities(ctx context.Context, inst inventory.AgentIns
 			Capability:     c.Capability,
 			State:          state,
 			Actions:        c.Actions,
-			Reason:         c.Reason,
+			Reason:         sanitizeCapabilityReason(c.Capability, c.Reason),
 		})
 	}
 	return s.inventory.SetEndpointCapabilities(ctx, inst.OrganizationID, inst.EndpointID, caps)

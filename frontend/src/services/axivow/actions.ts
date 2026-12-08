@@ -24,6 +24,24 @@ export type ActionState =
   | 'verified'
   | 'cancelled';
 
+export type UninstallReport = {
+  observed_at: string;
+  service: string;
+  processes: string;
+  files: string;
+};
+
+export type UninstallTarget = {
+  action_id: string;
+  endpoint_id: string;
+  installation_id: string;
+  os: string;
+  delivered_at: string;
+  state_version: number;
+  last_heartbeat_at?: string;
+  credential_state: 'active' | 'revoked' | 'replaced' | 'unavailable';
+};
+
 export type ActionEvent = {
   id: string;
   action_id: string;
@@ -35,6 +53,7 @@ export type ActionEvent = {
   actor_id?: string;
   reason?: string;
   occurred_at: string;
+  uninstall_evidence?: { report?: UninstallReport; installation_id?: string; source?: string; legacy_uninstall_status?: string };
 };
 
 export type ControlActionIntent = {
@@ -61,6 +80,8 @@ export type ControlActionIntent = {
   completed_at?: string;
   /** 仅详情接口返回；列表不返回事件时间线。 */
   events?: ActionEvent[];
+  uninstall_target?: UninstallTarget;
+  uninstall_pending_reboot?: boolean;
   /** 兼容早期端点返回的 Action 形状。 */
   type?: string;
   status?: string;
@@ -248,4 +269,20 @@ export async function loadActionOverview(): Promise<ActionOverview> {
     loaded,
     truncated: true,
   };
+}
+
+export async function submitUninstallOperatorReport(action: ControlActionIntent, report: unknown) {
+  return request(uninstallJobPath(action, 'verification'), {
+    method: 'POST', headers: await mutationHeaders(), data: report,
+  });
+}
+
+export async function revokeUninstallCredential(action: ControlActionIntent, installationId: string) {
+  return request(uninstallJobPath(action, 'revoke'), {
+    method: 'POST', headers: await mutationHeaders(), data: { installation_id: installationId },
+  });
+}
+
+function uninstallJobPath(action: ControlActionIntent, operation: 'verification' | 'revoke') {
+  return `/api/v1/endpoints/${encodeURIComponent(action.target_id)}/uninstall-jobs/${encodeURIComponent(action.id)}/${operation}`;
 }

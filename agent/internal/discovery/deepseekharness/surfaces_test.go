@@ -49,8 +49,8 @@ func TestDSHStaticSkillRoots(t *testing.T) {
 		t.Fatalf("same-name skills from two roots must both be kept, got %d", len(reviews))
 	}
 	for _, asset := range reviews {
-		if asset.SourceHash == "" {
-			t.Fatalf("skill %s missing content hash", asset.SourcePath)
+		if asset.SourceHash == "" || asset.ContentState != "pending_upload" {
+			t.Fatalf("skill %s missing content hash or pending_upload state (%q)", asset.SourcePath, asset.ContentState)
 		}
 		if asset.Metadata["loaded"] != false {
 			t.Fatalf("static discovery must not claim loaded: %v", asset.Metadata)
@@ -251,5 +251,52 @@ func TestDSHRuntimeInventoryMergesStaticSkill(t *testing.T) {
 	}
 	if skills != 1 || tools != 1 {
 		t.Fatalf("skills=%d tools=%d", skills, tools)
+	}
+}
+
+func TestDSHDistributionLayersAndStableProfileKeys(t *testing.T) {
+	home := t.TempDir()
+	prefix := filepath.Join(home, "npm")
+	shim := filepath.Join(prefix, "dsh.ps1")
+	writeFile(t, shim, "must not execute")
+	distro := filepath.Join(prefix, "node_modules", "@deepseek-ai", "dsh")
+	writeFile(t, filepath.Join(distro, "package.json"), `{"name":"@deepseek-ai/dsh","version":"0.2.2-rc.5"}`)
+	module := filepath.Join(distro, "node_modules", "@deepseek-ai", "dsh-web-app")
+	writeFile(t, filepath.Join(module, "package.json"), `{"name":"@deepseek-ai/dsh-web-app","dsh":{"bundle":{"patch":["first.yml","second.yml","third.yml","fourth.yml","fifth.yml"]}}}`)
+	for _, profile := range []string{"alpha", "beta"} {
+		dir := filepath.Join(home, ".dsh", "profiles", profile)
+		writeFile(t, filepath.Join(dir, "package.json"), `{"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-web-app"]}}}`)
+		writeFile(t, filepath.Join(dir, "node_modules", "@deepseek-ai", "dsh-web-app", "package.json"), "invalid local fallback")
+		writeFile(t, filepath.Join(dir, "cordis.patch.yml"), "- id: removed\n  remove: true\n")
+	}
+	writeFile(t, filepath.Join(module, "first.yml"), `- insert:
+  - id: files
+    name: '@deepseek-ai/dsh-mcp-client'
+    config: {transport: stdio, command: npx, serverName: files}
+  - id: removed
+    name: '@deepseek-ai/dsh-mcp-client'
+    config: {transport: stdio, command: npx}
+`)
+	writeFile(t, filepath.Join(module, "second.yml"), "- id: files\n  disabled: true\n")
+	writeFile(t, filepath.Join(module, "third.yml"), "- id: removed\n  disabled: false\n")
+	writeFile(t, filepath.Join(module, "fourth.yml"), "[]")
+	writeFile(t, filepath.Join(module, "fifth.yml"), "- id: files\n  disabled: true\n")
+	writeFile(t, filepath.Join(home, ".dsh", "cordis.patch.yml"), "- id: files\n  disabled: false\n")
+	snap := Discover(context.Background(), Options{Home: home, ResolveDSH: func(string, string) (string, string) { return shim, "" }})
+	if !snap.Complete {
+		t.Fatal("expected a complete installation-backed scan")
+	}
+	keys := map[string]bool{}
+	for _, asset := range snap.Assets {
+		if asset.AssetType != inventory.AssetMCPServer {
+			continue
+		}
+		if keys[asset.SourceKey] || strings.ContainsRune(asset.SourceKey, 0) || asset.Metadata["name"] != "files" {
+			t.Fatalf("invalid row evidence %v", asset.Metadata)
+		}
+		keys[asset.SourceKey] = true
+	}
+	if len(keys) != 2 {
+		t.Fatalf("server count=%d", len(keys))
 	}
 }

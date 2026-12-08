@@ -152,7 +152,7 @@ func writePolicyDecision(opts Options, audit DecisionAudit, payload []byte) {
 		EventID:         hashPayload(append(append([]byte(nil), payload...), []byte(now.Format(time.RFC3339Nano))...)),
 		NativeEventName: "AxivowPolicyDecision",
 		AgentProduct:    string(audit.Product),
-		Surface:         runtime.DetectSurfaceFor(string(audit.Product)),
+		Surface:         hookSurface(audit.Product, envelope),
 		NativeSessionID: sessionID,
 		SessionSource:   sessionSource,
 		OSUserID:        runtime.OSUserID(),

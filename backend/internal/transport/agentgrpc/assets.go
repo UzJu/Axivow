@@ -2,6 +2,9 @@ package agentgrpc
 
 import (
 	"context"
+	"errors"
+
+	"github.com/UzJu/Axivow/internal/inventorywire"
 	"strings"
 	"time"
 
@@ -69,23 +72,51 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 	}
 	skippedCandidates := 0
 	var upsertErr error
+	rejected := 0
+	rejectedScopes := map[string]bool{}
+	markRejected := func(scope string) {
+		rejected++
+		if inventorywire.ValidText(scope) {
+			rejectedScopes[scope] = true
+		}
+	}
+	if !inventorywire.ValidText(snapshotProduct, snap.SourceScope) {
+		markRejected("invalid_snapshot_envelope")
+		if !inventorywire.ValidText(snapshotProduct) {
+			snapshotProduct = ""
+			clear(products)
+		}
+	}
 	for _, item := range snap.Items {
-		if item.SourceKey == "" {
+		scope := sourceScope(item, snap.SourceScope)
+		if item.GetSourceKey() == "" || !inventorywire.ValidText(item.GetSourceKey(), item.GetSourcePath(),
+			item.GetAssetId(), scope, item.GetAgentProduct(), item.GetVersion(), item.GetContentHash(),
+			item.GetSourceHash(), item.GetProductVersion(), item.GetAdapterVersion()) {
+			markRejected(scope)
 			continue
 		}
 		product := strings.TrimSpace(item.AgentProduct)
 		if product == "" {
 			product = snapshotProduct
-		} else if snapshotProduct != "" && product != snapshotProduct {
+		}
+		if !inventorywire.ValidText(product) {
+			markRejected(scope)
+			continue
+		}
+		if snapshotProduct != "" && product != snapshotProduct {
 			// item 与快照声明的产品不一致不静默：以 item 为准并留下日志证据。
 			s.logger.Warn("资产项的 agent_product 与快照不一致，按 item 处理",
 				"endpoint_id", inst.EndpointID, "snapshot_agent_product", snapshotProduct,
-				"item_agent_product", product, "source_key", item.SourceKey)
+				"item_agent_product", product)
 		}
 		products[product] = struct{}{}
 		metadata := map[string]any{}
 		if item.Metadata != nil {
 			metadata = item.Metadata.AsMap()
+		}
+		if _, err := inventorywire.MetadataJSON(metadata); err != nil {
+			markRejected(scope)
+			continue
 		}
 		// Preserve the adapter envelope so the console can associate components
 		// with their AI product without guessing from names or filesystem paths.
@@ -105,6 +136,12 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 			}
 		}
 		assetType := mapAssetType(item.AssetType)
+		if assetType == inventory.AssetTypeAgent {
+			delete(metadata, "install_observed_at")
+			if item.ObservedAtUnixNano > 0 {
+				metadata["install_observed_at"] = time.Unix(0, item.ObservedAtUnixNano).UTC().Format(time.RFC3339Nano)
+			}
+		}
 		if assetType == inventory.AssetTypeUnknown {
 			// Never silently relabel an enum this build does not know as an
 			// agent asset; keep the raw numeric value as evidence instead.
@@ -153,15 +190,18 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 			EndpointID:      inst.EndpointID,
 			AssetID:         item.AssetId,
 			AgentProduct:    product,
-			SourceScope:     sourceScope(item, snap.SourceScope),
+			SourceScope:     scope,
 			SourceKey:       item.SourceKey,
 			SourcePath:      item.SourcePath,
 			PermissionState: mapPermissionState(item.PermissionState),
 			State:           "observed",
 			Metadata:        metadata,
 		}
-		scope := obs.SourceScope
 		if err := s.assets.UpsertAssetObservation(ctx, inst.OrganizationID, asset, version, obs); err != nil {
+			if errors.Is(err, inventorywire.ErrInvalidText) {
+				markRejected(scope)
+				continue
+			}
 			// Keep processing the remaining items so one malformed asset does
 			// not hide the whole inventory; the error is still returned after
 			// the loop so the Agent retries the snapshot.
@@ -192,7 +232,16 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 		// side, and let the caller reconnect and resend.
 		return upsertErr
 	}
-	if snap.Complete {
+	for _, scope := range snap.Scopes {
+		if !inventorywire.ValidText(scope.GetScopeKey(), scope.GetKind(), scope.GetPath(), scope.GetReason()) {
+			markRejected(scope.GetScopeKey())
+		}
+	}
+	if rejected > 0 {
+		s.logger.Warn("asset snapshot partially accepted", "endpoint_id", inst.EndpointID, "rejected_entries", rejected)
+	}
+	complete := snap.Complete && rejected == 0
+	if complete {
 		for group, keys := range presentByProductScope {
 			if !tombstoneableScope(group.scope) {
 				continue
@@ -235,7 +284,7 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 	if store, ok := s.assets.(inventory.DiscoveryScopeStore); ok && snapshotProduct != "" {
 		scopes := make([]inventory.DiscoveryScope, 0, len(snap.Scopes))
 		for _, scope := range snap.Scopes {
-			if scope.GetScopeKey() == "" {
+			if scope.GetScopeKey() == "" || !inventorywire.ValidText(scope.GetScopeKey(), scope.GetKind(), scope.GetPath(), scope.GetReason()) {
 				continue
 			}
 			scopes = append(scopes, inventory.DiscoveryScope{
@@ -243,15 +292,24 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 				ScopeKey:     scope.GetScopeKey(),
 				Kind:         scope.GetKind(),
 				Path:         scope.GetPath(),
-				Complete:     scope.GetComplete(),
+				Complete:     scope.GetComplete() && !rejectedScopes[scope.GetScopeKey()],
 				Outcome:      scopeOutcomeDomain(scope.GetOutcome()),
 				AssetCount:   scope.GetAssetCount(),
 				Reason:       scope.GetReason(),
 			})
+			if rejectedScopes[scope.GetScopeKey()] {
+				scopes[len(scopes)-1].Reason = "invalid_asset_text"
+				delete(rejectedScopes, scope.GetScopeKey())
+			}
+		}
+		for scope := range rejectedScopes {
+			scopes = append(scopes, inventory.DiscoveryScope{
+				AgentProduct: snapshotProduct, ScopeKey: scope, Kind: "inventory", Reason: "invalid_asset_text",
+			})
 		}
 		// A complete scan retires scopes that were not reported at all.
-		if len(scopes) > 0 || snap.Complete {
-			if err := store.ReplaceDiscoveryScopes(ctx, inst.OrganizationID, inst.EndpointID, snapshotProduct, scopes, snap.Complete); err != nil {
+		if len(scopes) > 0 || complete {
+			if err := store.ReplaceDiscoveryScopes(ctx, inst.OrganizationID, inst.EndpointID, snapshotProduct, scopes, complete); err != nil {
 				return err
 			}
 		}
@@ -262,7 +320,15 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 // assetDisplayName prefers the scrubbed human-readable evidence (name, plugin
 // name) over the internal source key. Agent assets fall back to the product's
 // display name instead of hardcoding one vendor.
-func assetDisplayName(item *agentv1.AssetItem, meta map[string]any, agentProduct string) string {
+func assetDisplayName(item *agentv1.AssetItem, meta map[string]any, agentProduct string) (name string) {
+	defer func() {
+		if !inventorywire.ValidText(name) {
+			name = ""
+		}
+	}()
+	if item == nil {
+		return ""
+	}
 	if v, ok := meta["name"].(string); ok && v != "" {
 		return v
 	}
@@ -301,7 +367,10 @@ func assetDisplayName(item *agentv1.AssetItem, meta map[string]any, agentProduct
 			return server
 		}
 	}
-	return item.SourceKey
+	if key := item.GetSourceKey(); inventorywire.ValidText(key) {
+		return key
+	}
+	return ""
 }
 
 // productDisplayName maps known AI product IDs to console display names.
@@ -320,13 +389,15 @@ func productDisplayName(agentProduct string) string {
 		return "Qoder CLI（国内版）"
 	case "deepseek-harness":
 		return "DeepSeek Harness"
+	case "antigravity":
+		return "Antigravity"
 	default:
 		return ""
 	}
 }
 
 func sourceScope(item *agentv1.AssetItem, snapshotScope string) string {
-	if item.SourceScope != "" {
+	if item.GetSourceScope() != "" {
 		return item.SourceScope
 	}
 	if snapshotScope != "" {
@@ -337,10 +408,8 @@ func sourceScope(item *agentv1.AssetItem, snapshotScope string) string {
 
 func mapAssetType(t agentv1.AssetType) inventory.AssetType {
 	switch t {
-	case agentv1.AssetType_ASSET_TYPE_UNSPECIFIED:
-		// Legacy Agents predate the enum and send zero for their agent asset.
-		return inventory.AssetTypeAgent
-	case agentv1.AssetType_ASSET_TYPE_AGENT:
+	case agentv1.AssetType_ASSET_TYPE_UNSPECIFIED, agentv1.AssetType_ASSET_TYPE_AGENT:
+		// Legacy Agents predate the explicit agent enum and send zero.
 		return inventory.AssetTypeAgent
 	case agentv1.AssetType_ASSET_TYPE_SKILL:
 		return inventory.AssetTypeSkill

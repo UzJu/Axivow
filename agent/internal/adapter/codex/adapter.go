@@ -8,15 +8,21 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	goruntime "runtime"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
+	"github.com/UzJu/Axivow/agent/internal/discovery/packagejson"
+	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 const (
@@ -110,9 +116,22 @@ func DetectVersion(home string) (string, string) {
 	if path == "" {
 		return "", reason
 	}
+	if version, _, _ := packagejson.VersionFromBinary(path, "@openai/codex"); version != "" {
+		return version, ""
+	}
+	if data, err := fsread.ReadFileLimit(filepath.Join(filepath.Dir(path), "codex-package.json"), 64<<10); err == nil {
+		var pkg struct {
+			Version string `json:"version"`
+		}
+		if json.Unmarshal(data, &pkg) == nil {
+			if version := agentruntime.VersionText(pkg.Version); version != "" {
+				return version, ""
+			}
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), versionTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "--version").Output()
+	out, err := execpaths.VersionCommand(ctx, path, goruntime.GOOS).Output()
 	if err != nil {
 		return "", "无法执行 codex --version（未安装或不在 PATH）"
 	}
@@ -156,8 +175,26 @@ func resolveCodexBinary(home string) (string, string) {
 		"/usr/local/bin/codex",
 		"/usr/bin/codex",
 	}
+	dirs := append(execpaths.BinDirs(home, goruntime.GOOS), filepath.Join(home, ".codex", "bin"))
+	if goruntime.GOOS == "windows" {
+		dirs = append(dirs, execpaths.RegistryBinDirs(home)...)
+	}
+	for _, dir := range dirs {
+		candidates = append(candidates, execpaths.Candidates(dir, "codex", goruntime.GOOS)...)
+	}
+	for _, root := range []string{".vscode", ".vscode-insiders", ".vscode-oss", ".cursor", ".windsurf", ".antigravity"} {
+		if matches, err := filepath.Glob(filepath.Join(home, root, "extensions", "openai.chatgpt-*", "bin", "*", "codex*")); err == nil {
+			sort.Strings(matches)
+			for _, match := range matches {
+				base := strings.ToLower(filepath.Base(match))
+				if base == "codex.exe" || base == "codex" {
+					candidates = append(candidates, match)
+				}
+			}
+		}
+	}
 	for _, candidate := range candidates {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+		if execpaths.IsExecutable(candidate, goruntime.GOOS) {
 			return candidate, ""
 		}
 	}

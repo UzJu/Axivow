@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 )
 
 // capabilityHome picks a real user home for capability probing. The daemon
@@ -83,12 +84,20 @@ func isPseudoUserHome(base string) bool {
 	switch {
 	case base == "":
 		return true
+	case !utf8.ValidString(base) || strings.ContainsRune(base, '\ufffd'):
+		return true
 	case strings.HasPrefix(base, "_"):
 		return true
 	case strings.EqualFold(base, "Public"),
 		strings.EqualFold(base, "Default"),
 		strings.EqualFold(base, "Default User"),
-		strings.EqualFold(base, "All Users"):
+		strings.EqualFold(base, "All Users"),
+		strings.EqualFold(base, "Administrator"),
+		strings.EqualFold(base, "AppData"),
+		strings.EqualFold(base, "GLCache"),
+		strings.EqualFold(base, "WDAGUtilityAccount"),
+		strings.EqualFold(base, "DefaultAppPool"),
+		strings.HasPrefix(strings.ToLower(base), "defaultuser"):
 		return true
 	default:
 		return false

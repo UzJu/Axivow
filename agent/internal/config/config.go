@@ -43,18 +43,25 @@ type IntegrationsConfig struct {
 	// 300 seconds; an explicit value must stay within 60..3600 seconds.
 	UserRepairIntervalSeconds *int `yaml:"user_repair_interval_seconds"`
 
-	ClaudeCode ClaudeCodeIntegrationConfig `yaml:"claudecode"`
-	Cursor     CursorIntegrationConfig     `yaml:"cursor"`
-	Codex      CodexIntegrationConfig      `yaml:"codex"`
-	Kilocode   KilocodeIntegrationConfig   `yaml:"kilocode"`
-	OpenClaw   OpenClawIntegrationConfig   `yaml:"openclaw"`
-	Qoder      QoderIntegrationConfig      `yaml:"qoder"`
-	QoderCN    QoderIntegrationConfig      `yaml:"qoder_cn"`
-	WorkBuddy  WorkBuddyIntegrationConfig  `yaml:"workbuddy"`
-	Hermes     HermesIntegrationConfig     `yaml:"hermes"`
-	Cline      ClineIntegrationConfig      `yaml:"cline"`
+	Antigravity AntigravityIntegrationConfig `yaml:"antigravity"`
+	ClaudeCode  ClaudeCodeIntegrationConfig  `yaml:"claudecode"`
+	Cursor      CursorIntegrationConfig      `yaml:"cursor"`
+	Codex       CodexIntegrationConfig       `yaml:"codex"`
+	Kilocode    KilocodeIntegrationConfig    `yaml:"kilocode"`
+	OpenClaw    OpenClawIntegrationConfig    `yaml:"openclaw"`
+	Qoder       QoderIntegrationConfig       `yaml:"qoder"`
+	QoderCN     QoderIntegrationConfig       `yaml:"qoder_cn"`
+	WorkBuddy   WorkBuddyIntegrationConfig   `yaml:"workbuddy"`
+	Hermes      HermesIntegrationConfig      `yaml:"hermes"`
+	Cline       ClineIntegrationConfig       `yaml:"cline"`
 
 	DeepSeekHarness DeepSeekHarnessIntegrationConfig `yaml:"deepseek_harness"`
+}
+
+// AntigravityIntegrationConfig configures managed observation and tool hooks.
+type AntigravityIntegrationConfig struct {
+	Enabled    bool `yaml:"enabled"`
+	FailClosed bool `yaml:"fail_closed"`
 }
 
 // EnsureInterval reports the effective per-user helper ensure interval in

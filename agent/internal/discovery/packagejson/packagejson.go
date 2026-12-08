@@ -8,13 +8,16 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
 	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
+	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 type manifest struct {
+	Name    string `json:"name"`
 	Version string `json:"version"`
 }
 
@@ -22,23 +25,32 @@ type manifest struct {
 // 路径先做符号链接解析（例如 ~/.local/bin/kilo -> @kilocode/cli/bin/kilo），
 // 再从该文件目录逐级向上查找最近的 package.json。找到但无法解析时返回原因，
 // 不再继续向上，避免误读无关父目录的清单。函数不执行任何进程。
-func VersionFromBinary(binaryPath string) (version, manifestPath, reason string) {
+func VersionFromBinary(binaryPath string, names ...string) (version, manifestPath, reason string) {
 	path := strings.TrimSpace(binaryPath)
 	if path == "" {
 		return "", "", "未提供 CLI 路径"
 	}
-	if resolved, err := filepath.EvalSymlinks(path); err == nil && resolved != "" {
-		path = resolved
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", "", "无法解析 CLI 路径"
 	}
-	dir := path
-	if info, err := os.Stat(path); err != nil || !info.IsDir() {
-		dir = filepath.Dir(path)
+	info, err := os.Stat(resolved)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", "", "CLI 路径不是可读文件"
+	}
+	dir := filepath.Dir(resolved)
+	// npm shims are files beside node_modules, not links into the package.
+	for _, name := range names {
+		candidate := filepath.Join(dir, "node_modules", filepath.FromSlash(name), "package.json")
+		if _, err := os.Stat(candidate); err == nil {
+			return manifestVersion(candidate, name)
+		}
 	}
 	start := dir
 	for {
 		candidate := filepath.Join(dir, "package.json")
 		if _, err := os.Stat(candidate); err == nil {
-			return manifestVersion(candidate)
+			return manifestVersion(candidate, names...)
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -77,7 +89,7 @@ func versionFromNodeModulesAt(home, goos string, packageNames ...string) (versio
 				}
 				continue
 			}
-			v, path, why := manifestVersion(candidate)
+			v, path, why := manifestVersion(candidate, name)
 			if v != "" {
 				return v, path, ""
 			}
@@ -90,6 +102,11 @@ func versionFromNodeModulesAt(home, goos string, packageNames ...string) (versio
 		return "", "", strings.Join(reasons, "；")
 	}
 	return "", "", "未在常见 node_modules 目录发现包 " + strings.Join(packageNames, ", ")
+}
+
+// VersionFromManifest reads the installed package version with an optional identity check.
+func VersionFromManifest(path string, names ...string) (string, string, string) {
+	return manifestVersion(path, names...)
 }
 
 // DirFromBinary 返回与一个已解析 CLI 路径关联的包根目录，即最近的包含
@@ -154,8 +171,8 @@ func dirFromNodeModulesAt(home, goos string, packageNames ...string) (dir, reaso
 }
 
 // manifestVersion 读取一个 package.json 的 version 字段。
-func manifestVersion(path string) (version, manifestPath, reason string) {
-	data, err := fsread.ReadFile(path)
+func manifestVersion(path string, names ...string) (version, manifestPath, reason string) {
+	data, err := fsread.ReadFileLimit(path, 128<<10)
 	if err != nil {
 		return "", path, "无法读取 " + path
 	}
@@ -163,7 +180,10 @@ func manifestVersion(path string) (version, manifestPath, reason string) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return "", path, "无法解析 " + path
 	}
-	if v := strings.TrimSpace(m.Version); v != "" {
+	if len(names) != 0 && !slices.Contains(names, m.Name) {
+		return "", path, "包名与产品不匹配"
+	}
+	if v := agentruntime.VersionText(m.Version); v != "" {
 		return v, path, ""
 	}
 	return "", path, path + " 缺少 version"

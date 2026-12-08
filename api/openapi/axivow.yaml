@@ -796,6 +796,18 @@ paths:
           in: query
           schema: { type: boolean, default: true }
           description: Set false for inventory lists to omit runtime evidence queries.
+        - name: include_versions
+          in: query
+          schema: { type: boolean, default: false }
+          description: Include installation observations, recent session version evidence, and official publication channels.
+        - name: runtime_versions_page
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 2147483647 }
+          description: Opt into paginated runtime observations with include_versions=true. The page size is 100.
+        - name: runtime_versions_until
+          in: query
+          schema: { type: string, format: date-time }
+          description: Reuse the returned upper time bound on subsequent pages for up to 24 hours. This fixes the event-time range, while late arrivals and retention can still change results.
         - name: agent_product
           in: query
           schema: { type: string }
@@ -866,6 +878,71 @@ paths:
                     type: array
                     description: Per-product asset and coverage counts. Observations without an agent_product are excluded.
                     items: { $ref: '#/components/schemas/EndpointProduct' }
+                  install_versions:
+                    type: array
+                    description: Current readable installation observations, grouped by product, surface and location. A missing version is unknown.
+                    items:
+                      type: object
+                      required: [id, agent_product, location, canonical, surface, identity_source]
+                      properties:
+                        id: { type: string }
+                        agent_product: { type: string }
+                        location: { type: string }
+                        canonical: { type: boolean }
+                        surface: { type: string }
+                        identity_source: { type: string }
+                        product_version: { type: string }
+                        version_source: { type: string }
+                        observed_at: { type: string, format: date-time }
+                        time_source: { type: string, enum: [endpoint, backend] }
+                        conflict: { type: boolean }
+                  runtime_versions_page:
+                    type: object
+                    required: [number, size, total, until]
+                    properties:
+                      number: { type: integer }
+                      size: { type: integer }
+                      total: { type: integer, format: int64, description: Count of distinct observations in the queried seven-day retained time window. }
+                      until: { type: string, format: date-time }
+                  runtime_versions_status:
+                    type: string
+                    enum: [observed, unavailable]
+                  runtime_versions:
+                    type: array
+                    description: Seven-day retained observations. Legacy callers receive at most 100 per product. Paginated callers can reach all rows, including unknown runs. Missing product_version means unknown.
+                    items:
+                      type: object
+                      required: [agent_product, surface, session_id, agent_instance_id, observed_at]
+                      properties:
+                        agent_product: { type: string }
+                        surface: { type: string }
+                        session_id: { type: string }
+                        run_id: { type: string }
+                        agent_instance_id: { type: string }
+                        product_version: { type: string }
+                        version_source: { type: string }
+                        protocol_version: { type: string }
+                        launch_instance_id: { type: string }
+                        launch_path: { type: string }
+                        launch_source: { type: string }
+                        launch_observed_at: { type: string, format: date-time }
+                        launch_conflict: { type: boolean }
+                        truncated: { type: boolean, description: Legacy per-product result cap omitted rows. }
+                        observed_at: { type: string, format: date-time }
+                  channel_versions:
+                    type: array
+                    items:
+                      type: object
+                      required: [agent_product, distribution, channel, status]
+                      properties:
+                        agent_product: { type: string }
+                        distribution: { type: string }
+                        channel: { type: string }
+                        version: { type: string }
+                        status: { type: string, enum: [confirmed, cached, unknown] }
+                        source_url: { type: string, format: uri }
+                        checked_at: { type: string, format: date-time }
+                        confirmed_at: { type: string, format: date-time }
                   probes:
                     type: array
                     items: { type: object, additionalProperties: true }
@@ -941,9 +1018,9 @@ paths:
       - $ref: '#/components/parameters/EndpointID'
     post:
       operationId: createUninstallJob
-      summary: Queue a remote uninstall (step-up confirmation)
+      summary: Request a remote uninstall for approval
       tags: [endpoints]
-      x-permission: endpoints:update
+      x-permission: endpoints:revoke
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
       requestBody:
@@ -954,7 +1031,7 @@ paths:
               $ref: '#/components/schemas/UninstallJobRequest'
       responses:
         '202':
-          description: Uninstall job queued (not yet succeeded)
+          description: Uninstall request accepted for approval. Delivery and execution are tracked separately.
           content:
             application/json:
               schema:
@@ -7587,6 +7664,10 @@ components:
         - rollback
         - revoked
         - uninstalling
+        - uninstall_lost
+        - uninstall_unconfirmed
+        - uninstall_partial
+        - uninstall_failed
         - uninstalled
 
     Capability:
@@ -7977,13 +8058,14 @@ components:
 
     UninstallJob:
       type: object
-      required: [id, endpoint_id, state]
+      required: [id, type, target_type, target_id, status]
       properties:
         id: { type: string }
-        endpoint_id: { type: string }
-        state:
-          type: string
-          enum: [queued, sent, acknowledged, uninstalling, succeeded, partial, failed, expired]
+        type: { const: uninstall }
+        target_type: { const: endpoint }
+        target_id: { type: string }
+        status: { $ref: '#/components/schemas/ControlActionState' }
+        approval_request_id: { type: string }
         reason: { type: string }
         created_at: { type: string, format: date-time }
 

@@ -59,6 +59,8 @@ var ErrUnknownBridgeEvent = errors.New("未知的 DeepSeek Harness 事件")
 // v1 envelopes have no event_id/run_id; v2 envelopes carry the stable identity
 // generated before the first enqueue.
 type BridgeEvent struct {
+	RuntimeVersion string          `json:"runtime_version"`
+	RuntimeSurface string          `json:"runtime_surface"`
 	Schema         string          `json:"schema"`
 	EventID        string          `json:"event_id"`
 	EventName      string          `json:"event_name"`

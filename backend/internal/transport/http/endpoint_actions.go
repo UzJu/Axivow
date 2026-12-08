@@ -266,17 +266,20 @@ func (s *server) handleCreateUninstallJob(w http.ResponseWriter, r *http.Request
 		writeError(w, r, http.StatusNotFound, "not_found", "端点不存在")
 		return
 	}
-	action, err := s.runtime.CreateAction(r.Context(), p.User.OrganizationID, runtime.Action{
+	if s.actions == nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "动作服务不可用")
+		return
+	}
+	result, err := s.actions.Create(r.Context(), authorizationPrincipal(p), runtime.ActionIntent{
 		Type:           "uninstall",
 		TargetType:     "endpoint",
 		TargetID:       endpointID,
-		Status:         runtime.ActionRequested,
 		Reason:         req.Reason,
 		IdempotencyKey: req.IdempotencyKey,
 	})
 	if err != nil {
-		writeError(w, r, http.StatusConflict, "duplicate_action", err.Error())
+		s.writeActionError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, action)
+	writeJSON(w, http.StatusAccepted, result.Action)
 }
