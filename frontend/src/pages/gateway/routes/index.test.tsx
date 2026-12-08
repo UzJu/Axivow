@@ -40,22 +40,26 @@ const intl = {
   },
 };
 
-vi.mock('@umijs/max', () => ({
-  useNavigate: () => api.navigate,
-  useSearchParams: () => [api.searchParams, vi.fn()],
-  // 页面按 gateway:write 控制写按钮；测试默认授予写权限。
-  useModel: () => ({
-    initialState: {
-      currentUser: { permissions: ['gateway:read', 'gateway:write'] },
-    },
-  }),
-  Link: ({ to, children }: { to: string; children: unknown }) => (
-    <a href={to}>{children as never}</a>
-  ),
-  useIntl: () => intl,
-  getIntl: () => intl,
-  getLocale: () => 'zh-CN',
-}));
+vi.mock('@umijs/max', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@umijs/max')>();
+  return {
+    ...actual,
+    useNavigate: () => api.navigate,
+    useSearchParams: () => [api.searchParams, vi.fn()],
+    // 页面按 gateway:write 控制写按钮；测试默认授予写权限。
+    useModel: () => ({
+      initialState: {
+        currentUser: { permissions: ['gateway:read', 'gateway:write'] },
+      },
+    }),
+    Link: ({ to, children }: { to: string; children: unknown }) => (
+      <a href={to}>{children as never}</a>
+    ),
+    useIntl: () => intl,
+    getIntl: () => intl,
+    getLocale: () => 'zh-CN',
+  };
+});
 
 vi.mock('@/services/axivow/gateway', () => ({
   listRoutes: api.listRoutes,
