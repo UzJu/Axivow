@@ -7,6 +7,8 @@ toolchain go1.26.10
 require (
 	// Codex config.toml 只读解析（纯 Go、BSD-2-Clause）。
 	github.com/BurntSushi/toml v1.4.0
+	github.com/ProtonMail/go-crypto v1.5.2
+	github.com/ebitengine/purego v0.10.0
 	github.com/jackc/pgx/v5 v5.12.0
 	github.com/pressly/goose/v3 v3.29.0
 	// Skill AST 分析：tree-sitter 核心与 Python/JS/TS grammar（cgo，MIT）。
@@ -17,6 +19,7 @@ require (
 	go.yaml.in/yaml/v3 v3.0.5
 	golang.org/x/crypto v0.58.0
 	golang.org/x/sys v0.49.0
+	golang.org/x/term v0.47.0
 	golang.org/x/text v0.43.0
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.12
@@ -29,6 +32,7 @@ require (
 require golang.org/x/net v0.61.0
 
 require (
+	github.com/cloudflare/circl v1.6.3 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect

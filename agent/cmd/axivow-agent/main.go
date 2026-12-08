@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,10 +20,12 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
 	qoderadapter "github.com/UzJu/Axivow/agent/internal/adapter/qoder"
 	"github.com/UzJu/Axivow/agent/internal/app"
 	"github.com/UzJu/Axivow/agent/internal/bridgeipc"
 	"github.com/UzJu/Axivow/agent/internal/config"
+	agy "github.com/UzJu/Axivow/agent/internal/discovery/antigravity"
 	"github.com/UzJu/Axivow/agent/internal/enrollment"
 	"github.com/UzJu/Axivow/agent/internal/helper"
 	"github.com/UzJu/Axivow/agent/internal/integration"
@@ -91,6 +94,16 @@ func main() {
 		case "version", "--version", "-v":
 			fmt.Printf("Axivow Agent %s\n", version)
 			return
+		case "__systemd-uninstall":
+			if len(os.Args) == 2 {
+				if err := app.RunSystemdUninstall(os.Stdin, os.Stdout); err == nil {
+					return
+				} else {
+					fmt.Fprintln(os.Stderr, err)
+				}
+			}
+			fmt.Fprintln(os.Stderr, reportLocalUninstallDenial(platform.HasMachineUninstallPrivilege(), "purge", "invalid_authorization"))
+			os.Exit(1)
 		case "__apply-update":
 			runApplyUpdate(os.Args[2:])
 			return
@@ -337,14 +350,18 @@ func runHookCommand(args []string) int {
 	}
 	// D1=C：helper 不可用时先读本地策略模式，observe/未显式 fail_closed 一律
 	// 放行并记缺口；只有显式 fail_closed 且控制点已验证时才拒绝。
-	if deny := helper.FailClosedFallback(helper.Options{
+	fallback := helper.Options{
 		PolicyPath:      policyCachePath,
 		SpoolPath:       spoolPath,
 		Home:            home,
 		FailClosed:      map[adapter.ProductID]bool{agentAdapter.Descriptor().ID: failClosedFor(cfg, agentAdapter.Descriptor().ID)},
 		Offline:         offline,
 		FallbackTrigger: failureTrigger,
-	}, agentAdapter.Descriptor().ID, data, instanceID); len(deny) > 0 {
+	}
+	if agentAdapter.Descriptor().ID == agy.Product {
+		return runAntigravityFallback(agentAdapter, fallback, data, policy, instanceID)
+	}
+	if deny := helper.FailClosedFallback(fallback, agentAdapter.Descriptor().ID, data, instanceID); len(deny) > 0 {
 		_, _ = os.Stdout.Write(deny)
 		return 0
 	}
@@ -359,6 +376,30 @@ func runHookCommand(args []string) int {
 	return 0
 }
 
+func runAntigravityFallback(agentAdapter integration.Adapter, opts helper.Options, payload []byte, policy runtime.PolicyBundle, instanceID string) int {
+	handler, ok := integration.HookHandlerFor(agentAdapter)
+	if !ok {
+		return 1
+	}
+	var out bytes.Buffer
+	if err := handler.HandleHook(bytes.NewReader(payload), &out, policy, opts.SpoolPath, instanceID); err != nil {
+		return hookFailure(os.Stderr, agy.Product, opts.FailClosed[agy.Product], err)
+	}
+	var response struct {
+		Decision string `json:"decision"`
+	}
+	raw := out.Bytes()
+	if json.Unmarshal(raw, &response) == nil && response.Decision == "allow" {
+		if deny := helper.FailClosedFallback(opts, agy.Product, payload, instanceID); len(deny) > 0 {
+			raw = deny
+		}
+	}
+	if _, err := os.Stdout.Write(raw); err != nil {
+		return 1
+	}
+	return 0
+}
+
 // hookEventName resolves the native event for routing. The installer passes it
 // via --event; when that is missing (manual invocation) the payload's
 // hook_event_name is used. An unknown name keeps the synchronous path so a
@@ -368,12 +409,13 @@ func hookEventName(flagValue string, payload []byte) string {
 		return name
 	}
 	var probe struct {
-		HookEventName string `json:"hook_event_name"`
+		HookEventName        string `json:"hook_event_name"`
+		AntigravityEventName string `json:"hookEventName"`
 	}
 	if err := json.Unmarshal(payload, &probe); err != nil {
 		return ""
 	}
-	return strings.TrimSpace(probe.HookEventName)
+	return strings.TrimSpace(cmp.Or(probe.HookEventName, probe.AntigravityEventName))
 }
 
 // observeOnlyEvent reports whether the event must use the asynchronous
@@ -414,8 +456,12 @@ func runObserveEvent(agentAdapter integration.Adapter, data []byte, spoolPath, i
 		observeMS = 200
 	}
 	observeTimeout := time.Duration(observeMS) * time.Millisecond
+	var launch *runtime.LaunchImage
+	if spoolPath != "" {
+		launch = claudecode.ObserveLaunchImage(data)
+	}
 	if spoolPath != "" && !noHelper {
-		resp, err := helper.PostEvents(helper.StatePath(spoolPath), product, [][]byte{data}, observeTimeout)
+		resp, err := helper.PostClaudeObservation(helper.StatePath(spoolPath), data, observeTimeout, launch)
 		switch {
 		case err == nil:
 			if len(resp.Rejected) > 0 {
@@ -435,13 +481,13 @@ func runObserveEvent(agentAdapter integration.Adapter, data []byte, spoolPath, i
 			}
 		}
 	}
-	handler, ok := integration.HookHandlerFor(agentAdapter)
+	_, ok := integration.HookHandlerFor(agentAdapter)
 	if !ok {
 		fmt.Fprintf(os.Stderr, "Axivow Hook：产品 %q 未提供 Hook 处理\n", product)
 		return 1
 	}
 	// 本地回退只写 spool：观察事件的决策不得出现在 stdout。
-	if err := handler.HandleHook(bytes.NewReader(data), io.Discard, policy, spoolPath, instanceID); err != nil {
+	if err := claudecode.HandleHookWithImage(bytes.NewReader(data), io.Discard, policy, spoolPath, instanceID, launch); err != nil {
 		fmt.Fprintln(os.Stderr, "Axivow Hook：", err)
 		return 1
 	}
@@ -468,12 +514,13 @@ func recordHookSessionPID(spoolPath, product string, payload []byte) {
 // supported products use "session_id"; payloads without it are ignored.
 func hookSessionID(payload []byte) string {
 	var probe struct {
-		SessionID string `json:"session_id"`
+		SessionID      string `json:"session_id"`
+		ConversationID string `json:"conversationId"`
 	}
 	if err := json.Unmarshal(payload, &probe); err != nil {
 		return ""
 	}
-	return strings.TrimSpace(probe.SessionID)
+	return strings.TrimSpace(cmp.Or(probe.SessionID, probe.ConversationID))
 }
 
 // recordInputGap 在核心未能把输入交给 adapter（stdin 读取失败）时记录覆盖缺口。
@@ -520,6 +567,13 @@ func hookExitCode(agentID string, failClosed bool, err error) int {
 // runHelperCommand runs the per-user helper: it optionally refreshes product
 // integrations, then serves synchronous hook decisions over loopback.
 func runHelperCommand(args []string) {
+	if len(args) == 1 && args[0] == "refresh-cli-versions" {
+		if err := agy.RefreshCLIVersion(context.Background()); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	fs := flag.NewFlagSet("helper", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	configPath := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径")
@@ -586,6 +640,7 @@ func runHelperCommand(args []string) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go refreshUserCLIVersions(ctx)
 	// ProtectHome=read-only 下 daemon 不能写用户 home；helper 以用户身份从
 	// /run/axivow/<uid>.json 读取并写入自己的 ~/.axivow。启动时立即同步，
 	// 之后轮询 daemon 轮换 capability 后的状态变化。
@@ -603,6 +658,21 @@ func runHelperCommand(args []string) {
 		go runUserIntegrationEnsure(ctx, cfg, registry, agents, *all, home, *configPath)
 	}
 	<-ctx.Done()
+}
+
+func refreshUserCLIVersions(ctx context.Context) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		if err := agy.RefreshCLIVersion(ctx); err != nil && ctx.Err() == nil {
+			fmt.Fprintln(os.Stderr, "Axivow Helper:", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // helperServerOptions maps the YAML runtime limits into the helper server.
@@ -716,6 +786,7 @@ func shouldInstall(install bool, cfg *config.Config, agentAdapter integration.Ad
 			adapter.ProductID("qoder"),
 			adapter.ProductID("qoder-cn"),
 			adapter.ProductID("hermes"),
+			adapter.ProductID("antigravity"),
 			adapter.ProductID("deepseek-harness"):
 			return false
 		default:
@@ -736,6 +807,8 @@ func shouldInstall(install bool, cfg *config.Config, agentAdapter integration.Ad
 	case adapter.ProductID("hermes"):
 		// Hermes shell hooks 是显式 opt-in：enabled 默认 false。
 		return cfg.Integrations.Hermes.IsEnabled()
+	case adapter.ProductID("antigravity"):
+		return cfg.Integrations.Antigravity.Enabled
 	case adapter.ProductID("cline"):
 		return cfg.Integrations.Cline.IsEnabled()
 	case adapter.ProductID("deepseek-harness"):
@@ -809,6 +882,7 @@ func skipInstallReason(cfg *config.Config, agentAdapter integration.Adapter) str
 			adapter.ProductID("qoder"),
 			adapter.ProductID("qoder-cn"),
 			adapter.ProductID("hermes"),
+			adapter.ProductID("antigravity"),
 			adapter.ProductID("deepseek-harness"):
 			return fmt.Sprintf("configuration not loaded; cannot confirm integrations.%s.enabled", integrationConfigKey(agentAdapter.Descriptor().ID))
 		default:
@@ -870,6 +944,11 @@ func installOptionsFor(agentAdapter integration.Adapter, cfg *config.Config, hom
 		}
 	}
 	switch agentAdapter.Descriptor().ID {
+	case adapter.ProductID("antigravity"):
+		opts.Hooks = integration.HookSettings{}
+		if cfg != nil {
+			opts.Hooks.Enabled = cfg.Integrations.Antigravity.Enabled
+		}
 	case adapter.ProductID("codex"):
 		opts.HookTimeoutSeconds, opts.HookTimeoutShortSeconds = hookTimeouts(cfg, adapter.ProductID("codex"))
 		if cfg != nil {
@@ -975,6 +1054,13 @@ func runManageCommand(cmd string, args []string) {
 	if err := fs.Parse(args); err != nil {
 		os.Exit(2)
 	}
+	if cmd == "uninstall" {
+		if err := checkLocalUninstall(cmd); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+
 	exe, err := os.Executable()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Axivow:", err)
@@ -1243,7 +1329,7 @@ func verifyAgentToken(ctx context.Context, backendURL, token string) error {
 // same app.Purge implementation as remote uninstall: stop service → restore
 // network → remove helper units and product integrations → delete white-listed
 // user files → delete machine state → delete binary. A corrupt or missing
-// config never blocks uninstall; default paths are used and reported.
+// cleanup configuration uses default paths when it cannot be read.
 func runPurgeCommand(args []string) {
 	fs := flag.NewFlagSet("purge", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -1251,11 +1337,19 @@ func runPurgeCommand(args []string) {
 	settings := fs.String("settings", "", "产品配置文件覆盖路径（Claude Code 为 settings.json）")
 	stateDirFlag := fs.String("state-dir", "", "机器级状态目录（配置不可读时用于恢复 DNS/代理/hosts 状态）")
 	dryRun := fs.Bool("dry-run", false, "只打印将删除的内容，不实际删除")
+	// The download wrapper uses this compatibility marker so older CLIs fail closed.
+	fs.Bool("require-password", false, "require the password-capable purge entry point")
 	var agents agentList
 	fs.Var(&agents, "agent", "只处理指定产品（可重复或逗号分隔；默认全部）")
 	all := fs.Bool("all", false, "处理全部已知产品")
 	if err := fs.Parse(args); err != nil {
 		os.Exit(2)
+	}
+	if !*dryRun {
+		if err := checkLocalUninstall("purge"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	}
 	exe, _ := os.Executable()
 	configAbs, _ := filepath.Abs(*configPath)
@@ -1331,6 +1425,9 @@ func runPurgeCommand(args []string) {
 	report.Print(os.Stdout)
 	if report.Failures() > 0 {
 		os.Exit(1)
+	}
+	if report.Deferred() > 0 {
+		os.Exit(3)
 	}
 }
 

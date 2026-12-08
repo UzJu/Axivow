@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/adapter/antigravity"
 	"github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
 	"github.com/UzJu/Axivow/agent/internal/adapter/cline"
 	"github.com/UzJu/Axivow/agent/internal/adapter/codex"
@@ -286,7 +287,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 	// synchronous control point, not just when self-protection stayed silent.
 	// The deterministic result is authoritative when it actually blocked;
 	// otherwise (allow/no opinion) the model may escalate to deny.
-	if !blocked && remaining == nil {
+	if !blocked && remaining == nil && (product != "antigravity" || !deterministicOutputHeld(out.Bytes())) {
 		if deny := judgeSyncWithBudget(ctx, opts, product, body, policy, instanceID, history, budget, targetEventID); len(deny) > 0 {
 			merged := mergeHookOutput(out.Bytes(), deny)
 			out.Reset()
@@ -1022,6 +1023,8 @@ func resolveSessionPIDInBackground(spoolPath, sessionID, product string, hookPID
 
 func judgeDenyFor(product adapter.ProductID, eventName, reason string) []byte {
 	switch product {
+	case "antigravity":
+		return antigravity.JudgeDeny(eventName, reason)
 	case "claude-code":
 		return claudecode.JudgeDeny(eventName, reason)
 	case "codex":
@@ -1116,7 +1119,7 @@ func judgeEventAllowed(product adapter.ProductID, configured []string, eventName
 // 报告（DeepSeek Harness 保持 pending_review，不声称已实机阻断）。
 func syncJudgmentProductSupported(product adapter.ProductID) bool {
 	switch product {
-	case "claude-code", "codex", "cursor", "kilocode", "qoder", "qoder-cn", "workbuddy", "hermes", "cline", "openclaw", "deepseek-harness":
+	case "claude-code", "codex", "cursor", "kilocode", "qoder", "qoder-cn", "workbuddy", "hermes", "cline", "openclaw", "deepseek-harness", "antigravity":
 		return true
 	default:
 		return false
@@ -1191,8 +1194,9 @@ func resolveAdapter(r *http.Request, opts Options) (adapter.ProductID, integrati
 // same bridge envelope it would send per event. The hook process reuses it to
 // POST one observation event at a time.
 type BatchRequest struct {
-	Schema string            `json:"schema"`
-	Events []json.RawMessage `json:"events"`
+	Schema      string               `json:"schema"`
+	Events      []json.RawMessage    `json:"events"`
+	LaunchImage *runtime.LaunchImage `json:"launch_image,omitempty"`
 }
 
 // BatchRejection reports one event the helper rejected inside an accepted batch.
@@ -1256,7 +1260,17 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, opts Optio
 			continue
 		}
 		var out bytes.Buffer
-		if err := handler.HandleHook(bytes.NewReader(raw), &out, policy, opts.SpoolPath, instanceID); err != nil {
+		var err error
+		if _, ok := ad.(*integration.ClaudeCode); ok {
+			var launch *runtime.LaunchImage
+			if len(batch.Events) == 1 {
+				launch = batch.LaunchImage
+			}
+			err = claudecode.HandleHookWithImage(bytes.NewReader(raw), &out, policy, opts.SpoolPath, instanceID, launch)
+		} else {
+			err = handler.HandleHook(bytes.NewReader(raw), &out, policy, opts.SpoolPath, instanceID)
+		}
+		if err != nil {
 			resp.Rejected = append(resp.Rejected, BatchRejection{Index: i, Error: err.Error()})
 			continue
 		}

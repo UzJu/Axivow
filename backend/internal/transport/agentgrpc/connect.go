@@ -131,6 +131,8 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 				return err
 			}
 		case *agentv1.AgentMessage_AssetSnapshot:
+			// Invalid items are quarantined by the snapshot handler. Only
+			// persistence failures leave the stream so the Agent can replay.
 			if err := s.handleAssetSnapshot(stream.Context(), inst, body.AssetSnapshot); err != nil {
 				return err
 			}

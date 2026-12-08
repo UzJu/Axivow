@@ -77,7 +77,12 @@ func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
 			return
 		case <-ticker.C:
 			for _, path := range a.eventSpoolPaths() {
-				batch, err := agentruntime.ReadEventBatch(path, cursors[path], a.config.State.EventReadWindowBytes)
+				read := agentruntime.ReadEventBatch
+				fallback := strings.TrimSuffix(filepath.Base(path), ".1") == agentruntime.UninstallDenialFile && filepath.Dir(path) != filepath.Clean(a.config.IdentityDirPath())
+				if fallback {
+					read = agentruntime.ReadUninstallDenialFallback
+				}
+				batch, err := read(path, cursors[path], a.config.State.EventReadWindowBytes)
 				if err != nil {
 					// 符号链接/非普通文件/属主不符不得按路径继续读取。
 					if errors.Is(err, agentruntime.ErrUnsafeSpool) {
@@ -96,6 +101,9 @@ func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
 					continue
 				}
 				cursors[path] = batch.Cursor()
+				if fallback {
+					continue
+				}
 				if cleared, err := batch.Reclaim(path, a.config.State.EventFileMaxBytes); err != nil {
 					switch {
 					case errors.Is(err, agentruntime.ErrReclaimBlocked):
@@ -215,10 +223,27 @@ func (a *App) eventSpoolPaths() []string {
 		add(p)
 	}
 	addBase(a.config.EventSpoolPath())
+	if dir := a.config.IdentityDirPath(); dir != "" {
+		addBase(filepath.Join(dir, agentruntime.UninstallDenialFile))
+	}
+	// Older deployments may lack event_spool_glob. Discover only the
+	// uninstall-denial fallback under the standard installation homes.
+	for _, home := range platform.DefaultHomes() {
+		addBase(filepath.Join(home, ".axivow", agentruntime.UninstallDenialFile))
+	}
+
 	if glob := a.config.State.EventSpoolGlob; glob != "" {
 		if matches, err := filepath.Glob(glob); err == nil {
 			for _, m := range matches {
 				addBase(m)
+			}
+		}
+		if matches, err := filepath.Glob(filepath.Join(filepath.Dir(glob), agentruntime.UninstallDenialFile+"*")); err == nil {
+			for _, path := range matches {
+				base := strings.TrimSuffix(path, ".1")
+				if filepath.Base(base) == agentruntime.UninstallDenialFile {
+					addBase(base)
+				}
 			}
 		}
 	}
@@ -334,9 +359,43 @@ func skillNameFromJSONObject(data []byte) string {
 }
 
 func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
+	// Older spool records used the Axivow plugin version or install-time bridge metadata.
+	switch rec.AgentProduct {
+	case "kilocode", "openclaw":
+		rec.ProductVersion, rec.VersionSource = "", ""
+	case "deepseek-harness":
+		if rec.VersionSource != "dsh-runtime-manifest" {
+			rec.ProductVersion, rec.VersionSource = "", ""
+		}
+	}
 	fields, err := structpb.NewStruct(rec.Fields)
 	if err != nil {
 		fields = nil
+	}
+	if fields != nil {
+		delete(fields.Fields, "_axivow_product_version_source")
+		delete(fields.Fields, "_axivow_claude_launch_image")
+	}
+	if rec.VersionSource != "" && rec.ProductVersion != "" {
+		if fields == nil {
+			fields = &structpb.Struct{Fields: make(map[string]*structpb.Value)}
+		}
+		fields.Fields["_axivow_product_version_source"] = structpb.NewStringValue(rec.VersionSource)
+	}
+	if image := rec.LaunchImage; rec.AgentProduct == "claude-code" && image != nil && (image.Source == "claude-windows-mapped-image" || image.Source == "claude-linux-proc-exe" || image.Source == "claude-macos-proc-image") {
+		if fields == nil {
+			fields = &structpb.Struct{Fields: make(map[string]*structpb.Value)}
+		}
+		metadata := map[string]any{
+			"instance_id": image.InstanceID, "path": image.Path, "source": image.Source,
+			"observed_at": image.ObservedAt.UTC().Format(time.RFC3339Nano),
+		}
+		if image.ReleaseHint != "" {
+			metadata["release_hint"], metadata["sha256"], metadata["size"] = image.ReleaseHint, image.SHA256, image.Size
+		}
+		if launch, err := structpb.NewStruct(metadata); err == nil {
+			fields.Fields["_axivow_claude_launch_image"] = structpb.NewStructValue(launch)
+		}
 	}
 	osUser := rec.OSUserID
 	if osUser == "" {

@@ -68,6 +68,7 @@ import {
   targetTypeLabel,
   targetTypeOptions,
 } from './service';
+import UninstallControls, { UninstallObservation } from './UninstallControls';
 
 const PAGE_SIZE = 30;
 
@@ -104,11 +105,20 @@ const stateIcons: Record<string, ReactNode> = {
   cancelled: <StopOutlined />,
 };
 
-function stateTag(state: string) {
-  const meta = actionStateMeta[state] ?? {
-    label: state,
-    tone: 'default' as const,
-  };
+function displayedState(state: string, actionType?: string) {
+  if (actionType === 'uninstall') {
+    if (state === 'succeeded' || state === 'verified')
+      return { label: '旧版回报，待核验', tone: 'warning' as const };
+    if (state === 'partial')
+      return { label: '清理未完成或待核验', tone: 'warning' as const };
+    if (state === 'acknowledged')
+      return { label: '端点已收件', tone: 'info' as const };
+  }
+  return actionStateMeta[state] ?? { label: state, tone: 'default' as const };
+}
+
+function stateTag(state: string, actionType?: string) {
+  const meta = displayedState(state, actionType);
   return (
     <StatusTag status={meta.tone} label={meta.label} icon={stateIcons[state]} />
   );
@@ -498,7 +508,8 @@ export default function ActionsPage() {
       }),
       key: 'state',
       width: 140,
-      render: (_, record) => stateTag(actionStateOf(record)),
+      render: (_, record) =>
+        stateTag(actionStateOf(record), actionTypeOf(record)),
     },
     {
       title: intl.formatMessage({
@@ -620,10 +631,7 @@ export default function ActionsPage() {
   })();
 
   const currentMeta = current
-    ? (actionStateMeta[currentState] ?? {
-        label: currentState,
-        tone: 'default' as const,
-      })
+    ? displayedState(currentState, actionTypeOf(current))
     : null;
 
   return (
@@ -1128,6 +1136,14 @@ export default function ActionsPage() {
               </section>
             ) : null}
 
+            {actionTypeOf(current) === 'uninstall' && (
+              <UninstallControls
+                key={current.id}
+                action={current}
+                allowed={permissions.includes('endpoints:revoke')}
+                onChange={() => void loadDetail(current.id)}
+              />
+            )}
             <section aria-labelledby="action-events-heading">
               <h3 id="action-events-heading" className={styles.sectionHeading}>
                 {intl.formatMessage({
@@ -1181,7 +1197,7 @@ export default function ActionsPage() {
                       content: (
                         <div className={styles.eventContent}>
                           <div className={styles.eventTransition}>
-                            {stateTag(event.state)}
+                            {stateTag(event.state, actionTypeOf(current))}
                             {from ? (
                               <span className={styles.subtle}>
                                 {stateLabel(from)} → {stateLabel(event.state)}
@@ -1195,6 +1211,25 @@ export default function ActionsPage() {
                               </span>
                             )}
                           </div>
+                          {event.uninstall_evidence?.report && (
+                            <UninstallObservation
+                              report={event.uninstall_evidence.report}
+                              heartbeat={
+                                current.uninstall_target?.last_heartbeat_at
+                              }
+                            />
+                          )}
+                          {event.outcome ===
+                            'uninstall_legacy_reclassified' && (
+                            <Alert
+                              type="warning"
+                              title="旧卸载记录已改为待核验"
+                              description={`原状态：${event.uninstall_evidence?.legacy_uninstall_status ?? '未知'} · 原来源：${event.uninstall_evidence?.source ?? '未知'}`}
+                            />
+                          )}
+                          {event.outcome === 'uninstall_credential_revoked' && (
+                            <div>管理员撤销了派发凭据</div>
+                          )}
                           {event.outcome ? (
                             <span className={styles.mono}>{event.outcome}</span>
                           ) : null}

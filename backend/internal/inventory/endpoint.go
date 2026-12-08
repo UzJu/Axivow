@@ -21,19 +21,21 @@ var (
 type EndpointStatus string
 
 const (
-	EndpointRegistered     EndpointStatus = "registered"
-	EndpointOnline         EndpointStatus = "online"
-	EndpointOffline        EndpointStatus = "offline"
-	EndpointDegraded       EndpointStatus = "degraded"
-	EndpointUpgradePending EndpointStatus = "upgrade_pending"
-	EndpointUpgrading      EndpointStatus = "upgrading"
+	EndpointRegistered           EndpointStatus = "registered"
+	EndpointOnline               EndpointStatus = "online"
+	EndpointOffline              EndpointStatus = "offline"
+	EndpointDegraded             EndpointStatus = "degraded"
+	EndpointUpgradePending       EndpointStatus = "upgrade_pending"
+	EndpointUpgrading            EndpointStatus = "upgrading"
 	// EndpointUpgradeFailed marks an Agent-reported upgrade failure. The
 	// endpoint stays enrolled and is retryable; it is not a security verdict.
-	EndpointUpgradeFailed EndpointStatus = "upgrade_failed"
-	EndpointRollback      EndpointStatus = "rollback"
-	EndpointRevoked       EndpointStatus = "revoked"
-	EndpointUninstalling  EndpointStatus = "uninstalling"
-	EndpointUninstalled   EndpointStatus = "uninstalled"
+	EndpointUpgradeFailed        EndpointStatus = "upgrade_failed"
+	EndpointRollback             EndpointStatus = "rollback"
+	EndpointRevoked              EndpointStatus = "revoked"
+	EndpointUninstalling         EndpointStatus = "uninstalling"
+	EndpointUninstallUnconfirmed EndpointStatus = "uninstall_unconfirmed"
+	EndpointUninstallLost        EndpointStatus = "uninstall_lost"
+	EndpointUninstalled          EndpointStatus = "uninstalled"
 	// EndpointUninstallFailed marks an uninstall the Agent reported as failed.
 	// The endpoint remains enrolled (token intact) so cleanup can be retried.
 	EndpointUninstallFailed EndpointStatus = "uninstall_failed"
@@ -122,10 +124,12 @@ type Endpoint struct {
 // EndpointHeartbeat 是 Agent 心跳上报的观测字段。策略版本和 spool 深度
 // 由 Agent 自行上报，服务端只负责落库，不据此推断安全状态。
 type EndpointHeartbeat struct {
-	Status        EndpointStatus
-	AgentVersion  string
-	PolicyVersion string
-	SpoolDepth    int64
+	InstallationID string
+	TokenHash      string
+	Status         EndpointStatus
+	AgentVersion   string
+	PolicyVersion  string
+	SpoolDepth     int64
 }
 
 // EndpointFilter narrows the endpoint listing.

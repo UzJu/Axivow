@@ -5,6 +5,7 @@ package deepseekharness
 // 供应商。配置里没有可解析端点时保持未发现，不生成资产。
 
 import (
+	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
 	"strings"
 	"time"
 
@@ -23,7 +24,7 @@ func discoverModelEndpoints(rows []configRow, now time.Time) ([]inventory.Asset,
 	for _, row := range rows {
 		lower := strings.ToLower(row.Name)
 		isLLM := strings.HasPrefix(lower, llmPluginPrefix) || strings.EqualFold(row.Name, defaultModelPlugin)
-		if !isLLM {
+		if row.Disabled || !isLLM {
 			continue
 		}
 		if row.Provider == "" && row.Model == "" && row.BaseURL == "" && row.Endpoint == "" {
@@ -36,15 +37,16 @@ func discoverModelEndpoints(rows []configRow, now time.Time) ([]inventory.Asset,
 		if endpoint == "" {
 			endpoint = row.Endpoint
 		}
-		key := "deepseek-harness:model:" + filepathSafeKey(row.SourcePath) + ":" + row.Name + ":" + row.Provider + ":" + row.Model
-		asset := newAsset(inventory.AssetModelEndpoint, "deepseek-harness-models", key)
+		key := "deepseek-harness:model:" + keyOfRow(row)
+		asset := newAsset(inventory.AssetModelEndpoint, scopedScope("deepseek-harness-models", row.ProfileDir), key)
 		asset.SourcePath = row.SourcePath
 		asset.Metadata = map[string]any{
-			"kind":           "model_endpoint",
-			"plugin":         row.Name,
-			"provider":       row.Provider,
-			"model":          row.Model,
-			"endpoint":       endpoint,
+			"kind":     "model_endpoint",
+			"plugin":   row.Name,
+			"provider": row.Provider,
+			"model":    row.Model,
+			"endpoint": execpaths.URLOrigin(endpoint),
+			"profile":  row.Profile, "plugin_id": row.ID, "config_source": row.SourcePath, "bundle": row.Bundle,
 			"dynamic_config": row.Dynamic,
 			"configured":     true,
 		}

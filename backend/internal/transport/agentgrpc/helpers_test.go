@@ -30,6 +30,10 @@ type actionUpdate struct {
 	reason string
 }
 
+func (f *fakeActionStore) UninstallDispatchMatches(_ context.Context, _, _, installation, _ string) (bool, error) {
+	return installation == endpointInst().InstallationID, nil
+}
+
 func (f *fakeActionStore) PendingActionsForEndpoint(_ context.Context, _, _ string) ([]runtime.Action, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -116,9 +120,10 @@ func (f *fakeActionStore) TransitionAction(_ context.Context, _, actionID string
 	if runtime.ActionStatusEquivalent(from, to) {
 		return a, nil
 	}
-	if err := runtime.ValidateTransition(a.Status, to); err != nil {
-		return runtime.Action{}, err
+	if !runtime.CanTransitionAction(a.Type, a.Status, to) {
+		return runtime.Action{}, runtime.ErrInvalidActionTransition
 	}
+	a.ResultEvidence = evidence
 	canonical := runtime.CanonicalActionStatus(to)
 	a.Status = canonical
 	a.Reason = reason

@@ -70,7 +70,7 @@ func TestDiscoverProfileBundleAndPluginRows(t *testing.T) {
 		t.Fatalf("product = %q", snap.AgentProduct)
 	}
 
-	install, ok := assetByKey(snap.Assets, "deepseek-harness:install:cli")
+	install, ok := assetByKey(snap.Assets, installAsset(installation{surface: "cli", key: "/opt/dsh"}).SourceKey)
 	if !ok || install.ProductVersion != "0.2.2-alpha.2" {
 		t.Fatalf("install asset = %+v (found=%v)", install, ok)
 	}
@@ -93,7 +93,7 @@ func TestDiscoverProfileBundleAndPluginRows(t *testing.T) {
 	if !ok || bundle.Version != "0.1.0" {
 		t.Fatalf("bundle asset = %+v (found=%v)", bundle, ok)
 	}
-	row, ok := assetByKey(snap.Assets, "deepseek-harness:plugin:"+bundleName+":axivow-security")
+	row, ok := assetByKey(snap.Assets, "deepseek-harness:plugin:"+keyOfRow(configRow{ID: "axivow-security", ProfileDir: filepath.Join(root, ".dsh", "profiles", "web")}))
 	if !ok {
 		t.Fatal("plugin row asset missing")
 	}

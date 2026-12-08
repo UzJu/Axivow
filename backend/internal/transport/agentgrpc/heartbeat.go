@@ -20,11 +20,14 @@ func (s *Server) handleHeartbeat(ctx context.Context, inst inventory.AgentInstal
 			spoolDepth = math.MaxInt64
 		}
 	}
+	auth, _ := authContextFrom(ctx)
 	if err := s.inventory.RecordHeartbeat(ctx, inst.OrganizationID, inst.EndpointID, inventory.EndpointHeartbeat{
-		Status:        inventory.EndpointOnline,
-		AgentVersion:  hello.AgentVersion,
-		PolicyVersion: policyVersion,
-		SpoolDepth:    spoolDepth,
+		InstallationID: inst.InstallationID,
+		TokenHash:      auth.TokenHash,
+		Status:         inventory.EndpointOnline,
+		AgentVersion:   hello.AgentVersion,
+		PolicyVersion:  policyVersion,
+		SpoolDepth:     spoolDepth,
 	}); err != nil {
 		return err
 	}

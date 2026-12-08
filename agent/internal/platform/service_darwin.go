@@ -44,6 +44,21 @@ func PurgeInstallDir() (removed, scheduled []string, failures map[string]error) 
 	return nil, nil, nil
 }
 
+// The running launchd job can only be booted out after reporting.
+func UnregisterRunningService() (bool, error) {
+	if err := runServiceCommand("launchctl", "disable", "system/com.axivow.agent"); err != nil {
+		return false, err
+	}
+	if err := os.Remove(launchDaemonPlist); err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	return true, nil
+}
+
+func FinishUnregisterRunningService() error {
+	return runServiceCommand("launchctl", "bootout", "system/com.axivow.agent")
+}
+
 // RemoveService 停止并删除 Axivow LaunchDaemon，返回真实错误。
 func RemoveService() error {
 	if _, err := os.Stat(launchDaemonPlist); err != nil {

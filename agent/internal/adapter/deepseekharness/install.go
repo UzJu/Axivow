@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strings"
 	"time"
@@ -87,6 +89,9 @@ type bridgeFile struct {
 var runDSH = defaultRunDSH
 
 func defaultRunDSH(ctx context.Context, exe, harnessHome string, args ...string) ([]byte, error) {
+	if goruntime.GOOS == "windows" && execpaths.Privileged() {
+		return nil, errors.New("DeepSeek Harness plugin management requires the user's unprivileged session")
+	}
 	cctx, cancel := context.WithTimeout(ctx, installTimeout)
 	defer cancel()
 	cmd := command(cctx, exe, args...)

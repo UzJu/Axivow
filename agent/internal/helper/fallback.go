@@ -15,6 +15,9 @@ func FailClosedFallback(opts Options, product adapter.ProductID, payload []byte,
 	if len(raw) == 0 {
 		return nil
 	}
+	if product == "antigravity" && !runtime.IsSynchronousEvent(string(product), envelope.EventName) {
+		return nil
+	}
 	policy := runtime.LoadPolicyBundle(opts.PolicyPath)
 	if deny := persistentBlockDecision(opts, product, envelope, instanceID, policy); len(deny) > 0 {
 		recordDenyDecision(opts, DecisionAudit{

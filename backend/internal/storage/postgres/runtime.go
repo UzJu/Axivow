@@ -150,7 +150,11 @@ SELECT o.id, o.endpoint_id, COALESCE(e.hostname, ''), COALESCE(e.status::text, '
        o.os_user_id, o.agent_instance_id, o.agent_product, COALESCE(o.native_session_id, ''),
        o.session_id_source, o.status, COALESCE(o.cwd, ''), COALESCE(o.transcript_path, ''),
        o.parent_session_id, o.started_at, o.ended_at, o.last_event_at, o.risk_score,
-       i.instance_total, i.instance_active
+       i.instance_total, i.instance_active,
+       COALESCE((SELECT r.surface FROM runtime_events r
+                 WHERE r.session_id = o.id AND r.agent_product = o.agent_product
+                   AND r.surface NOT IN ('', 'unknown')
+                 ORDER BY r.observed_at DESC, r.sequence DESC, r.id DESC LIMIT 1), '')
 FROM instances i
 CROSS JOIN LATERAL (
   SELECT s.id, s.endpoint_id, s.os_user_id, s.agent_instance_id, s.agent_product,
@@ -201,7 +205,7 @@ ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id,
 			&sess.OSUserID, &sess.AgentInstanceID, &sess.AgentProduct, &sess.NativeSessionID,
 			&sess.SessionIDSource, &sess.Status, &sess.Cwd, &sess.TranscriptPath,
 			&sess.ParentSessionID, &sess.StartedAt, &sess.EndedAt, &sess.LastEventAt, &sess.RiskScore,
-			&instanceTotal, &instanceActive,
+			&instanceTotal, &instanceActive, &sess.Surface,
 		); err != nil {
 			return runtime.SessionTree{}, err
 		}
@@ -250,6 +254,11 @@ ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id,
 			agentNodes[agentKey] = agent
 			user.agentOrder = append(user.agentOrder, agentKey)
 			user.agents[agentKey] = agent
+		}
+		if agent.data.Surface == "" {
+			agent.data.Surface = sess.Surface
+		} else if sess.Surface != "" && agent.data.Surface != sess.Surface {
+			agent.data.Surface = "mixed"
 		}
 		agent.data.Sessions = append(agent.data.Sessions, sess)
 	}

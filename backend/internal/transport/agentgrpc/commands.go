@@ -37,9 +37,8 @@ func mapActionResultStatus(s agentv1.ActionStatus) (runtime.ActionStatus, bool) 
 	}
 }
 
-// handleActionResult records the agent-reported outcome. A command is never
-// marked succeeded unless the agent reports SUCCEEDED, and an uninstall only
-// moves the endpoint to uninstalled after that explicit confirmation.
+// handleActionResult records agent reports. An independent operator supplies
+// the final uninstall evidence through the platform verification API.
 func (s *Server) handleActionResult(ctx context.Context, inst inventory.AgentInstallation, result *agentv1.ActionResult) error {
 	if result == nil || result.CommandId == "" || s.runtime == nil {
 		return nil
@@ -70,6 +69,9 @@ func (s *Server) handleActionResult(ctx context.Context, inst inventory.AgentIns
 	if action.Type == "upgrade" {
 		return nil
 	}
+	if action.Type == "uninstall" {
+		return s.applyUninstallResult(ctx, inst, action, result, status)
+	}
 	// An Agent acknowledgement proves the command reached the endpoint even if
 	// the delivery loop has not yet committed MarkActionDelivered. Record that
 	// delivery evidence first so the strict lifecycle can accept the result
@@ -99,28 +101,71 @@ func (s *Server) handleActionResult(ctx context.Context, inst inventory.AgentIns
 	if action.Type == "recover" {
 		return s.applyRecoverResult(ctx, inst, action, result, status)
 	}
-	if action.Type != "uninstall" || s.inventory == nil {
+	return nil
+}
+
+func (s *Server) applyUninstallResult(ctx context.Context, inst inventory.AgentInstallation, action runtime.Action, result *agentv1.ActionResult, status runtime.ActionStatus) error {
+	binding, ok := s.runtime.(interface {
+		UninstallDispatchMatches(context.Context, string, string, string, string) (bool, error)
+	})
+	if !ok {
 		return nil
 	}
-	switch result.Status {
-	case agentv1.ActionStatus_ACTION_STATUS_ACKNOWLEDGED:
-		// 受理只表示清理开始。Agent 在 purge 结束后还会回报 succeeded 或 failed。
-		return s.inventory.SetEndpointStatus(ctx, inst.OrganizationID, inst.EndpointID, inventory.EndpointUninstalling)
-	case agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED:
-		// SetEndpointStatus also clears the installation token for uninstalled
-		// endpoints, so a removed Agent cannot authenticate again.
-		return s.inventory.SetEndpointStatus(ctx, inst.OrganizationID, inst.EndpointID, inventory.EndpointUninstalled)
-	case agentv1.ActionStatus_ACTION_STATUS_FAILED:
-		// Partial cleanup is recoverable and must never be shown as uninstalled.
-		target := inventory.EndpointUninstallFailed
-		if uninstallPartiallyFailed(result.Reason) {
-			target = inventory.EndpointUninstallPartial
+	auth, _ := authContextFrom(ctx)
+	bound, err := binding.UninstallDispatchMatches(ctx, inst.OrganizationID, action.ID, inst.InstallationID, auth.TokenHash)
+	if err != nil || !bound {
+		return err
+	}
+	current := runtime.CanonicalActionStatus(action.Status)
+	if current == runtime.ActionApproved || current == runtime.ActionAuthorized {
+		// A frame can be answered before the delivery loop records its send.
+		if err := s.runtime.MarkActionDelivered(ctx, inst.OrganizationID, action.ID); err != nil {
+			return err
 		}
-		return s.inventory.SetEndpointStatus(ctx, inst.OrganizationID, inst.EndpointID, target)
+		latest, err := s.runtime.GetAction(ctx, inst.OrganizationID, action.ID)
+		if err != nil {
+			return err
+		}
+		current = runtime.CanonicalActionStatus(latest.Status)
+	}
+	// Delivery must have passed the approval gate before the endpoint can report.
+	switch current {
+	case runtime.ActionDispatched, runtime.ActionAcknowledged, runtime.ActionExecuting, runtime.ActionSucceeded, runtime.ActionVerified, runtime.ActionPartial, runtime.ActionFailed, runtime.ActionUnsupported:
 	default:
-		// executing/unsupported keep the current endpoint state.
 		return nil
 	}
+	var endpointStatus inventory.EndpointStatus
+	reason := result.GetReason()
+	switch status {
+	case runtime.ActionAcknowledged, runtime.ActionExecuting:
+		endpointStatus = inventory.EndpointUninstalling
+	case runtime.ActionSucceeded, runtime.ActionVerified:
+		// The reporting process cannot attest its own exit. Older agents
+		// sent verified after checking files/unit registration alone.
+		status = runtime.ActionPartial
+		reason = "端点报告清理完成，缺少服务及进程退出后的独立核验。"
+		endpointStatus = inventory.EndpointUninstallUnconfirmed
+	case runtime.ActionPartial:
+		endpointStatus = inventory.EndpointUninstallPartial
+	case runtime.ActionFailed:
+		endpointStatus = inventory.EndpointUninstallFailed
+		if uninstallPartiallyFailed(reason) {
+			endpointStatus = inventory.EndpointUninstallPartial
+		}
+	case runtime.ActionUnsupported:
+		endpointStatus = inventory.EndpointUninstallFailed
+	default:
+		return nil
+	}
+	if current == status || !runtime.CanTransitionAction(action.Type, current, status) {
+		return nil
+	}
+	payload := map[string]any{"endpoint_status": string(endpointStatus)}
+	if result.GetEvidence().GetEvidenceType() == "uninstall_pending_reboot" {
+		payload["pending_reboot"] = true
+	}
+	_, err = s.runtime.TransitionAction(ctx, inst.OrganizationID, action.ID, current, status, "agent", inst.InstallationID, reason, payload)
+	return err
 }
 
 // applyRecoverResult propagates a recover command outcome onto the original

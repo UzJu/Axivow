@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -164,7 +165,8 @@ func TestEventSpoolPathsIncludesGlob(t *testing.T) {
 		t.Fatal(err)
 	}
 	userEvents := filepath.Join(userDir, "events.jsonl")
-	for _, p := range []string{own, userEvents} {
+	userDenials := filepath.Join(userDir, agentruntime.UninstallDenialFile)
+	for _, p := range []string{own, userEvents, userDenials} {
 		if err := os.WriteFile(p, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -178,13 +180,10 @@ func TestEventSpoolPathsIncludesGlob(t *testing.T) {
 	paths := a.eventSpoolPaths()
 	// 每个事件文件都按「上一段 → 活动段」返回；段文件此时可能尚不存在，
 	// 读者按缺失文件为空处理。
-	want := []string{own + ".1", own, userEvents + ".1", userEvents}
-	if len(paths) != len(want) {
-		t.Fatalf("eventSpoolPaths = %v，期望 %v", paths, want)
-	}
-	for i, p := range want {
-		if paths[i] != p {
-			t.Fatalf("eventSpoolPaths[%d] = %q，期望 %q（先旧段后活动段）", i, paths[i], p)
+	for _, base := range []string{own, userEvents, userDenials} {
+		i := slices.Index(paths, base)
+		if i < 1 || paths[i-1] != base+".1" {
+			t.Fatalf("eventSpoolPaths = %v, missing ordered pair for %s", paths, base)
 		}
 	}
 }
@@ -308,7 +307,7 @@ func TestScannableHomeName(t *testing.T) {
 
 func TestDiscoveryHomesSkipsSharedGuestHiddenAndFiles(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"alice", "Shared", "Guest", ".hidden", "_mbsetupuser"} {
+	for _, name := range []string{"alice", "Shared", "Guest", ".hidden", "_mbsetupuser", "Administrator", "AppData", "GLCache", "defaultuser100000"} {
 		if err := os.MkdirAll(filepath.Join(dir, name), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -335,6 +334,10 @@ func TestDiscoveryHomesSkipsSharedGuestHiddenAndFiles(t *testing.T) {
 		// macOS/BSD 系统账户：默认 /Users/* 枚举不得把它当作用户 home，
 		// 否则会向该账户 home 写入 Agent 状态文件。
 		filepath.Join(dir, "_mbsetupuser"),
+		filepath.Join(dir, "Administrator"),
+		filepath.Join(dir, "AppData"),
+		filepath.Join(dir, "GLCache"),
+		filepath.Join(dir, "defaultuser100000"),
 		regularFile,
 	} {
 		if found[skipped] {

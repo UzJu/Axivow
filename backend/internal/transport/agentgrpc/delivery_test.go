@@ -34,6 +34,10 @@ type deliveryRuntimeStore struct {
 	delivered []string
 }
 
+func (f *deliveryRuntimeStore) BindUninstallDispatch(_ context.Context, _, _, endpoint, installation, tokenHash string) (bool, error) {
+	return endpoint == "ep-1" && installation == endpointInst().InstallationID && tokenHash == "fixture-hash", nil
+}
+
 func (f *deliveryRuntimeStore) PendingActionsForEndpoint(_ context.Context, _, _ string) ([]runtime.Action, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

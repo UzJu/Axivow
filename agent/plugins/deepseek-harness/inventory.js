@@ -170,6 +170,8 @@ export function createInventoryObserver({ send, bridge, logger, debounceMs } = {
   let running = false;
   let disposed = false;
   let lastCwd = "";
+  let commands = [];
+  let hooks = [];
   let snapshotID = "";
   // 每次插件加载生成一个 runtime id：同一进程内稳定，重载即换代。
   let runtimeID = randomUUID();
@@ -191,7 +193,7 @@ export function createInventoryObserver({ send, bridge, logger, debounceMs } = {
       const skills = await collectSkills(ctx, lastCwd, controller.signal);
       if (disposed) return;
       const coverage = [...tools.coverage, ...skills.coverage];
-      let items = [...tools.items, ...skills.items];
+      let items = [...tools.items, ...skills.items, ...commands, ...hooks];
       let truncated = false;
       if (items.length > MAX_ITEMS) {
         items = items.slice(0, MAX_ITEMS);
@@ -241,6 +243,17 @@ export function createInventoryObserver({ send, bridge, logger, debounceMs } = {
     setCwd(cwd) {
       const next = str(cwd);
       if (next) lastCwd = next;
+    },
+    setCommands(descriptors) {
+      if (!Array.isArray(descriptors)) return;
+      commands = descriptors.slice(0, MAX_ITEMS).map(({ name }) => ({
+        kind: "command", name: str(name), source: "command-registry", visibility: "last_agent",
+      })).filter((item) => item.name);
+    },
+    setHooks(names) {
+      hooks = names.map((name) => ({
+        kind: "hook", name, source: "axivow-bridge", visibility: "registered",
+      }));
     },
     setRuntimeID(id) {
       const next = str(id);

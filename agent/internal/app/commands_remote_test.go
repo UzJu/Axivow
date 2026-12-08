@@ -2,11 +2,10 @@ package app
 
 import (
 	"context"
-	"log/slog"
+	"crypto/ed25519"
 	"testing"
 	"time"
 
-	"github.com/UzJu/Axivow/agent/internal/config"
 	"github.com/UzJu/Axivow/agent/internal/platform"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
@@ -19,30 +18,32 @@ func TestRemoteUninstallUsesUnifiedPurge(t *testing.T) {
 	called := make(chan PurgeOptions, 1)
 	remotePurge = func(_ context.Context, opts PurgeOptions) PurgeReport {
 		called <- opts
-		return PurgeReport{Steps: []PurgeStepResult{{Name: "删除二进制", Status: PurgeOK}}}
+		return PurgeReport{Steps: []PurgeStepResult{{Name: purgeVerificationStep, Status: PurgeOK}}}
 	}
-	remoteRemoveService = func() error { return platform.ErrNotInstalled }
+	remoteRemoveService = func() (bool, error) { return false, platform.ErrNotInstalled }
 	defer func() {
 		remotePurgeDelay, remotePurge, remoteRemoveService = oldDelay, oldPurge, oldRemove
 	}()
 
 	stopped := make(chan struct{})
-	a := &App{
-		logger: slog.New(slog.DiscardHandler),
-		config: config.Config{State: config.StateConfig{
-			IdentityDir:     t.TempDir() + "/identity",
-			PolicyCacheFile: t.TempDir() + "/policy-cache.json",
-			EventSpoolFile:  t.TempDir() + "/events.jsonl",
-		}},
-		stop: func() { close(stopped) },
-	}
+	a, private := newCommandTestApp(t)
+	a.config.State.PolicyCacheFile = t.TempDir() + "/policy-cache.json"
+	a.config.State.EventSpoolFile = t.TempDir() + "/events.jsonl"
+	a.stop = func() { close(stopped) }
 	var reported []*agentv1.ActionResult
 	oldSend := sendUninstallResult
 	sendUninstallResult = func(_ *App, result *agentv1.ActionResult) {
 		reported = append(reported, result)
 	}
 	defer func() { sendUninstallResult = oldSend }()
-	a.scheduleRemoteCleanup("cmd-9")
+	command := newV3TestCommand(private, nil)
+	command.Action = agentv1.ControlAction_CONTROL_ACTION_UNINSTALL
+	command.CommandId = "cmd-9"
+	command.Nonce = "test-approval-nonce"
+	command.Signature = ed25519.Sign(private, commandSignPayloadV3(command))
+	if result := a.handleCommand(command); result.Status != agentv1.ActionStatus_ACTION_STATUS_ACKNOWLEDGED {
+		t.Fatalf("signed command was not acknowledged: %v", result)
+	}
 
 	select {
 	case opts := <-called:
@@ -60,13 +61,7 @@ func TestRemoteUninstallUsesUnifiedPurge(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("purge 完成后未停止 daemon")
 	}
-	if len(reported) != 2 {
-		t.Fatalf("清理完成后应先回报执行中再回报成功，得到 %#v", reported)
-	}
-	if reported[0].CommandId != "cmd-9" || reported[0].Status != agentv1.ActionStatus_ACTION_STATUS_EXECUTING {
-		t.Fatalf("第一帧 = %+v", reported[0])
-	}
-	if reported[1].Status != agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED {
-		t.Fatalf("第二帧 = %+v，清理成功后必须回报 succeeded", reported[1])
+	if len(reported) != 1 || reported[0].CommandId != "cmd-9" || reported[0].Status != agentv1.ActionStatus_ACTION_STATUS_PARTIAL || reported[0].GetEvidence().GetVerified() {
+		t.Fatalf("expected one deferred result while the reporting process is running, got %v", reported)
 	}
 }

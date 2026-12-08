@@ -27,30 +27,26 @@ describe('DiscoveryScopeTable outcome labels', () => {
     scope({ scope_key: 'd', complete: true }),
   ];
 
-  it('renders platform limitations and gaps separately', async () => {
+  it('renders complete and partial statuses with scope reasons', async () => {
     await render(
       <AntApp>
         <DiscoveryScopeTable scopes={scopes} />
       </AntApp>,
     );
-    await expect.element(page.getByText('平台不支持', { exact: true })).toBeVisible();
-    await expect.element(page.getByText('不适用', { exact: true })).toBeVisible();
-    await expect.element(page.getByText('部分', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('platform', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('not installed', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('read failed', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('部分', { exact: true }).first()).toBeVisible();
     await expect.element(page.getByText('完整', { exact: true })).toBeVisible();
   });
 
-  it('uses a neutral signal for platform limitations instead of the gap warning', async () => {
+  it('marks incomplete scopes with is-gap and complete scopes with is-ok', async () => {
     await render(
       <AntApp>
         <DiscoveryScopeTable scopes={scopes} />
       </AntApp>,
     );
-    const unsupported = page.getByText('平台不支持', { exact: true }).element() as HTMLElement;
-    const unsupportedSignal = unsupported.closest('.inventory-signal') as HTMLElement | null;
-    expect(unsupportedSignal?.className).toContain('is-neutral');
-    expect(unsupportedSignal?.className).not.toContain('is-gap');
-
-    const partial = page.getByText('部分', { exact: true }).element() as HTMLElement;
+    const partial = page.getByText('部分', { exact: true }).first().element() as HTMLElement;
     const partialSignal = partial.closest('.inventory-signal') as HTMLElement | null;
     expect(partialSignal?.className).toContain('is-gap');
 

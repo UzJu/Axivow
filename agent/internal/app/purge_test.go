@@ -163,8 +163,8 @@ func TestPurgeRemovesUserFilesAndIsIdempotent(t *testing.T) {
 }
 
 func TestPurgeReportsPartialFailures(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("以 root 运行时 chmod 无法制造删除失败")
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("当前平台或权限下 chmod 无法制造删除失败")
 	}
 	f := newPurgeFixture(t)
 	locked := filepath.Join(f.installDir, "locked")
@@ -197,7 +197,7 @@ func TestPurgeRunsWithCorruptConfigAndDefaultPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 使用平台默认状态目录（加测试前缀），验证配置不可读时仍能清理。
-	defaultState := filepath.Join(f.prefix, strings.TrimPrefix(platform.DefaultStateDir(), string(filepath.Separator)))
+	defaultState := (&purger{opts: PurgeOptions{Prefix: f.prefix}}).stateDir()
 	writeFile(t, filepath.Join(defaultState, "policy-cache.json"), "{}")
 	writeFile(t, filepath.Join(defaultState, "identity", "agent_token"), "token")
 	opts := PurgeOptions{

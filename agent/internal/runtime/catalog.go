@@ -193,6 +193,7 @@ func init() {
 	RegisterProductEvents("hermes", hermesEvents, hermesSynchronousEvents)
 	RegisterProductEvents("cline", clineEvents, clineSynchronousEvents)
 	RegisterProductEvents("deepseek-harness", deepseekHarnessEvents, deepseekHarnessSynchronousEvents)
+	RegisterProductEvents("antigravity", []string{"SessionStart", "PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"}, []string{"PreToolUse"})
 }
 
 // RegisterProductEvents registers or replaces a product's event catalog. Adding

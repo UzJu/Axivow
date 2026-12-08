@@ -41,26 +41,74 @@ func (b *EventBatch) Cursor() EventCursor { return b.cursor }
 // 跟随链接读取任意文件（TOCTOU 基本防护）。
 func ReadEventBatch(path string, cursor EventCursor, windowBytes int64) (*EventBatch, error) {
 	before, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return &EventBatch{cursor: EventCursor{}}, nil
+		}
+		return nil, err
+	}
+	if before.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%w: %s 是符号链接", ErrUnsafeSpool, path)
+	}
+	f, err := os.Open(path)
+	return readEventBatch(path, f, before, err, cursor, windowBytes, false)
+}
+
+// ReadUninstallDenialFallback keeps user-controlled reads inside the profile
+// and forwards only the fixed denial schema. Rotation belongs to its writer.
+func ReadUninstallDenialFallback(path string, cursor EventCursor, windowBytes int64) (*EventBatch, error) {
+	home := filepath.Dir(filepath.Dir(path))
+	root, err := os.OpenRoot(home)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	expected, hasExpected := expectedSpoolOwner(path)
-	if err := validateSpoolInfo(before, expected, hasExpected); err != nil {
-		return nil, err
+	defer root.Close()
+	f, err := root.OpenFile(filepath.Join(".axivow", filepath.Base(path)), os.O_RDONLY|uninstallFallbackNonblock, 0)
+	batch, err := readEventBatch(path, f, nil, err, cursor, windowBytes, true)
+	if batch == nil || err != nil {
+		return batch, err
 	}
-	f, err := os.Open(path)
+	records := batch.Records[:0]
+	for _, rec := range batch.Records {
+		reason, _ := rec.Fields["reason"].(string)
+		op, _ := rec.Fields["operation"].(string)
+		denial := UninstallDenial{ID: rec.EventID, Reason: reason, Operation: op}
+		if rec.NativeEventName == "AxivowLocalUninstallDenied" && denial.Valid() {
+			safe := denial.Record()
+			safe.ObservedAt = rec.ObservedAt
+			records = append(records, safe)
+		}
+	}
+	batch.Records = records
+	return batch, nil
+}
+
+func readEventBatch(path string, f *os.File, before os.FileInfo, err error, cursor EventCursor, windowBytes int64, regularOnly bool) (*EventBatch, error) {
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
+	}
+	if !regularOnly {
+		expected, hasExpected := expectedSpoolOwner(path)
+		if err := validateSpoolInfo(before, expected, hasExpected); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
-	if !os.SameFile(before, info) {
+	if regularOnly && !info.Mode().IsRegular() {
+		return nil, errors.New("uninstall denial fallback is not a regular file")
+	}
+	if before != nil && !os.SameFile(before, info) {
 		return nil, fmt.Errorf("%w: %s 在检查后被替换", ErrUnsafeSpool, path)
 	}
 	offset := cursor.offset

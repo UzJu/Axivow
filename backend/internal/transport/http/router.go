@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -16,8 +17,10 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
 	"github.com/UzJu/Axivow/backend/internal/policy"
+	"github.com/UzJu/Axivow/backend/internal/productversion"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
+	"github.com/UzJu/Axivow/internal/uninstallauth"
 )
 
 // Options carries the dependencies and bounded session/auth parameters the
@@ -100,6 +103,12 @@ type Options struct {
 	// AutoModelProfile 是上传触发自动评估使用的模型 Profile；空值使用
 	// models.default_profile。
 	AutoModelProfile string
+
+	LocalUninstallTrustedTLSProxyIPs []netip.Addr
+}
+
+type channelCatalog interface {
+	Channels(context.Context, string, string, map[string]bool) []productversion.Channel
 }
 
 type server struct {
@@ -122,6 +131,7 @@ type server struct {
 	policies                   policy.Store
 	actions                    *runtime.ActionService
 	runtime                    runtime.Store
+	productVersions            channelCatalog
 	judgments                  judgment.Store
 	assessments                assessment.Store
 	rollouts                   rolloutAPI
@@ -150,6 +160,8 @@ type server struct {
 	autoModelProfile           string
 	gatewayPolicySync          func(context.Context) error
 	limiter                    *loginRateLimiter
+
+	localUninstallTrustedTLSProxyIPs []netip.Addr
 }
 
 // gatewayBodyReadPath reports whether a console gateway GET returns captured
@@ -235,6 +247,7 @@ func NewRouter(opts Options) http.Handler {
 		policies:                   opts.Policies,
 		actions:                    opts.Actions,
 		runtime:                    opts.Runtime,
+		productVersions:            productversion.NewCatalog(),
 		judgments:                  opts.Judgments,
 		assessments:                opts.Assessments,
 		rollouts:                   opts.Rollouts,
@@ -262,6 +275,8 @@ func NewRouter(opts Options) http.Handler {
 		autoModelProfile:           opts.AutoModelProfile,
 		gatewayPolicySync:          opts.GatewayPolicySync,
 		limiter:                    newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
+
+		localUninstallTrustedTLSProxyIPs: append([]netip.Addr(nil), opts.LocalUninstallTrustedTLSProxyIPs...),
 	}
 	if opts.InstallKeySecretPath != "" {
 		secret, err := identity.LoadOrCreateInstallKeySecret(opts.InstallKeySecretPath)
@@ -322,7 +337,10 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/endpoints/{id}/inventory", s.wrap(s.handleGetEndpointInventory, identity.PermEndpointsRead))
 	mux.Handle("POST /api/v1/endpoints/{id}/upgrade-jobs", s.wrap(s.handleCreateUpgradeJob, identity.PermEndpointsUpdate))
 	mux.Handle("POST /api/v1/endpoints/{id}/scan-jobs", s.wrap(s.handleCreateScanJob, identity.PermEndpointsUpdate))
-	mux.Handle("POST /api/v1/endpoints/{id}/uninstall-jobs", s.wrap(s.handleCreateUninstallJob, identity.PermEndpointsUpdate))
+	mux.Handle("POST /api/v1/endpoints/{id}/uninstall-jobs", s.wrap(s.handleCreateUninstallJob, identity.PermEndpointsRevoke))
+	mux.Handle("GET /api/v1/endpoints/{id}/uninstall-jobs/{action}/verification", s.wrap(s.handleUninstallVerification, identity.PermEndpointsRevoke))
+	mux.Handle("POST /api/v1/endpoints/{id}/uninstall-jobs/{action}/verification", s.wrap(s.handleUninstallVerification, identity.PermEndpointsRevoke))
+	mux.Handle("POST /api/v1/endpoints/{id}/uninstall-jobs/{action}/revoke", s.wrap(s.handleRevokeUninstallCredential, identity.PermEndpointsRevoke))
 	mux.Handle("POST /api/v1/endpoints/{id}/revoke", s.wrap(s.handleRevokeEndpoint, identity.PermEndpointsRevoke))
 	mux.Handle("DELETE /api/v1/endpoints/{id}", s.wrap(s.handleDeleteEndpoint, identity.PermEndpointsDelete))
 	mux.Handle("GET /api/v1/endpoint-groups", s.wrap(s.handleListEndpointGroups, identity.PermEndpointsRead))
@@ -346,6 +364,7 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/install/agent.sh", s.requestID(http.HandlerFunc(s.handleInstallScript)))
 	mux.Handle("GET /api/v1/install/agent.ps1", s.requestID(http.HandlerFunc(s.handleInstallScriptPS1)))
 	mux.Handle("GET /api/v1/install/uninstall-agent.ps1", s.requestID(http.HandlerFunc(s.handleUninstallScriptPS1)))
+	mux.Handle("POST "+uninstallauth.Route, s.requestID(http.HandlerFunc(s.handleLocalUninstallAuthorization)))
 	mux.Handle("GET /api/v1/agent-releases", s.requestID(http.HandlerFunc(s.handleListAgentReleases)))
 	mux.Handle("POST /api/v1/agent-releases", s.wrap(s.handlePublishAgentReleases, identity.PermAgentReleasesWrite))
 	mux.Handle("GET /api/v1/agent-releases/{version}/{os}/{arch}", s.requestID(http.HandlerFunc(s.handleGetAgentRelease)))

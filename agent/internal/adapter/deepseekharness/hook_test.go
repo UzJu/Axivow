@@ -439,3 +439,39 @@ func TestCapabilitiesKeepSynchronousControlPointsPendingReview(t *testing.T) {
 		}
 	}
 }
+
+func TestHandleHookSelfProtectionDeniesTamperAndRecordsDecision(t *testing.T) {
+	argsJSON, err := json.Marshal(map[string]any{
+		"command": "rm -rf ~/.axivow",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := bridgePayload(t, "tools/pre-execute", map[string]any{
+		"call_id":   "call-selfprot-1",
+		"name":      "bash",
+		"arguments": string(argsJSON),
+	}, baseCtx())
+	spool := recordingSpool(t)
+	var out bytes.Buffer
+	if err := HandleHook(bytes.NewReader(payload), &out, runtime.DefaultObserveBundle(), spool, "instance-1"); err != nil {
+		t.Fatalf("HandleHook: %v", err)
+	}
+	var response hookResponse
+	if err := json.Unmarshal(out.Bytes(), &response); err != nil {
+		t.Fatalf("deny 决策不是 JSON: %q", out.String())
+	}
+	if response.Action != "deny" || response.RuleID != runtime.SelfProtectionRuleID {
+		t.Fatalf("response = %+v", response)
+	}
+	records := readEvents(t, spool)
+	var foundDecision bool
+	for _, r := range records {
+		if r.NativeEventName == policyDecisionEventName && r.Fields["rule_id"] == runtime.SelfProtectionRuleID && r.Fields["action"] == "denied" {
+			foundDecision = true
+		}
+	}
+	if !foundDecision {
+		t.Fatalf("expected AxivowPolicyDecision with self-protection deny in spool, got %+v", records)
+	}
+}

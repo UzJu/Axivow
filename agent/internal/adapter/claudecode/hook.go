@@ -162,6 +162,28 @@ func isCursorPayload(raw []byte) bool {
 // HandleHook 从 stdin 读取事件、评估策略、向 stdout 写决策，并把脱敏事件与策略决定追加到
 // 本地事件缓冲文件（spoolPath 为空时不写）。诊断错误返回 error（由调用方写 stderr）。
 func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, spoolPath, agentInstanceID string) error {
+	return handleHook(stdin, stdout, source, spoolPath, agentInstanceID, nil, true)
+}
+
+// ObserveLaunchImage runs in the live Hook process, before helper IPC.
+func ObserveLaunchImage(data []byte) *runtime.LaunchImage {
+	var e HookEvent
+	if isCursorPayload(data) || json.Unmarshal(data, &e) != nil || e.SessionID == "" {
+		return nil
+	}
+	version := toolTranscriptVersion(e, time.Now().UTC())
+	if e.HookEventName == "SessionStart" || version != "" {
+		return captureLaunchImage(version)
+	}
+	return nil
+}
+
+// HandleHookWithImage consumes the separately collected local observation.
+func HandleHookWithImage(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, spoolPath, agentInstanceID string, launch *runtime.LaunchImage) error {
+	return handleHook(stdin, stdout, source, spoolPath, agentInstanceID, launch, false)
+}
+
+func handleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, spoolPath, agentInstanceID string, launch *runtime.LaunchImage, collect bool) error {
 	policy := source.AsPolicyBundle()
 	data, err := io.ReadAll(io.LimitReader(stdin, maxHookInput+1))
 	if err != nil {
@@ -197,7 +219,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 	// protection by first switching the policy to observe.
 	decision, _ := runtime.SynchronousDecision(normalized, false)
 	if spoolPath != "" {
-		recordHookEvents(spoolPath, e, data, policy, dlp, set, memo, decision, agentInstanceID)
+		recordHookEvents(spoolPath, e, data, policy, dlp, set, memo, decision, agentInstanceID, launch, collect)
 	}
 	// 模型地址命中拦截策略时，提问本身仍放行，但用 systemMessage 按实际执行层
 	// 如实告知用户，避免把仅配置 DNS 层的策略描述成已拦截。
@@ -214,7 +236,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 // upload. Raw payloads are scrubbed too; unparseable payloads are dropped
 // rather than leaking secrets. set/memo 来自 HandleHook 的同一次请求，
 // raw 与规范化字段共享扫描结果与预算。
-func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.PolicyBundle, dlp runtime.DLPResult, set runtime.DetectorSet, memo *runtime.ScanMemo, d runtime.Decision, agentInstanceID string) {
+func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.PolicyBundle, dlp runtime.DLPResult, set runtime.DetectorSet, memo *runtime.ScanMemo, d runtime.Decision, agentInstanceID string, launch *runtime.LaunchImage, collect bool) {
 	if agentInstanceID == "" {
 		agentInstanceID = ClaudeInstanceID("")
 	}
@@ -241,7 +263,16 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.
 	// Record the producing process so a session-targeted Kill Switch can resolve
 	// the owning Claude Code client instead of terminating every product process.
 	_ = runtime.RecordSessionPID(spoolPath, sessionID, productID, os.Getpid(), runtime.PIDKindHook)
+	version := toolTranscriptVersion(e, now)
+	if sessionSource != "native" || (e.HookEventName != "SessionStart" && version == "") {
+		launch = nil
+	} else if collect {
+		launch = captureLaunchImage(version)
+	}
 	obs := runtime.EventRecord{
+		ProductVersion:  version,
+		LaunchImage:     launch,
+		VersionSource:   "claude-hook-tool-transcript",
 		EventID:         newEventID(),
 		NativeEventName: e.HookEventName,
 		AgentProduct:    productID,

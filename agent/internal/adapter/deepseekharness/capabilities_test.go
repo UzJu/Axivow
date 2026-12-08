@@ -166,6 +166,28 @@ func TestGateStateProfileMissing(t *testing.T) {
 	}
 }
 
+func TestProfileReadFailureIsInstallationDiagnosticOnly(t *testing.T) {
+	stubVersion(t, MinSupportedVersion, "")
+	home := t.TempDir()
+	a := New()
+	if err := os.MkdirAll(ProfileDir(a.HarnessHome(home), a.Profile()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var installationReason string
+	for _, capability := range a.Capabilities(home) {
+		if capability.Name == "hook:install" {
+			installationReason = capability.Reason
+		}
+		if (strings.HasPrefix(capability.Name, "hook:observe:") || strings.HasPrefix(capability.Name, "hook:sync:")) &&
+			strings.Contains(capability.Reason, "package.json") {
+			t.Fatalf("profile diagnostic leaked into %s: %s", capability.Name, capability.Reason)
+		}
+	}
+	if !strings.Contains(installationReason, "package.json") {
+		t.Fatalf("missing installation diagnosis: %q", installationReason)
+	}
+}
+
 func TestGateStateUnsupportedVersion(t *testing.T) {
 	stubVersion(t, "0.2.1", "")
 	home := t.TempDir()

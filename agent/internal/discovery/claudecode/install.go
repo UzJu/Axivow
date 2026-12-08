@@ -2,16 +2,19 @@ package claudecode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	goruntime "runtime"
 	"strings"
 
 	adapterclaudecode "github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
+	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
+	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 // resolveClaudeBinary 委托 adapter 的 ResolveBinary：候选路径、可执行判断与
@@ -37,33 +40,104 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 		lookPath = exec.LookPath
 	}
 	path, err := resolveClaudeBinary(opts.Home, lookPath)
-	switch {
-	case err == nil && path != "":
+	if err != nil && !errors.Is(err, exec.ErrNotFound) {
+		complete = false
+	}
+	if opts.runVersion != nil && path != "" {
+		// The version runner is injected only by existing discovery fixtures.
 		a := newAgentAsset(scope, "claude:cli")
 		a.SourcePath = path
-		a.Metadata = map[string]any{
-			"surface":      "cli",
-			"command":      "claude",
-			"install_path": path,
-		}
-		version, verr := runClaudeVersion(ctx, opts, path)
-		switch {
-		case verr != nil:
-			a.Metadata["version_error"] = verr.Error()
+		a.Metadata = map[string]any{"surface": "cli", "install_path": path}
+		v, err := runClaudeVersion(ctx, opts, path)
+		if err != nil {
+			a.Metadata["version_error"] = err.Error()
 			complete = false
-		case version == "":
-			a.Metadata["version_unparsed"] = true
-			complete = false
-		default:
-			a.ProductVersion = version
+		} else {
+			a.ProductVersion = v
 		}
 		assets = append(assets, a)
-	case errors.Is(err, exec.ErrNotFound):
-		// 未安装 Claude Code 属于成功扫描且没有该资产，不产生占位资产。
-	default:
-		// 解析可执行文件失败（权限等）会使来源不完整；没有确认安装证据，
-		// 因此不产生资产。
-		complete = false
+	} else if opts.lookPath == nil {
+		positions := make(map[string]int)
+		add := func(candidate, version, source string) {
+			if !filepath.IsAbs(candidate) {
+				return
+			}
+			canonical, err := filepath.EvalSymlinks(candidate)
+			if err != nil {
+				return
+			}
+			key := canonical
+			if goruntime.GOOS == "windows" {
+				key = strings.ToLower(key)
+			}
+			priorIndex, seen := positions[key]
+			if seen && source == "" {
+				return
+			}
+			a := newAgentAsset(scope, "claude:cli:"+key)
+			a.SourcePath = canonical
+			a.Metadata = map[string]any{"surface": "cli", "install_path": canonical,
+				"canonical_install_path": canonical, "identity_source": source, "version_source": source}
+			if pe := runtime.VersionText(signedClaudePE(ctx, canonical)); pe != "" {
+				a.Metadata["signed_pe_version"] = pe
+				a.Metadata["identity_source"] = "claude-signed-pe"
+				parts := strings.Split(pe, ".")
+				comparable := pe
+				if len(parts) == 4 && parts[3] == "0" {
+					comparable = strings.Join(parts[:3], ".")
+				}
+				switch {
+				case version == "":
+					version = pe
+					a.Metadata["version_source"] = "claude-signed-pe"
+				case version != pe && version != comparable:
+					version = ""
+					a.Metadata["install_version_conflict"] = true
+				}
+			} else if source == "" {
+				return
+			}
+			if seen {
+				prior := &assets[priorIndex]
+				if a.Metadata["install_version_conflict"] == true ||
+					(prior.ProductVersion != "" && version != "" && prior.ProductVersion != version) {
+					prior.ProductVersion = ""
+					prior.Metadata["install_version_conflict"] = true
+					delete(prior.Metadata, "version_source")
+				} else if prior.Metadata["install_version_conflict"] != true && prior.ProductVersion == "" && version != "" {
+					a.ProductVersion = version
+					*prior = a
+				}
+				return
+			}
+			if version == "" {
+				delete(a.Metadata, "version_source")
+			}
+			a.ProductVersion = version
+			positions[key] = len(assets)
+			assets = append(assets, a)
+		}
+		dirs := append(filepath.SplitList(os.Getenv("PATH")), filepath.Dir(path), filepath.Join(opts.Home, "AppData", "Roaming", "npm"))
+		if goruntime.GOOS == "windows" {
+			dirs = append(dirs, execpaths.RegistryBinDirs(opts.Home)...)
+		}
+		for _, root := range claudeNPMInstalls(dirs) {
+			if binary, version := claudeNPMVersion(root); binary != "" {
+				add(binary, version, "claude-npm-manifest")
+			}
+		}
+		if path != "" {
+			add(path, "", "")
+		}
+		if goruntime.GOOS == "windows" {
+			for _, candidate := range windowsNativePaths(opts.Home, dirs) {
+				add(candidate, "", "")
+			}
+		} else {
+			native, ok := discoverNativeClaude(ctx, opts.Home, scope)
+			assets = append(assets, native...)
+			complete = complete && ok
+		}
 	}
 
 	probes := opts.surfaceProbes
@@ -71,22 +145,30 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 		probes = defaultSurfaceProbes(opts.Home)
 	}
 	for _, probe := range probes {
-		evidence, evidenceErr := findSurfaceEvidence(probe.Patterns)
-		switch {
-		case evidenceErr != nil:
-			// 检查安装证据失败（权限等）使来源不完整，不产生占位资产。
-			complete = false
-		case evidence != "":
-			a := newAgentAsset(scope, "claude:"+probe.Surface)
-			a.SourcePath = evidence
-			metadata := map[string]any{
-				"surface":      probe.Surface,
-				"install_path": evidence,
+		evidence, ok := surfaceEvidence(probe.Patterns)
+		complete = complete && ok
+		for _, path := range evidence {
+			a := newAgentAsset(scope, "claude:"+probe.Surface+":"+path)
+			a.SourcePath = path
+			metadata := map[string]any{"surface": probe.Surface, "install_path": path, "canonical_install_path": path, "identity_source": "adapter-install-discovery"}
+			if probe.Surface == "vs-code" {
+				var manifest struct{ Publisher, Name, Version string }
+				data, err := fsread.ReadFileLimit(filepath.Join(path, "package.json"), 128<<10)
+				if err != nil || json.Unmarshal(data, &manifest) != nil || !strings.EqualFold(manifest.Publisher, "anthropic") || manifest.Name != "claude-code" {
+					complete = false
+					continue
+				}
+				metadata["identity_source"] = "claude-vscode-manifest"
+				if a.ProductVersion = runtime.VersionText(manifest.Version); a.ProductVersion != "" {
+					metadata["version_source"] = "claude-vscode-manifest"
+				}
+			} else if len(evidence) == 1 {
+				a = preserveSurfaceKey(a, scope, probe.Surface)
 			}
 			if probe.Surface == "desktop" {
 				// ProductVersion 必须是 Desktop 内置 Claude Code 引擎版本；
 				// app bundle 的 Info.plist 只是桌面应用版本，单独记录。
-				if appVersion, appSource := adapterclaudecode.DesktopVersionFromPath(evidence); appVersion != "" {
+				if appVersion, appSource := adapterclaudecode.DesktopVersionFromPath(path); appVersion != "" {
 					metadata["app_version"] = appVersion
 					metadata["app_version_source"] = appSource
 				}
@@ -99,9 +181,6 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 			}
 			a.Metadata = metadata
 			assets = append(assets, a)
-		default:
-			// 没有找到该运行表面的安装证据：属于成功扫描且没有该资产，
-			// 不产生 unsupported 占位资产。
 		}
 	}
 
@@ -118,18 +197,9 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 // runClaudeVersion 执行 `claude --version` 并解析版本号。默认实现带 3 秒超时；
 // 命令失败或超时都不能算成功发现版本。
 func runClaudeVersion(ctx context.Context, opts Options, path string) (string, error) {
-	if opts.runVersion != nil {
-		out, err := opts.runVersion(ctx, path)
-		if err != nil {
-			return "", err
-		}
-		return parseVersionOutput(string(out)), nil
-	}
-	cctx, cancel := context.WithTimeout(ctx, versionTimeout)
-	defer cancel()
-	out, err := adapterclaudecode.CommandContext(cctx, path, "--version").Output()
+	out, err := opts.runVersion(ctx, path)
 	if err != nil {
-		return "", fmt.Errorf("执行 claude --version 失败：%w", err)
+		return "", err
 	}
 	return parseVersionOutput(string(out)), nil
 }
@@ -176,32 +246,71 @@ func defaultSurfaceProbes(home string) []surfaceProbe {
 	}
 }
 
-// findSurfaceEvidence 查找第一个存在的证据路径。路径不存在返回空字符串；
-// 其他错误（如权限）原样返回，由调用方把来源标记为不完整。
-func findSurfaceEvidence(patterns []string) (string, error) {
+func surfaceEvidence(patterns []string) ([]string, bool) {
+	var positions []string
+	seen := make(map[string]bool)
+	complete := true
 	for _, pattern := range patterns {
-		if !strings.ContainsAny(pattern, "*?[") {
-			if _, err := os.Stat(pattern); err == nil {
-				return pattern, nil
-			} else if !os.IsNotExist(err) {
-				return "", err
+		matches := []string{pattern}
+		if strings.ContainsAny(pattern, "*?[") {
+			var err error
+			matches, err = filepath.Glob(pattern)
+			if err != nil {
+				complete = false
+				continue
 			}
-			continue
 		}
-		matches, err := filepath.Glob(pattern)
-		if err != nil {
-			return "", err
-		}
-		if len(matches) > 0 {
-			sort.Strings(matches)
-			return matches[0], nil
+		for _, path := range matches {
+			canonical, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				if !os.IsNotExist(err) {
+					complete = false
+				}
+				continue
+			}
+			key := canonical
+			if goruntime.GOOS == "windows" {
+				key = strings.ToLower(key)
+			}
+			if !seen[key] {
+				positions = append(positions, canonical)
+				seen[key] = true
+			}
 		}
 	}
-	return "", nil
+	return positions, complete
+}
+
+func preserveSurfaceKey(a inventory.Asset, scope, surface string) inventory.Asset {
+	key := newAgentAsset(scope, "claude:"+surface)
+	a.SourceKey, a.AssetID = key.SourceKey, key.AssetID
+	return a
 }
 
 func newAgentAsset(scope, key string) inventory.Asset {
 	a := newAsset(inventory.AssetAgent, scope, key)
 	a.AssetID = assetID(inventory.AssetAgent, scope+":"+key)
 	return a
+}
+
+// All locations are candidates. A valid product signature and PE metadata are
+// required before any path can enter installation inventory.
+func windowsNativePaths(home string, pathDirs []string) []string {
+	locations := make([]string, 0, len(pathDirs)+4)
+	for _, dir := range pathDirs {
+		if filepath.IsAbs(dir) {
+			locations = append(locations, filepath.Join(dir, "claude.exe"))
+		}
+	}
+	if filepath.IsAbs(home) {
+		locations = append(locations,
+			filepath.Join(home, ".local", "bin", "claude.exe"),
+			filepath.Join(home, "AppData", "Local", "Programs", "Claude", "claude.exe"),
+			filepath.Join(home, "AppData", "Local", "Microsoft", "WinGet", "Links", "claude.exe"),
+		)
+	}
+	if root := os.Getenv("ProgramFiles"); filepath.IsAbs(root) {
+		locations = append(locations, filepath.Join(root, "Claude", "claude.exe"))
+	}
+	return locations
 }

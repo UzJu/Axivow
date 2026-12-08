@@ -17,10 +17,32 @@ export default defineConfig({
       '@ant-design/icons',
       'antd-style',
       'dayjs',
+      'clsx',
       'vitest-browser-react',
     ],
   },
   plugins: [
+    {
+      name: 'vitest-less-as-module',
+      // Umi 把普通 .less 当 CSS Modules 编译出 default 导出；裸 Vite 只把它
+      // 当样式返回空模块，浏览器模式下 import styles from './style.less'
+      // 会直接失败。测试里返回类名代理，行为与生产一致。
+      // 使用虚拟模块 ID 避免 vite:css 的 transform 再次把代理代码当 Less 编译。
+      enforce: 'pre' as const,
+      resolveId(source: string) {
+        const endpointStyles = /(?:components\/AIInventory\/style|pages\/endpoints\/(?:style|install-drawer))\.less$/;
+        if (!source.endsWith('.less') || endpointStyles.test(source)) {
+          return null;
+        }
+        return `\0less-mock:${source}.js`;
+      },
+      load(id: string) {
+        if (!id.startsWith('\0less-mock:') || !id.endsWith('.js')) {
+          return null;
+        }
+        return 'export default new Proxy({}, { get: (_target, key) => String(key) });';
+      },
+    },
     {
       name: 'vitest-md-raw-loader',
       transform(code, id) {

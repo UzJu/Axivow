@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 	"github.com/UzJu/Axivow/agent/internal/transport"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
+	"github.com/UzJu/Axivow/internal/inventorywire"
 )
 
 // projectScanMu allows at most one filesystem project scan at a time. A walk
@@ -184,9 +187,45 @@ func (a *App) discoverySnapshots(ctx context.Context, homes []string) []inventor
 			mcpToolScope = &scope
 		}
 		for i := range snap.Assets {
-			if snap.Assets[i].AgentProduct == "" {
-				snap.Assets[i].AgentProduct = string(product)
+			item := &snap.Assets[i]
+			if item.AgentProduct == "" {
+				item.AgentProduct = string(product)
 			}
+			if item.AssetType == inventory.AssetAgent && item.Metadata["canonical_install_path"] == nil && filepath.IsAbs(item.SourcePath) {
+				if path, err := filepath.EvalSymlinks(item.SourcePath); err == nil {
+					if item.Metadata == nil {
+						item.Metadata = make(map[string]any)
+					}
+					item.Metadata["canonical_install_path"] = path
+				}
+			}
+		}
+		if product == "deepseek-harness" || product == "antigravity" {
+			found := map[string]bool{}
+			for _, item := range snap.Assets {
+				if surface, ok := item.Metadata["surface"].(string); ok && item.AssetType == inventory.AssetAgent &&
+					item.PermissionState == inventory.PermissionObserved && item.Metadata["install_evidence"] == true {
+					found[surface] = true
+				}
+			}
+			assets := snap.Assets[:0]
+			missing := map[string]bool{}
+			for _, item := range snap.Assets {
+				surface, _ := item.Metadata["surface"].(string)
+				if item.AssetType == inventory.AssetAgent && item.PermissionState == inventory.PermissionNotFound &&
+					strings.HasSuffix(item.SourceKey, ":missing") {
+					if found[surface] || missing[surface] {
+						continue
+					}
+					missing[surface] = true
+					if a.installationID != "" {
+						sum := sha256.Sum256([]byte(a.installationID + "\x00" + item.SourceKey))
+						item.AssetID = hex.EncodeToString(sum[:16])
+					}
+				}
+				assets = append(assets, item)
+			}
+			snap.Assets = assets
 		}
 		snap.Assets = dedupeAssetIDs(snap.Assets)
 		snap.Scopes = mergeScopeResults(buildScopeResults(scopeMetaByKey, snap.Assets), productScopes...)
@@ -637,7 +676,24 @@ func toProtoSnapshot(snap inventory.Snapshot) *agentv1.AssetSnapshot {
 		Complete:           snap.Complete,
 		ObservedAtUnixNano: snap.ObservedAt.UnixNano(),
 	}
+	rejectedScopes := map[string]bool{}
+	reject := func(scope string) {
+		out.Complete = false
+		if inventorywire.ValidText(scope) {
+			rejectedScopes[scope] = true
+		}
+	}
 	for _, item := range snap.Assets {
+		if !inventorywire.ValidText(item.AssetID, string(item.AssetType), item.SourceScope, item.SourceKey,
+			item.SourcePath, item.SourceHash, item.ContentHash, item.Version, item.AgentProduct,
+			item.ProductVersion, item.AdapterVersion) {
+			reject(item.SourceScope)
+			continue
+		}
+		if _, err := inventorywire.MetadataJSON(item.Metadata); err != nil {
+			reject(item.SourceScope)
+			continue
+		}
 		meta := metadataStruct(item.Metadata)
 		// Version is the asset's own content/source-derived version. The AI
 		// product version travels separately in ProductVersion; conflating them
@@ -663,6 +719,15 @@ func toProtoSnapshot(snap inventory.Snapshot) *agentv1.AssetSnapshot {
 		})
 	}
 	for _, scope := range snap.Scopes {
+		if !inventorywire.ValidText(scope.ScopeKey, scope.Kind, scope.Path, scope.Reason) {
+			out.Complete = false
+			continue
+		}
+		if rejectedScopes[scope.ScopeKey] {
+			scope.Complete = false
+			scope.Reason = "invalid_asset_text"
+			delete(rejectedScopes, scope.ScopeKey)
+		}
 		out.Scopes = append(out.Scopes, &agentv1.ScanScope{
 			ScopeKey:   scope.ScopeKey,
 			Kind:       scope.Kind,
@@ -672,6 +737,11 @@ func toProtoSnapshot(snap inventory.Snapshot) *agentv1.AssetSnapshot {
 			Reason:     scope.Reason,
 			Outcome:    scopeOutcomeProto(scope.Outcome, scope.Complete),
 		})
+	}
+	for scope := range rejectedScopes {
+		if scope != "" {
+			out.Scopes = append(out.Scopes, &agentv1.ScanScope{ScopeKey: scope, Kind: "inventory", Reason: "invalid_asset_text"})
+		}
 	}
 	return out
 }
