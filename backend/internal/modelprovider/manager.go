@@ -152,7 +152,30 @@ func (m *Manager) View() (EditableConfiguration, error) {
 	if err != nil {
 		return EditableConfiguration{}, err
 	}
-	return EditableConfiguration{m.service.View(), string(raw), m.digest, m.path != ""}, nil
+	view := m.service.View()
+	if m.path != "" {
+		root := filepath.Dir(m.path)
+		for i := range view.Providers {
+			if view.Providers[i].SecretFile == "" {
+				continue
+			}
+			if info, statErr := os.Stat(filepath.Join(root, view.Providers[i].SecretFile)); statErr == nil {
+				updated := info.ModTime().UTC()
+				view.Providers[i].CredentialUpdatedAt = &updated
+			}
+		}
+	}
+	return EditableConfiguration{view, string(raw), m.digest, m.path != ""}, nil
+}
+
+// PreviewYAML parses a candidate configuration without publishing it, so the
+// transport layer can validate references before saving. Secret files must
+// already exist; the same rule Save enforces.
+func (m *Manager) PreviewYAML(raw []byte) (Config, error) {
+	if m == nil || m.path == "" {
+		return Config{}, errors.New("模型配置只读")
+	}
+	return ParseConfig(raw, filepath.Dir(m.path))
 }
 func (m *Manager) Save(raw []byte, expected string) (EditableConfiguration, error) {
 	if m == nil {

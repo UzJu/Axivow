@@ -1,0 +1,26 @@
+# Docker 构建上下文位于仓库根目录：排除本地产物、依赖与版本库元数据，
+# 否则数 GB 的 frontend/node_modules、.git 与发布制品会被整体发送。
+.git
+.gitignore
+.codegraph
+.superpowers
+.github
+**/node_modules
+**/dist
+**/.umi
+**/.umi-production
+**/.turbopack
+frontend/.turbopack
+out
+bin
+docs
+prototypes
+# 发布制品与运行时 secret 通过 compose 只读挂载，不参与镜像构建。
+configs/agent-releases
+configs/secrets
+deployments/docker/agent-releases
+deployments/docker/secrets
+*.exe
+perf-hotpath.test
+axivow-agent
+axivow-backend

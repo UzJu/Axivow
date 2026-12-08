@@ -19,6 +19,9 @@ const (
 	AgentTokenFile     = "agent_token"
 	InstallationIDFile = "installation.id"
 	OrganizationIDFile = "organization.id"
+	// EndpointIDFile 让守护进程在重启后仍能重算绑定 endpoint 的 v3 offer 载荷；
+	// 旧安装没有该文件时保持为空，v3 能力不会上报。
+	EndpointIDFile = "endpoint.id"
 )
 
 // Identity 是已注册设备的身份材料。
@@ -54,6 +57,33 @@ func EnsureInstallationID(dir string) (string, error) {
 	return id, nil
 }
 
+// EnsureEnrollmentID returns the stable device identity used for online
+// enrollment, creating a UUID when none exists. Reinstalls reuse the same
+// value so the Control Plane updates the existing endpoint instead of
+// creating a duplicate device. The file is preserved across identity backups.
+func EnsureEnrollmentID(dir string) (string, error) {
+	path := filepath.Join(dir, InstallationIDFile)
+	if data, err := os.ReadFile(path); err == nil {
+		if id := strings.TrimSpace(string(data)); id != "" {
+			return id, nil
+		}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	id := fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+	if err := writeFileAtomic(path, []byte(id), 0o600); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
 // StoreIdentity 将身份材料写入目录（0600 权限，目录 0700）。写入令牌后会清理
 // 旧版 CA/mTLS 时代残留的客户端证书、私钥和 CA 文件。
 func StoreIdentity(dir string, id Identity) error {
@@ -73,6 +103,11 @@ func StoreIdentity(dir string, id Identity) error {
 	}
 	if id.OrganizationID != "" {
 		if err := writeFileAtomic(filepath.Join(dir, OrganizationIDFile), []byte(id.OrganizationID), 0o600); err != nil {
+			return err
+		}
+	}
+	if id.EndpointID != "" {
+		if err := writeFileAtomic(filepath.Join(dir, EndpointIDFile), []byte(id.EndpointID), 0o600); err != nil {
 			return err
 		}
 	}
@@ -104,6 +139,9 @@ func LoadIdentity(dir string) (Identity, error) {
 	}
 	if orgData, err := os.ReadFile(filepath.Join(dir, OrganizationIDFile)); err == nil {
 		id.OrganizationID = strings.TrimSpace(string(orgData))
+	}
+	if endpointData, err := os.ReadFile(filepath.Join(dir, EndpointIDFile)); err == nil {
+		id.EndpointID = strings.TrimSpace(string(endpointData))
 	}
 	if id.InstallationID == "" {
 		return Identity{}, errors.New("installation.id 为空")

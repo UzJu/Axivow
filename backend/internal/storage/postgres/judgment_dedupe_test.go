@@ -11,6 +11,8 @@ import (
 // S7（集成）：执行前阶段只有一个任务；乱序入口只推进既有任务；结果阶段独立。
 // 需要本地测试库 axivow_test，缺失时跳过。
 
+const judgmentDedupeTestOrg = "00000000-0000-4000-8000-0000000000c3"
+
 func enqueueInTx(t *testing.T, store *Store, orgID string, event runtime.Event, sessionID string) {
 	t.Helper()
 	tx, err := store.pool.Begin(context.Background())
@@ -27,7 +29,7 @@ func enqueueInTx(t *testing.T, store *Store, orgID string, event runtime.Event, 
 }
 
 func jobRows(t *testing.T, store *Store, orgID string) []struct {
-	eventID  string
+	eventID   string
 	actionKey *string
 	available time.Time
 } {
@@ -40,13 +42,13 @@ WHERE organization_id = $1 ORDER BY created_at, event_id`, orgID)
 	}
 	defer rows.Close()
 	var out []struct {
-		eventID  string
+		eventID   string
 		actionKey *string
 		available time.Time
 	}
 	for rows.Next() {
 		var row struct {
-			eventID  string
+			eventID   string
 			actionKey *string
 			available time.Time
 		}
@@ -61,7 +63,7 @@ WHERE organization_id = $1 ORDER BY created_at, event_id`, orgID)
 func TestContinuousJudgmentPrePhaseDedupe(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	bootstrapOrg(ctx, t, store, toolGrantTestOrg, "org-judgment-dedupe", "admin")
+	bootstrapOrg(ctx, t, store, judgmentDedupeTestOrg, "org-judgment-dedupe", "admin")
 	sessionID := "runtime-session-1"
 
 	pre := harnessPreEvent("e-pre", "tools/pre-execute", "run-1", "call-1", `{"tool_name":"bash"}`)
@@ -69,8 +71,8 @@ func TestContinuousJudgmentPrePhaseDedupe(t *testing.T) {
 	result := harnessPreEvent("e-result", "tool/result", "run-1", "call-1", `{"tool_result":"ok"}`)
 
 	// call 先到：延迟入队。
-	enqueueInTx(t, store, toolGrantTestOrg, call, sessionID)
-	rows := jobRows(t, store, toolGrantTestOrg)
+	enqueueInTx(t, store, judgmentDedupeTestOrg, call, sessionID)
+	rows := jobRows(t, store, judgmentDedupeTestOrg)
 	if len(rows) != 1 || rows[0].actionKey == nil {
 		t.Fatalf("call 应先产生一个带阶段键的任务: %#v", rows)
 	}
@@ -79,8 +81,8 @@ func TestContinuousJudgmentPrePhaseDedupe(t *testing.T) {
 	}
 
 	// 前置事件随后到达：复用同一任务并提前调度，不新建第二份。
-	enqueueInTx(t, store, toolGrantTestOrg, pre, sessionID)
-	rows = jobRows(t, store, toolGrantTestOrg)
+	enqueueInTx(t, store, judgmentDedupeTestOrg, pre, sessionID)
+	rows = jobRows(t, store, judgmentDedupeTestOrg)
 	if len(rows) != 1 {
 		t.Fatalf("乱序前置事件不得创建第二个任务: %#v", rows)
 	}
@@ -92,15 +94,15 @@ func TestContinuousJudgmentPrePhaseDedupe(t *testing.T) {
 	}
 
 	// 结果阶段独立入队。
-	enqueueInTx(t, store, toolGrantTestOrg, result, sessionID)
-	rows = jobRows(t, store, toolGrantTestOrg)
+	enqueueInTx(t, store, judgmentDedupeTestOrg, result, sessionID)
+	rows = jobRows(t, store, judgmentDedupeTestOrg)
 	if len(rows) != 2 {
 		t.Fatalf("结果阶段应是独立任务: %#v", rows)
 	}
 
 	// 相同事件重投递不新增任务。
-	enqueueInTx(t, store, toolGrantTestOrg, pre, sessionID)
-	if rows = jobRows(t, store, toolGrantTestOrg); len(rows) != 2 {
+	enqueueInTx(t, store, judgmentDedupeTestOrg, pre, sessionID)
+	if rows = jobRows(t, store, judgmentDedupeTestOrg); len(rows) != 2 {
 		t.Fatalf("重投递不得新增任务: %#v", rows)
 	}
 }
@@ -108,15 +110,15 @@ func TestContinuousJudgmentPrePhaseDedupe(t *testing.T) {
 func TestContinuousJudgmentIdentityMissingDoesNotMerge(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	bootstrapOrg(ctx, t, store, toolGrantTestOrg, "org-judgment-noid", "admin")
+	bootstrapOrg(ctx, t, store, judgmentDedupeTestOrg, "org-judgment-noid", "admin")
 	sessionID := "runtime-session-2"
 
 	// 缺少 run id：不产生阶段键，回到 event id 幂等；此时不承诺去重。
 	first := harnessPreEvent("e-a", "tool/call", "", "call-1", `{}`)
 	second := harnessPreEvent("e-b", "tools/pre-execute", "", "call-1", `{}`)
-	enqueueInTx(t, store, toolGrantTestOrg, first, sessionID)
-	enqueueInTx(t, store, toolGrantTestOrg, second, sessionID)
-	rows := jobRows(t, store, toolGrantTestOrg)
+	enqueueInTx(t, store, judgmentDedupeTestOrg, first, sessionID)
+	enqueueInTx(t, store, judgmentDedupeTestOrg, second, sessionID)
+	rows := jobRows(t, store, judgmentDedupeTestOrg)
 	if len(rows) != 2 {
 		t.Fatalf("身份缺失时应退化为 event id 幂等（两条事件两条任务）: %#v", rows)
 	}

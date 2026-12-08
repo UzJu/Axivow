@@ -179,6 +179,27 @@ func InstallMods(claudeDir string, bridge ModsBridge, target ModsTarget) (string
 		return "", err
 	}
 
+	manifest, err := renderModsManifest()
+	if err != nil {
+		return "", err
+	}
+	bridgeJS, err := renderBridgeJS(bridge)
+	if err != nil {
+		return "", err
+	}
+	files := []modsFile{
+		{name: filepath.Join(".claude-plugin", "plugin.json"), data: manifest},
+		{name: filepath.Join("hooks", "hooks.json"), data: []byte(modsasset.HooksJSON)},
+		{name: filepath.Join("hooks", "register.js"), data: []byte(modsasset.RegisterJS)},
+		{name: filepath.Join("hooks", "bridge.js"), data: []byte(bridgeJS)},
+	}
+	// The per-user helper re-runs installation on every ensure interval. Claude
+	// Code reloads a Mods plugin whenever its files change, so replacing an
+	// identical plugin tree spams the user's session with reload notices.
+	if modsFilesUnchanged(finalDir, files) {
+		return finalDir, nil
+	}
+
 	skillsDir := filepath.Dir(finalDir)
 	if err := os.MkdirAll(skillsDir, 0o700); err != nil {
 		return "", fmt.Errorf("创建 Claude Code skills 目录 %s: %w", skillsDir, err)
@@ -194,33 +215,14 @@ func InstallMods(claudeDir string, bridge ModsBridge, target ModsTarget) (string
 		}
 	}()
 
-	manifestDir := filepath.Join(tmpDir, ".claude-plugin")
-	hooksDir := filepath.Join(tmpDir, "hooks")
-	for _, dir := range []string{manifestDir, hooksDir} {
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			return "", fmt.Errorf("创建 Mods 插件目录 %s: %w", dir, err)
+	for _, dir := range []string{".claude-plugin", "hooks"} {
+		path := filepath.Join(tmpDir, dir)
+		if err := os.Mkdir(path, 0o700); err != nil {
+			return "", fmt.Errorf("创建 Mods 插件目录 %s: %w", path, err)
 		}
 	}
-
-	manifest, err := renderModsManifest()
-	if err != nil {
-		return "", err
-	}
-	bridgeJS, err := renderBridgeJS(bridge)
-	if err != nil {
-		return "", err
-	}
-	files := []struct {
-		name string
-		data []byte
-	}{
-		{filepath.Join(manifestDir, "plugin.json"), manifest},
-		{filepath.Join(hooksDir, "hooks.json"), []byte(modsasset.HooksJSON)},
-		{filepath.Join(hooksDir, "register.js"), []byte(modsasset.RegisterJS)},
-		{filepath.Join(hooksDir, "bridge.js"), []byte(bridgeJS)},
-	}
 	for _, file := range files {
-		if err := writeFile0600(file.name, file.data); err != nil {
+		if err := writeFile0600(filepath.Join(tmpDir, file.name), file.data); err != nil {
 			return "", err
 		}
 	}
@@ -400,6 +402,25 @@ func renderBridgeJS(bridge ModsBridge) (string, error) {
 		values = append(values, string(encoded))
 	}
 	return fmt.Sprintf(modsBridgeJS, values[0], values[1], values[2]), nil
+}
+
+// modsFile is one managed file of the installed Mods plugin, keyed by its path
+// relative to the plugin directory.
+type modsFile struct {
+	name string
+	data []byte
+}
+
+// modsFilesUnchanged reports whether every managed file already exists with the
+// exact desired content, so installation can skip replacing an identical tree.
+func modsFilesUnchanged(dir string, files []modsFile) bool {
+	for _, file := range files {
+		current, err := os.ReadFile(filepath.Join(dir, file.name))
+		if err != nil || !bytes.Equal(current, file.data) {
+			return false
+		}
+	}
+	return true
 }
 
 func writeFile0600(path string, data []byte) error {

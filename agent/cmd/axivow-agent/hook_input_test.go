@@ -35,10 +35,10 @@ func TestClientBudgetMSMapsProducts(t *testing.T) {
 		"unknown-product": 2000,
 	}
 	for product, want := range cases {
-		if got := clientBudgetMS(cfg, product); got != want {
+		if got := clientBudgetMS(cfg, product, runtime.PolicyBundle{}); got != want {
 			t.Errorf("clientBudgetMS(%q) = %d，期望 %d", product, got, want)
 		}
-		if got := hookBudget(cfg, product); got.WaitMS >= want {
+		if got := hookBudget(cfg, product, runtime.PolicyBundle{}); got.WaitMS >= want {
 			t.Errorf("%q WaitMS=%d 必须小于客户端预算 %d", product, got.WaitMS, want)
 		}
 	}

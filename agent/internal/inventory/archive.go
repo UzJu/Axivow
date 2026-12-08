@@ -36,7 +36,7 @@ type ManifestEntry struct {
 }
 
 // SkillArchive 是生成的确定性归档。Manifest 为 JSON 编码的文件清单，
-// 供本地调用者使用，后端从上传的归档重建清单。
+// 由 Backend 从归档重建，不随上传请求头发送。
 type SkillArchive struct {
 	Archive  []byte `json:"-"`
 	SHA256   string `json:"sha256"`

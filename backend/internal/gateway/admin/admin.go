@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -77,6 +78,7 @@ type Store struct {
 	traces          TraceStore
 	content         ContentStore
 	requestLogs     RequestLogStore
+	requestLogKeep  time.Duration
 	events          EventWriter
 	orgID           string
 	keysPending     bool
@@ -194,8 +196,11 @@ type TraceStore interface {
 	Write(ctx context.Context, t trace.Trace) error
 	Query(ctx context.Context, q trace.Query) (trace.Page, error)
 	Health(ctx context.Context, from time.Time) (persist.Health, error)
+	HealthFiltered(ctx context.Context, from time.Time, f persist.UsageFilter) (persist.Health, error)
 	Series(ctx context.Context, from time.Time) ([]persist.SeriesPoint, error)
+	SeriesFiltered(ctx context.Context, from time.Time, f persist.UsageFilter) ([]persist.SeriesPoint, error)
 	Models(ctx context.Context, from time.Time) ([]persist.ModelUsage, error)
+	ModelsFiltered(ctx context.Context, from time.Time, f persist.UsageFilter) ([]persist.ModelUsage, error)
 }
 
 // EventWriter persists gateway findings into runtime events.
@@ -225,6 +230,27 @@ type RequestLogStore interface {
 func (s *Store) SetRequestLogStore(r RequestLogStore) {
 	s.requestLogs = r
 	s.applyOrganization(r)
+}
+
+// DefaultRequestLogRetention is the request-log retention assumed when the
+// deployment does not configure one, matching gateway.request_log_retention_days.
+const DefaultRequestLogRetention = 7 * 24 * time.Hour
+
+// SetRequestLogRetention records how long sealed request logs are kept. The
+// request-log metadata endpoint uses it to tell an expired capture apart from
+// one that never succeeded.
+func (s *Store) SetRequestLogRetention(d time.Duration) {
+	if d <= 0 {
+		d = DefaultRequestLogRetention
+	}
+	s.requestLogKeep = d
+}
+
+func (s *Store) requestLogRetention() time.Duration {
+	if s.requestLogKeep <= 0 {
+		return DefaultRequestLogRetention
+	}
+	return s.requestLogKeep
 }
 
 // SetTraces enables the observability and usage views.
@@ -331,18 +357,45 @@ func (s *Store) SetPolicySource(fn func(context.Context) ([]dlp.Detector, []insp
 	s.policySrc = fn
 }
 
-// RefreshPolicy reloads detectors and rules from the platform policy source.
+// policyReload selects how a rule reload treats the unpublished-change flag.
+type policyReload int
+
+const (
+	// policyReloadQuiet applies the snapshot without touching the flag. Bundle
+	// publication clears the flag itself, so publish paths use this mode.
+	policyReloadQuiet policyReload = iota
+	// policyReloadOnChange marks unpublished changes only when the snapshot
+	// differs from the rules already loaded.
+	policyReloadOnChange
+	// policyReloadDrift marks unpublished changes when the loaded snapshot
+	// differs from the last persisted bundle, so a restart cannot hide a policy
+	// change the data plane has not loaded yet.
+	policyReloadDrift
+	// policyReloadForce always marks unpublished changes.
+	policyReloadForce
+)
+
+// RefreshPolicy reloads detectors and rules from the platform policy source and
+// always marks the configuration dirty.
 func (s *Store) RefreshPolicy(ctx context.Context) error {
-	return s.refreshPolicy(ctx, true)
+	return s.reloadPolicy(ctx, policyReloadForce)
 }
 
-// LoadPolicy hydrates rules at startup without claiming an unpublished change:
-// persisted and runtime configuration are expected to match after a restart.
+// SyncPolicy reloads detectors and rules after a platform policy publish and
+// marks the configuration dirty only when the gateway snapshot actually
+// changed, so the console can show the pending gateway publish.
+func (s *Store) SyncPolicy(ctx context.Context) error {
+	return s.reloadPolicy(ctx, policyReloadOnChange)
+}
+
+// LoadPolicy hydrates rules at startup. It marks the configuration dirty when
+// the current policy no longer matches the last persisted bundle, so a restart
+// cannot make a stale data-plane bundle look up to date.
 func (s *Store) LoadPolicy(ctx context.Context) error {
-	return s.refreshPolicy(ctx, false)
+	return s.reloadPolicy(ctx, policyReloadDrift)
 }
 
-func (s *Store) refreshPolicy(ctx context.Context, markDirty bool) error {
+func (s *Store) reloadPolicy(ctx context.Context, mode policyReload) error {
 	if s.policySrc == nil {
 		return nil
 	}
@@ -353,13 +406,55 @@ func (s *Store) refreshPolicy(ctx context.Context, markDirty bool) error {
 	if _, err := inspect.Compile(detectors, rules); err != nil {
 		return err
 	}
+	var persisted *policy.Bundle
+	if mode == policyReloadDrift {
+		persisted = s.latestPersistedBundle(ctx)
+	}
 	s.mu.Lock()
+	changed := !slices.Equal(s.detectors, detectors) || !slices.Equal(s.rules, rules)
 	s.detectors, s.rules = detectors, rules
-	if markDirty {
+	switch mode {
+	case policyReloadForce:
 		s.dirty = true
+	case policyReloadOnChange:
+		if changed {
+			s.dirty = true
+		}
+	case policyReloadDrift:
+		if policySnapshotDiffers(persisted, detectors, rules) {
+			s.dirty = true
+		}
 	}
 	s.mu.Unlock()
 	return nil
+}
+
+// policySnapshotDiffers reports whether the loaded policy snapshot differs from
+// the last signed bundle. A missing bundle is not drift: there is nothing the
+// data plane could have loaded.
+func policySnapshotDiffers(persisted *policy.Bundle, detectors []dlp.Detector, rules []inspect.Rule) bool {
+	if persisted == nil {
+		return false
+	}
+	return !slices.Equal(persisted.Detectors, detectors) || !slices.Equal(persisted.Rules, rules)
+}
+
+// latestPersistedBundle returns the last signed bundle, or nil when none is
+// stored or it cannot be read. A missing bundle is not drift: there is nothing
+// the data plane could have loaded.
+func (s *Store) latestPersistedBundle(ctx context.Context) *policy.Bundle {
+	if s.pg == nil {
+		return nil
+	}
+	rev, err := s.pg.LatestRevision(ctx)
+	if err != nil {
+		return nil
+	}
+	b, err := policy.Parse(rev.Raw)
+	if err != nil {
+		return nil
+	}
+	return b
 }
 
 // Config returns the current route/provider document.
@@ -659,11 +754,13 @@ const (
 	ActorNameHeader = "X-Axivow-Actor-Name"
 )
 
-// Audit actor kinds. Only ActorKindUser is accepted from the internal headers;
-// requests without headers (service-token endpoints, direct handler calls) keep
-// the system attribution.
+// Audit actor kinds. The Backend router sets the user kind for console
+// sessions and the api_key kind for authenticated OpenAPI keys; requests
+// without headers (service-token endpoints, direct handler calls) keep the
+// system attribution.
 const (
 	ActorKindUser   = "user"
+	ActorKindAPIKey = "api_key"
 	ActorKindSystem = "system"
 )
 

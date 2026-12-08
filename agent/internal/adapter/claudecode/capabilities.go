@@ -57,13 +57,20 @@ func SettingsPath(home string) string {
 // ClaudeInstanceID is a stable identifier for the Claude Code installation in
 // the given user home. It is intentionally not the Axivow installation ID: one
 // machine can host several Claude installs, and session correlation must not
-// merge them. Passing the current user's home preserves the existing ID.
+// merge them.
+//
+// The lookup must not use the calling process's PATH: the Settings Hook runs as
+// the user, while the Mods bridge is processed by the root/LocalSystem daemon.
+// Two processes resolving claude differently would compute different instance
+// IDs for the same native session, splitting one conversation into several
+// agent_sessions rows. Resolve within the home (and shared platform locations)
+// so every caller sees the same installation.
 func ClaudeInstanceID(home string) string {
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
 	key := home + "|"
-	if path, err := exec.LookPath("claude"); err == nil {
+	if path, err := ResolveBinary(home, nil); err == nil {
 		key += path
 	} else {
 		key += "claude"
@@ -126,8 +133,12 @@ func Capabilities(home string) []adapter.Capability {
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
-	version, versionReason := DetectVersion(home)
-	return capabilitiesFor(SettingsPath(home), version, versionReason, runtime.DetectSurface(), filepath.Join(home, ".axivow"))
+	installs := InstalledSurfaces(home)
+	if len(installs) == 0 {
+		version, versionReason := DetectVersion(home)
+		installs = []SurfaceInstall{{Surface: runtime.DetectSurface(), Version: version, VersionReason: versionReason}}
+	}
+	return capabilitiesForInstalls(SettingsPath(home), installs, filepath.Join(home, ".axivow"))
 }
 
 // capabilitiesFor is the settings-aware part of Capabilities. Installed Axivow

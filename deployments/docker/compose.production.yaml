@@ -1,0 +1,53 @@
+# 生产加固覆盖（可选）：叠加在 compose.yaml 之上使用。
+#
+#   docker compose -p axivow \
+#     -f deployments/docker/compose.yaml \
+#     -f deployments/docker/compose.production.yaml up -d
+#
+# 本文件只调整容器运行边界与日志轮转，不改变端口、卷、网络和 Axivow 配置。
+# TLS 终止、session.cookies_secure、镜像 digest 锁定与备份/升级流程仍按
+# docs/architecture/deployment.md 与 deployments/docker/README.md 执行。
+services:
+  api:
+    restart: always
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  worker:
+    restart: always
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  web:
+    restart: always
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  # PostgreSQL 入口需要用 gosu 从 root 切换到 postgres，不能启用
+  # no-new-privileges；这里只收敛重启策略与日志轮转。
+  postgres:
+    restart: always
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"

@@ -100,17 +100,17 @@
   background: var(--ant-color-text-quaternary, #b6bdc7);
 }
 .metaRunning .metaDot {
-  background: #2e90fa;
+  background: var(--ant-color-info, #2e90fa);
   animation: pulse 1.8s ease-in-out infinite;
 }
 .metaRunning {
-  color: #175cd3;
+  color: var(--ant-color-info-text, #175cd3);
 }
 .metaWarning .metaDot {
-  background: #f79009;
+  background: var(--ant-color-warning, #f79009);
 }
 .metaWarning {
-  color: #b54708;
+  color: var(--ant-color-warning-text, #b54708);
 }
 .panelTools {
   display: flex;
@@ -326,7 +326,7 @@
   background: rgba(105, 65, 198, 0.09);
 }
 .chipSandbox {
-  color: #b54708;
+  color: var(--ant-color-warning-text, #b54708);
   background: rgba(247, 144, 9, 0.12);
 }
 
@@ -352,17 +352,17 @@
   background: var(--ant-color-text-quaternary, #b6bdc7);
 }
 .stateRunning .stateDot {
-  background: #2e90fa;
+  background: var(--ant-color-info, #2e90fa);
   animation: pulse 1.6s ease-in-out infinite;
 }
 .stateSuccess .stateDot {
-  background: #12b76a;
+  background: var(--ant-color-success, #12b76a);
 }
 .stateWarning .stateDot {
-  background: #f79009;
+  background: var(--ant-color-warning, #f79009);
 }
 .stateError .stateDot {
-  background: #f04438;
+  background: var(--ant-color-error, #f04438);
 }
 .stateMuted {
   color: var(--ant-color-text-tertiary, #8a939e);
@@ -426,12 +426,12 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: #027a48;
+  color: var(--ant-color-success-text, #027a48);
   font-size: 14px;
   white-space: nowrap;
 }
 .riskIncomplete {
-  color: #b54708;
+  color: var(--ant-color-warning-text, #b54708);
 }
 .riskPending {
   color: var(--ant-color-text-tertiary, #8a939e);

@@ -10,46 +10,36 @@ import (
 
 // UpsertCampaignForFinding correlates the same family/entity across sessions
 // in a 24h window. A single-session finding is not a campaign.
+//
+// One grouped scan returns both the session list (ordered by each session's
+// most recent last_seen, matching the previous row-order dedupe) and the
+// finding count, so correlating a finding no longer runs two overlapping
+// aggregates over the same findings.
 func (s *Store) UpsertCampaignForFinding(ctx context.Context, orgID string, finding detection.Finding) error {
 	since := finding.LastSeen.Add(-24 * time.Hour)
 	if finding.LastSeen.IsZero() {
 		since = time.Now().UTC().Add(-24 * time.Hour)
 	}
-	rows, err := s.pool.Query(ctx, `
-SELECT session_id::text FROM runtime_detection_findings
-WHERE organization_id = $1 AND family = $2 AND dedup_key = $3
-  AND last_seen >= $4 AND verdict IN ('malicious','suspicious')
-ORDER BY last_seen DESC`, orgID, string(finding.Family), finding.DedupKey, since)
-	if err != nil {
+	var findingCount int
+	var rawSessions []byte
+	if err := s.pool.QueryRow(ctx, `
+SELECT COALESCE(sum(n), 0)::int,
+       COALESCE(jsonb_agg(session_id::text ORDER BY last_seen DESC), '[]'::jsonb)
+FROM (
+  SELECT session_id, count(*) AS n, max(last_seen) AS last_seen
+  FROM runtime_detection_findings
+  WHERE organization_id = $1 AND family = $2 AND dedup_key = $3
+    AND last_seen >= $4 AND verdict IN ('malicious','suspicious')
+  GROUP BY session_id
+) per_session`, orgID, string(finding.Family), finding.DedupKey, since).Scan(&findingCount, &rawSessions); err != nil {
 		return err
 	}
-	seen := map[string]bool{}
-	sessions := []string{}
-	for rows.Next() {
-		var sessionID string
-		if err := rows.Scan(&sessionID); err != nil {
-			rows.Close()
-			return err
-		}
-		if !seen[sessionID] {
-			seen[sessionID] = true
-			sessions = append(sessions, sessionID)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	var sessions []string
+	if err := json.Unmarshal(rawSessions, &sessions); err != nil {
 		return err
 	}
 	if len(sessions) < 2 {
 		return nil
-	}
-	var findingCount int
-	if err := s.pool.QueryRow(ctx, `
-SELECT COUNT(*) FROM runtime_detection_findings
-WHERE organization_id = $1 AND family = $2 AND dedup_key = $3
-  AND last_seen >= $4 AND verdict IN ('malicious','suspicious')`,
-		orgID, string(finding.Family), finding.DedupKey, since).Scan(&findingCount); err != nil {
-		return err
 	}
 	raw, err := json.Marshal(sessions)
 	if err != nil {

@@ -97,7 +97,6 @@ export type AuditLedgerEntry = {
   request_id?: string;
   trace_id?: string;
   command_id?: string;
-  approval_id?: string;
   payload?: Record<string, unknown>;
   redaction_version?: string;
   chain_id?: string;
@@ -127,7 +126,6 @@ export type AuditLedgerQuery = {
   target_id?: string;
   request_id?: string;
   command_id?: string;
-  approval_id?: string;
   chain_id?: string;
   outcome?: AuditLedgerOutcome | string;
   since?: string;
@@ -162,7 +160,6 @@ export type AuditExportRequest = {
   target_id?: string;
   request_id?: string;
   command_id?: string;
-  approval_id?: string;
   outcome?: AuditLedgerOutcome | string;
 };
 

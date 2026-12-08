@@ -1,7 +1,7 @@
 // Package codex 是 OpenAI Codex 的产品 adapter。它负责只读资产发现、能力报告，
-// 以及在 $CODEX_HOME/hooks.json 中增量安装/卸载带 `--managed-by axivow` 标记的
-// command hook（不写入 trusted_hash，也不改写用户条目）。不读取
-// auth.json/sessions/history。
+// 以及在 $CODEX_HOME/hooks.json（用户级）或 /etc/codex/hooks.json（系统托管）
+// 中增量安装/卸载带 `--managed-by axivow` 标记的 command hook（不写入
+// trusted_hash，也不改写用户条目）。不读取 auth.json/sessions/history。
 package codex
 
 import (
@@ -30,6 +30,12 @@ const (
 	adapterVersion = "0.1.0"
 	versionTimeout = 3 * time.Second
 	versionMaxLen  = 64
+
+	// ScopeUser 安装用户级 $CODEX_HOME/hooks.json，需要用户在 TUI 中信任一次。
+	ScopeUser = "user"
+	// ScopeSystem 由 root 机器服务安装 /etc/codex/hooks.json，Codex 视为
+	// managed，无需用户信任。两种 scope 互斥，避免每个事件执行两次。
+	ScopeSystem = "system"
 )
 
 // versionPattern extracts a semver-ish version from `codex --version`.
@@ -140,6 +146,15 @@ func DetectVersion(home string) (string, string) {
 		return "", "codex --version 输出为空"
 	}
 	return "", "codex --version 输出中没有版本号"
+}
+
+// BinaryAvailable reports whether the Codex CLI resolves for this user home
+// without executing it. The helper's periodic ensure uses it as a cheap
+// pre-install check so a matching hooks.json does not require spawning
+// `codex --version` on every cycle.
+func BinaryAvailable(home string) bool {
+	path, _ := resolveCodexBinary(home)
+	return path != ""
 }
 
 // resolveCodexBinary mirrors discovery's per-home resolution so a machine

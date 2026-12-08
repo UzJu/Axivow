@@ -35,16 +35,34 @@ const judgmentsApi = vi.hoisted(() => ({
   listSessionJudgments: vi.fn(),
 }));
 
-vi.mock('@umijs/max', () => ({
-  useModel: () => ({
-    initialState: { currentUser: { permissions: state.permissions } },
-  }),
-  useParams: () => ({ id: state.sessionId }),
-  Link: ({ to, children }: { to: string; children: React.ReactNode }) => (
-    <a href={to}>{children}</a>
-  ),
-  request: http.request,
-}));
+vi.mock('@umijs/max', () => {
+  const formatMessage = (
+    descriptor: { id: string; defaultMessage?: string },
+    values?: Record<string, string | number>,
+  ) => {
+    let text = descriptor.defaultMessage ?? descriptor.id;
+    if (values) {
+      for (const [key, value] of Object.entries(values)) {
+        text = text.replaceAll(`{${key}}`, String(value));
+      }
+    }
+    return text;
+  };
+  const intl = { formatMessage };
+  return {
+    useModel: () => ({
+      initialState: { currentUser: { permissions: state.permissions } },
+    }),
+    useParams: () => ({ id: state.sessionId }),
+    Link: ({ to, children }: { to: string; children: React.ReactNode }) => (
+      <a href={to}>{children}</a>
+    ),
+    useIntl: () => intl,
+    getIntl: () => intl,
+    getLocale: () => 'zh-CN',
+    request: http.request,
+  };
+});
 
 vi.mock('@/services/axivow/runtime', () => ({
   getSessionEvent: runtimeApi.getSessionEvent,
@@ -348,9 +366,7 @@ describe('SessionMemoryCard', () => {
     await expect
       .element(page.getByText(/结论需回查引用事件和策略执行结果/))
       .toBeVisible();
-    await expect
-      .element(page.getByText('摘要版本历史（1）'))
-      .toBeVisible();
+    await expect.element(page.getByText('摘要版本历史（1）')).toBeVisible();
     expect(http.request).toHaveBeenCalledTimes(2);
   });
 

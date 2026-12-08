@@ -49,7 +49,7 @@ func (f *fakeFastStore) CompleteFastStage(_ context.Context, _ assessment.Run, f
 
 type failEvaluator struct{ t *testing.T }
 
-func (f failEvaluator) Evaluate(context.Context, string, string, []byte) (sandbox.Observation, error) {
+func (f failEvaluator) Evaluate(context.Context, string, string, string, int, []byte) (sandbox.Observation, error) {
 	f.t.Fatal("快速阶段不得调用 Runner")
 	return sandbox.Observation{}, nil
 }

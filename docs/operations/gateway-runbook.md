@@ -2,24 +2,37 @@
 
 ## 启动
 
-1. 准备 `/etc/axivow/gateway.yaml`（参考 `configs/gateway.yaml`）。
-2. 将控制面令牌、Bundle 公钥、KEK、Key HMAC secret 放入 `/etc/axivow/secrets`，权限 0600。Docker Compose（`compose.gateway.yaml`）默认把仓库根目录的 `configs/secrets` 只读挂载到该路径；TLS 证书目录需按文件内注释挂载 `configs/tls`。
+1. 准备 `/etc/axivow/gateway.yaml`（独立/生产部署参考 `configs/gateway.yaml`；Compose 组合使用仓库内的 `deployments/docker/gateway.yaml`，已把 `controlPlane.baseURL` 指向 Compose 网络内的 `http://api:8080`）。
+2. 将控制面令牌、Bundle 公钥、Key HMAC secret 放入 `/etc/axivow/secrets`，权限 0600。Docker Compose（`compose.gateway.yaml`）把 `deployments/docker/secrets` 只读挂载到该路径，与 api 共用同一份文件：
+   - `gateway-control-token`：与 Backend `gateway.token_file`（Compose 的 `deployments/docker/backend.yaml`）指向的文件内容一致；缺失时 Backend 禁用 Bundle 端点，网关无法获得路由与策略。
+   - `bundle.pub`：Backend `policy_signing.key_file` 对应的公钥，导出命令见下文“控制面接入”。
+   - `policy-signing-key.pem`：同时作为网关 `secrets.keyHMACFile`，必须与 Backend `policy_signing.key_file` 是同一份文件。
+   - 可选 `gateway-kek`（32 字节，0600）：只在 Backend 的 `gateway.kek_file` 使用；网关数据面不持有 KEK，`gateway.yaml` 不配置 `secrets.kekFile`。
+   - TLS 证书与私钥不在默认组合中；本地 Compose 监听明文 HTTP 8443，生产必须由外部 TLS 终止，或取消注释 `gateway.yaml` 的 `listen.tls` 并只读挂载证书目录 `./tls`。
    - `secrets.keyHMACFile` 是必填项。为空、文件不可读、权限宽于 0600（非 Windows），或文件为 PEM ed25519 私钥但其公钥与 `controlPlane.bundlePublicKeyFile` 不一致时，网关启动直接失败，不会以“无虚拟 Key 校验”的状态运行。
    - HMAC 校验必须使用与 Backend `policy_signing.key_file` 完全相同的字节（Backend 从该文件派生虚拟 Key 的哈希），因此推荐直接挂载同一个 PEM 文件。
-3. 启动：
+3. 启动（叠加在 Control Plane 上；`gateway` 服务声明了 profile，需显式启用）：
 
 ```bash
-docker compose -f deployments/docker/compose.yaml -f deployments/docker/compose.gateway.yaml --profile gateway up -d gateway
+docker compose -p axivow -f deployments/docker/compose.yaml -f deployments/docker/compose.gateway.yaml --profile gateway up -d gateway
 ```
 
 ## 健康检查与冒烟
 
-基础探针：
+基础探针（独立/生产 TLS 部署）：
 
 ```bash
 curl -fsS https://gateway.local:8443/livez
 curl -fsS https://gateway.local:8443/readyz
 curl -fsS https://gateway.local:8443/metrics | head
+```
+
+本地 Compose 默认不启用网关 TLS（8443 明文，仅本机/受控内网），探针改用 HTTP：
+
+```bash
+curl -fsS http://127.0.0.1:8443/livez
+curl -fsS http://127.0.0.1:8443/readyz
+curl -fsS http://127.0.0.1:8443/metrics | head
 ```
 
 `/readyz` 返回 503 表示 Bundle 未加载或已超过 `expiresAt + controlPlane.maxStaleness`（默认宽限 10 分钟）；先检查控制面与 `/var/lib/axivow/gateway/bundle.lkg`。`/readyz` 与请求路径使用同一过期边界，避免“探针说就绪但请求被拒”的不一致。
@@ -37,6 +50,9 @@ API_KEY_FILE=/etc/axivow/secrets/gateway-smoke-key \
 
 # 本地自签证书
 BASE_URL=https://127.0.0.1:8443 INSECURE=1 scripts/gateway/smoke.sh
+
+# 本地 Compose（网关明文 HTTP）
+BASE_URL=http://127.0.0.1:8443 scripts/gateway/smoke.sh
 ```
 
 - 脚本依次检查 `/livez`、`/readyz`；两者非 200 时退出非零并给出排查提示。
@@ -152,10 +168,11 @@ BENCHTIME=100ms scripts/ci/gateway-bench.sh
 
 ## 控制面不可用与失败关闭
 
-网关继续使用 last-known-good。检查：
+网关继续使用 last-known-good。检查网关进程日志（网关以 JSON 写标准输出，没有独立的
+日志文件配置；Compose 部署用下面的命令，systemd/前台运行时直接看进程输出）：
 
 ```bash
-tail -100 /var/log/axivow-gateway.log
+docker compose -p axivow -f deployments/docker/compose.yaml -f deployments/docker/compose.gateway.yaml logs --tail=100 gateway
 ```
 
 失败语义（默认 `failureMode.request: closed`）：
@@ -196,9 +213,9 @@ tail -100 /var/log/axivow-gateway.log
 
 ```bash
 # 被拒绝的请求（需审计入库）
-grep -E "rejected_content_type|rejected_large_body|no_protocol_match|parse_failed|read_body_failed|redact_failed" /var/log/axivow-gateway.log
+docker compose -p axivow -f deployments/docker/compose.yaml -f deployments/docker/compose.gateway.yaml logs gateway | grep -E "rejected_content_type|rejected_large_body|no_protocol_match|parse_failed|read_body_failed|redact_failed"
 # 不可检查的响应
-grep "response_not_inspectable" /var/log/axivow-gateway.log
+docker compose -p axivow -f deployments/docker/compose.yaml -f deployments/docker/compose.gateway.yaml logs gateway | grep "response_not_inspectable"
 ```
 
 覆盖缺口（`gateway.response_content_type_unscanned`、`gateway.responses_stream_unscanned`）不写应用日志，而是随 trace findings 入库；排查时查 `gateway_traces` 的 findings 或 response 事件的 `categories`，并结合 `request_coverage` span 判断请求侧覆盖状态，不能仅凭日志缺失推断“已检查”。
@@ -241,16 +258,17 @@ grep "response_not_inspectable" /var/log/axivow-gateway.log
 
 ## 控制面接入
 
-1. Backend `configs/backend.yaml` 配置 `gateway.token_file`，写入一个高熵随机串（0600）；未配置或文件缺失时 `/api/v1/gateway/bundles` 禁用。
-2. 网关 `controlPlane.tokenFile` 指向内容相同的 Secret 文件；`controlPlane.baseURL` 指向 Backend。
-3. 网关 `controlPlane.bundlePublicKeyFile` 使用 Backend `policy_signing.key_file` 对应的公钥（与 Agent 策略公钥是同一把），导出方式：
+1. Backend 配置 `gateway.token_file`（Compose 为 `deployments/docker/backend.yaml`，独立部署为 `configs/backend.yaml`），写入一个高熵随机串（0600）；未配置或文件缺失时 `/api/v1/gateway/bundles` 禁用。
+2. 网关 `controlPlane.tokenFile` 指向内容相同的 Secret 文件；`controlPlane.baseURL` 指向 Backend（Compose 内为 `http://api:8080`）。
+3. 网关 `controlPlane.bundlePublicKeyFile` 使用 Backend `policy_signing.key_file` 对应的公钥（与 Agent 策略公钥是同一把），导出方式（Compose 默认写到 `deployments/docker/secrets/bundle.pub`）：
 
 ```bash
-openssl pkey -in configs/secrets/policy-signing-key.pem -pubout -out /etc/axivow/secrets/bundle.pub
+openssl pkey -in deployments/docker/secrets/policy-signing-key.pem -pubout \
+  -out deployments/docker/secrets/bundle.pub
 ```
 
 4. `secrets.keyHMACFile` 必须指向与 Backend `policy_signing.key_file` 内容相同的文件（同一份密钥材料用于虚拟 Key 的 HMAC 校验）；不一致会导致所有虚拟 Key 校验失败。网关启动时校验该文件可读、权限 0600、非空，并在为 PEM ed25519 私钥时校对其公钥与 `bundlePublicKeyFile` 一致；任一项不满足即启动失败。
-5. 在控制台发布策略后，网关在 `pollInterval` 内拉取 `/api/v1/gateway/bundles`；响应带 `ETag` 与 `X-Axivow-Signature`，网关校验签名后才应用。
+5. 修改并发布敏感信息防护策略后，Backend 只刷新网关规则快照并把控制台标记为「有未发布变更」；网关仍使用上一版签名 Bundle。必须在「AI Gateway → 模型与路由」发布一次，网关才会在 `pollInterval` 内拉取 `/api/v1/gateway/bundles`；响应带 `ETag` 与 `X-Axivow-Signature`，网关校验签名后才应用。Key 创建/禁用触发的自动发布同样会先刷新策略快照再签名。
 
 ### 服务令牌 scope
 
@@ -402,7 +420,7 @@ bash test/integration/gateway_retention_test.sh
 test/integration/gateway_retention_test.sh
 ```
 
-- 默认通过 Docker 容器 `axivow-postgres` 的容器内 `psql` 连接 `axivow_test`，宿主机无需安装 psql；可用 `GW_RETENTION_PG_CONTAINER`、`GW_RETENTION_PG_DB`、`GW_RETENTION_PG_USER`、`GW_RETENTION_SCHEMA` 覆盖。每次运行重建 schema，默认结束后清理；`GW_RETENTION_KEEP=1` 保留现场以便排查。
+- 默认通过 Docker 容器 `axivow-postgres` 的容器内 `psql` 连接 `axivow_test`，宿主机无需安装 psql；可用 `GW_RETENTION_PG_CONTAINER`、`GW_RETENTION_PG_DB`、`GW_RETENTION_PG_USER`、`GW_RETENTION_SCHEMA` 覆盖。`make deploy-local` 以 `-p axivow` 启动的 Compose 容器名为 `axivow-postgres`，无需额外设置 `GW_RETENTION_PG_CONTAINER`。每次运行重建 schema，默认结束后清理；`GW_RETENTION_KEEP=1` 保留现场以便排查。
 - 覆盖项：`gateway_create_trace_partition(day)` 重复调用幂等（同名分区仍只有 1 个）；跨两天写入按 `tableoid` 落到对应 `gateway_traces_YYYYMMDD`；未建分区的日期落入 `gateway_traces_default`；`gateway_trace_content` 无日分区时落入默认分区；`DROP TABLE gateway_traces_YYYYMMDD` 后过期数据消失、当日与默认分区数据仍在。
 - 2026-11-04 本机执行结果：14 项检查全部 PASS（过期日 2026-11-03、当日 2026-11-04），重复运行结果一致；固化成失败场景（同一天同时作为过期/当日）按预期输出 FAIL 且退出码为 1。
 - 该脚本只验证分区/保留期 SQL 语义，不验证 Backend 是否按计划触发。截至 2026-11-04，`backend/internal/jobs` 的 retention worker 中没有 `gateway_create_trace_partition` 或 Gateway 分区清理逻辑；上线前需由外部计划任务或后续实现补齐，并在测试 VM 上演练。

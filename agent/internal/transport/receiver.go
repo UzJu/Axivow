@@ -47,9 +47,9 @@ func (c *Client) recvLoop(ctx context.Context, sr *streamRun) error {
 		}
 		switch body := msg.GetBody().(type) {
 		case *agentv1.BackendMessage_Ack:
-			// ACK 契约归 W1：handleAck 钳制 max-seq 并维护 spool 游标；
+			// ACK 契约：计算安全游标，遇到首个 rejected/缺失事件即停止；
 			// recvLoop 不直接操作 spool。之后发一次 wake，让 flush 立即重试。
-			c.handleAck(body.Ack.GetAcknowledgedThroughSequence())
+			c.handleAck(body.Ack)
 			c.signal()
 		case *agentv1.BackendMessage_Policy:
 			c.dispatchPolicy(body.Policy)
@@ -168,37 +168,28 @@ func (c *Client) commandWorker(ctx context.Context) {
 	}
 }
 
-// dispatchUpgrade enqueues an offer single-flight. An offer arriving while one
-// is executing (busy flag) or queued is rejected immediately instead of queued,
-// so the same release is never applied twice concurrently.
+// dispatchUpgrade enqueues an offer single-flight. A duplicate offer arriving
+// while one is executing or queued is ignored (counted + logged), never answered
+// with OUTCOME_FAILED: the in-flight upgrade's own result is authoritative, and
+// a late FAILED frame for a duplicate would overwrite the real outcome.
 func (c *Client) dispatchUpgrade(offer *agentv1.UpgradeOffer) {
 	if offer == nil {
 		return
 	}
 	if !c.upgradeBusy.CompareAndSwap(false, true) {
-		c.rejectUpgrade(offer, "已有升级任务在执行")
+		c.stats.upgradeDeduped.Add(1)
+		c.log().Info("忽略重复升级 offer：已有升级任务在执行",
+			"job_id", offer.JobId, "version", offer.Version)
 		return
 	}
 	select {
 	case c.upgradeQ <- offer:
 	default:
+		// 理论上 CAS 后队列必空；保留防御路径，同样不产生终态 FAILED。
 		c.upgradeBusy.Store(false)
-		c.rejectUpgrade(offer, "已有升级任务在执行")
-	}
-}
-
-func (c *Client) rejectUpgrade(offer *agentv1.UpgradeOffer, reason string) {
-	c.stats.upgradeRejected.Add(1)
-	reject := &agentv1.UpgradeResult{
-		JobId:       offer.JobId,
-		FromVersion: c.agentVersion,
-		ToVersion:   offer.Version,
-		Stage:       agentv1.UpgradeStage_UPGRADE_STAGE_OFFERED,
-		Outcome:     agentv1.UpgradeOutcome_UPGRADE_OUTCOME_FAILED,
-		Reason:      reason,
-	}
-	if ok := c.enqueueNonBlocking(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_UpgradeResult{UpgradeResult: reject}}); !ok {
-		c.log().Warn("发送队列已满，丢弃升级拒绝结果；后端会重新下发", "job_id", offer.JobId)
+		c.stats.upgradeDeduped.Add(1)
+		c.log().Info("忽略重复升级 offer：升级队列已占用",
+			"job_id", offer.JobId, "version", offer.Version)
 	}
 }
 
@@ -298,7 +289,7 @@ func (c *Client) recordSkipped() {
 			FieldCoverage: []*agentv1.FieldCoverage{{
 				FieldPath: "spool.event",
 				State:     agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_NOT_COLLECTED,
-				Reason:    fmt.Sprintf("本地队列中有 %d 条事件无法解析（序号 %d..%d），已回收并上报覆盖缺口", count, first, last),
+				Reason:    fmt.Sprintf("本地队列中有 %d 条事件无法投递或已损坏（序号 %d..%d），已回收并上报覆盖缺口", count, first, last),
 			}},
 		}
 		data, err := proto.Marshal(ev)

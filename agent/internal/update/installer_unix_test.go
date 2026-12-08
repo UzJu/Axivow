@@ -298,6 +298,97 @@ func TestRollbackWithoutPrevious(t *testing.T) {
 	}
 }
 
+// TestFailPendingRestoresPreviousAndRecordsFailure 覆盖就绪超时路径：恢复
+// .previous、删除 pending，并留下带失败码的 .rolled-back 标记供下次启动上报。
+func TestFailPendingRestoresPreviousAndRecordsFailure(t *testing.T) {
+	inst, oldScript, newBinary := applySuccess(t)
+	if got := readFile(t, inst.ExePath); !bytes.Equal(got, newBinary) {
+		t.Fatal("前置条件：ExePath 应为新版本")
+	}
+	pr, ok, err := inst.FailPending("health_check_failed", "未在期限内连接控制面")
+	if err != nil || !ok {
+		t.Fatalf("FailPending = %+v, %v, %v；期望 ok", pr, ok, err)
+	}
+	if pr.Status != PendingStatusRolledBack || pr.FailureCode != "health_check_failed" {
+		t.Fatalf("FailPending 结果 = %+v", pr)
+	}
+	if got := readFile(t, inst.ExePath); !bytes.Equal(got, oldScript) {
+		t.Fatal("FailPending 必须恢复旧可执行文件")
+	}
+	requireNotExist(t, inst.pendingPath())
+	if _, err := os.Stat(inst.rollbackMarkerPath()); err != nil {
+		t.Fatalf("失败标记未写入: %v", err)
+	}
+
+	// 旧版本启动后消费失败标记：上报 FAILED 所需字段必须保留，标记只消费一次。
+	got, ok, err := inst.ConsumePending("0.1.0")
+	if err != nil || !ok {
+		t.Fatalf("ConsumePending = %+v, %v, %v", got, ok, err)
+	}
+	if got.Status != PendingStatusRolledBack || got.FailureCode != "health_check_failed" ||
+		!got.RecoveredAtStartup {
+		t.Fatalf("失败标记消费结果 = %+v", got)
+	}
+	requireNotExist(t, inst.rollbackMarkerPath())
+	if _, ok, _ := inst.ConsumePending("0.1.0"); ok {
+		t.Fatal("失败标记应只消费一次")
+	}
+}
+
+// TestFailPendingWithoutPreviousKeepsPending pending 存在但没有回滚槽位时
+// 返回错误，不静默删除 pending。
+func TestFailPendingWithoutPreviousKeepsPending(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "axivow-agent")
+	writeScript(t, exe, "0.1.0", 0)
+	inst := NewInstaller(exe)
+	if err := writePending(inst.pendingPath(), Pending{
+		JobID: "job-1", Version: "0.2.0", PreviousVersion: "0.1.0", CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, ok, err := inst.FailPending("health_check_failed", "超时")
+	if err == nil || !ok {
+		t.Fatalf("无 previous 时 FailPending 应返回 ok+err，得到 %v, %v", ok, err)
+	}
+	if _, statErr := os.Stat(inst.pendingPath()); statErr != nil {
+		t.Fatalf("失败时不得删除 pending: %v", statErr)
+	}
+}
+
+// TestConsumePendingMismatchRecordsFailure 覆盖“运行版本与 pending 不一致”
+// 分支：回滚并写失败标记，供紧随其后的上报使用。
+func TestConsumePendingMismatchRecordsFailure(t *testing.T) {
+	inst, oldScript, _ := applySuccess(t)
+	pr, ok, err := inst.ConsumePending("0.1.0")
+	if err != nil || !ok {
+		t.Fatalf("ConsumePending = %+v, %v, %v", pr, ok, err)
+	}
+	if pr.Status != PendingStatusRolledBack || pr.FailureCode != "upgrade_failed" {
+		t.Fatalf("版本不一致应按失败记录: %+v", pr)
+	}
+	if got := readFile(t, inst.ExePath); !bytes.Equal(got, oldScript) {
+		t.Fatal("版本不一致后应恢复旧版本")
+	}
+	if _, err := os.Stat(inst.rollbackMarkerPath()); err != nil {
+		t.Fatalf("版本不一致应写失败标记: %v", err)
+	}
+}
+
+// TestHasStartupResultSeesMismatchedPending 锁定门禁：pending 版本与运行版本
+// 不一致时仍必须处理，否则回滚分支在生产不可达。
+func TestHasStartupResultSeesMismatchedPending(t *testing.T) {
+	inst, _, _ := applySuccess(t)
+	if !inst.HasPending() {
+		t.Fatal("applySuccess 后应有 pending")
+	}
+	if !inst.HasStartupResult("0.1.0") {
+		t.Fatal("pending 版本 0.2.0 与运行版本 0.1.0 不一致时仍应返回 true")
+	}
+	if inst.IsPendingVersion("0.1.0") {
+		t.Fatal("IsPendingVersion 只对 pending 目标版本为 true")
+	}
+}
+
 // TestSupportedPlatformWindowsLogic 在非 Windows 上验证平台判定纯逻辑。
 // Windows 上 Apply 的真实行为见 installer_windows_test.go（build tag windows）。
 func TestSupportedPlatformWindowsLogic(t *testing.T) {
@@ -309,5 +400,50 @@ func TestSupportedPlatformWindowsLogic(t *testing.T) {
 	}
 	if err := supportedPlatform(runtime.GOOS); err != nil {
 		t.Fatalf("当前平台应受支持，得到 %v", err)
+	}
+}
+
+// TestApplyRollbackOfferAllowsDowngrade rollback=true 的显式回滚 offer 允许严格降级。
+func TestApplyRollbackOfferAllowsDowngrade(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "axivow-agent")
+	writeScript(t, exe, "0.2.0", 0)
+	downgradeBinary := []byte("#!/bin/sh\necho 'Axivow Agent 0.1.0'\n")
+	archive := buildTarGz(t, "axivow-agent-0.1.0-"+runtime.GOOS+"-"+runtime.GOARCH, downgradeBinary)
+	_, priv := newKeyPair(t)
+	o := signedOfferFor(t, priv, "0.1.0", archive)
+	o.Rollback = true
+
+	inst := NewInstaller(exe)
+	res, err := inst.Apply(o, archive)
+	if err != nil {
+		t.Fatalf("rollback=true 的降级 offer 应被放行，得到 %v", err)
+	}
+	if !res.Pending || res.Stage != StageApplied {
+		t.Fatalf("回滚降级应写入待验证标记，得到 %+v", res)
+	}
+	if got := readFile(t, inst.pendingPath()); !strings.Contains(string(got), `"version": "0.1.0"`) {
+		t.Fatalf("pending 标记目标版本错误: %s", got)
+	}
+}
+
+// TestApplyRollbackOfferRejectsSameVersion rollback 只放行严格降级，相等版本仍是重复安装。
+func TestApplyRollbackOfferRejectsSameVersion(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "axivow-agent")
+	writeScript(t, exe, "0.2.0", 0)
+	archive := buildTarGz(t, "axivow-agent-0.2.0-"+runtime.GOOS+"-"+runtime.GOARCH, []byte("#!/bin/sh\necho 'Axivow Agent 0.2.0'\n"))
+	_, priv := newKeyPair(t)
+	o := signedOfferFor(t, priv, "0.2.0", archive)
+	o.Rollback = true
+
+	_, err := NewInstaller(exe).Apply(o, archive)
+	var se *StageError
+	if !errors.As(err, &se) || se.Stage != StageVerifyVersion {
+		t.Fatalf("相等版本应被拒绝于 verify_version，得到 %v", err)
+	}
+	var oe *OfferError
+	if !errors.As(err, &oe) || oe.Code != ReasonDowngradeRejected {
+		t.Fatalf("错误码应为 %s，得到 %v", ReasonDowngradeRejected, err)
 	}
 }

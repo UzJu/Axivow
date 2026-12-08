@@ -28,8 +28,8 @@ func NewTraces(pool *pgxpool.Pool) *Traces { return &Traces{pool: pool} }
 func (p *Traces) SetOrganizationID(id string) { p.org.Set(id) }
 
 const insertTraceSQL = `
-INSERT INTO gateway_traces (organization_id, id, session_id, app_id, model, status, started_at, latency_ms, ttft_ms, input_tokens, output_tokens, spans, findings)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+INSERT INTO gateway_traces (organization_id, id, session_id, app_id, key_id, provider, route_id, model, status, started_at, latency_ms, ttft_ms, input_tokens, output_tokens, spans, findings)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
 ON CONFLICT (id, started_at) DO NOTHING`
 
 // traceJSON encodes spans/findings for the NOT NULL jsonb columns, normalizing
@@ -53,7 +53,7 @@ func (p *Traces) Write(ctx context.Context, t trace.Trace) error {
 	}
 	spans, findings := traceJSON(t)
 	_, err = p.pool.Exec(ctx, insertTraceSQL,
-		orgID, t.ID, t.SessionID, t.AppID, t.Model, t.Status, t.StartedAt, t.LatencyMS, t.TTFTMS, t.InputTokens, t.OutputTokens, spans, findings)
+		orgID, t.ID, t.SessionID, t.AppID, t.KeyID, t.Provider, t.RouteID, t.Model, t.Status, t.StartedAt, t.LatencyMS, t.TTFTMS, t.InputTokens, t.OutputTokens, spans, findings)
 	return err
 }
 
@@ -73,7 +73,7 @@ func (p *Traces) WriteBatch(ctx context.Context, batch []trace.Trace) error {
 	for _, t := range batch {
 		spans, findings := traceJSON(t)
 		b.Queue(insertTraceSQL,
-			orgID, t.ID, t.SessionID, t.AppID, t.Model, t.Status, t.StartedAt, t.LatencyMS, t.TTFTMS, t.InputTokens, t.OutputTokens, spans, findings)
+			orgID, t.ID, t.SessionID, t.AppID, t.KeyID, t.Provider, t.RouteID, t.Model, t.Status, t.StartedAt, t.LatencyMS, t.TTFTMS, t.InputTokens, t.OutputTokens, spans, findings)
 	}
 	return runBatch(ctx, p.pool, b, len(batch))
 }
@@ -201,72 +201,30 @@ WHERE (organization_id, trace_id, created_at) IN (
 
 // SeriesPoint is one hourly usage bucket.
 type SeriesPoint struct {
-	Bucket   time.Time `json:"bucket"`
-	Requests int64     `json:"requests"`
-	Blocked  int64     `json:"blocked"`
-	Tokens   int64     `json:"tokens"`
-	TTFTMS   int64     `json:"ttft_ms"`
+	Bucket       time.Time `json:"bucket"`
+	Requests     int64     `json:"requests"`
+	Blocked      int64     `json:"blocked"`
+	Tokens       int64     `json:"tokens"`
+	InputTokens  int64     `json:"input_tokens"`
+	OutputTokens int64     `json:"output_tokens"`
+	TTFTMS       int64     `json:"ttft_ms"`
 }
 
 // ModelUsage aggregates token usage per model.
 type ModelUsage struct {
-	Model    string `json:"model"`
-	Requests int64  `json:"requests"`
-	Tokens   int64  `json:"tokens"`
+	Model        string `json:"model"`
+	Requests     int64  `json:"requests"`
+	Tokens       int64  `json:"tokens"`
+	InputTokens  int64  `json:"input_tokens"`
+	OutputTokens int64  `json:"output_tokens"`
 }
 
 func (p *Traces) Series(ctx context.Context, from time.Time) ([]SeriesPoint, error) {
-	orgID, err := p.org.required()
-	if err != nil {
-		return nil, err
-	}
-	rows, err := p.pool.Query(ctx, `
-SELECT date_trunc('hour', started_at) AS bucket,
-       count(*),
-       count(*) FILTER (WHERE status = 'blocked'),
-       COALESCE(sum(input_tokens + output_tokens), 0),
-       COALESCE(avg(ttft_ms) FILTER (WHERE ttft_ms > 0), 0)::bigint
-FROM gateway_traces WHERE organization_id = $1 AND started_at >= $2
-GROUP BY 1 ORDER BY 1`, orgID, from)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []SeriesPoint
-	for rows.Next() {
-		var s SeriesPoint
-		if err := rows.Scan(&s.Bucket, &s.Requests, &s.Blocked, &s.Tokens, &s.TTFTMS); err != nil {
-			return nil, err
-		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
+	return p.SeriesFiltered(ctx, from, UsageFilter{})
 }
 
 func (p *Traces) Models(ctx context.Context, from time.Time) ([]ModelUsage, error) {
-	orgID, err := p.org.required()
-	if err != nil {
-		return nil, err
-	}
-	rows, err := p.pool.Query(ctx, `
-SELECT COALESCE(NULLIF(model, ''), 'unknown') AS model,
-       count(*),
-       COALESCE(sum(input_tokens + output_tokens), 0)
-FROM gateway_traces WHERE organization_id = $1 AND started_at >= $2
-GROUP BY 1 ORDER BY 3 DESC LIMIT 12`, orgID, from)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []ModelUsage
-	for rows.Next() {
-		var m ModelUsage
-		if err := rows.Scan(&m.Model, &m.Requests, &m.Tokens); err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
+	return p.ModelsFiltered(ctx, from, UsageFilter{})
 }
 
 type Events struct {

@@ -1,21 +1,48 @@
+import { getIntl, useIntl } from '@umijs/max';
 import { Tag, Tooltip } from 'antd';
 
 import type { ModelEgressState } from './service';
 
-const layerLabels: Record<string, string> = {
-  config: '配置',
-  dns: 'DNS',
-  ip_rules: 'IP 规则',
-  proxy: '代理',
+const layerLabels: Record<string, { id: string; defaultMessage: string }> = {
+  config: { id: 'pages.models.egress.layer.config', defaultMessage: '配置' },
+  dns: { id: 'pages.models.egress.layer.dns', defaultMessage: 'DNS' },
+  ip_rules: {
+    id: 'pages.models.egress.layer.ipRules',
+    defaultMessage: 'IP 规则',
+  },
+  proxy: { id: 'pages.models.egress.layer.proxy', defaultMessage: '代理' },
 };
 
-const stateLabels: Record<string, string> = {
-  applied: '已应用',
-  partial: '部分应用',
-  failed: '应用失败',
-  unsupported: '不支持',
-  off: '未启用',
+const stateLabels: Record<string, { id: string; defaultMessage: string }> = {
+  applied: { id: 'pages.models.egress.state.applied', defaultMessage: '已应用' },
+  partial: {
+    id: 'pages.models.egress.state.partial',
+    defaultMessage: '部分应用',
+  },
+  failed: {
+    id: 'pages.models.egress.state.failed',
+    defaultMessage: '应用失败',
+  },
+  unsupported: {
+    id: 'pages.models.egress.state.unsupported',
+    defaultMessage: '不支持',
+  },
+  off: { id: 'pages.models.egress.state.off', defaultMessage: '未启用' },
 };
+
+function layerLabel(layer: string): string {
+  const message = layerLabels[layer];
+  return message
+    ? getIntl().formatMessage(message)
+    : layer;
+}
+
+function stateLabel(state: string): string {
+  const message = stateLabels[state];
+  return message
+    ? getIntl().formatMessage(message)
+    : state;
+}
 
 function appliedLayer(egress: ModelEgressState) {
   return (egress.enforcement ?? []).some(
@@ -32,41 +59,100 @@ export default function EgressStatusTag({
 }: {
   egress?: ModelEgressState;
 }) {
+  const intl = useIntl();
   if (!egress) {
-    return <Tag>无执行证据</Tag>;
+    return (
+      <Tag>
+        {intl.formatMessage({
+          id: 'pages.models.egress.noEvidence',
+          defaultMessage: '无执行证据',
+        })}
+      </Tag>
+    );
   }
   const layers = (egress.enforcement ?? [])
     .filter((layer) => layer.layer)
     .map(
       (layer) =>
-        `${layerLabels[layer.layer] ?? layer.layer}：${
-          stateLabels[layer.state] ?? layer.state
-        }${layer.reason ? `（${layer.reason}）` : ''}`,
+        `${layerLabel(layer.layer)}：${stateLabel(layer.state)}${
+          layer.reason ? `（${layer.reason}）` : ''
+        }`,
     )
     .join('\n');
+  const unknown = intl.formatMessage({
+    id: 'pages.models.egress.unknown',
+    defaultMessage: '未知',
+  });
   const tooltip = [
-    `策略：${egress.expectation || '未知'}`,
-    `生效动作：${egress.effective_action || '未知'}`,
-    `下发：${egress.delivery_state || '未知'}`,
-    layers || '无层状态',
-    ...(egress.drift?.length ? [`漂移：${egress.drift.join('、')}`] : []),
+    intl.formatMessage(
+      {
+        id: 'pages.models.egress.policy',
+        defaultMessage: '策略：{value}',
+      },
+      { value: egress.expectation || unknown },
+    ),
+    intl.formatMessage(
+      {
+        id: 'pages.models.egress.effectiveAction',
+        defaultMessage: '生效动作：{value}',
+      },
+      { value: egress.effective_action || unknown },
+    ),
+    intl.formatMessage(
+      {
+        id: 'pages.models.egress.delivery',
+        defaultMessage: '下发：{value}',
+      },
+      { value: egress.delivery_state || unknown },
+    ),
+    layers ||
+      intl.formatMessage({
+        id: 'pages.models.egress.noLayerState',
+        defaultMessage: '无层状态',
+      }),
+    ...(egress.drift?.length
+      ? [
+          intl.formatMessage(
+            {
+              id: 'pages.models.egress.drift',
+              defaultMessage: '漂移：{value}',
+            },
+            { value: egress.drift.join('、') },
+          ),
+        ]
+      : []),
   ].join('\n');
 
-  let label = '允许';
+  let label = intl.formatMessage({
+    id: 'pages.models.egress.allowed',
+    defaultMessage: '允许',
+  });
   let color: string | undefined;
   if (egress.delivery_state === 'withheld') {
-    label = '未下发';
+    label = intl.formatMessage({
+      id: 'pages.models.egress.withheld',
+      defaultMessage: '未下发',
+    });
     color = 'default';
   } else if (egress.expectation === 'block' || egress.effective_action === 'block') {
     if (appliedLayer(egress)) {
-      label = '已阻断';
+      label = intl.formatMessage({
+        id: 'pages.models.egress.blocked',
+        defaultMessage: '已阻断',
+      });
       color = 'success';
     } else {
-      label = '未生效';
+      label = intl.formatMessage({
+        id: 'pages.models.egress.notEffective',
+        defaultMessage: '未生效',
+      });
       color = 'error';
     }
   } else if (egress.expectation === 'observe') {
-    label = '仅观察';
+    label = intl.formatMessage({
+      id: 'pages.models.egress.observeOnly',
+      defaultMessage: '仅观察',
+    });
     color = 'warning';
   }
   return (

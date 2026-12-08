@@ -8,9 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/audit"
-	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
 
@@ -311,119 +309,6 @@ func TestExpireDueActionsWritesAuditEntry(t *testing.T) {
 	}
 }
 
-// TestApprovalDecisionAuditEntries 校验批准、拒绝、撤销分别写
-// approval.approved/denied/revoked，且不含审批正文。
-func TestApprovalDecisionAuditEntries(t *testing.T) {
-	store := newTestStore(t)
-	ctx := context.Background()
-	orgID := bootstrapSecurityAuditOrg(t, store)
-	svc := approval.NewService(store)
-
-	approveReq := createApprovalRequest(t, svc, orgID, "user-a", "audit-hash-approve", 1)
-	if _, grant, err := svc.Approve(ctx, orgID, approveReq.ID, "user-b", identity.RoleSecurityAdmin, "同意", approval.DefaultGrantTTL); err != nil {
-		t.Fatalf("Approve: %v", err)
-	} else {
-		entries, _, err := store.ListAuditEvents(ctx, orgID, audit.ListFilter{ApprovalID: grant.ID, Limit: 10})
-		if err != nil {
-			t.Fatalf("ListAuditEvents(approval): %v", err)
-		}
-		entry, ok := findAuditAction(entries, "approval.approved")
-		if !ok {
-			t.Fatalf("缺少 approval.approved: %+v", entries)
-		}
-		if entry.Source != audit.SourceHTTP || entry.ActorType != "user" || entry.ActorID != "user-b" {
-			t.Fatalf("source/actor = %s/%s/%s", entry.Source, entry.ActorType, entry.ActorID)
-		}
-		if entry.TargetType != "approval_request" || entry.TargetID != approveReq.ID || entry.ApprovalID != grant.ID {
-			t.Fatalf("target = %s/%s approval=%s", entry.TargetType, entry.TargetID, entry.ApprovalID)
-		}
-		if entry.Payload["final"] != true || entry.Payload["request_id"] != approveReq.ID {
-			t.Fatalf("payload = %+v", entry.Payload)
-		}
-	}
-
-	denyReq := createApprovalRequest(t, svc, orgID, "user-a", "audit-hash-deny", 1)
-	if _, err := svc.Deny(ctx, orgID, denyReq.ID, "user-c", identity.RoleSecurityAdmin, "拒绝"); err != nil {
-		t.Fatalf("Deny: %v", err)
-	}
-	denyEntries, _, err := store.ListAuditEvents(ctx, orgID, audit.ListFilter{
-		TargetType: "approval_request", TargetID: denyReq.ID, Limit: 10,
-	})
-	if err != nil {
-		t.Fatalf("ListAuditEvents(deny): %v", err)
-	}
-	deniedEntry, ok := findAuditAction(denyEntries, "approval.denied")
-	if !ok {
-		t.Fatalf("缺少 approval.denied: %+v", denyEntries)
-	}
-	if deniedEntry.ActorID != "user-c" || deniedEntry.Outcome != audit.OutcomeDenied {
-		t.Fatalf("denied actor/outcome = %s/%s", deniedEntry.ActorID, deniedEntry.Outcome)
-	}
-
-	revokeReq := createApprovalRequest(t, svc, orgID, "user-a", "audit-hash-revoke", 1)
-	_, revokeGrant, err := svc.Approve(ctx, orgID, revokeReq.ID, "user-d", identity.RoleSecurityAdmin, "同意", approval.DefaultGrantTTL)
-	if err != nil {
-		t.Fatalf("Approve(revoke): %v", err)
-	}
-	if _, err := svc.RevokeGrant(ctx, orgID, revokeGrant.ID, "user-e", identity.RoleSecurityAdmin, "撤销"); err != nil {
-		t.Fatalf("RevokeGrant: %v", err)
-	}
-	revokeEntries, _, err := store.ListAuditEvents(ctx, orgID, audit.ListFilter{ApprovalID: revokeGrant.ID, Limit: 10})
-	if err != nil {
-		t.Fatalf("ListAuditEvents(revoke): %v", err)
-	}
-	revokedEntry, ok := findAuditAction(revokeEntries, "approval.revoked")
-	if !ok {
-		t.Fatalf("缺少 approval.revoked: %+v", revokeEntries)
-	}
-	if revokedEntry.TargetType != "approval_grant" || revokedEntry.TargetID != revokeGrant.ID {
-		t.Fatalf("revoked target = %s/%s", revokedEntry.TargetType, revokedEntry.TargetID)
-	}
-	// RevokeGrant carries the actual revoker; it must not be attributed to the
-	// grant's original approver.
-	if revokedEntry.ActorType != "user" || revokedEntry.ActorID != "user-e" {
-		t.Fatalf("revoked actor = %s/%s", revokedEntry.ActorType, revokedEntry.ActorID)
-	}
-	if revokedEntry.Payload["request_revoked"] != true {
-		t.Fatalf("revoked payload = %+v", revokedEntry.Payload)
-	}
-
-	verification, err := store.VerifyAuditChain(ctx, orgID, 1, 0)
-	if err != nil || !verification.OK {
-		t.Fatalf("审计链校验 = %+v err=%v", verification, err)
-	}
-}
-
-// TestApprovalAuditFailureRollsBack 校验审批审计失败时 grant 与请求状态一并
-// 回滚。
-func TestApprovalAuditFailureRollsBack(t *testing.T) {
-	store := newTestStore(t)
-	ctx := context.Background()
-	orgID := bootstrapSecurityAuditOrg(t, store)
-	svc := approval.NewService(store)
-	req := createApprovalRequest(t, svc, orgID, "user-a", "audit-hash-approve-fail", 1)
-
-	failAuditInserts(t, store, true)
-	_, _, err := svc.Approve(ctx, orgID, req.ID, "user-b", identity.RoleSecurityAdmin, "同意", approval.DefaultGrantTTL)
-	failAuditInserts(t, store, false)
-	if err == nil {
-		t.Fatal("审计写入失败时 Approve 必须返回错误")
-	}
-
-	got, err := svc.GetRequest(ctx, orgID, req.ID)
-	if err != nil {
-		t.Fatalf("GetRequest: %v", err)
-	}
-	if got.Status != approval.StatusPending {
-		t.Fatalf("审计失败后请求状态 = %s，期望 pending", got.Status)
-	}
-	if len(got.Grants) != 0 {
-		t.Fatalf("审计失败后不应留下 grant，实际 %d 条", len(got.Grants))
-	}
-}
-
-// TestSecurityAuditPayloadLimits 校验白名单与大小上限：未知字段、超限 payload
-// 都会被拒绝，调用方事务必须回滚。
 func TestSecurityAuditPayloadLimits(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()

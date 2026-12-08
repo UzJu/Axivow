@@ -1,0 +1,20 @@
+[Unit]
+Description=Axivow Sandbox Egress Gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/axivow-egress-gateway --config /etc/axivow/egress-gateway.yaml
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadOnlyPaths=/etc/axivow
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LimitNOFILE=65536
+# Gateway 不访问 Docker。生产建议为本服务创建专用系统用户，
+# 并把配置与证书设置为该用户可读（0640），再取消对中间件的 root 默认运行。

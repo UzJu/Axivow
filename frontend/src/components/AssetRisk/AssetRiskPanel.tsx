@@ -1,4 +1,4 @@
-import { useAccess } from '@umijs/max';
+import { getIntl, useAccess, useIntl } from '@umijs/max';
 import {
   Alert,
   Button,
@@ -35,15 +35,35 @@ import {
 const FINDING_PREVIEW_LIMIT = 20;
 
 function sourceCountText(source: AssetRiskSourceSummary): string {
+  const intl = getIntl();
   switch (source.source) {
     case 'runtime_alerts':
-      return `告警 ${source.alert_count ?? 0}`;
+      return intl.formatMessage(
+        {
+          id: 'component.assetRisk.panel.alertsCount',
+          defaultMessage: '告警 {count}',
+        },
+        { count: source.alert_count ?? 0 },
+      );
     case 'sensitive_events':
-      return `事件 ${source.event_count ?? 0}`;
+      return intl.formatMessage(
+        {
+          id: 'component.assetRisk.panel.eventsCount',
+          defaultMessage: '事件 {count}',
+        },
+        { count: source.event_count ?? 0 },
+      );
     default:
-      return `发现 ${source.finding_count ?? 0}（未处理 ${
-        source.open_finding_count ?? 0
-      }）`;
+      return intl.formatMessage(
+        {
+          id: 'component.assetRisk.panel.findingsCount',
+          defaultMessage: '发现 {count}（未处理 {open}）',
+        },
+        {
+          count: source.finding_count ?? 0,
+          open: source.open_finding_count ?? 0,
+        },
+      );
   }
 }
 
@@ -58,6 +78,7 @@ function severityDistribution(source: AssetRiskSourceSummary) {
 }
 
 function SourceBlock({ source }: { source: AssetRiskSourceSummary }) {
+  const intl = useIntl();
   return (
     <Card
       size="small"
@@ -68,7 +89,12 @@ function SourceBlock({ source }: { source: AssetRiskSourceSummary }) {
           </Typography.Text>
           <SeverityTag level={source.risk_level} />
           {source.inferred ? (
-            <Tag color="gold">推断关联，非资产级事实</Tag>
+            <Tag color="gold">
+              {intl.formatMessage({
+                id: 'component.assetRisk.inferred',
+                defaultMessage: '推断关联，非资产级事实',
+              })}
+            </Tag>
           ) : null}
         </Space>
       }
@@ -84,32 +110,50 @@ function SourceBlock({ source }: { source: AssetRiskSourceSummary }) {
         items={[
           {
             key: 'count',
-            label: '证据计数',
+            label: intl.formatMessage({
+              id: 'component.assetRisk.panel.evidenceCount',
+              defaultMessage: '证据计数',
+            }),
             children: sourceCountText(source),
           },
           {
             key: 'gap',
-            label: '覆盖缺口',
+            label: intl.formatMessage({
+              id: 'component.assetRisk.panel.coverageGap',
+              defaultMessage: '覆盖缺口',
+            }),
             children: source.coverage_gap_count ?? 0,
           },
           {
             key: 'severity',
-            label: '严重度分布',
+            label: intl.formatMessage({
+              id: 'component.assetRisk.panel.severityDistribution',
+              defaultMessage: '严重度分布',
+            }),
             children: severityDistribution(source),
           },
           {
             key: 'basis',
-            label: '关联依据',
+            label: intl.formatMessage({
+              id: 'component.assetRisk.panel.linkBasis',
+              defaultMessage: '关联依据',
+            }),
             children: riskLinkBasisLabel(source.link_basis),
           },
           {
             key: 'seen',
-            label: '最近观测',
+            label: intl.formatMessage({
+              id: 'component.assetRisk.panel.lastSeen',
+              defaultMessage: '最近观测',
+            }),
             children: formatRiskTime(source.last_seen_at),
           },
           {
             key: 'assessed',
-            label: '最近检测',
+            label: intl.formatMessage({
+              id: 'component.assetRisk.panel.lastAssessed',
+              defaultMessage: '最近检测',
+            }),
             children: formatRiskTime(source.last_assessed_at),
           },
         ]}
@@ -139,6 +183,7 @@ export default function AssetRiskPanel({
   /** Risk already loaded with the page's row data; avoids a second loading phase. */
   initialSummary?: AssetRiskSummary;
 }) {
+  const intl = useIntl();
   const access = useAccess();
   const canFindings = Boolean(access.canFindings);
   const [summary, setSummary] = useState<AssetRiskSummary | null>(
@@ -171,7 +216,15 @@ export default function AssetRiskPanel({
         );
       })
       .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : '风险加载失败');
+        if (active)
+          setError(
+            err instanceof Error
+              ? err.message
+              : getIntl().formatMessage({
+                  id: 'component.assetRisk.panel.loadFailed',
+                  defaultMessage: '风险加载失败',
+                }),
+          );
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -199,7 +252,12 @@ export default function AssetRiskPanel({
       .catch((err) => {
         if (active)
           setFindingsError(
-            err instanceof Error ? err.message : '检测发现加载失败',
+            err instanceof Error
+              ? err.message
+              : getIntl().formatMessage({
+                  id: 'component.assetRisk.panel.findingsLoadFailed',
+                  defaultMessage: '检测发现加载失败',
+                }),
           );
       })
       .finally(() => {
@@ -216,7 +274,10 @@ export default function AssetRiskPanel({
     <section>
       <Space wrap align="center" style={{ marginBottom: 12 }}>
         <Typography.Title level={5} style={{ margin: 0 }}>
-          风险
+          {intl.formatMessage({
+            id: 'component.assetRisk.panel.title',
+            defaultMessage: '风险',
+          })}
         </Typography.Title>
         {summary ? (
           <>
@@ -229,18 +290,29 @@ export default function AssetRiskPanel({
           type="link"
           onClick={() => setRevision((value) => value + 1)}
         >
-          刷新风险
+          {intl.formatMessage({
+            id: 'component.assetRisk.panel.refresh',
+            defaultMessage: '刷新风险',
+          })}
         </Button>
       </Space>
 
       {loading ? (
-        <Typography.Text type="secondary">风险数据加载中…</Typography.Text>
+        <Typography.Text type="secondary">
+          {intl.formatMessage({
+            id: 'component.assetRisk.panel.loading',
+            defaultMessage: '风险数据加载中…',
+          })}
+        </Typography.Text>
       ) : null}
       {error ? (
         <Alert
           type="warning"
           showIcon
-          title="风险加载失败"
+          title={intl.formatMessage({
+            id: 'component.assetRisk.panel.loadFailed',
+            defaultMessage: '风险加载失败',
+          })}
           description={error}
         />
       ) : null}
@@ -248,8 +320,15 @@ export default function AssetRiskPanel({
         <Alert
           type="warning"
           showIcon
-          title="未返回该资产的风险摘要"
-          description="这不代表资产没有风险；请刷新重试或确认资产是否仍被观测。"
+          title={intl.formatMessage({
+            id: 'component.assetRisk.panel.noSummaryTitle',
+            defaultMessage: '未返回该资产的风险摘要',
+          })}
+          description={intl.formatMessage({
+            id: 'component.assetRisk.panel.noSummaryDescription',
+            defaultMessage:
+              '这不代表资产没有风险；请刷新重试或确认资产是否仍被观测。',
+          })}
         />
       ) : null}
 
@@ -259,30 +338,58 @@ export default function AssetRiskPanel({
             <Alert
               type="warning"
               showIcon
-              title="无权查看风险来源"
-              description="当前账号没有读取任何风险来源的权限。无权查看不代表资产没有风险。"
+              title={intl.formatMessage({
+                id: 'component.assetRisk.panel.notAuthorizedTitle',
+                defaultMessage: '无权查看风险来源',
+              })}
+              description={intl.formatMessage({
+                id: 'component.assetRisk.panel.notAuthorizedDescription',
+                defaultMessage:
+                  '当前账号没有读取任何风险来源的权限。无权查看不代表资产没有风险。',
+              })}
             />
           ) : summary.risk_state === 'not_assessed' ? (
             <Alert
               type="info"
               showIcon
-              title="该资产尚未执行风险检测"
-              description="未检测的资产不能视为安全；请先提交检测或等待终端上报证据。"
+              title={intl.formatMessage({
+                id: 'component.assetRisk.panel.notAssessedTitle',
+                defaultMessage: '该资产尚未执行风险检测',
+              })}
+              description={intl.formatMessage({
+                id: 'component.assetRisk.panel.notAssessedDescription',
+                defaultMessage:
+                  '未检测的资产不能视为安全；请先提交检测或等待终端上报证据。',
+              })}
             />
           ) : summary.risk_state === 'unknown' ? (
             <Alert
               type="warning"
               showIcon
-              title="风险结论未知"
-              description="已有来源执行过检查，但结论不完整、失败或缺少可判定数据，不能据此判定资产安全。"
+              title={intl.formatMessage({
+                id: 'component.assetRisk.panel.unknownTitle',
+                defaultMessage: '风险结论未知',
+              })}
+              description={intl.formatMessage({
+                id: 'component.assetRisk.panel.unknownDescription',
+                defaultMessage:
+                  '已有来源执行过检查，但结论不完整、失败或缺少可判定数据，不能据此判定资产安全。',
+              })}
             />
           ) : summary.risk_level === 'none' ? (
             <Typography.Text type="secondary">
-              已完成检测，未发现计入风险的问题；这不代表资产绝对安全。
+              {intl.formatMessage({
+                id: 'component.assetRisk.panel.assessedNone',
+                defaultMessage:
+                  '已完成检测，未发现计入风险的问题；这不代表资产绝对安全。',
+              })}
             </Typography.Text>
           ) : (
             <Typography.Text type="secondary">
-              不同来源的证据分开展示，计数不相加。
+              {intl.formatMessage({
+                id: 'component.assetRisk.panel.sourcesSeparate',
+                defaultMessage: '不同来源的证据分开展示，计数不相加。',
+              })}
             </Typography.Text>
           )}
 
@@ -290,10 +397,21 @@ export default function AssetRiskPanel({
             <Alert
               type="warning"
               showIcon
-              title={`无权查看的来源：${unauthorized
-                .map((source) => riskSourceLabel(source))
-                .join('、')}`}
-              description="这些来源没有返回数据，不能当作无风险处理。"
+              title={intl.formatMessage(
+                {
+                  id: 'component.assetRisk.panel.unauthorizedSourcesTitle',
+                  defaultMessage: '无权查看的来源：{sources}',
+                },
+                {
+                  sources: unauthorized
+                    .map((source) => riskSourceLabel(source))
+                    .join('、'),
+                },
+              )}
+              description={intl.formatMessage({
+                id: 'component.assetRisk.panel.unauthorizedSourcesDescription',
+                defaultMessage: '这些来源没有返回数据，不能当作无风险处理。',
+              })}
             />
           ) : null}
 
@@ -301,7 +419,10 @@ export default function AssetRiskPanel({
             <Alert
               type="warning"
               showIcon
-              title="风险结论限制"
+              title={intl.formatMessage({
+                id: 'component.assetRisk.panel.limitationsTitle',
+                defaultMessage: '风险结论限制',
+              })}
               description={summary.limitations.map(limitationLabel).join('；')}
             />
           ) : null}
@@ -312,7 +433,11 @@ export default function AssetRiskPanel({
             ))
           ) : (
             <Typography.Text type="secondary">
-              没有已授权的风险来源数据；这不代表资产没有风险。
+              {intl.formatMessage({
+                id: 'component.assetRisk.panel.noAuthorizedSources',
+                defaultMessage:
+                  '没有已授权的风险来源数据；这不代表资产没有风险。',
+              })}
             </Typography.Text>
           )}
 
@@ -320,11 +445,20 @@ export default function AssetRiskPanel({
             <div>
               <Space wrap style={{ marginBottom: 8 }}>
                 <Typography.Title level={5} style={{ margin: 0 }}>
-                  检测发现预览
+                  {intl.formatMessage({
+                    id: 'component.assetRisk.panel.findingsPreview',
+                    defaultMessage: '检测发现预览',
+                  })}
                 </Typography.Title>
                 {findingsTruncated ? (
                   <Typography.Text type="secondary">
-                    仅展示最近 {FINDING_PREVIEW_LIMIT} 条
+                    {intl.formatMessage(
+                      {
+                        id: 'component.assetRisk.panel.findingsTruncated',
+                        defaultMessage: '仅展示最近 {limit} 条',
+                      },
+                      { limit: FINDING_PREVIEW_LIMIT },
+                    )}
                   </Typography.Text>
                 ) : null}
               </Space>
@@ -332,7 +466,10 @@ export default function AssetRiskPanel({
                 <Alert
                   type="warning"
                   showIcon
-                  title="检测发现加载失败"
+                  title={intl.formatMessage({
+                    id: 'component.assetRisk.panel.findingsLoadFailed',
+                    defaultMessage: '检测发现加载失败',
+                  })}
                   description={findingsError}
                 />
               ) : (
@@ -344,12 +481,18 @@ export default function AssetRiskPanel({
                   pagination={false}
                   scroll={{ x: 640 }}
                   locale={{
-                    emptyText:
-                      '暂无检测发现；这不代表资产安全，仍可能有未检测或无权查看的来源。',
+                    emptyText: intl.formatMessage({
+                      id: 'component.assetRisk.panel.emptyFindings',
+                      defaultMessage:
+                        '暂无检测发现；这不代表资产安全，仍可能有未检测或无权查看的来源。',
+                    }),
                   }}
                   columns={[
                     {
-                      title: '严重度',
+                      title: intl.formatMessage({
+                        id: 'component.assetRisk.panel.col.severity',
+                        defaultMessage: '严重度',
+                      }),
                       dataIndex: 'severity',
                       width: 90,
                       render: (value: string) => (
@@ -357,23 +500,36 @@ export default function AssetRiskPanel({
                       ),
                     },
                     {
-                      title: '风险',
+                      title: intl.formatMessage({
+                        id: 'component.assetRisk.panel.col.risk',
+                        defaultMessage: '风险',
+                      }),
                       key: 'category',
                       render: (_, finding) =>
                         categoryName(finding.category) || finding.rule_id,
                     },
                     {
-                      title: '位置',
+                      title: intl.formatMessage({
+                        id: 'component.assetRisk.panel.col.location',
+                        defaultMessage: '位置',
+                      }),
                       key: 'location',
                       render: (_, finding) => {
-                        if (!finding.file) return '未提供位置';
+                        if (!finding.file)
+                          return intl.formatMessage({
+                            id: 'component.assetRisk.panel.noLocation',
+                            defaultMessage: '未提供位置',
+                          });
                         return finding.line
                           ? `${finding.file}:${finding.line}`
                           : finding.file;
                       },
                     },
                     {
-                      title: '状态',
+                      title: intl.formatMessage({
+                        id: 'component.assetRisk.panel.col.state',
+                        defaultMessage: '状态',
+                      }),
                       dataIndex: 'state',
                       width: 100,
                       render: (value: string) =>
@@ -387,8 +543,14 @@ export default function AssetRiskPanel({
             <Alert
               type="info"
               showIcon
-              title="无权查看检测发现"
-              description="需要 findings:read；未展示不等于没有发现问题。"
+              title={intl.formatMessage({
+                id: 'component.assetRisk.panel.findingsForbiddenTitle',
+                defaultMessage: '无权查看检测发现',
+              })}
+              description={intl.formatMessage({
+                id: 'component.assetRisk.panel.findingsForbiddenDescription',
+                defaultMessage: '需要 findings:read；未展示不等于没有发现问题。',
+              })}
             />
           )}
         </Space>

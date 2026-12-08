@@ -1,13 +1,13 @@
 // 终端列表的平台/状态/版本单元格。信息由图标和色点承载，文字只做补充；
 // 颜色沿用 AIInventory 的墨色/石板色/告警色，不另起一套。
-@ink: #1f2329;
-@slate: #616b76;
-@rule: #e7e9ec;
-@canvas: #f6f7f9;
-@ok: #1f7a4d;
-@gap: #b26a00;
-@danger: #b42318;
-@accent: #3155d9;
+@ink: var(--ant-color-text, #1f2329);
+@slate: var(--ant-color-text-secondary, #616b76);
+@rule: var(--ant-color-border-secondary, #e7e9ec);
+@canvas: var(--ant-color-fill-quaternary, #f6f7f9);
+@ok: var(--ant-color-success, #1f7a4d);
+@gap: var(--ant-color-warning, #b26a00);
+@danger: var(--ant-color-error, #b42318);
+@accent: var(--ant-color-primary, #3155d9);
 @mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, monospace;
 
 .endpoint-os {
@@ -46,16 +46,16 @@
     height: 7px;
     flex: none;
     border-radius: 50%;
-    background: #c0c6cf;
+    background: var(--ant-color-text-quaternary, #c0c6cf);
   }
 
   &.is-online i {
     background: @ok;
-    box-shadow: 0 0 0 3px fade(@ok, 12%);
+    box-shadow: 0 0 0 3px var(--ant-color-success-bg, rgba(31, 122, 77, 0.12));
   }
 
   &.is-offline i {
-    background: #c0c6cf;
+    background: var(--ant-color-text-quaternary, #c0c6cf);
   }
 
   &.is-revoked i {
@@ -63,6 +63,26 @@
   }
 
   &.is-uninstalling i {
+    background: @gap;
+  }
+
+  &.is-uninstalled i {
+    background: var(--ant-color-text-quaternary, #c0c6cf);
+  }
+
+  &.is-uninstall_failed i {
+    background: @danger;
+  }
+
+  &.is-uninstall_partial i {
+    background: @gap;
+  }
+
+  &.is-degraded i {
+    background: @gap;
+  }
+
+  &.is-upgrade_pending i {
     background: @gap;
   }
 
@@ -108,5 +128,108 @@
   gap: 8px 12px;
   > h5 {
     margin: 0;
+  }
+}
+
+.endpoint-owner-cell {
+  display: flex;
+  flex-direction: column;
+  line-height: 18px;
+  min-width: 0;
+  text-align: left;
+
+  b {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-weight: 550;
+  }
+
+  span {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: @slate;
+    font-size: 11px;
+  }
+}
+
+.endpoint-department-path {
+  display: block;
+  max-width: 200px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: @ink;
+}
+
+.endpoint-selection-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 9px 14px;
+  border: 1px solid var(--ant-color-success-border, #b7dedb);
+  border-radius: 8px;
+  background: var(--ant-color-success-bg, #e8f4f3);
+  color: var(--ant-color-text, #0a5f5e);
+  font-size: 12.5px;
+
+  b {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.ownership-alert {
+  margin-bottom: 12px;
+}
+
+.ownership-failure-list {
+  margin: 0;
+  padding-inline-start: 20px;
+}
+
+.ownership-current {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+
+  b {
+    font-weight: 550;
+    color: @ink;
+  }
+
+  span {
+    color: @slate;
+    font-size: 12px;
+  }
+}
+
+// 固定列必须有实底，否则横向滚动时下层文字会透出来。
+.endpoint-table {
+  .ant-table-cell-fix-start,
+  .ant-table-cell-fix-end {
+    background: var(--ant-color-bg-container, #fff);
+  }
+
+  .ant-table-thead .ant-table-cell-fix-start,
+  .ant-table-thead .ant-table-cell-fix-end {
+    // 半透明表头底色叠在容器实底上，保持与 antd 表头一致的浅灰，同时深色下也是实底。
+    background:
+      linear-gradient(
+        var(--ant-color-fill-alter, rgba(0, 0, 0, 0.02)),
+        var(--ant-color-fill-alter, rgba(0, 0, 0, 0.02))
+      ),
+      var(--ant-color-bg-container, #fafafa);
+  }
+
+  // 只在对应方向有可滚动内容时显示阴影；静态标记类 -shadow 常驻，命中它会留下一条竖线。
+  .ant-table-cell-fix-start-shadow-show {
+    box-shadow: 6px 0 8px -6px rgba(31, 35, 41, 0.16);
+  }
+
+  .ant-table-cell-fix-end-shadow-show {
+    box-shadow: -6px 0 8px -6px rgba(31, 35, 41, 0.16);
   }
 }

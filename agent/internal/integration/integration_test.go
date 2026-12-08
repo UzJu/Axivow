@@ -533,7 +533,7 @@ func TestCodexInstallAndUninstallManageHooksAndState(t *testing.T) {
 	home := t.TempDir()
 	fakeCodexVersion(t, "0.124.0")
 	stateDir := filepath.Join(home, ".axivow")
-	a := &Codex{hooksAllowed: allowAllHooks}
+	a := &Codex{hooksAllowed: allowAllHooks, systemHooksManaged: func() (bool, error) { return false, nil }}
 	paths := a.Paths(home, stateDir)
 	opts := InstallOptions{
 		Home:                    home,
@@ -614,7 +614,7 @@ func TestCodexInstallRejectedWhenHooksDisabled(t *testing.T) {
 	home := t.TempDir()
 	fakeCodexVersion(t, "0.124.0")
 	disabledErr := &codex.HooksDisabledError{Reason: "托管策略 allow_managed_hooks_only=true"}
-	a := &Codex{hooksAllowed: func(string) error { return disabledErr }}
+	a := &Codex{hooksAllowed: func(string) error { return disabledErr }, systemHooksManaged: func() (bool, error) { return false, nil }}
 	paths := a.Paths(home, filepath.Join(home, ".axivow"))
 	err := a.Install(InstallOptions{
 		Home:             home,
@@ -638,7 +638,7 @@ func TestCodexInstallRejectedWhenHooksDisabled(t *testing.T) {
 func TestCodexInstallRejectedBelowMinimumVersion(t *testing.T) {
 	home := t.TempDir()
 	fakeCodexVersion(t, "0.123.0")
-	a := &Codex{hooksAllowed: allowAllHooks}
+	a := &Codex{hooksAllowed: allowAllHooks, systemHooksManaged: func() (bool, error) { return false, nil }}
 	paths := a.Paths(home, filepath.Join(home, ".axivow"))
 	err := a.Install(InstallOptions{
 		Home:             home,

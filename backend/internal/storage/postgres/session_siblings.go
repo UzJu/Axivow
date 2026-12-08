@@ -38,17 +38,27 @@ WHERE organization_id = $1 AND id = $2`, orgID, sessionID).Scan(&endpointID, &pr
 		return []runtime.Session{primary}, nil
 	}
 
+	// 风险分用带索引的 LATERAL 探测，而不是每个会话对 runtime_judgments 做
+	// 相关 MAX 子查询；部分索引按 (session_id, risk_score DESC) 排序，
+	// LIMIT 1 即为最高分。
 	rows, err := s.pool.Query(ctx, `
-SELECT id, organization_id, endpoint_id, os_user_id, agent_instance_id, agent_product,
-       native_session_id, session_id_source, status, cwd, transcript_path, parent_session_id,
-       started_at, ended_at, last_event_at,
-       COALESCE((SELECT MAX(j.risk_score) FROM runtime_judgments j
-                 WHERE j.session_id = agent_sessions.id::text
-                   AND j.verdict IN ('malicious','suspicious')), 0)
-FROM agent_sessions
-WHERE organization_id = $1 AND endpoint_id = $2 AND agent_product = $3
-  AND native_session_id = $4 AND session_id_source <> 'synthetic'
-ORDER BY started_at ASC, id ASC`, orgID, endpointID, product, nativeSessionID)
+SELECT s.id, s.organization_id, s.endpoint_id, s.os_user_id, s.agent_instance_id, s.agent_product,
+       s.native_session_id, s.session_id_source, s.status, s.cwd, s.transcript_path, s.parent_session_id,
+       s.started_at, s.ended_at, s.last_event_at,
+       COALESCE(risk.risk_score, 0)
+FROM agent_sessions s
+LEFT JOIN LATERAL (
+    SELECT j.risk_score
+    FROM runtime_judgments j
+    WHERE j.organization_id = s.organization_id
+      AND j.session_id = s.id::text
+      AND j.verdict IN ('malicious','suspicious')
+    ORDER BY j.risk_score DESC
+    LIMIT 1
+) risk ON TRUE
+WHERE s.organization_id = $1 AND s.endpoint_id = $2 AND s.agent_product = $3
+  AND s.native_session_id = $4 AND s.session_id_source <> 'synthetic'
+ORDER BY s.started_at ASC, s.id ASC`, orgID, endpointID, product, nativeSessionID)
 	if err != nil {
 		return nil, err
 	}

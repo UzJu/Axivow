@@ -1,4 +1,5 @@
 import { ReloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
+import { getIntl, useIntl } from '@umijs/max';
 import {
   Alert,
   Button,
@@ -13,7 +14,13 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   formatConfidence,
   judgmentDisplay,
@@ -95,18 +102,24 @@ export function riskScoreMeta(score: number): {
   label: string;
 } {
   if (!Number.isFinite(score) || score < 0) {
-    return { color: 'default', label: '未上报' };
+    return {
+      color: 'default',
+      label: msg('risk.notReported', '未上报'),
+    };
   }
-  if (score >= HIGH_RISK_SCORE) return { color: 'red', label: '高风险' };
-  if (score >= 40) return { color: 'orange', label: '中风险' };
-  if (score > 0) return { color: 'gold', label: '低风险' };
-  return { color: 'default', label: '0 分' };
+  if (score >= HIGH_RISK_SCORE)
+    return { color: 'red', label: msg('risk.high', '高风险') };
+  if (score >= 40)
+    return { color: 'orange', label: msg('risk.medium', '中风险') };
+  if (score > 0) return { color: 'gold', label: msg('risk.low', '低风险') };
+  return { color: 'default', label: msg('risk.zero', '0 分') };
 }
 
 /** 触发方式：会话事件为持续研判，策略命中为告警研判。 */
 export function sessionJudgmentTriggerLabel(kind?: string): string {
-  if (kind === 'session_event') return '会话事件';
-  if (kind === 'policy_decision') return '告警研判';
+  if (kind === 'session_event') return msg('trigger.sessionEvent', '会话事件');
+  if (kind === 'policy_decision')
+    return msg('trigger.alertJudgment', '告警研判');
   return judgmentTriggerKindLabel(kind);
 }
 
@@ -171,7 +184,7 @@ function requestFailure(cause: unknown): LoadFailure {
     error?.response?.data?.message ??
     error?.data?.message ??
     error?.message ??
-    '读取会话 AI 研判失败';
+    msg('loadFailed', '读取会话 AI 研判失败');
   return {
     message,
     code,
@@ -182,6 +195,7 @@ function requestFailure(cause: unknown): LoadFailure {
 }
 
 function JudgmentLabel({ judgment }: { judgment: RuntimeJudgment }) {
+  const intl = useIntl();
   const display = judgmentDisplay(judgmentToSummary(judgment));
   return (
     <Flex justify="space-between" align="center" gap={8} wrap>
@@ -192,30 +206,81 @@ function JudgmentLabel({ judgment }: { judgment: RuntimeJudgment }) {
         <Tag color={display.color}>{display.label}</Tag>
         {display.hasVerdict ? (
           <Tag color={riskScoreMeta(judgment.risk_score).color}>
-            风险 {judgment.risk_score}/100
+            {intl.formatMessage(
+              {
+                id: 'pages.runtime.sessionDetail.aiRisk.riskScoreTag',
+                defaultMessage: '风险 {score}/100',
+              },
+              { score: judgment.risk_score },
+            )}
           </Tag>
         ) : null}
-        <Tag>置信度 {formatConfidence(judgment.confidence)}</Tag>
-        <Tag>控制点 {judgment.control_point || '未上报'}</Tag>
+        <Tag>
+          {intl.formatMessage(
+            {
+              id: 'pages.runtime.sessionDetail.aiRisk.confidenceTag',
+              defaultMessage: '置信度 {confidence}',
+            },
+            { confidence: formatConfidence(judgment.confidence) },
+          )}
+        </Tag>
+        <Tag>
+          {intl.formatMessage(
+            {
+              id: 'pages.runtime.sessionDetail.aiRisk.controlPointTag',
+              defaultMessage: '控制点 {controlPoint}',
+            },
+            {
+              controlPoint:
+                judgment.control_point ||
+                intl.formatMessage({
+                  id: 'pages.runtime.sessionDetail.common.notReported',
+                  defaultMessage: '未上报',
+                }),
+            },
+          )}
+        </Tag>
         <Tag>{sessionJudgmentTriggerLabel(judgment.trigger_kind)}</Tag>
-        {judgment.shadow ? <Tag color="purple">影子</Tag> : null}
+        {judgment.shadow ? (
+          <Tag color="purple">
+            {intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.aiRisk.shadow',
+              defaultMessage: '影子',
+            })}
+          </Tag>
+        ) : null}
       </Space>
     </Flex>
   );
 }
 
 function JudgmentDetail({ judgment }: { judgment: RuntimeJudgment }) {
+  const intl = useIntl();
   const display = judgmentDisplay(judgmentToSummary(judgment));
   return (
     <Flex vertical gap="small">
       <div>
-        <Typography.Text strong>研判理由</Typography.Text>
+        <Typography.Text strong>
+          {intl.formatMessage({
+            id: 'pages.runtime.sessionDetail.aiRisk.rationale',
+            defaultMessage: '研判理由',
+          })}
+        </Typography.Text>
         <Typography.Paragraph style={{ marginBottom: 0 }}>
-          {judgment.rationale?.trim() || '未提供研判理由。'}
+          {judgment.rationale?.trim() ||
+            intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.aiRisk.noRationale',
+              defaultMessage: '未提供研判理由。',
+            })}
         </Typography.Paragraph>
       </div>
       <div>
-        <Typography.Text strong>证据</Typography.Text>
+        <Typography.Text strong>
+          {intl.formatMessage({
+            id: 'pages.runtime.sessionDetail.aiRisk.evidence',
+            defaultMessage: '证据',
+          })}
+        </Typography.Text>
         {judgment.evidence?.length ? (
           <ul style={{ margin: '8px 0 0', paddingLeft: 18 }}>
             {judgment.evidence.map((item) => (
@@ -237,21 +302,49 @@ function JudgmentDetail({ judgment }: { judgment: RuntimeJudgment }) {
           </ul>
         ) : (
           <Typography.Text type="secondary">
-            没有可回查的证据；结论不可作为阻断依据。
+            {intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.aiRisk.noEvidence',
+              defaultMessage: '没有可回查的证据；结论不可作为阻断依据。',
+            })}
           </Typography.Text>
         )}
       </div>
       <Space size={16} wrap>
         <Typography.Text type="secondary">
-          建议处置：{recommendedActionLabel(judgment.recommended_action)}
+          {intl.formatMessage(
+            {
+              id: 'pages.runtime.sessionDetail.aiRisk.recommendedAction',
+              defaultMessage: '建议处置：{action}',
+            },
+            { action: recommendedActionLabel(judgment.recommended_action) },
+          )}
         </Typography.Text>
         <Typography.Text type="secondary">
-          模型：
-          {judgment.model_name || judgment.model_profile || '未上报'}
+          {intl.formatMessage(
+            {
+              id: 'pages.runtime.sessionDetail.aiRisk.model',
+              defaultMessage: '模型：{model}',
+            },
+            {
+              model:
+                judgment.model_name ||
+                judgment.model_profile ||
+                intl.formatMessage({
+                  id: 'pages.runtime.sessionDetail.common.notReported',
+                  defaultMessage: '未上报',
+                }),
+            },
+          )}
         </Typography.Text>
         {judgment.error_code ? (
           <Typography.Text type="danger">
-            失败原因：{judgment.error_code}
+            {intl.formatMessage(
+              {
+                id: 'pages.runtime.sessionDetail.aiRisk.errorCode',
+                defaultMessage: '失败原因：{code}',
+              },
+              { code: judgment.error_code },
+            )}
           </Typography.Text>
         ) : null}
       </Space>
@@ -271,6 +364,7 @@ export default function SessionAiRisk({
   sessionId: string;
   canRead: boolean;
 }) {
+  const intl = useIntl();
   const [data, setData] = useState<SessionJudgmentsResponse | null>(null);
   const [failure, setFailure] = useState<LoadFailure | null>(null);
   const [loading, setLoading] = useState(canRead);
@@ -335,18 +429,27 @@ export default function SessionAiRisk({
   } else if (failure?.permission) {
     body = (
       <Empty
-        description="无权限查看 AI 研判（runtime:judgment_read）。"
+        description={intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.aiRisk.noPermission',
+          defaultMessage: '无权限查看 AI 研判（runtime:judgment_read）。',
+        })}
         image={Empty.PRESENTED_IMAGE_SIMPLE}
       />
     );
   } else if (failure?.unavailable) {
     body = (
       <Empty
-        description="研判服务未启用。联系管理员开启 AI 研判后再查看。"
+        description={intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.aiRisk.unavailable',
+          defaultMessage: '研判服务未启用。联系管理员开启 AI 研判后再查看。',
+        })}
         image={Empty.PRESENTED_IMAGE_SIMPLE}
       >
         <Button icon={<ReloadOutlined />} onClick={() => void load()}>
-          重试
+          {intl.formatMessage({
+            id: 'pages.runtime.sessionDetail.aiRisk.retry',
+            defaultMessage: '重试',
+          })}
         </Button>
       </Empty>
     );
@@ -358,7 +461,10 @@ export default function SessionAiRisk({
         title={failure.message}
         action={
           <Button size="small" onClick={() => void load()}>
-            重试
+            {intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.aiRisk.retry',
+              defaultMessage: '重试',
+            })}
           </Button>
         }
       />
@@ -366,7 +472,10 @@ export default function SessionAiRisk({
   } else if (summary.count === 0 || ordered.length === 0) {
     body = (
       <Empty
-        description="该会话尚未研判。未研判不代表没有风险。"
+        description={intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.aiRisk.empty',
+          defaultMessage: '该会话尚未研判。未研判不代表没有风险。',
+        })}
         image={Empty.PRESENTED_IMAGE_SIMPLE}
       />
     );
@@ -377,13 +486,28 @@ export default function SessionAiRisk({
           <Alert
             type="error"
             showIcon
-            title={`存在高风险 AI 研判：最高风险分 ${summary.maxRiskScore}/100`}
-            description="AI 研判是建议，不是策略决定；当前结果不代表相关操作已被阻断，请结合策略执行结果与人工复核处理。"
+            title={intl.formatMessage(
+              {
+                id: 'pages.runtime.sessionDetail.aiRisk.highRiskTitle',
+                defaultMessage: '存在高风险 AI 研判：最高风险分 {score}/100',
+              },
+              { score: summary.maxRiskScore },
+            )}
+            description={intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.aiRisk.highRiskNote',
+              defaultMessage:
+                'AI 研判是建议，不是策略决定；当前结果不代表相关操作已被阻断，请结合策略执行结果与人工复核处理。',
+            })}
           />
         ) : null}
         <Row gutter={[16, 16]}>
           <Col xs={12} lg={6}>
-            <Typography.Text type="secondary">最高风险分</Typography.Text>
+            <Typography.Text type="secondary">
+              {intl.formatMessage({
+                id: 'pages.runtime.sessionDetail.aiRisk.maxRisk',
+                defaultMessage: '最高风险分',
+              })}
+            </Typography.Text>
             <Flex align="center" gap={8} wrap>
               <Typography.Title level={4} style={{ margin: 0 }}>
                 {summary.maxRiskScore}
@@ -393,27 +517,52 @@ export default function SessionAiRisk({
             </Flex>
           </Col>
           <Col xs={12} lg={6}>
-            <Typography.Text type="secondary">研判次数</Typography.Text>
+            <Typography.Text type="secondary">
+              {intl.formatMessage({
+                id: 'pages.runtime.sessionDetail.aiRisk.judgmentCount',
+                defaultMessage: '研判次数',
+              })}
+            </Typography.Text>
             <Typography.Title level={4} style={{ margin: 0 }}>
               {summary.count}
             </Typography.Title>
           </Col>
           <Col xs={12} lg={6}>
-            <Typography.Text type="secondary">最新结论</Typography.Text>
+            <Typography.Text type="secondary">
+              {intl.formatMessage({
+                id: 'pages.runtime.sessionDetail.aiRisk.latestVerdict',
+                defaultMessage: '最新结论',
+              })}
+            </Typography.Text>
             <div>
               <Tag color={latestDisplay?.color ?? 'default'}>
-                {latestDisplay?.label ?? '未上报'}
+                {latestDisplay?.label ??
+                  intl.formatMessage({
+                    id: 'pages.runtime.sessionDetail.common.notReported',
+                    defaultMessage: '未上报',
+                  })}
               </Tag>
             </div>
           </Col>
           <Col xs={12} lg={6}>
-            <Typography.Text type="secondary">最近研判</Typography.Text>
+            <Typography.Text type="secondary">
+              {intl.formatMessage({
+                id: 'pages.runtime.sessionDetail.aiRisk.latestAt',
+                defaultMessage: '最近研判',
+              })}
+            </Typography.Text>
             <div>{formatAlertTime(summary.latestAt)}</div>
           </Col>
         </Row>
         <Typography.Text type="secondary">
-          共展示最近 {ordered.length} 条（最多 {SESSION_JUDGMENT_LIMIT}{' '}
-          条）。影子与持续研判结果只作为建议，不会阻断操作，也不代表已防护。
+          {intl.formatMessage(
+            {
+              id: 'pages.runtime.sessionDetail.aiRisk.footer',
+              defaultMessage:
+                '共展示最近 {shown} 条（最多 {limit} 条）。影子与持续研判结果只作为建议，不会阻断操作，也不代表已防护。',
+            },
+            { shown: ordered.length, limit: SESSION_JUDGMENT_LIMIT },
+          )}
         </Typography.Text>
         <Collapse
           items={ordered.map((judgment) => ({
@@ -432,14 +581,33 @@ export default function SessionAiRisk({
       title={
         <Space size={8} wrap>
           <SafetyCertificateOutlined />
-          <span>AI 风险</span>
+          <span>
+            {intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.aiRisk.title',
+              defaultMessage: 'AI 风险',
+            })}
+          </span>
           <Typography.Text type="secondary" style={{ fontWeight: 'normal' }}>
-            AI 建议，不是策略决定
+            {intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.aiRisk.subtitle',
+              defaultMessage: 'AI 建议，不是策略决定',
+            })}
           </Typography.Text>
         </Space>
       }
     >
       {body}
     </Card>
+  );
+}
+
+function msg(
+  key: string,
+  defaultMessage: string,
+  values?: Record<string, string | number>,
+) {
+  return getIntl().formatMessage(
+    { id: `pages.runtime.sessionDetail.${key}`, defaultMessage },
+    values,
   );
 }

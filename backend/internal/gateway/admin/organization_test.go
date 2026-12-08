@@ -186,11 +186,20 @@ func (f *orgFakeTraces) Query(context.Context, trace.Query) (trace.Page, error) 
 func (f *orgFakeTraces) Health(context.Context, time.Time) (persist.Health, error) {
 	return persist.Health{}, nil
 }
+func (f *orgFakeTraces) HealthFiltered(ctx context.Context, from time.Time, _ persist.UsageFilter) (persist.Health, error) {
+	return f.Health(ctx, from)
+}
 func (f *orgFakeTraces) Series(context.Context, time.Time) ([]persist.SeriesPoint, error) {
 	return nil, nil
 }
+func (f *orgFakeTraces) SeriesFiltered(ctx context.Context, from time.Time, _ persist.UsageFilter) ([]persist.SeriesPoint, error) {
+	return f.Series(ctx, from)
+}
 func (f *orgFakeTraces) Models(context.Context, time.Time) ([]persist.ModelUsage, error) {
 	return nil, nil
+}
+func (f *orgFakeTraces) ModelsFiltered(ctx context.Context, from time.Time, _ persist.UsageFilter) ([]persist.ModelUsage, error) {
+	return f.Models(ctx, from)
 }
 
 type orgFakeContent struct{ orgRecording }

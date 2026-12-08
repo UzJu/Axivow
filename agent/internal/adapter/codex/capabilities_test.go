@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -562,6 +563,61 @@ func TestCapabilitiesEventActionsAndSurfaces(t *testing.T) {
 	}
 	if cloud.Reason == "" {
 		t.Fatal("hook:surface:cloud 必须说明原因")
+	}
+}
+
+func TestCapabilitiesSystemManagedHooks(t *testing.T) {
+	home := t.TempDir()
+	system := systemHookStatus{Path: "/etc/codex/hooks.json", Managed: true}
+	caps := capsByName(capabilitiesForScope(home, "0.174.0", "", enabledPolicy(), ScopeSystem, system))
+	trust := mustCapability(t, caps, "hook:trust")
+	if trust.State != adapter.CapabilitySupported {
+		t.Fatalf("系统托管 hooks 的 hook:trust = %+v，期望 supported", trust)
+	}
+	assertReason(t, trust, "系统托管 hooks（managed），无需用户信任")
+	integrity := mustCapability(t, caps, "hook:integrity")
+	if integrity.State != adapter.CapabilitySupported {
+		t.Fatalf("系统托管 hooks 的 hook:integrity = %+v，期望 supported", integrity)
+	}
+	// 首事件证据仍是 runtime 的门槛：系统安装成功不等于事件已产生。
+	if got := mustCapability(t, caps, "hook:runtime"); got.State == adapter.CapabilitySupported {
+		t.Fatalf("首事件前 hook:runtime 不应 supported: %+v", got)
+	}
+}
+
+func TestCapabilitiesSystemScopeMissingHooks(t *testing.T) {
+	home := t.TempDir()
+	system := systemHookStatus{Path: "/etc/codex/hooks.json", Managed: false}
+	caps := capsByName(capabilitiesForScope(home, "0.174.0", "", enabledPolicy(), ScopeSystem, system))
+	trust := mustCapability(t, caps, "hook:trust")
+	if trust.State == adapter.CapabilitySupported {
+		t.Fatalf("system scope 未安装系统 hooks 时 hook:trust 不应 supported: %+v", trust)
+	}
+	assertReason(t, trust, "pending_review")
+	assertReason(t, trust, "system-install")
+	if got := mustCapability(t, caps, "hook:integrity"); got.State == adapter.CapabilitySupported {
+		t.Fatalf("system scope 未安装系统 hooks 时 hook:integrity 不应 supported: %+v", got)
+	}
+}
+
+func TestCapabilitiesSystemScopeUnsupportedPlatform(t *testing.T) {
+	home := t.TempDir()
+	caps := capsByName(capabilitiesForScope(home, "0.174.0", "", enabledPolicy(), ScopeSystem, systemHookStatus{
+		Err: fmt.Errorf("%w: windows", adapter.ErrProductUnsupported),
+	}))
+	trust := mustCapability(t, caps, "hook:trust")
+	if trust.State == adapter.CapabilitySupported {
+		t.Fatalf("不支持平台不应宣称 hook:trust supported: %+v", trust)
+	}
+	assertReason(t, trust, "无法确认")
+}
+
+func TestCapabilitiesUserScopeIgnoresSystemStatus(t *testing.T) {
+	home := t.TempDir()
+	setupInstalledCodex(t, home)
+	caps := capsByName(capabilitiesForScope(home, "0.174.0", "", enabledPolicy(), ScopeUser, systemHookStatus{}))
+	if got := mustCapability(t, caps, "hook:trust"); got.State != adapter.CapabilitySupported {
+		t.Fatalf("用户级 trusted 安装的 hook:trust = %+v", got)
 	}
 }
 

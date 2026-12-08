@@ -135,7 +135,7 @@ func (s *server) handleMe(w http.ResponseWriter, r *http.Request) {
 		User:               toUserJSON(p.User),
 		Organization:       orgJSON{ID: org.ID, Name: org.Name},
 		Roles:              []string{p.User.Role},
-		Permissions:        identity.PermissionsFor(p.User.Role),
+		Permissions:        effectivePermissions(p),
 		MustChangePassword: p.User.MustChangePassword,
 		CSRFToken:          csrf,
 	})

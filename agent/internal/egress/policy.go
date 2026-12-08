@@ -37,11 +37,14 @@ type Policy struct {
 	Revision string `yaml:"revision" json:"revision"`
 	// Mode 是后端发布 egress 策略时记录的生效模式（block/observe）。旧后端
 	// 不下发该字段；调用方应回退到 bundle 的 runtime mode。
-	Mode               string      `yaml:"mode,omitempty" json:"mode,omitempty"`
-	DefaultAction      string      `yaml:"default_action" json:"default_action"`
-	UnknownClassAction string      `yaml:"unknown_class_action" json:"unknown_class_action"`
-	Rules              []Rule      `yaml:"rules" json:"rules"`
-	Enforcement        Enforcement `yaml:"enforcement" json:"enforcement"`
+	Mode               string `yaml:"mode,omitempty" json:"mode,omitempty"`
+	DefaultAction      string `yaml:"default_action" json:"default_action"`
+	UnknownClassAction string `yaml:"unknown_class_action" json:"unknown_class_action"`
+	// Notice is an optional custom interception message. Nil keeps the
+	// built-in text and old bundles unchanged.
+	Notice      *Notice     `yaml:"notice,omitempty" json:"notice,omitempty"`
+	Rules       []Rule      `yaml:"rules" json:"rules"`
+	Enforcement Enforcement `yaml:"enforcement" json:"enforcement"`
 }
 
 // PublishMode 返回后端发布该策略时的生效模式；缺失或非法时使用 fallback。
@@ -105,6 +108,11 @@ func (p Policy) Validate() error {
 	}
 	if p.DefaultAction == ActionBlock && p.UnknownClassAction == ActionAllow {
 		return errors.New("default_action=block 时 unknown_class_action 不能是 allow")
+	}
+	if p.Notice != nil {
+		if err := p.Notice.Validate(); err != nil {
+			return err
+		}
 	}
 	if err := p.Enforcement.Validate(); err != nil {
 		return err
@@ -250,6 +258,14 @@ func (p Policy) Clamp(mode string) Policy {
 // Normalize lowercases and de-duplicates hosts and sorts rules.
 func (p Policy) Normalize() Policy {
 	out := p
+	if p.Notice != nil {
+		// 空模板等价于内置文案；丢弃空块，保持策略副本干净。
+		if blocked := strings.TrimSpace(p.Notice.Blocked); blocked != "" {
+			out.Notice = &Notice{Blocked: blocked}
+		} else {
+			out.Notice = nil
+		}
+	}
 	out.Rules = make([]Rule, len(p.Rules))
 	for i, rule := range p.Rules {
 		seen := map[string]bool{}

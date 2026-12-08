@@ -134,6 +134,8 @@ WITH current_obs AS (
   JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
   LEFT JOIN asset_versions v ON v.id = o.asset_version_id AND v.organization_id = o.organization_id
   WHERE o.organization_id = $1 AND a.asset_type = 'mcp_tool'
+    -- 历史哈希只来自 asset_versions；无版本引用的观测不参与 previous_hash。
+    AND o.asset_version_id IS NOT NULL
     AND COALESCE(NULLIF(o.metadata->>'server',''), '') = ANY($2)
 )
 SELECT g.server, g.tool, g.scope, g.asset_id, g.hash,

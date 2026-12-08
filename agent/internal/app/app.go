@@ -72,6 +72,12 @@ type App struct {
 	snapshotMu    sync.Mutex
 	lastSnapshots []*agentv1.AssetSnapshot
 
+	// ccSwitchMu guards ccSwitchVirtualProducts, the products that received a
+	// CC Switch-only snapshot last cycle. When such a product disappears, one
+	// complete empty snapshot retires its observations in the Backend.
+	ccSwitchMu              sync.Mutex
+	ccSwitchVirtualProducts map[string]bool
+
 	// assetIndex resolves Skill tool events to assets discovered by
 	// discoveryLoop for the same product. Discovery replaces one product at a
 	// time; event conversion only reads it.
@@ -91,6 +97,10 @@ type App struct {
 	// policy update so stale expiry goroutines cannot accumulate.
 	egressExpiryTimer *time.Timer
 	egressSeq         uint64
+	// egressVerified 是 runtime.egress.verified 的运行期值。配置文件只支持
+	// 这个开关热加载：它决定后端是否下发给本端 egress 策略，必须能在不重启
+	// 服务的情况下生效；其余 egress 结构配置仍在启动时读取。
+	egressVerified atomic.Bool
 
 	// statusMu guards status, the last self-check status reported to the
 	// Control Plane. The health snapshot reports a degraded transport from it.
@@ -122,10 +132,11 @@ func New(logger *slog.Logger, version string, cfg config.Config, configPath stri
 	// 守护进程也可能触发安装/清理，必须使用 YAML 中的产品集成参数，而不是
 	// adapter 默认值。发现同样要使用 YAML 指定的二进制与配置目录覆盖值。
 	integration.ConfigureCursor(registry, cursorSettings(cfg))
+	integration.ConfigureCodex(registry, cfg.Integrations.Codex.Scope)
 	integration.ConfigureKiloCode(registry, cfg.Integrations.Kilocode.BinaryPath)
 	integration.ConfigureQoder(registry, cfg.Integrations.Qoder.ConfigDir, cfg.Integrations.QoderCN.ConfigDir)
 	integration.ConfigureDeepSeekHarness(registry, deepSeekHarnessSettings(cfg))
-	return &App{
+	app := &App{
 		logger:         logger,
 		version:        version,
 		config:         cfg,
@@ -137,6 +148,8 @@ func New(logger *slog.Logger, version string, cfg config.Config, configPath stri
 		scanNow:        make(chan struct{}, 1),
 		healthInterval: defaultHealthInterval,
 	}
+	app.egressVerified.Store(cfg.Runtime.Egress.VerifiedEnabled())
+	return app
 }
 
 // cursorSettings maps the YAML integrations.cursor block to adapter settings.
@@ -203,6 +216,9 @@ func (a *App) claudeAdapter() (integration.Adapter, bool) {
 
 // Run 启动 Agent daemon，直到 ctx 取消。
 func (a *App) Run(ctx context.Context) error {
+	// scope=system 时由 root 机器服务幂等补装 /etc/codex/hooks.json；失败只
+	// 记录日志，不阻塞或终止 Agent 启动。后台执行，避免慢盘/权限问题拖住启动。
+	a.ensureSystemCodexHooks()
 	if a.config.Backend.Offline {
 		return a.runOffline(ctx)
 	}
@@ -299,10 +315,12 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	launch(func() { a.discoveryLoop(ctx, client) })
 	launch(func() { a.eventLoop(ctx, client) })
+	launch(func() { a.watchEgressConfig(ctx) })
 	a.startCollectors(ctx, client, &bg)
 	// W6b 维护清理器：启动立即清理一次，之后按 maintenance_interval_seconds 周期执行。
 	// 健康快照每 30 秒原子写入 state.health_file；两者都不阻塞事件路径。
 	launch(func() { a.runMaintenance(ctx) })
+	launch(func() { a.runUserRepair(ctx) })
 	launch(func() { a.runHealthLoop(ctx) })
 
 	// Mods bridge: a loopback-only HTTP endpoint that the installed Claude Code
@@ -432,10 +450,9 @@ func (a *App) startJudgeBridge(ctx context.Context) (func(), error) {
 		return nil, err
 	}
 	srv, err := judgebridge.Start(judgebridge.Options{
-		Addr:             "127.0.0.1:0",
-		Capability:       capability,
-		Handler:          a.judgeRemote,
-		AuthorizeHandler: a.authorizeRemote,
+		Addr:       "127.0.0.1:0",
+		Capability: capability,
+		Handler:    a.judgeRemote,
 	})
 	if err != nil {
 		return nil, err
@@ -522,40 +539,6 @@ func (a *App) judgeRemote(ctx context.Context, req judgebridge.Request) (judgebr
 	}, nil
 }
 
-// authorizeRemote forwards one synchronous tool/data authorization request to
-// the Backend over the daemon's authenticated connection. An RPC failure is
-// returned as an error: the helper applies its fail-closed policy and no
-// decision is fabricated here.
-func (a *App) authorizeRemote(ctx context.Context, req judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
-	if a.client == nil {
-		return judgebridge.AuthorizeResponse{}, errors.New("Backend 连接不可用")
-	}
-	ident := a.identitySnapshot()
-	resp, err := a.client.AuthorizeRuntimeAction(ctx, &agentv1.AuthorizeRuntimeActionRequest{
-		OrganizationId:  strings.TrimSpace(ident.OrganizationID),
-		InstallationId:  ident.InstallationID,
-		Product:         req.Product,
-		NativeSessionId: req.NativeSessionID,
-		ToolName:        req.ToolName,
-		Action:          req.Action,
-		ParamsHash:      req.ParamsHash,
-		ResourceJson:    req.ResourceJSON,
-	})
-	if err != nil {
-		return judgebridge.AuthorizeResponse{}, fmt.Errorf("工具授权请求失败: %w", err)
-	}
-	if resp == nil {
-		return judgebridge.AuthorizeResponse{}, errors.New("工具授权响应为空")
-	}
-	return judgebridge.AuthorizeResponse{
-		Effect:            resp.Effect,
-		ReasonCode:        resp.ReasonCode,
-		GrantID:           resp.GrantId,
-		ConstraintsJSON:   resp.ConstraintsJson,
-		ApprovalRequestID: resp.ApprovalRequestId,
-	}, nil
-}
-
 // writeUserJudgeBridgeStates 已移除：/run/axivow handoff 是唯一权威来源，
 // helper 以用户身份读取后写自己的 ~/.axivow。daemon 不再跨用户写 home。
 
@@ -593,6 +576,7 @@ func (a *App) modsBridgeOptions(state modsbridge.State) modsbridge.Options {
 		Capability:    state.Capability,
 		QueueMaxBytes: a.config.Runtime.ModsQueueMaxBytes,
 		Sink:          a.ingestModsEvent,
+		Explain:       a.explainEgressBlock,
 	}
 }
 
@@ -624,6 +608,13 @@ func (a *App) runOffline(ctx context.Context) error {
 		a.discoveryLoop(ctx, nil)
 	}()
 	a.startUninstallDenialIngress(ctx)
+	// 离线模式同样要维持每用户接入：本机安装/修复不依赖 Control Plane。
+	// Linux 的 runUserRepair 是 no-op，由独立 systemd timer 执行。
+	bg.Add(1)
+	go func() {
+		defer bg.Done()
+		a.runUserRepair(ctx)
+	}()
 	a.logger.Info("Agent 以离线模式运行：不连接 Backend；资产写入 assets-snapshot.json，事件写入本地 spool",
 		"installation_id", id, "event_spool", a.config.EventSpoolPath())
 	<-ctx.Done()

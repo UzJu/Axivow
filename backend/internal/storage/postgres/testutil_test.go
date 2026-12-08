@@ -14,6 +14,15 @@ import (
 // a local-only development value, not a production secret.
 const testDBPassword = "axivow_local_dev"
 
+// testDatabaseName 默认 axivow_test；并行测试进程可通过 AXIVOW_TEST_DB
+// 指向独立测试库，避免多个进程同时 DROP SCHEMA 互相干扰。
+func testDatabaseName() string {
+	if name := os.Getenv("AXIVOW_TEST_DB"); name != "" {
+		return name
+	}
+	return "axivow_test"
+}
+
 func testConfig() Config {
 	if fixturePort := os.Getenv("AXIVOW_MIGRATION_COMPAT_PORT"); fixturePort != "" {
 		port, _ := strconv.Atoi(fixturePort)
@@ -22,7 +31,7 @@ func testConfig() Config {
 	return Config{
 		Host:     "127.0.0.1",
 		Port:     5432,
-		Database: "axivow_test",
+		Database: testDatabaseName(),
 		User:     "axivow",
 		Password: testDBPassword,
 		SSLMode:  "disable",
@@ -56,7 +65,7 @@ func resetTestSchema(t *testing.T) {
 			t.Fatalf("refusing to reset unrelated fixture: %q", directory)
 		}
 	}
-	if _, err := db.ExecContext(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
+	if _, err := db.ExecContext(ctx, `DROP SCHEMA IF EXISTS sandbox CASCADE; DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
 		t.Fatalf("重置测试库: %v", err)
 	}
 	if err := Migrate(testConfig(), "../../../migrations"); err != nil {

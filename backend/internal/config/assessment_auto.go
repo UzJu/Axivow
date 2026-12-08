@@ -300,8 +300,10 @@ func (c Config) validateAssessmentAuto() error {
 		minAssessmentSandboxMaxAttempts, maxAssessmentSandboxMaxAttempts); err != nil {
 		return err
 	}
-	if sandbox.Enabled && c.Sandbox.URL == "" {
-		return fmt.Errorf("assessment_auto.sandbox.enabled=true 时必须配置顶层 sandbox.url")
+	if sandbox.Enabled {
+		if err := c.Sandbox.Validate(); err != nil {
+			return fmt.Errorf("assessment_auto.sandbox.enabled=true 时 sandbox 配置无效: %w", err)
+		}
 	}
 	if !evalRevisionPattern.MatchString(c.Sandbox.EvalRevision) {
 		return fmt.Errorf("sandbox.eval_revision 只能包含字母、数字、点、下划线和短横线（1–64 字符）: %q",

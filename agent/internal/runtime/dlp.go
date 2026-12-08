@@ -45,6 +45,10 @@ type Detection struct {
 	Original string `json:"original,omitempty"`
 	// Truncated 表示 Original 因长度上限被截断。
 	Truncated bool `json:"truncated,omitempty"`
+	// Spans 是按出现顺序聚合的命中位置（相对字段原文的 rune 偏移），
+	// 最多 maxDetectionSpans 个；Count 仍是完整命中次数。span 只含位置，
+	// 不含原文。无法映射回原文时不记录，绝不输出错误偏移。
+	Spans []Span `json:"spans,omitempty"`
 }
 
 // DLPResult 是脱敏后的字段、覆盖状态与检测摘要。
@@ -253,6 +257,13 @@ func (r DLPResult) Metadata(applied bool) map[string]any {
 		}
 		if d.Truncated {
 			item["truncated"] = true
+		}
+		if len(d.Spans) > 0 {
+			spans := make([]any, 0, len(d.Spans))
+			for _, sp := range d.Spans {
+				spans = append(spans, map[string]any{"start": sp.Start, "end": sp.End})
+			}
+			item["spans"] = spans
 		}
 		detections = append(detections, item)
 	}
@@ -559,7 +570,7 @@ func scrubString(set DetectorSet, s, path string, detections map[string]*Detecti
 	if sc.memo != nil && len(s) <= limit {
 		if entry, ok := sc.memo.lookup(s, urlField); ok {
 			sc.stats.MemoHits++
-			replayDetections(detections, path, entry.counts)
+			replayDetections(detections, path, entry.counts, entry.spans)
 			return entry.scrubbed
 		}
 	}
@@ -591,23 +602,27 @@ func scrubString(set DetectorSet, s, path string, detections map[string]*Detecti
 	sc.stats.BytesScanned += len(scanText)
 	sc.stats.ScanCount++
 	var counts map[string]int
+	var spans map[string][]Span
 	if sc.memo != nil {
 		counts = map[string]int{}
+		spans = map[string][]Span{}
 	}
-	scrubbed := scrubStringRules(set, scanText, path, detections, urlField, counts)
+	scrubbed := scrubStringRules(set, scanText, path, detections, urlField, counts, spans)
 	if truncatedSuffix {
 		return scrubbed + truncatedTailMarker
 	}
 	if sc.memo != nil && len(s) <= limit {
-		sc.memo.store(s, urlField, scrubbed, counts)
+		sc.memo.store(s, urlField, scrubbed, counts, spans)
 	}
 	return scrubbed
 }
 
-// scrubStringRules 按规则顺序扫描并改写文本。counts 非 nil 时按 category
-// 记录接受的命中数，供 ScanMemo 重放。
-func scrubStringRules(set DetectorSet, s, path string, detections map[string]*Detection, urlField bool, counts map[string]int) string {
+// scrubStringRules 按规则顺序扫描并改写文本。counts/spans 非 nil 时按
+// category 记录接受的命中数与位置，供 ScanMemo 重放。
+func scrubStringRules(set DetectorSet, s, path string, detections map[string]*Detection, urlField bool, counts map[string]int, spans map[string][]Span) string {
 	out := s
+	// tracker 把“逐步改写后的文本”偏移映射回字段原文；每次替换后同步更新。
+	tracker := newOffsetTracker(len(s))
 	// URL userinfo is a security signal in its own right (rt.egress.userinfo).
 	// A PII detector may match the whole "user:pass@host" span; replacing that
 	// span verbatim would also remove the "@", making the URL look like it had
@@ -633,13 +648,17 @@ func scrubStringRules(set DetectorSet, s, path string, detections map[string]*De
 			}
 		}
 		var b strings.Builder
+		nb := &offsetBuilder{}
 		last := 0
+		changed := false
 		for _, loc := range matches {
 			b.WriteString(out[last:loc[0]])
+			nb.copyRange(tracker, last, loc[0])
 			match := out[loc[0]:loc[1]]
 			// 已脱敏占位符不再被后续宽泛规则二次改写，避免特定分类被覆盖成宽泛分类。
 			if strings.Contains(match, "[已脱敏:") {
 				b.WriteString(match)
+				nb.copyRange(tracker, loc[0], loc[1])
 				last = loc[1]
 				continue
 			}
@@ -647,6 +666,7 @@ func scrubStringRules(set DetectorSet, s, path string, detections map[string]*De
 				(d.context == nil || d.context(match, out, loc[0], loc[1]))
 			if !accepted {
 				b.WriteString(match)
+				nb.copyRange(tracker, loc[0], loc[1])
 				last = loc[1]
 				continue
 			}
@@ -659,6 +679,21 @@ func scrubStringRules(set DetectorSet, s, path string, detections map[string]*De
 			if counts != nil {
 				counts[d.category]++
 			}
+			// 记录命中在原文中的位置；映射不可用或已满 20 个时不追加。
+			needDetSpan := len(det.Spans) < maxDetectionSpans
+			needCacheSpan := spans != nil && len(spans[d.category]) < maxDetectionSpans
+			if needDetSpan || needCacheSpan {
+				if byteStart, byteEnd, ok := tracker.mapRange(loc[0], loc[1]); ok {
+					if sp, ok := runeSpan(s, byteStart, byteEnd); ok {
+						if needDetSpan {
+							det.Spans = append(det.Spans, sp)
+						}
+						if needCacheSpan {
+							spans[d.category] = append(spans[d.category], sp)
+						}
+					}
+				}
+			}
 			if set.captureOriginal && det.Original == "" {
 				det.Original, det.Truncated = captureOriginalSample(match)
 			}
@@ -670,21 +705,64 @@ func scrubStringRules(set DetectorSet, s, path string, detections map[string]*De
 				// 的命中（如查询参数里的密钥）原样写回、绕过脱敏。改写后继续处理
 				// 同一条规则的后续匹配。
 				b.WriteString(urlRedactedToken)
+				nb.synthetic(len(urlRedactedToken))
 				if loc[1] > userinfoEnd {
 					b.WriteString(out[userinfoEnd:loc[1]])
+					// 保留的后缀仍是原文片段，映射保持正确。
+					nb.copyRange(tracker, userinfoEnd, loc[1])
 				}
 				last = loc[1]
+				changed = true
 				continue
 			}
 			b.WriteString(placeholder)
+			nb.synthetic(len(placeholder))
 			last = loc[1]
+			changed = true
 		}
 		b.WriteString(out[last:])
+		nb.copyRange(tracker, last, len(out))
 		out = b.String()
+		if changed {
+			// 映射溢出时 freeze 返回 nil：后续规则不再记录 spans（mapRange 失败），
+			// 已记录的位置仍相对原文有效，保留给 memo 重放。
+			tracker = nb.freeze()
+		}
 		// 文本已改写，门所用的折叠/数字缓存必须失效。
 		scratch.reset()
 	}
+	if urlField {
+		out = redactURLUserinfoPassword(out)
+	}
 	return out
+}
+
+// redactURLUserinfoPassword rewrites the password part of URL userinfo when no
+// detector matched it. A URL carrying credentials is sensitive on its own; a
+// short password such as "pass" may not match any secret rule, but leaving it
+// in the event would still store the credential in the spool.
+func redactURLUserinfoPassword(s string) string {
+	at, ok := urlUserinfoEnd(s)
+	if !ok {
+		return s
+	}
+	start := strings.Index(s, "://")
+	if start < 0 {
+		return s
+	}
+	authStart := start + 3
+	colon := strings.IndexByte(s[authStart:at], ':')
+	if colon < 0 {
+		return s
+	}
+	passStart := authStart + colon + 1
+	if passStart >= at {
+		return s
+	}
+	if s[passStart:at] == urlRedactedToken {
+		return s
+	}
+	return s[:passStart] + urlRedactedToken + s[at:]
 }
 
 // urlRedactedToken replaces URL userinfo. It must stay URL-safe: brackets and

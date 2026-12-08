@@ -55,7 +55,16 @@ export type User = {
   created_at: string;
 };
 
-export type Role = { name: string; display_name: string; permissions: string[] };
+export type Role = {
+  id: string;
+  name: string;
+  display_name: string;
+  is_builtin: boolean;
+  user_count: number;
+  permissions: string[];
+};
+
+export type RoleList = List<Role> & { available_permissions?: string[] };
 
 export type Endpoint = {
   id: string;
@@ -70,7 +79,9 @@ export type Endpoint = {
   last_heartbeat_at: string | null;
   last_seen_at: string | null;
   spool_depth: number;
-  capabilities: unknown[];
+  // 列表接口默认不下发能力矩阵（体积大），详情接口在已上报时返回；
+  // 需要能力信息的调用方显式传 include_capabilities=true。
+  capabilities?: unknown[];
   created_at: string;
 };
 
@@ -215,7 +226,37 @@ export async function createUser(body: { username: string; display_name?: string
   return request<{ user: User; initial_password: string }>('/api/v1/users', { method: 'POST', data: body, headers: csrfHeaders() });
 }
 export async function listRoles() {
-  return request<List<Role>>('/api/v1/roles', { method: 'GET' });
+  return request<RoleList>('/api/v1/roles', { method: 'GET' });
+}
+export async function createRole(body: {
+  name: string;
+  display_name: string;
+  permissions: string[];
+}) {
+  await ensureCsrf();
+  return request<Role>('/api/v1/roles', {
+    method: 'POST',
+    data: body,
+    headers: csrfHeaders(),
+  });
+}
+export async function updateRole(
+  id: string,
+  body: { display_name?: string; permissions?: string[] },
+) {
+  await ensureCsrf();
+  return request<Role>(`/api/v1/roles/${id}`, {
+    method: 'PATCH',
+    data: body,
+    headers: csrfHeaders(),
+  });
+}
+export async function deleteRole(id: string) {
+  await ensureCsrf();
+  return request<void>(`/api/v1/roles/${id}`, {
+    method: 'DELETE',
+    headers: csrfHeaders(),
+  });
 }
 export async function listEndpoints() {
   return request<List<Endpoint>>('/api/v1/endpoints', { method: 'GET' });

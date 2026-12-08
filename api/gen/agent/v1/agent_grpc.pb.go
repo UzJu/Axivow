@@ -19,9 +19,8 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	AgentControlService_Connect_FullMethodName                = "/axivow.agent.v1.AgentControlService/Connect"
-	AgentControlService_JudgeRuntimeEvent_FullMethodName      = "/axivow.agent.v1.AgentControlService/JudgeRuntimeEvent"
-	AgentControlService_AuthorizeRuntimeAction_FullMethodName = "/axivow.agent.v1.AgentControlService/AuthorizeRuntimeAction"
+	AgentControlService_Connect_FullMethodName           = "/axivow.agent.v1.AgentControlService/Connect"
+	AgentControlService_JudgeRuntimeEvent_FullMethodName = "/axivow.agent.v1.AgentControlService/JudgeRuntimeEvent"
 )
 
 // AgentControlServiceClient is the client API for AgentControlService service.
@@ -41,13 +40,6 @@ type AgentControlServiceClient interface {
 	// separate from the event stream so a slow model cannot block ACKs. The
 	// server authenticates it with the same per-Agent Bearer token.
 	JudgeRuntimeEvent(ctx context.Context, in *JudgeRuntimeEventRequest, opts ...grpc.CallOption) (*JudgeRuntimeEventResponse, error)
-	// AuthorizeRuntimeAction is the synchronous pre-execution tool/data
-	// authorization check. The Agent calls it at a blocking control point and
-	// honors the returned effect. It is separate from event ingestion so a slow
-	// or unavailable Backend cannot block ACKs; the Agent applies its configured
-	// fail mode when the RPC fails. Authorization never consumes detection
-	// findings.
-	AuthorizeRuntimeAction(ctx context.Context, in *AuthorizeRuntimeActionRequest, opts ...grpc.CallOption) (*AuthorizeRuntimeActionResponse, error)
 }
 
 type agentControlServiceClient struct {
@@ -81,16 +73,6 @@ func (c *agentControlServiceClient) JudgeRuntimeEvent(ctx context.Context, in *J
 	return out, nil
 }
 
-func (c *agentControlServiceClient) AuthorizeRuntimeAction(ctx context.Context, in *AuthorizeRuntimeActionRequest, opts ...grpc.CallOption) (*AuthorizeRuntimeActionResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(AuthorizeRuntimeActionResponse)
-	err := c.cc.Invoke(ctx, AgentControlService_AuthorizeRuntimeAction_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 // AgentControlServiceServer is the server API for AgentControlService service.
 // All implementations must embed UnimplementedAgentControlServiceServer
 // for forward compatibility.
@@ -108,13 +90,6 @@ type AgentControlServiceServer interface {
 	// separate from the event stream so a slow model cannot block ACKs. The
 	// server authenticates it with the same per-Agent Bearer token.
 	JudgeRuntimeEvent(context.Context, *JudgeRuntimeEventRequest) (*JudgeRuntimeEventResponse, error)
-	// AuthorizeRuntimeAction is the synchronous pre-execution tool/data
-	// authorization check. The Agent calls it at a blocking control point and
-	// honors the returned effect. It is separate from event ingestion so a slow
-	// or unavailable Backend cannot block ACKs; the Agent applies its configured
-	// fail mode when the RPC fails. Authorization never consumes detection
-	// findings.
-	AuthorizeRuntimeAction(context.Context, *AuthorizeRuntimeActionRequest) (*AuthorizeRuntimeActionResponse, error)
 	mustEmbedUnimplementedAgentControlServiceServer()
 }
 
@@ -130,9 +105,6 @@ func (UnimplementedAgentControlServiceServer) Connect(grpc.BidiStreamingServer[A
 }
 func (UnimplementedAgentControlServiceServer) JudgeRuntimeEvent(context.Context, *JudgeRuntimeEventRequest) (*JudgeRuntimeEventResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method JudgeRuntimeEvent not implemented")
-}
-func (UnimplementedAgentControlServiceServer) AuthorizeRuntimeAction(context.Context, *AuthorizeRuntimeActionRequest) (*AuthorizeRuntimeActionResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method AuthorizeRuntimeAction not implemented")
 }
 func (UnimplementedAgentControlServiceServer) mustEmbedUnimplementedAgentControlServiceServer() {}
 func (UnimplementedAgentControlServiceServer) testEmbeddedByValue()                             {}
@@ -180,24 +152,6 @@ func _AgentControlService_JudgeRuntimeEvent_Handler(srv interface{}, ctx context
 	return interceptor(ctx, in, info, handler)
 }
 
-func _AgentControlService_AuthorizeRuntimeAction_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(AuthorizeRuntimeActionRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(AgentControlServiceServer).AuthorizeRuntimeAction(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: AgentControlService_AuthorizeRuntimeAction_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(AgentControlServiceServer).AuthorizeRuntimeAction(ctx, req.(*AuthorizeRuntimeActionRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 // AgentControlService_ServiceDesc is the grpc.ServiceDesc for AgentControlService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -208,10 +162,6 @@ var AgentControlService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "JudgeRuntimeEvent",
 			Handler:    _AgentControlService_JudgeRuntimeEvent_Handler,
-		},
-		{
-			MethodName: "AuthorizeRuntimeAction",
-			Handler:    _AgentControlService_AuthorizeRuntimeAction_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

@@ -307,6 +307,9 @@ LIMIT 1`, j.OrganizationID, j.EventID, j.RuleID, j.ModelProfile, j.PromptVersion
 		id = j.ID
 	}
 	j.ID = id
+	// The session read model keeps the highest malicious/suspicious score in
+	// the same transaction so list/detail pages never re-aggregate judgments.
+	updateSessionRiskScoreTx(ctx, tx, j)
 	if alertID, alertErr := s.upsertAIAlert(ctx, tx, j); alertErr != nil {
 		return alertErr
 	} else if alertID != "" {
@@ -392,6 +395,12 @@ LIMIT 1`, j.OrganizationID, j.EventID, j.RuleID, j.ModelProfile, j.PromptVersion
 		return judgment.Judgment{}, err
 	}
 	j.ID = id
+	// Synchronous saves run on the pool, but the risk projection is still
+	// derived data: a failure is logged rather than turning a saved judgment
+	// into an error. The write is monotonic, so retries are harmless.
+	if err := updateSessionRiskScore(ctx, s.pool, j.OrganizationID, j.SessionID, j.Verdict, j.RiskScore); err != nil {
+		slog.Warn("更新会话风险分失败", "event_id", j.EventID, "error", err)
+	}
 	if alertID, alertErr := s.upsertAIAlert(ctx, s.pool, j); alertErr != nil {
 		return judgment.Judgment{}, alertErr
 	} else if alertID != "" {

@@ -1,8 +1,9 @@
-import { history, useParams } from '@umijs/max';
+import { history, useIntl, useParams } from '@umijs/max';
 import { Alert, Button, Skeleton } from 'antd';
 import { useEffect, useState } from 'react';
 import { getAssetRuns } from '@/services/axivow/assessments';
 export default function LegacySkillReport() {
+  const intl = useIntl();
   const { id } = useParams<{ id: string }>();
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -25,10 +26,16 @@ export default function LegacySkillReport() {
   return error ? (
     <Alert
       type="error"
-      title="无法读取最近报告"
+      title={intl.formatMessage({
+        id: 'pages.skillTasks.legacyLoadFailed',
+        defaultMessage: '无法读取最近报告',
+      })}
       action={
         <Button onClick={() => history.replace('/detection/skills')}>
-          返回检测中心
+          {intl.formatMessage({
+            id: 'pages.skillTasks.backToDetection',
+            defaultMessage: '返回检测中心',
+          })}
         </Button>
       }
     />

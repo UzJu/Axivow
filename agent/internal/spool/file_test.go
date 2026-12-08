@@ -55,6 +55,49 @@ func TestAppendRejectsNilPayloadAndCountsFailure(t *testing.T) {
 	}
 }
 
+// TestSyncEachFailureIsCountedAndRolledBack 断言 SyncEach 下 fsync 失败不能被
+// 当成已入队：记录必须回退、计入 WriteFailed，且不进入 Pending。
+func TestSyncEachFailureIsCountedAndRolledBack(t *testing.T) {
+	fs := newFaultFS()
+	opts := testOptions()
+	opts.SyncMode = SyncEach
+	s, err := openFileSpool(fs, "/queue", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	seg := activeSegmentPath(t, s)
+	fs.failNextSync(seg, syscall.EIO)
+
+	if _, err := s.AppendFunc(func(uint64) []byte { return []byte("payload") }); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("应返回 fsync 错误，实际 %v", err)
+	}
+	st := s.Stats()
+	if st.WriteFailed != 1 {
+		t.Fatalf("SyncEach 失败必须计入 WriteFailed: %+v", st)
+	}
+	if st.Depth != 0 {
+		t.Fatalf("fsync 失败记录不得留在 Pending: depth=%d", st.Depth)
+	}
+	if pending, _ := s.Pending(0, 0); len(pending) != 0 {
+		t.Fatalf("fsync 失败记录仍可读: %+v", pending)
+	}
+	if size, ok, _ := fs.Stat(seg); !ok || size != 0 {
+		t.Fatalf("失败记录未回退: size=%d", size)
+	}
+	// 后续写入恢复正常，序号不重复。
+	ev, err := s.AppendFunc(func(uint64) []byte { return []byte("next") })
+	if err != nil {
+		t.Fatalf("恢复写失败: %v", err)
+	}
+	if ev.Sequence != 2 {
+		t.Fatalf("序号应为 2，实际 %d", ev.Sequence)
+	}
+	if pending, _ := s.Pending(0, 0); len(pending) != 1 || pending[0].Sequence != 2 {
+		t.Fatalf("恢复后 Pending 错误: %+v", pending)
+	}
+}
+
 func TestAckBeyondNextSequenceIsIgnored(t *testing.T) {
 	s := openTestFileSpool(t, t.TempDir())
 	for i := 0; i < 3; i++ {

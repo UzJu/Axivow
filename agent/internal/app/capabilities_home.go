@@ -27,6 +27,32 @@ func (a *App) capabilityHome() string {
 	return own
 }
 
+// capabilityHomes returns every real user home that capability probing should
+// cover. A machine service runs as root/SYSTEM, so reporting only the first
+// user home would present one user's integration as the whole endpoint's
+// capability; a multi-user install must not report supported while another
+// detected user has no integration. Homes come from the same discoveryHomes
+// enumeration as asset discovery, filtered to real user homes and deduplicated
+// in enumeration order. When none qualify, the single preferred capabilityHome
+// is used so the "not installed" report still has a home to probe.
+func (a *App) capabilityHomes() []string {
+	seen := make(map[string]bool)
+	var homes []string
+	for _, home := range a.discoveryHomes() {
+		if home == "" || seen[home] || !isScannableHomeDir(home) {
+			continue
+		}
+		seen[home] = true
+		homes = append(homes, home)
+	}
+	if len(homes) == 0 {
+		if home := a.capabilityHome(); home != "" {
+			homes = append(homes, home)
+		}
+	}
+	return homes
+}
+
 // preferredCapabilityHome returns the user home to report capabilities for.
 // own is the daemon account's home; globHomes are matches of the effective
 // user_homes_glob in glob order. isScannableHomeDir skips Windows pseudo

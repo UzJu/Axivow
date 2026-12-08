@@ -1,3 +1,4 @@
+import { getIntl, useIntl } from '@umijs/max';
 import { Alert, Button, Form, Input, Select } from 'antd';
 import { useEffect, useState } from 'react';
 import type { Finding } from '@/services/ant-design-pro/api';
@@ -10,6 +11,7 @@ export default function TriageForm({
   finding: Finding;
   onChanged: (finding: Finding) => void;
 }) {
+  const intl = useIntl();
   const [form] = Form.useForm<{
     state: string;
     comment: string;
@@ -31,7 +33,13 @@ export default function TriageForm({
         if (active) setAssignees(data.items);
       })
       .catch(() => {
-        if (active) setError('负责人列表加载失败');
+        if (active)
+          setError(
+            getIntl().formatMessage({
+              id: 'pages.skills.detail.assigneesLoadFailed',
+              defaultMessage: '负责人列表加载失败',
+            }),
+          );
       });
     return () => {
       active = false;
@@ -56,38 +64,101 @@ export default function TriageForm({
       form.resetFields();
     } catch (error) {
       const e = error as { data?: { message?: string } };
-      setError(e.data?.message || '处置未能保存，请重试');
+      setError(
+        e.data?.message ||
+          intl.formatMessage({
+            id: 'pages.skills.detail.triageSaveFailed',
+            defaultMessage: '处置未能保存，请重试',
+          }),
+      );
     } finally {
       setLoading(false);
     }
   };
   return (
     <section>
-      <h3>处理风险</h3>
+      <h3>
+        {intl.formatMessage({
+          id: 'pages.skills.detail.triageTitle',
+          defaultMessage: '处理风险',
+        })}
+      </h3>
       <Form form={form} layout="vertical" onFinish={submit} disabled={loading}>
         <Form.Item
           name="state"
-          label="处理方式"
-          rules={[{ required: true, message: '请选择处理方式' }]}
+          label={intl.formatMessage({
+            id: 'pages.skills.detail.triageMethod',
+            defaultMessage: '处理方式',
+          })}
+          rules={[
+            {
+              required: true,
+              message: intl.formatMessage({
+                id: 'pages.skills.detail.triageMethodRequired',
+                defaultMessage: '请选择处理方式',
+              }),
+            },
+          ]}
         >
           <Select
-            placeholder="选择处理方式"
+            placeholder={intl.formatMessage({
+              id: 'pages.skills.detail.triageMethodPlaceholder',
+              defaultMessage: '选择处理方式',
+            })}
             options={[
-              { value: 'remediation_requested', label: '指派修复' },
-              { value: 'false_positive', label: '标记误报' },
-              { value: 'accepted_risk', label: '接受风险' },
-              { value: 'resolved', label: '标记已修复' },
+              {
+                value: 'remediation_requested',
+                label: intl.formatMessage({
+                  id: 'pages.skills.detail.triageRemediation',
+                  defaultMessage: '指派修复',
+                }),
+              },
+              {
+                value: 'false_positive',
+                label: intl.formatMessage({
+                  id: 'pages.skills.detail.triageFalsePositive',
+                  defaultMessage: '标记误报',
+                }),
+              },
+              {
+                value: 'accepted_risk',
+                label: intl.formatMessage({
+                  id: 'pages.skills.detail.triageAcceptedRisk',
+                  defaultMessage: '接受风险',
+                }),
+              },
+              {
+                value: 'resolved',
+                label: intl.formatMessage({
+                  id: 'pages.skills.detail.triageResolved',
+                  defaultMessage: '标记已修复',
+                }),
+              },
             ]}
           />
         </Form.Item>
         {action === 'remediation_requested' && (
           <Form.Item
             name="assignee_id"
-            label="修复负责人"
-            rules={[{ required: true, message: '请选择负责人' }]}
+            label={intl.formatMessage({
+              id: 'pages.skills.detail.assignee',
+              defaultMessage: '修复负责人',
+            })}
+            rules={[
+              {
+                required: true,
+                message: intl.formatMessage({
+                  id: 'pages.skills.detail.assigneeRequired',
+                  defaultMessage: '请选择负责人',
+                }),
+              },
+            ]}
           >
             <Select
-              placeholder="选择负责人"
+              placeholder={intl.formatMessage({
+                id: 'pages.skills.detail.assigneePlaceholder',
+                defaultMessage: '选择负责人',
+              })}
               options={assignees.map((user) => ({
                 value: user.id,
                 label: user.name,
@@ -97,23 +168,45 @@ export default function TriageForm({
         )}
         <Form.Item
           name="comment"
-          label="处理说明"
+          label={intl.formatMessage({
+            id: 'pages.skills.detail.triageComment',
+            defaultMessage: '处理说明',
+          })}
           rules={[
-            { required: true, whitespace: true, message: '请填写处理理由' },
-            { max: 1000, message: '最多 1000 字' },
+            {
+              required: true,
+              whitespace: true,
+              message: intl.formatMessage({
+                id: 'pages.skills.detail.triageCommentRequired',
+                defaultMessage: '请填写处理理由',
+              }),
+            },
+            {
+              max: 1000,
+              message: intl.formatMessage({
+                id: 'pages.skills.detail.triageCommentMax',
+                defaultMessage: '最多 1000 字',
+              }),
+            },
           ]}
         >
           <Input.TextArea
             rows={3}
             maxLength={1000}
-            placeholder="说明判断依据或修复要求"
+            placeholder={intl.formatMessage({
+              id: 'pages.skills.detail.triageCommentPlaceholder',
+              defaultMessage: '说明判断依据或修复要求',
+            })}
           />
         </Form.Item>
         {error && (
           <Alert type="error" title={error} style={{ marginBottom: 12 }} />
         )}
         <Button type="primary" htmlType="submit" loading={loading}>
-          确认处置
+          {intl.formatMessage({
+            id: 'pages.skills.detail.triageSubmit',
+            defaultMessage: '确认处置',
+          })}
         </Button>
       </Form>
     </section>

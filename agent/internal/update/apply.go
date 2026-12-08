@@ -160,13 +160,20 @@ func failApply(res Result, stage Stage, err error) (Result, error) {
 	return res, &StageError{Stage: stage, Err: err}
 }
 
-// checkTargetVersion 拒绝降级或重复安装，并把当前版本记入结果。
+// checkTargetVersion 拒绝重复安装，并拒绝非回滚 offer 的降级。
+// rollback=true 的 offer 允许严格降级（显式回滚计划），相等版本仍视为重复安装。
 func (i *Installer) checkTargetVersion(o Offer, res Result) (Result, string, error) {
 	res.Stage = StageVerifyVersion
 	current, currentKnown := queryVersion(i.ExePath)
-	if currentKnown && CompareVersion(o.Version, current) <= 0 {
-		err := fmt.Errorf("目标版本 %s 不高于当前 %s，拒绝降级或重复安装", o.Version, current)
-		return res, "", &StageError{Stage: StageVerifyVersion, Err: err}
+	if currentKnown {
+		cmp := CompareVersion(o.Version, current)
+		if cmp == 0 || (cmp < 0 && !o.Rollback) {
+			err := &OfferError{
+				Code:   ReasonDowngradeRejected,
+				Detail: fmt.Sprintf("目标版本 %s 不高于当前 %s（rollback=%t），拒绝降级或重复安装", o.Version, current, o.Rollback),
+			}
+			return res, "", &StageError{Stage: StageVerifyVersion, Err: err}
+		}
 	}
 	res.PreviousVersion = current
 	return res, current, nil

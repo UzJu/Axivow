@@ -1,3 +1,4 @@
+import { useIntl } from '@umijs/max';
 import { Empty, Select, Space, Typography, theme } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import { traceKindColor, traceStatusColor } from './tokens';
@@ -55,6 +56,7 @@ function descendantsOf(spans: TraceSpan[], rootId: string): Set<string> {
 }
 
 export default function Waterfall({ trace, selectedId, onSelect }: Props) {
+  const intl = useIntl();
   const { token } = theme.useToken();
   const spans = trace.spans ?? [];
   const [focus, setFocus] = useState('');
@@ -131,7 +133,12 @@ export default function Waterfall({ trace, selectedId, onSelect }: Props) {
 
   if (!spans.length) {
     return (
-      <Empty description="该产品尚未生成执行区间；可在时间线查看原始事件。" />
+      <Empty
+        description={intl.formatMessage({
+          id: 'component.sessionTrace.waterfall.empty',
+          defaultMessage: '该产品尚未生成执行区间；可在时间线查看原始事件。',
+        })}
+      />
     );
   }
 
@@ -144,26 +151,60 @@ export default function Waterfall({ trace, selectedId, onSelect }: Props) {
         <Space size="middle" wrap>
           <Select
             size="small"
-            aria-label="瀑布图区间"
+            aria-label={intl.formatMessage({
+              id: 'component.sessionTrace.waterfall.range',
+              defaultMessage: '瀑布图区间',
+            })}
             value={effectiveFocus}
             onChange={setFocus}
             style={{ minWidth: 240 }}
             options={[
-              { value: 'all', label: `全部区间 · ${spans.length}` },
+              {
+                value: 'all',
+                label: intl.formatMessage(
+                  {
+                    id: 'component.sessionTrace.waterfall.allRanges',
+                    defaultMessage: '全部区间 · {count}',
+                  },
+                  { count: spans.length },
+                ),
+              },
               ...turns.map((turn) => ({
                 value: turn.id,
-                label: `${turn.label} · ${turn.count} 个区间`,
+                label: intl.formatMessage(
+                  {
+                    id: 'component.sessionTrace.waterfall.turnRange',
+                    defaultMessage: '{label} · {count} 个区间',
+                  },
+                  { label: turn.label, count: turn.count },
+                ),
               })),
             ]}
           />
           <Typography.Text type="secondary">
-            当前 {visibleSpans.length} / {spans.length} 个区间
-            {focused ? ' · 已按 Turn 聚焦' : ''}
+            {intl.formatMessage(
+              {
+                id: 'component.sessionTrace.waterfall.visibleRanges',
+                defaultMessage: '当前 {visible} / {total} 个区间',
+              },
+              { visible: visibleSpans.length, total: spans.length },
+            )}
+            {focused
+              ? intl.formatMessage({
+                  id: 'component.sessionTrace.waterfall.focusedByTurn',
+                  defaultMessage: ' · 已按 Turn 聚焦',
+                })
+              : ''}
           </Typography.Text>
         </Space>
       </div>
       {!visibleSpans.length ? (
-        <Empty description="该 Turn 没有可展示的区间" />
+        <Empty
+          description={intl.formatMessage({
+            id: 'component.sessionTrace.waterfall.emptyTurn',
+            defaultMessage: '该 Turn 没有可展示的区间',
+          })}
+        />
       ) : (
         <div className="trace-waterfall__rows">
           <div className="trace-waterfall__axis">

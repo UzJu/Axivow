@@ -152,19 +152,19 @@ func (c *Cursor) Install(opts InstallOptions) error {
 	version, versionReason := cursorDetectVersion(opts.Home)
 
 	if !settings.Enabled {
-		reason := "integrations.cursor.enabled=false，未安装任何 hooks"
+		reason := "disabled in configuration (integrations.cursor.enabled=false)"
 		c.setOutcome(InstallOutcome{Status: InstallStatusSkipped, Reason: reason})
 		return cursor.WriteIntegrationState(opts.ProductStatePath, skippedState(previous, settings, version, reason))
 	}
 	if !cursor.VersionAtLeast(version, cursor.MinHooksVersion) {
-		reason := fmt.Sprintf("Cursor 版本低于 %s 或无法探测：%s", cursor.MinHooksVersion, versionReason)
+		reason := fmt.Sprintf("Cursor version is below %s or could not be detected: %s", cursor.MinHooksVersion, versionReason)
 		c.setOutcome(InstallOutcome{Status: InstallStatusSkipped, Reason: reason})
 		return cursor.WriteIntegrationState(opts.ProductStatePath, skippedState(previous, settings, version, reason))
 	}
 	if strings.TrimSpace(opts.ExePath) == "" || strings.TrimSpace(opts.AxivowConfigPath) == "" {
-		reason := "缺少 axivow-agent 绝对路径或配置文件路径，拒绝写入无效命令"
+		reason := "missing absolute axivow-agent or config path; refusing to write an invalid command"
 		c.setOutcome(InstallOutcome{Status: InstallStatusSkipped, Reason: reason})
-		return errors.New("Cursor 安装" + reason)
+		return errors.New("Cursor install: " + reason)
 	}
 
 	roots := settings.ProjectRoots
@@ -192,15 +192,15 @@ func (c *Cursor) Install(opts InstallOptions) error {
 	if previous != nil {
 		if previous.UserPath != "" && !scopeIncludesUser(settings.Scope) {
 			if err := cursor.UninstallHooks(previous.UserPath, previous.CreatedPaths...); err != nil {
-				fmt.Fprintf(os.Stderr, "Axivow：清理旧 Cursor 用户级 hooks %s 失败：%v\n", previous.UserPath, err)
-				errs = append(errs, fmt.Errorf("清理 %s: %w", previous.UserPath, err))
+				fmt.Fprintf(os.Stderr, "Axivow: failed to remove previous Cursor user hooks %s: %v\n", previous.UserPath, err)
+				errs = append(errs, fmt.Errorf("remove %s: %w", previous.UserPath, err))
 			}
 		}
 		for _, project := range previous.Projects {
 			if !containsString(resolved, project.Root) {
 				if err := cursor.UninstallHooks(project.Path, previous.CreatedPaths...); err != nil {
-					fmt.Fprintf(os.Stderr, "Axivow：清理旧 Cursor 项目级 hooks %s 失败：%v\n", project.Path, err)
-					errs = append(errs, fmt.Errorf("清理 %s: %w", project.Path, err))
+					fmt.Fprintf(os.Stderr, "Axivow: failed to remove previous Cursor project hooks %s: %v\n", project.Path, err)
+					errs = append(errs, fmt.Errorf("remove %s: %w", project.Path, err))
 				}
 			}
 		}
@@ -251,7 +251,7 @@ func (c *Cursor) Install(opts InstallOptions) error {
 		c.setOutcome(InstallOutcome{Status: InstallStatusPartial, Reason: errors.Join(errs...).Error(), Paths: written})
 	} else if len(written) == 0 {
 		// scope=project 且没有可解析的项目根：没有写入任何文件，不能报告已安装。
-		c.setOutcome(InstallOutcome{Status: InstallStatusSkipped, Reason: "无可安装的项目根"})
+		c.setOutcome(InstallOutcome{Status: InstallStatusSkipped, Reason: "no project root to install into"})
 	} else {
 		c.setOutcome(InstallOutcome{Status: InstallStatusInstalled, Paths: written})
 	}
@@ -266,7 +266,7 @@ func (c *Cursor) Install(opts InstallOptions) error {
 func (c *Cursor) previousState(path string) (*cursor.IntegrationState, error) {
 	previous, err := cursor.ReadIntegrationState(path)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Axivow：读取上一轮 Cursor 集成状态失败，按无历史处理：%v\n", err)
+		fmt.Fprintf(os.Stderr, "Axivow: cannot read previous Cursor integration state; treating as no history: %v\n", err)
 		return nil, err
 	}
 	return previous, nil
@@ -333,7 +333,7 @@ func (c *Cursor) Uninstall(opts UninstallOptions) error {
 	var errs []error
 	for _, path := range dedupeStrings(paths) {
 		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintf(os.Stderr, "Axivow：跳过已不存在的 Cursor hooks 路径 %s\n", path)
+			fmt.Fprintf(os.Stderr, "Axivow: skipping Cursor hooks path that no longer exists: %s\n", path)
 			continue
 		}
 		if err := cursor.UninstallHooks(path, createdPaths...); err != nil {

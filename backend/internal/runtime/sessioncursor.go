@@ -21,10 +21,10 @@ const (
 
 // SessionCursor is one position in a session's stable event order.
 type SessionCursor struct {
-	Version int   `json:"v"`
+	Version int    `json:"v"`
 	Session string `json:"s"`
-	At      int64 `json:"t"` // observed_at, unix nanoseconds
-	Seq     int64 `json:"q"`
+	At      int64  `json:"t"` // observed_at, unix nanoseconds
+	Seq     int64  `json:"q"`
 	ID      string `json:"i"` // runtime_events.id
 }
 

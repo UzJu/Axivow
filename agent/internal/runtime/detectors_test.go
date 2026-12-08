@@ -25,6 +25,22 @@ func TestCompileDetectorSetUsesBuiltinDefaults(t *testing.T) {
 	}
 }
 
+// 未收到平台策略时默认采集命中原文样本，控制台“查看原文”不依赖先发布策略。
+func TestDefaultPolicyDetectorSetCapturesOriginal(t *testing.T) {
+	result := ScrubFieldsWith(defaultPolicyDetectorSet(), map[string]any{
+		"prompt": "token sk-ant-abcdefghijklmnop",
+	})
+	for _, detection := range result.Detections {
+		if detection.Category == "secret.api_key" {
+			if detection.Original == "" {
+				t.Fatalf("默认策略规则集应上报命中原文样本: %+v", detection)
+			}
+			return
+		}
+	}
+	t.Fatalf("内置规则未命中 API 密钥: %+v", result.Detections)
+}
+
 func TestCompileDetectorSetAddsCustomCategory(t *testing.T) {
 	spec := DetectorSpec{Category: "custom.employee_id", Name: "员工号", Pattern: `EMP-[0-9]{6}`}
 	set, err := CompileDetectorSet([]DetectorSpec{spec})
@@ -38,35 +54,35 @@ func TestCompileDetectorSetAddsCustomCategory(t *testing.T) {
 }
 
 func TestCompileDetectorSetOverridesBuiltinPattern(t *testing.T) {
-	// 覆盖内置邮箱规则，使其只匹配 example.com，验证内置规则不再单独生效。
-	spec := DetectorSpec{Category: "pii.email", Name: "企业邮箱", Pattern: `[a-z]+@example\.com`}
+	// 覆盖内置密钥规则，验证内置规则不再单独生效。
+	spec := DetectorSpec{Category: "secret.api_key", Name: "自定义密钥", Pattern: `\bzzz-[a-z]{4}\b`}
 	set, err := CompileDetectorSet([]DetectorSpec{spec})
 	if err != nil {
 		t.Fatalf("覆盖内置分类失败: %v", err)
 	}
-	other := ScrubFieldsWith(set, map[string]any{"prompt": "user@other.org"})
-	if detected(other, "pii.email") {
-		t.Fatalf("覆盖后不应命中其他域邮箱: %+v", other.Detections)
+	other := ScrubFieldsWith(set, map[string]any{"prompt": "key sk-ant-abcdefgh12345678"})
+	if detected(other, "secret.api_key") {
+		t.Fatalf("覆盖后不应命中旧格式: %+v", other.Detections)
 	}
-	hit := ScrubFieldsWith(set, map[string]any{"prompt": "user@example.com"})
-	if !detected(hit, "pii.email") {
+	hit := ScrubFieldsWith(set, map[string]any{"prompt": "key zzz-abcd"})
+	if !detected(hit, "secret.api_key") {
 		t.Fatalf("覆盖后的规则应命中: %+v", hit.Detections)
 	}
 }
 
 func TestCompileDetectorSetDisablesBuiltin(t *testing.T) {
 	disabled := false
-	set, err := CompileDetectorSet([]DetectorSpec{{Category: "pii.email", Enabled: &disabled}})
+	set, err := CompileDetectorSet([]DetectorSpec{{Category: "pii.phone", Enabled: &disabled}})
 	if err != nil {
 		t.Fatalf("关闭内置分类失败: %v", err)
 	}
 	for _, c := range set.Categories() {
-		if c == "pii.email" {
+		if c == "pii.phone" {
 			t.Fatalf("已关闭的分类不应出现在启用列表: %v", set.Categories())
 		}
 	}
-	result := ScrubFieldsWith(set, map[string]any{"prompt": "user@example.com"})
-	if detected(result, "pii.email") {
+	result := ScrubFieldsWith(set, map[string]any{"prompt": "call 13800138000"})
+	if detected(result, "pii.phone") {
 		t.Fatalf("已关闭的分类不应命中: %+v", result.Detections)
 	}
 }

@@ -70,6 +70,50 @@ func recordJSON(t *testing.T, rec runtime.EventRecord) string {
 	return string(data)
 }
 
+// recordWithoutDLPSamples 删除 `_axivow_dlp` 元数据后重新编码事件记录。
+// 产品默认在 detections[].original 保存命中原文样本，属于受控元数据；
+// 字段正文与 raw 仍必须完全脱敏。
+func recordWithoutDLPSamples(t *testing.T, rec runtime.EventRecord) string {
+	t.Helper()
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(recordJSON(t, rec)), &decoded); err != nil {
+		t.Fatalf("解码记录失败: %v", err)
+	}
+	if fields, ok := decoded["fields"].(map[string]any); ok {
+		delete(fields, "_axivow_dlp")
+	}
+	data, err := json.Marshal(decoded)
+	if err != nil {
+		t.Fatalf("重新编码记录失败: %v", err)
+	}
+	return string(data)
+}
+
+// spoolWithoutDLPSamples 读取 spool 并删除每行的 `_axivow_dlp` 元数据。
+func spoolWithoutDLPSamples(t *testing.T, spool string) string {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(string(spoolBytes(t, spool))), "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("spool 行不是有效 JSON: %v", err)
+		}
+		if fields, ok := record["fields"].(map[string]any); ok {
+			delete(fields, "_axivow_dlp")
+		}
+		data, err := json.Marshal(record)
+		if err != nil {
+			t.Fatalf("重新编码 spool 行失败: %v", err)
+		}
+		out = append(out, string(data))
+	}
+	return strings.Join(out, "\n")
+}
+
 // TestHandleHookRejectsUnmanagedEvent 断言不在受管 11 事件目录内的
 // hook_event_name（含空名）不会被映射成正常事件：不输出决策、exit 0，只记录
 // 固定原因的覆盖缺口，且事件名与载荷都不落盘。
@@ -221,10 +265,10 @@ func TestHandleHookNoRawSecrets(t *testing.T) {
 	if _, ok := obs.Fields["unknown_diagnostic"]; ok {
 		t.Fatal("未映射的 extra 字段不应进入 Fields，只应保留在 Raw")
 	}
-	if data := recordJSON(t, obs); strings.Contains(data, testSecret) {
+	if data := recordWithoutDLPSamples(t, obs); strings.Contains(data, testSecret) {
 		t.Fatalf("观测记录泄漏测试密钥: %s", data)
 	}
-	if data := string(spoolBytes(t, spool)); strings.Contains(data, testSecret) {
+	if data := spoolWithoutDLPSamples(t, spool); strings.Contains(data, testSecret) {
 		t.Fatalf("spool 泄漏测试密钥: %s", data)
 	}
 }

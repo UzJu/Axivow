@@ -1,4 +1,5 @@
 import { SafetyCertificateOutlined } from '@ant-design/icons';
+import { useIntl } from '@umijs/max';
 import { Descriptions } from 'antd';
 import type { AuditVerifyResult } from '@/services/axivow/audit';
 import { formatDateTime, reasonLabel, StatusTag } from './shared';
@@ -13,23 +14,48 @@ export default function ChainVerificationResult({
 }: {
   result: AuditVerifyResult;
 }) {
+  const intl = useIntl();
   const ok = result.ok ?? result.valid;
   return (
     <section
       className="access-card audit-panel audit-verify"
-      aria-label="链校验结果"
+      aria-label={intl.formatMessage({
+        id: 'pages.audit.chainVerifyTitle',
+        defaultMessage: '链校验结果',
+      })}
     >
       <div className="audit-panel__head">
         <div className="audit-panel__title">
           <SafetyCertificateOutlined />
-          <strong>链校验结果</strong>
+          <strong>
+            {intl.formatMessage({
+              id: 'pages.audit.chainVerifyTitle',
+              defaultMessage: '链校验结果',
+            })}
+          </strong>
           <StatusTag
             status={ok ? 'success' : 'error'}
-            label={ok ? '校验通过' : '校验失败'}
+            label={
+              ok
+                ? intl.formatMessage({
+                    id: 'pages.audit.verifyPassed',
+                    defaultMessage: '校验通过',
+                  })
+                : intl.formatMessage({
+                    id: 'pages.audit.verifyFailed',
+                    defaultMessage: '校验失败',
+                  })
+            }
           />
         </div>
         <span className="audit-time">
-          校验于 {formatDateTime(result.verified_at)}
+          {intl.formatMessage(
+            {
+              id: 'pages.audit.verifiedAt',
+              defaultMessage: '校验于 {time}',
+            },
+            { time: formatDateTime(result.verified_at) },
+          )}
         </span>
       </div>
 
@@ -40,12 +66,24 @@ export default function ChainVerificationResult({
         items={[
           {
             key: 'checked',
-            label: '已校验',
-            children: `${result.checked} 条`,
+            label: intl.formatMessage({
+              id: 'pages.audit.verifyChecked',
+              defaultMessage: '已校验',
+            }),
+            children: intl.formatMessage(
+              {
+                id: 'pages.audit.entryCount',
+                defaultMessage: '{count} 条',
+              },
+              { count: result.checked },
+            ),
           },
           {
             key: 'range',
-            label: 'seq 区间',
+            label: intl.formatMessage({
+              id: 'pages.audit.verifyRange',
+              defaultMessage: 'seq 区间',
+            }),
             children:
               result.first_seq != null && result.last_seq != null
                 ? `${result.first_seq} – ${result.last_seq}`
@@ -53,7 +91,10 @@ export default function ChainVerificationResult({
           },
           {
             key: 'head',
-            label: '链头 seq',
+            label: intl.formatMessage({
+              id: 'pages.audit.chainHeadSeq',
+              defaultMessage: '链头 seq',
+            }),
             children: result.head_seq ?? '—',
           },
           ...(ok
@@ -61,12 +102,18 @@ export default function ChainVerificationResult({
             : [
                 {
                   key: 'failure',
-                  label: '失败 seq',
+                  label: intl.formatMessage({
+                    id: 'pages.audit.verifyFailureSeq',
+                    defaultMessage: '失败 seq',
+                  }),
                   children: result.failure_seq ?? '—',
                 },
                 {
                   key: 'reason',
-                  label: '失败原因',
+                  label: intl.formatMessage({
+                    id: 'pages.audit.verifyFailureReason',
+                    defaultMessage: '失败原因',
+                  }),
                   children: (
                     <span>
                       {reasonLabel(result.reason)}
@@ -80,7 +127,10 @@ export default function ChainVerificationResult({
                 },
                 {
                   key: 'index',
-                  label: '失败位置',
+                  label: intl.formatMessage({
+                    id: 'pages.audit.verifyFailureIndex',
+                    defaultMessage: '失败位置',
+                  }),
                   children: result.failure_index ?? '—',
                 },
               ]),

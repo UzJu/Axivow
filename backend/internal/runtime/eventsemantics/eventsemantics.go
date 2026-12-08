@@ -55,6 +55,10 @@ const (
 	ReasonToolSource = "tool_source"
 	// ReasonUserMessageWithoutKind 表示 user/message 缺少来源 kind。
 	ReasonUserMessageWithoutKind = "user_message_without_source_kind"
+	// ReasonUntrustedChannel 表示发送者不是 owner 的通道消息。
+	ReasonUntrustedChannel = "untrusted_channel_sender"
+	// ReasonUntrustedContent 表示进入模型的第三方内容（指令文件、提示词扩展等）。
+	ReasonUntrustedContent = "untrusted_content"
 )
 
 // 事件名目录。全部按小写比较，保留产品原生名称，不做统一改名。
@@ -96,6 +100,22 @@ var (
 		"messagedisplay":    true,
 		"message_display":   true,
 		"agent/decision":    true,
+		// 轮次结束事件携带最终助手输出（Stop/SubagentStop 的
+		// last_assistant_message、OpenClaw agent_end 的 messages）。
+		"stop":         true,
+		"subagentstop": true,
+		"agent_end":    true,
+	}
+	// untrustedContextEvents 是进入模型的第三方内容：指令文件、提示词扩展、
+	// MCP/客户端提问结果与提示词组装上下文。它们不授予用户地位。
+	untrustedContextEvents = map[string]bool{
+		"instructionsloaded":   true,
+		"elicitationresult":    true,
+		"userpromptexpansion":  true,
+		"modspromptattachment": true,
+		"modspromptcompose":    true,
+		"modspromptcontext":    true,
+		"modspromptsection":    true,
 	}
 )
 
@@ -142,12 +162,22 @@ func Classify(product, nativeEventName string, fields map[string]any) Verdict {
 		}
 	}
 
-	// 4. 聚合输入是上下文，不是新用户提示。
+	// 4. OpenClaw before_agent_run 是通道消息进入 Agent 的入口：只有 owner
+	// 发送者才是产品确认的用户输入；其他发送者的内容按不可信上下文处理。
+	// 缺少该字段的旧版桥接保持既有语义（trace profile 也把该事件视为用户消息）。
+	if name == "before_agent_run" {
+		if owner, ok := fields["sender_is_owner"].(bool); ok && !owner {
+			return Verdict{Role: RoleUntrustedContext, Reason: ReasonUntrustedChannel}
+		}
+		return Verdict{Role: RoleUserPrompt, UserIntent: true}
+	}
+
+	// 5. 聚合输入是上下文，不是新用户提示。
 	if aggregatedInputEvents[name] {
 		return Verdict{Role: RoleModelInputContext, Reason: ReasonAggregatedInput}
 	}
 
-	// 5. 工具结果与助手输出。
+	// 6. 工具结果与助手输出。
 	if toolResultEvents[name] {
 		return Verdict{Role: RoleToolResult, Reason: ReasonToolSource}
 	}
@@ -158,7 +188,12 @@ func Classify(product, nativeEventName string, fields map[string]any) Verdict {
 		return Verdict{Role: RoleMemory, Reason: ReasonToolSource}
 	}
 
-	// 6. 产品确认的用户输入。
+	// 7. 进入模型的第三方内容。
+	if untrustedContextEvents[name] {
+		return Verdict{Role: RoleUntrustedContext, Reason: ReasonUntrustedContent}
+	}
+
+	// 8. 产品确认的用户输入。
 	if userPromptEvents[name] {
 		return Verdict{Role: RoleUserPrompt, UserIntent: true}
 	}

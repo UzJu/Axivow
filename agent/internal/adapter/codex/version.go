@@ -6,10 +6,11 @@
 package codex
 
 import (
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/UzJu/Axivow/agent/internal/adapter"
 )
 
 // minHooksVersion 是 hooks 正式 stable 的最低 Codex 版本。
@@ -21,17 +22,18 @@ func SupportsHooks(version string) bool {
 }
 
 // CheckHookVersion 校验 DetectVersion 的结果；无法探测或版本不足时返回
-// 面向诊断的明确错误，调用方必须因此拒绝写 hooks.json。
+// 面向诊断的明确错误，调用方必须因此拒绝写 hooks.json。两种错误都包装
+// ErrProductUnsupported，安装汇总据此报告 skipped 而不是失败。
 func CheckHookVersion(version, reason string) error {
 	if version == "" {
 		msg := "无法确认 Codex 版本，拒绝安装 hooks.json"
 		if reason != "" {
 			msg += "：" + reason
 		}
-		return errors.New(msg)
+		return fmt.Errorf("%w: %s", adapter.ErrProductUnsupported, msg)
 	}
 	if !SupportsHooks(version) {
-		return fmt.Errorf("Codex 版本 %s 不支持 hooks，需要 ≥ %s", version, minHooksVersion)
+		return fmt.Errorf("%w: Codex 版本 %s 不支持 hooks，需要 ≥ %s", adapter.ErrProductUnsupported, version, minHooksVersion)
 	}
 	return nil
 }

@@ -365,7 +365,6 @@ func commandHasV3Fields(cmd *agentv1.ControlCommand) bool {
 		cmd.Product != "" ||
 		cmd.IssuedAtUnixNano != 0 ||
 		cmd.Nonce != "" ||
-		cmd.ApprovalId != "" ||
 		cmd.ParamsHash != "" ||
 		cmd.RequiredCapability != "" ||
 		cmd.KeyId != ""
@@ -375,7 +374,7 @@ func commandHasV3Fields(cmd *agentv1.ControlCommand) bool {
 // difference in a bound field or the canonical parameters invalidates the
 // signature.
 func commandSignPayloadV3(cmd *agentv1.ControlCommand) []byte {
-	return []byte(fmt.Sprintf("axivow-command-v3\n%s\n%s\n%s\n%d\n%d\n%s\n%s\n%d\n%d\n%s\n%s\n%s\n%s\n%s\n%s\n%s",
+	return []byte(fmt.Sprintf("axivow-command-v3\n%s\n%s\n%s\n%d\n%d\n%s\n%s\n%d\n%d\n%s\n%s\n%s\n%s\n%s\n%s",
 		cmd.OrganizationId,
 		cmd.InstallationId,
 		cmd.CommandId,
@@ -386,7 +385,6 @@ func commandSignPayloadV3(cmd *agentv1.ControlCommand) []byte {
 		cmd.IssuedAtUnixNano,
 		cmd.ExpiresAtUnixNano,
 		cmd.Nonce,
-		cmd.ApprovalId,
 		cmd.ParamsHash,
 		cmd.RequiredCapability,
 		cmd.KeyId,

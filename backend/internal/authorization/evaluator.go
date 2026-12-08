@@ -9,19 +9,15 @@
 // 判定顺序固定为：
 //  1. 认证与组织边界：Principal.OrgID 必须等于 Resource.OwnerOrgID，空组织直接 deny；
 //  2. 人类 RBAC（Action 到 identity permission 的映射）或 Agent 显式 scope；
-//  3. 若 Principal 声明 DelegationID，委派链必须仍有效且覆盖本次动作/资源
-//     （见 delegation.go）；无效委派一律 deny，不能回退到父级权限；
-//  4. 目标存在、属于本组织、可投递（EndpointLookup/SessionLookup/ActionLookup）；
-//  5. 目标端点 capability 必须为 supported；unknown/pending_review/缺失都 deny；
-//  6. 高风险动作返回 require_approval 及 Obligations；
-//  7. 未注册 Action 一律 deny。
+//  3. 目标存在、属于本组织、可投递（EndpointLookup/SessionLookup/ActionLookup）；
+//  4. 目标端点 capability 必须为 supported；unknown/pending_review/缺失都 deny；
+//  5. 未注册 Action 一律 deny。
 package authorization
 
 import (
 	"context"
 	"errors"
 	"strings"
-	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/identity"
 )
@@ -34,16 +30,14 @@ var ErrNotFound = errors.New("authorization: target not found")
 type Effect string
 
 const (
-	EffectAllow           Effect = "allow"
-	EffectDeny            Effect = "deny"
-	EffectRequireApproval Effect = "require_approval"
+	EffectAllow Effect = "allow"
+	EffectDeny  Effect = "deny"
 )
 
 // ReasonCode 是稳定、可审计的判定原因。调用方可以据此映射 HTTP/gRPC 错误，
 // 但不得把 reason code 当作业务规则重新解释。
 const (
 	ReasonAllowed                 = "allowed"
-	ReasonApprovalRequired        = "approval_required"
 	ReasonOrgMissing              = "org_missing"
 	ReasonOrgMismatch             = "org_mismatch"
 	ReasonPrincipalKindUnknown    = "principal_kind_unknown"
@@ -60,29 +54,19 @@ const (
 	ReasonCapabilityUnknown       = "capability_unknown"
 	ReasonCapabilityUnsupported   = "capability_unsupported"
 	ReasonCapabilityPendingReview = "capability_pending_review"
-	ReasonDelegationInvalid       = "delegation_invalid"
-	ReasonDelegationExpired       = "delegation_expired"
-	ReasonDelegationRevoked       = "delegation_revoked"
-	ReasonDelegationScopeExceeded = "delegation_scope_exceeded"
 )
 
-// Obligation 是 allow/require_approval 时必须满足的附加约束。
+// Obligation 是 allow 时必须满足的附加约束。
 type Obligation struct {
 	// RequiredCapability 是下发前 Agent 必须报告为 supported 的能力键。
 	RequiredCapability string
-	// RequiredApprovals 是审批人数（0 表示无需审批）。
-	RequiredApprovals int
-	// ApproverRole 是允许审批的内置角色；审批人还须具备 approvals:grant。
-	ApproverRole string
-	// MaxTTL 是审批 grant 的最长有效期。
-	MaxTTL time.Duration
 	// Scope 是被约束的目标标识（"type:id"），不包含工作负载内容。
 	Scope []string
 	// AuditRequired 表示该判定结果必须写入审计账本。
 	AuditRequired bool
 }
 
-// Decision 是一次授权判定的结果。Obligations 只对 allow/require_approval 有意义。
+// Decision 是一次授权判定的结果。Obligations 只对 allow 有意义。
 type Decision struct {
 	Effect      Effect
 	ReasonCode  string
@@ -135,10 +119,9 @@ type ActionLookup interface {
 
 // Evaluator 是授权判定器。lookup 由外层装配注入；判定本身不访问存储。
 type Evaluator struct {
-	endpoints   EndpointLookup
-	sessions    SessionLookup
-	actions     ActionLookup
-	delegations DelegationLookup
+	endpoints EndpointLookup
+	sessions  SessionLookup
+	actions   ActionLookup
 }
 
 // NewEvaluator 构造判定器。任一 lookup 可以为 nil：只有动作真正需要该
@@ -166,7 +149,11 @@ func (e *Evaluator) Evaluate(ctx context.Context, principal Principal, action Ac
 	// 2. 人类 RBAC / Agent token scope。
 	switch principal.Kind {
 	case PrincipalUser:
-		if !identity.HasPermission(principal.Role, spec.permission) {
+		if principal.Permissions != nil {
+			if !hasPermission(principal.Permissions, spec.permission) {
+				return deny(ReasonPermissionDenied)
+			}
+		} else if !identity.HasPermission(principal.Role, spec.permission) {
 			return deny(ReasonPermissionDenied)
 		}
 	case PrincipalAgent:
@@ -184,25 +171,18 @@ func (e *Evaluator) Evaluate(ctx context.Context, principal Principal, action Ac
 		return deny(ReasonPrincipalKindUnknown)
 	}
 
-	// 3. 委派链：仅当 principal 声明 DelegationID 时生效；无委派路径不变。
-	if principal.DelegationID != "" {
-		if d := e.delegationDecision(ctx, principal, action, resource); d != nil {
-			return *d
-		}
-	}
-
-	// 4. 目标存在、归属与可投递性。
+	// 3. 目标存在、归属与可投递性。
 	state, d := e.checkTarget(ctx, principal, resource, spec)
 	if d != nil {
 		return *d
 	}
 
-	// 5. 端点能力门禁。
+	// 4. 端点能力门禁。
 	if d := capabilityDenial(state, spec.requiredCapability); d != nil {
 		return *d
 	}
 
-	// 6. 静态风险等级 / 7. deny-by-default 之外的动作。
+	// 5. 静态风险等级 / 6. deny-by-default 之外的动作。
 	return decide(spec, resource)
 }
 
@@ -260,8 +240,8 @@ func (e *Evaluator) checkTarget(ctx context.Context, principal Principal, resour
 			}
 		}
 	case ResourceTool:
-		// Agent 发起的工具执行必须能解析到本组织的端点；人类发起的工具授权
-		// 由 ToolGrant 约束，不在这里解析端点。
+		// Agent 发起的工具执行必须能解析到本组织的端点；人类发起的工具执行
+		// 不绑定端点，不在这里解析。
 		if principal.Kind == PrincipalAgent && principal.EndpointID != "" {
 			if _, d := e.endpointInfo(ctx, principal.OrgID, principal.EndpointID); d != nil {
 				return state, d
@@ -392,33 +372,12 @@ func capabilityDenial(state targetState, requiredCapability string) *Decision {
 }
 
 func decide(spec actionSpec, resource Resource) Decision {
-	if spec.requiredApprovals > 0 {
-		return Decision{
-			Effect:     EffectRequireApproval,
-			ReasonCode: ReasonApprovalRequired,
-			Obligations: []Obligation{{
-				RequiredCapability: spec.requiredCapability,
-				RequiredApprovals:  spec.requiredApprovals,
-				ApproverRole:       spec.approverRole,
-				MaxTTL:             ApprovalGrantTTL,
-				Scope:              scopeFor(resource),
-				AuditRequired:      true,
-			}},
-		}
-	}
-
 	decision := Decision{Effect: EffectAllow, ReasonCode: ReasonAllowed}
-	switch {
-	case spec.issueGrant:
+	if spec.auditRequired {
 		decision.Obligations = []Obligation{{
-			MaxTTL:        ApprovalGrantTTL,
-			Scope:         scopeFor(resource),
-			AuditRequired: true,
-		}}
-	case spec.auditRequired:
-		decision.Obligations = []Obligation{{
-			Scope:         scopeFor(resource),
-			AuditRequired: true,
+			RequiredCapability: spec.requiredCapability,
+			Scope:              scopeFor(resource),
+			AuditRequired:      true,
 		}}
 	}
 	return decision

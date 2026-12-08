@@ -15,7 +15,6 @@ func TestDLPGoldenOutputs(t *testing.T) {
 		cats []string
 	}{
 		{"api_key", "key sk-ant-abcdefgh12345678 end", "key [已脱敏:secret.api_key] end", []string{"secret.api_key"}},
-		{"email", "mail alice@example.com now", "mail [已脱敏:pii.email] now", []string{"pii.email"}},
 		{"card_luhn", "card 4111 1111 1111 1111", "card [已脱敏:pii.credit_card]", []string{"pii.credit_card"}},
 		{"card_invalid", "number 1234 5678 9012 3456", "number 1234 5678 9012 3456", nil},
 		{"date_not_phone", "released 2026-11-01", "released 2026-11-01", nil},

@@ -65,7 +65,6 @@ type Entry struct {
 	RequestID        string         `json:"request_id"`
 	TraceID          string         `json:"trace_id"`
 	CommandID        string         `json:"command_id"`
-	ApprovalID       string         `json:"approval_id"`
 	Payload          map[string]any `json:"payload"`
 	RedactionVersion string         `json:"redaction_version"`
 	PrevHash         string         `json:"prev_hash"`
@@ -210,7 +209,6 @@ type canonicalEntry struct {
 	RequestID        string         `json:"request_id"`
 	TraceID          string         `json:"trace_id"`
 	CommandID        string         `json:"command_id"`
-	ApprovalID       string         `json:"approval_id"`
 	Payload          map[string]any `json:"payload"`
 	RedactionVersion string         `json:"redaction_version"`
 	ChainID          string         `json:"chain_id"`
@@ -258,7 +256,6 @@ func CanonicalJSON(e Entry) ([]byte, error) {
 		RequestID:        e.RequestID,
 		TraceID:          e.TraceID,
 		CommandID:        e.CommandID,
-		ApprovalID:       e.ApprovalID,
 		Payload:          nonNilMap(e.Payload),
 		RedactionVersion: e.RedactionVersion,
 		ChainID:          e.ChainID,

@@ -28,7 +28,6 @@ func TestDLPCorpus(t *testing.T) {
 		{"private_key", "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----", []string{"secret.private_key"}},
 		{"password_assign", `password = "hunter2hunter2"`, []string{"credential.password"}},
 		{"token_assign", `token: "abcdefgh1234"`, []string{"credential.password"}},
-		{"email", "contact alice@example.com for details", []string{"pii.email"}},
 		{"phone", "call +8613812345678 now", []string{"pii.phone"}},
 		{"credit_card", "card 4111 1111 1111 1111", []string{"pii.credit_card"}},
 		{"cn_id", "110101199003071234", []string{"pii.cn_id"}},

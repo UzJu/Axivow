@@ -4,15 +4,17 @@ import {
   SearchOutlined,
   TeamOutlined,
 } from '@ant-design/icons';
-import { Link, useModel } from '@umijs/max';
+import { Link, useIntl, useModel } from '@umijs/max';
 import {
   Alert,
   App as AntApp,
   Button,
+  Empty,
   Input,
   Modal,
   Segmented,
   Select,
+  Space,
   Table,
   Typography,
 } from 'antd';
@@ -33,7 +35,7 @@ import { PageHeading } from '@/components/SecurityPage';
 import type { Role } from '@/services/ant-design-pro/api';
 import { listRoles } from '@/services/ant-design-pro/api';
 import type { ManagedUser, UserPatch } from '@/services/axivow/identity';
-import { listAllUsers, updateUser } from '@/services/axivow/identity';
+import { listUsersPage, updateUser } from '@/services/axivow/identity';
 import CreateUserModal from './create-user-modal';
 import EditUserDrawer from './edit-user-drawer';
 
@@ -52,16 +54,36 @@ function InitialPassword({
   username: string;
   password: string;
 }) {
+  const intl = useIntl();
   return (
     <div className="access-pwd">
       <p>
-        请把初始密码交给 <strong>{username}</strong>
-        。它只显示这一次，用户首次登录后必须修改。
+        {intl.formatMessage({
+          id: 'pages.users.initialPasswordHint',
+          defaultMessage: '请把初始密码交给',
+        })}{' '}
+        <strong>{username}</strong>
+        {intl.formatMessage({
+          id: 'pages.users.initialPasswordHintTail',
+          defaultMessage: '。它只显示这一次，用户首次登录后必须修改。',
+        })}
       </p>
       <div className="access-pwd-row">
         <code>{password}</code>
         <Typography.Text
-          copyable={{ text: password, tooltips: ['复制密码', '已复制'] }}
+          copyable={{
+            text: password,
+            tooltips: [
+              intl.formatMessage({
+                id: 'pages.users.copyPassword',
+                defaultMessage: '复制密码',
+              }),
+              intl.formatMessage({
+                id: 'pages.users.copied',
+                defaultMessage: '已复制',
+              }),
+            ],
+          }}
         />
       </div>
     </div>
@@ -69,46 +91,100 @@ function InitialPassword({
 }
 
 export default function UsersPage() {
+  const intl = useIntl();
   const { initialState } = useModel('@@initialState');
   const currentUserId = initialState?.currentUser?.id;
   const { modal, message } = AntApp.useApp();
 
-  const [rows, setRows] = useState<ManagedUser[]>([]);
+  const [items, setItems] = useState<ManagedUser[]>([]);
+  const [total, setTotal] = useState(0);
+  const [summary, setSummary] = useState({
+    total: 0,
+    enabled: 0,
+    pendingPassword: 0,
+  });
   const [roles, setRoles] = useState<Role[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<string | undefined>(undefined);
   const [status, setStatus] = useState<StatusFilter>('all');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [reloadKey, setReloadKey] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
   const [editing, setEditing] = useState<ManagedUser | null>(null);
-  const [selectedRowKeys, setSelectedRowKeys] = useState<Key[]>([]);
+  const [selectedRows, setSelectedRows] = useState<Map<Key, ManagedUser>>(
+    new Map(),
+  );
   const [batchAction, setBatchAction] = useState<
     'enable' | 'disable' | 'role' | null
   >(null);
   const [roleOpen, setRoleOpen] = useState(false);
   const [batchRole, setBatchRole] = useState<string | undefined>(undefined);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const [users, roleList] = await Promise.all([
-        listAllUsers(),
-        listRoles().catch(() => null),
-      ]);
-      setRows(users.items);
-      if (roleList) setRoles(roleList.items);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '账号列表加载失败');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const reload = useCallback(() => setReloadKey((key) => key + 1), []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    listRoles()
+      .then((roleList) => setRoles(roleList.items))
+      .catch(() => undefined);
+  }, []);
+
+  // 输入停顿 300ms 后再交给服务端，同时回到第 1 页。
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(query);
+      setPage(1);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError('');
+    listUsersPage({
+      page,
+      pageSize,
+      query: debouncedQuery,
+      role: roleFilter,
+      status: status === 'all' ? undefined : status,
+    })
+      .then((result) => {
+        if (cancelled) return;
+        const maxPage = Math.max(1, Math.ceil(result.total / pageSize));
+        if (page > maxPage) {
+          setPage(maxPage);
+          return;
+        }
+        setItems(result.items);
+        setTotal(result.total);
+        setSummary({
+          total: result.summary.total,
+          enabled: result.summary.enabled,
+          pendingPassword: result.summary.pending_password,
+        });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(
+          err instanceof Error
+            ? err.message
+            : intl.formatMessage({
+                id: 'pages.users.loadFailed',
+                defaultMessage: '账号列表加载失败',
+              }),
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [page, pageSize, debouncedQuery, roleFilter, status, reloadKey, intl]);
 
   const roleNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -116,36 +192,23 @@ export default function UsersPage() {
     return map;
   }, [roles]);
 
-  const enabledCount = rows.filter((user) => !user.disabled).length;
-  const pendingPasswordCount = rows.filter(
-    (user) => user.must_change_password,
-  ).length;
-
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return rows.filter((user) => {
-      const matchesQuery =
-        !needle ||
-        user.username.toLowerCase().includes(needle) ||
-        (user.display_name ?? '').toLowerCase().includes(needle);
-      const matchesRole = !roleFilter || user.role === roleFilter;
-      const matchesStatus =
-        status === 'all' ||
-        (status === 'active' ? !user.disabled : user.disabled);
-      return matchesQuery && matchesRole && matchesStatus;
-    });
-  }, [rows, query, roleFilter, status]);
+  const selectedRowKeys = useMemo(
+    () => Array.from(selectedRows.keys()),
+    [selectedRows],
+  );
+  const selectedUsers = useMemo(
+    () => Array.from(selectedRows.values()),
+    [selectedRows],
+  );
 
   const clearFilters = () => {
     setQuery('');
+    setDebouncedQuery('');
     setRoleFilter(undefined);
     setStatus('all');
+    setPage(1);
   };
 
-  const selectedUsers = useMemo(
-    () => rows.filter((user) => selectedRowKeys.includes(user.id)),
-    [rows, selectedRowKeys],
-  );
   const enableTargets = selectedUsers.filter((user) => user.disabled);
   const disableTargets = selectedUsers.filter(
     (user) => !user.disabled && user.id !== currentUserId,
@@ -158,7 +221,7 @@ export default function UsersPage() {
   const applyBatch = async (
     ids: string[],
     patch: UserPatch,
-    successText: string,
+    successMessage: { id: string; defaultMessage: string },
   ) => {
     if (ids.length === 0) return;
     const results = await Promise.allSettled(
@@ -168,14 +231,22 @@ export default function UsersPage() {
       (result) => result.status === 'rejected',
     ).length;
     const succeeded = ids.length - failed;
-    if (succeeded > 0) message.success(`${successText} ${succeeded} 个账号`);
+    if (succeeded > 0)
+      message.success(intl.formatMessage(successMessage, { count: succeeded }));
     if (failed > 0) {
       message.warning(
-        `${failed} 个账号未更新：可能包含最后一个平台管理员，或请求失败。`,
+        intl.formatMessage(
+          {
+            id: 'pages.users.batchPartialFail',
+            defaultMessage:
+              '{count} 个账号未更新：可能包含最后一个平台管理员，或请求失败。',
+          },
+          { count: failed },
+        ),
       );
     }
-    setSelectedRowKeys([]);
-    await load();
+    setSelectedRows(new Map());
+    reload();
   };
 
   const enableSelected = async () => {
@@ -183,7 +254,14 @@ export default function UsersPage() {
     if (ids.length === 0) return;
     setBatchAction('enable');
     try {
-      await applyBatch(ids, { disabled: false }, '已启用');
+      await applyBatch(
+        ids,
+        { disabled: false },
+        {
+          id: 'pages.users.batchEnabled',
+          defaultMessage: '已启用 {count} 个账号',
+        },
+      );
     } finally {
       setBatchAction(null);
     }
@@ -193,24 +271,52 @@ export default function UsersPage() {
     const ids = disableTargets.map((user) => user.id);
     if (ids.length === 0) return;
     modal.confirm({
-      title: `停用 ${ids.length} 个账号？`,
+      title: intl.formatMessage(
+        {
+          id: 'pages.users.confirmDisableTitle',
+          defaultMessage: '停用 {count} 个账号？',
+        },
+        { count: ids.length },
+      ),
       content: (
         <div>
           <p style={{ margin: '0 0 6px' }}>
-            停用后这些账号立即无法登录，已有会话在下一次请求时失效。
+            {intl.formatMessage({
+              id: 'pages.users.confirmDisableBody',
+              defaultMessage:
+                '停用后这些账号立即无法登录，已有会话在下一次请求时失效。',
+            })}
           </p>
           {skippedSelf ? (
-            <p style={{ margin: 0 }}>当前登录账号会被跳过。</p>
+            <p style={{ margin: 0 }}>
+              {intl.formatMessage({
+                id: 'pages.users.confirmDisableSkipSelf',
+                defaultMessage: '当前登录账号会被跳过。',
+              })}
+            </p>
           ) : null}
         </div>
       ),
-      okText: '停用账号',
+      okText: intl.formatMessage({
+        id: 'pages.users.confirmDisableOk',
+        defaultMessage: '停用账号',
+      }),
       okButtonProps: { danger: true },
-      cancelText: '取消',
+      cancelText: intl.formatMessage({
+        id: 'pages.users.cancel',
+        defaultMessage: '取消',
+      }),
       onOk: async () => {
         setBatchAction('disable');
         try {
-          await applyBatch(ids, { disabled: true }, '已停用');
+          await applyBatch(
+            ids,
+            { disabled: true },
+            {
+              id: 'pages.users.batchDisabled',
+              defaultMessage: '已停用 {count} 个账号',
+            },
+          );
         } finally {
           setBatchAction(null);
         }
@@ -225,7 +331,10 @@ export default function UsersPage() {
       await applyBatch(
         selectedUsers.map((user) => user.id),
         { role: batchRole },
-        `已分配「${roleLabel(batchRole)}」`,
+        {
+          id: 'pages.users.batchRoleAssigned',
+          defaultMessage: '已分配「{role}」',
+        },
       );
       setRoleOpen(false);
       setBatchRole(undefined);
@@ -235,18 +344,26 @@ export default function UsersPage() {
   };
   const columns: ColumnsType<ManagedUser> = [
     {
-      title: '用户',
+      title: intl.formatMessage({
+        id: 'pages.users.columnUser',
+        defaultMessage: '用户',
+      }),
       dataIndex: 'username',
       key: 'user',
       width: 260,
       render: (_, user) => (
         <div className="access-identity">
-          <UserGlyph seed={user.id || user.username} role={user.role} />
+          <UserGlyph role={user.role} />
           <span className="access-identity-text">
             <strong>
               {displayName(user)}
               {user.id === currentUserId ? (
-                <span className="access-self">你</span>
+                <span className="access-self">
+                  {intl.formatMessage({
+                    id: 'pages.users.self',
+                    defaultMessage: '你',
+                  })}
+                </span>
               ) : null}
             </strong>
             <small>@{user.username}</small>
@@ -255,7 +372,10 @@ export default function UsersPage() {
       ),
     },
     {
-      title: '角色',
+      title: intl.formatMessage({
+        id: 'pages.users.columnRole',
+        defaultMessage: '角色',
+      }),
       dataIndex: 'role',
       key: 'role',
       width: 170,
@@ -271,7 +391,10 @@ export default function UsersPage() {
       ),
     },
     {
-      title: '状态',
+      title: intl.formatMessage({
+        id: 'pages.users.columnStatus',
+        defaultMessage: '状态',
+      }),
       dataIndex: 'disabled',
       key: 'status',
       width: 170,
@@ -281,16 +404,32 @@ export default function UsersPage() {
             className={`access-signal ${user.disabled ? 'is-off' : 'is-on'}`}
           >
             <i aria-hidden="true" />
-            {user.disabled ? '已停用' : '启用'}
+            {user.disabled
+              ? intl.formatMessage({
+                  id: 'pages.users.statusDisabled',
+                  defaultMessage: '已停用',
+                })
+              : intl.formatMessage({
+                  id: 'pages.users.statusActive',
+                  defaultMessage: '启用',
+                })}
           </span>
           {user.must_change_password ? (
-            <span className="access-flag">待改密</span>
+            <span className="access-flag">
+              {intl.formatMessage({
+                id: 'pages.users.pendingPasswordTag',
+                defaultMessage: '待改密',
+              })}
+            </span>
           ) : null}
         </div>
       ),
     },
     {
-      title: '最近登录',
+      title: intl.formatMessage({
+        id: 'pages.users.columnLastLogin',
+        defaultMessage: '最近登录',
+      }),
       dataIndex: 'last_login_at',
       key: 'last_login_at',
       width: 140,
@@ -303,11 +442,19 @@ export default function UsersPage() {
             {dayjs(user.last_login_at).fromNow()}
           </span>
         ) : (
-          <span className="access-time">从未登录</span>
+          <span className="access-time">
+            {intl.formatMessage({
+              id: 'pages.users.neverLoggedIn',
+              defaultMessage: '从未登录',
+            })}
+          </span>
         ),
     },
     {
-      title: '创建时间',
+      title: intl.formatMessage({
+        id: 'pages.users.columnCreatedAt',
+        defaultMessage: '创建时间',
+      }),
       dataIndex: 'created_at',
       key: 'created_at',
       width: 160,
@@ -318,7 +465,10 @@ export default function UsersPage() {
       ),
     },
     {
-      title: '操作',
+      title: intl.formatMessage({
+        id: 'pages.users.columnActions',
+        defaultMessage: '操作',
+      }),
       key: 'actions',
       width: 90,
       align: 'right',
@@ -328,31 +478,75 @@ export default function UsersPage() {
           size="small"
           icon={<EditOutlined />}
           onClick={() => setEditing(user)}
-          aria-label={`编辑 ${user.username}`}
+          aria-label={intl.formatMessage(
+            { id: 'pages.users.editAria', defaultMessage: '编辑 {username}' },
+            { username: user.username },
+          )}
         >
-          编辑
+          {intl.formatMessage({
+            id: 'pages.users.edit',
+            defaultMessage: '编辑',
+          })}
         </Button>
       ),
     },
   ];
 
   const emptyText =
-    rows.length === 0 ? (
-      <div className="access-empty">
-        <strong>还没有账号</strong>
-        <span>创建第一个账号，并分配一个内置角色。</span>
+    summary.total === 0 ? (
+      <Empty
+        image={Empty.PRESENTED_IMAGE_SIMPLE}
+        description={
+          <Space vertical size={2}>
+            <Typography.Text strong>
+              {intl.formatMessage({
+                id: 'pages.users.emptyNoUsersTitle',
+                defaultMessage: '还没有账号',
+              })}
+            </Typography.Text>
+            <Typography.Text type="secondary">
+              {intl.formatMessage({
+                id: 'pages.users.emptyNoUsersDesc',
+                defaultMessage: '创建第一个账号，并分配一个内置角色。',
+              })}
+            </Typography.Text>
+          </Space>
+        }
+      >
         <Button size="small" onClick={() => setCreateOpen(true)}>
-          新建用户
+          {intl.formatMessage({
+            id: 'pages.users.newUser',
+            defaultMessage: '新建用户',
+          })}
         </Button>
-      </div>
+      </Empty>
     ) : (
-      <div className="access-empty">
-        <strong>没有匹配的账号</strong>
-        <span>调整搜索或筛选条件后重试。</span>
+      <Empty
+        image={Empty.PRESENTED_IMAGE_SIMPLE}
+        description={
+          <Space vertical size={2}>
+            <Typography.Text strong>
+              {intl.formatMessage({
+                id: 'pages.users.emptyNoMatchTitle',
+                defaultMessage: '没有符合筛选条件的用户',
+              })}
+            </Typography.Text>
+            <Typography.Text type="secondary">
+              {intl.formatMessage({
+                id: 'pages.users.emptyNoMatchDesc',
+                defaultMessage: '调整搜索或筛选条件后重试。',
+              })}
+            </Typography.Text>
+          </Space>
+        }
+      >
         <Button size="small" onClick={clearFilters}>
-          清除筛选
+          {intl.formatMessage({
+            id: 'pages.users.clearFilters',
+            defaultMessage: '清除筛选',
+          })}
         </Button>
-      </div>
+      </Empty>
     );
 
   return (
@@ -360,11 +554,34 @@ export default function UsersPage() {
       <div style={{ marginBottom: 20 }}>
         <PageHeading
           icon={<TeamOutlined />}
-          title="用户管理"
+          title={intl.formatMessage({
+            id: 'pages.users.title',
+            defaultMessage: '用户管理',
+          })}
           subtitle={
             <>
-              管理平台账号、角色与登录状态。
-              <Link to="/system/roles">查看角色权限</Link>
+              {intl.formatMessage({
+                id: 'pages.users.subtitle',
+                defaultMessage: '管理平台账号、角色与登录状态。',
+              })}
+              <Link to="/system/roles">
+                {intl.formatMessage({
+                  id: 'pages.users.viewRoles',
+                  defaultMessage: '查看角色权限',
+                })}
+              </Link>
+              {roles.length > 0 ? (
+                <Typography.Text type="secondary">
+                  {' · '}
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.users.builtinRolesCount',
+                      defaultMessage: '{count} 个内置角色',
+                    },
+                    { count: roles.length },
+                  )}
+                </Typography.Text>
+              ) : null}
             </>
           }
           actions={
@@ -373,7 +590,10 @@ export default function UsersPage() {
               icon={<PlusOutlined />}
               onClick={() => setCreateOpen(true)}
             >
-              新建用户
+              {intl.formatMessage({
+                id: 'pages.users.newUser',
+                defaultMessage: '新建用户',
+              })}
             </Button>
           }
         />
@@ -381,10 +601,27 @@ export default function UsersPage() {
 
       <AccessSummary
         items={[
-          { label: '账号总数', value: rows.length },
-          { label: '已启用', value: enabledCount },
-          { label: '待改密', value: pendingPasswordCount },
-          { label: '内置角色', value: roles.length },
+          {
+            label: intl.formatMessage({
+              id: 'pages.users.summaryTotal',
+              defaultMessage: '账号总数',
+            }),
+            value: summary.total,
+          },
+          {
+            label: intl.formatMessage({
+              id: 'pages.users.summaryEnabled',
+              defaultMessage: '已启用',
+            }),
+            value: summary.enabled,
+          },
+          {
+            label: intl.formatMessage({
+              id: 'pages.users.summaryPendingPassword',
+              defaultMessage: '待改密',
+            }),
+            value: summary.pendingPassword,
+          },
         ]}
       />
 
@@ -392,12 +629,18 @@ export default function UsersPage() {
         <Alert
           type="error"
           showIcon
-          title="账号列表加载失败"
+          title={intl.formatMessage({
+            id: 'pages.users.loadFailed',
+            defaultMessage: '账号列表加载失败',
+          })}
           description={error}
           style={{ marginBottom: 16 }}
           action={
-            <Button size="small" onClick={() => void load()}>
-              重试
+            <Button size="small" onClick={reload}>
+              {intl.formatMessage({
+                id: 'pages.users.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
         />
@@ -407,19 +650,34 @@ export default function UsersPage() {
         <Input
           allowClear
           prefix={<SearchOutlined />}
-          placeholder="搜索用户名或显示名"
-          aria-label="搜索用户"
+          placeholder={intl.formatMessage({
+            id: 'pages.users.searchPlaceholder',
+            defaultMessage: '搜索用户名或显示名',
+          })}
+          aria-label={intl.formatMessage({
+            id: 'pages.users.searchAria',
+            defaultMessage: '搜索用户',
+          })}
           style={{ width: 260 }}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
         <Select
           allowClear
-          placeholder="全部角色"
-          aria-label="按角色筛选"
+          placeholder={intl.formatMessage({
+            id: 'pages.users.allRoles',
+            defaultMessage: '全部角色',
+          })}
+          aria-label={intl.formatMessage({
+            id: 'pages.users.filterByRoleAria',
+            defaultMessage: '按角色筛选',
+          })}
           style={{ width: 180 }}
           value={roleFilter}
-          onChange={(value) => setRoleFilter(value)}
+          onChange={(value) => {
+            setRoleFilter(value);
+            setPage(1);
+          }}
           options={roles.map((role) => ({
             value: role.name,
             label: roleLabel(role.name, role.display_name),
@@ -427,22 +685,52 @@ export default function UsersPage() {
         />
         <Segmented
           value={status}
-          onChange={(value) => setStatus(value as StatusFilter)}
+          onChange={(value) => {
+            setStatus(value as StatusFilter);
+            setPage(1);
+          }}
           options={[
-            { label: '全部', value: 'all' },
-            { label: '启用', value: 'active' },
-            { label: '已停用', value: 'disabled' },
+            {
+              label: intl.formatMessage({
+                id: 'pages.users.statusAll',
+                defaultMessage: '全部',
+              }),
+              value: 'all',
+            },
+            {
+              label: intl.formatMessage({
+                id: 'pages.users.statusActive',
+                defaultMessage: '启用',
+              }),
+              value: 'active',
+            },
+            {
+              label: intl.formatMessage({
+                id: 'pages.users.statusDisabled',
+                defaultMessage: '已停用',
+              }),
+              value: 'disabled',
+            },
           ]}
         />
-        <span className="access-count">
-          显示 {filtered.length} / {rows.length}
-        </span>
       </div>
 
       {selectedRowKeys.length > 0 ? (
-        <section className="access-batchbar" aria-label="批量操作">
+        <section
+          className="access-batchbar"
+          aria-label={intl.formatMessage({
+            id: 'pages.users.batchAria',
+            defaultMessage: '批量操作',
+          })}
+        >
           <span className="access-batchbar__count">
-            已选 {selectedRowKeys.length} 个账号
+            {intl.formatMessage(
+              {
+                id: 'pages.users.selectedCount',
+                defaultMessage: '已选 {count} 个账号',
+              },
+              { count: selectedRowKeys.length },
+            )}
           </span>
           <div className="access-batchbar__actions">
             <Button
@@ -451,7 +739,10 @@ export default function UsersPage() {
               disabled={batchAction !== null || enableTargets.length === 0}
               onClick={() => void enableSelected()}
             >
-              启用
+              {intl.formatMessage({
+                id: 'pages.users.statusActive',
+                defaultMessage: '启用',
+              })}
             </Button>
             <Button
               size="small"
@@ -460,7 +751,10 @@ export default function UsersPage() {
               disabled={batchAction !== null || disableTargets.length === 0}
               onClick={confirmDisable}
             >
-              停用
+              {intl.formatMessage({
+                id: 'pages.users.batchDisable',
+                defaultMessage: '停用',
+              })}
             </Button>
             <Button
               size="small"
@@ -470,15 +764,21 @@ export default function UsersPage() {
                 setRoleOpen(true);
               }}
             >
-              分配角色
+              {intl.formatMessage({
+                id: 'pages.users.assignRole',
+                defaultMessage: '分配角色',
+              })}
             </Button>
             <Button
               size="small"
               type="text"
               disabled={batchAction !== null}
-              onClick={() => setSelectedRowKeys([])}
+              onClick={() => setSelectedRows(new Map())}
             >
-              清除选择
+              {intl.formatMessage({
+                id: 'pages.users.clearSelection',
+                defaultMessage: '清除选择',
+              })}
             </Button>
           </div>
         </section>
@@ -490,7 +790,7 @@ export default function UsersPage() {
           rowKey="id"
           size="medium"
           columns={columns}
-          dataSource={filtered}
+          dataSource={items}
           loading={loading}
           rowClassName={(user) => (user.disabled ? 'is-disabled' : '')}
           locale={{ emptyText }}
@@ -498,15 +798,49 @@ export default function UsersPage() {
           rowSelection={{
             selectedRowKeys,
             preserveSelectedRowKeys: true,
-            onChange: (keys) => setSelectedRowKeys(keys),
+            onChange: (keys, rows) => {
+              setSelectedRows((previous) => {
+                const next = new Map<Key, ManagedUser>();
+                for (const key of keys) {
+                  const user =
+                    rows.find((row) => row.id === key) ?? previous.get(key);
+                  if (user) next.set(key, user);
+                }
+                return next;
+              });
+            },
             getCheckboxProps: (user) => ({
-              'aria-label': `选择 ${user.username}`,
+              'aria-label': intl.formatMessage(
+                {
+                  id: 'pages.users.selectUserAria',
+                  defaultMessage: '选择 {username}',
+                },
+                { username: user.username },
+              ),
             }),
           }}
           pagination={{
-            pageSize: 10,
-            hideOnSinglePage: true,
-            showSizeChanger: false,
+            current: page,
+            pageSize,
+            total,
+            showSizeChanger: true,
+            pageSizeOptions: [20, 50, 100],
+            showTotal: (count) =>
+              intl.formatMessage(
+                {
+                  id: 'pages.users.paginationTotal',
+                  defaultMessage: '共 {total} 条',
+                },
+                { total: count },
+              ),
+            onChange: (nextPage, nextPageSize) => {
+              if (nextPageSize !== pageSize) {
+                setPageSize(nextPageSize);
+                setPage(1);
+                return;
+              }
+              setPage(nextPage);
+            },
           }}
         />
       </div>
@@ -516,9 +850,12 @@ export default function UsersPage() {
         roles={roles}
         onClose={() => setCreateOpen(false)}
         onCreated={(user, initialPassword) => {
-          void load();
+          reload();
           modal.success({
-            title: '用户已创建',
+            title: intl.formatMessage({
+              id: 'pages.users.createdTitle',
+              defaultMessage: '用户已创建',
+            }),
             className: 'access-modal',
             content: (
               <InitialPassword
@@ -526,7 +863,10 @@ export default function UsersPage() {
                 password={initialPassword}
               />
             ),
-            okText: '我已保存',
+            okText: intl.formatMessage({
+              id: 'pages.users.saved',
+              defaultMessage: '我已保存',
+            }),
           });
         }}
       />
@@ -536,33 +876,63 @@ export default function UsersPage() {
         roles={roles}
         isSelf={editing?.id === currentUserId}
         onClose={() => setEditing(null)}
-        onSaved={load}
+        onSaved={reload}
       />
 
       <Modal
-        title="为所选账号分配角色"
+        title={intl.formatMessage({
+          id: 'pages.users.assignRoleTitle',
+          defaultMessage: '为所选账号分配角色',
+        })}
         open={roleOpen}
         onCancel={() => setRoleOpen(false)}
         className="access-modal"
         destroyOnHidden
-        okText="分配角色"
-        cancelText="取消"
+        okText={intl.formatMessage({
+          id: 'pages.users.assignRole',
+          defaultMessage: '分配角色',
+        })}
+        cancelText={intl.formatMessage({
+          id: 'pages.users.cancel',
+          defaultMessage: '取消',
+        })}
         confirmLoading={batchAction === 'role'}
         okButtonProps={{ disabled: !batchRole }}
         onOk={() => void assignRole()}
       >
         <p className="access-batch-note">
-          将把 {selectedRowKeys.length} 个账号的角色统一改为：
+          {intl.formatMessage(
+            {
+              id: 'pages.users.assignRoleNote',
+              defaultMessage: '将把 {count} 个账号的角色统一改为：',
+            },
+            { count: selectedRowKeys.length },
+          )}
         </p>
         <Select
           style={{ width: '100%' }}
-          placeholder="选择一个角色"
-          aria-label="批量分配的角色"
+          placeholder={intl.formatMessage({
+            id: 'pages.users.selectRolePlaceholder',
+            defaultMessage: '选择一个角色',
+          })}
+          aria-label={intl.formatMessage({
+            id: 'pages.users.batchRoleAria',
+            defaultMessage: '批量分配的角色',
+          })}
           value={batchRole}
           onChange={(value) => setBatchRole(value)}
           options={roles.map((role) => ({
             value: role.name,
-            label: `${roleLabel(role.name, role.display_name)} · ${role.permissions.length} 项权限`,
+            label: intl.formatMessage(
+              {
+                id: 'pages.users.roleOption',
+                defaultMessage: '{role} · {count} 项权限',
+              },
+              {
+                role: roleLabel(role.name, role.display_name),
+                count: role.permissions.length,
+              },
+            ),
           }))}
         />
         {batchRole ? (
@@ -574,7 +944,11 @@ export default function UsersPage() {
           <Alert
             type="warning"
             showIcon
-            title="所选账号包含当前登录账号，改变角色后可能失去部分管理入口。"
+            title={intl.formatMessage({
+              id: 'pages.users.includesSelfWarning',
+              defaultMessage:
+                '所选账号包含当前登录账号，改变角色后可能失去部分管理入口。',
+            })}
             style={{ marginTop: 16 }}
           />
         ) : null}

@@ -72,6 +72,11 @@ type Store interface {
 	CreatePolicy(ctx context.Context, orgID, name, category string) (Policy, error)
 	UpsertRevision(ctx context.Context, orgID, policyID string, revision int, yamlText, hash string) (Revision, error)
 	GetRevision(ctx context.Context, orgID, policyID string, revision int) (Revision, error)
+	// PublishedRevision returns the latest published revision of one policy.
+	// ok is false when the policy has never been published. The console uses
+	// it to show the version agents currently receive and to diff a draft
+	// against that published document.
+	PublishedRevision(ctx context.Context, orgID, policyID string) (Revision, bool, error)
 	PublishRevision(ctx context.Context, orgID, policyID string, revision int, mode Mode) (Policy, error)
 	Rollback(ctx context.Context, orgID, policyID string, toRevision int) (Revision, error)
 	// PublishedPolicy returns the most recently published policy revision for

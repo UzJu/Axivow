@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -49,6 +50,10 @@ const (
 )
 
 func main() {
+	// Windows 控制台按本地代码页解码；在构造任何日志/CLI 输出前完成适配，
+	// 退出时恢复原代码页（重定向输出保持 UTF-8）。
+	restoreConsole := platform.AttachConsoleEncoding()
+	defer restoreConsole()
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "hook":
@@ -59,8 +64,14 @@ func main() {
 		case "install", "uninstall":
 			runManageCommand(os.Args[1], os.Args[2:])
 			return
+		case "system-install", "system-uninstall":
+			runSystemCommand(os.Args[1], os.Args[2:])
+			return
 		case "enroll":
 			runEnrollCommand(os.Args[2:])
+			return
+		case "verify":
+			runVerifyCommand(os.Args[2:])
 			return
 		case "run":
 			runDaemon(os.Args[2:])
@@ -73,6 +84,12 @@ func main() {
 			return
 		case "purge":
 			runPurgeCommand(os.Args[2:])
+			return
+		case "about", "info":
+			runAboutCommand(os.Args[2:])
+			return
+		case "help", "--help", "-h":
+			printUsage()
 			return
 		case "version", "--version", "-v":
 			fmt.Printf("Axivow Agent %s\n", version)
@@ -98,6 +115,94 @@ func main() {
 		return
 	}
 	runDaemon(nil)
+}
+
+// agentAbout is the machine-readable identity returned by `axivow-agent about`.
+// It exists so an operator or AI assistant can identify what installed the
+// hooks, services and state files before changing or removing anything.
+type agentAbout struct {
+	Product        string   `json:"product"`
+	Component      string   `json:"component"`
+	Version        string   `json:"version"`
+	Vendor         string   `json:"vendor"`
+	Homepage       string   `json:"homepage"`
+	Description    string   `json:"description"`
+	DataCollected  []string `json:"data_collected"`
+	Configuration  string   `json:"configuration"`
+	Uninstall      string   `json:"uninstall"`
+	SelfProtection string   `json:"self_protection"`
+}
+
+func aboutInfo() agentAbout {
+	return agentAbout{
+		Product:     "Axivow",
+		Component:   "axivow-agent",
+		Version:     version,
+		Vendor:      "Axivow",
+		Homepage:    "https://axivow.io",
+		Description: "Axivow 的端点安全 Agent：观察 AI Agent 会话、工具调用与本地 AI 资产，执行本地策略，并向配置的 Axivow Control Plane 上报。",
+		DataCollected: []string{
+			"AI 产品、Skill、MCP、插件与模型端点的发现证据（路径、版本、配置结构）",
+			"运行时 Hook 与 Session 事件（Prompt、工具调用、工具结果），发送前按本地 DLP 规则脱敏",
+			"端点健康、策略决策与执行结果",
+		},
+		Configuration:  "配置只从 --config 指定的 YAML 读取；凭证保存在权限受限的 Secret 文件中，不会打印或写入日志。",
+		Uninstall:      "运行 axivow-agent uninstall 移除用户级 Hook 与插件；机器级服务需以管理员身份卸载（macOS: sudo launchctl bootout system/com.axivow.agent；Linux: sudo systemctl disable --now axivow-agent）。",
+		SelfProtection: "always-on 自保护只阻止删除、覆盖或停用 Axivow 文件/服务的命令；ls、file、codesign、launchctl print、systemctl status 等只读检查不受影响。",
+	}
+}
+
+func runAboutCommand(args []string) {
+	fs := flag.NewFlagSet("about", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	asJSON := fs.Bool("json", false, "以 JSON 输出")
+	if err := fs.Parse(args); err != nil {
+		os.Exit(2)
+	}
+	info := aboutInfo()
+	if *asJSON {
+		encoder := json.NewEncoder(os.Stdout)
+		encoder.SetIndent("", "  ")
+		if err := encoder.Encode(info); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	fmt.Printf("Axivow Agent %s\n", info.Version)
+	fmt.Printf("Vendor: %s (%s)\n", info.Vendor, info.Homepage)
+	fmt.Printf("Purpose: %s\n", info.Description)
+	fmt.Println("Data collected:")
+	for _, item := range info.DataCollected {
+		fmt.Printf("  - %s\n", item)
+	}
+	fmt.Printf("Configuration: %s\n", info.Configuration)
+	fmt.Printf("Uninstall: %s\n", info.Uninstall)
+	fmt.Printf("Self-protection: %s\n", info.SelfProtection)
+}
+
+func printUsage() {
+	fmt.Print(`Axivow Agent - 端点安全 Agent
+
+用法:
+  axivow-agent <命令> [选项]
+
+命令:
+  about [--json]   输出产品身份、数据处理说明与卸载指引
+  version          输出版本
+  run              运行 Agent 守护进程（--config PATH）
+  install          安装用户级产品集成
+  uninstall        移除用户级产品集成
+  system-install   安装系统级集成（需要 root）
+  system-uninstall 移除系统级集成（需要 root）
+  enroll           注册端点
+  verify           验证本地身份与连通性
+  helper           运行每用户 helper
+  control          发送控制命令
+  purge            清理本地 Agent 状态
+  hook             处理产品 Hook 事件（内部使用）
+
+对 Axivow 文件和服务的只读检查不受限制；自保护只阻止删除、覆盖或停用。
+`)
 }
 
 // runHookCommand 是 AI 产品同步 Hook 的入口：读 stdin 事件、本地决策、写 stdout。
@@ -209,7 +314,7 @@ func runHookCommand(args []string) int {
 	// M1 事件路由：Claude Code 的同步控制点等待 helper 决策；其余事件只观察，
 	// 走批量接口且不向 stdout 写决策。其他产品保持既有的同步 Hook 语义。
 	eventName := hookEventName(*eventNamePtr, data)
-	budget := hookBudget(cfg, agentAdapter.Descriptor().ID)
+	budget := hookBudget(cfg, agentAdapter.Descriptor().ID, policy)
 	if observeOnlyEvent(string(agentAdapter.Descriptor().ID), eventName) {
 		return runObserveEvent(agentAdapter, data, spoolPath, instanceID, *noHelper, policy, budget.ObserveMS)
 	}
@@ -484,9 +589,22 @@ func runHelperCommand(args []string) {
 		fmt.Fprintln(os.Stderr, "Axivow Helper：", err)
 		os.Exit(2)
 	}
+	// 计划任务/LaunchAgent 与手动启动可能同时拉起 helper；后者静默退出，
+	// 避免两个进程争抢同一份 helper.json。锁不可用不应阻断 Hook 决策。
+	lockPath := filepath.Join(filepath.Dir(*configPath), "helper.lock")
+	release, locked, lockErr := helper.AcquireSingleInstance(lockPath)
+	if lockErr != nil {
+		fmt.Fprintln(os.Stderr, "Axivow Helper：单实例锁不可用：", lockErr)
+	} else if !locked {
+		fmt.Println("Axivow Helper 已在运行，本实例退出")
+		return
+	} else {
+		defer release()
+	}
 	registry := integration.DefaultAdapters()
 	applyCursorSettings(registry, cfg)
 	applyDeepSeekHarnessSettings(registry, cfg)
+	integration.ConfigureCodex(registry, cfg.Integrations.Codex.Scope)
 	home, _ := os.UserHomeDir()
 	statePath := helper.StatePath(cfg.EventSpoolPath())
 	state, err := helper.LoadOrCreateState(statePath)
@@ -534,7 +652,10 @@ func runHelperCommand(args []string) {
 		// Integration repair runs after the server is ready: a slow or
 		// permission-blocked product install (for example macOS TCC gating a
 		// user data directory) must not keep hooks on the local fallback path.
-		go ensureUserIntegrations(registry, cfg, agents, *all, home, *configPath)
+		// The pass repeats every integrations.ensure_interval_seconds so a
+		// product the user installs later is picked up without restarting the
+		// helper. It exits with ctx on SIGTERM/SIGINT.
+		go runUserIntegrationEnsure(ctx, cfg, registry, agents, *all, home, *configPath)
 	}
 	<-ctx.Done()
 }
@@ -603,40 +724,6 @@ func installAdapterWithOwnership(agentAdapter integration.Adapter, opts integrat
 	// scripts or an install outcome); refresh the managed list before restoring.
 	managed = integration.ManagedInstallPaths(agentAdapter, opts, paths)
 	return ownership.Restore(managed...), nil
-}
-
-// ensureUserIntegrations installs or repairs every enabled product integration
-// for the helper's user. Failures degrade only that product's integration and
-// never stop the helper from serving hook decisions.
-func ensureUserIntegrations(registry *integration.Registry, cfg config.Config, agents agentList, all bool, home, configPath string) {
-	selected, err := selectedAdapters(registry, agents, all)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "Axivow Helper：", err)
-		return
-	}
-	exe, _ := os.Executable()
-	configAbs, _ := filepath.Abs(configPath)
-	// The helper runs as the user; integration state must stay in that user's
-	// ~/.axivow, not the root-owned shared state directory.
-	stateDir := filepath.Join(home, ".axivow")
-	for _, agentAdapter := range selected {
-		if skipInstallReason(&cfg, agentAdapter) != "" {
-			continue
-		}
-		paths := adapterPathsFor(agentAdapter, &cfg, home, stateDir)
-		ownershipFixes, err := installAdapterWithOwnership(
-			agentAdapter,
-			installOptionsFor(agentAdapter, &cfg, home, exe, configAbs, paths),
-			paths,
-		)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Axivow Helper：安装 %s 用户集成失败：%v\n", agentAdapter.Descriptor().ID, err)
-			continue
-		}
-		for _, fix := range ownershipFixes {
-			fmt.Fprintf(os.Stderr, "Axivow Helper：恢复 %s 用户文件所有权失败：%v\n", agentAdapter.Descriptor().ID, fix)
-		}
-	}
 }
 
 // agentList accepts repeated --agent flags and comma-separated values.
@@ -789,7 +876,7 @@ func skipInstallReason(cfg *config.Config, agentAdapter integration.Adapter) str
 	if cfg == nil {
 		switch agentAdapter.Descriptor().ID {
 		case adapter.ProductID("workbuddy"):
-			return "未加载配置，无法校验 WorkBuddy hook_timeout_seconds（1–120）"
+			return "configuration not loaded; cannot validate integrations.workbuddy.hook_timeout_seconds (1-120)"
 		case adapter.ProductID("codex"),
 			adapter.ProductID("kilocode"),
 			adapter.ProductID("qoder"),
@@ -797,13 +884,13 @@ func skipInstallReason(cfg *config.Config, agentAdapter integration.Adapter) str
 			adapter.ProductID("hermes"),
 			adapter.ProductID("antigravity"),
 			adapter.ProductID("deepseek-harness"):
-			return fmt.Sprintf("未加载配置，无法确认 integrations.%s.enabled", integrationConfigKey(agentAdapter.Descriptor().ID))
+			return fmt.Sprintf("configuration not loaded; cannot confirm integrations.%s.enabled", integrationConfigKey(agentAdapter.Descriptor().ID))
 		default:
 			return ""
 		}
 	}
 	if !shouldInstall(true, cfg, agentAdapter) {
-		return fmt.Sprintf("integrations.%s.enabled=false", integrationConfigKey(agentAdapter.Descriptor().ID))
+		return fmt.Sprintf("disabled in configuration (integrations.%s.enabled=false)", integrationConfigKey(agentAdapter.Descriptor().ID))
 	}
 	return ""
 }
@@ -864,6 +951,9 @@ func installOptionsFor(agentAdapter integration.Adapter, cfg *config.Config, hom
 		}
 	case adapter.ProductID("codex"):
 		opts.HookTimeoutSeconds, opts.HookTimeoutShortSeconds = hookTimeouts(cfg, adapter.ProductID("codex"))
+		if cfg != nil {
+			opts.CodexScope = cfg.Integrations.Codex.Scope
+		}
 	case adapter.ProductID("openclaw"):
 		if cfg != nil {
 			opts.HookTimeoutSeconds = cfg.Integrations.OpenClaw.HookTimeoutSeconds
@@ -959,6 +1049,8 @@ func runManageCommand(cmd string, args []string) {
 	var agents agentList
 	fs.Var(&agents, "agent", "只处理指定产品（可重复或逗号分隔；默认全部）")
 	all := fs.Bool("all", false, "处理全部已知产品")
+	allUsers := fs.Bool("all-users", false, "以机器服务身份为所有已检测用户安装/修复集成（需要 root/管理员）")
+	ifDue := fs.Bool("if-due", false, "配合 --all-users：未到 integrations.user_repair_interval_seconds 时直接退出")
 	if err := fs.Parse(args); err != nil {
 		os.Exit(2)
 	}
@@ -971,12 +1063,12 @@ func runManageCommand(cmd string, args []string) {
 
 	exe, err := os.Executable()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Axivow：", err)
+		fmt.Fprintln(os.Stderr, "Axivow:", err)
 		os.Exit(1)
 	}
 	exePath, err := filepath.Abs(exe)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Axivow：", err)
+		fmt.Fprintln(os.Stderr, "Axivow:", err)
 		os.Exit(1)
 	}
 	processHome, _ := os.UserHomeDir()
@@ -1000,24 +1092,44 @@ func runManageCommand(cmd string, args []string) {
 		cfg = &loaded
 	} else if cmd == "install" {
 		// 配置不可读时无法确认 opt-in；安装按未启用处理，绝不猜测并改写产品配置。
-		fmt.Fprintf(os.Stderr, "Axivow：无法读取配置文件 %q，产品 Hook 安装按 integrations 未启用处理：%v\n", configPath, err)
+		fmt.Fprintf(os.Stderr, "Axivow: cannot read config %q; integrations are treated as disabled: %v\n", configPath, err)
 	}
 	home, stateDir := managedUserHome(configAbs, cfg, processHome)
 	registry := integration.DefaultAdapters()
 	if cfg != nil {
 		applyCursorSettings(registry, *cfg)
 		applyDeepSeekHarnessSettings(registry, *cfg)
+		integration.ConfigureCodex(registry, cfg.Integrations.Codex.Scope)
 	}
 	selected, err := selectedAdapters(registry, agents, *all)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Axivow：", err)
+		fmt.Fprintln(os.Stderr, "Axivow:", err)
+		os.Exit(2)
+	}
+	if *allUsers {
+		if cmd != "install" {
+			fmt.Fprintln(os.Stderr, "Axivow: --all-users 只用于 install")
+			os.Exit(2)
+		}
+		if *settings != "" || *modsState != "" {
+			fmt.Fprintln(os.Stderr, "Axivow: --all-users 不能与 --settings/--mods-state 单用户覆盖同时使用")
+			os.Exit(2)
+		}
+		runAllUsersInstall(cfg, selected, exePath, *ifDue)
+		return
+	}
+	if *ifDue {
+		fmt.Fprintln(os.Stderr, "Axivow: --if-due 只能与 --all-users 一起使用")
 		os.Exit(2)
 	}
 	failures := 0
 	for _, agentAdapter := range selected {
 		if cmd == "install" {
 			if reason := skipInstallReason(cfg, agentAdapter); reason != "" {
-				fmt.Printf("已跳过 %s 集成：%s\n", agentAdapter.Descriptor().DisplayName, reason)
+				printInstallOutcome(agentAdapter.Descriptor().DisplayName, integration.InstallOutcome{
+					Status: integration.InstallStatusSkipped,
+					Reason: reason,
+				})
 				continue
 			}
 		}
@@ -1027,7 +1139,9 @@ func runManageCommand(cmd string, args []string) {
 			if *settings != "" {
 				paths.SettingsPath = *settings
 			}
-			if *modsState != "" {
+			if *modsState != "" && string(agentAdapter.Descriptor().ID) == productClaudeCode {
+				// 只覆盖 Claude Code 的 Mods 状态文件；其他产品的状态路径必须
+				// 保持 adapter 默认，否则会把 OpenClaw 等状态写进 mods-bridge.json。
 				paths.ProductStatePath = *modsState
 			}
 			var ownershipFixes []error
@@ -1048,10 +1162,10 @@ func runManageCommand(cmd string, args []string) {
 				if cfg != nil {
 					options.ProductProfile = cfg.Integrations.DeepSeekHarness.Profile
 					options.ProductBinaryPath = cfg.Integrations.DeepSeekHarness.BinaryPath
+					options.CodexScope = cfg.Integrations.Codex.Scope
 				}
 				err = agentAdapter.Uninstall(options)
 			}
-			action := map[string]string{"install": "安装到", "uninstall": "从移除"}[cmd]
 			if err != nil {
 				failures += reportManageError(cmd, agentAdapter, targetHome, err)
 				continue
@@ -1059,16 +1173,24 @@ func runManageCommand(cmd string, args []string) {
 			// chown 失败不阻断其他产品，但必须如实计入安装报告。
 			for _, fix := range ownershipFixes {
 				failures++
-				fmt.Fprintf(os.Stderr, "Axivow：%s 已安装，但恢复文件所有权失败（%s）：%v\n", agentAdapter.Descriptor().ID, targetHome, fix)
+				fmt.Fprintf(os.Stderr, "Axivow: %s installed, but restoring file ownership failed (%s): %v\n", agentAdapter.Descriptor().ID, targetHome, fix)
 			}
-			if paths.SettingsPath != "" {
-				if reporter, ok := agentAdapter.(integration.InstallOutcomeReporter); ok && cmd == "install" {
+			if cmd == "install" {
+				if reporter, ok := agentAdapter.(integration.InstallOutcomeReporter); ok {
 					printInstallOutcome(agentAdapter.Descriptor().DisplayName, reporter.LastInstallOutcome())
 					continue
 				}
-				fmt.Printf("已%s %s 集成（%s）：%s\n", action, agentAdapter.Descriptor().DisplayName, targetHome, paths.SettingsPath)
+				outcome := integration.InstallOutcome{Status: integration.InstallStatusInstalled}
+				if paths.SettingsPath != "" {
+					outcome.Paths = []string{paths.SettingsPath}
+				}
+				printInstallOutcome(agentAdapter.Descriptor().DisplayName, outcome)
+				continue
+			}
+			if paths.SettingsPath != "" {
+				fmt.Printf("  ok    %-20s uninstalled (%s)\n", installDisplayName(agentAdapter.Descriptor().DisplayName), paths.SettingsPath)
 			} else {
-				fmt.Printf("已%s %s 集成（%s）\n", action, agentAdapter.Descriptor().DisplayName, targetHome)
+				fmt.Printf("  ok    %-20s uninstalled\n", installDisplayName(agentAdapter.Descriptor().DisplayName))
 			}
 		}
 	}
@@ -1079,7 +1201,7 @@ func runManageCommand(cmd string, args []string) {
 			ids = append(ids, string(agentAdapter.Descriptor().ID))
 		}
 		if err := app.WriteUserStateMarker(stateDir, ids); err != nil {
-			fmt.Fprintln(os.Stderr, "Axivow：写入用户管理标记失败：", err)
+			fmt.Fprintln(os.Stderr, "Axivow: failed to write the user management marker:", err)
 		}
 	}
 	if failures > 0 {
@@ -1092,12 +1214,22 @@ func runManageCommand(cmd string, args []string) {
 // (for example OpenClaw is not installed) is a skip, not a failure: install
 // --all must not exit non-zero on a machine without that product.
 func reportManageError(cmd string, agentAdapter integration.Adapter, targetHome string, err error) int {
-	if cmd == "install" && integration.IsMissingProductError(err) {
-		fmt.Printf("已跳过 %s 集成：未安装\n", agentAdapter.Descriptor().DisplayName)
-		return 0
+	name := installDisplayName(agentAdapter.Descriptor().DisplayName)
+	if cmd == "install" {
+		switch {
+		case integration.IsMissingProductError(err):
+			printInstallOutcome(name, integration.InstallOutcome{Status: integration.InstallStatusSkipped, Reason: "not installed"})
+			return 0
+		case integration.IsUnsupportedProductError(err):
+			printInstallOutcome(name, integration.InstallOutcome{Status: integration.InstallStatusSkipped, Reason: "unsupported version or configuration"})
+			return 0
+		}
 	}
-	action := map[string]string{"install": "安装到", "uninstall": "从移除"}[cmd]
-	fmt.Fprintf(os.Stderr, "Axivow：%s %s 失败（%s）：%v\n", agentAdapter.Descriptor().ID, action, targetHome, err)
+	if cmd == "install" {
+		fmt.Fprintf(os.Stderr, "  fail  %-20s %v\n", name, err)
+	} else {
+		fmt.Fprintf(os.Stderr, "  fail  %-20s uninstall %s: %v\n", name, targetHome, err)
+	}
 	return 1
 }
 
@@ -1112,7 +1244,7 @@ func runEnrollCommand(args []string) {
 	}
 	cfg, err := config.Load(*configPath)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Axivow：", err)
+		fmt.Fprintln(os.Stderr, "Axivow:", err)
 		os.Exit(2)
 	}
 	dir := *identityDir
@@ -1121,21 +1253,76 @@ func runEnrollCommand(args []string) {
 	}
 	code, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Axivow：读取注册码失败", err)
+		fmt.Fprintln(os.Stderr, "Axivow: failed to read the enrollment code:", err)
 		os.Exit(1)
 	}
 	codeStr := strings.TrimSpace(string(code))
 	if codeStr == "" {
-		fmt.Fprintln(os.Stderr, "Axivow：请通过 stdin 提供一次性注册码")
+		fmt.Fprintln(os.Stderr, "Axivow: provide the one-time enrollment code on stdin")
 		os.Exit(2)
 	}
 	hostname := platform.Hostname()
 	identity, err := enrollment.Run(context.Background(), cfg.Backend.Endpoint, codeStr, version, hostname, dir)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Axivow：注册失败：", err)
+		fmt.Fprintln(os.Stderr, "Axivow: enrollment failed:", err)
 		os.Exit(1)
 	}
-	fmt.Printf("注册成功：endpoint_id=%s installation_id=%s\n", identity.EndpointID, identity.InstallationID)
+	fmt.Printf("Enrollment succeeded: endpoint_id=%s installation_id=%s\n", identity.EndpointID, identity.InstallationID)
+}
+
+// runVerifyCommand 用本机保存的 Agent Bearer 令牌调用无副作用的
+// GET /api/v1/agent/auth-check。安装脚本在检测到既有身份时先运行本命令，
+// 只有控制面明确接受令牌才跳过注册；401 或其他失败返回非零退出码。
+func runVerifyCommand(args []string) {
+	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	configPath := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径")
+	identityDir := fs.String("identity-dir", "", "身份材料目录（默认使用配置中的 state.identity_dir）")
+	if err := fs.Parse(args); err != nil {
+		os.Exit(2)
+	}
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Axivow:", err)
+		os.Exit(2)
+	}
+	dir := *identityDir
+	if dir == "" {
+		dir = cfg.IdentityDirPath()
+	}
+	id, err := enrollment.LoadIdentity(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Axivow: failed to read local identity:", err)
+		os.Exit(1)
+	}
+	if err := verifyAgentToken(context.Background(), cfg.Backend.Endpoint, id.AgentToken); err != nil {
+		fmt.Fprintln(os.Stderr, "Axivow: agent token verification failed:", err)
+		os.Exit(1)
+	}
+	fmt.Println("Agent token is valid.")
+}
+
+func verifyAgentToken(ctx context.Context, backendURL, token string) error {
+	url := strings.TrimRight(backendURL, "/") + "/api/v1/agent/auth-check"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := enrollment.NewHTTPClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	switch resp.StatusCode {
+	case http.StatusNoContent:
+		return nil
+	case http.StatusUnauthorized:
+		return errors.New("control plane rejected the token (401)")
+	default:
+		return fmt.Errorf("control plane returned HTTP %d", resp.StatusCode)
+	}
 }
 
 // runPurgeCommand performs a complete, Axivow-owned uninstall. It runs the
@@ -1188,7 +1375,7 @@ func runPurgeCommand(args []string) {
 	}
 	selected, err := selectedAdapters(registry, agents, *all)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Axivow：", err)
+		fmt.Fprintln(os.Stderr, "Axivow:", err)
 		os.Exit(2)
 	}
 	if len(opts.Homes) == 0 {
@@ -1197,6 +1384,7 @@ func runPurgeCommand(args []string) {
 	// 产品集成撤销与本地 purge 共用同一循环；每个 home 的失败只影响该用户。
 	opts.UninstallAdapters = func(targetHome string) error {
 		var errs []error
+		applied := false
 		stateDir := filepath.Join(targetHome, ".axivow")
 		for _, agentAdapter := range selected {
 			paths := adapterPathsFor(agentAdapter, cfg, targetHome, stateDir)
@@ -1215,10 +1403,23 @@ func runPurgeCommand(args []string) {
 				options.ProductBinaryPath = cfg.Integrations.DeepSeekHarness.BinaryPath
 			}
 			if err := agentAdapter.Uninstall(options); err != nil {
+				// 某个产品 CLI 不存在不等于整个 home 卸载失败：其他产品（例如
+				// 文件式 Hook）已经清理成功，不能被合并错误掩盖。
+				if integration.IsMissingProductError(err) {
+					continue
+				}
 				errs = append(errs, fmt.Errorf("%s: %w", agentAdapter.Descriptor().ID, err))
+				continue
 			}
+			applied = true
 		}
-		return errors.Join(errs...)
+		if len(errs) > 0 {
+			return errors.Join(errs...)
+		}
+		if !applied {
+			return integration.ErrProductNotInstalled
+		}
+		return nil
 	}
 	report := app.Purge(context.Background(), opts)
 	report.Print(os.Stdout)

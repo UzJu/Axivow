@@ -1,110 +1,163 @@
 import { createStyles } from 'antd-style';
 
 export const useRoutesStyles = createStyles(({ token, css }) => ({
-  providerHead: css`
+  page: css`
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-  `,
-  providerLabel: css`
-    color: ${token.colorTextSecondary};
-    font-size: 13px;
-  `,
-  providerGrid: css`
-    display: grid;
-    gap: 16px;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    @media (max-width: 1100px) {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-    @media (max-width: 720px) {
-      grid-template-columns: minmax(0, 1fr);
-    }
-  `,
-  providerCard: css`
-    display: flex;
-    align-items: flex-start;
-    gap: 14px;
-    min-width: 0;
-    padding: 18px 20px;
-    background: ${token.colorBgContainer};
-    border: 1px solid ${token.colorSplit};
-    border-radius: ${token.borderRadiusLG}px;
-  `,
-  providerLogo: css`
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex: none;
-    width: 36px;
-    height: 36px;
-    border-radius: 10px;
-    color: #fff;
-    font-size: 14px;
-    font-weight: 600;
-    line-height: 1;
-  `,
-  providerBody: css`
-    display: flex;
-    flex: 1;
     flex-direction: column;
-    gap: 4px;
-    min-width: 0;
+    gap: 16px;
+    width: 100%;
+    margin: 0;
+
+    .ant-table {
+      font-size: 13px;
+    }
+    .ant-table-thead > tr > th {
+      background: ${token.colorFillQuaternary};
+      color: ${token.colorTextSecondary};
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .ant-table-tbody > tr > td {
+      padding: 12px 16px;
+      font-size: 13px;
+    }
+    .ant-tag {
+      font-size: 12px;
+      line-height: 20px;
+    }
   `,
-  providerName: css`
-    overflow: hidden;
-    color: ${token.colorText};
-    font-size: 14px;
-    font-weight: 600;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  tabBody: css`
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
   `,
-  providerMeta: css`
-    color: ${token.colorTextTertiary};
-    font-family: ${token.fontFamilyCode};
-    font-size: 12px;
-    word-break: break-all;
-  `,
-  providerFoot: css`
+  toolbar: css`
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 8px;
     flex-wrap: wrap;
-    margin-top: 4px;
   `,
-  providerActions: css`
-    display: flex;
-    gap: 2px;
-    flex-wrap: wrap;
+  table: css`
+    .ant-pro-card {
+      border-radius: ${token.borderRadiusLG}px;
+    }
   `,
-  providerEmpty: css`
-    padding: 8px 24px;
-    background: ${token.colorBgContainer};
-    border: 1px dashed ${token.colorBorderSecondary};
-    border-radius: ${token.borderRadiusLG}px;
-  `,
-  host: css`
-    color: ${token.colorText};
-    font-family: ${token.fontFamilyCode};
-    font-size: 12.5px;
-    font-weight: 600;
-    word-break: break-all;
-  `,
-  path: css`
-    color: ${token.colorTextTertiary};
-    font-family: ${token.fontFamilyCode};
-    font-size: 12px;
-    word-break: break-all;
-  `,
-  note: css`
-    margin-top: 12px;
+  tableNote: css`
     color: ${token.colorTextTertiary};
     font-size: 12px;
     line-height: 20px;
   `,
-  num: css`
-    font-variant-numeric: tabular-nums;
+  drawerFooter: css`
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  `,
+  radioGroup: css`
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  `,
+  radioOption: css`
+    display: flex;
+    align-items: flex-start;
+    margin-inline-end: 0;
+
+    & .ant-radio {
+      margin-top: 2px;
+    }
+  `,
+  radioTitle: css`
+    display: block;
+    font-weight: 500;
+  `,
+  radioHint: css`
+    display: block;
+    color: ${token.colorTextTertiary};
+    font-size: 12px;
+    line-height: 18px;
+  `,
+  matchCell: css`
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  `,
+  matchLine: css`
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  `,
+  matchLabel: css`
+    flex: none;
+    width: 32px;
+    color: ${token.colorTextTertiary};
+    font-size: 11px;
+    text-transform: uppercase;
+  `,
+  matchValue: css`
+    font-size: 12.5px;
+    word-break: break-all;
+  `,
+  upstreamCell: css`
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    min-width: 0;
+  `,
+  upstreamLink: css`
+    height: auto;
+    padding: 0;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 20px;
+  `,
+  upstreamUrl: css`
+    font-size: 12px;
+    line-height: 18px;
+    word-break: break-all;
+  `,
+  upstreamHint: css`
+    color: ${token.colorTextTertiary};
+    font-size: 11px;
+    line-height: 16px;
+  `,
+  authCell: css`
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  `,
+  cellHint: css`
+    color: ${token.colorTextTertiary};
+    font-size: 11.5px;
+    line-height: 16px;
+  `,
+  breakAll: css`
+    font-size: 12.5px;
+    word-break: break-all;
+  `,
+  providerNameCell: css`
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  `,
+  publishEntry: css`
+    display: flex;
+    flex-direction: column;
+    font-size: 12.5px;
+    line-height: 20px;
+  `,
+  publishNotes: css`
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 10px;
+  `,
+  detailNote: css`
+    font-size: 12px;
+    line-height: 20px;
   `,
 }));

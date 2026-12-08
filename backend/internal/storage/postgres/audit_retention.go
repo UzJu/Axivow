@@ -39,11 +39,20 @@ WHERE organization_id = $1`, orgID).Scan(&seq, &hash)
 // AuditOrganizationsBefore lists organizations that still have ledger rows
 // older than the cutoff and no active global legal hold. Per-action/target/range
 // holds do not exclude the organization; PruneAuditEvents evaluates them.
+//
+// The organization list comes from the bounded loose scan (one index probe per
+// organization) instead of a DISTINCT over every partition; the per-org
+// occurred_at probe and the hold check are index lookups.
 func (s *Store) AuditOrganizationsBefore(ctx context.Context, cutoff time.Time) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `
-SELECT DISTINCT e.organization_id::text
-FROM audit_events e
-WHERE e.occurred_at < $1
+	rows, err := s.pool.Query(ctx, auditOrgsLooseScan+`
+SELECT e.organization_id::text
+FROM event_orgs e
+WHERE e.organization_id IS NOT NULL
+  AND EXISTS (
+      SELECT 1 FROM audit_events x
+      WHERE x.organization_id = e.organization_id
+        AND x.occurred_at < $1
+  )
   AND NOT EXISTS (
       SELECT 1 FROM audit_legal_holds h
       WHERE h.organization_id = e.organization_id
@@ -107,36 +116,49 @@ SELECT EXISTS (
 	}
 	result.PreviousSeq = previousThrough
 
+	// Only a contiguous, fully deletable prefix may be removed. Instead of
+	// materialising every row and running a window function over the whole
+	// organization (which sorts the chain on every retention run), locate the
+	// first non-deletable seq through the (organization_id, seq) index and stop
+	// there: everything before it is the prefix. The min/max bounds come from the
+	// same index, so an all-expired chain costs one ascending walk with no sort
+	// and an empty prefix keeps the historical 0 boundary.
 	var prunedThrough int64
 	if err := tx.QueryRow(ctx, `
-WITH rows AS (
-    SELECT e.seq,
-           (e.occurred_at < $2 AND NOT EXISTS (
-               SELECT 1 FROM audit_legal_holds h
-               WHERE h.organization_id = e.organization_id
-                 AND h.released_at IS NULL
-                 AND (
-                     h.scope = 'global'
-                     OR (h.scope = 'action'
-                         AND (e.action = h.action
-                              OR left(e.action, length(h.action) + 1) = h.action || '.'))
-                     OR (h.scope = 'target'
-                         AND e.target_id = h.target_id
-                         AND (h.target_type = '' OR e.target_type = h.target_type))
-                     OR (h.scope = 'range'
-                         AND (h.from_seq = 0 OR e.seq >= h.from_seq)
-                         AND (h.to_seq = 0 OR e.seq <= h.to_seq))
-                 )
-           )) AS deletable
+WITH blocker AS (
+    SELECT e.seq
     FROM audit_events e
     WHERE e.organization_id = $1
-),
-prefix AS (
-    SELECT seq,
-           bool_and(deletable) OVER (ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS all_deletable
-    FROM rows
+      AND (e.occurred_at >= $2 OR EXISTS (
+          SELECT 1 FROM audit_legal_holds h
+          WHERE h.organization_id = e.organization_id
+            AND h.released_at IS NULL
+            AND (
+                h.scope = 'global'
+                OR (h.scope = 'action'
+                    AND (e.action = h.action
+                         OR left(e.action, length(h.action) + 1) = h.action || '.'))
+                OR (h.scope = 'target'
+                    AND e.target_id = h.target_id
+                    AND (h.target_type = '' OR e.target_type = h.target_type))
+                OR (h.scope = 'range'
+                    AND (h.from_seq = 0 OR e.seq >= h.from_seq)
+                    AND (h.to_seq = 0 OR e.seq <= h.to_seq))
+            )
+      ))
+    ORDER BY e.seq
+    LIMIT 1
+), bounds AS (
+    SELECT MIN(seq) AS min_seq, MAX(seq) AS max_seq
+    FROM audit_events WHERE organization_id = $1
 )
-SELECT COALESCE(MAX(seq), 0) FROM prefix WHERE all_deletable`, orgID, cutoff).Scan(&prunedThrough); err != nil {
+SELECT CASE
+    WHEN bounds.max_seq IS NULL THEN 0
+    WHEN (SELECT seq FROM blocker) IS NULL THEN bounds.max_seq
+    WHEN (SELECT seq FROM blocker) = bounds.min_seq THEN 0
+    ELSE (SELECT seq FROM blocker) - 1
+END
+FROM bounds`, orgID, cutoff).Scan(&prunedThrough); err != nil {
 		return result, fmt.Errorf("计算审计保留前缀: %w", err)
 	}
 	result.PrunedThrough = prunedThrough

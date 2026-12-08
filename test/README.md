@@ -2,7 +2,7 @@
 
 跨进程集成测试和测试数据放在这里。单元测试与 `agent/` 或 `backend/` 中被测 Go 包同目录；测试数据使用合成内容，不包含真实 Skill、会话正文或凭证。
 
-`test/integration/` 当前直接承载各产品 hook 的黑盒用例；当按边界拆分时，使用 `integration/agent-backend/`、`integration/gateway/`、`integration/assessment/` 子目录。
+`test/integration/` 当前直接承载各产品 hook 的黑盒用例与 Gateway 保留/分区验证脚本；当按边界拆分时，使用 `integration/agent-backend/`、`integration/gateway/`、`integration/assessment/` 子目录。
 
 ## 分层与目录
 

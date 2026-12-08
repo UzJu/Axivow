@@ -64,7 +64,7 @@ export type AlertJudgmentSummary = {
   stale: boolean;
 };
 
-export type AlertDetectionSource = 'ai' | 'unknown';
+export type AlertDetectionSource = 'ai' | 'self_protection' | 'unknown';
 
 /**
  * 后端生成的检测依据展示字段。前端只渲染这些字符串，不再自行推断来源、

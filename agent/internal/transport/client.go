@@ -99,6 +99,18 @@ type Client struct {
 	skipMu    sync.Mutex
 	skipStats skipStats
 
+	// ackMu 保护已发送但未确认的事件映射；safeAckCursor 用它计算“遇到第一个
+	// rejected/缺失序号即停止”的安全游标，而不是直接信任 max-seq。
+	ackMu          sync.Mutex
+	ackPending     map[uint64]string
+	ackBlockedSeq  uint64
+	ackMissingCnt  int
+	ackGapMu       sync.Mutex
+	ackGap         ackGapStats
+	sendMu         sync.Mutex
+	sendBlockSeq   uint64
+	sendBlockCount int
+
 	// stateMu guards fields mirrored into every heartbeat and resent on each
 	// reconnect: installation id, capabilities, cached policy version and
 	// self-check status.
@@ -352,6 +364,7 @@ type WorkerStats struct {
 	CommandDropped  uint64
 	CommandSlow     uint64
 	UpgradeRejected uint64
+	UpgradeDeduped  uint64
 	OutboxDropped   uint64
 	ControlDropped  uint64
 	Skipped         uint64
@@ -367,6 +380,7 @@ func (c *Client) Stats() WorkerStats {
 		CommandDropped:  c.stats.commandDropped.Load(),
 		CommandSlow:     c.stats.commandSlow.Load(),
 		UpgradeRejected: c.stats.upgradeRejected.Load(),
+		UpgradeDeduped:  c.stats.upgradeDeduped.Load(),
 		OutboxDropped:   c.stats.outboxDropped.Load(),
 		ControlDropped:  c.stats.controlDropped.Load(),
 		Skipped:         skipped,
@@ -386,15 +400,6 @@ func (c *Client) signal() {
 func (c *Client) Judge(ctx context.Context, req *agentv1.JudgeRuntimeEventRequest) (*agentv1.JudgeRuntimeEventResponse, error) {
 	client := agentv1.NewAgentControlServiceClient(c.conn)
 	return client.JudgeRuntimeEvent(ctx, req)
-}
-
-// AuthorizeRuntimeAction sends one synchronous pre-execution authorization
-// request over the existing authenticated connection. It is separate from
-// event ingestion so an unavailable backend cannot block event ACKs; callers
-// apply their own failure mode when the RPC fails.
-func (c *Client) AuthorizeRuntimeAction(ctx context.Context, req *agentv1.AuthorizeRuntimeActionRequest) (*agentv1.AuthorizeRuntimeActionResponse, error) {
-	client := agentv1.NewAgentControlServiceClient(c.conn)
-	return client.AuthorizeRuntimeAction(ctx, req)
 }
 
 // Run 打开一条 Connect 流并运行收发循环，直到该流结束或 ctx 取消。
@@ -539,6 +544,7 @@ func (c *Client) flush(stream agentv1.AgentControlService_ConnectClient, after u
 				continue
 			}
 			batch.Events = append(batch.Events, &re)
+			c.recordSent(ev.Sequence, re.GetEventId())
 			c.sentCount.Add(1)
 			sentMax = ev.Sequence
 			budget -= proto.Size(&re)
@@ -573,6 +579,7 @@ func (c *Client) flush(stream agentv1.AgentControlService_ConnectClient, after u
 		return cursor, retired > 0 && cursor > after, nil
 	}
 	if err := stream.Send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_Events{Events: batch}}); err != nil {
+		c.maybeRetirePoisonBatch(batch.Events[0].GetSequence(), err)
 		return cursor, more, err
 	}
 	// 只有真正发出的 spool 序号才算“已发未确认”；本地 Retire 的损坏序号不影响看门狗。

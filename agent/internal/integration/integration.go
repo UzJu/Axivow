@@ -90,6 +90,10 @@ type InstallOptions struct {
 	// more than one (Cline: global or workspace). Empty selects the adapter
 	// default.
 	InstallScope string
+	// CodexScope selects Codex hook installation scope ("user" or "system").
+	// It is separate from InstallScope because Cline's global/workspace scope
+	// has different semantics. Empty means the adapter default (user).
+	CodexScope string
 	// WorkspaceRoots are absolute project roots for workspace-scoped installs.
 	WorkspaceRoots []string
 	// ManageHooksEnabled lets an adapter enable the product's own hook switch
@@ -110,6 +114,9 @@ type UninstallOptions struct {
 	// that need them to locate their own install (DeepSeek Harness).
 	ProductProfile    string
 	ProductBinaryPath string
+	// CodexScope mirrors InstallOptions for Codex. Uninstall always removes
+	// user-level entries; the field keeps the install inputs symmetric.
+	CodexScope string
 }
 
 // Adapter is everything the Agent core needs from one AI Agent product.
@@ -156,6 +163,42 @@ type HookGapRecorder interface {
 func HookHandlerFor(a Adapter) (HookHandler, bool) {
 	h, ok := a.(HookHandler)
 	return h, ok
+}
+
+// InstallChecker is the optional ability to decide, read-only, whether a full
+// Install is actually needed. The per-user helper runs it every cycle so an
+// already up-to-date product costs a cheap fingerprint read instead of a full
+// install (Codex otherwise spawns `codex --version`). Implementations must not
+// write any file and must return true whenever they are unsure; the caller then
+// falls back to Install.
+type InstallChecker interface {
+	NeedsInstall(opts InstallOptions) bool
+}
+
+// PerUserInstaller marks products whose integration is installed into each
+// user's own home rather than only the account that invoked the installer. The
+// machine service uses this to enumerate real user homes; adapters without it
+// keep the single-home install semantics.
+type PerUserInstaller interface {
+	InstallPerUser() bool
+}
+
+// PresenceChecker is the optional ability to tell whether a product is
+// installed for one user home without writing anything. The all-users installer
+// uses it to avoid creating product config directories for employees who do not
+// use the product; adapters without it are installed for every enumerated home
+// and rely on their own install guard.
+type PresenceChecker interface {
+	Present(home string) bool
+}
+
+// HomePreparer is the optional ability to create product-owned directories in a
+// user home before Install writes into them. A root machine service must create
+// these directories with the user as owner; otherwise the atomic settings write
+// derives the wrong owner from a root-owned parent. Implementations must not
+// change the ownership of directories that already existed.
+type HomePreparer interface {
+	PrepareHome(home string) error
 }
 
 // HookGateInput is the context an adapter needs to decide whether one hook

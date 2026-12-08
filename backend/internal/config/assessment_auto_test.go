@@ -37,7 +37,7 @@ func TestAssessmentAutoDefaultsAndValidation(t *testing.T) {
 	if err := cfg.validateAssessmentAuto(); err == nil {
 		t.Fatal("sandbox without url must fail")
 	}
-	cfg.Sandbox.URL = "https://127.0.0.1:9443"
+	cfg.Sandbox = validManagerConfig()
 	if err := cfg.validateAssessmentAuto(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -161,18 +161,18 @@ func TestAssessmentAutoSandboxTriggerValidation(t *testing.T) {
 	}
 }
 
-func TestAssessmentAutoSandboxRequiresRunnerURL(t *testing.T) {
+func TestAssessmentAutoSandboxRequiresManagerURL(t *testing.T) {
 	cfg := validAssessmentAutoTestConfig()
 	cfg.AssessmentAuto.Sandbox.Enabled = true
-	cfg.Sandbox.URL = ""
+	cfg.Sandbox = SandboxRuntimeConfig{}
 	err := cfg.validate("backend.yaml")
-	if err == nil || !strings.Contains(err.Error(), "sandbox.url") {
-		t.Fatalf("sandbox.enabled=true 且未配置 Runner 必须被拒绝: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "sandbox.manager.url") {
+		t.Fatalf("sandbox.enabled=true 且未配置 Manager 必须被拒绝: %v", err)
 	}
 
-	cfg.Sandbox.URL = "https://127.0.0.1:9443"
+	cfg.Sandbox = validManagerConfig()
 	if err := cfg.validate("backend.yaml"); err != nil {
-		t.Fatalf("配置 Runner 后应合法: %v", err)
+		t.Fatalf("配置 Manager 后应合法: %v", err)
 	}
 }
 

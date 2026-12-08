@@ -43,6 +43,8 @@ const (
 	MaxEgressHostsPerRule = 256
 	// MaxEgressHostEntries bounds the total host entries across all rules.
 	MaxEgressHostEntries = 4096
+	// MaxEgressNoticeLength bounds one interception notice template in runes.
+	MaxEgressNoticeLength = 300
 )
 
 var (
@@ -52,17 +54,33 @@ var (
 		"official": true, "aggregator": true, "self_hosted": true,
 		"relay": true, "unknown": true, "mixed": true,
 	}
+	// egressNoticePlaceholders are the only placeholders the endpoint renders
+	// in an interception notice. Unknown placeholders are rejected so a typo
+	// cannot silently reach terminals.
+	egressNoticePlaceholders = map[string]bool{
+		"address": true, "host": true, "port": true, "rule": true,
+	}
 )
 
 // EgressPolicy is the versioned, organization-owned model endpoint egress
 // document. It is rendered into the runtime section of the agent bundle only
 // for installations that report the egress policy capability.
 type EgressPolicy struct {
-	Revision           string            `yaml:"revision" json:"revision"`
-	DefaultAction      string            `yaml:"default_action" json:"default_action"`
-	UnknownClassAction string            `yaml:"unknown_class_action" json:"unknown_class_action"`
-	Rules              []EgressRuleSpec  `yaml:"rules" json:"rules"`
-	Enforcement        EgressEnforcement `yaml:"enforcement" json:"enforcement"`
+	Revision           string `yaml:"revision" json:"revision"`
+	DefaultAction      string `yaml:"default_action" json:"default_action"`
+	UnknownClassAction string `yaml:"unknown_class_action" json:"unknown_class_action"`
+	// Notice is optional. Nil keeps the endpoint's built-in interception text
+	// and keeps documents that never set one byte-identical.
+	Notice      *EgressNotice     `yaml:"notice,omitempty" json:"notice,omitempty"`
+	Rules       []EgressRuleSpec  `yaml:"rules" json:"rules"`
+	Enforcement EgressEnforcement `yaml:"enforcement" json:"enforcement"`
+}
+
+// EgressNotice customizes the message an AI Agent product shows when a
+// request is blocked locally. Templates support {address}, {host}, {port} and
+// {rule}; {rule} renders as the matched rule ID or "默认动作".
+type EgressNotice struct {
+	Blocked string `yaml:"blocked,omitempty" json:"blocked,omitempty"`
 }
 
 // EgressRuleSpec is one host/port rule. Hosts accept an exact name or a single
@@ -140,6 +158,9 @@ func ParseEgressPolicy(raw string) (EgressPolicy, error) {
 	if p.Rules == nil {
 		p.Rules = []EgressRuleSpec{}
 	}
+	// 旧修订可能仍带层级 observe。它从未落地任何规则，这里统一归并为 off
+	// 后再校验，避免历史文档因枚举收窄而无法解析或下发。
+	p = p.Normalize()
 	if err := p.Validate(); err != nil {
 		return EgressPolicy{}, err
 	}
@@ -180,6 +201,11 @@ func (p EgressPolicy) Validate() error {
 	if p.DefaultAction == EgressActionBlock && p.UnknownClassAction == EgressActionAllow {
 		return errors.New("default_action=block 时 unknown_class_action 不能是 allow")
 	}
+	if p.Notice != nil {
+		if err := p.Notice.Validate(); err != nil {
+			return err
+		}
+	}
 	if err := p.Enforcement.Validate(); err != nil {
 		return err
 	}
@@ -209,13 +235,50 @@ func (e EgressEnforcement) Validate() error {
 		"config": e.Config, "dns": e.DNS, "ip_rules": e.IPRules, "proxy": e.Proxy,
 	} {
 		if !validLayerMode(value) {
-			return fmt.Errorf("egress.enforcement.%s 必须是 enforce、observe 或 off", name)
+			return fmt.Errorf("egress.enforcement.%s 必须是 enforce 或 off", name)
 		}
 	}
 	if e.FailMode != EgressFailHold && e.FailMode != EgressFailRevert {
 		return errors.New("egress.enforcement.fail_mode 必须是 hold 或 revert")
 	}
 	return nil
+}
+
+// Validate bounds the notice template and rejects placeholders the endpoint
+// cannot render, so a typo is caught at draft time instead of on terminals.
+func (n EgressNotice) Validate() error {
+	return ValidateNoticeText(n.Blocked)
+}
+
+// ValidateNoticeText applies the same rules to every notice template.
+func ValidateNoticeText(text string) error {
+	if len([]rune(text)) > MaxEgressNoticeLength {
+		return fmt.Errorf("egress.notice.blocked 最多 %d 个字符", MaxEgressNoticeLength)
+	}
+	for _, r := range text {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return errors.New("egress.notice.blocked 不能包含换行或控制字符")
+		}
+	}
+	rest := text
+	for {
+		open := strings.IndexByte(rest, '{')
+		if open < 0 {
+			if strings.ContainsRune(rest, '}') {
+				return errors.New("egress.notice.blocked 占位符缺少 {")
+			}
+			return nil
+		}
+		closing := strings.IndexByte(rest[open+1:], '}')
+		if closing < 0 {
+			return errors.New("egress.notice.blocked 占位符缺少 }")
+		}
+		name := rest[open+1 : open+1+closing]
+		if !egressNoticePlaceholders[name] {
+			return fmt.Errorf("egress.notice.blocked 不支持的占位符 {%s}；只能使用 {address}、{host}、{port}、{rule}", name)
+		}
+		rest = rest[open+1+closing+1:]
+	}
 }
 
 // Validate checks one rule. Hosts are lowercased and normalized before this
@@ -321,6 +384,19 @@ func (p EgressPolicy) Clamp(mode Mode) EgressPolicy {
 // document is deterministic regardless of input order.
 func (p EgressPolicy) Normalize() EgressPolicy {
 	out := p
+	out.Enforcement.Config = normalizeLayerMode(p.Enforcement.Config)
+	out.Enforcement.DNS = normalizeLayerMode(p.Enforcement.DNS)
+	out.Enforcement.IPRules = normalizeLayerMode(p.Enforcement.IPRules)
+	out.Enforcement.Proxy = normalizeLayerMode(p.Enforcement.Proxy)
+	if p.Notice != nil {
+		// An empty template means the built-in text; drop the block entirely so
+		// rendered documents stay clean.
+		if blocked := strings.TrimSpace(p.Notice.Blocked); blocked != "" {
+			out.Notice = &EgressNotice{Blocked: blocked}
+		} else {
+			out.Notice = nil
+		}
+	}
 	out.Rules = make([]EgressRuleSpec, len(p.Rules))
 	for i, rule := range p.Rules {
 		hosts := make([]string, 0, len(rule.Hosts))
@@ -366,7 +442,19 @@ func validEgressAction(value string) bool {
 }
 
 func validLayerMode(value string) bool {
-	return value == EgressEnforce || value == EgressObserve || value == EgressOff
+	// 层级只有“执行”与“关闭”。旧的层级 observe 从不安装规则（Agent 会显式
+	// 撤销），没有可保留的语义，由 Normalize 归并为 off。
+	return value == EgressEnforce || value == EgressOff
+}
+
+// normalizeLayerMode folds the removed layer-level "observe" into "off". The
+// agent already treated observe as "revert this layer", so folding keeps old
+// revisions parseable without changing what any endpoint does.
+func normalizeLayerMode(value string) string {
+	if value == EgressObserve {
+		return EgressOff
+	}
+	return value
 }
 
 // validateEgressHost accepts exact hostnames and a single leading "*." wildcard.

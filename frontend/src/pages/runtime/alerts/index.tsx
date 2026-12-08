@@ -1,52 +1,50 @@
 import {
   AlertOutlined,
+  ClockCircleOutlined,
   CloseCircleFilled,
   ExclamationCircleFilled,
-  EyeInvisibleOutlined,
   InfoCircleFilled,
-  MoreOutlined,
-  QuestionCircleOutlined,
+  InfoCircleOutlined,
   ReloadOutlined,
-  RightOutlined,
+  SafetyOutlined,
   WarningFilled,
 } from '@ant-design/icons';
-import type { ProColumns } from '@ant-design/pro-components';
+import type { ActionType, ProColumns } from '@ant-design/pro-components';
 import { ProTable } from '@ant-design/pro-components';
-import { Link, useModel, useSearchParams } from '@umijs/max';
+import { getIntl, useIntl, useModel, useSearchParams } from '@umijs/max';
 import {
   Alert,
-  App as AntApp,
   Button,
-  Dropdown,
-  Input,
-  Segmented,
-  Select,
+  Card,
+  Col,
+  Flex,
+  Row,
   Space,
+  Statistic,
+  Tabs,
   Tag,
   Tooltip,
   Typography,
 } from 'antd';
+import type { Dayjs } from 'dayjs';
+import dayjs from 'dayjs';
 import type { ReactNode } from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { SecurityPage, StatStrip } from '@/components/SecurityPage';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SecurityPage } from '@/components/SecurityPage';
 import { listEndpoints } from '@/services/ant-design-pro/api';
-import type {
-  RuntimeAlert,
-  RuntimeAlertStatus,
-} from '@/services/axivow/alerts';
-import {
-  listRuntimeAlerts,
-  triageRuntimeAlert,
-} from '@/services/axivow/alerts';
+import type { RuntimeAlert } from '@/services/axivow/alerts';
+import { listRuntimeAlerts } from '@/services/axivow/alerts';
 import AlertDetailDrawer from './detail-drawer';
 import RuntimeDetectionFindingsView from './findings-view';
 import { JudgmentTag } from './judgment-ui';
 import {
   agentProductLabel,
-  alertSession,
-  effectMeta,
+  alertProductLabels,
+  executionReviewMeta,
+  formatAlertTime,
   formatAlertTimeShort,
-  resultMeta,
+  isMaliciousJudgment,
+  policyModeMeta,
   scopeValue,
   severityMeta,
   statusMeta,
@@ -55,13 +53,47 @@ import {
 import './style.less';
 
 const PAGE_SIZE = 20;
+const SCROLL_STORAGE_PREFIX = 'axivow.runtime.alerts.scroll';
 
-const severityOptions = [
-  { value: 'critical', label: '严重' },
-  { value: 'high', label: '高危' },
-  { value: 'medium', label: '中危' },
-  { value: 'low', label: '低危' },
-];
+function severityOptions() {
+  return [
+    {
+      value: 'critical',
+      label: getIntl().formatMessage({
+        id: 'pages.runtime.alerts.severity.critical',
+        defaultMessage: '严重',
+      }),
+    },
+    {
+      value: 'high',
+      label: getIntl().formatMessage({
+        id: 'pages.runtime.alerts.severity.high',
+        defaultMessage: '高危',
+      }),
+    },
+    {
+      value: 'medium',
+      label: getIntl().formatMessage({
+        id: 'pages.runtime.alerts.severity.medium',
+        defaultMessage: '中危',
+      }),
+    },
+    {
+      value: 'low',
+      label: getIntl().formatMessage({
+        id: 'pages.runtime.alerts.severity.low',
+        defaultMessage: '低危',
+      }),
+    },
+    {
+      value: 'info',
+      label: getIntl().formatMessage({
+        id: 'pages.runtime.alerts.severity.info',
+        defaultMessage: '提示',
+      }),
+    },
+  ];
+}
 
 /** 严重度同时用图标与文字表达，不能只靠颜色区分。 */
 const severityIcons: Record<string, ReactNode> = {
@@ -69,31 +101,97 @@ const severityIcons: Record<string, ReactNode> = {
   high: <ExclamationCircleFilled />,
   medium: <WarningFilled />,
   low: <InfoCircleFilled />,
+  info: <InfoCircleFilled />,
 };
 
 function severityIcon(severity?: string): ReactNode {
   return severity ? (
     (severityIcons[severity] ?? <InfoCircleFilled />)
   ) : (
-    <QuestionCircleOutlined />
+    <CloseCircleFilled />
+  );
+}
+
+type QuickFilter = 'open' | 'malicious' | 'execution_pending';
+
+const QUICK_FILTERS: Array<{
+  value: QuickFilter;
+  labelKey: string;
+  label: string;
+}> = [
+  {
+    value: 'open',
+    labelKey: 'pages.runtime.alerts.quick.open',
+    label: '待处理',
+  },
+  {
+    value: 'malicious',
+    labelKey: 'pages.runtime.alerts.quick.malicious',
+    label: 'AI 判定恶意',
+  },
+  {
+    value: 'execution_pending',
+    labelKey: 'pages.runtime.alerts.quick.executionPending',
+    label: '执行结果待核查',
+  },
+];
+
+type SearchValues = {
+  q?: string;
+  hit_time?: unknown;
+  endpoint_id?: string;
+  agent?: string;
+  status?: string;
+  severity?: string;
+};
+
+function parseQuick(value: string | null): QuickFilter[] {
+  const valid = new Set(QUICK_FILTERS.map((item) => item.value));
+  return (value ?? '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item): item is QuickFilter => valid.has(item as QuickFilter));
+}
+
+function parseRange(params: URLSearchParams): [Dayjs, Dayjs] | null {
+  const from = params.get('from');
+  const to = params.get('to');
+  if (!from || !to) return null;
+  const start = dayjs(from);
+  const end = dayjs(to);
+  return start.isValid() && end.isValid() ? [start, end] : null;
+}
+
+/** ProTable 的 dateTimeRange 可能返回字符串或 Dayjs；非法值保持未筛选。 */
+function toRange(value: unknown): [Dayjs, Dayjs] | null {
+  if (!Array.isArray(value) || value.length < 2) return null;
+  const start = dayjs(value[0] as string | Dayjs);
+  const end = dayjs(value[1] as string | Dayjs);
+  return start.isValid() && end.isValid() ? [start, end] : null;
+}
+
+function valueEnumOf(options: Array<{ value: string; label: string }>) {
+  return Object.fromEntries(
+    options.map((option) => [option.value, { text: option.label }]),
   );
 }
 
 /**
- * 运行时告警：列表回答“检测依据、影响谁、结果如何”，详情抽屉再展开
- * 命中依据、检测历史、上下文与分诊。检测来源与依据来自后端 detection 字段，
- * 后端未提供时显示“—”，前端不推断规则语义。
+ * 运行时告警队列：先让人看出「AI 怎么判、策略怎么定、工具结果是否已核查」，
+ * 再沿详情中的证据链完成调查。列表不读取会话 trace，因此执行结果只表达
+ * "待核查"，不把未读取展示成未执行。
  */
 export default function RuntimeAlertsPage() {
+  const intl = useIntl();
   const { initialState } = useModel('@@initialState');
   const permissions = initialState?.currentUser?.permissions ?? [];
   const canTriage = permissions.includes('runtime:triage');
   const canRunJudgment = permissions.includes('runtime:judgment_run');
   const canReadJudgment = permissions.includes('runtime:judgment_read');
-  const { message, modal } = AntApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const view = searchParams.get('view') === 'findings' ? 'findings' : 'alerts';
   const [findingsRefreshKey, setFindingsRefreshKey] = useState(0);
+  const actionRef = useRef<ActionType>(undefined);
 
   const [items, setItems] = useState<RuntimeAlert[]>([]);
   const [total, setTotal] = useState(0);
@@ -117,11 +215,18 @@ export default function RuntimeAlertsPage() {
   const [sessionId, setSessionId] = useState<string | undefined>(
     () => searchParams.get('session_id') ?? undefined,
   );
+  const [agent, setAgent] = useState<string | undefined>(
+    () => searchParams.get('agent') ?? undefined,
+  );
+  const [range, setRange] = useState<[Dayjs, Dayjs] | null>(() =>
+    parseRange(searchParams),
+  );
+  const [quick, setQuick] = useState<QuickFilter[]>(() =>
+    parseQuick(searchParams.get('quick')),
+  );
   const [q, setQ] = useState<string | undefined>(
     () => searchParams.get('q') ?? undefined,
   );
-  const [qDraft, setQDraft] = useState(() => searchParams.get('q') ?? '');
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState<RuntimeAlert | null>(null);
@@ -161,20 +266,18 @@ export default function RuntimeAlertsPage() {
       setError('');
     } catch (err) {
       if (id !== requestId.current) return;
-      setError(err instanceof Error ? err.message : '告警列表加载失败');
+      setError(
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.runtime.alerts.listLoadFailed',
+              defaultMessage: '告警列表加载失败',
+            }),
+      );
     } finally {
       if (id === requestId.current) setLoading(false);
     }
-  }, [status, severity, endpointId, sessionId, q, page, pageSize]);
-
-  /** 搜索只在回车或点击按钮时生效，避免每次输入都打后端。 */
-  const applySearch = (value: string) => {
-    const next = value.trim();
-    setQDraft(next);
-    setQ(next || undefined);
-    setPage(1);
-    syncQuery({ q: next || undefined, page: undefined });
-  };
+  }, [intl, status, severity, endpointId, sessionId, q, page, pageSize]);
 
   // 端点主机名只用于可读映射；加载失败保持空映射，列回退原始 ID。
   const loadEndpoints = useCallback(async () => {
@@ -198,10 +301,6 @@ export default function RuntimeAlertsPage() {
   }, [load, view]);
 
   useEffect(() => {
-    setSelectedIds([]);
-  }, [status, severity, endpointId, sessionId, q, page, pageSize]);
-
-  useEffect(() => {
     void loadEndpoints();
   }, [loadEndpoints]);
 
@@ -210,11 +309,14 @@ export default function RuntimeAlertsPage() {
     void loadEndpoints();
   };
 
-  /** 告警与检测结论共用页面头部，切换时清空不再适用的抽屉与筛选语义。 */
-  const changeView = (next: string | number) => {
-    const nextView = next === 'findings' ? 'findings' : 'alerts';
-    if (nextView === 'findings') setSelected(null);
-    syncQuery({ view: nextView === 'findings' ? 'findings' : undefined });
+  /** 告警与检测结论共用页面头部，切换时清空不再适用的抽屉语义。 */
+  const changeView = (next: string) => {
+    if (next === 'findings') {
+      setSelected(null);
+      syncQuery({ view: 'findings', alert: undefined });
+      return;
+    }
+    syncQuery({ view: undefined });
   };
 
   const refreshActiveView = () => {
@@ -225,6 +327,190 @@ export default function RuntimeAlertsPage() {
     refresh();
   };
 
+  const resetLocalFilters = () => {
+    setStatus(undefined);
+    setSeverity(undefined);
+    setEndpointId(undefined);
+    setSessionId(undefined);
+    setAgent(undefined);
+    setRange(null);
+    setQuick([]);
+    setQ(undefined);
+    setPage(1);
+    syncQuery({
+      status: undefined,
+      severity: undefined,
+      endpoint_id: undefined,
+      session_id: undefined,
+      agent: undefined,
+      from: undefined,
+      to: undefined,
+      quick: undefined,
+      q: undefined,
+      page: undefined,
+    });
+  };
+
+  /** ProTable 查询表单提交：服务端字段与仅本页字段一起写回 URL。 */
+  const applySearch = (values: SearchValues) => {
+    const nextQ = values.q?.trim() || undefined;
+    const nextRange = toRange(values.hit_time);
+    const nextEndpoint = values.endpoint_id || undefined;
+    const nextAgent = values.agent || undefined;
+    const nextStatus = values.status || undefined;
+    const nextSeverity = values.severity || undefined;
+    setQ(nextQ);
+    setRange(nextRange);
+    setEndpointId(nextEndpoint);
+    setAgent(nextAgent);
+    setStatus(nextStatus);
+    setSeverity(nextSeverity);
+    setPage(1);
+    syncQuery({
+      q: nextQ,
+      from: nextRange?.[0].toISOString(),
+      to: nextRange?.[1].toISOString(),
+      endpoint_id: nextEndpoint,
+      agent: nextAgent,
+      status: nextStatus,
+      severity: nextSeverity,
+      page: undefined,
+    });
+  };
+
+  const toggleQuick = (value: QuickFilter) => {
+    const next = quick.includes(value)
+      ? quick.filter((item) => item !== value)
+      : [...quick, value];
+    setQuick(next);
+    syncQuery({ quick: next.length ? next.join(',') : undefined });
+  };
+
+  const clearSession = () => {
+    setSessionId(undefined);
+    setPage(1);
+    syncQuery({ session_id: undefined, page: undefined });
+  };
+
+  const scrollKey = useMemo(
+    () =>
+      [
+        SCROLL_STORAGE_PREFIX,
+        status ?? '',
+        severity ?? '',
+        endpointId ?? '',
+        sessionId ?? '',
+        q ?? '',
+        page,
+        pageSize,
+      ].join('|'),
+    [status, severity, endpointId, sessionId, q, page, pageSize],
+  );
+
+  useEffect(() => {
+    if (loading) return;
+    const stored = sessionStorage.getItem(scrollKey);
+    if (!stored) return;
+    const top = Number(stored);
+    if (Number.isFinite(top)) {
+      requestAnimationFrame(() => window.scrollTo({ top, behavior: 'auto' }));
+    }
+  }, [loading, scrollKey]);
+
+  const openAlert = (record: RuntimeAlert) => {
+    sessionStorage.setItem(scrollKey, String(window.scrollY));
+    setSelected(record);
+    syncQuery({ alert: record.alert_id });
+  };
+
+  const closeAlert = () => {
+    setSelected(null);
+    syncQuery({ alert: undefined });
+    const stored = sessionStorage.getItem(scrollKey);
+    const top = stored ? Number(stored) : Number.NaN;
+    if (Number.isFinite(top)) {
+      requestAnimationFrame(() => window.scrollTo({ top, behavior: 'auto' }));
+    }
+  };
+
+  // 刷新后按 URL 中的 alert 参数恢复详情；找不到时保持列表，不伪造详情。
+  const alertParam = searchParams.get('alert');
+  useEffect(() => {
+    if (!alertParam) return;
+    if (selected?.alert_id === alertParam) return;
+    const match = items.find((item) => item.alert_id === alertParam);
+    if (match) setSelected(match);
+  }, [alertParam, items, selected]);
+
+  const endpointOptions = useMemo(
+    () =>
+      [...endpointNames.entries()]
+        .map(([value, label]) => ({ value, label }))
+        .sort((left, right) => left.label.localeCompare(right.label)),
+    [endpointNames],
+  );
+
+  const agentOptions = useMemo(() => {
+    const values = new Set<string>(Object.keys(alertProductLabels));
+    for (const item of items) {
+      const value = scopeValue(item.scope, 'agent_product');
+      if (value) values.add(value);
+    }
+    return [...values]
+      .sort()
+      .map((value) => ({ value, label: agentProductLabel(value) }));
+  }, [items]);
+
+  const visibleItems = useMemo(() => {
+    return items.filter((item) => {
+      if (agent) {
+        if (scopeValue(item.scope, 'agent_product') !== agent) return false;
+      }
+      if (range) {
+        const hitAt = dayjs(item.last_seen);
+        if (
+          !hitAt.isValid() ||
+          hitAt.isBefore(range[0]) ||
+          hitAt.isAfter(range[1])
+        ) {
+          return false;
+        }
+      }
+      for (const filter of quick) {
+        if (filter === 'open' && item.status !== 'open') return false;
+        if (filter === 'malicious' && !isMaliciousJudgment(item.judgment)) {
+          return false;
+        }
+        if (
+          filter === 'execution_pending' &&
+          !executionReviewMeta(item).reviewable
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [items, agent, range, quick]);
+
+  const pageFiltered =
+    visibleItems.length !== items.length ||
+    Boolean(agent) ||
+    Boolean(range) ||
+    quick.length > 0;
+
+  const stats = useMemo(
+    () => ({
+      open: visibleItems.filter((item) => item.status === 'open').length,
+      malicious: visibleItems.filter((item) =>
+        isMaliciousJudgment(item.judgment),
+      ).length,
+      pending: visibleItems.filter(
+        (item) => executionReviewMeta(item).reviewable,
+      ).length,
+    }),
+    [visibleItems],
+  );
+
   const handleUpdated = (updated: RuntimeAlert) => {
     setSelected(updated);
     setItems((prev) =>
@@ -232,221 +518,429 @@ export default function RuntimeAlertsPage() {
     );
   };
 
-  const triageLabel = (value: string) =>
-    triageStatusOptions().find((option) => option.value === value)?.label ??
-    value;
-
-  const applyTriage = useCallback(
-    async (ids: string[], nextStatus: RuntimeAlertStatus) => {
-      const results = await Promise.allSettled(
-        ids.map((id) => triageRuntimeAlert(id, { status: nextStatus })),
-      );
-      const updated = results.flatMap((result) =>
-        result.status === 'fulfilled' ? [result.value] : [],
-      );
-      if (updated.length > 0) {
-        setItems((prev) =>
-          prev.map(
-            (item) =>
-              updated.find((next) => next.alert_id === item.alert_id) ?? item,
-          ),
-        );
-        setSelected((prev) =>
-          prev
-            ? (updated.find((next) => next.alert_id === prev.alert_id) ?? prev)
-            : prev,
-        );
-      }
-      setSelectedIds([]);
-      const failed = results.length - updated.length;
-      if (updated.length > 0) {
-        message.success(
-          `已将 ${updated.length} 条告警标记为${triageLabel(nextStatus)}`,
-        );
-      }
-      if (failed > 0) {
-        message.error(`${failed} 条告警处置失败，请重试`);
-      }
-      void load();
+  const statItems = [
+    {
+      key: 'total',
+      label: intl.formatMessage({
+        id: 'pages.runtime.alerts.stats.total',
+        defaultMessage: '当前查询 · 告警总数',
+      }),
+      value: total,
+      note: intl.formatMessage({
+        id: 'pages.runtime.alerts.stats.totalNote',
+        defaultMessage: '按终端、状态、严重度和关键词的服务端查询范围',
+      }),
     },
-    [load, message],
-  );
+    {
+      key: 'open',
+      label: intl.formatMessage({
+        id: 'pages.runtime.alerts.stats.open',
+        defaultMessage: '本页 · 待处理',
+      }),
+      value: stats.open,
+      note: intl.formatMessage(
+        {
+          id: 'pages.runtime.alerts.stats.openNote',
+          defaultMessage: '仅统计本页 {count} 条',
+        },
+        { count: items.length },
+      ),
+    },
+    {
+      key: 'malicious',
+      label: intl.formatMessage({
+        id: 'pages.runtime.alerts.stats.malicious',
+        defaultMessage: '本页 · AI 判定恶意',
+      }),
+      value: canReadJudgment ? stats.malicious : '—',
+      note: canReadJudgment
+        ? intl.formatMessage({
+            id: 'pages.runtime.alerts.stats.maliciousNote',
+            defaultMessage: '仅统计本页最新研判',
+          })
+        : intl.formatMessage({
+            id: 'pages.runtime.alerts.stats.missingJudgmentPermission',
+            defaultMessage: '缺少 runtime:judgment_read',
+          }),
+    },
+    {
+      key: 'pending',
+      label: intl.formatMessage({
+        id: 'pages.runtime.alerts.stats.pending',
+        defaultMessage: '本页 · 执行结果待核查',
+      }),
+      value: stats.pending,
+      note: intl.formatMessage({
+        id: 'pages.runtime.alerts.stats.pendingNote',
+        defaultMessage: '未读取工具返回，不代表未执行',
+      }),
+    },
+  ];
 
-  const confirmTriage = (ids: string[], nextStatus: RuntimeAlertStatus) => {
-    modal.confirm({
-      title: `将 ${ids.length} 条告警标记为${triageLabel(nextStatus)}？`,
-      content: '处置结果会写入审计记录。',
-      okText: '确认',
-      cancelText: '取消',
-      onOk: () => applyTriage(ids, nextStatus),
-    });
-  };
+  const searchColumns: ProColumns<RuntimeAlert>[] = [
+    {
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.search.keyword',
+        defaultMessage: '关键词',
+      }),
+      dataIndex: 'q',
+      key: 'q',
+      hideInTable: true,
+      fieldProps: {
+        placeholder: intl.formatMessage({
+          id: 'pages.runtime.alerts.search.keywordPlaceholder',
+          defaultMessage: '搜索告警标题或 ID',
+        }),
+        allowClear: true,
+      },
+    },
+    {
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.search.hitTime',
+        defaultMessage: '命中时间（本页）',
+      }),
+      dataIndex: 'hit_time',
+      key: 'hit_time',
+      valueType: 'dateTimeRange',
+      hideInTable: true,
+    },
+    {
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.search.endpoint',
+        defaultMessage: '终端',
+      }),
+      dataIndex: 'endpoint_id',
+      key: 'endpoint_id',
+      valueType: 'select',
+      hideInTable: true,
+      valueEnum: valueEnumOf(endpointOptions),
+      fieldProps: {
+        allowClear: true,
+        placeholder: intl.formatMessage({
+          id: 'pages.runtime.alerts.search.allEndpoints',
+          defaultMessage: '全部终端',
+        }),
+      },
+    },
+    {
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.search.agent',
+        defaultMessage: 'Agent（本页）',
+      }),
+      dataIndex: 'agent',
+      key: 'agent',
+      valueType: 'select',
+      hideInTable: true,
+      valueEnum: valueEnumOf(agentOptions),
+      fieldProps: {
+        allowClear: true,
+        placeholder: intl.formatMessage({
+          id: 'pages.runtime.alerts.search.allAgents',
+          defaultMessage: '全部 Agent',
+        }),
+      },
+    },
+    {
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.search.triageStatus',
+        defaultMessage: '处置状态',
+      }),
+      dataIndex: 'status',
+      key: 'status',
+      valueType: 'select',
+      hideInTable: true,
+      valueEnum: valueEnumOf(triageStatusOptions()),
+      fieldProps: {
+        allowClear: true,
+        placeholder: intl.formatMessage({
+          id: 'pages.runtime.alerts.search.allTriageStatuses',
+          defaultMessage: '全部处置状态',
+        }),
+      },
+    },
+    {
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.search.rawSeverity',
+        defaultMessage: '原始等级',
+      }),
+      dataIndex: 'severity',
+      key: 'severity',
+      valueType: 'select',
+      hideInTable: true,
+      valueEnum: valueEnumOf(severityOptions()),
+      fieldProps: {
+        allowClear: true,
+        placeholder: intl.formatMessage({
+          id: 'pages.runtime.alerts.search.allSeverities',
+          defaultMessage: '全部原始等级',
+        }),
+      },
+    },
+  ];
 
-  const quickTriageMenu = (record: RuntimeAlert) => ({
-    items: [
-      { key: 'triaged', label: '标记为已处理' },
-      { key: 'false_positive', label: '标记为误报' },
-      { key: 'resolved', label: '标记为已解决' },
-    ],
-    onClick: ({ key }: { key: string }) =>
-      confirmTriage([record.alert_id], key as RuntimeAlertStatus),
-  });
-
-  const bulkTriageMenu = {
-    items: [
-      { key: 'triaged', label: '标记为已处理' },
-      { key: 'false_positive', label: '标记为误报' },
-      { key: 'resolved', label: '标记为已解决' },
-    ],
-    onClick: ({ key }: { key: string }) =>
-      confirmTriage(selectedIds, key as RuntimeAlertStatus),
+  const severityColumn: ProColumns<RuntimeAlert> = {
+    title: intl.formatMessage({
+      id: 'pages.runtime.alerts.column.alert',
+      defaultMessage: '告警',
+    }),
+    key: 'alert',
+    width: 340,
+    search: false,
+    render: (_, record) => {
+      const detection = record.detection;
+      const title =
+        detection?.display_title ||
+        detection?.basis_title ||
+        intl.formatMessage({
+          id: 'pages.runtime.alerts.unnamedAlert',
+          defaultMessage: '未命名告警',
+        });
+      const source = [detection?.source_label, detection?.category_label]
+        .filter(Boolean)
+        .join(' · ');
+      const severity = severityMeta(record.severity);
+      const shadow =
+        detection?.shadow === true || record.judgment?.shadow === true;
+      return (
+        <Flex vertical gap={2} style={{ minWidth: 0 }}>
+          <Space size={4} wrap>
+            <Button
+              type="link"
+              size="small"
+              style={{ padding: 0, height: 'auto', fontSize: 13 }}
+              onClick={(event) => {
+                event.stopPropagation();
+                openAlert(record);
+              }}
+            >
+              {title}
+            </Button>
+            {shadow ? (
+              <Tooltip
+                title={intl.formatMessage({
+                  id: 'pages.runtime.alerts.shadowTooltip',
+                  defaultMessage:
+                    '影子告警：只记录判定，不改变告警、阻断或执行结果。',
+                })}
+              >
+                <Tag color="purple" style={{ marginInlineEnd: 0 }}>
+                  {intl.formatMessage({
+                    id: 'pages.runtime.alerts.shadow',
+                    defaultMessage: '影子',
+                  })}
+                </Tag>
+              </Tooltip>
+            ) : null}
+          </Space>
+          <Space size={4} wrap>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {source ||
+                intl.formatMessage({
+                  id: 'pages.runtime.alerts.sourceNotReported',
+                  defaultMessage: '检测来源未上报',
+                })}
+            </Typography.Text>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {intl.formatMessage({
+                id: 'pages.runtime.alerts.rawSeverity',
+                defaultMessage: '原始等级',
+              })}
+            </Typography.Text>
+            <Tag
+              color={severity.color}
+              icon={severityIcon(record.severity)}
+              style={{ marginInlineEnd: 0 }}
+            >
+              {severity.label}
+            </Tag>
+          </Space>
+        </Flex>
+      );
+    },
   };
 
   const judgmentColumn: ProColumns<RuntimeAlert> = {
-    title: 'AI 研判',
+    title: intl.formatMessage({
+      id: 'pages.runtime.alerts.column.judgment',
+      defaultMessage: 'AI 研判',
+    }),
     key: 'judgment',
-    width: 110,
-    render: (_, record) => (
-      <JudgmentTag judgment={record.judgment} compact showShadow={false} />
-    ),
+    width: 200,
+    search: false,
+    render: (_, record) => {
+      const judgment = record.judgment;
+      if (!judgment) {
+        return (
+          <Typography.Text type="secondary">
+            {intl.formatMessage({
+              id: 'pages.runtime.alerts.notJudged',
+              defaultMessage: '未研判',
+            })}
+          </Typography.Text>
+        );
+      }
+      return (
+        <Flex vertical gap={2} align="flex-start">
+          {/* stretch 会把 Tooltip 触发元素拉伸到整格宽，弹层锚点随之偏移 */}
+          <JudgmentTag
+            judgment={judgment}
+            compact
+            showFlags={false}
+            showShadow={false}
+          />
+          {judgment.stale ? (
+            <Tooltip
+              title={intl.formatMessage(
+                {
+                  id: 'pages.runtime.alerts.staleJudgmentTooltip',
+                  defaultMessage:
+                    '最新研判 {judgedAt} 早于最近命中 {lastSeen}；结论可能已过期。',
+                },
+                {
+                  judgedAt: formatAlertTime(judgment.created_at),
+                  lastSeen: formatAlertTime(record.last_seen),
+                },
+              )}
+            >
+              <Tag color="gold" icon={<ClockCircleOutlined />}>
+                {intl.formatMessage({
+                  id: 'pages.runtime.alerts.latestHitPendingJudgment',
+                  defaultMessage: '最新命中待研判',
+                })}
+              </Tag>
+            </Tooltip>
+          ) : null}
+        </Flex>
+      );
+    },
   };
 
   const columns: ProColumns<RuntimeAlert>[] = [
-    {
-      title: '严重度',
-      dataIndex: 'severity',
-      width: 80,
-      render: (_, record) => {
-        const meta = severityMeta(record.severity);
-        return (
-          <Tag color={meta.color} icon={severityIcon(record.severity)}>
-            {meta.label}
-          </Tag>
-        );
-      },
-    },
-    {
-      title: '检测依据',
-      key: 'detection_basis',
-      width: 200,
-      render: (_, record) => {
-        const detection = record.detection;
-        const basis = detection?.basis_title ?? '—';
-        const agent =
-          agentProductLabel(scopeValue(record.scope, 'agent_product')) ||
-          'Agent 未提供';
-        const meta = [
-          detection?.source_label,
-          detection?.category_label,
-          agent,
-          record.count > 1 ? `命中 ${record.count} 次` : null,
-        ]
-          .filter(Boolean)
-          .join(' · ');
-        const shadow =
-          record.detection?.shadow === true || record.judgment?.shadow === true;
-        return (
-          <div className="alert-basis-cell">
-            <span className="alert-basis-cell__head">
-              <span className="alert-basis-cell__title" title={basis}>
-                {basis}
-              </span>
-              {shadow ? (
-                <Tooltip title="影子告警：只记录判定，不改变告警、阻断或执行结果。">
-                  <Tag
-                    color="purple"
-                    variant="outlined"
-                    icon={<EyeInvisibleOutlined />}
-                    style={{ marginInlineEnd: 0 }}
-                  >
-                    影子
-                  </Tag>
-                </Tooltip>
-              ) : null}
-            </span>
-            <span className="alert-basis-cell__meta" title={meta}>
-              {detection?.source_label ? (
-                <span>{detection.source_label}</span>
-              ) : null}
-              {detection?.source_label && detection?.category_label
-                ? ' · '
-                : null}
-              {detection?.category_label ? (
-                <span>{detection.category_label}</span>
-              ) : null}
-              {detection?.source_label || detection?.category_label
-                ? ' · '
-                : null}
-              <span>{agent}</span>
-              {record.count > 1 ? (
-                <>
-                  {' · '}
-                  <span>命中 {record.count} 次</span>
-                </>
-              ) : null}
-            </span>
-          </div>
-        );
-      },
-    },
-    {
-      title: '端点',
-      dataIndex: 'endpoint_id',
-      width: 130,
-      render: (_, record) => {
-        const endpointId = scopeValue(record.scope, 'endpoint_id');
-        if (!endpointId) return '未提供';
-        const hostname = endpointNames.get(endpointId);
-        return hostname ? (
-          <Tooltip title={endpointId}>
-            <span>{hostname}</span>
-          </Tooltip>
-        ) : (
-          <Typography.Text code>{endpointId}</Typography.Text>
-        );
-      },
-    },
-    {
-      title: '会话',
-      key: 'session',
-      width: 100,
-      render: (_, record) => {
-        const session = alertSession(record.scope);
-        if (!session.id) {
-          return <Typography.Text type="secondary">未关联</Typography.Text>;
-        }
-        if (!session.link) {
-          return <Typography.Text code>{session.label}</Typography.Text>;
-        }
-        return (
-          <Tooltip title={session.id}>
-            <Link to={session.link.to}>{session.label}</Link>
-          </Tooltip>
-        );
-      },
-    },
-    {
-      title: '执行结论',
-      dataIndex: 'effect_status',
-      width: 110,
-      render: (_, record) => {
-        const meta = resultMeta(record);
-        const effect = effectMeta(record.effect_status);
-        const tag = <Tag color={meta.color}>{meta.label}</Tag>;
-        return effect.note ? <Tooltip title={effect.note}>{tag}</Tooltip> : tag;
-      },
-    },
+    ...searchColumns,
+    severityColumn,
     ...(canReadJudgment ? [judgmentColumn] : []),
     {
-      title: '最近出现',
-      dataIndex: 'last_seen',
-      width: 100,
-      render: (_, record) => formatAlertTimeShort(record.last_seen),
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.column.policy',
+        defaultMessage: '策略与执行',
+      }),
+      key: 'policy',
+      width: 230,
+      search: false,
+      render: (_, record) => {
+        const policy = policyModeMeta(record);
+        const execution = executionReviewMeta(record);
+        return (
+          <Flex vertical gap={2} align="flex-start">
+            {/* stretch 会把 Tooltip 触发元素拉伸到整格宽，弹层锚点随之偏移 */}
+            <Typography.Text
+              type={
+                policy.tone === 'success'
+                  ? 'success'
+                  : policy.tone === 'warning'
+                    ? 'warning'
+                    : 'secondary'
+              }
+            >
+              <SafetyOutlined /> {policy.modeLabel} · {policy.actionLabel}
+            </Typography.Text>
+            <Tooltip title={execution.note}>
+              <Typography.Text
+                type={
+                  execution.tone === 'success'
+                    ? 'success'
+                    : execution.tone === 'warning'
+                      ? 'warning'
+                      : execution.tone === 'error'
+                        ? 'danger'
+                        : 'secondary'
+                }
+                style={{ fontSize: 12 }}
+              >
+                {execution.label}
+              </Typography.Text>
+            </Tooltip>
+          </Flex>
+        );
+      },
     },
     {
-      title: '状态',
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.column.target',
+        defaultMessage: '终端 / Agent',
+      }),
+      key: 'target',
+      width: 220,
+      search: false,
+      render: (_, record) => {
+        const id = scopeValue(record.scope, 'endpoint_id');
+        const hostname = id ? endpointNames.get(id) : '';
+        const product =
+          agentProductLabel(scopeValue(record.scope, 'agent_product')) ||
+          intl.formatMessage({
+            id: 'pages.runtime.alerts.agentNotProvided',
+            defaultMessage: 'Agent 未提供',
+          });
+        const user = scopeValue(record.scope, 'os_user_id');
+        return (
+          <Flex vertical gap={0}>
+            <Typography.Text style={{ fontSize: 13 }}>
+              {hostname ||
+                id ||
+                intl.formatMessage({
+                  id: 'pages.runtime.alerts.endpointNotProvided',
+                  defaultMessage: '终端未提供',
+                })}
+            </Typography.Text>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {product} ·{' '}
+              {user ||
+                intl.formatMessage({
+                  id: 'pages.runtime.alerts.userNotReported',
+                  defaultMessage: '用户未上报',
+                })}
+            </Typography.Text>
+          </Flex>
+        );
+      },
+    },
+    {
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.column.lastSeen',
+        defaultMessage: '最近命中',
+      }),
+      dataIndex: 'last_seen',
+      key: 'last_seen',
+      width: 140,
+      search: false,
+      render: (_, record) => (
+        <Tooltip title={formatAlertTime(record.last_seen)}>
+          <Flex vertical gap={0}>
+            <Typography.Text style={{ fontSize: 13 }}>
+              {formatAlertTimeShort(record.last_seen)}
+            </Typography.Text>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {intl.formatMessage(
+                {
+                  id: 'pages.runtime.alerts.cumulativeHits',
+                  defaultMessage: '累计 {count} 次',
+                },
+                { count: record.count },
+              )}
+            </Typography.Text>
+          </Flex>
+        </Tooltip>
+      ),
+    },
+    {
+      title: intl.formatMessage({
+        id: 'pages.runtime.alerts.column.status',
+        defaultMessage: '处置状态',
+      }),
       dataIndex: 'status',
-      width: 80,
+      key: 'status',
+      width: 110,
+      search: false,
       render: (_, record) => {
         const meta = statusMeta(record.status);
         return (
@@ -456,297 +950,302 @@ export default function RuntimeAlertsPage() {
         );
       },
     },
-    {
-      title: '',
-      key: 'actions',
-      width: canTriage ? 64 : 40,
-      render: (_, record) => (
-        <div
-          style={{ display: 'inline-flex' }}
-          onClick={(event) => event.stopPropagation()}
-        >
-          <Button
-            type="text"
-            size="small"
-            icon={<RightOutlined />}
-            aria-label="详情"
-            onClick={() => setSelected(record)}
-          />
-          {canTriage ? (
-            <Dropdown menu={quickTriageMenu(record)} trigger={['click']}>
-              <Button
-                type="text"
-                size="small"
-                icon={<MoreOutlined />}
-                aria-label="快捷处置"
-              />
-            </Dropdown>
-          ) : null}
-        </div>
-      ),
-    },
   ];
 
   const emptyText = error
-    ? '告警加载失败。'
+    ? intl.formatMessage({
+        id: 'pages.runtime.alerts.empty.error',
+        defaultMessage: '告警加载失败。',
+      })
     : loading
-      ? '正在加载告警…'
-      : '没有符合条件的告警。';
+      ? intl.formatMessage({
+          id: 'pages.runtime.alerts.empty.loading',
+          defaultMessage: '正在加载告警…',
+        })
+      : pageFiltered && items.length > 0
+        ? intl.formatMessage({
+            id: 'pages.runtime.alerts.empty.filtered',
+            defaultMessage:
+              '本页没有符合快捷筛选的告警；可翻页、扩大时间范围或清除筛选。',
+          })
+        : intl.formatMessage({
+            id: 'pages.runtime.alerts.empty.none',
+            defaultMessage: '没有符合条件的告警。',
+          });
 
   return (
     <SecurityPage
       icon={<AlertOutlined />}
-      title="运行时告警"
-      subtitle="聚焦风险、核查执行证据，并沿会话上下文完成调查与处置。"
+      title={intl.formatMessage({
+        id: 'pages.runtime.alerts.page.title',
+        defaultMessage: '运行时告警',
+      })}
+      subtitle={intl.formatMessage({
+        id: 'pages.runtime.alerts.page.subtitle',
+        defaultMessage:
+          '先看 AI 研判、策略决定与实际结果，再沿证据链核查和处置。',
+      })}
       actions={
-        <Space size={8}>
-          <Segmented
-            value={view}
-            onChange={changeView}
-            options={[
-              { label: '告警', value: 'alerts' },
-              { label: '检测结论', value: 'findings' },
-            ]}
-          />
-          <Button
-            icon={<ReloadOutlined />}
-            loading={view === 'alerts' && loading}
-            onClick={refreshActiveView}
-          >
-            刷新
-          </Button>
-        </Space>
+        <Button
+          icon={<ReloadOutlined />}
+          loading={view === 'alerts' && loading}
+          onClick={refreshActiveView}
+        >
+          {intl.formatMessage({
+            id: 'pages.runtime.alerts.page.refresh',
+            defaultMessage: '刷新',
+          })}
+        </Button>
       }
     >
-      {view === 'alerts' ? (
-        <>
-          <StatStrip
-            loading={loading}
-            items={[
-              { key: 'total', label: '筛选结果 · 告警总数', value: total },
-              {
-                key: 'open',
-                label: '本页 · 待处理',
-                value: items.filter((item) => item.status === 'open').length,
-              },
-              {
-                key: 'severe',
-                label: '本页 · 高危 / 严重',
-                value: items.filter((item) =>
-                  ['high', 'critical'].includes(item.severity),
-                ).length,
-              },
-              {
-                key: 'endpoints',
-                label: '本页 · 关联端点',
-                value: new Set(
-                  items
-                    .map((item) => scopeValue(item.scope, 'endpoint_id'))
-                    .filter(Boolean),
-                ).size,
-              },
-            ]}
-          />
-          {error ? (
-            <Alert
-              type="error"
-              showIcon
-              title="无法加载运行时告警"
-              description={error}
-              action={
-                <Button size="small" onClick={refresh}>
-                  重试
-                </Button>
-              }
-            />
-          ) : null}
+      <Tabs
+        activeKey={view}
+        onChange={changeView}
+        items={[
+          {
+            key: 'alerts',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.page.tabAlerts',
+              defaultMessage: '告警队列',
+            }),
+            children: (
+              <>
+                <Row gutter={[12, 12]}>
+                  {statItems.map((item) => (
+                    <Col key={item.key} xs={24} sm={12} xl={6}>
+                      <Card
+                        size="small"
+                        variant="outlined"
+                        styles={{ body: { padding: 16 } }}
+                      >
+                        <Statistic
+                          title={item.label}
+                          value={error ? '—' : item.value}
+                          loading={loading}
+                          styles={{ content: { fontSize: 22 } }}
+                        />
+                        <Typography.Text
+                          type={error ? 'warning' : 'secondary'}
+                          style={{ fontSize: 12 }}
+                        >
+                          {error
+                            ? intl.formatMessage({
+                                id: 'pages.runtime.alerts.stats.dataUnavailable',
+                                defaultMessage: '数据不可用',
+                              })
+                            : item.note}
+                        </Typography.Text>
+                      </Card>
+                    </Col>
+                  ))}
+                </Row>
 
-          <div className="alerts-table">
-            <ProTable<RuntimeAlert>
-              headerTitle="告警队列"
-              size="small"
-              rowClassName={(record) =>
-                record.alert_id === selected?.alert_id
-                  ? 'alerts-page__selected'
-                  : ''
-              }
-              rowKey="alert_id"
-              rowSelection={
-                canTriage
-                  ? {
-                      selectedRowKeys: selectedIds,
-                      onChange: (keys) => setSelectedIds(keys.map(String)),
+                {error ? (
+                  <Alert
+                    type="error"
+                    showIcon
+                    title={intl.formatMessage({
+                      id: 'pages.runtime.alerts.loadErrorTitle',
+                      defaultMessage: '无法加载运行时告警',
+                    })}
+                    description={error}
+                    action={
+                      <Button size="small" onClick={refresh}>
+                        {intl.formatMessage({
+                          id: 'pages.runtime.alerts.retry',
+                          defaultMessage: '重试',
+                        })}
+                      </Button>
                     }
-                  : undefined
-              }
-              search={false}
-              options={{ reload: false, density: false, setting: false }}
-              loading={loading}
-              dataSource={items}
-              columns={columns}
-              scroll={{ x: canReadJudgment ? 1014 : 904 }}
-              tableLayout="fixed"
-              toolBarRender={() => [
-                canTriage && selectedIds.length > 0 ? (
-                  <Dropdown
-                    key="bulk"
-                    menu={bulkTriageMenu}
-                    trigger={['click']}
-                  >
-                    <Button type="primary" ghost>
-                      批量处置（{selectedIds.length}）
-                    </Button>
-                  </Dropdown>
-                ) : null,
-                <Input.Search
-                  key="q"
-                  aria-label="搜索告警"
-                  allowClear
-                  placeholder="搜索告警名称、原因或证据"
-                  enterButton="搜索"
-                  value={qDraft}
-                  onChange={(event) => setQDraft(event.target.value)}
-                  onSearch={applySearch}
-                  style={{ width: 240 }}
-                />,
-                q ? (
-                  <Tag
-                    key="q-filter"
-                    closable
-                    onClose={() => {
-                      setQDraft('');
-                      setQ(undefined);
-                      setPage(1);
-                      syncQuery({ q: undefined, page: undefined });
-                    }}
-                  >
-                    搜索：{q}
-                  </Tag>
-                ) : null,
-                endpointId ? (
-                  <Tag
-                    key="endpoint"
-                    closable
-                    onClose={() => {
-                      setEndpointId(undefined);
-                      setPage(1);
-                      syncQuery({ endpoint_id: undefined, page: undefined });
-                    }}
-                  >
-                    终端：{endpointNames.get(endpointId) || endpointId}
-                  </Tag>
-                ) : null,
-                sessionId ? (
-                  <Tag
-                    key="session"
-                    closable
-                    onClose={() => {
-                      setSessionId(undefined);
-                      setPage(1);
-                      syncQuery({ session_id: undefined, page: undefined });
-                    }}
-                  >
-                    会话：{sessionId}
-                  </Tag>
-                ) : null,
-                <Select
-                  key="status"
-                  aria-label="告警状态"
-                  allowClear
-                  placeholder="全部状态"
-                  value={status}
-                  onChange={(value) => {
-                    setStatus(value);
-                    setPage(1);
-                    syncQuery({ status: value, page: undefined });
-                  }}
-                  options={triageStatusOptions()}
-                  style={{ width: 150 }}
-                />,
-                <Select
-                  key="severity"
-                  aria-label="严重度"
-                  allowClear
-                  placeholder="全部严重度"
-                  value={severity}
-                  onChange={(value) => {
-                    setSeverity(value);
-                    setPage(1);
-                    syncQuery({ severity: value, page: undefined });
-                  }}
-                  options={severityOptions}
-                  style={{ width: 150 }}
-                />,
-                <Button
-                  key="refresh"
-                  icon={<ReloadOutlined />}
-                  onClick={refresh}
-                >
-                  刷新
-                </Button>,
-              ]}
-              locale={{ emptyText }}
-              pagination={{
-                current: page,
-                pageSize,
-                total,
-                showSizeChanger: true,
-                pageSizeOptions: [10, 20, 50],
-                showTotal: (value) => `共 ${value} 条`,
-                onChange: (nextPage, nextSize) => {
-                  if (nextSize !== pageSize) {
-                    setPageSize(nextSize);
-                    setPage(1);
-                    syncQuery({ page_size: nextSize, page: undefined });
-                    return;
-                  }
-                  setPage(nextPage);
-                  syncQuery({ page: nextPage, page_size: pageSize });
-                },
-              }}
-              onRow={(record) => ({
-                tabIndex: 0,
-                onClick: (event) => {
-                  if (
-                    (event.target as HTMLElement).closest(
-                      '.ant-table-selection-column',
-                    )
-                  ) {
-                    return;
-                  }
-                  setSelected(record);
-                },
-                onKeyDown: (event) => {
-                  if (
-                    event.target === event.currentTarget &&
-                    (event.key === 'Enter' || event.key === ' ')
-                  ) {
-                    event.preventDefault();
-                    setSelected(record);
-                  }
-                },
-                style: { cursor: 'pointer' },
-              })}
-            />
-          </div>
+                  />
+                ) : null}
 
-          <AlertDetailDrawer
-            alert={selected}
-            canTriage={canTriage}
-            canRunJudgment={canRunJudgment}
-            canReadJudgment={canReadJudgment}
-            endpointNames={endpointNames}
-            onClose={() => setSelected(null)}
-            onUpdated={handleUpdated}
-          />
-        </>
-      ) : (
-        <RuntimeDetectionFindingsView
-          refreshKey={findingsRefreshKey}
-          onRefresh={() => setFindingsRefreshKey((value) => value + 1)}
-          paramPrefix="finding_"
-        />
-      )}
+                <ProTable<RuntimeAlert>
+                  actionRef={actionRef}
+                  headerTitle={
+                    <Space size={8}>
+                      <Typography.Text strong>
+                        {intl.formatMessage({
+                          id: 'pages.runtime.alerts.queueTitle',
+                          defaultMessage: '告警队列',
+                        })}
+                      </Typography.Text>
+                      <Typography.Text
+                        type="secondary"
+                        style={{ fontSize: 12, fontWeight: 400 }}
+                      >
+                        {intl.formatMessage(
+                          {
+                            id: 'pages.runtime.alerts.pageRange',
+                            defaultMessage: '本页显示 {visible} / {total} 条',
+                          },
+                          {
+                            visible: visibleItems.length,
+                            total: items.length,
+                          },
+                        )}
+                        {pageFiltered
+                          ? intl.formatMessage({
+                              id: 'pages.runtime.alerts.pageRangeFiltered',
+                              defaultMessage: ' · 含本页快捷筛选',
+                            })
+                          : ''}
+                      </Typography.Text>
+                    </Space>
+                  }
+                  size="small"
+                  rowKey="alert_id"
+                  loading={loading}
+                  dataSource={visibleItems}
+                  columns={columns}
+                  search={{
+                    labelWidth: 'auto',
+                    defaultCollapsed: false,
+                    defaultColsNumber: 6,
+                    collapseRender: false,
+                  }}
+                  form={{
+                    initialValues: {
+                      q,
+                      hit_time: range ? [range[0], range[1]] : undefined,
+                      endpoint_id: endpointId,
+                      agent,
+                      status,
+                      severity,
+                    },
+                  }}
+                  onSubmit={(values) => applySearch(values as SearchValues)}
+                  onReset={resetLocalFilters}
+                  options={{ reload: false, density: false, setting: false }}
+                  toolBarRender={() => [
+                    <Space key="quick" size={6} wrap>
+                      <Typography.Text
+                        type="secondary"
+                        style={{ fontSize: 12 }}
+                      >
+                        {intl.formatMessage({
+                          id: 'pages.runtime.alerts.quickFilters',
+                          defaultMessage: '快捷筛选',
+                        })}
+                      </Typography.Text>
+                      {QUICK_FILTERS.map((filter) => (
+                        <Tag.CheckableTag
+                          key={filter.value}
+                          checked={quick.includes(filter.value)}
+                          onChange={() => toggleQuick(filter.value)}
+                        >
+                          {intl.formatMessage({
+                            id: filter.labelKey,
+                            defaultMessage: filter.label,
+                          })}
+                        </Tag.CheckableTag>
+                      ))}
+                    </Space>,
+                    <Tooltip
+                      key="hint"
+                      title={intl.formatMessage({
+                        id: 'pages.runtime.alerts.filterHint',
+                        defaultMessage:
+                          'Agent 与时间范围仅筛选本页；终端、处置状态、原始等级与关键词由服务端查询。',
+                      })}
+                    >
+                      <InfoCircleOutlined
+                        style={{ color: 'var(--ant-color-text-tertiary)' }}
+                      />
+                    </Tooltip>,
+                    ...(sessionId
+                      ? [
+                          <Tag key="session" closable onClose={clearSession}>
+                            {intl.formatMessage(
+                              {
+                                id: 'pages.runtime.alerts.sessionFilter',
+                                defaultMessage: '会话：{sessionId}',
+                              },
+                              { sessionId },
+                            )}
+                          </Tag>,
+                        ]
+                      : []),
+                  ]}
+                  scroll={{ x: 1240 }}
+                  locale={{ emptyText }}
+                  rowClassName={(record) =>
+                    record.alert_id === selected?.alert_id
+                      ? 'alerts-page__selected'
+                      : ''
+                  }
+                  pagination={{
+                    current: page,
+                    pageSize,
+                    total,
+                    showSizeChanger: true,
+                    pageSizeOptions: [10, 20, 50],
+                    showTotal: (value) =>
+                      intl.formatMessage(
+                        {
+                          id: 'pages.runtime.alerts.total',
+                          defaultMessage: '共 {total} 条',
+                        },
+                        { total: value },
+                      ),
+                    onChange: (nextPage, nextSize) => {
+                      if (nextSize !== pageSize) {
+                        setPageSize(nextSize);
+                        setPage(1);
+                        syncQuery({
+                          page_size: nextSize,
+                          page: undefined,
+                        });
+                        return;
+                      }
+                      setPage(nextPage);
+                      syncQuery({ page: nextPage, page_size: pageSize });
+                    },
+                  }}
+                  onRow={(record) => ({
+                    tabIndex: 0,
+                    onClick: () => openAlert(record),
+                    onKeyDown: (event) => {
+                      if (
+                        event.target === event.currentTarget &&
+                        (event.key === 'Enter' || event.key === ' ')
+                      ) {
+                        event.preventDefault();
+                        openAlert(record);
+                      }
+                    },
+                    style: { cursor: 'pointer' },
+                  })}
+                />
+
+                <AlertDetailDrawer
+                  alert={selected}
+                  canTriage={canTriage}
+                  canRunJudgment={canRunJudgment}
+                  canReadJudgment={canReadJudgment}
+                  endpointNames={endpointNames}
+                  onClose={closeAlert}
+                  onUpdated={handleUpdated}
+                />
+              </>
+            ),
+          },
+          {
+            key: 'findings',
+            label: intl.formatMessage({
+              id: 'pages.runtime.alerts.page.tabFindings',
+              defaultMessage: '检测结论',
+            }),
+            children: (
+              <RuntimeDetectionFindingsView
+                refreshKey={findingsRefreshKey}
+                onRefresh={() => setFindingsRefreshKey((value) => value + 1)}
+                paramPrefix="finding_"
+              />
+            ),
+          },
+        ]}
+      />
     </SecurityPage>
   );
 }

@@ -34,6 +34,41 @@ func TestVersionFromNodeModulesAtWindowsNVMVersion(t *testing.T) {
 	}
 }
 
+func TestDirFromBinaryResolvesSymlinkedEntry(t *testing.T) {
+	home := t.TempDir()
+	pkg := filepath.Join(home, ".npm-global", "lib", "node_modules", "openclaw")
+	writeManifest(t, filepath.Join(pkg, "package.json"), `{"version":"2026.12.3"}`)
+	entry := filepath.Join(pkg, "openclaw.mjs")
+	if err := os.WriteFile(entry, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(home, ".npm-global", "bin", "openclaw")
+	if err := os.MkdirAll(filepath.Dir(bin), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(entry, bin); err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.EvalSymlinks(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, reason := DirFromBinary(bin)
+	if dir != want {
+		t.Fatalf("dir = %q reason = %q, want %q", dir, reason, want)
+	}
+}
+
+func TestDirFromNodeModulesAtWindowsNPMRoot(t *testing.T) {
+	home := t.TempDir()
+	pkg := filepath.Join(home, "AppData", "Roaming", "npm", "node_modules", "openclaw")
+	writeManifest(t, filepath.Join(pkg, "package.json"), `{"version":"2026.12.3"}`)
+	dir, reason := dirFromNodeModulesAt(home, "windows", "openclaw")
+	if dir != pkg {
+		t.Fatalf("dir = %q reason = %q, want %q", dir, reason, pkg)
+	}
+}
+
 func TestVersionFromNodeModulesDoesNotUseWindowsRootsOnUnix(t *testing.T) {
 	home := t.TempDir()
 	writeManifest(t, filepath.Join(home, "AppData", "Roaming", "npm", "node_modules", "cline", "package.json"), `{"name":"cline","version":"3.1.0"}`)

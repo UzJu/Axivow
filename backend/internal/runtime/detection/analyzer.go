@@ -1,14 +1,12 @@
 package detection
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"sort"
 	"strings"
@@ -28,6 +26,13 @@ type ModelResult struct {
 // Model is the analyzer's only model dependency.
 type Model interface {
 	Generate(ctx context.Context, profileID, system, input string) (ModelResult, error)
+}
+
+// LimitedModel optionally supports a per-call output cap. The synchronous
+// judgment uses it to bound generation time without changing the shared
+// model profile.
+type LimitedModel interface {
+	GenerateLimited(ctx context.Context, profileID, system, input string, maxOutputTokens int) (ModelResult, error)
 }
 
 // ModelSource resolves the currently configured model on each analysis.
@@ -58,6 +63,13 @@ type Analyzer struct {
 	Config   AnalyzerConfig
 	Embedder Embedder
 	Logger   *slog.Logger
+	// Sync selects the compact synchronous judgment prompt/parser: one model
+	// call, no retry, no state update. The asynchronous deep pass keeps the
+	// full findings contract.
+	Sync bool
+	// MaxOutputTokens caps the synchronous call even when the resolved profile
+	// allows more. Zero keeps the profile value.
+	MaxOutputTokens int
 }
 
 // AnalyzeResult is the validated semantic result plus usage metadata.
@@ -207,6 +219,10 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 		// coverage must be the packet the model actually saw.
 		coverage = doc.Coverage
 	}
+	prompt := analyzerSystemPrompt()
+	if a.Sync {
+		prompt = syncSystemPrompt()
+	}
 	start := time.Now()
 	var result ModelResult
 	var findings []Finding
@@ -215,15 +231,26 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 	var parseErr error
 	totalInput, totalOutput := 0, 0
 	for attempt := 0; attempt < 2; attempt++ {
-		result, err = model.Generate(ctx, a.Config.ProfileID, analyzerSystemPrompt(), string(raw))
+		result, err = a.generate(ctx, model, a.Config.ProfileID, prompt, string(raw))
 		if err != nil {
-			if attempt == 0 && (strings.Contains(err.Error(), "invalid output") || strings.Contains(err.Error(), "truncated")) {
+			if a.Sync {
+				// The synchronous path has a hard wall-clock budget: a retry
+				// cannot complete in it and only doubles the wait.
+				return AnalyzeResult{}, fmt.Errorf("model_generate: %w", err)
+			}
+			if attempt == 0 && (strings.Contains(err.Error(), "invalid output") ||
+				strings.Contains(err.Error(), "invalid_model_output") ||
+				strings.Contains(err.Error(), "truncated")) {
 				continue
 			}
 			return AnalyzeResult{}, fmt.Errorf("model_generate: %w", err)
 		}
 		totalInput += result.InputTokens
 		totalOutput += result.OutputTokens
+		if a.Sync {
+			findings, stats, parseErr = ParseSyncFindings(result.Text, modelFacts, coverage, plan)
+			break
+		}
 		findings, update, stats, parseErr = ParseFindings(result.Text, modelFacts, coverage, plan)
 		if parseErr == nil {
 			break
@@ -241,7 +268,11 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 			OutputTokens: totalOutput, LatencyMS: latency, ContextJSON: raw,
 			ContextHash: hex.EncodeToString(sum[:])}, parseErr
 	}
-	state = ApplyStateUpdateWithVisibility(state, update, modelFacts, a.Config.AllowPrompt)
+	if !a.Sync {
+		// The synchronous pass reports a bounded decision only; state is owned
+		// by the asynchronous deep pass so a short reply cannot rewrite it.
+		state = ApplyStateUpdateWithVisibility(state, update, modelFacts, a.Config.AllowPrompt)
+	}
 	coverage = applyParseCoverage(coverage, stats)
 	for i := range findings {
 		findings[i].StateVersion = state.Version
@@ -249,7 +280,7 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 		findings[i].SessionID = sessionID
 		findings[i].ModelName = result.ModelName
 		findings[i].ModelProfile = a.Config.ProfileID
-		findings[i].PromptVersion = PromptVersion
+		findings[i].PromptVersion = ActivePromptVersion(a.Sync)
 		findings[i].ContextVersion = ContextVersion
 	}
 	return AnalyzeResult{
@@ -257,6 +288,18 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 		InputTokens: totalInput, OutputTokens: totalOutput, LatencyMS: latency,
 		ContextHash: hex.EncodeToString(sum[:]), Coverage: coverage, Dropped: stats.Dropped, ContextJSON: raw, State: state,
 	}, nil
+}
+
+// generate invokes the model, applying the synchronous per-call output cap
+// when the model source supports it. The cap bounds generation time without
+// changing the shared profile used by the asynchronous deep pass.
+func (a *Analyzer) generate(ctx context.Context, model Model, profileID, system, input string) (ModelResult, error) {
+	if a.MaxOutputTokens > 0 {
+		if limited, ok := model.(LimitedModel); ok {
+			return limited.GenerateLimited(ctx, profileID, system, input, a.MaxOutputTokens)
+		}
+	}
+	return model.Generate(ctx, profileID, system, input)
 }
 
 func familyStrings() []string {
@@ -299,34 +342,28 @@ type ParseStats struct {
 // rather than trusted or silently discarded.
 func ParseFindings(raw string, facts []Fact, coverage Coverage, plan Plan) ([]Finding, StateUpdate, ParseStats, error) {
 	var stats ParseStats
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil, StateUpdate{}, stats, errors.New("empty_model_output")
-	}
-	if start := strings.Index(raw, "{"); start >= 0 {
-		if end := strings.LastIndex(raw, "}"); end > start {
-			raw = raw[start : end+1]
-		}
-	}
-	decoder := json.NewDecoder(bytes.NewBufferString(raw))
-	// Models sometimes add an explanatory field such as "note". Unknown
-	// top-level fields are ignored; evidence and verdict validation below stay
-	// strict.
-	var output parsedOutput
-	if err := decoder.Decode(&output); err != nil {
-		return nil, StateUpdate{}, stats, fmt.Errorf("invalid_model_output: %w", err)
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return nil, StateUpdate{}, stats, errors.New("invalid_model_output: trailing data")
+	output, err := decodeFindingsOutput(raw)
+	if err != nil {
+		return nil, StateUpdate{}, stats, err
 	}
 	if len(output.Findings) > 16 {
 		return nil, StateUpdate{}, stats, errors.New("too_many_findings")
 	}
+	findings, stats := buildFindings(output.Findings, facts, coverage, plan, 16)
+	return findings, output.StateUpdate, stats, nil
+}
+
+// buildFindings validates family-scoped model findings against the exact fact
+// text. limit bounds the accepted findings independently of plan.MaxFindings;
+// the synchronous compact pass uses 1. Invalid evidence is dropped; a
+// malicious or suspicious finding with no valid evidence is downgraded to a
+// reviewable undetermined finding rather than trusted or silently discarded.
+func buildFindings(items []parsedFinding, facts []Fact, coverage Coverage, plan Plan, limit int) ([]Finding, ParseStats) {
+	var stats ParseStats
 	textByEvent, integrityByEvent := eventTexts(facts)
 	now := time.Now().UTC()
 	var findings []Finding
-	for _, item := range output.Findings {
+	for _, item := range items {
 		if !ValidFamily(string(item.Family)) {
 			if item.Verdict == VerdictMalicious || item.Verdict == VerdictSuspicious {
 				stats.Downgraded = appendUniqueString(stats.Downgraded, "finding_validation_failed")
@@ -447,16 +484,20 @@ func ParseFindings(raw string, facts []Fact, coverage Coverage, plan Plan) ([]Fi
 		}
 		findings = append(findings, finding)
 	}
-	if len(findings) > plan.MaxFindings && plan.MaxFindings > 0 {
+	maxFindings := plan.MaxFindings
+	if limit > 0 && (maxFindings <= 0 || limit < maxFindings) {
+		maxFindings = limit
+	}
+	if maxFindings > 0 && len(findings) > maxFindings {
 		sort.Slice(findings, func(i, j int) bool {
 			if findings[i].RiskScore != findings[j].RiskScore {
 				return findings[i].RiskScore > findings[j].RiskScore
 			}
 			return findings[i].Family < findings[j].Family
 		})
-		findings = findings[:plan.MaxFindings]
+		findings = findings[:maxFindings]
 	}
-	return findings, output.StateUpdate, stats, nil
+	return findings, stats
 }
 
 func eventTexts(facts []Fact) (map[string]string, map[string]Integrity) {

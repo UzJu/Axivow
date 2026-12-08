@@ -16,7 +16,47 @@
   --acc-ok: #1f7a4d;
   --acc-warn: #b26a00;
   --acc-danger: #b42318;
+  --acc-brand-wash: #f1f7f7;
+  --acc-brand-tint: #eef4f4;
+  --acc-brand-line: #cfe3e2;
+  --acc-brand-strong: #0e5f5e;
+  --acc-head: #fafbfc;
+  --acc-group: #f7f8fa;
+  --acc-hover: #f8fafb;
+  --acc-faint: #c9ced4;
+  --acc-track: #eef0f2;
+  --acc-warn-bg: #fff8ec;
+  --acc-warn-line: #f0d9b5;
   --acc-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, monospace;
+}
+
+// 深色主题：整组重定义，避免逐个属性覆盖。Modal/Drawer 走 Portal，
+// 也依赖 html[data-theme] 继承，所以三个入口各自挂同一组变量。
+[data-theme='dark'] .access-view,
+[data-theme='dark'] .access-modal,
+[data-theme='dark'] .access-drawer {
+  --acc-ink: #e7e9ec;
+  --acc-slate: #a3abb4;
+  --acc-muted: #7c848d;
+  --acc-rule: #2e3135;
+  --acc-rule-soft: #26282c;
+  --acc-canvas: #151619;
+  --acc-surface: #1a1b1e;
+  --acc-brand: #0e7c7b;
+  --acc-ok: var(--ant-color-success, #49aa19);
+  --acc-warn: var(--ant-color-warning, #d89614);
+  --acc-danger: var(--ant-color-error, #dc4446);
+  --acc-brand-wash: rgba(14, 124, 123, 0.16);
+  --acc-brand-tint: rgba(14, 124, 123, 0.22);
+  --acc-brand-line: rgba(28, 166, 164, 0.38);
+  --acc-brand-strong: #43b6b4;
+  --acc-head: #1d1f22;
+  --acc-group: #1c1e21;
+  --acc-hover: #202226;
+  --acc-faint: #4b5057;
+  --acc-track: #2a2d31;
+  --acc-warn-bg: rgba(216, 150, 20, 0.14);
+  --acc-warn-line: rgba(216, 150, 20, 0.35);
 }
 
 /* ---------------------------------------------------------------- head */
@@ -114,14 +154,14 @@
   flex-wrap: wrap;
   padding: 9px 14px;
   margin-bottom: 12px;
-  background: #f1f7f7;
-  border: 1px solid #cfe3e2;
+  background: var(--acc-brand-wash);
+  border: 1px solid var(--acc-brand-line);
   border-radius: 10px;
 }
 .access-batchbar__count {
   font-size: 13px;
   font-weight: 600;
-  color: #0e5f5e;
+  color: var(--acc-brand-strong);
   font-variant-numeric: tabular-nums;
 }
 .access-batchbar__actions {
@@ -154,7 +194,7 @@
   background: transparent;
 }
 .access-table .ant-table-thead > tr > th {
-  background: #fafbfc;
+  background: var(--acc-head);
   color: var(--acc-slate);
   font-size: 12px;
   font-weight: 600;
@@ -173,7 +213,7 @@
   border-bottom: 0;
 }
 .access-table .ant-table-tbody > tr.ant-table-row:hover > td {
-  background: #f8fafb;
+  background: var(--acc-hover);
 }
 .access-table .ant-table-tbody > tr.is-disabled > td {
   color: var(--acc-muted);
@@ -191,9 +231,14 @@
   align-items: center;
   justify-content: center;
   flex: none;
-  border: 1px solid color-mix(in srgb, var(--role-accent, #6b7480) 20%, #fff);
+  border: 1px solid
+    color-mix(in srgb, var(--role-accent, #6b7480) 20%, var(--acc-surface));
   border-radius: 9px;
-  background: color-mix(in srgb, var(--role-accent, #6b7480) 9%, #fff);
+  background: color-mix(
+    in srgb,
+    var(--role-accent, #6b7480) 9%,
+    var(--acc-surface)
+  );
   box-sizing: border-box;
 }
 .access-avatar img {
@@ -226,7 +271,7 @@
   margin-left: 6px;
   padding: 0 5px;
   border-radius: 4px;
-  background: #eef4f4;
+  background: var(--acc-brand-tint);
   color: var(--acc-brand);
   font-size: 10px;
   font-weight: 600;
@@ -280,9 +325,9 @@
   align-items: center;
   height: 20px;
   padding: 0 6px;
-  border: 1px solid #f0d9b5;
+  border: 1px solid var(--acc-warn-line);
   border-radius: 4px;
-  background: #fff8ec;
+  background: var(--acc-warn-bg);
   color: var(--acc-warn);
   font-size: 11px;
   white-space: nowrap;
@@ -405,7 +450,11 @@
   outline-offset: 2px;
 }
 .access-role-plate.is-selected {
-  background: color-mix(in srgb, var(--role-accent) 5%, #fff);
+  background: color-mix(
+    in srgb,
+    var(--role-accent) 5%,
+    var(--acc-surface)
+  );
   box-shadow: inset 0 0 0 1px var(--role-accent);
 }
 .access-role-plate__top {
@@ -439,7 +488,7 @@
   flex: 1;
   height: 4px;
   border-radius: 2px;
-  background: #eef0f2;
+  background: var(--acc-track);
   overflow: hidden;
 }
 .access-cover > i {
@@ -494,7 +543,7 @@
   top: 0;
   z-index: 2;
   padding: 12px 16px;
-  background: #fafbfc;
+  background: var(--acc-head);
   border-bottom: 1px solid var(--acc-rule);
   text-align: center;
   font-size: 12px;
@@ -520,11 +569,11 @@
   color: var(--acc-muted);
 }
 .access-matrix thead th.is-selected {
-  background: color-mix(in srgb, var(--role-accent) 8%, #fafbfc);
+  background: color-mix(in srgb, var(--role-accent) 8%, var(--acc-head));
 }
 .access-matrix .access-matrix-group th {
   padding: 8px 16px;
-  background: #f7f8fa;
+  background: var(--acc-group);
   border-top: 1px solid var(--acc-rule);
   border-bottom: 1px solid var(--acc-rule-soft);
   text-align: left;
@@ -565,7 +614,11 @@
   background: var(--acc-surface);
 }
 .access-matrix td.is-selected {
-  background: color-mix(in srgb, var(--role-accent) 5%, #fff);
+  background: color-mix(
+    in srgb,
+    var(--role-accent) 5%,
+    var(--acc-surface)
+  );
 }
 .access-matrix-mark {
   display: inline-flex;
@@ -585,7 +638,7 @@
   background: var(--role-accent);
 }
 .access-matrix-mark.is-off {
-  color: #c9ced4;
+  color: var(--acc-faint);
 }
 
 @media (max-width: 768px) {

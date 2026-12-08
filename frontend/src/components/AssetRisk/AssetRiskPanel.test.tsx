@@ -16,7 +16,26 @@ const api = vi.hoisted(() => ({
   listAssetFindings: vi.fn(),
 }));
 
-vi.mock('@umijs/max', () => ({ useAccess: () => state.access }));
+const formatMessage = (
+  { defaultMessage, id }: { defaultMessage?: string; id: string },
+  values?: Record<string, string | number>,
+) => {
+  let text = defaultMessage ?? id;
+  if (values) {
+    for (const [key, value] of Object.entries(values)) {
+      text = text.replaceAll(`{${key}}`, String(value));
+    }
+  }
+  return text;
+};
+const intl = { formatMessage };
+
+vi.mock('@umijs/max', () => ({
+  useAccess: () => state.access,
+  useIntl: () => intl,
+  getIntl: () => intl,
+  getLocale: () => 'zh-CN',
+}));
 vi.mock('@/services/axivow/asset-risk', () => ({
   listAssetRiskSummaries: api.listAssetRiskSummaries,
   listAssetFindings: api.listAssetFindings,

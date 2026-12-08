@@ -314,11 +314,11 @@ func TestDSHSkillInvocationEvidence(t *testing.T) {
 		fields := map[string]any{
 			"tool_name": "skill",
 			"skill_invocation": map[string]any{
-				"schema_version": "axivow.skill-invocation/v1",
-				"name":           "review",
+				"schema_version":  "axivow.skill-invocation/v1",
+				"name":            "review",
 				"invocation_kind": "tool",
-				"outcome":        outcome,
-				"occurrence_id":  occurrence,
+				"outcome":         outcome,
+				"occurrence_id":   occurrence,
 			},
 		}
 		raw, err := json.Marshal(fields)

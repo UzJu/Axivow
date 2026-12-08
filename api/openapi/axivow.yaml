@@ -14,9 +14,15 @@ info:
       Bearer token, or with a one-time enrollment code for enrollment itself;
       never a web cookie. The token is returned exactly once and the server
       stores only its SHA-256.
-    - Gateway service traffic (`/gateway/bundles`, `/gateway/internal/credentials/*`
+    - Gateway service traffic (`/gateway/bundles`, `/gateway/heartbeat`,
+      `/gateway/internal/credentials/*`
       and `/gateway/ingest/*`) authenticates with the gateway service Bearer
       token, never a web session.
+    - OpenAPI keys created in System Management authenticate with
+      `Authorization: Bearer axo_<key_id>_<secret>` on the management API. The
+      secret is returned exactly once; the server stores only its SHA-256 and
+      the key's permission-code scopes. API-key requests do not send a session
+      cookie or `X-CSRF-Token`.
     - Permissions are server-enforced and scoped to the deployment
       Organization; `x-permission` records the code a route requires.
 
@@ -38,10 +44,14 @@ tags:
     description: User and built-in role management.
   - name: roles
     description: Read-only built-in RBAC roles and permissions.
+  - name: openapi-keys
+    description: 系统管理中的 OpenAPI 密钥及其权限范围配置。
   - name: endpoints
     description: Endpoint inventory, groups, enrollment and lifecycle.
   - name: agent
     description: Bearer-token agent enrollment, content upload and release artifacts.
+  - name: agent-rollouts
+    description: Agent 升级计划：预检、波次推进、暂停/恢复/中止与回滚占位。
   - name: assets
     description: AI BOM assets, versions, relationships and Skill content.
   - name: assessments
@@ -54,12 +64,6 @@ tags:
     description: Manageable sensitive data detectors, rules and DLP events.
   - name: actions
     description: Kill switch and recovery control actions.
-  - name: approvals
-    description: 高风险动作审批申请、审批决定与授权撤销。
-  - name: tool-grants
-    description: 工具与数据动作的执行前授权注册表（ToolGrant）。
-  - name: agent-delegations
-    description: 多 Agent 委派授权（父 Agent -> 子 Agent 权限子集，防止委派链提权）。
   - name: audit
     description: Audit records across the control plane.
   - name: gateway
@@ -181,9 +185,35 @@ paths:
       parameters:
         - $ref: '#/components/parameters/CursorParam'
         - $ref: '#/components/parameters/LimitParam'
+        - name: page
+          in: query
+          description: >-
+            1-based page number. Out-of-range pages return an empty item list;
+            clients fall back using total.
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: page_size
+          in: query
+          description: Users per page when using page mode.
+          schema: { type: integer, enum: [20, 50, 100], default: 20 }
+        - name: query
+          in: query
+          description: Case-insensitive substring of username or display name.
+          schema: { type: string }
+        - name: role
+          in: query
+          description: Organization role code (built-in or custom).
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema: { type: string, enum: [active, disabled] }
       responses:
         '200':
-          description: Page of users
+          description: >-
+            Page of users. Passing any of page, page_size, query, role or
+            status selects offset pagination and returns total plus
+            organization-wide summary counts; otherwise the legacy cursor
+            response is returned.
           content:
             application/json:
               schema:
@@ -261,17 +291,193 @@ paths:
   /roles:
     get:
       operationId: listRoles
-      summary: List built-in roles and permissions
+      summary: List built-in and custom roles with permissions
       tags: [roles]
       x-permission: users:read
       responses:
         '200':
-          description: Built-in roles
+          description: Organization roles and the permission catalog
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RoleList'
         '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      operationId: createRole
+      summary: Create a custom role
+      tags: [roles]
+      x-permission: roles:write
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleCreate'
+      responses:
+        '201':
+          description: Created role
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: Role name already exists
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /roles/{roleID}:
+    parameters:
+      - name: roleID
+        in: path
+        required: true
+        schema: { type: string }
+    patch:
+      operationId: updateRole
+      summary: Update a custom role's display name or permissions
+      tags: [roles]
+      x-permission: roles:write
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RolePatch'
+      responses:
+        '200':
+          description: Updated role
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      operationId: deleteRole
+      summary: Delete a custom role that has no assigned users
+      tags: [roles]
+      x-permission: roles:write
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '204': { description: Role deleted }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Role still has assigned users
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  # ------------------------------------------------------------- openapi-keys
+  /openapi-keys:
+    get:
+      operationId: listOpenAPIKeys
+      summary: List OpenAPI keys
+      tags: [openapi-keys]
+      x-permission: openapi_keys:read
+      responses:
+        '200':
+          description: OpenAPI keys; secrets are never returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAPIKeyList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createOpenAPIKey
+      summary: Create an OpenAPI key and return its secret exactly once
+      tags: [openapi-keys]
+      x-permission: openapi_keys:write
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenAPIKeyCreate'
+      responses:
+        '201':
+          description: Key created; secret returned exactly once
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAPIKeyCreateResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: A key with the same name already exists
+
+  /openapi-keys/{keyID}:
+    parameters:
+      - $ref: '#/components/parameters/OpenAPIKeyID'
+    get:
+      operationId: getOpenAPIKey
+      summary: Get an OpenAPI key
+      tags: [openapi-keys]
+      x-permission: openapi_keys:read
+      responses:
+        '200':
+          description: OpenAPI key metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAPIKey'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      operationId: updateOpenAPIKey
+      summary: Update name, description, scopes, expiry or enabled state
+      tags: [openapi-keys]
+      x-permission: openapi_keys:write
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenAPIKeyPatch'
+      responses:
+        '200':
+          description: Updated key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAPIKey'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: A key with the same name already exists
+    delete:
+      operationId: deleteOpenAPIKey
+      summary: Permanently delete an OpenAPI key
+      tags: [openapi-keys]
+      x-permission: openapi_keys:write
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '204':
+          description: Key deleted; requests using it are rejected immediately
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
 
   # --------------------------------------------------------------- endpoints
   /endpoints:
@@ -289,12 +495,24 @@ paths:
         - name: group_id
           in: query
           schema: { type: string }
+        - name: department_id
+          in: query
+          schema: { type: string }
+          description: Only endpoints assigned to this department. Mutually exclusive with unassigned=true.
+        - name: include_descendants
+          in: query
+          schema: { type: boolean, default: false }
+          description: With department_id, also match the department's descendants.
+        - name: unassigned
+          in: query
+          schema: { type: boolean, default: false }
+          description: Only endpoints with no department. Mutually exclusive with department_id.
         - name: q
           in: query
           schema: { type: string }
           description: >-
-            Matches the hostname, or an observed asset's name, source path or
-            AI product on the endpoint.
+            Matches the hostname, owner name/account, or an observed asset's
+            name, source path or AI product on the endpoint.
         - name: os
           in: query
           schema: { type: string }
@@ -302,6 +520,13 @@ paths:
           in: query
           schema: { type: string }
           description: Only endpoints with at least one observation from this product.
+        - name: include_capabilities
+          in: query
+          schema: { type: boolean, default: false }
+          description: >-
+            Include each endpoint's reported capability matrix. The matrix is
+            large (hundreds of entries per endpoint), so list rows omit it by
+            default; views that render capability state must opt in.
       responses:
         '200':
           description: Page of endpoints with the unpaged match count
@@ -447,10 +672,116 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Endpoint'
+                $ref: '#/components/schemas/EndpointDetail'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      operationId: updateEndpointOwnership
+      summary: Update an endpoint's department and/or owner
+      tags: [endpoints]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointUpdate'
+      responses:
+        '200':
+          description: Updated endpoint with department and owner decoration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointDetail'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      operationId: deleteEndpoint
+      summary: Permanently delete a revoked or uninstalled endpoint
+      description: |
+        Only endpoints whose identity is already invalid — status revoked or
+        uninstalled — can be deleted. Deletion cascades to the endpoint's
+        installations, assets, sessions and runtime events; the audit record is
+        kept. Active endpoints return 409 and must be revoked or uninstalled
+        first.
+      tags: [endpoints]
+      x-permission: endpoints:delete
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointDeleteRequest'
+      responses:
+        '204':
+          description: Endpoint deleted
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Endpoint is still enrolled; revoke or uninstall it first
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /endpoints/department-assignments:
+    post:
+      operationId: bulkAssignEndpointDepartments
+      summary: Assign up to 200 endpoints to a department (null clears it)
+      tags: [endpoints]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DepartmentAssignmentRequest'
+      responses:
+        '200':
+          description: Per-endpoint result; successful rows are kept on partial failure
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssignmentResult'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /endpoints/owner-assignments:
+    post:
+      operationId: bulkAssignEndpointOwners
+      summary: Set the same owner on up to 200 endpoints (empty name clears it)
+      tags: [endpoints]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerAssignmentRequest'
+      responses:
+        '200':
+          description: Per-endpoint result; successful rows are kept on partial failure
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssignmentResult'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
 
   /endpoints/{endpointID}/inventory:
     parameters:
@@ -490,7 +821,7 @@ paths:
                 type: object
                 required: [endpoint, assets, coverage, products, probes, discovery_scopes]
                 properties:
-                  endpoint: { $ref: '#/components/schemas/Endpoint' }
+                  endpoint: { $ref: '#/components/schemas/EndpointDetail' }
                   assets:
                     type: array
                     items:
@@ -618,18 +949,7 @@ paths:
                   discovery_scopes:
                     type: array
                     description: Roots the Agent actually scanned, including project roots with no assets.
-                    items:
-                      type: object
-                      required: [agent_product, scope_key, kind, path, complete, asset_count, observed_at]
-                      properties:
-                        agent_product: { type: string }
-                        scope_key: { type: string }
-                        kind: { type: string, enum: [home, project] }
-                        path: { type: string }
-                        complete: { type: boolean }
-                        asset_count: { type: integer }
-                        reason: { type: string }
-                        observed_at: { type: string, format: date-time }
+                    items: { $ref: '#/components/schemas/DiscoveryScope' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -813,6 +1133,133 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  # ------------------------------------------------------------ departments
+  /departments:
+    get:
+      operationId: listDepartments
+      summary: List the organization department tree
+      tags: [endpoints]
+      x-permission: endpoints:read
+      description: |
+        Returns the flat department list (with parent_id) in path order. q
+        filters result nodes by name but never prunes ancestors from `path`.
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string }
+          description: Filter result nodes by name.
+      responses:
+        '200':
+          description: Departments and the unassigned endpoint count
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DepartmentList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createDepartment
+      summary: Create a department
+      tags: [endpoints]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DepartmentCreate'
+      responses:
+        '201':
+          description: Department created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Department'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Sibling department name conflict
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /departments/{departmentID}:
+    parameters:
+      - $ref: '#/components/parameters/DepartmentID'
+    get:
+      operationId: getDepartment
+      summary: Get one department with path and counts
+      tags: [endpoints]
+      x-permission: endpoints:read
+      responses:
+        '200':
+          description: Department
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Department'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      operationId: updateDepartment
+      summary: Rename or move a department
+      tags: [endpoints]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DepartmentUpdate'
+      responses:
+        '200':
+          description: Updated department
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Department'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Sibling name conflict or concurrent modification
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    delete:
+      operationId: deleteDepartment
+      summary: Delete an empty department after choosing an endpoint strategy
+      tags: [endpoints]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DepartmentDeleteRequest'
+      responses:
+        '204':
+          description: Department deleted
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Department still has children
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   # --------------------------------------------------------- enrollment tokens
   /enrollment-tokens:
     post:
@@ -838,6 +1285,77 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+
+  /install-settings:
+    get:
+      operationId: getInstallSettings
+      summary: Get the organization's reusable install key
+      description: >-
+        返回组织安装密钥（完整值）、前缀和元数据。安装密钥不限设备台数，内嵌在
+        控制台生成的部署命令中；有 endpoints:enroll 权限的管理员可读取。
+      tags: [endpoints]
+      x-permission: endpoints:enroll
+      responses:
+        '200':
+          description: Install key and metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InstallSettingsResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503':
+          description: Install-key encryption secret is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /install-keys/rotate:
+    post:
+      operationId: rotateInstallKey
+      summary: Rotate the reusable install key
+      description: 生成新安装密钥并立即吊销旧密钥；已注册设备的设备令牌不受影响。
+      tags: [endpoints]
+      x-permission: install_keys:write
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: New install key and metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InstallSettingsResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503':
+          description: Install-key encryption secret is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /install-keys/revoke:
+    post:
+      operationId: revokeInstallKey
+      summary: Revoke the reusable install key
+      description: 停用当前安装密钥；之后的新注册和重装会失败，直到管理员轮换出新密钥。
+      tags: [endpoints]
+      x-permission: install_keys:write
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '204':
+          description: Install key revoked
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: No active install key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   # ------------------------------------------------------- agent (Bearer token)
   /agent/enroll:
@@ -939,6 +1457,49 @@ paths:
                 $ref: '#/components/schemas/AgentReleaseList'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: publishAgentReleases
+      summary: Publish a signed agent release bundle
+      description: >-
+        上传 tar.gz 发布包（根目录包含 release-index.yaml 与制品）。服务端校验包结构、
+        文件 SHA-256；部署配置 agent_releases.public_key_file 时还要求每个制品带
+        可验证的 file_signature。全部通过后才原子写入，同一 version/os/arch 覆盖
+        既有条目，失败不会改变已发布集合。
+      tags: [agent]
+      x-permission: agent_releases:write
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [bundle]
+              properties:
+                bundle:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: Bundle published
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentReleasePublishResult'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413':
+          description: Bundle exceeds the 512 MiB limit
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Bundle failed validation (structure, SHA-256 or signature)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /agent-releases/{version}/{os}/{arch}:
     parameters:
@@ -977,6 +1538,316 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+
+  # ---------------------------------------------------------- agent rollouts
+  /agent-rollouts:
+    get:
+      operationId: listAgentRollouts
+      summary: List agent upgrade rollouts
+      tags: [agent-rollouts]
+      x-permission: endpoints:read
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/AgentRolloutStatus' }
+        - name: target_version
+          in: query
+          schema: { type: string }
+          description: 按计划目标版本精确过滤，由服务端执行。
+      responses:
+        '200':
+          description: Cursor-paged rollouts, newest first, each with progress summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/AgentRolloutListItem' }
+                  next_cursor: { type: [string, 'null'] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createAgentRollout
+      summary: Create an upgrade rollout (dry_run returns the preflight preview only)
+      tags: [agent-rollouts]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AgentRolloutCreateRequest' }
+      responses:
+        '200':
+          description: >-
+            dry_run preflight preview; ok = no issues and nothing is persisted.
+            The rollout must be created again with dry_run=false to start it.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutPreviewResponse' }
+        '201':
+          description: Rollout created; targets are snapshotted and start is explicit
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutCreateResponse' }
+        '400':
+          description: invalid_request or rollout_preflight_failed (issues under details.issues)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: duplicate_rollout or rollout_conflict
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /agent-rollouts/{rolloutID}:
+    parameters:
+      - $ref: '#/components/parameters/RolloutID'
+    get:
+      operationId: getAgentRollout
+      summary: Get a rollout with waves and per-status target counts
+      tags: [agent-rollouts]
+      x-permission: endpoints:read
+      responses:
+        '200':
+          description: Rollout detail envelope {rollout, waves, target_counts}
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /agent-rollouts/{rolloutID}/targets:
+    parameters:
+      - $ref: '#/components/parameters/RolloutID'
+    get:
+      operationId: listAgentRolloutTargets
+      summary: List rollout targets, optionally filtered by status, OS or wave
+      tags: [agent-rollouts]
+      x-permission: endpoints:read
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/AgentRolloutTargetStatus' }
+        - name: os
+          in: query
+          schema: { $ref: '#/components/schemas/OS' }
+        - name: wave_id
+          in: query
+          schema: { type: string, format: uuid }
+          description: 只返回该批次的终端；批次必须属于路径中的计划。
+      responses:
+        '200':
+          description: Cursor-paged targets
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutTargetList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /agent-rollouts/{rolloutID}/start:
+    parameters:
+      - $ref: '#/components/parameters/RolloutID'
+    post:
+      operationId: startAgentRollout
+      summary: Activate the first pending wave
+      tags: [agent-rollouts]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: Refreshed rollout detail
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: rollout_conflict (already started or not active)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /agent-rollouts/{rolloutID}/promote:
+    parameters:
+      - $ref: '#/components/parameters/RolloutID'
+    post:
+      operationId: promoteAgentRollout
+      summary: Advance to the next wave after the active wave finishes
+      tags: [agent-rollouts]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: Refreshed rollout detail (rollout may now be completed)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: rollout_conflict (active wave still has non-terminal targets)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /agent-rollouts/{rolloutID}/pause:
+    parameters:
+      - $ref: '#/components/parameters/RolloutID'
+    post:
+      operationId: pauseAgentRollout
+      summary: Pause the active rollout and wave (reason required)
+      tags: [agent-rollouts]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AgentRolloutActionRequest' }
+      responses:
+        '200':
+          description: Refreshed rollout detail with pause_reason
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutDetail' }
+        '400':
+          description: invalid_request (missing or over-long reason)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: rollout_conflict (only active rollouts can pause)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /agent-rollouts/{rolloutID}/resume:
+    parameters:
+      - $ref: '#/components/parameters/RolloutID'
+    post:
+      operationId: resumeAgentRollout
+      summary: Resume a paused rollout and clear the pause reason
+      tags: [agent-rollouts]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: Refreshed rollout detail
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: rollout_conflict (only paused rollouts can resume)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /agent-rollouts/{rolloutID}/abort:
+    parameters:
+      - $ref: '#/components/parameters/RolloutID'
+    post:
+      operationId: abortAgentRollout
+      summary: Abort the rollout (reason required); pending targets become skipped
+      tags: [agent-rollouts]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AgentRolloutActionRequest' }
+      responses:
+        '200':
+          description: Refreshed rollout detail in aborted state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutDetail' }
+        '400':
+          description: invalid_request (missing or over-long reason)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: rollout_conflict (only active/paused rollouts can abort)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /agent-rollouts/{rolloutID}/rollback:
+    parameters:
+      - $ref: '#/components/parameters/RolloutID'
+    post:
+      operationId: rollbackAgentRollout
+      summary: Create a reverse rollout for the source plan's verified targets (reason required)
+      description: >-
+        为源计划中已 verified 的 target 生成反向计划：target_version 取源计划的
+        rollback_version，单波 100%，rollback=true，parent_rollout_id 指向源计划；
+        响应是新计划的详情。源计划状态不被改写。已撤销/卸载或已在回滚版本的端点
+        被排除；同一源计划在第一个反向计划结束前重复回滚会被 conflicting_rollout
+        预检拒绝。reason 必填并写审计 `agent.rollout.rollback`。
+      tags: [agent-rollouts]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AgentRolloutActionRequest' }
+      responses:
+        '200':
+          description: Reverse rollout detail ({rollout, waves, target_counts})
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutDetail' }
+        '400':
+          description: >-
+            invalid_request（缺少/超长 reason）或 rollout_preflight_failed
+            （details.issues，含 rollback_version_missing、artifact_missing、
+            conflicting_rollout 等）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: >-
+            no_verified_targets（源计划没有可回滚的 verified target）或
+            rollout_conflict
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   # ------------------------------------------------------------------- assets
   /assets:
@@ -1339,6 +2210,52 @@ paths:
                 $ref: '#/components/schemas/ModelAddressList'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+
+  /model-endpoints/addresses/evidence:
+    get:
+      operationId: listModelAddressEvidence
+      summary: Per-terminal egress evidence for one host:port
+      description: >-
+        Returns one page of the newest egress row per terminal for one address
+        authority, plus whole-authority aggregates. A terminal is
+        (endpoint_id, agent_product); one terminal can report several canonical
+        URLs, but only its newest row is returned and counted. The aggregates
+        always describe every terminal, not just the page.
+      tags: [assets]
+      x-permission: assets:read
+      parameters:
+        - name: host
+          in: query
+          required: true
+          schema: { type: string }
+          description: Hostname exactly as it appears in host:port, without a scheme or path.
+        - name: port
+          in: query
+          required: true
+          schema: { type: integer, minimum: 1, maximum: 65535 }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Per-terminal egress evidence
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelAddressEvidence'
+        '400':
+          description: Invalid host or port
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503':
+          description: Egress state storage is not available
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /model-endpoints/egress-summary:
     get:
@@ -1826,6 +2743,131 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SessionTree'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /sessions/page:
+    get:
+      operationId: listSessionPage
+      summary: List agent sessions with page-based pagination
+      tags: [runtime]
+      x-permission: runtime:read
+      description: |
+        Page-based session listing over a fixed `as_of` snapshot. `page` is
+        1-based and capped by `max_page` (default 200). Clients must send the
+        returned `as_of` back on subsequent pages; changing filters or order
+        starts a new snapshot. Counts are approximate and reported as such.
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PageSizeParam'
+        - $ref: '#/components/parameters/AsOfParam'
+        - $ref: '#/components/parameters/FromParam'
+        - $ref: '#/components/parameters/ToParam'
+        - name: endpoint_id
+          in: query
+          schema: { type: string }
+        - name: os_user_id
+          in: query
+          schema: { type: string }
+        - name: agent_product
+          in: query
+          schema: { type: string }
+        - name: agent_instance_id
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/SessionStatus' }
+        - name: risk
+          in: query
+          description: Filter sessions with runtime risk (`risk`) or coverage gaps (`gap`).
+          schema: { type: string, enum: [risk, gap] }
+        - name: order
+          in: query
+          schema: { type: string, enum: [recent, oldest], default: recent }
+        - name: q
+          in: query
+          description: Server-side search over session ID, title (permission-gated), endpoint, user and product.
+          schema: { type: string }
+      responses:
+        '200':
+          description: Page of sessions
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /sessions/summary:
+    get:
+      operationId: getSessionSummary
+      summary: Approximate session counts for the current query
+      tags: [runtime]
+      x-permission: runtime:read
+      parameters:
+        - $ref: '#/components/parameters/FromParam'
+        - $ref: '#/components/parameters/ToParam'
+        - name: endpoint_id
+          in: query
+          schema: { type: string }
+        - name: os_user_id
+          in: query
+          schema: { type: string }
+        - name: agent_product
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/SessionStatus' }
+        - name: risk
+          in: query
+          description: Filter sessions with runtime risk (`risk`) or coverage gaps (`gap`).
+          schema: { type: string, enum: [risk, gap] }
+        - name: q
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Approximate session summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionSummary' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /sessions/new-count:
+    get:
+      operationId: getNewSessionCount
+      summary: Count sessions received after a snapshot
+      tags: [runtime]
+      x-permission: runtime:read
+      description: |
+        Returns only a count and the latest snapshot time; it never returns
+        rows. The console uses it for the "N new sessions" banner and does not
+        insert rows automatically.
+      parameters:
+        - name: since
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+        - name: endpoint_id
+          in: query
+          schema: { type: string }
+        - name: os_user_id
+          in: query
+          schema: { type: string }
+        - name: agent_product
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: New session count
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NewSessionCount' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
@@ -3089,6 +4131,10 @@ paths:
         - name: endpoint_id
           in: query
           schema: { type: string }
+        - name: agent_product
+          in: query
+          description: Exact Agent product, for example `claude-code`.
+          schema: { type: string }
         - name: category
           in: query
           description: Match a detector category in `_axivow_dlp.categories`.
@@ -3103,7 +4149,7 @@ paths:
           schema: { type: string, enum: [applied, detected] }
         - name: q
           in: query
-          description: Search hostname, session ID or native event name.
+          description: Search hostname, OS user ID, session ID or native event name.
           schema: { type: string }
         - name: from
           in: query
@@ -3124,6 +4170,60 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SensitiveEventList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /sensitive-events/summary:
+    get:
+      operationId: summarizeSensitiveEvents
+      summary: Aggregate sensitive events by endpoint
+      description: >
+        Endpoint-dimension summary used by the sensitive events workbench.
+        Uses the same filter semantics as the list endpoint and deliberately
+        exposes no agent disposition (applied/detected) data.
+      tags: [sensitive-protection]
+      x-permission: runtime:read
+      parameters:
+        - name: endpoint_id
+          in: query
+          schema: { type: string }
+        - name: agent_product
+          in: query
+          description: Exact Agent product, for example `claude-code`.
+          schema: { type: string }
+        - name: category
+          in: query
+          description: Match a detector category in `_axivow_dlp.categories`.
+          schema: { type: string }
+        - name: event
+          in: query
+          description: Exact native event name, for example `UserPromptSubmit`.
+          schema: { type: string }
+        - name: q
+          in: query
+          description: Search hostname, OS user ID, session ID or native event name.
+          schema: { type: string }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - name: endpoint_page
+          in: query
+          description: Page over endpoint groups only; event totals are unaffected.
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: endpoint_page_size
+          in: query
+          description: Endpoint groups per page. Defaults to 50 and is capped at 200.
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        '200':
+          description: Endpoint-dimension aggregates within the current filter
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SensitiveEventSummary'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
@@ -3314,9 +4414,6 @@ paths:
         - name: target_id
           in: query
           schema: { type: string }
-        - name: approval_request_id
-          in: query
-          schema: { type: string }
         - name: command_id
           in: query
           schema: { type: string }
@@ -3333,12 +4430,11 @@ paths:
       operationId: createActionIntent
       summary: Create an immutable control action intent
       description: |
-        Creates a control action intent. When the action requires approval the
-        server returns `409` with code `approval_required` and the created
-        `request_id` in `details`; the intent stays in `pending_approval` until
-        a grant is issued. Intent parameters and target are immutable; changed
-        parameters require a new intent. An accepted intent being queued is not
-        an execution result.
+        Creates a control action intent. An authorization-approved intent is
+        created in `approved` state and proceeds to capability and delivery
+        gates. Intent parameters and target are immutable; changed parameters
+        require a new intent. An accepted intent being queued is not an
+        execution result.
       tags: [actions]
       x-permission: actions:issue
       parameters:
@@ -3361,469 +4457,9 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '409':
           description: >
-            `approval_required` when a grant is needed, `idempotency_conflict`
-            when the same idempotency key carries different immutable fields,
-            or `capability_unsupported` when the endpoint cannot perform it.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-
-  # ---------------------------------------------------------------- approvals
-  /approval-requests:
-    get:
-      operationId: listApprovalRequests
-      summary: List approval requests (approval inbox)
-      description: |
-        Organization-scoped approval inbox. Requesters see their own requests;
-        approvers see requests they are eligible to decide. Approving your own
-        request is never allowed.
-      tags: [approvals]
-      x-permission: approvals:read
-      parameters:
-        - $ref: '#/components/parameters/CursorParam'
-        - $ref: '#/components/parameters/LimitParam'
-        - name: status
-          in: query
-          schema: { $ref: '#/components/schemas/ApprovalRequestStatus' }
-        - name: action
-          in: query
-          schema: { type: string }
-        - name: target_type
-          in: query
-          schema: { type: string }
-        - name: target_id
-          in: query
-          schema: { type: string }
-        - name: requested_by
-          in: query
-          schema: { type: string }
-      responses:
-        '200':
-          description: Page of approval requests
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApprovalRequestList'
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-    post:
-      operationId: createApprovalRequest
-      summary: Request approval for a high-risk action
-      description: |
-        Creates a pending approval request bound to the action parameters and
-        `params_hash`. Changing the target or parameters invalidates the
-        request and requires a new one. A request is not an execution result.
-      tags: [approvals]
-      x-permission: actions:issue
-      parameters:
-        - $ref: '#/components/parameters/CsrfHeader'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ApprovalRequestCreate'
-      responses:
-        '201':
-          description: Pending approval request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApprovalRequest'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '409':
-          description: A pending request already exists for the same params_hash
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-
-  /approval-requests/metrics:
-    get:
-      operationId: getApprovalRequestMetrics
-      summary: Approval bottleneck and abuse metrics
-      description: |
-        Answers two questions: whether approvals are an availability bottleneck
-        (pending volume, oldest pending age, decision latency p50/p95) and
-        whether approvals are being abused (denied/revoked ratios). Pending
-        counts current unexpired requests regardless of `since`; decided
-        counts, latency and per-role groups are limited to requests created in
-        the window. Approval reason text is never returned. With no data the
-        counters are 0 and ratios/latency are null, never fabricated.
-      tags: [approvals]
-      x-permission: approvals:read
-      parameters:
-        - name: since
-          in: query
-          description: 统计窗口起点（RFC 3339），默认 24 小时前；不能晚于当前时间。
-          schema: { type: string, format: date-time }
-      responses:
-        '200':
-          description: Approval metrics for the authenticated organization
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApprovalMetricsReport'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '503':
-          description: The approval store does not implement metrics
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-
-  /approval-requests/{request_id}/approve:
-    parameters:
-      - name: request_id
-        in: path
-        required: true
-        schema: { type: string }
-    post:
-      operationId: approveApprovalRequest
-      summary: Approve a pending request and issue a single-use grant
-      description: |
-        The requester cannot approve their own request. The resulting grant is
-        bound to `params_hash`, expires after the requested TTL (default 15
-        minutes) and is consumed once. Approval is not execution: the action
-        still passes capability and delivery gates.
-      tags: [approvals]
-      x-permission: approvals:grant
-      parameters:
-        - $ref: '#/components/parameters/CsrfHeader'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ApprovalDecisionRequest'
-      responses:
-        '200':
-          description: Approved request with its grant
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApprovalRequest'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403':
-          description: Self-approval, missing role or organization mismatch
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409':
-          description: Request is no longer pending or has expired
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-
-  /approval-requests/{request_id}/deny:
-    parameters:
-      - name: request_id
-        in: path
-        required: true
-        schema: { type: string }
-    post:
-      operationId: denyApprovalRequest
-      summary: Deny a pending approval request
-      tags: [approvals]
-      x-permission: approvals:grant
-      parameters:
-        - $ref: '#/components/parameters/CsrfHeader'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ApprovalDecisionRequest'
-      responses:
-        '200':
-          description: Denied request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApprovalRequest'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409':
-          description: Request is no longer pending or has expired
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-
-  /approval-grants/{grant_id}/revoke:
-    parameters:
-      - name: grant_id
-        in: path
-        required: true
-        schema: { type: string }
-    post:
-      operationId: revokeApprovalGrant
-      summary: Revoke a grant before it is consumed
-      description: >
-        Revoking prevents future dispatch that depends on this grant. A command
-        already issued with this approval remains in the audit ledger and is
-        not recalled.
-      tags: [approvals]
-      x-permission: approvals:revoke
-      parameters:
-        - $ref: '#/components/parameters/CsrfHeader'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ApprovalRevokeRequest'
-      responses:
-        '200':
-          description: Revoked grant
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApprovalGrant'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409':
-          description: Grant was already consumed, revoked or expired
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-
-  # ---------------------------------------------------------------- tool grants
-  /tool-grants:
-    get:
-      operationId: listToolGrants
-      summary: List tool and data grants
-      description: |
-        Organization-scoped registry of pre-execution tool/data authorizations.
-        Grants bind a principal (agent installation, user or system) and product
-        to a tool pattern, allowed actions, resource scope and constraints.
-        Expired and revoked grants are listed unless `active=true`.
-      tags: [tool-grants]
-      x-permission: tools:read
-      parameters:
-        - $ref: '#/components/parameters/CursorParam'
-        - $ref: '#/components/parameters/LimitParam'
-        - name: principal_type
-          in: query
-          schema: { $ref: '#/components/schemas/ToolGrantPrincipalType' }
-        - name: principal_id
-          in: query
-          schema: { type: string }
-        - name: product
-          in: query
-          schema: { type: string }
-        - name: tool_pattern
-          in: query
-          schema: { type: string }
-        - name: source
-          in: query
-          schema: { $ref: '#/components/schemas/ToolGrantSource' }
-        - name: active
-          in: query
-          description: Only return grants that are neither expired nor revoked.
-          schema: { type: boolean }
-      responses:
-        '200':
-          description: Page of tool grants
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ToolGrantList'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-    post:
-      operationId: createToolGrant
-      summary: Create a tool or data grant
-      description: |
-        Creating an identical active grant is idempotent and returns the
-        existing record. A deny grant (effect=deny) explicitly overrides any
-        matching allow grant. `constraints.max_calls` is not implemented and
-        is rejected when non-zero. Without a matching grant, data:egress and
-        network actions require approval, data:read/read is allowed as
-        low-risk read-only unless data_classes include credential or secret,
-        and read-only MCP tools on the built-in whitelist are allowed with an
-        audit marker. Unknown data_classes are rejected.
-      tags: [tool-grants]
-      x-permission: tools:write
-      parameters:
-        - $ref: '#/components/parameters/CsrfHeader'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ToolGrantCreate'
-      responses:
-        '201':
-          description: Created (or existing identical) grant
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ToolGrant'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-
-  /tool-grants/{grant_id}/revoke:
-    parameters:
-      - name: grant_id
-        in: path
-        required: true
-        schema: { type: string }
-    post:
-      operationId: revokeToolGrant
-      summary: Revoke a tool or data grant
-      description: >
-        Revocation is idempotent: revoking an already revoked grant returns the
-        same record. Revoking an expired grant returns 409. Revocation affects
-        future authorization decisions only; it does not undo an action that
-        already ran.
-      tags: [tool-grants]
-      x-permission: tools:write
-      parameters:
-        - $ref: '#/components/parameters/CsrfHeader'
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ToolGrantRevokeRequest'
-      responses:
-        '200':
-          description: Revoked grant
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ToolGrant'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409':
-          description: Grant is expired
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-
-  # --------------------------------------------------------- agent delegations
-  /agent-delegations:
-    get:
-      operationId: listAgentDelegations
-      summary: List agent delegations
-      description: |
-        Organization-scoped parent -> child agent delegations. A delegated
-        principal is only authorized while an active delegation still covers
-        the requested action and resource scope; revoked or expired delegations
-        deny.
-      tags: [agent-delegations]
-      x-permission: agents:read
-      parameters:
-        - $ref: '#/components/parameters/CursorParam'
-        - $ref: '#/components/parameters/LimitParam'
-        - name: parent_agent_id
-          in: query
-          schema: { type: string }
-        - name: child_agent_id
-          in: query
-          schema: { type: string }
-        - name: product
-          in: query
-          schema: { type: string }
-        - name: active
-          in: query
-          description: Only return delegations that are neither expired nor revoked.
-          schema: { type: boolean }
-      responses:
-        '200':
-          description: Page of agent delegations
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AgentDelegationList'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-    post:
-      operationId: createAgentDelegation
-      summary: Create a parent -> child agent delegation
-      description: |
-        The child delegation must be a subset of the parent: allowed_actions,
-        resource_scope and the remaining TTL may not exceed the parent
-        delegation. Chained delegations reference parent_delegation_id and are
-        rejected when the parent is expired, revoked, or narrower. Root
-        delegations require agents:delegate. Creating an identical active
-        delegation is idempotent.
-      tags: [agent-delegations]
-      x-permission: agents:delegate
-      parameters:
-        - $ref: '#/components/parameters/CsrfHeader'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/AgentDelegationCreate'
-      responses:
-        '201':
-          description: Created (or existing identical) delegation
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AgentDelegation'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '409':
-          description: Parent delegation is expired or revoked
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-
-  /agent-delegations/{delegation_id}/revoke:
-    parameters:
-      - name: delegation_id
-        in: path
-        required: true
-        schema: { type: string }
-    post:
-      operationId: revokeAgentDelegation
-      summary: Revoke an agent delegation
-      description: >
-        Revocation is idempotent: revoking an already revoked delegation returns
-        the same record. Revoking an expired delegation returns 409. Revocation
-        affects future authorization decisions only and does not undo actions
-        that already ran.
-      tags: [agent-delegations]
-      x-permission: agents:delegate
-      parameters:
-        - $ref: '#/components/parameters/CsrfHeader'
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/AgentDelegationRevokeRequest'
-      responses:
-        '200':
-          description: Revoked delegation
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AgentDelegation'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409':
-          description: Delegation is expired
+            `idempotency_conflict` when the same idempotency key carries
+            different immutable fields, or `capability_unsupported` when the
+            endpoint cannot perform it.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -3862,10 +4498,7 @@ paths:
           in: query
           description: 按下发的 Agent 命令 ID 过滤。
           schema: { type: string }
-        - name: approval_id
-          in: query
-          description: 按审批授权 ID 过滤。
-          schema: { type: string }
+        - name: chain_id
         - name: chain_id
           in: query
           description: 按审计链 ID 过滤。
@@ -3950,9 +4583,6 @@ paths:
           in: query
           schema: { type: string }
         - name: command_id
-          in: query
-          schema: { type: string }
-        - name: approval_id
           in: query
           schema: { type: string }
         - name: chain_id
@@ -4338,8 +4968,7 @@ paths:
       description: |
         Forms that must reference a configured model profile read this catalog
         instead of the admin model configuration. Requires references:read,
-        which is granted to roles that write judgment, delegation, tool grant
-        or legal hold settings.
+        which is granted to roles that write judgment or legal hold settings.
       tags: [references]
       x-permission: references:read
       parameters:
@@ -4357,6 +4986,32 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+
+  /references/model-profiles/{id}/usages:
+    get:
+      operationId: listModelProfileUsages
+      summary: 反查引用指定模型 Profile 的平台设置（用于删除前校验）
+      description: |
+        Returns the platform settings that reference the profile: runtime
+        judgment, session memory summary, semantic detection embedding (base
+        plan and per-product overrides) and the deployment automatic
+        assessment default. Read-only; requires references:read.
+      tags: [references]
+      x-permission: references:read
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 引用该模型的设置项
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModelProfileUsageList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { description: 研判设置不可读取，无法完成反查 }
 
   /references/users:
     get:
@@ -4382,8 +5037,8 @@ paths:
       operationId: listAgentReferences
       summary: 列出可引用的 Agent 标识（端点安装 ID 与已上报实例）
       description: |
-        Delegations and tool grants accept either an endpoint installation ID
-        or an observed agent instance ID; this catalog returns both with a type.
+        Returns endpoint installation IDs and observed agent instance IDs with
+        a type discriminator.
       tags: [references]
       x-permission: references:read
       responses:
@@ -4440,7 +5095,8 @@ paths:
               schema: { $ref: '#/components/schemas/DetectionModelConfiguration' }
         '400': { description: YAML、引用或 Secret 校验失败 }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '409': { description: 配置已变更或未启用 models_file }
+        '409': { description: '配置已变更、未启用 models_file，或待删除模型仍被平台设置引用（model_profile_in_use）' }
+        '503': { description: '研判设置不可读取，无法校验待删除模型的引用（model_references_unavailable）' }
     get:
       operationId: getModelConfiguration
       summary: 查看脱敏模型配置与可编辑 YAML（部署级，仅平台管理员）
@@ -4480,9 +5136,60 @@ paths:
                   latency_ms: { type: integer }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { description: Profile 未配置 }
-        '429': { description: Profile 并发或测试频率达到限制 }
-        '502': { description: 模型连接、响应或固定输出校验失败 }
+        '404': { description: Profile 未配置（model_not_configured，不覆盖上次结果） }
+        '409': { description: 测试已被取消（model_test_canceled，不覆盖上次结果） }
+        '429': { description: Profile 并发或测试频率达到限制（model_busy，不覆盖上次结果） }
+        '502': { description: '模型连接、凭据、响应或固定输出校验失败；结果随错误码持久化（model_unauthorized / model_rate_limited / model_upstream_error / model_invalid_output / model_output_truncated / model_unavailable）' }
+        '504': { description: '模型调用超时（model_timeout）；结果随错误码持久化' }
+
+  /system/model-profile-tests:
+    get:
+      operationId: listModelProfileTests
+      summary: 列出各模型 Profile 最近一次持久化的测试结果
+      description: |
+        Deployment-level results of the bounded reachability test. Each item
+        carries `stale=true` when the currently loaded model, provider address,
+        credential file, protocol or output limit differs from the recorded
+        fingerprint. No prompt, response body or credential is returned.
+      tags: [system]
+      x-permission: models:read
+      responses:
+        '200':
+          description: 每个 Profile 最近一条测试结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModelTestRecordList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /system/model-profiles/{id}/test/cancel:
+    post:
+      operationId: cancelModelTest
+      summary: 取消该 Profile 正在执行的模型测试
+      description: |
+        Cancels the in-flight test's context so its upstream call stops and no
+        result is persisted. Browser disconnects do not reliably reach the
+        backend through a reverse proxy, so the console calls this explicitly.
+      tags: [system]
+      x-permission: models:test
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: canceled 表示已通知执行中的测试；not_running 表示当前没有该 Profile 的测试
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [canceled, not_running] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
 
   /assessments/{id}/cancel:
     post:
@@ -4571,6 +5278,15 @@ paths:
         - { in: query, name: q, schema: { type: string, maxLength: 200 } }
         - { in: query, name: state, schema: { type: string } }
         - { in: query, name: mode, schema: { type: string, enum: [static, ai] } }
+        - name: risk
+          in: query
+          schema:
+            type: string
+            enum: [has_risk, critical, high, medium, low]
+          description: >-
+            按该任务的 finding 严重度筛选：has_risk 表示存在任意等级 finding；
+            critical/high/medium/low 表示存在该等级及以上的 finding。
+            口径与任务的 risks 统计一致（包含 info 与 coverage.* 覆盖缺口条目）。
         - { in: query, name: days, schema: { type: integer, minimum: 0, maximum: 365 } }
         - { in: query, name: offset, schema: { type: integer, minimum: 0 } }
       responses:
@@ -4672,7 +5388,7 @@ paths:
       summary: 沙箱执行证据
       description: >-
         返回评估任务最近一次（或指定 attempt）的沙箱执行证据摘要。coverage/evidence
-        为 Runner 上报的原始 JSON，由读取方按 harness 版本解释；证据只读，读取写入审计
+        为 Sandbox Worker 上报的原始 JSON，由读取方按 harness 版本解释；证据只读，读取写入审计
         assessment.sandbox_evidence.read。没有沙箱证据时返回 404 sandbox_not_run。
       x-permission: findings:read
       parameters:
@@ -4698,7 +5414,7 @@ paths:
       summary: 技能评估自动与沙箱设置
       description: >-
         返回组织生效的自动评估/沙箱开关、来源（yaml 部署默认或 organization 组织覆盖）
-        与 sandbox.configured（仅表示 sandbox.url 已配置，不代表 Runner 可达）。
+        与 sandbox.configured（仅表示 sandbox.manager.url 已配置，不代表 Manager 可达）。
         queue 为部署级队列快照；统计失败时省略 queue 并置 queue_error=true，设置本身仍可正常读取。
       x-permission: findings:read
       responses:
@@ -4716,7 +5432,7 @@ paths:
       summary: 保存技能评估设置
       description: >-
         保存组织级覆盖；省略的字段保留当前生效值。source 与 updated_at 由服务端维护，
-        客户端值被忽略。开启沙箱但 Runner 未配置时返回 409 sandbox_unavailable。
+        客户端值被忽略。开启沙箱但 Sandbox Manager 未配置时返回 409 sandbox_unavailable。
         修改后自动评估最迟在下一轮 sweep（默认 60 秒）生效。
       x-permission: assessments:run
       requestBody:
@@ -4733,7 +5449,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '409': { description: Runner 未配置，不能启用沙箱（sandbox_unavailable） }
+        '409': { description: Sandbox Manager 未配置，不能启用沙箱（sandbox_unavailable） }
         '503': { description: 评估设置存储未配置 }
   /assessment-assignees:
     get:
@@ -4767,6 +5483,7 @@ paths:
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       responses:
         '200':
           description: Key 列表
@@ -4789,6 +5506,7 @@ paths:
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
       requestBody:
@@ -4842,6 +5560,7 @@ paths:
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       parameters:
         - name: keyID
           in: path
@@ -4862,6 +5581,7 @@ paths:
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       responses:
         '200':
           description: 路由
@@ -4883,6 +5603,7 @@ paths:
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
       requestBody:
@@ -4919,6 +5640,7 @@ paths:
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       responses:
         '200':
           description: Provider
@@ -4940,6 +5662,7 @@ paths:
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
       requestBody:
@@ -4976,6 +5699,7 @@ paths:
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
       responses:
@@ -5001,6 +5725,7 @@ paths:
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       responses:
         '200':
           description: 发布状态
@@ -5018,6 +5743,7 @@ paths:
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       parameters:
         - name: limit
           in: query
@@ -5050,6 +5776,7 @@ paths:
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
       requestBody:
@@ -5087,6 +5814,7 @@ paths:
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       parameters:
         - name: decision
           in: query
@@ -5098,6 +5826,28 @@ paths:
             ILIKE，参数化绑定）。可与 decision/from/to/limit/offset 组合，
             返回结构仍为 `{items, has_more}`。
           schema: { type: string }
+        - name: route_id
+          in: query
+          description: |
+            按路由精确匹配。取 GET /gateway/routes 返回的路由 `id`；审计事件由
+            网关按实际命中的路由写入 `route_id`。可与 q/decision/from/to 组合。
+          schema: { type: string }
+        - name: kind
+          in: query
+          description: |
+            记录类型，服务端过滤。`request` 为真实数据面请求（服务端生成的
+            Request ID 即 event_id），`body_read` 为正文读取，`management` 为
+            Key/策略等管理操作，`other` 为其余审计；`all` 或省略表示全部。
+          schema:
+            type: string
+            enum: [request, body_read, management, other, all]
+            default: all
+        - name: http_status
+          in: query
+          description: |
+            HTTP 结果过滤，服务端过滤。接受精确状态码（如 `504`）或类别
+            （`2xx`–`5xx`）；事件未记录状态码时不匹配任何非空过滤。
+          schema: { type: string, pattern: '^([1-5]xx|[1-5][0-9]{2})$' }
         - name: from
           in: query
           schema: { type: string, format: date-time }
@@ -5120,8 +5870,108 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/GatewayAuditEvent' }
                   has_more: { type: boolean }
+                  total:
+                    type: integer
+                    description: 当前筛选条件（含 kind/http_status）的精确总数。
+                  kind_counts:
+                    $ref: '#/components/schemas/GatewayAuditKindCounts'
+        '400':
+          description: 非法 kind（invalid_kind）或 http_status（invalid_http_status）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/audit/export:
+    get:
+      operationId: exportGatewayAudit
+      tags: [gateway]
+      summary: 导出当前筛选范围的审计（CSV，最多 10000 行）
+      description: |
+        与 GET /gateway/audit 使用相同的筛选参数（decision、q、route_id、
+        kind、http_status、from、to），忽略分页并最多导出 10000 行。响应为
+        UTF-8 CSV；`X-Axivow-Export-Count` 为实际行数，
+        `X-Axivow-Export-Truncated` 表示是否因上限截断。
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: decision
+          in: query
+          schema: { type: string }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: route_id
+          in: query
+          schema: { type: string }
+        - name: kind
+          in: query
+          schema:
+            type: string
+            enum: [request, body_read, management, other, all]
+        - name: http_status
+          in: query
+          schema: { type: string, pattern: '^([1-5]xx|[1-5][0-9]{2})$' }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: 审计 CSV
+          headers:
+            Content-Disposition: { schema: { type: string } }
+            X-Axivow-Export-Count: { schema: { type: integer } }
+            X-Axivow-Export-Truncated: { schema: { type: boolean } }
+          content:
+            text/csv:
+              schema: { type: string }
+        '400':
+          description: 非法 kind（invalid_kind）或 http_status（invalid_http_status）
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/requests/{requestID}/events:
+    get:
+      operationId: listGatewayRequestEvents
+      tags: [gateway]
+      summary: 按 Request ID 列出关联审计事件
+      description: |
+        返回与该网关请求关联的审计事件（按 occurred_at 倒序）：请求自身的
+        审计、正文读取，以及 event_id 中嵌入该 Request ID 的派生事件。只按
+        可靠的 Request ID 关联，不做模糊猜测；未知 Request ID 返回空列表。
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: requestID
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/LimitParam'
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: 关联审计事件
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayAuditEvent' }
+                  has_more: { type: boolean }
+                  total: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: '路径不是 `{requestID}/events`（not_found）' }
   /gateway/traces:
     get:
       operationId: listGatewayTraces
@@ -5131,6 +5981,7 @@ paths:
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       parameters:
         - name: from
           in: query
@@ -5195,10 +6046,11 @@ paths:
       description: |
         正文按采样与 DLP 规则脱敏后加密存储；每次成功读取都会写入独立审计事件，
         审计无法持久化时读取失败（audit_failed）。
-      x-permission: gateway:read
+      x-permission: gateway:body_read
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       parameters:
         - name: traceID
           in: path
@@ -5235,10 +6087,27 @@ paths:
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       parameters:
         - name: from
           in: query
           schema: { type: string, format: date-time }
+        - name: app_id
+          in: query
+          description: 只统计该应用（gateway_traces.app_id）
+          schema: { type: string }
+        - name: model
+          in: query
+          description: 只统计该模型（gateway_traces.model）
+          schema: { type: string }
+        - name: key_id
+          in: query
+          description: 只统计该调用 Key（gateway_traces.key_id）；直通请求与旧数据为空值，会被排除
+          schema: { type: string }
+        - name: provider
+          in: query
+          description: 只统计该上游 Provider（gateway_traces.provider）
+          schema: { type: string }
       responses:
         '200':
           description: 用量
@@ -5249,7 +6118,10 @@ paths:
                 properties:
                   requests: { type: integer }
                   tokens: { type: integer }
+                  input_tokens: { type: integer }
+                  output_tokens: { type: integer }
                   ttft_ms: { type: integer }
+                  ttft_samples: { type: integer, description: ttft_ms > 0 的样本数 }
                   blocked: { type: integer }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -5262,10 +6134,23 @@ paths:
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       parameters:
         - name: from
           in: query
           schema: { type: string, format: date-time }
+        - name: app_id
+          in: query
+          schema: { type: string }
+        - name: model
+          in: query
+          schema: { type: string }
+        - name: key_id
+          in: query
+          schema: { type: string }
+        - name: provider
+          in: query
+          schema: { type: string }
       responses:
         '200':
           description: 小时桶列表
@@ -5288,10 +6173,23 @@ paths:
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       parameters:
         - name: from
           in: query
           schema: { type: string, format: date-time }
+        - name: app_id
+          in: query
+          schema: { type: string }
+        - name: model
+          in: query
+          schema: { type: string }
+        - name: key_id
+          in: query
+          schema: { type: string }
+        - name: provider
+          in: query
+          schema: { type: string }
       responses:
         '200':
           description: 模型用量列表
@@ -5314,10 +6212,23 @@ paths:
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       parameters:
         - name: from
           in: query
           schema: { type: string, format: date-time }
+        - name: app_id
+          in: query
+          schema: { type: string }
+        - name: model
+          in: query
+          schema: { type: string }
+        - name: key_id
+          in: query
+          schema: { type: string }
+        - name: provider
+          in: query
+          schema: { type: string }
       responses:
         '200':
           description: 健康与覆盖指标
@@ -5331,10 +6242,11 @@ paths:
       operationId: getGatewayRequestLog
       tags: [gateway]
       summary: 读取某个请求的原始请求/响应（加密存储，读取写审计）
-      x-permission: gateway:read
+      x-permission: gateway:body_read
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       parameters:
         - name: requestID
           in: path
@@ -5351,12 +6263,43 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404':
-          description: 请求日志不存在（request_log_not_found）或路径不匹配（not_found）
+          description: |
+            请求日志不可用，`error` 区分原因：`request_log_not_captured`
+            （请求在保留期内但未采集到）、`request_log_expired`（请求早于
+            保留期，已清理）、`request_log_not_found`（没有该请求的审计证据）；
+            路径不匹配返回 `not_found`。
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '500': { description: 读取、解密或审计失败（read_failed/content_unreadable/invalid_content/audit_failed） }
         '503': { description: 未配置请求日志存储（request_log_disabled）或 KEK（kek_not_configured） }
+  /gateway/request-logs/{requestID}/metadata:
+    get:
+      operationId: getGatewayRequestLogMetadata
+      tags: [gateway]
+      summary: 查询某个请求的正文可用性（不返回正文、不写正文读取审计）
+      description: |
+        供控制台在打开详情抽屉时预判正文是否可读。只返回状态、保留期和是否
+        可解密，不返回请求/响应原文，也不产生正文读取审计事件。
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: requestID
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 可用性元数据
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GatewayRequestLogMetadata' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { description: 读取失败（read_failed） }
+        '503': { description: 未配置请求日志存储（request_log_disabled） }
   /gateway/ingest/request-log:
     post:
       operationId: ingestGatewayRequestLog
@@ -5403,6 +6346,7 @@ paths:
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       parameters:
         - name: providerID
           in: path
@@ -5429,6 +6373,7 @@ paths:
       security:
         - sessionCookie: []
           csrfHeader: []
+        - openapiBearer: []
       parameters:
         - name: providerID
           in: path
@@ -5472,6 +6417,31 @@ paths:
         '304': { description: 未变更（If-None-Match 命中） }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { description: 尚未发布 Bundle }
+  /gateway/heartbeat:
+    post:
+      operationId: postGatewayHeartbeat
+      tags: [gateway]
+      summary: 网关实例上报告心跳（服务令牌）
+      description: 数据面按固定间隔上报实例标识与进程启动时间；只用于存活展示，不携带流量或配置。
+      security:
+        - gatewayBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [instance_id]
+              properties:
+                instance_id: { type: string, maxLength: 200 }
+                version:
+                  { type: string, maxLength: 100, description: 构建版本；本地 go run 构建为空 }
+                started_at: { type: string, format: date-time, description: 进程启动时间 }
+      responses:
+        '202': { description: 心跳已记录 }
+        '400': { description: 请求体或实例标识无效 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503': { description: 心跳存储未启用 }
   /gateway/internal/credentials/{providerID}:
     get:
       operationId: getGatewayCredential
@@ -5595,6 +6565,296 @@ paths:
         '413': { description: 超过单批 1000 条上限 }
         '503': { description: 未配置审计存储 }
 
+  /api/v1/sandboxes:
+    get:
+      tags: [Sandbox]
+      summary: 列出 Sandbox
+      description: 需要 sandboxes:read。按后端认证组织过滤。
+      parameters:
+        - { name: type, in: query, schema: { type: string, enum: [task, session, persistent] } }
+        - { name: state, in: query, schema: { type: string } }
+        - { name: worker_id, in: query, schema: { type: string } }
+        - { name: before, in: query, schema: { type: string, format: date-time } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 200, default: 50 } }
+      responses:
+        '200':
+          description: Sandbox 列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Sandbox' } }
+                  next_cursor: { type: string, nullable: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Sandbox]
+      summary: 创建 Session 或 Persistent Sandbox
+      description: 需要 sandboxes:manage。runtime 默认 runc；部署禁用 runc 时返回 403 runc_disabled。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, workspace_mb]
+              properties:
+                type: { type: string, enum: [session, persistent] }
+                runtime: { type: string, enum: [runc, kata], default: runc }
+                workspace_mb: { type: integer, minimum: 64, maximum: 102400 }
+                network_policy_id: { type: string }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Sandbox' }
+        '403': { description: runc_disabled }
+        '409': { description: quota_exceeded }
+  /api/v1/sandboxes/runtime-options:
+    get:
+      tags: [Sandbox]
+      summary: 可选择的 Sandbox runtime
+      description: 需要 sandboxes:read。runc 是可选项之一，默认 runtime 为 runc。
+      responses:
+        '200':
+          description: runtime 选项
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runtimes, default]
+                properties:
+                  runtimes: { type: array, items: { type: string, enum: [runc, kata] } }
+                  default: { type: string, enum: [runc, kata] }
+  /api/v1/sandboxes/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Sandbox]
+      summary: Sandbox 详情
+      responses:
+        '200':
+          description: 详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Sandbox' }
+        '404': { description: sandbox_not_found }
+    delete:
+      tags: [Sandbox]
+      summary: 销毁 Sandbox
+      description: 需要 sandboxes:manage；必须提供删除原因。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 200 }
+      responses:
+        '202': { description: 已接受 }
+  /api/v1/sandboxes/{id}/exec:
+    post:
+      tags: [Sandbox]
+      summary: 在工作区执行命令
+      description: 需要 sandboxes:exec；命令与输出受长度和超时限制。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SandboxExecRequest' }
+      responses:
+        '200':
+          description: 执行结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxExecResult' }
+  /api/v1/sandboxes/{id}/stop:
+    post:
+      tags: [Sandbox]
+      summary: 停止 Sandbox
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: 已停止，工作区保留 }
+  /api/v1/sandboxes/{id}/start:
+    post:
+      tags: [Sandbox]
+      summary: 启动已停止的 Sandbox
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: 已启动
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Sandbox' }
+  /api/v1/sandboxes/{id}/executions:
+    get:
+      tags: [Sandbox]
+      summary: 执行记录
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 200 } }
+      responses:
+        '200':
+          description: 执行记录
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/SandboxExecution' } }
+  /api/v1/sandboxes/{id}/events:
+    get:
+      tags: [Sandbox]
+      summary: 生命周期事件
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: 生命周期事件
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/SandboxLifecycleEvent' } }
+  /api/v1/sandboxes/{id}/logs:
+    get:
+      tags: [Sandbox]
+      summary: 单次执行的有界日志摘要
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: execution_id, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 执行日志摘要
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxExecution' }
+  /api/v1/sandboxes/{id}/network-events:
+    get:
+      tags: [Sandbox]
+      summary: 沙箱网络访问事件
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: 网络事件
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/SandboxNetworkEvent' } }
+  /api/v1/sandboxes/{id}/files:
+    get:
+      tags: [Sandbox]
+      summary: 列出 /workspace 文件
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: path, in: query, schema: { type: string, default: /workspace } }
+      responses:
+        '200':
+          description: 文件列表
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/SandboxFile' } }
+  /api/v1/sandboxes/{id}/files/content:
+    get:
+      tags: [Sandbox]
+      summary: 读取工作区文件
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 文件内容，content 为 base64
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxFileContent' }
+    put:
+      tags: [Sandbox]
+      summary: 写入工作区文件
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path, content]
+              properties:
+                path: { type: string }
+                content: { type: string, format: byte }
+      responses:
+        '200':
+          description: 已写入
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxFileContent' }
+  /api/v1/sandbox-workers:
+    get:
+      tags: [Sandbox]
+      summary: Sandbox Worker 节点
+      description: 需要 sandbox_workers:read；不返回证书指纹。
+      responses:
+        '200':
+          description: Worker 列表
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/SandboxWorker' } }
+  /api/v1/sandbox-egress-policies:
+    get:
+      tags: [Sandbox]
+      summary: 沙箱出站策略列表
+      description: 需要 sandboxes:read。仅返回当前组织的策略。
+      responses:
+        '200':
+          description: 策略列表
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/SandboxEgressPolicy' } }
+    post:
+      tags: [Sandbox]
+      summary: 新建沙箱出站策略
+      description: 需要 sandboxes:manage。默认拒绝，规则仅允许域名/IPv4 与端口。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SandboxEgressPolicyInput' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxEgressPolicy' }
+  /api/v1/sandbox-egress-policies/{id}:
+    put:
+      tags: [Sandbox]
+      summary: 更新沙箱出站策略
+      description: 需要 sandboxes:manage；只允许更新当前组织的策略。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SandboxEgressPolicyInput' }
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxEgressPolicy' }
+    delete:
+      tags: [Sandbox]
+      summary: 删除沙箱出站策略
+      description: 需要 sandboxes:manage。已绑定的沙箱保留策略 ID，但 Gateway 因取不到规则而拒绝出站。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: 已删除 }
+
 components:
   securitySchemes:
     sessionCookie:
@@ -5624,6 +6884,14 @@ components:
         Gateway service token from Backend `gateway.token_file`, sent as
         `Authorization: Bearer <token>`. Used only for Bundle download, Provider
         credential retrieval and ingest endpoints.
+    openapiBearer:
+      type: http
+      scheme: bearer
+      description: >-
+        OpenAPI key created in System Management, sent as
+        `Authorization: Bearer axo_<key_id>_<secret>`. The server stores only
+        the SHA-256 of the secret and enforces the key's permission-code
+        scopes. Mutating requests with a key do not send `X-CSRF-Token`.
 
   parameters:
     CursorParam:
@@ -5635,6 +6903,33 @@ components:
       name: limit
       in: query
       schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+    PageParam:
+      name: page
+      in: query
+      description: 1-based page number. Values above `max_page` return 400 `page_out_of_range`.
+      schema: { type: integer, minimum: 1, maximum: 200, default: 1 }
+    PageSizeParam:
+      name: page_size
+      in: query
+      description: Number of sessions per page.
+      schema: { type: integer, enum: [20, 50, 100], default: 20 }
+    AsOfParam:
+      name: as_of
+      in: query
+      description: |
+        Snapshot time returned by the first page. Pass it back unchanged for
+        subsequent pages so new sessions do not shift the page window.
+      schema: { type: string, format: date-time }
+    FromParam:
+      name: from
+      in: query
+      description: Inclusive lower bound for session activity (default now-24h).
+      schema: { type: string, format: date-time }
+    ToParam:
+      name: to
+      in: query
+      description: Inclusive upper bound for session activity (default as_of).
+      schema: { type: string, format: date-time }
     CsrfHeader:
       name: X-CSRF-Token
       in: header
@@ -5646,6 +6941,11 @@ components:
       in: path
       required: true
       schema: { type: string }
+    OpenAPIKeyID:
+      name: keyID
+      in: path
+      required: true
+      schema: { type: string }
     EndpointID:
       name: endpointID
       in: path
@@ -5653,6 +6953,11 @@ components:
       schema: { type: string }
     GroupID:
       name: groupID
+      in: path
+      required: true
+      schema: { type: string }
+    DepartmentID:
+      name: departmentID
       in: path
       required: true
       schema: { type: string }
@@ -5683,6 +6988,11 @@ components:
       schema: { type: string }
     ActionID:
       name: actionID
+      in: path
+      required: true
+      schema: { type: string }
+    RolloutID:
+      name: rolloutID
       in: path
       required: true
       schema: { type: string }
@@ -5790,7 +7100,7 @@ components:
       type: object
       required: [configured]
       properties:
-        configured: { type: boolean, description: 部署是否配置了 sandbox.url（Runner URL 已配置），不代表 Runner 当前可达或可用；false 时不能启用沙箱 }
+        configured: { type: boolean, description: 部署是否配置了 sandbox.manager.url（Sandbox Manager 地址已配置），不代表 Manager 当前可达或可用；false 时不能启用沙箱 }
         queue: { $ref: '#/components/schemas/SandboxQueue' }
         queue_error:
           type: boolean
@@ -5804,7 +7114,7 @@ components:
     SandboxEvidence:
       type: object
       description: >-
-        一次沙箱执行尝试的持久化证据摘要。coverage/evidence 是 Runner 上报的原始 JSON，
+        一次沙箱执行尝试的持久化证据摘要。coverage/evidence 是 Sandbox Worker 上报的原始 JSON，
         由读取方按 harness_product/harness_version 解释；证据不含 Skill 原文。
       required: [run_id, attempt, content_hash, policy_revision, state, activation, created_at]
       properties:
@@ -5814,13 +7124,13 @@ components:
         policy_revision: { type: string, description: 沙箱策略修订（由 eval_revision 派生） }
         state:
           type: string
-          description: Runner 观测状态：completed、not_exercised、timed_out、failed、unsupported
+          description: Sandbox Worker 观测状态：completed、not_exercised、timed_out、failed、unsupported
         activation: { type: string, description: 是否观察到 Skill 激活：activated、not_activated、unknown }
         scenario_id: { type: string }
         scenario_revision: { type: string }
         harness_product: { type: string }
         harness_version: { type: string }
-        image_digest: { type: string, description: Runner 锁定的镜像 digest }
+        image_digest: { type: string, description: Sandbox Worker 锁定的镜像 digest }
         model_profile: { type: string }
         model: { type: string }
         termination_reason: { type: string }
@@ -5901,6 +7211,55 @@ components:
         items:
           type: array
           items: { $ref: '#/components/schemas/ModelProfileReference' }
+        next_cursor: { type: [string, 'null'] }
+
+    ModelProfileUsage:
+      type: object
+      required: [scope]
+      properties:
+        scope:
+          type: string
+          enum:
+            - runtime_judgment
+            - session_memory_summary
+            - detection_embedding
+            - detection_embedding_product
+            - assessment_auto
+        product:
+          type: string
+          description: 仅 detection_embedding_product 时给出产品代号
+
+    ModelProfileUsageList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ModelProfileUsage' }
+        next_cursor: { type: [string, 'null'] }
+
+    ModelTestRecord:
+      type: object
+      required: [profile_id, status, latency_ms, input_tokens, output_tokens, fingerprint, tested_at, stale]
+      properties:
+        profile_id: { type: string }
+        status: { type: string, enum: [passed, failed] }
+        latency_ms: { type: integer, minimum: 0 }
+        input_tokens: { type: integer, minimum: 0 }
+        output_tokens: { type: integer, minimum: 0 }
+        error_code: { type: string }
+        error_message: { type: string, description: 面向控制台的失败说明，不含凭据或上游响应正文 }
+        fingerprint: { type: string, description: 记录时的请求形态指纹 }
+        tested_at: { type: string, format: date-time }
+        stale: { type: boolean, description: 当前模型配置与记录指纹不一致时为 true }
+
+    ModelTestRecordList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ModelTestRecord' }
         next_cursor: { type: [string, 'null'] }
 
     UserReference:
@@ -5986,6 +7345,10 @@ components:
               protocol: { type: string, enum: [openai_compatible, anthropic] }
               base_url: { type: string, format: uri }
               credential_configured: { type: boolean }
+              credential_updated_at:
+                type: string
+                format: date-time
+                description: Secret 文件修改时间；仅元数据，凭据值不可读取
         profiles:
           type: array
           items:
@@ -6082,7 +7445,7 @@ components:
         display_name: { type: string }
         role:
           type: string
-          enum: [platform_admin, security_admin, security_analyst, endpoint_admin, viewer]
+          description: Organization role code (built-in or custom).
         disabled: { type: boolean }
         must_change_password: { type: boolean }
         last_login_at: { type: string, format: date-time }
@@ -6096,7 +7459,7 @@ components:
         display_name: { type: string }
         role:
           type: string
-          enum: [platform_admin, security_admin, security_analyst, endpoint_admin, viewer]
+          description: Organization role code (built-in or custom).
 
     UserCreateResponse:
       type: object
@@ -6114,7 +7477,7 @@ components:
         display_name: { type: string }
         role:
           type: string
-          enum: [platform_admin, security_admin, security_analyst, endpoint_admin, viewer]
+          description: Organization role code (built-in or custom).
         disabled: { type: boolean }
 
     UserList:
@@ -6125,17 +7488,61 @@ components:
           type: array
           items: { $ref: '#/components/schemas/User' }
         next_cursor: { type: [string, 'null'] }
+        total:
+          type: integer
+          description: Filtered match count in page mode.
+        page:
+          type: integer
+          description: 1-based page number in page mode.
+        page_size:
+          type: integer
+          description: Page size in page mode.
+        summary:
+          type: object
+          description: Organization-wide counts, unaffected by filters.
+          properties:
+            total: { type: integer }
+            enabled: { type: integer }
+            pending_password: { type: integer }
 
     Role:
       type: object
-      required: [name, permissions]
+      required: [id, name, display_name, is_builtin, user_count, permissions]
+      properties:
+        id: { type: string }
+        name:
+          type: string
+          description: Immutable role code; built-in roles use fixed names.
+        display_name: { type: string }
+        is_builtin:
+          type: boolean
+          description: Built-in roles are seeded from code and cannot be modified or deleted.
+        user_count: { type: integer }
+        permissions:
+          type: array
+          items: { type: string }
+
+    RoleCreate:
+      type: object
+      required: [name, display_name, permissions]
       properties:
         name:
           type: string
-          enum: [platform_admin, security_admin, security_analyst, endpoint_admin, viewer]
-        display_name: { type: string }
+          pattern: '^[a-z][a-z0-9_]{1,63}$'
+          description: Immutable role code, unique within the organization.
+        display_name: { type: string, maxLength: 64 }
         permissions:
           type: array
+          minItems: 1
+          items: { type: string }
+
+    RolePatch:
+      type: object
+      properties:
+        display_name: { type: string, maxLength: 64 }
+        permissions:
+          type: array
+          minItems: 1
           items: { type: string }
 
     RoleList:
@@ -6146,6 +7553,94 @@ components:
           type: array
           items: { $ref: '#/components/schemas/Role' }
         next_cursor: { type: [string, 'null'] }
+        available_permissions:
+          type: array
+          description: Every registered permission code; grant is still limited to the caller's own permissions.
+          items: { type: string }
+
+    # ------------------------------------------------------------- openapi-keys
+    OpenAPIKey:
+      type: object
+      required: [id, name, key_id, prefix, scopes, disabled, created_at, updated_at]
+      properties:
+        id: { type: string, description: 控制台内部标识，用于修改和删除 }
+        name: { type: string, maxLength: 100 }
+        description: { type: string, maxLength: 500 }
+        key_id: { type: string, description: 密钥标识部分（16 位十六进制），可用于审计检索 }
+        prefix:
+          type: string
+          readOnly: true
+          description: 展示用前缀 `axo_<key_id>_`；secret 永不在列表返回
+        scopes:
+          type: array
+          description: 该密钥可调用的 permission code 集合；请求必须命中其中一个
+          items: { type: string }
+          uniqueItems: true
+        disabled: { type: boolean }
+        expires_at: { type: [string, 'null'], format: date-time }
+        last_used_at: { type: [string, 'null'], format: date-time }
+        created_by_id: { type: string }
+        created_by_name: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    OpenAPIKeyList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/OpenAPIKey' }
+        next_cursor: { type: [string, 'null'] }
+
+    OpenAPIKeyCreate:
+      type: object
+      required: [name, scopes]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        description: { type: string, maxLength: 500 }
+        scopes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          description: >-
+            必须是已注册的 permission code，且不能超出调用者自身权限；
+            未知或越权 scope 返回 400 `invalid_scope`。
+          items: { type: string }
+        expires_at:
+          type: [string, 'null']
+          format: date-time
+          description: 省略或 null 表示永不过期；必须是未来时间。
+
+    OpenAPIKeyCreateResponse:
+      type: object
+      required: [key, secret]
+      properties:
+        key: { $ref: '#/components/schemas/OpenAPIKey' }
+        secret:
+          type: string
+          writeOnly: true
+          description: >-
+            完整密钥 `axo_<key_id>_<secret>`，只在此响应中出现一次；
+            服务端仅保存 secret 的 SHA-256。
+
+    OpenAPIKeyPatch:
+      type: object
+      description: >-
+        省略字段保持不变；`expires_at: null` 显式清除过期时间。
+        禁用状态通过 `disabled` 切换，删除使用 DELETE。
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        description: { type: string, maxLength: 500 }
+        scopes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { type: string }
+        disabled: { type: boolean }
+        expires_at:
+          type: [string, 'null']
+          format: date-time
 
     # --------------------------------------------------------------- endpoints
     OS:
@@ -6204,14 +7699,41 @@ components:
         status: { $ref: '#/components/schemas/EndpointStatus' }
         installation_id: { type: string }
         agent_version: { type: string }
+        target_agent_version:
+          type: string
+          description: 当前非终态升级计划的目标版本；无进行中计划或计划已结束时为空串。不是运行时推断值。
         policy_version: { type: string }
         last_heartbeat_at: { type: string, format: date-time }
         last_seen_at: { type: string, format: date-time }
         spool_depth: { type: integer }
-        capabilities:
-          type: array
-          items: { $ref: '#/components/schemas/Capability' }
+        department:
+          type: [object, 'null']
+          description: 部门归属；未归属时为 null。group_id 与 department.id 相同。
+          properties:
+            id: { type: string }
+            name: { type: string }
+            path:
+              type: array
+              items: { $ref: '#/components/schemas/DepartmentPathNode' }
+        owner:
+          type: [object, 'null']
+          description: 终端上登记的用户名（员工姓名）与可选账号/工号；未登记时为 null。
+          properties:
+            name: { type: string }
+            account: { type: string }
         created_at: { type: string, format: date-time }
+
+    EndpointDetail:
+      description: >-
+        Full endpoint record returned by detail endpoints. List rows use the
+        leaner Endpoint schema and omit capabilities by default.
+      allOf:
+        - $ref: '#/components/schemas/Endpoint'
+        - type: object
+          properties:
+            capabilities:
+              type: array
+              items: { $ref: '#/components/schemas/Capability' }
 
     EndpointList:
       type: object
@@ -6254,11 +7776,15 @@ components:
       properties:
         agent_product: { type: string }
         scope_key: { type: string }
-        kind: { type: string, enum: [home, project] }
+        kind: { type: string, enum: [home, project, activity, install, mcp_tool] }
         path: { type: string }
         complete: { type: boolean }
         asset_count: { type: integer }
         reason: { type: string }
+        outcome:
+          type: string
+          enum: [complete, partial, unsupported, not_applicable]
+          description: 缺失表示旧 Agent/旧数据，消费方按 complete 解释
         observed_at: { type: string, format: date-time }
 
     EndpointInventorySummary:
@@ -6359,6 +7885,149 @@ components:
           items: { $ref: '#/components/schemas/EndpointGroup' }
         next_cursor: { type: [string, 'null'] }
 
+    DepartmentPathNode:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+
+    Department:
+      type: object
+      required: [id, parent_id, name, labels, path, direct_endpoint_count, total_endpoint_count, created_at, updated_at]
+      properties:
+        id: { type: string }
+        parent_id: { type: [string, 'null'] }
+        name: { type: string }
+        labels:
+          type: object
+          additionalProperties: { type: string }
+        path:
+          type: array
+          items: { $ref: '#/components/schemas/DepartmentPathNode' }
+        direct_endpoint_count:
+          type: integer
+          description: Endpoints directly assigned to this node.
+        total_endpoint_count:
+          type: integer
+          description: Endpoints assigned to this node and all descendants.
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    DepartmentList:
+      type: object
+      required: [items, unassigned_endpoint_count]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Department' }
+        unassigned_endpoint_count:
+          type: integer
+          description: Endpoints in the organization with no department.
+
+    DepartmentCreate:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64 }
+        parent_id:
+          type: [string, 'null']
+          description: null creates a root department.
+        labels:
+          type: object
+          additionalProperties: { type: string }
+
+    DepartmentUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64 }
+        parent_id:
+          type: [string, 'null']
+          description: null moves the department to the root.
+        labels:
+          type: object
+          additionalProperties: { type: string }
+
+    DepartmentDeleteRequest:
+      type: object
+      properties:
+        strategy:
+          type: string
+          enum: [reassign_parent, unassign]
+          description: Required when the department still has directly assigned endpoints.
+
+    EndpointOwner:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        account: { type: string }
+
+    EndpointUpdate:
+      type: object
+      minProperties: 1
+      description: |
+        At least one field is required. department_id null unassigns; owner_name
+        "" clears the owner (owner_account must then be empty).
+      properties:
+        department_id: { type: [string, 'null'] }
+        owner_name: { type: string, maxLength: 64 }
+        owner_account: { type: string, maxLength: 64 }
+
+    EndpointDeleteRequest:
+      type: object
+      description: Optional reason, recorded in the endpoint.delete audit record.
+      properties:
+        reason: { type: string, maxLength: 200 }
+
+    DepartmentAssignmentRequest:
+      type: object
+      required: [endpoint_ids, department_id]
+      properties:
+        endpoint_ids:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items: { type: string }
+        department_id:
+          type: [string, 'null']
+          description: null unassigns the listed endpoints.
+
+    OwnerAssignmentRequest:
+      type: object
+      required: [endpoint_ids, owner_name]
+      properties:
+        endpoint_ids:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items: { type: string }
+        owner_name:
+          type: string
+          maxLength: 64
+          description: Empty string clears the owner; owner_account must then be empty.
+        owner_account:
+          type: string
+          maxLength: 64
+
+    AssignmentFailure:
+      type: object
+      required: [endpoint_id, code, message]
+      properties:
+        endpoint_id: { type: string }
+        code: { type: string }
+        message: { type: string }
+
+    AssignmentResult:
+      type: object
+      required: [updated, failed]
+      properties:
+        updated: { type: integer }
+        failed:
+          type: array
+          items: { $ref: '#/components/schemas/AssignmentFailure' }
+
     UpgradeJobRequest:
       type: object
       required: [release_version]
@@ -6429,6 +8098,20 @@ components:
         os: { $ref: '#/components/schemas/OS' }
         device_group_id: { type: [string, 'null'] }
 
+    InstallSettingsResponse:
+      type: object
+      required: [key, prefix, name, created_at]
+      properties:
+        key:
+          type: string
+          description: 完整安装密钥；仅返回给有 endpoints:enroll 的调用方。
+        prefix:
+          type: string
+          description: 可展示的密钥前缀。
+        name: { type: string }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time }
+
     EnrollmentRequest:
       type: object
       description: >-
@@ -6440,6 +8123,12 @@ components:
         architecture: { $ref: '#/components/schemas/Arch' }
         agent_version: { type: string }
         hostname: { type: string }
+        installation_id:
+          type: string
+          maxLength: 128
+          description: >-
+            设备本地持久化的稳定身份；重装时沿用，服务端据此复用 endpoint，
+            不会新增设备记录。省略时由服务端生成。
 
     EnrollmentResponse:
       type: object
@@ -6480,6 +8169,343 @@ components:
           items: { $ref: '#/components/schemas/AgentRelease' }
         next_cursor: { type: [string, 'null'] }
 
+    AgentReleasePublishResult:
+      type: object
+      required: [published]
+      properties:
+        published:
+          type: array
+          items:
+            type: object
+            required: [version, os, arch]
+            properties:
+              version: { type: string }
+              os: { $ref: '#/components/schemas/OS' }
+              arch: { $ref: '#/components/schemas/Arch' }
+
+    # --------------------------------------------------------- agent rollouts
+    AgentRolloutStatus:
+      type: string
+      enum: [active, paused, completed, aborted, rolled_back]
+
+    AgentRolloutWaveStatus:
+      type: string
+      enum: [pending, active, paused, completed, failed]
+
+    AgentRolloutTargetStatus:
+      type: string
+      description: >-
+        target 状态机。verified 只能由心跳上报版本匹配计划目标版本产生；
+        Agent 结果只能推进到 restarted/failed/rolled_back。
+      enum: [pending, offered, acknowledged, downloading, applying, restarted, verified, failed, rolled_back, skipped]
+
+    AgentRolloutScope:
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [group, labels, percent, endpoints]
+          description: >-
+            创建时快照的范围类型。创建请求只接受 group/labels/percent；
+            endpoints 是计划级回滚内部生成的响应类型，创建 API 显式拒绝。
+        group_ids:
+          type: array
+          minItems: 1
+          items: { type: string }
+        match:
+          type: object
+          additionalProperties: { type: string }
+          description: >-
+            labels 范围要求的设备组标签键值；端点所属组的 labels 必须包含
+            全部键值（1-10 对，键值均不超过 64 字符）。
+        percent:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: >-
+            percent 范围的选择比例；按 target_version + endpoint_id 的稳定
+            SHA-256 哈希选桶，同一版本与端点始终落在同一桶。
+        endpoint_ids:
+          type: array
+          items: { type: string }
+          description: 仅回滚计划响应携带的创建时端点快照。
+
+    AgentRolloutCreateScope:
+      description: >-
+        创建请求的范围。三种类型互斥，创建后不可修改；已在目标版本的端点
+        从快照中排除。
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [type, group_ids]
+          properties:
+            type: { type: string, const: group }
+            group_ids:
+              type: array
+              minItems: 1
+              items: { type: string }
+          example:
+            type: group
+            group_ids: ['00000000-0000-4000-8000-0000000000aa']
+        - type: object
+          additionalProperties: false
+          required: [type, match]
+          properties:
+            type: { type: string, const: labels }
+            match:
+              type: object
+              minProperties: 1
+              maxProperties: 10
+              propertyNames: { minLength: 1, maxLength: 64 }
+              additionalProperties:
+                type: string
+                minLength: 1
+                maxLength: 64
+              description: 设备组 labels 必须包含全部键值才入选。
+          example:
+            type: labels
+            match: { env: prod, region: us-east }
+        - type: object
+          additionalProperties: false
+          required: [type, percent]
+          properties:
+            type: { type: string, const: percent }
+            percent:
+              type: integer
+              minimum: 1
+              maximum: 100
+          example:
+            type: percent
+            percent: 10
+
+    AgentRolloutWaveSpec:
+      type: object
+      required: [percent]
+      properties:
+        percent:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 100
+          description: 该波占快照端点的百分比；所有波总和不得超过 100。
+
+    AgentRollout:
+      type: object
+      required: [id, target_version, status, scope, failure_threshold, auto_advance, rollback, created_at]
+      properties:
+        id: { type: string }
+        target_version: { type: string }
+        rollback_version: { type: string }
+        status: { $ref: '#/components/schemas/AgentRolloutStatus' }
+        scope: { $ref: '#/components/schemas/AgentRolloutScope' }
+        failure_threshold: { type: number, minimum: 0, maximum: 1 }
+        auto_advance: { type: boolean }
+        window_start: { type: [string, 'null'], format: date-time }
+        window_end: { type: [string, 'null'], format: date-time }
+        pause_reason: { type: string }
+        created_by: { type: string }
+        created_at: { type: string, format: date-time }
+        started_at: { type: [string, 'null'], format: date-time }
+        completed_at: { type: [string, 'null'], format: date-time }
+        rollback:
+          type: boolean
+          description: >-
+            反向计划标记。rollback=true 的 offer 以 rollback=true 下发，
+            Agent 的降级策略才允许目标版本低于当前版本。
+        parent_rollout_id:
+          type: string
+          description: 生成该反向计划的源计划 ID；普通计划省略。
+
+    AgentRolloutListItem:
+      description: >-
+        列表项。在 AgentRollout 基础上返回进度、批次与设备组名称，
+        控制台无需再逐行读取详情。
+      allOf:
+        - $ref: '#/components/schemas/AgentRollout'
+        - type: object
+          required: [target_counts, waves]
+          properties:
+            target_counts:
+              type: object
+              additionalProperties: { type: integer }
+              description: 按 target 状态汇总的计数，来自创建时的目标终端快照。
+            waves:
+              type: array
+              items: { $ref: '#/components/schemas/AgentRolloutWave' }
+              description: 批次列表；每批携带 target_count/verified_count/failed_count。
+            group_names:
+              type: array
+              items: { type: string }
+              description: 范围中仍存在的设备组名称，按 scope.group_ids 顺序；非组范围为空。
+
+    AgentRolloutWave:
+      type: object
+      required: [id, rollout_id, seq, percent, status, target_count, verified_count, failed_count]
+      properties:
+        id: { type: string }
+        rollout_id: { type: string }
+        seq: { type: integer, minimum: 1 }
+        percent: { type: number }
+        status: { $ref: '#/components/schemas/AgentRolloutWaveStatus' }
+        started_at: { type: [string, 'null'], format: date-time }
+        completed_at: { type: [string, 'null'], format: date-time }
+        target_count:
+          type: integer
+          description: 该批实际 target 数，由服务端按完整 target 集合统计。
+        verified_count:
+          type: integer
+          description: 该批 state=verified 的 target 数；只有 Agent 确认回执计入。
+        failed_count:
+          type: integer
+          description: 该批 state=failed 的 target 数。
+
+    AgentRolloutTarget:
+      type: object
+      required: [id, rollout_id, wave_id, endpoint_id, os, arch, from_version, status, updated_at]
+      properties:
+        id: { type: string }
+        rollout_id: { type: string }
+        wave_id: { type: string }
+        endpoint_id: { type: string }
+        hostname:
+          type: string
+          description: 端点主机名；由服务端随 target 返回，缺少时省略。
+        os: { $ref: '#/components/schemas/OS' }
+        arch: { $ref: '#/components/schemas/Arch' }
+        from_version: { type: string }
+        status: { $ref: '#/components/schemas/AgentRolloutTargetStatus' }
+        stage: { type: string }
+        error_code: { type: string }
+        error_detail: { type: string }
+        action_id: { type: string }
+        offered_at: { type: [string, 'null'], format: date-time }
+        restarted_at: { type: [string, 'null'], format: date-time }
+        verified_at: { type: [string, 'null'], format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    AgentRolloutTargetList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AgentRolloutTarget' }
+        next_cursor: { type: [string, 'null'] }
+
+    AgentRolloutDetail:
+      type: object
+      required: [rollout, waves, target_counts]
+      properties:
+        rollout: { $ref: '#/components/schemas/AgentRollout' }
+        waves:
+          type: array
+          items: { $ref: '#/components/schemas/AgentRolloutWave' }
+        target_counts:
+          type: object
+          additionalProperties: { type: integer }
+          description: 按 target 状态汇总的计数（pending/offered/.../skipped）。
+
+    AgentRolloutCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [target_version, scope, waves, failure_threshold]
+      properties:
+        target_version: { type: string }
+        scope: { $ref: '#/components/schemas/AgentRolloutCreateScope' }
+        waves:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items: { $ref: '#/components/schemas/AgentRolloutWaveSpec' }
+        failure_threshold: { type: number, minimum: 0, maximum: 1 }
+        auto_advance: { type: boolean, default: false }
+        window_start: { type: string, format: date-time }
+        window_end: { type: string, format: date-time }
+        rollback_version: { type: string }
+        dry_run:
+          type: boolean
+          default: false
+          description: true 时只返回预检统计与波次，不创建计划。
+
+    AgentRolloutPreflightIssue:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: >-
+            稳定预检错误码（artifact_missing/below_min_source_version/
+            already_on_version/no_selected_endpoints/conflicting_rollout/
+            release_index_invalid/rollback_version_missing），前端不得改写。
+        message: { type: string }
+        endpoint_ids:
+          type: array
+          items: { type: string }
+          description: 仅端点级问题携带；计划级问题省略。
+
+    AgentRolloutPreview:
+      type: object
+      required: [total, by_os, by_arch, by_version, waves, excluded_already_on_version]
+      properties:
+        total: { type: integer }
+        by_os:
+          type: object
+          additionalProperties: { type: integer }
+        by_arch:
+          type: object
+          additionalProperties: { type: integer }
+        by_version:
+          type: object
+          additionalProperties: { type: integer }
+        waves:
+          type: array
+          items:
+            type: object
+            required: [seq, endpoints]
+            properties:
+              seq: { type: integer }
+              endpoints: { type: integer }
+        excluded_already_on_version:
+          type: integer
+          minimum: 0
+          description: >-
+            范围内因当前版本已不低于目标版本而被排除的端点数（所有 scope
+            都统计，回滚计划为 0）；dry-run 与正式创建使用同一快照口径。
+
+    AgentRolloutPreviewResponse:
+      type: object
+      required: [ok, issues, preview]
+      properties:
+        ok:
+          type: boolean
+          description: true 表示没有预检问题。
+        issues:
+          type: array
+          items: { $ref: '#/components/schemas/AgentRolloutPreflightIssue' }
+        preview: { $ref: '#/components/schemas/AgentRolloutPreview' }
+
+    AgentRolloutCreateResponse:
+      type: object
+      required: [ok, issues, preview, rollout]
+      properties:
+        ok: { type: boolean, const: true }
+        issues:
+          type: array
+          maxItems: 0
+          items: { $ref: '#/components/schemas/AgentRolloutPreflightIssue' }
+          description: 正式创建只在预检通过后发生，因此恒为空数组。
+        preview: { type: 'null' }
+        rollout: { $ref: '#/components/schemas/AgentRollout' }
+
+    AgentRolloutActionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          maxLength: 2000
+          description: pause/abort/rollback 必填，只进入审计与返回消息。
+
     # ------------------------------------------------------------------ assets
     AssetType:
       type: string
@@ -6500,9 +8526,26 @@ components:
         agent_product:
           type: string
           description: AI product that first owned the asset; empty when unknown. Filter with the agent_product query parameter to search by observation.
+        description:
+          type: string
+          description: >-
+            Latest non-empty purpose description reported on the asset's
+            observations (for Skills, the SKILL.md front matter description).
+            Empty when no observation collected one; clients must not infer a
+            purpose from the name.
         observed: { type: boolean }
         approved: { type: boolean }
         owner_id: { type: [string, 'null'] }
+        observation_endpoint_count:
+          type: integer
+          description: >-
+            Distinct endpoints currently observing the asset (state=observed).
+            This is an observation count, not a usage count, and does not sum
+            observation rows across scopes on one endpoint.
+        last_observed_at:
+          type: [string, 'null']
+          format: date-time
+          description: Most recent observation time across all endpoints; null when never observed.
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
 
@@ -6766,10 +8809,10 @@ components:
       type: object
       required: [config, dns, ip_rules, proxy, fail_mode]
       properties:
-        config: { type: string, enum: [enforce, observe, off] }
-        dns: { type: string, enum: [enforce, observe, off] }
-        ip_rules: { type: string, enum: [enforce, observe, off] }
-        proxy: { type: string, enum: [enforce, observe, off] }
+        config: { type: string, enum: [enforce, off] }
+        dns: { type: string, enum: [enforce, off] }
+        ip_rules: { type: string, enum: [enforce, off] }
+        proxy: { type: string, enum: [enforce, off] }
         fail_mode:
           type: string
           enum: [hold, revert]
@@ -6786,21 +8829,84 @@ components:
           type: array
           items: { $ref: '#/components/schemas/EgressPolicyRule' }
         enforcement: { $ref: '#/components/schemas/EgressEnforcement' }
+        notice: { $ref: '#/components/schemas/EgressNotice' }
+
+    EgressNotice:
+      type: object
+      properties:
+        blocked:
+          type: string
+          maxLength: 300
+          description: >-
+            Endpoint-side message shown when a request is blocked. Supports the
+            placeholders {address}, {host}, {port} and {rule}; empty uses the
+            built-in text. No line breaks or control characters.
 
     EgressPolicyConfig:
       type: object
-      required: [policy_name, revision, status, mode, policy, yaml]
+      required: [policy_name, revision, published_revision, status, mode, policy, yaml]
       properties:
         policy_id: { type: string }
         policy_name: { type: string }
-        revision: { type: integer }
+        revision:
+          type: integer
+          description: Latest organization revision; may be an unpublished draft.
         hash: { type: string }
         status: { type: string }
         mode: { type: string, enum: [observe, block] }
+        published_revision:
+          type: integer
+          description: >-
+            Revision agents currently receive. 0 means this policy has never
+            been published.
+        published:
+          $ref: '#/components/schemas/EgressPublishedPolicy'
+        delivery_readiness:
+          $ref: '#/components/schemas/EgressDeliveryReadiness'
         policy: { $ref: '#/components/schemas/EgressPolicy' }
         yaml:
           type: string
           description: Canonical document the console edits.
+
+    EgressDeliveryReadiness:
+      type: object
+      required: [total, supported, pending_review, unsupported]
+      description: >-
+        Live endpoints (revoked endpoints excluded) grouped by whether their
+        reported `policy:egress:v1` capability lets the delivery layer include
+        the egress section. Only `supported` endpoints receive the section;
+        every other state is withheld, so publishing can succeed without any
+        terminal receiving the rules.
+      properties:
+        total: { type: integer }
+        supported: { type: integer }
+        pending_review:
+          type: integer
+          description: >-
+            Reported states that are not yet verified (unknown, pending_review,
+            planned) plus endpoints that never reported the capability.
+        unsupported: { type: integer }
+
+    EgressPublishedPolicy:
+      type: object
+      required: [revision, hash, status, mode, published_at, policy, yaml]
+      description: >-
+        The policy document behind published_revision. Omitted when the policy
+        has never been published. The console diffs and labels publish changes
+        against this document.
+      properties:
+        revision: { type: integer }
+        hash: { type: string }
+        status:
+          type: string
+          enum: [observe_published, block_published]
+        mode: { type: string, enum: [observe, block] }
+        published_at:
+          type: string
+          format: date-time
+          description: When this revision was published; terminal evidence older than this predates the current revision.
+        policy: { $ref: '#/components/schemas/EgressPolicy' }
+        yaml: { type: string }
 
     EgressPolicySaveRequest:
       type: object
@@ -6980,6 +9086,113 @@ components:
           items: { type: string }
         observed_state: { type: string }
         observed_at: { type: string, format: date-time }
+
+    ModelAddressEvidence:
+      type: object
+      required:
+        - host
+        - port
+        - page
+        - limit
+        - endpoint_count
+        - row_count
+        - delivery
+        - execution
+        - policy_versions
+        - items
+      properties:
+        host: { type: string }
+        port: { type: integer }
+        page: { type: integer }
+        limit: { type: integer }
+        endpoint_count:
+          type: integer
+          description: >-
+            Distinct terminals behind the authority across every page, not the
+            number of items in this response.
+        row_count:
+          type: integer
+          description: >-
+            Raw egress rows before per-terminal deduplication; one terminal
+            can contribute several URL paths.
+        delivery:
+          $ref: '#/components/schemas/ModelEgressDeliveryCounts'
+        execution:
+          $ref: '#/components/schemas/ModelEgressExecutionCounts'
+        policy_versions:
+          type: array
+          items: { $ref: '#/components/schemas/ModelEgressVersionCount' }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ModelAddressEndpointEvidence' }
+
+    ModelEgressDeliveryCounts:
+      type: object
+      required: [delivered, withheld, not_applicable, unknown]
+      description: Distinct-terminal counts by agent-reported delivery state.
+      properties:
+        delivered: { type: integer }
+        withheld: { type: integer }
+        not_applicable: { type: integer }
+        unknown: { type: integer }
+
+    ModelEgressExecutionCounts:
+      type: object
+      required: [blocked, unenforced, observe, allowed, no_evidence]
+      description: >-
+        Distinct-terminal counts of observed execution evidence. no_evidence
+        includes withheld terminals; it is not a security verdict.
+      properties:
+        blocked: { type: integer }
+        unenforced: { type: integer }
+        observe: { type: integer }
+        allowed: { type: integer }
+        no_evidence: { type: integer }
+
+    ModelEgressVersionCount:
+      type: object
+      required: [version, count]
+      properties:
+        version: { type: string }
+        count: { type: integer }
+
+    ModelAddressEndpointEvidence:
+      allOf:
+        - $ref: '#/components/schemas/ModelEgressState'
+        - type: object
+          properties:
+            endpoint_hostname:
+              type: string
+              description: Empty when the endpoint no longer exists in inventory.
+            endpoint_os: { type: string }
+            endpoint_status:
+              type: string
+              enum:
+                - registered
+                - online
+                - offline
+                - degraded
+                - upgrade_pending
+                - upgrading
+                - upgrade_failed
+                - rollback
+                - revoked
+                - uninstalling
+            installation_id: { type: string }
+            agent_version: { type: string }
+            last_seen_at: { type: string, format: date-time }
+            endpoint_policy_version:
+              type: string
+              description: >-
+                Policy bundle version the endpoint last acknowledged. Bundles
+                built without the egress section carry no `-eg-` segment.
+            egress_capability_state:
+              type: string
+              description: >-
+                Endpoint-reported `policy:egress:v1` state. Empty when the
+                endpoint never reported it. The delivery layer withholds egress
+                in every state except `supported`.
+            egress_capability_reason: { type: string }
 
     EndpointAddressClass:
       type: string
@@ -7423,6 +9636,89 @@ components:
           type: array
           items: { $ref: '#/components/schemas/Session' }
         next_cursor: { type: [string, 'null'] }
+
+    SessionPageItem:
+      allOf:
+        - $ref: '#/components/schemas/Session'
+        - type: object
+          properties:
+            hostname: { type: string }
+            risk_count: { type: integer, minimum: 0 }
+            blocked_count: { type: integer, minimum: 0 }
+            coverage_gap_count: { type: integer, minimum: 0 }
+            profile_id: { type: string }
+            fidelity: { type: string, enum: [L1, L2, L3] }
+            trust: { type: string, enum: [trusted, untrusted, unknown, not-required] }
+
+    SessionPage:
+      type: object
+      required: [items, page, page_size, max_page, as_of, count_precision, truncated, has_newer, query_id, server_time, range]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/SessionPageItem' }
+        page: { type: integer, minimum: 1 }
+        page_size: { type: integer, enum: [20, 50, 100] }
+        approx_total: { type: integer, minimum: 0 }
+        page_count:
+          type: integer
+          minimum: 1
+          description: Capped at `max_page`; `approx_total` carries the full count.
+        max_page: { type: integer, minimum: 1, default: 200 }
+        truncated: { type: boolean }
+        count_precision: { type: string, enum: [approx, exact] }
+        as_of: { type: string, format: date-time }
+        has_newer: { type: boolean }
+        query_id: { type: string }
+        server_time: { type: string, format: date-time }
+        range:
+          type: object
+          properties:
+            from: { type: string, format: date-time }
+            to: { type: string, format: date-time }
+        retention:
+          type: object
+          properties:
+            from: { type: string, format: date-time }
+            to: { type: string, format: date-time }
+
+    SessionSummary:
+      type: object
+      required: [approx_total, approx_active, approx_ended, approx_risky, approx_coverage_gaps, online_endpoints, total_endpoints, as_of, count_precision, endpoint_counts]
+      properties:
+        approx_total: { type: integer, minimum: 0 }
+        approx_active: { type: integer, minimum: 0 }
+        approx_ended: { type: integer, minimum: 0 }
+        approx_risky: { type: integer, minimum: 0 }
+        approx_coverage_gaps: { type: integer, minimum: 0 }
+        online_endpoints: { type: integer, minimum: 0 }
+        total_endpoints: { type: integer, minimum: 0 }
+        as_of: { type: string, format: date-time }
+        count_precision: { type: string, enum: [approx, exact] }
+        query_id: { type: string }
+        endpoint_counts:
+          type: array
+          description: Per-endpoint groups of the same filtered snapshot.
+          items: { $ref: '#/components/schemas/SessionEndpointCount' }
+
+    SessionEndpointCount:
+      type: object
+      required: [endpoint_id, approx_total, approx_active, approx_ended, approx_risky, approx_coverage_gaps]
+      properties:
+        endpoint_id: { type: string }
+        approx_total: { type: integer, minimum: 0 }
+        approx_active: { type: integer, minimum: 0 }
+        approx_ended: { type: integer, minimum: 0 }
+        approx_risky: { type: integer, minimum: 0 }
+        approx_coverage_gaps: { type: integer, minimum: 0 }
+
+    NewSessionCount:
+      type: object
+      required: [count, since, latest_as_of]
+      properties:
+        count: { type: integer, minimum: 0 }
+        since: { type: string, format: date-time }
+        latest_as_of: { type: string, format: date-time }
 
     AlertStatus:
       type: string
@@ -8715,6 +11011,28 @@ components:
             Whether the Agent uploads a truncated (max 512 bytes) plaintext
             sample for matched sensitive fields. Stored in the policy YAML;
             save and publish for the change to reach the endpoint.
+        published:
+          type: object
+          description: |
+            Latest published `sensitive_data` revision: the configuration the
+            Agent bundle and AI Gateway actually use. The top-level fields are
+            the current (possibly unpublished) draft revision. Omitted when no
+            revision has been published or the published revision cannot be
+            parsed by the current server.
+          required: [revision, mode, status, detectors, rules, capture_original]
+          properties:
+            revision: { type: integer }
+            mode: { $ref: '#/components/schemas/PolicyMode' }
+            status:
+              type: string
+              enum: [observe_published, block_published]
+            detectors:
+              type: array
+              items: { $ref: '#/components/schemas/DlpDetector' }
+            rules:
+              type: array
+              items: { $ref: '#/components/schemas/DlpRule' }
+            capture_original: { type: boolean }
 
     SensitiveProtectionSaveRequest:
       type: object
@@ -8817,6 +11135,12 @@ components:
         profile_id:
           type: string
           description: Model profile used for runtime judgment. Empty selects the platform default profile.
+        sync_profile_id:
+          type: string
+          description: |
+            Model profile used by the synchronous semantic pass. Empty reuses
+            profile_id. A dedicated profile can cap output tokens and isolate
+            synchronous concurrency from asynchronous deep analysis.
         data_policy:
           type: string
           enum: [metadata_only, redacted_excerpt]
@@ -8874,12 +11198,17 @@ components:
 
     SensitiveEvent:
       type: object
-      required: [event_id, endpoint_id, hostname, agent_product, session_id, native_event_name, categories, detections, excerpts, scrubbed, applied, observed_at]
+      required: [event_id, endpoint_id, hostname, agent_product, user_id, session_id, native_event_name, categories, detections, excerpts, scrubbed, applied, observed_at]
       properties:
         event_id: { type: string }
         endpoint_id: { type: string }
         hostname: { type: string }
         agent_product: { type: string }
+        user_id:
+          type: string
+          description: >
+            OS user ID recorded on the attributed session. Empty when the event
+            has no session or the session did not report a user.
         session_id: { type: string }
         native_event_name: { type: string }
         categories:
@@ -8889,8 +11218,9 @@ components:
           type: array
           description: >
             Field-level hits. List responses never include values; only the
-            scrubbed field path and count. Captured plaintext samples are
-            available exclusively through the permission-gated reveal endpoint.
+            scrubbed field path, count and (when reported) match offsets.
+            Captured plaintext samples are available exclusively through the
+            permission-gated reveal endpoint.
           items:
             type: object
             required: [category, field, count]
@@ -8898,6 +11228,18 @@ components:
               category: { type: string }
               field: { type: string }
               count: { type: integer }
+              spans:
+                type: array
+                description: >
+                  Zero-based rune offsets in the field text before endpoint
+                  redaction; end is exclusive. Capped at 20 per detection.
+                  Omitted by agents that cannot report offsets.
+                items:
+                  type: object
+                  required: [start, end]
+                  properties:
+                    start: { type: integer, minimum: 0 }
+                    end: { type: integer, minimum: 0 }
         excerpts:
           type: array
           description: Scrubbed context around the first redaction placeholders.
@@ -8937,6 +11279,58 @@ components:
           description: Truncated plaintext sample captured at the endpoint.
         truncated: { type: boolean }
 
+    SensitiveFacet:
+      type: object
+      required: [value, count]
+      properties:
+        value: { type: string }
+        count: { type: integer }
+
+    SensitiveEndpointGroup:
+      type: object
+      required: [endpoint_id, hostname, agent_products, event_count, categories, first_seen, last_seen]
+      properties:
+        endpoint_id: { type: string }
+        hostname: { type: string }
+        agent_products:
+          type: array
+          items: { type: string }
+        event_count: { type: integer }
+        categories:
+          type: array
+          description: Category composition inside this filter; repeated categories count multiple times.
+          items: { $ref: '#/components/schemas/SensitiveFacet' }
+        first_seen: { type: string, format: date-time }
+        last_seen: { type: string, format: date-time }
+
+    SensitiveEventSummary:
+      type: object
+      required: [total, categories, endpoint_count, unassigned_count, endpoint_limit, endpoint_offset, endpoints]
+      properties:
+        total: { type: integer }
+        categories:
+          type: array
+          items: { $ref: '#/components/schemas/SensitiveFacet' }
+        endpoint_count:
+          type: integer
+          description: Distinct endpoints inside the filter; events without an endpoint are excluded.
+        unassigned_count:
+          type: integer
+          description: Matching events without an endpoint (gateway or legacy agents).
+        endpoint_limit:
+          type: integer
+          description: Page size applied to endpoint groups.
+        endpoint_offset:
+          type: integer
+          description: Offset applied to endpoint groups.
+        endpoints:
+          type: array
+          description: >
+            Endpoint groups sorted by event count, then most recent hit.
+            Paged by endpoint_page / endpoint_page_size; endpoint_count is the
+            total number of distinct endpoints.
+          items: { $ref: '#/components/schemas/SensitiveEndpointGroup' }
+
     SensitiveEventList:
       type: object
       required: [items, total, limit, offset, facets]
@@ -8950,7 +11344,7 @@ components:
         facets:
           type: object
           description: Aggregates within the current filter, not an org-wide historical total.
-          required: [categories, actions]
+          required: [categories, actions, events]
           properties:
             categories:
               type: array
@@ -8967,6 +11361,15 @@ components:
                 required: [value, count]
                 properties:
                   value: { type: string, enum: [applied, detected] }
+            events:
+              type: array
+              description: Hits per native event name within the current filter.
+              items:
+                type: object
+                required: [value, count]
+                properties:
+                  value: { type: string }
+                  count: { type: integer }
                   count: { type: integer }
 
     # ------------------------------------------------------------------ actions
@@ -8977,7 +11380,7 @@ components:
         is the dispatched state in the plan vocabulary; new values are appended
         for states that had no legacy synonym. Terminal states never regress
         because of a late ACK.
-      enum: [requested, authorized, sent, acknowledged, executing, succeeded, failed, unsupported, recovered, pending_approval, partial, expired, recovery_requested, recovering, verified, cancelled]
+      enum: [requested, authorized, sent, acknowledged, executing, succeeded, failed, unsupported, recovered, partial, expired, recovery_requested, recovering, verified, cancelled]
 
     ControlActionState:
       type: string
@@ -8985,7 +11388,7 @@ components:
         Canonical control-action state machine vocabulary (plan 4.3). Independent
         from the legacy `ActionStatus` enum; the API may expose both during
         migration.
-      enum: [requested, pending_approval, approved, dispatched, acknowledged, executing, succeeded, partial, failed, unsupported, expired, recovery_requested, recovering, recovered, verified, denied, cancelled]
+      enum: [requested, approved, dispatched, acknowledged, executing, succeeded, partial, failed, unsupported, expired, recovery_requested, recovering, recovered, verified, cancelled]
 
     Action:
       type: object
@@ -9012,8 +11415,6 @@ components:
         organization_id: { type: string }
         product: { type: string }
         command_id: { type: string }
-        approval_request_id: { type: string }
-        approval_grant_id: { type: string }
         required_capability: { type: string }
         params_hash: { type: string }
         parent_batch_id: { type: string }
@@ -9049,8 +11450,6 @@ components:
         intent_hash: { type: string }
         required_capability: { type: string }
         state: { $ref: '#/components/schemas/ControlActionState' }
-        approval_request_id: { type: string }
-        approval_grant_id: { type: string }
         command_id: { type: string }
         parent_batch_id: { type: string }
         idempotency_key: { type: string }
@@ -9153,7 +11552,6 @@ components:
         reason_code: { type: string }
         reason: { type: string }
         command_id: { type: string }
-        approval_id: { type: string }
         delivered_status: { $ref: '#/components/schemas/DeliveredStatus' }
         effect_status: { $ref: '#/components/schemas/EffectStatus' }
         partial: { type: boolean }
@@ -9205,434 +11603,6 @@ components:
       properties:
         reason: { type: string }
         idempotency_key: { type: string }
-
-    # ---------------------------------------------------------------- approvals
-    ApprovalRequestStatus:
-      type: string
-      enum: [pending, approved, denied, expired, revoked]
-
-    ApprovalRequest:
-      type: object
-      required: [id, action, target_type, target_id, params_hash, requested_by, required_approvals, status, expires_at, created_at]
-      properties:
-        id: { type: string }
-        organization_id: { type: string }
-        action: { type: string }
-        action_version: { type: string }
-        target_type: { type: string, enum: [endpoint, agent, session] }
-        target_id: { type: string }
-        product: { type: string }
-        parameters:
-          type: object
-          additionalProperties: true
-          description: Scrubbed parameters covered by params_hash.
-        params_hash: { type: string }
-        intent_hash: { type: string }
-        requested_by: { type: string }
-        required_approvals: { type: integer, minimum: 1 }
-        approver_role: { type: string }
-        status: { $ref: '#/components/schemas/ApprovalRequestStatus' }
-        break_glass: { type: boolean }
-        reason: { type: string }
-        tool_context:
-          type: object
-          description: >
-            Tool-action approval context. Present only for approvals created by
-            AuthorizeRuntimeAction; binds principal/product/tool/action/resource
-            and params_hash. It contains identifiers and a parameter hash, never
-            full tool parameters or credentials.
-          properties:
-            principal_type: { type: string, enum: [agent, user, system] }
-            principal_id: { type: string }
-            product: { type: string }
-            tool: { type: string }
-            action: { type: string }
-            resource:
-              type: object
-              additionalProperties: true
-            params_hash: { type: string }
-        decision_reason: { type: string }
-        decided_by:
-          type: array
-          items: { type: string }
-        grants:
-          type: array
-          items: { $ref: '#/components/schemas/ApprovalGrant' }
-        expires_at: { type: string, format: date-time }
-        created_at: { type: string, format: date-time }
-        decided_at: { type: string, format: date-time }
-
-    ApprovalRequestCreate:
-      type: object
-      required: [action, target_type, target_id, params_hash, reason]
-      properties:
-        action: { type: string }
-        action_version: { type: string }
-        target_type: { type: string, enum: [endpoint, agent, session] }
-        target_id: { type: string }
-        product: { type: string }
-        parameters:
-          type: object
-          additionalProperties: true
-        params_hash:
-          type: string
-          description: SHA-256 of canonical JSON parameters; must match the intent.
-        intent_hash: { type: string }
-        required_approvals: { type: integer, minimum: 1, maximum: 5 }
-        approver_role: { type: string }
-        reason: { type: string, maxLength: 2000 }
-        break_glass: { type: boolean }
-        expires_in_seconds:
-          type: integer
-          minimum: 60
-          maximum: 86400
-          description: Request validity window.
-
-    ApprovalRequestList:
-      type: object
-      required: [items]
-      properties:
-        items:
-          type: array
-          items: { $ref: '#/components/schemas/ApprovalRequest' }
-        next_cursor: { type: [string, 'null'] }
-
-    ApprovalDecisionRequest:
-      type: object
-      required: [reason]
-      properties:
-        reason: { type: string, maxLength: 2000 }
-        ttl_seconds:
-          type: integer
-          minimum: 60
-          maximum: 3600
-          default: 900
-          description: Grant time-to-live; the grant is single-use.
-
-    ApprovalRevokeRequest:
-      type: object
-      required: [reason]
-      properties:
-        reason: { type: string, maxLength: 2000 }
-
-    ApprovalGrant:
-      type: object
-      required: [id, request_id, params_hash, granted_at, expires_at]
-      properties:
-        id: { type: string }
-        request_id: { type: string }
-        organization_id: { type: string }
-        action: { type: string }
-        params_hash: { type: string }
-        approved_by: { type: string }
-        granted_at: { type: string, format: date-time }
-        expires_at: { type: string, format: date-time }
-        consumed_at: { type: string, format: date-time }
-        consumed_by_command_id: { type: string }
-        revoked_at: { type: string, format: date-time }
-        revoked_by: { type: string }
-        revoke_reason: { type: string }
-
-    ApprovalMetricsReport:
-      type: object
-      required: [since, generated_at, pending, decided, groups]
-      properties:
-        since:
-          type: string
-          format: date-time
-          description: 统计窗口起点；默认 24 小时前。
-        generated_at: { type: string, format: date-time }
-        pending:
-          type: integer
-          description: 当前未过期 pending 请求数，不受 since 限制。
-        oldest_pending_age_seconds:
-          type: [number, 'null']
-          description: 最老 pending 请求的 created_at 距今秒数；无 pending 时为 null。
-        approved: { type: integer }
-        denied: { type: integer }
-        revoked: { type: integer }
-        expired:
-          type: integer
-          description: 已过期请求数，包含已超过 expires_at 但仍为 pending 的请求。
-        decided: { type: integer }
-        denied_ratio:
-          type: [number, 'null']
-          description: denied / decided；无已决定请求时为 null。
-        revoked_ratio:
-          type: [number, 'null']
-          description: revoked / decided；无已决定请求时为 null。
-        latency_p50_seconds:
-          type: [number, 'null']
-          description: created_at -> decided_at 的中位延迟（秒）；无样本时为 null。
-        latency_p95_seconds:
-          type: [number, 'null']
-          description: created_at -> decided_at 的 p95 延迟（秒）；无样本时为 null。
-        latency_samples: { type: integer }
-        groups:
-          type: array
-          items: { $ref: '#/components/schemas/ApprovalMetricsGroup' }
-        metric_notes:
-          type: array
-          items: { type: string }
-
-    ApprovalMetricsGroup:
-      type: object
-      required: [approver_role, pending, approved, denied, revoked, expired, decided]
-      properties:
-        approver_role:
-          type: string
-          description: 申请要求的审批角色；空字符串表示未限定角色。
-        pending: { type: integer }
-        oldest_pending_age_seconds: { type: [number, 'null'] }
-        approved: { type: integer }
-        denied: { type: integer }
-        revoked: { type: integer }
-        expired: { type: integer }
-        decided: { type: integer }
-        denied_ratio: { type: [number, 'null'] }
-        revoked_ratio: { type: [number, 'null'] }
-        latency_p50_seconds: { type: [number, 'null'] }
-        latency_p95_seconds: { type: [number, 'null'] }
-        latency_samples: { type: integer }
-
-    # ---------------------------------------------------------------- tool grants
-    ToolGrantPrincipalType:
-      type: string
-      enum: [agent, user, system]
-
-    ToolGrantAction:
-      type: string
-      enum: [execute, read, write, network, 'data:read', 'data:egress']
-      description: >
-        Generic action vocabulary. `data:egress` covers outbound URLs, hosts and
-        network requests and is interchangeable with `network`. `data:read` is
-        interchangeable with `read`. A grant listing either member of a pair
-        authorizes the other.
-
-    ToolGrantEffect:
-      type: string
-      enum: [allow, deny]
-
-    ToolGrantSource:
-      type: string
-      enum: [policy, approval, builtin_safe]
-
-    ToolGrantResourceScope:
-      type: object
-      description: >
-        Allowed resource dimensions. A non-empty dimension must match the
-        request; an empty dimension is unrestricted. Paths match exactly or as
-        a directory prefix when the grant value ends with "/". Hosts and data
-        classes match case-insensitively. data_classes are labels supplied by
-        the agent (DLP/tool-parameter classification); they do not encode a
-        detection verdict and the backend never reads detection findings when
-        authorizing.
-      properties:
-        paths:
-          type: array
-          items: { type: string }
-        hosts:
-          type: array
-          items: { type: string }
-        asset_ids:
-          type: array
-          items: { type: string }
-        data_classes:
-          type: array
-          description: >
-            Known labels: credential, secret, personal, source_code, financial,
-            health, pii, confidential, internal, public. Unknown labels are
-            rejected on grant creation.
-          items:
-            type: string
-            enum: [credential, secret, personal, source_code, financial, health, pii, confidential, internal, public]
-
-    ToolGrantConstraints:
-      type: object
-      description: >
-        Execution constraints attached to a grant. 0 means unlimited. max_calls
-        is reserved but not implemented: a non-zero value is rejected rather
-        than silently ignored.
-      properties:
-        max_bytes: { type: integer, format: int64, minimum: 0 }
-        ttl_seconds: { type: integer, minimum: 0 }
-        approval_required: { type: boolean }
-
-    ToolGrant:
-      type: object
-      required: [id, principal_type, principal_id, product, tool_pattern, allowed_actions, effect, source, created_at]
-      properties:
-        id: { type: string }
-        organization_id: { type: string }
-        principal_type: { $ref: '#/components/schemas/ToolGrantPrincipalType' }
-        principal_id: { type: string }
-        product: { type: string }
-        tool_pattern:
-          type: string
-          description: >
-            Exact tool name or a single trailing '*' prefix glob. MCP tools are
-            accepted as mcp__<server>__<tool>, mcp:<server>/<tool> or a bare
-            tool name; matching normalizes both pattern and request to
-            mcp:<server>/<tool>. The stored value keeps the original text.
-        allowed_actions:
-          type: array
-          items: { $ref: '#/components/schemas/ToolGrantAction' }
-        effect: { $ref: '#/components/schemas/ToolGrantEffect' }
-        resource_scope: { $ref: '#/components/schemas/ToolGrantResourceScope' }
-        constraints: { $ref: '#/components/schemas/ToolGrantConstraints' }
-        source: { $ref: '#/components/schemas/ToolGrantSource' }
-        params_hash:
-          type: string
-          description: >
-            When non-empty, the grant only matches authorization requests with
-            this canonical params hash. Grants created from an approval always
-            bind the approved hash; changed parameters require a new approval.
-        approval_request_id:
-          type: string
-          description: Approval request that produced this grant (source=approval only).
-        expires_at: { type: string, format: date-time }
-        revoked_at: { type: string, format: date-time }
-        created_by: { type: string }
-        created_at: { type: string, format: date-time }
-
-    ToolGrantCreate:
-      type: object
-      required: [principal_type, principal_id, product, tool_pattern, allowed_actions]
-      properties:
-        principal_type: { $ref: '#/components/schemas/ToolGrantPrincipalType' }
-        principal_id: { type: string }
-        product: { type: string }
-        tool_pattern:
-          type: string
-          description: >
-            Exact tool name or a single trailing '*' prefix glob. MCP tools are
-            accepted as mcp__<server>__<tool>, mcp:<server>/<tool> or a bare
-            tool name.
-        allowed_actions:
-          type: array
-          items: { $ref: '#/components/schemas/ToolGrantAction' }
-        effect:
-          allOf:
-            - $ref: '#/components/schemas/ToolGrantEffect'
-          default: allow
-        resource_scope: { $ref: '#/components/schemas/ToolGrantResourceScope' }
-        constraints: { $ref: '#/components/schemas/ToolGrantConstraints' }
-        source:
-          allOf:
-            - $ref: '#/components/schemas/ToolGrantSource'
-          default: policy
-        expires_at: { type: string, format: date-time }
-
-    ToolGrantList:
-      type: object
-      required: [items]
-      properties:
-        items:
-          type: array
-          items: { $ref: '#/components/schemas/ToolGrant' }
-        next_cursor: { type: [string, 'null'] }
-
-    ToolGrantRevokeRequest:
-      type: object
-      properties:
-        reason:
-          type: string
-          maxLength: 2000
-          description: Reserved for the audit ledger; not stored on the grant row.
-
-    # ------------------------------------------------------- agent delegations
-    AgentDelegationAction:
-      type: string
-      description: >
-        ToolGrant action vocabulary plus registered authorization actions such
-        as tool:execute or runtime:kill_session. A child delegation's actions
-        must be a subset of its parent delegation.
-      examples: ['tool:execute', 'data:egress', 'runtime:kill_session']
-
-    AgentDelegationScope:
-      type: object
-      description: >
-        Resource dimensions the child may use. A non-empty dimension narrows the
-        delegation; an empty dimension is unrestricted. Paths match exactly or
-        as a directory prefix when the value ends with "/"; hosts and data
-        classes match case-insensitively. A request that omits a value for a
-        restricted dimension is not covered (fail closed).
-      properties:
-        paths:
-          type: array
-          items: { type: string }
-        hosts:
-          type: array
-          items: { type: string }
-        data_classes:
-          type: array
-          items:
-            type: string
-            enum: [credential, secret, personal, source_code, financial, health, pii, confidential, internal, public]
-
-    AgentDelegation:
-      type: object
-      required: [id, parent_agent_id, child_agent_id, allowed_actions, resource_scope, max_ttl_seconds, created_at, expires_at]
-      properties:
-        id: { type: string }
-        organization_id: { type: string }
-        parent_agent_id: { type: string }
-        child_agent_id: { type: string }
-        product: { type: string }
-        allowed_actions:
-          type: array
-          items: { $ref: '#/components/schemas/AgentDelegationAction' }
-        resource_scope: { $ref: '#/components/schemas/AgentDelegationScope' }
-        max_ttl_seconds: { type: integer, minimum: 1 }
-        parent_delegation_id:
-          type: string
-          description: Parent delegation when this record continues a delegation chain.
-        created_by: { type: string }
-        created_at: { type: string, format: date-time }
-        expires_at: { type: string, format: date-time }
-        revoked_at: { type: string, format: date-time }
-
-    AgentDelegationCreate:
-      type: object
-      required: [parent_agent_id, child_agent_id, allowed_actions]
-      properties:
-        parent_agent_id: { type: string }
-        child_agent_id: { type: string }
-        product: { type: string }
-        allowed_actions:
-          type: array
-          minItems: 1
-          maxItems: 32
-          items: { $ref: '#/components/schemas/AgentDelegationAction' }
-        resource_scope: { $ref: '#/components/schemas/AgentDelegationScope' }
-        ttl_seconds:
-          type: integer
-          minimum: 1
-          maximum: 2592000
-          description: Delegation lifetime. When expires_at is also set, the earlier time wins.
-        expires_at: { type: string, format: date-time }
-        parent_delegation_id:
-          type: string
-          description: >
-            Set for chained delegations. The parent agent must be the child of
-            this delegation and the new delegation must be a subset of it.
-
-    AgentDelegationList:
-      type: object
-      required: [items]
-      properties:
-        items:
-          type: array
-          items: { $ref: '#/components/schemas/AgentDelegation' }
-        next_cursor: { type: [string, 'null'] }
-
-    AgentDelegationRevokeRequest:
-      type: object
-      properties:
-        reason:
-          type: string
-          maxLength: 2000
-          description: Reserved for the audit ledger; not stored on the delegation row.
 
     # -------------------------------------------------------------------- audit
     AuditOutcome:
@@ -9687,7 +11657,6 @@ components:
         reason: { type: string }
         trace_id: { type: string }
         command_id: { type: string }
-        approval_id: { type: string }
         payload:
           type: object
           additionalProperties: true
@@ -9774,7 +11743,6 @@ components:
         target_id: { type: string }
         request_id: { type: string }
         command_id: { type: string }
-        approval_id: { type: string }
         outcome: { $ref: '#/components/schemas/AuditOutcome' }
 
     AuditExportJob:
@@ -9990,6 +11958,9 @@ components:
       type: object
       required: [hosts, paths, provider]
       properties:
+        id:
+          type: string
+          description: 稳定路由标识，用于请求记录按路由筛选；旧路由缺失时由服务端按路由定义派生。
         hosts:
           type: array
           minItems: 1
@@ -10055,6 +12026,33 @@ components:
         findings:
           type: array
           items: { $ref: '#/components/schemas/GatewayFindingSummary' }
+    GatewayAuditKindCounts:
+      type: object
+      description: |
+        当前筛选条件（不含 kind，含 decision/q/route_id/http_status/from/to）
+        下各记录类型的精确数量。
+      properties:
+        request: { type: integer }
+        body_read: { type: integer }
+        management: { type: integer }
+        other: { type: integer }
+    GatewayRequestLogMetadata:
+      type: object
+      required: [request_id, state, retention_days, readable]
+      properties:
+        request_id: { type: string }
+        state:
+          type: string
+          enum: [available, expired, not_captured, not_found]
+          description: |
+            `available` 已存储正文；`expired` 请求早于保留期；`not_captured`
+            保留期内但未采集成功；`not_found` 没有该请求的审计证据。
+        retention_days:
+          type: integer
+          description: 当前部署的请求日志保留天数。
+        readable:
+          type: boolean
+          description: 正文已存储且 KEK 已配置，可执行正文读取。
     GatewayTrace:
       type: object
       required: [id, started_at]
@@ -10099,20 +12097,24 @@ components:
         observed_at: { type: string, format: date-time }
     GatewayUsageSeriesPoint:
       type: object
-      required: [bucket, requests, blocked, tokens, ttft_ms]
+      required: [bucket, requests, blocked, tokens, input_tokens, output_tokens, ttft_ms]
       properties:
         bucket: { type: string, format: date-time }
         requests: { type: integer }
         blocked: { type: integer }
         tokens: { type: integer }
+        input_tokens: { type: integer }
+        output_tokens: { type: integer }
         ttft_ms: { type: integer }
     GatewayModelUsage:
       type: object
-      required: [model, requests, tokens]
+      required: [model, requests, tokens, input_tokens, output_tokens]
       properties:
         model: { type: string }
         requests: { type: integer }
         tokens: { type: integer }
+        input_tokens: { type: integer }
+        output_tokens: { type: integer }
     GatewayRequestLog:
       type: object
       properties:
@@ -10123,10 +12125,12 @@ components:
       type: object
       properties:
         requests: { type: integer }
-        success_rate: { type: number, description: 0–1 比例 }
+        success_rate: { type: number, description: 0–1 比例，保留 4 位小数 }
         p50_ms: { type: number }
         p95_ms: { type: number }
         p99_ms: { type: number }
+        ttft_ms: { type: integer }
+        ttft_samples: { type: integer, description: ttft_ms > 0 的样本数 }
         latency:
           type: object
           properties:
@@ -10138,6 +12142,8 @@ components:
           properties:
             inspected: { type: integer }
             unchecked: { type: integer }
+            hit: { type: integer, description: 已检测且 findings 非空 }
+            no_hit: { type: integer, description: 已检测且 findings 为空 }
             parse_failed: { type: integer }
             skipped_large: { type: integer }
         pipeline:
@@ -10145,6 +12151,141 @@ components:
           properties:
             blocked: { type: integer }
             errors: { type: integer }
+        heartbeat:
+          type: object
+          nullable: true
+          description: 部署级网关存活信息，不受 app/model/key/provider 筛选影响；从未上报时省略。
+          properties:
+            instances:
+              type: integer
+              description: 最近 10 分钟内有上报的网关实例数
+            last_reported_at: { type: string, format: date-time, nullable: true }
+
+    Sandbox:
+      type: object
+      required: [id, organization_id, type, state, runtime, image_ref, image_digest, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        type: { type: string, enum: [task, session, persistent] }
+        state: { type: string, enum: [requested, scheduled, creating, running, completed, failed, timed_out, cancelled, destroying, destroyed, degraded, stopped] }
+        runtime: { type: string, enum: [runc, kata] }
+        worker_id: { type: string }
+        image_ref: { type: string }
+        image_digest: { type: string }
+        guest_kernel: { type: string }
+        failure_reason: { type: string }
+        network_policy_id: { type: string }
+        workspace_mb: { type: integer }
+        created_at: { type: string, format: date-time }
+        started_at: { type: string, format: date-time, nullable: true }
+        expires_at: { type: string, format: date-time, nullable: true }
+        stopped_at: { type: string, format: date-time, nullable: true }
+        last_activity_at: { type: string, format: date-time, nullable: true }
+    SandboxExecRequest:
+      type: object
+      required: [argv, timeout_seconds]
+      properties:
+        argv: { type: array, minItems: 1, maxItems: 64, items: { type: string } }
+        cwd: { type: string, description: 只允许 /workspace 下 }
+        timeout_seconds: { type: integer, minimum: 1, maximum: 3600 }
+    SandboxExecResult:
+      type: object
+      required: [exit_code, stdout, stderr, truncated, duration_ms]
+      properties:
+        exit_code: { type: integer }
+        stdout: { type: string }
+        stderr: { type: string }
+        truncated: { type: boolean }
+        duration_ms: { type: integer }
+    SandboxExecution:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        sandbox_id: { type: string, format: uuid }
+        argv_summary: { type: string }
+        exit_code: { type: integer }
+        stdout_summary: { type: string }
+        stderr_summary: { type: string }
+        truncated: { type: boolean }
+        started_at: { type: string, format: date-time }
+        ended_at: { type: string, format: date-time, nullable: true }
+    SandboxLifecycleEvent:
+      type: object
+      properties:
+        id: { type: integer }
+        event: { type: string }
+        actor: { type: string }
+        reason: { type: string }
+        detail: { type: object, additionalProperties: true }
+        created_at: { type: string, format: date-time }
+    SandboxNetworkEvent:
+      type: object
+      properties:
+        id: { type: integer }
+        direction: { type: string, enum: [egress, ingress] }
+        protocol: { type: string }
+        host: { type: string }
+        port: { type: integer }
+        decision: { type: string, enum: [allow, deny] }
+        reason: { type: string }
+        observed_at: { type: string, format: date-time }
+    SandboxEgressRule:
+      type: object
+      required: [host]
+      properties:
+        host: { type: string, description: 域名或 IPv4，允许 *. 前缀通配 }
+        port: { type: integer, minimum: 0, maximum: 65535, description: 0 表示任意端口 }
+        protocol: { type: string, enum: [tcp, udp, any] }
+        action: { type: string, enum: [allow, deny] }
+    SandboxEgressPolicyInput:
+      type: object
+      required: [name, rules]
+      properties:
+        name: { type: string, maxLength: 100 }
+        rules:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items: { $ref: '#/components/schemas/SandboxEgressRule' }
+    SandboxEgressPolicy:
+      allOf:
+        - $ref: '#/components/schemas/SandboxEgressPolicyInput'
+        - type: object
+          properties:
+            id: { type: string, format: uuid }
+            organization_id: { type: string, format: uuid }
+            created_at: { type: string, format: date-time }
+            updated_at: { type: string, format: date-time }
+    SandboxFile:
+      type: object
+      properties:
+        path: { type: string }
+        name: { type: string }
+        type: { type: string, enum: [file, dir, symlink] }
+        size: { type: integer }
+        mode: { type: string }
+        mod_time: { type: string, format: date-time }
+    SandboxFileContent:
+      type: object
+      properties:
+        path: { type: string }
+        content: { type: string, format: byte }
+        sha256: { type: string }
+        size: { type: integer }
+    SandboxWorker:
+      type: object
+      properties:
+        id: { type: string }
+        node_name: { type: string }
+        address: { type: string }
+        state: { type: string }
+        runtime: { type: object, additionalProperties: true }
+        runtimes: { type: object, additionalProperties: true }
+        capabilities: { type: array, items: { type: string } }
+        max_sandboxes: { type: integer }
+        active_sandboxes: { type: integer }
+        last_heartbeat_at: { type: string, format: date-time }
 
 security:
   - sessionCookie: []

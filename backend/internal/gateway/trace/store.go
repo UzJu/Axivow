@@ -13,6 +13,9 @@ type Trace struct {
 	ID           string    `json:"id"`
 	SessionID    string    `json:"session_id"`
 	AppID        string    `json:"app_id"`
+	KeyID        string    `json:"key_id"`
+	Provider     string    `json:"provider"`
+	RouteID      string    `json:"route_id"`
 	Model        string    `json:"model"`
 	Status       string    `json:"status"`
 	StartedAt    time.Time `json:"started_at"`

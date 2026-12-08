@@ -42,6 +42,47 @@ func TestEnrollmentTokenSingleUseAndExpiry(t *testing.T) {
 	}
 }
 
+// TestConsumeEnrollmentTokenEmptyOSConsumesAnyToken guards the regression where
+// Store.ConsumeEnrollmentToken passes an empty OS meaning "any OS": a token
+// bound to a concrete OS must still be consumable through the public API.
+func TestEnrollmentTokenEmptyOSConsumesAnyToken(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, orgID, "org-a", "admin")
+
+	if _, err := store.CreateEnrollmentToken(ctx, orgID, "hash-any-os", "darwin", nil, time.Now().Add(time.Minute), "00000000-0000-4000-8000-000000000002"); err != nil {
+		t.Fatalf("CreateEnrollmentToken: %v", err)
+	}
+	tok, err := store.ConsumeEnrollmentToken(ctx, orgID, "hash-any-os")
+	if err != nil {
+		t.Fatalf("空 OS 消费 darwin token 应成功: %v", err)
+	}
+	if tok.OS != "darwin" || tok.UseCount != 1 {
+		t.Fatalf("消费结果 = %+v", tok)
+	}
+}
+
+// TestConsumeEnrollmentTokenOSMismatch verifies a token bound to darwin is
+// refused when the enrolling endpoint reports a different non-empty OS.
+func TestEnrollmentTokenOSMismatch(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, orgID, "org-a", "admin")
+
+	if _, err := store.CreateEnrollmentToken(ctx, orgID, "hash-darwin", "darwin", nil, time.Now().Add(time.Minute), "00000000-0000-4000-8000-000000000002"); err != nil {
+		t.Fatalf("CreateEnrollmentToken: %v", err)
+	}
+	_, err := store.EnrollAgent(ctx, orgID, "hash-darwin", inventory.AgentEnrollment{
+		Hostname: "host-linux", OS: "linux", Architecture: "amd64",
+		AgentVersion: "0.1.0", InstallationID: "inst-linux", TokenHash: "token-hash-linux",
+	})
+	if !errors.Is(err, inventory.ErrEnrollmentTokenOSMismatch) {
+		t.Fatalf("OS 不匹配应报 mismatch，得到 %v", err)
+	}
+}
+
 // TestEnrollAgentStoresOnlyTokenHashAndRevocationClearsIt covers the atomic
 // enrollment path: the code is consumed once, the endpoint/installation are
 // created together, only the token hash is stored, and revoking the endpoint

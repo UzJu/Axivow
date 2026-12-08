@@ -16,14 +16,24 @@ import (
 func (s *server) handleListEndpoints(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	q := r.URL.Query()
-	filter := inventory.EndpointFilter{
-		Status:       inventory.EndpointStatus(q.Get("status")),
-		GroupID:      q.Get("group_id"),
-		OS:           strings.TrimSpace(q.Get("os")),
-		AgentProduct: strings.TrimSpace(q.Get("agent_product")),
-		Query:        strings.TrimSpace(q.Get("q")),
+	unassigned := q.Get("unassigned") == "true"
+	departmentID := strings.TrimSpace(q.Get("department_id"))
+	if departmentID != "" && unassigned {
+		writeError(w, r, http.StatusBadRequest, "invalid_filter", "department_id 与 unassigned 不能同时使用")
+		return
 	}
-	endpoints, next, err := s.inventory.ListEndpoints(r.Context(), p.User.OrganizationID, q.Get("cursor"), parseLimit(r), filter)
+	filter := inventory.EndpointFilter{
+		Status:             inventory.EndpointStatus(q.Get("status")),
+		GroupID:            q.Get("group_id"),
+		OS:                 strings.TrimSpace(q.Get("os")),
+		AgentProduct:       strings.TrimSpace(q.Get("agent_product")),
+		Query:              strings.TrimSpace(q.Get("q")),
+		DepartmentID:       departmentID,
+		IncludeDescendants: q.Get("include_descendants") == "true",
+		Unassigned:         unassigned,
+	}
+	endpoints, next, err := s.listEndpointRows(r.Context(), p.User.OrganizationID, q.Get("cursor"), parseLimit(r), filter,
+		q.Get("include_capabilities") == "true")
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询端点失败")
 		return
@@ -36,7 +46,35 @@ func (s *server) handleListEndpoints(w http.ResponseWriter, r *http.Request) {
 	if endpoints == nil {
 		endpoints = []inventory.Endpoint{}
 	}
+	if err := s.decorateEndpointsDepartment(r.Context(), p.User.OrganizationID, endpoints); err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询部门失败")
+		return
+	}
 	writeListWithTotal(w, endpoints, next, total)
+}
+
+// listEndpointRows loads the console endpoint list. The capability matrix is
+// excluded by default: it is tens of kilobytes per endpoint and no list column
+// uses it. Callers that render capability state (runtime trace views) opt in
+// with include_capabilities=true. The summary path also avoids loading and
+// parsing the stored matrix per row.
+func (s *server) listEndpointRows(ctx context.Context, orgID, cursor string, limit int, filter inventory.EndpointFilter, includeCapabilities bool) ([]inventory.Endpoint, string, error) {
+	if includeCapabilities {
+		return s.inventory.ListEndpoints(ctx, orgID, cursor, limit, filter)
+	}
+	if lister, ok := s.inventory.(inventory.EndpointSummaryStore); ok {
+		return lister.ListEndpointSummaries(ctx, orgID, cursor, limit, filter)
+	}
+	// Test fakes and older stores only implement ListEndpoints; trim the
+	// matrix before it is serialized.
+	items, next, err := s.inventory.ListEndpoints(ctx, orgID, cursor, limit, filter)
+	if err != nil {
+		return nil, "", err
+	}
+	for i := range items {
+		items[i].Capabilities = nil
+	}
+	return items, next, nil
 }
 
 func (s *server) handleGetEndpoint(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +86,11 @@ func (s *server) handleGetEndpoint(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询端点失败")
+		return
+	}
+	endpoint, err = s.decorateEndpointDepartment(r.Context(), p.User.OrganizationID, endpoint)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询部门失败")
 		return
 	}
 	writeJSON(w, http.StatusOK, endpoint)
@@ -129,6 +172,10 @@ func (s *server) handleGetEndpointInventory(w http.ResponseWriter, r *http.Reque
 		if discoveryScopes == nil {
 			discoveryScopes = []inventory.DiscoveryScope{}
 		}
+	}
+	if endpoint, err = s.decorateEndpointDepartment(r.Context(), p.User.OrganizationID, endpoint); err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询部门失败")
+		return
 	}
 	payload := map[string]any{
 		"endpoint":         endpoint,

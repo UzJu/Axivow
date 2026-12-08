@@ -1,164 +1,76 @@
-<h1 align="center">Ant Design Pro</h1>
+# Axivow Console
 
-<div align="center">
+Axivow 统一 AI 安全平台的 Web 控制台。本目录基于 Ant Design Pro 模板改造而来，用于展示和管理评估（Assessment）、访问控制、威胁检测、AI 安全网关与审计治理等能力。
 
-An out-of-box UI solution for enterprise applications as a React boilerplate.
+> 本仓库是 Axivow 的正式控制台源码，不是 Ant Design Pro 上游模板的分发副本。请勿通过 clone `ant-design/ant-design-pro` 的方式获取本项目。
 
-[![CI](https://github.com/ant-design/ant-design-pro/actions/workflows/ci.yml/badge.svg)](https://github.com/ant-design/ant-design-pro/actions/workflows/ci.yml)
-[![GitHub release](https://img.shields.io/github/v/release/ant-design/ant-design-pro.svg)](https://github.com/ant-design/ant-design-pro/releases)
-[![Build With Utoo](https://img.shields.io/badge/build%20with-utoo-028fe4.svg)](https://utoo.land)
-[![Build With Umi](https://img.shields.io/badge/build%20with-umi-028fe4.svg)](https://umijs.org/)
-[![Checked with Biome](https://img.shields.io/badge/Checked_with-Biome-60a5fa?style=flat&logo=biome)](https://biomejs.dev)
-[![Ant Design](https://badgen.net/badge/icon/Ant%20Design?icon=https://gw.alipayobjects.com/zos/antfincdn/Pp4WPgVDB3/KDpgvguMpGfqaHPjicRK.svg&label)](https://ant.design/)
+## 当前状态
 
-Language: English | [简体中文](./README.zh-CN.md)
+控制台页面位于 `src/pages`，主要页面已接真实 Backend API；浏览器 E2E（`e2e/`）当前无 checked-in spec。技术栈与命令见下文，逐页能力与接口以代码和 `api/openapi/axivow.yaml` 为准。
 
-<img width="1718" height="1191" alt="light theme preview" src="https://github.com/user-attachments/assets/74ad0b4a-e086-4955-8edd-9f2cff31aee8" />
-<img width="1718" height="1191" alt="dark theme preview" src="https://github.com/user-attachments/assets/d4bcb7c1-42c7-4c0f-b130-1193a931f9f7" />
+## 技术栈
 
-</div>
+- **框架**：Umi Max v4（`@umijs/max`）
+- **UI**：Ant Design 6（`antd`）、ProComponents 3（`@ant-design/pro-components`）、Ant Design X
+- **数据层**：TanStack Query（复杂服务端状态）
+- **运行时**：React 19
+- **样式**：Tailwind CSS v4 + antd-style
+- **包管理**：npm（提交并使用 `package-lock.json`，不使用 yarn / pnpm）
+- **Node.js**：≥ 22
+- **Lint / 类型**：Biome + TypeScript（严格模式）
+- **测试**：Vitest（单元）/ Playwright（e2e）
 
-- Preview: https://preview.pro.ant.design
-- Documentation: [docs/cheatsheet.en-US.md](./docs/cheatsheet.en-US.md)
-- ChangeLog: https://github.com/ant-design/ant-design-pro/releases
-- FAQ: [docs/cheatsheet.en-US.md#faq](./docs/cheatsheet.en-US.md#faq)
-- **v6 Released!** — [What's new in v6](https://github.com/ant-design/ant-design-pro/releases/tag/v6.0.0)
+## 环境要求
 
-## Features
+- Node.js ≥ 22
+- npm
 
-- :bulb: **TypeScript**: A language for application-scale JavaScript
-- :scroll: **Blocks**: Build page with block template
-- :gem: **Neat Design**: Built on [Ant Design 6](https://ant.design/) specification
-- :triangular_ruler: **Common Templates**: Typical templates for enterprise applications
-- :rocket: **State of The Art Development**: Newest development stack of React 19/[Umi Max 4](https://umijs.org/)/[antd 6](https://ant.design/)/[utoopack](https://utoo.land)
-- :iphone: **Responsive**: Designed for variable screen sizes
-- :art: **Theming**: Customizable theme with [Tailwind CSS v4](https://tailwindcss.com/) + [antd-style](https://github.com/ant-design/antd-style)
-- :globe_with_meridians: **International**: Built-in i18n solution
-- :gear: **Best Practices**: Solid workflow to make your code healthy
-- :1234: **Mock development**: Easy to use mock development solution
-- :robot: **AI Assistant**: Built-in AI chatbot page powered by [Ant Design X](https://x.ant.design/)
-- :white_check_mark: **UI Test**: Fly safely with unit and e2e tests
-
-## Templates
-
-```
-- Welcome
-- Dashboard
-  - Analysis
-  - Monitor
-  - Workplace
-- Form
-  - Basic Form
-  - Step Form
-  - Advanced Form
-- List
-  - Search List (Articles/Projects/Applications)
-  - Table List
-  - Basic List
-  - Card List
-- Profile
-  - Basic Profile
-  - Advanced Profile
-- Result
-  - Success
-  - Fail
-- Exception
-  - 403
-  - 404
-  - 500
-- Account
-  - Account Center
-  - Account Settings
-- AI Assistant
-- User
-  - Login
-  - Register
-  - Register Result
-```
-
-## Usage
-
-### Get Started
-
-Clone or download this repository to your local machine:
+## 安装
 
 ```bash
-git clone --depth=1 https://github.com/ant-design/ant-design-pro.git myapp
-cd myapp
+npm ci
 ```
 
-### Installation
+## 开发命令
 
 ```bash
-npm install
-```
+# 连接真实 Backend 开发（MOCK=none），固定端口 8000
+npm run dev
 
-### Development
-
-```bash
-# Start development server (full version by default)
+# 带 mock 数据开发（使用上游 Pro mock，不连真实后端）
 npm start
 ```
 
-### Simplify to Simple Version
+- 开发端口固定为 `8000`（脚本中通过 `PORT=8000` 指定）。若 8000 被占用，请先停止已有进程，不要让 Umi 自动回退到 8001——端点探针与控制台都按固定地址访问，改端口会导致联调失败。
+- 同一 checkout 只允许运行一个 dev server（utoopack 持有 `frontend/.turbopack/lock`，并发实例会破坏缓存）。出现 `Unexpected token '<'`、页面卡在“正在加载资源”时，先用 `curl -sI http://localhost:8000/umi.js` 确认返回 `text/javascript`；异常时停止所有 `utoopack-dev-server`，删除 `.turbopack src/.umi node_modules/@utoo/pack/cjs/.turbopack` 后再启动一个实例。
 
-This project includes all blocks by default. If you need a minimal version, run:
+## API 与 OpenAPI
 
-```bash
-npm run simple
-```
+- `npm run openapi`：读取 `config/oneapi.json`，重新生成 `src/services/ant-design-pro/` 下的 Pro 生成文件（如 `index.ts`、`login.ts`）。
+- **手写例外**：`src/services/ant-design-pro/api.ts` 是 Axivow 的手写 API 客户端（`/api/v1/*` 请求、内存 CSRF token），**不是生成物**，不得让 `npm run openapi` 覆盖。
+- 跨页面/领域 API 放在 `src/services/axivow/`；仅页面私有的一次性请求可放在该页面的 `service.ts`。
+- 认证：`getInitialState()` 经 `fetchCurrentUser` 调用 `GET /api/v1/auth/me`；登录提交到 `POST /api/v1/auth/login`；写请求携带 `X-CSRF-Token`。权限由后端返回的 `permissions` 派生（`src/access.ts`），前端隐藏菜单仅为 UX，真正的授权由 Backend 强制执行。
 
-This will:
-- Remove extra page directories (dashboard, form, list/*, profile, result, exception, account, etc.)
-- Remove extra mock files
-- Replace routes with simple version
-- Remove extra dependencies from package.json
-
-**Note**: This operation is irreversible and will permanently delete files.
-
-### Build
+## 构建与校验
 
 ```bash
-npm run build
+npm run build          # 生产构建（max build / utoopack）
+npm run lint           # Biome lint + tsc 类型检查
+npx antd lint ./src    # antd 组件用法检查，提交前必须通过
+npm run test           # Vitest 单元测试
+npm run e2e            # Playwright 端到端测试
 ```
 
-## AI Skills (Claude Code)
+涉及 Ant Design 组件时，编写前先用 `npx antd info <Component>`（或会话内 antd MCP）确认 props/API，不要凭记忆编写。
 
-This project ships with two built-in [Claude Code Skills](https://docs.anthropic.com/en/docs/claude-code/skills) in `.claude/skills/`:
+## 注意：不要随意执行 `npm run simple`
 
-| Skill | Trigger | Description |
-|---|---|---|
-| `/pro-upgrade` | "upgrade pro", "update to latest" | Auto-upgrade to the latest Ant Design Pro version. Diffs the latest template, merges framework changes while preserving your business code. |
-| `/antd` | antd-related code or questions | Query antd component APIs, props, tokens, demos; lint for deprecated usage; migrate between versions — all via `@ant-design/cli`. |
+`npm run simple` 是上游 Ant Design Pro 模板的**不可逆裁剪脚本**，会删除页面目录、mock 文件、路由并修改 `package.json` 依赖。本仓库是其改造后的 Axivow 控制台，执行该脚本会破坏现有业务代码。除非明确要裁掉模板内容并已提交备份，否则禁止运行。
 
-**Usage in Claude Code:**
+## 上游参考
 
-```bash
-# Upgrade the project to latest Pro version
-/pro-upgrade
+本项目的脚手架约定来自 Ant Design Pro，组件与框架文档以官方为准：
 
-# Query antd component info, debug issues, run lint, etc.
-/antd
-```
-
-> 💡 If your project was cloned from this repo, these skills are already included — no installation needed. To get the latest skill definitions, pull the updates from the template or run `npx skills add ant-design/ant-design-pro` to refresh them.
-
-## Browsers support
-
-Modern browsers.
-
-| [<img src="https://raw.githubusercontent.com/alrra/browser-logos/master/src/edge/edge_48x48.png" alt="Edge" width="24px" height="24px" />](http://godban.github.io/browsers-support-badges/)</br>Edge | [<img src="https://raw.githubusercontent.com/alrra/browser-logos/master/src/firefox/firefox_48x48.png" alt="Firefox" width="24px" height="24px" />](http://godban.github.io/browsers-support-badges/)</br>Firefox | [<img src="https://raw.githubusercontent.com/alrra/browser-logos/master/src/chrome/chrome_48x48.png" alt="Chrome" width="24px" height="24px" />](http://godban.github.io/browsers-support-badges/)</br>Chrome | [<img src="https://raw.githubusercontent.com/alrra/browser-logos/master/src/safari/safari_48x48.png" alt="Safari" width="24px" height="24px" />](http://godban.github.io/browsers-support-badges/)</br>Safari |
-| --- | --- | --- | --- |
-| Edge | last 2 versions | last 2 versions | last 2 versions |
-
-## Contributing
-
-Any type of contribution is welcome, here are some examples of how you may contribute to this project:
-
-- Use Ant Design Pro in your daily work.
-- Submit [issues](http://github.com/ant-design/ant-design-pro/issues) to report bugs or ask questions.
-- Propose [pull requests](http://github.com/ant-design/ant-design-pro/pulls) to improve our code.
-
-<a href="https://openomy.app/github/ant-design/ant-design-pro" target="_blank" style="display: block; width: 100%;" align="center">
-  <img src="https://openomy.app/svg?repo=ant-design/ant-design-pro&chart=bubble&latestMonth=3" target="_blank" alt="Contribution Leaderboard" style="display: block; width: 100%;" />
-</a>
+- Ant Design Pro：https://pro.ant.design/
+- Umi Max：https://umijs.org/
+- Ant Design：https://ant.design/

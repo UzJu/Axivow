@@ -9,7 +9,7 @@
 | 根目录、Go module、Makefile、全局配置、根文档 | 集成负责人 | 跨模块规则、构建入口、依赖基线和全局文档 |
 | `agent/` | Agent 负责人 | Agent 入口、adapter、平台探针、端点配置和 Agent 文档 |
 | `backend/` | Backend 负责人 | API、Worker、领域逻辑、数据库、Backend 配置和文档 |
-| `frontend/` | Frontend 负责人 | Console、前端包、运行时加载配置和前端文档 |
+| `frontend/` | Frontend 负责人 | Console、前端服务层、构建期配置（`frontend/config/`）和前端文档 |
 | `api/` | 契约负责人，经消费者确认 | Agent/Backend/Frontend 共同依赖的协议源与共享生成 wire types；不放业务实现 |
 | `configs/` | 对应服务负责人；共享模板由集成负责人整合 | YAML 默认配置及经审查的样例 |
 
@@ -30,11 +30,11 @@
 
 ## 契约生产者/消费者映射
 
-首阶段契约源在 `api/`，由契约负责人单写。生成物（Protobuf Go wire types、OpenAPI 前端客户端）由生成命令产出，分别归 `api/gen/` 与 `frontend/packages/api-client/`，不得手改。下表是 Task 1 冻结的契约面到生产者/消费者的映射，消费者确认后不得自行改动字段语义、ID 来源或状态机。
+首阶段契约源在 `api/`，由契约负责人单写。生成物由生成命令产出：Protobuf Go wire types 归 `api/gen/`，Pro 演示契约生成物归 `frontend/src/services/ant-design-pro/`；两者都不得手改。Pro 演示契约生成物包括 `login.ts`、`index.ts` 等按 `frontend/config/oneapi.json` 经 `npm run openapi` 生成的文件。Axivow 手写服务层与生成物分开维护：`frontend/src/services/axivow/` 是按 `api/openapi/axivow.yaml` 对齐的业务服务层；`frontend/src/services/ant-design-pro/api.ts`（约 615 行）是手写的 Axivow 类型化 API 客户端，被前端页面大量引用。两者都不是生成物，`api.ts` 不得被 `npm run openapi` 覆盖，字段契约仍以 `api/` 为准。下表是 Task 1 冻结的契约面到生产者/消费者的映射，消费者确认后不得自行改动字段语义、ID 来源或状态机。
 
 | 契约源 | 生产者 | 消费者 |
 | --- | --- | --- |
-| `api/openapi/axivow.yaml`（auth/users/roles） | Backend `internal/identity` + `internal/transport/http` | Frontend `packages/api-client`（auth、users） |
+| `api/openapi/axivow.yaml`（auth/users/roles） | Backend `internal/identity` + `internal/transport/http` | Frontend `src/services/axivow`（auth、users；按 `api/openapi/axivow.yaml` 对齐） |
 | `api/openapi/axivow.yaml`（endpoints/endpoint-groups/enrollment-tokens/agent-releases/agent） | Backend `internal/transport/http` + `internal/inventory` + `internal/identity` | Frontend（endpoints）；Agent `internal/enrollment`、`internal/transport` |
 | `api/openapi/axivow.yaml`（assets/assessments/findings） | Backend `internal/inventory` + `internal/assessment` + `internal/storage/postgres` | Frontend（assets、assessments）；Agent `internal/inventory`（Skill 上传） |
 | `api/openapi/axivow.yaml`（sessions/policies/actions/audit） | Backend `internal/runtime` + `internal/policy` + `internal/transport/http` + `internal/audit` | Frontend（runtime、policies、actions、audit） |
@@ -46,7 +46,7 @@
 
 ## 配置统一约束
 
-- Axivow 自身的所有运行时配置都通过 YAML 文件表达并加载，包括 Backend、Worker、Agent、Console 运行时和 Docker 部署配置。
+- Axivow 自身的运行时配置通过 YAML 文件表达并加载，包括 Backend、Worker、Agent 和 Docker 部署配置。Console 当前使用 Umi 构建期 TypeScript 配置（`frontend/config/`），尚未实现运行时 YAML；若未来引入 Console 运行时 YAML，再按本规则执行，不得先用环境变量或 `import.meta.env` 过渡。
 - 禁止通过 `os.Getenv`、`LookupEnv`、`process.env`、`import.meta.env`、dotenv、容器 `environment:` 或 `${VAR}` 插值注入/覆盖 Axivow 配置。
 - 本规则约束 Axivow 自有进程的应用配置。Docker Compose 编排文件本身使用 YAML；NGINX、PostgreSQL 等第三方组件可使用其原生配置文件，且应固定、只读维护，不得作为 Axivow 应用配置来源。
 - 命令行参数可以选择 YAML 文件路径或执行一次性操作；禁止把业务配置拆成大量命令行 flag。
@@ -58,6 +58,7 @@
 ## 变更与集成纪律
 
 - 保持单一 Go module；Agent、Backend 通过版本化 `api/` 契约协作；Frontend 通过 OpenAPI API Client 访问 Backend。
+- 禁止使用 git worktree：不创建、不切换到 `git worktree`。执行 superpowers 计划技能时跳过 `using-git-worktrees`，在当前 checkout 运行，避免多工作树造成迁移版本、分支和构建状态不一致。
 - 不把规划中的目录/接口描述成已完成功能；实现状态、兼容范围和不可用能力要明确标注。
 - 不提交密钥、个人数据、运行事件或本地构建产物；YAML 示例必须使用安全的 loopback/占位值。
 - 完成时报告文件清单、对外契约影响、配置迁移影响、实际执行的构建/检查命令和未执行原因。

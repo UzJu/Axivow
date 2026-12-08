@@ -7,6 +7,7 @@ import {
   SearchOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
+import { getIntl, useIntl } from '@umijs/max';
 import {
   Alert,
   App,
@@ -96,22 +97,45 @@ function evidenceOf(observation: ModelUsageObservation) {
 
 /** Share-of-usage bar; counts stay readable when a model has many products. */
 function ProductDistribution({ item }: { item: ModelUsageItem }) {
+  const intl = useIntl();
   const products = sortedProducts(item.products);
   const total = products.reduce(
     (sum, product) => sum + product.endpoint_count,
     0,
   );
   if (!products.length) {
-    return <Typography.Text type="secondary">无终端观测</Typography.Text>;
+    return (
+      <Typography.Text type="secondary">
+        {intl.formatMessage({
+          id: 'pages.models.distribution.noEndpointObservation',
+          defaultMessage: '无终端观测',
+        })}
+      </Typography.Text>
+    );
   }
   const label = (product: (typeof products)[number]) =>
-    `${productLabel(product.agent_product)} · ${product.endpoint_count} 台终端`;
+    intl.formatMessage(
+      {
+        id: 'pages.models.distribution.segmentLabel',
+        defaultMessage: '{label} · {count} 台终端',
+      },
+      {
+        label: productLabel(product.agent_product),
+        count: product.endpoint_count,
+      },
+    );
   return (
     <div className="model-dist">
       <span
         className="model-dist-track"
         role="img"
-        aria-label={`AI Agent 分布：${distributionLabel(item, productName)}`}
+        aria-label={intl.formatMessage(
+          {
+            id: 'pages.models.distribution.aria',
+            defaultMessage: 'AI Agent 分布：{summary}',
+          },
+          { summary: distributionLabel(item, productName) },
+        )}
       >
         {products.map((product) => (
           <Tooltip
@@ -136,7 +160,7 @@ function ProductDistribution({ item }: { item: ModelUsageItem }) {
           >
             <i style={{ background: productColor(product.agent_product) }} />
             {productLabel(product.agent_product)}
-            <b>{product.endpoint_count.toLocaleString('zh-CN')}</b>
+            <b>{product.endpoint_count.toLocaleString(intl.locale)}</b>
           </span>
         ))}
       </span>
@@ -145,6 +169,7 @@ function ProductDistribution({ item }: { item: ModelUsageItem }) {
 }
 
 export default function ModelsPage() {
+  const intl = useIntl();
   const { message } = App.useApp();
   const { token } = theme.useToken();
   const [items, setItems] = useState<ModelUsageItem[]>([]);
@@ -198,7 +223,14 @@ export default function ModelsPage() {
         setSummary(data.summary);
       } catch (e) {
         if (request === requestId.current)
-          setError(e instanceof Error ? e.message : '加载失败');
+          setError(
+            e instanceof Error
+              ? e.message
+              : getIntl().formatMessage({
+                  id: 'pages.models.loadFailed',
+                  defaultMessage: '加载失败',
+                }),
+          );
       } finally {
         if (request === requestId.current) setLoading(false);
       }
@@ -236,7 +268,13 @@ export default function ModelsPage() {
         setObservations(data.items ?? []);
         setObsTotal(data.total);
       } catch {
-        if (request === obsRequest.current) message.error('加载终端明细失败');
+        if (request === obsRequest.current)
+          message.error(
+            getIntl().formatMessage({
+              id: 'pages.models.loadObservationsFailed',
+              defaultMessage: '加载终端明细失败',
+            }),
+          );
       } finally {
         if (request === obsRequest.current) setObsLoading(false);
       }
@@ -311,7 +349,12 @@ export default function ModelsPage() {
       const result = await getEndpointInventory(endpointId);
       if (request === hostRequest.current) setHostInventory(result);
     } catch {
-      message.error('加载终端详情失败');
+      message.error(
+        intl.formatMessage({
+          id: 'pages.models.loadEndpointFailed',
+          defaultMessage: '加载终端详情失败',
+        }),
+      );
     } finally {
       if (request === hostRequest.current) setHostLoading(false);
     }
@@ -344,37 +387,65 @@ export default function ModelsPage() {
     <div className="model-view">
       <PageHeading
         icon={<CloudServerOutlined />}
-        title="AI 模型"
-        subtitle="从模型视角汇总：使用它的终端数量、AI Agent 分布与配置审批状态。"
+        title={intl.formatMessage({
+          id: 'pages.models.title',
+          defaultMessage: 'AI 模型',
+        })}
+        subtitle={intl.formatMessage({
+          id: 'pages.models.subtitle',
+          defaultMessage:
+            '从模型视角汇总：使用它的终端数量、AI Agent 分布与配置审批状态。',
+        })}
       />
       <div className="inventory-summary model-summary">
         <StatTile
           icon={<ApiOutlined />}
-          color="#13a8a8"
-          label="模型端点"
+          color={token.cyan}
+          label={intl.formatMessage({
+            id: 'pages.models.stat.modelEndpoints',
+            defaultMessage: '模型端点',
+          })}
           value={summary.model_count}
-          unit="个"
+          unit={intl.formatMessage({
+            id: 'pages.models.unit.count',
+            defaultMessage: '个',
+          })}
         />
         <StatTile
           icon={<CloudServerOutlined />}
           color={token.colorPrimary}
-          label="使用终端"
+          label={intl.formatMessage({
+            id: 'pages.models.stat.endpoints',
+            defaultMessage: '使用终端',
+          })}
           value={summary.endpoint_count}
-          unit="台"
+          unit={intl.formatMessage({
+            id: 'pages.models.unit.endpoints',
+            defaultMessage: '台',
+          })}
         />
         <StatTile
           icon={<AppstoreOutlined />}
-          color="#3155d9"
+          color={token.blue}
           label="AI Agent"
           value={summary.product_count}
-          unit="个"
+          unit={intl.formatMessage({
+            id: 'pages.models.unit.count',
+            defaultMessage: '个',
+          })}
         />
         <StatTile
           icon={<SafetyCertificateOutlined />}
           color={token.colorWarning}
-          label="待审批资产"
+          label={intl.formatMessage({
+            id: 'pages.models.stat.pendingAssets',
+            defaultMessage: '待审批资产',
+          })}
           value={summary.pending_assets}
-          unit="项"
+          unit={intl.formatMessage({
+            id: 'pages.models.unit.items',
+            defaultMessage: '项',
+          })}
         />
         <StatTile
           icon={<WarningOutlined />}
@@ -383,24 +454,42 @@ export default function ModelsPage() {
               ? token.colorError
               : token.colorTextTertiary
           }
-          label="覆盖缺口"
+          label={intl.formatMessage({
+            id: 'pages.models.stat.coverageGaps',
+            defaultMessage: '覆盖缺口',
+          })}
           value={summary.coverage_count}
-          unit="项"
+          unit={intl.formatMessage({
+            id: 'pages.models.unit.items',
+            defaultMessage: '项',
+          })}
         />
       </div>
       <Space wrap className="inventory-filters">
         <Input
-          aria-label="搜索模型"
+          aria-label={intl.formatMessage({
+            id: 'pages.models.searchModelAria',
+            defaultMessage: '搜索模型',
+          })}
           prefix={<SearchOutlined />}
-          placeholder="搜索模型、提供方或地址"
+          placeholder={intl.formatMessage({
+            id: 'pages.models.searchModelPlaceholder',
+            defaultMessage: '搜索模型、提供方或地址',
+          })}
           allowClear
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           style={{ width: 320 }}
         />
         <Select
-          aria-label="AI Agent 产品"
-          placeholder="全部 AI Agent"
+          aria-label={intl.formatMessage({
+            id: 'pages.models.productAria',
+            defaultMessage: 'AI Agent 产品',
+          })}
+          placeholder={intl.formatMessage({
+            id: 'pages.models.allAgents',
+            defaultMessage: '全部 AI Agent',
+          })}
           allowClear
           value={product}
           onChange={setProduct}
@@ -408,8 +497,14 @@ export default function ModelsPage() {
           style={{ width: 180 }}
         />
         <Select
-          aria-label="地址类型"
-          placeholder="全部地址类型"
+          aria-label={intl.formatMessage({
+            id: 'pages.models.addressClassAria',
+            defaultMessage: '地址类型',
+          })}
+          placeholder={intl.formatMessage({
+            id: 'pages.models.allAddressClasses',
+            defaultMessage: '全部地址类型',
+          })}
           allowClear
           value={addressClass}
           onChange={setAddressClass}
@@ -421,18 +516,33 @@ export default function ModelsPage() {
           onClick={() => void load(page, pageSize)}
           loading={loading}
         >
-          刷新
+          {intl.formatMessage({
+            id: 'pages.models.refresh',
+            defaultMessage: '刷新',
+          })}
         </Button>
       </Space>
       {error && (
         <Alert
           type="error"
           showIcon
-          title="模型数据加载失败"
-          description={`${error}。请刷新重试；当前统计可能未更新。`}
+          title={intl.formatMessage({
+            id: 'pages.models.loadFailedTitle',
+            defaultMessage: '模型数据加载失败',
+          })}
+          description={intl.formatMessage(
+            {
+              id: 'pages.models.loadFailedDescription',
+              defaultMessage: '{error}。请刷新重试；当前统计可能未更新。',
+            },
+            { error },
+          )}
           action={
             <Button size="small" onClick={() => void load(page, pageSize)}>
-              重试
+              {intl.formatMessage({
+                id: 'pages.models.retry',
+                defaultMessage: '重试',
+              })}
             </Button>
           }
           style={{ marginBottom: 16 }}
@@ -453,8 +563,20 @@ export default function ModelsPage() {
           total: summary.model_count,
           showSizeChanger: true,
           pageSizeOptions: ['20', '50', '100'],
-          showTotal: (total) => `共 ${total} 个模型端点`,
-          locale: { items_per_page: '条 / 页' },
+          showTotal: (total) =>
+            intl.formatMessage(
+              {
+                id: 'pages.models.totalEndpoints',
+                defaultMessage: '共 {total} 个模型端点',
+              },
+              { total },
+            ),
+          locale: {
+            items_per_page: intl.formatMessage({
+              id: 'pages.models.itemsPerPage',
+              defaultMessage: '条 / 页',
+            }),
+          },
           onChange: (nextPage, nextSize) => {
             if (nextSize !== pageSize) setPageSize(nextSize);
             setPage(nextPage);
@@ -467,11 +589,19 @@ export default function ModelsPage() {
               image={Empty.PRESENTED_IMAGE_SIMPLE}
               description={
                 <span className="model-empty">
-                  <span>还没有可汇总的模型端点。</span>
+                  <span>
+                    {intl.formatMessage({
+                      id: 'pages.models.emptyTitle',
+                      defaultMessage: '还没有可汇总的模型端点。',
+                    })}
+                  </span>
                   <br />
                   <Typography.Text type="secondary">
-                    终端上的 Agent
-                    上报模型配置后，这里会按模型汇总使用它的终端与 AI Agent。
+                    {intl.formatMessage({
+                      id: 'pages.models.emptyDescription',
+                      defaultMessage:
+                        '终端上的 Agent 上报模型配置后，这里会按模型汇总使用它的终端与 AI Agent。',
+                    })}
                   </Typography.Text>
                 </span>
               }
@@ -480,7 +610,10 @@ export default function ModelsPage() {
         }}
         columns={[
           {
-            title: '模型端点',
+            title: intl.formatMessage({
+              id: 'pages.models.stat.modelEndpoints',
+              defaultMessage: '模型端点',
+            }),
             width: 260,
             render: (_, item) => {
               const title = usageTitle(item);
@@ -518,7 +651,13 @@ export default function ModelsPage() {
                       <span className="model-cell-keys">
                         <span className="model-key" title={item.name}>
                           {item.kind === 'model'
-                            ? `上报名称：${item.name}`
+                            ? intl.formatMessage(
+                                {
+                                  id: 'pages.models.reportedName',
+                                  defaultMessage: '上报名称：{name}',
+                                },
+                                { name: item.name },
+                              )
                             : item.name}
                         </span>
                       </span>
@@ -528,7 +667,10 @@ export default function ModelsPage() {
             },
           },
           {
-            title: '地址类型',
+            title: intl.formatMessage({
+              id: 'pages.models.col.addressClass',
+              defaultMessage: '地址类型',
+            }),
             width: 100,
             render: (_, item) => {
               const label = addressClassLabel(item.address_class);
@@ -547,25 +689,45 @@ export default function ModelsPage() {
             },
           },
           {
-            title: 'AI Agent 分布',
+            title: intl.formatMessage({
+              id: 'pages.models.col.agentDistribution',
+              defaultMessage: 'AI Agent 分布',
+            }),
             width: 240,
             render: (_, item) => <ProductDistribution item={item} />,
           },
           {
-            title: '终端',
+            title: intl.formatMessage({
+              id: 'pages.models.col.endpoints',
+              defaultMessage: '终端',
+            }),
             width: 80,
             render: (_, item) => (
               <span className="model-count">
-                <strong>{item.endpoint_count.toLocaleString('zh-CN')}</strong>
-                <span>台</span>
+                <strong>{item.endpoint_count.toLocaleString(intl.locale)}</strong>
+                <span>
+                  {intl.formatMessage({
+                    id: 'pages.models.unit.endpoints',
+                    defaultMessage: '台',
+                  })}
+                </span>
               </span>
             ),
           },
           {
-            title: '审批',
+            title: intl.formatMessage({
+              id: 'pages.models.col.approval',
+              defaultMessage: '审批',
+            }),
             width: 96,
             render: (_, item) => (
-              <Tooltip title="资产审批状态来自 AI Agent 资产页；未批准不代表已被阻止。">
+              <Tooltip
+                title={intl.formatMessage({
+                  id: 'pages.models.approvalTooltip',
+                  defaultMessage:
+                    '资产审批状态来自 AI Agent 资产页；未批准不代表已被阻止。',
+                })}
+              >
                 <Tag color={approvalTone(item)} style={{ marginInlineEnd: 0 }}>
                   {usageApproval(item)}
                 </Tag>
@@ -573,19 +735,31 @@ export default function ModelsPage() {
             ),
           },
           {
-            title: '覆盖',
+            title: intl.formatMessage({
+              id: 'pages.models.col.coverage',
+              defaultMessage: '覆盖',
+            }),
             width: 84,
             render: (_, item) =>
               item.coverage_count > 0 ? (
                 <Tag color="warning" style={{ marginInlineEnd: 0 }}>
-                  {item.coverage_count} 项未读取
+                  {intl.formatMessage(
+                    {
+                      id: 'pages.models.unreadItems',
+                      defaultMessage: '{count} 项未读取',
+                    },
+                    { count: item.coverage_count },
+                  )}
                 </Tag>
               ) : (
                 <span className="inventory-muted">—</span>
               ),
           },
           {
-            title: '最近观测',
+            title: intl.formatMessage({
+              id: 'pages.models.col.lastSeen',
+              defaultMessage: '最近观测',
+            }),
             width: 120,
             render: (_, item) => (
               <span className="inventory-time">
@@ -594,7 +768,10 @@ export default function ModelsPage() {
             ),
           },
           {
-            title: '操作',
+            title: intl.formatMessage({
+              id: 'pages.gateway.apps.col.action',
+              defaultMessage: '操作',
+            }),
             width: 56,
             render: (_, item) => (
               <Typography.Link
@@ -603,7 +780,10 @@ export default function ModelsPage() {
                   openDetail(item);
                 }}
               >
-                详情
+                {intl.formatMessage({
+                  id: 'pages.models.detail',
+                  defaultMessage: '详情',
+                })}
               </Typography.Link>
             ),
           },
@@ -612,7 +792,14 @@ export default function ModelsPage() {
       <Drawer
         open={Boolean(detail)}
         onClose={closeDetail}
-        title={detail ? usageTitle(detail) : '模型详情'}
+        title={
+          detail
+            ? usageTitle(detail)
+            : intl.formatMessage({
+                id: 'pages.models.detailTitle',
+                defaultMessage: '模型详情',
+              })
+        }
         size="large"
         styles={{ wrapper: { width: 'min(1120px, 100vw)' } }}
       >
@@ -625,7 +812,10 @@ export default function ModelsPage() {
               items={[
                 {
                   key: 'kind',
-                  label: '类型',
+                  label: intl.formatMessage({
+                    id: 'pages.models.detail.kind',
+                    defaultMessage: '类型',
+                  }),
                   children: (
                     <Tag color={kindTone(detail.kind)} variant="filled">
                       {kindLabel(detail.kind)}
@@ -634,12 +824,18 @@ export default function ModelsPage() {
                 },
                 {
                   key: 'provider',
-                  label: '提供方',
+                  label: intl.formatMessage({
+                    id: 'pages.models.detail.provider',
+                    defaultMessage: '提供方',
+                  }),
                   children: usageProvider(detail) || '—',
                 },
                 {
                   key: 'model',
-                  label: '模型',
+                  label: intl.formatMessage({
+                    id: 'pages.models.kind.model',
+                    defaultMessage: '模型',
+                  }),
                   children: usageModel(detail) ? (
                     <Typography.Text code>{usageModel(detail)}</Typography.Text>
                   ) : (
@@ -648,7 +844,10 @@ export default function ModelsPage() {
                 },
                 {
                   key: 'address',
-                  label: '端点地址',
+                  label: intl.formatMessage({
+                    id: 'pages.models.detail.endpointAddress',
+                    defaultMessage: '端点地址',
+                  }),
                   children: usageAddress(detail) ? (
                     /^https?:\/\//.test(usageAddress(detail)) ? (
                       <Typography.Text
@@ -678,11 +877,18 @@ export default function ModelsPage() {
                 },
                 {
                   key: 'address_class',
-                  label: '地址类型',
+                  label: intl.formatMessage({
+                    id: 'pages.models.col.addressClass',
+                    defaultMessage: '地址类型',
+                  }),
                   children: (
                     <Space size={6} wrap>
                       <Tag color={addressClassTone(detail)}>
-                        {addressClassLabel(detail.address_class) || '未知'}
+                        {addressClassLabel(detail.address_class) ||
+                          intl.formatMessage({
+                            id: 'pages.mcp.risk.unknown',
+                            defaultMessage: '未知',
+                          })}
                       </Tag>
                       {addressClassBreakdown(detail) && (
                         <span className="inventory-muted">
@@ -694,7 +900,10 @@ export default function ModelsPage() {
                 },
                 {
                   key: 'env',
-                  label: '环境变量',
+                  label: intl.formatMessage({
+                    id: 'pages.models.detail.envVar',
+                    defaultMessage: '环境变量',
+                  }),
                   children: usageEnvKey(detail) ? (
                     <Typography.Text code>
                       {usageEnvKey(detail)}
@@ -716,17 +925,37 @@ export default function ModelsPage() {
                       ))}
                     </Space>
                   ) : (
-                    '未上报'
+                    intl.formatMessage({
+                      id: 'pages.models.detail.notReported',
+                      defaultMessage: '未上报',
+                    })
                   ),
                 },
                 {
                   key: 'usage',
-                  label: '使用情况',
-                  children: `${detail.endpoint_count.toLocaleString('zh-CN')} 台终端 · ${detail.asset_count.toLocaleString('zh-CN')} 个配置`,
+                  label: intl.formatMessage({
+                    id: 'pages.models.detail.usage',
+                    defaultMessage: '使用情况',
+                  }),
+                  children: intl.formatMessage(
+                    {
+                      id: 'pages.models.detail.usageValue',
+                      defaultMessage: '{endpoints} 台终端 · {configs} 个配置',
+                    },
+                    {
+                      endpoints: detail.endpoint_count.toLocaleString(
+                        intl.locale,
+                      ),
+                      configs: detail.asset_count.toLocaleString(intl.locale),
+                    },
+                  ),
                 },
                 {
                   key: 'approval',
-                  label: '审批',
+                  label: intl.formatMessage({
+                    id: 'pages.models.col.approval',
+                    defaultMessage: '审批',
+                  }),
                   children: (
                     <Tag
                       color={approvalTone(detail)}
@@ -738,7 +967,10 @@ export default function ModelsPage() {
                 },
                 {
                   key: 'last',
-                  label: '最近观测',
+                  label: intl.formatMessage({
+                    id: 'pages.models.col.lastSeen',
+                    defaultMessage: '最近观测',
+                  }),
                   children: formatTime(detail.last_seen_at),
                 },
               ]}
@@ -749,8 +981,16 @@ export default function ModelsPage() {
                 showIcon
                 title={
                   detail.kind === 'provider'
-                    ? '这是一条提供方配置，没有关联到任何模型声明；它按端点配置展示，不作为已声明的模型。'
-                    : '终端只上报了端点地址或环境变量，未声明模型 ID；该行按端点配置展示。'
+                    ? intl.formatMessage({
+                        id: 'pages.models.providerConfigAlert',
+                        defaultMessage:
+                          '这是一条提供方配置，没有关联到任何模型声明；它按端点配置展示，不作为已声明的模型。',
+                      })
+                    : intl.formatMessage({
+                        id: 'pages.models.endpointConfigAlert',
+                        defaultMessage:
+                          '终端只上报了端点地址或环境变量，未声明模型 ID；该行按端点配置展示。',
+                      })
                 }
               />
             )}
@@ -758,7 +998,14 @@ export default function ModelsPage() {
               <Alert
                 type="warning"
                 showIcon
-                title={`${detail.coverage_count} 项模型配置无法读取，未计入使用终端数量；原因见「AI 资产」中的覆盖缺口。`}
+                title={intl.formatMessage(
+                  {
+                    id: 'pages.models.coverageAlert',
+                    defaultMessage:
+                      '{count} 项模型配置无法读取，未计入使用终端数量；原因见「AI 资产」中的覆盖缺口。',
+                  },
+                  { count: detail.coverage_count },
+                )}
               />
             )}
             {(detail.address_class === 'relay' ||
@@ -768,26 +1015,47 @@ export default function ModelsPage() {
               <Alert
                 type="warning"
                 showIcon
-                title="第三方中转指既不属于模型官方（含 Azure、Bedrock、百炼等官方云平台），也不属于已知聚合平台的公网地址；分类只依据域名归属，未联网校验服务身份，请结合审批与终端来源核实。"
+                title={intl.formatMessage({
+                  id: 'pages.models.relayAlert',
+                  defaultMessage:
+                    '第三方中转指既不属于模型官方（含 Azure、Bedrock、百炼等官方云平台），也不属于已知聚合平台的公网地址；分类只依据域名归属，未联网校验服务身份，请结合审批与终端来源核实。',
+                })}
               />
             )}
             <div>
               <Space wrap className="inventory-section-head">
-                <Typography.Title level={5}>使用终端</Typography.Title>
+                <Typography.Title level={5}>
+                  {intl.formatMessage({
+                    id: 'pages.models.stat.endpoints',
+                    defaultMessage: '使用终端',
+                  })}
+                </Typography.Title>
               </Space>
               <Space wrap className="inventory-filters">
                 <Input
-                  aria-label="搜索终端"
+                  aria-label={intl.formatMessage({
+                    id: 'pages.models.searchEndpointAria',
+                    defaultMessage: '搜索终端',
+                  })}
                   prefix={<SearchOutlined />}
-                  placeholder="按终端名称搜索"
+                  placeholder={intl.formatMessage({
+                    id: 'pages.models.searchEndpointPlaceholder',
+                    defaultMessage: '按终端名称搜索',
+                  })}
                   allowClear
                   value={obsQuery}
                   onChange={(event) => setObsQuery(event.target.value)}
                   style={{ width: 240 }}
                 />
                 <Select
-                  aria-label="AI Agent 产品"
-                  placeholder="全部 AI Agent"
+                  aria-label={intl.formatMessage({
+                    id: 'pages.models.productAria',
+                    defaultMessage: 'AI Agent 产品',
+                  })}
+                  placeholder={intl.formatMessage({
+                    id: 'pages.models.allAgents',
+                    defaultMessage: '全部 AI Agent',
+                  })}
                   allowClear
                   value={obsProduct}
                   onChange={setObsProduct}
@@ -808,18 +1076,38 @@ export default function ModelsPage() {
                   total: obsTotal,
                   showSizeChanger: true,
                   pageSizeOptions: ['20', '50', '100'],
-                  showTotal: (total) => `共 ${total} 条终端`,
-                  locale: { items_per_page: '条 / 页' },
+                  showTotal: (total) =>
+                    intl.formatMessage(
+                      {
+                        id: 'pages.models.totalEndpointRows',
+                        defaultMessage: '共 {total} 条终端',
+                      },
+                      { total },
+                    ),
+                  locale: {
+                    items_per_page: intl.formatMessage({
+                      id: 'pages.models.itemsPerPage',
+                      defaultMessage: '条 / 页',
+                    }),
+                  },
                   onChange: (nextPage, nextSize) => {
                     if (nextSize !== obsPageSize) setObsPageSize(nextSize);
                     setObsPage(nextPage);
                   },
                 }}
                 scroll={{ x: 950 }}
-                locale={{ emptyText: '没有符合条件的终端观测' }}
+                locale={{
+                  emptyText: intl.formatMessage({
+                    id: 'pages.models.emptyObservations',
+                    defaultMessage: '没有符合条件的终端观测',
+                  }),
+                }}
                 columns={[
                   {
-                    title: '终端',
+                    title: intl.formatMessage({
+                      id: 'pages.mcp.col.endpoint',
+                      defaultMessage: '终端',
+                    }),
                     width: 210,
                     render: (_, observation) => (
                       <Typography.Link
@@ -854,7 +1142,10 @@ export default function ModelsPage() {
                     ),
                   },
                   {
-                    title: '来源',
+                    title: intl.formatMessage({
+                      id: 'pages.mcp.col.source',
+                      defaultMessage: '来源',
+                    }),
                     width: 130,
                     render: (_, observation) => (
                       <span title={observation.source_scope}>
@@ -863,23 +1154,36 @@ export default function ModelsPage() {
                     ),
                   },
                   {
-                    title: '地址类型',
+                    title: intl.formatMessage({
+                      id: 'pages.models.col.addressClass',
+                      defaultMessage: '地址类型',
+                    }),
                     width: 130,
                     render: (_, observation) => (
                       <Tag color={addressClassTone(observation)}>
-                        {addressClassLabel(observation.address_class) || '未知'}
+                        {addressClassLabel(observation.address_class) ||
+                          intl.formatMessage({
+                            id: 'pages.mcp.risk.unknown',
+                            defaultMessage: '未知',
+                          })}
                       </Tag>
                     ),
                   },
                   {
-                    title: '访问控制',
+                    title: intl.formatMessage({
+                      id: 'pages.models.col.accessControl',
+                      defaultMessage: '访问控制',
+                    }),
                     width: 120,
                     render: (_, observation) => (
                       <EgressStatusTag egress={observation.egress} />
                     ),
                   },
                   {
-                    title: '证据',
+                    title: intl.formatMessage({
+                      id: 'pages.mcp.col.evidence',
+                      defaultMessage: '证据',
+                    }),
                     ellipsis: true,
                     render: (_, observation) => (
                       <span
@@ -891,7 +1195,10 @@ export default function ModelsPage() {
                     ),
                   },
                   {
-                    title: '最近观测',
+                    title: intl.formatMessage({
+                      id: 'pages.models.col.lastSeen',
+                      defaultMessage: '最近观测',
+                    }),
                     width: 150,
                     render: (_, observation) => (
                       <span className="inventory-time">
@@ -913,7 +1220,13 @@ export default function ModelsPage() {
           setHostLoading(false);
         }}
         loading={hostLoading}
-        title={hostInventory?.endpoint.hostname ?? '终端详情'}
+        title={
+          hostInventory?.endpoint.hostname ??
+          intl.formatMessage({
+            id: 'pages.mcp.endpointDetail',
+            defaultMessage: '终端详情',
+          })
+        }
         size="large"
         styles={{ wrapper: { width: 'min(1120px, 100vw)' } }}
       >

@@ -1,11 +1,14 @@
 package httptransport
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"strconv"
 
 	"github.com/UzJu/Axivow/backend/internal/dlp"
 	"github.com/UzJu/Axivow/backend/internal/identity"
@@ -41,6 +44,82 @@ type sensitiveProtectionResponse struct {
 	// samples for matched sensitive fields. It is stored in the sensitive
 	// policy YAML, so changing it requires save + publish.
 	CaptureOriginal bool `json:"capture_original"`
+	// Published is the latest published revision. The top-level fields above
+	// describe the current (possibly unpublished) draft revision, so the
+	// console needs both to show "currently published" separately from "draft".
+	Published *sensitiveProtectionSnapshot `json:"published,omitempty"`
+}
+
+// sensitiveProtectionSnapshot is one immutable revision as consumed by the
+// Agent bundle and AI Gateway.
+type sensitiveProtectionSnapshot struct {
+	Revision        int            `json:"revision"`
+	Mode            string         `json:"mode"`
+	Status          string         `json:"status"`
+	Detectors       []dlp.Detector `json:"detectors"`
+	Rules           []dlp.Rule     `json:"rules"`
+	CaptureOriginal bool           `json:"capture_original"`
+}
+
+// sensitivePublishedReader is implemented by the Postgres policy store. Test
+// fakes and older stores may omit it; published then stays nil and the console
+// shows "not published / unavailable" instead of guessing.
+type sensitivePublishedReader interface {
+	PublishedSensitivePolicy(ctx context.Context, orgID string) (yamlText, version string, ok bool, err error)
+}
+
+// publishedSensitiveSnapshot reads the latest published sensitive-data
+// revision. A parse failure is logged and treated as unavailable rather than
+// failing the whole GET: legacy revisions may carry fields the current parser
+// rejects, and the draft editor must remain usable.
+func (s *server) publishedSensitiveSnapshot(ctx context.Context, orgID string) *sensitiveProtectionSnapshot {
+	reader, ok := s.policies.(sensitivePublishedReader)
+	if !ok {
+		return nil
+	}
+	yamlText, version, ok, err := reader.PublishedSensitivePolicy(ctx, orgID)
+	if err != nil || !ok {
+		if err != nil && s.logger != nil {
+			s.logger.Warn("读取已发布敏感信息防护策略失败", "error", err)
+		}
+		return nil
+	}
+	mode, _, detectors, rules, err := dlp.ParsePolicyConfig(yamlText)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("解析已发布敏感信息防护策略失败", "error", err)
+		}
+		return nil
+	}
+	captureOriginal, err := dlp.ParseCaptureOriginal(yamlText)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("解析已发布敏感信息防护策略失败", "error", err)
+		}
+		return nil
+	}
+	revision, err := strconv.Atoi(version)
+	if err != nil {
+		revision = 0
+	}
+	if detectors == nil {
+		detectors = []dlp.Detector{}
+	}
+	if rules == nil {
+		rules = []dlp.Rule{}
+	}
+	status := string(policy.StatusObservePublished)
+	if mode == dlp.ModeBlock {
+		status = string(policy.StatusBlockPublished)
+	}
+	return &sensitiveProtectionSnapshot{
+		Revision:        revision,
+		Mode:            mode,
+		Status:          status,
+		Detectors:       detectors,
+		Rules:           rules,
+		CaptureOriginal: captureOriginal,
+	}
 }
 
 // handleGetSensitiveProtection 返回当前敏感数据防护配置；未创建策略时返回
@@ -69,6 +148,7 @@ func (s *server) handleGetSensitiveProtection(w http.ResponseWriter, r *http.Req
 	resp.Mode = string(pol.Mode)
 	resp.Status = string(pol.Status)
 	resp.CurrentRevision = pol.CurrentRevision
+	resp.Published = s.publishedSensitiveSnapshot(r.Context(), p.User.OrganizationID)
 	if pol.CurrentRevision < 1 {
 		writeJSON(w, http.StatusOK, resp)
 		return
@@ -237,7 +317,7 @@ func (s *server) handlePublishSensitiveProtection(w http.ResponseWriter, r *http
 	if mode == policy.ModeBlock {
 		required = identity.PermPoliciesPublishBlock
 	}
-	if !identity.HasPermission(p.User.Role, required) {
+	if !p.hasPermission(required) {
 		writeError(w, r, http.StatusForbidden, "forbidden", "没有发布该模式的权限")
 		return
 	}
@@ -278,10 +358,30 @@ func (s *server) handlePublishSensitiveProtection(w http.ResponseWriter, r *http
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "发布敏感信息防护策略失败")
 		return
 	}
+	s.syncGatewayPolicy(r.Context())
 	s.recordAudit(r, "sensitive_protection.publish", "policy", pol.ID, "success", map[string]any{
 		"revision": target.Revision, "mode": string(mode),
 	})
 	writeJSON(w, http.StatusAccepted, updated)
+}
+
+// syncGatewayPolicy refreshes the in-process gateway rule snapshot after a
+// sensitive-data policy publish so the console reports the pending gateway
+// publish. It deliberately does not publish a bundle: a bundle publish signs
+// the current snapshot but also requires gateway:write and the strict-streaming
+// route prerequisite. A refresh failure must not fail the policy publish that
+// already committed; it is logged and the next explicit publish retries.
+func (s *server) syncGatewayPolicy(ctx context.Context) {
+	if s.gatewayPolicySync == nil {
+		return
+	}
+	if err := s.gatewayPolicySync(ctx); err != nil {
+		logger := s.logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.Warn("敏感数据策略已发布，但 Gateway 检测规则刷新失败", "error", err)
+	}
 }
 
 type sensitivePatternTestRequest struct {

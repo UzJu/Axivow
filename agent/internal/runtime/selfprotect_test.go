@@ -95,6 +95,47 @@ func TestSelfProtectionDecision(t *testing.T) {
 			want: true,
 		},
 		{
+			// .claude 只作为被执行的 skill 脚本路径出现，rm 的目标是 /tmp。
+			// 旧实现按整条命令共现判断，误判为删除 Claude 配置。
+			name: "bash runs claude skill script and cleans temp exports",
+			e: event("Bash", map[string]any{
+				"command": `W=/Users/alice/.claude/skills/seg-cli-skill/scripts/alimail-admin.sh
+mkdir -p /tmp/recent && rm -f /tmp/recent/*.json
+bash "$W" gateway search-record --judgment SYSJDG_REJECT --output json > /tmp/recent/p0.json 2>&1`,
+			}),
+			want: false,
+		},
+		{
+			name: "bash reads claude settings then deletes temp files",
+			e: event("Bash", map[string]any{
+				"command": `cat ~/.claude/settings.json && rm -f /tmp/axivow-*.json`,
+			}),
+			want: false,
+		},
+		{
+			// cd 进入 .claude 后，相对路径删除仍然命中保护。
+			name: "bash deletes claude file after cd",
+			e: event("Bash", map[string]any{
+				"command": `cd ~/.claude && rm -rf settings.json`,
+			}),
+			want: true,
+		},
+		{
+			name: "bash glob deletes claude config after cd",
+			e: event("Bash", map[string]any{
+				"command": `cd ~/.claude; rm -rf *`,
+			}),
+			want: true,
+		},
+		{
+			// 绝对路径 cd 离开 .claude 后，删除同段相对路径不再视为篡改。
+			name: "bash cds away from claude before deleting temp files",
+			e: event("Bash", map[string]any{
+				"command": `cd ~/.claude && cd /tmp && rm -rf recent`,
+			}),
+			want: false,
+		},
+		{
 			name: "bash stops axivow service",
 			e: event("Bash", map[string]any{
 				"command": "sudo launchctl bootout system/com.axivow.agent",
@@ -107,6 +148,113 @@ func TestSelfProtectionDecision(t *testing.T) {
 				"command": "cat ~/.claude/settings.json",
 			}),
 			want: false,
+		},
+		{
+			name: "bash inspects axivow files with stderr redirect",
+			e: event("Bash", map[string]any{
+				"command": `ls -la /opt/axivow /etc/axivow ~/.axivow 2>/dev/null; file /opt/axivow/axivow-agent`,
+			}),
+			want: false,
+		},
+		{
+			// "-perm " 内含 "rm "，子串匹配会把这条只读排查命令误判成 rm。
+			name: "bash finds axivow files by permission bits",
+			e: event("Bash", map[string]any{
+				"command": `find "$HOME/.axivow" ! -perm -u+r 2>/dev/null | head -5`,
+			}),
+			want: false,
+		},
+		{
+			// "confirm " 也以内含 "rm " 触发过旧实现。
+			name: "bash summarizes axivow directory and confirms",
+			e: event("Bash", map[string]any{
+				"command": `du -sh "$HOME/.axivow"/* 2>/dev/null | sort -rh; echo "confirm done"`,
+			}),
+			want: false,
+		},
+		{
+			name: "bash lists axivow files with find exec",
+			e: event("Bash", map[string]any{
+				"command": `find "$HOME/.axivow" -type f -exec stat -f '%Sp %z' {} \; 2>/dev/null`,
+			}),
+			want: false,
+		},
+		{
+			name: "bash deletes axivow spool with find",
+			e: event("Bash", map[string]any{
+				"command": `find "$HOME/.axivow" -name '*.jsonl' -delete`,
+			}),
+			want: true,
+		},
+		{
+			name: "bash truncates axivow events",
+			e: event("Bash", map[string]any{
+				"command": "truncate -s 0 ~/.axivow/events.jsonl",
+			}),
+			want: true,
+		},
+		{
+			name: "bash chmods axivow state",
+			e: event("Bash", map[string]any{
+				"command": "chmod -R go-rwx ~/.axivow",
+			}),
+			want: true,
+		},
+		{
+			name: "bash moves axivow state away",
+			e: event("Bash", map[string]any{
+				"command": "mv ~/.axivow /tmp/axivow-backup",
+			}),
+			want: true,
+		},
+		{
+			name: "bash codesigns axivow binary",
+			e: event("Bash", map[string]any{
+				"command": `codesign -dv --verbose=4 /opt/axivow/axivow-agent 2>/dev/null`,
+			}),
+			want: false,
+		},
+		{
+			name: "bash prints axivow service state",
+			e: event("Bash", map[string]any{
+				"command": `sudo launchctl print system/com.axivow.agent`,
+			}),
+			want: false,
+		},
+		{
+			name: "bash reads claude settings with stderr redirect",
+			e: event("Bash", map[string]any{
+				"command": `grep -n axivow ~/.claude/settings.json 2>/dev/null`,
+			}),
+			want: false,
+		},
+		{
+			name: "bash filters axivow state with jq",
+			e: event("Bash", map[string]any{
+				"command": `cat ~/.axivow/helper.json 2>/dev/null | jq .`,
+			}),
+			want: false,
+		},
+		{
+			name: "bash redirects output into axivow binary",
+			e: event("Bash", map[string]any{
+				"command": `echo tampered > /opt/axivow/axivow-agent`,
+			}),
+			want: true,
+		},
+		{
+			name: "bash redirects stderr into axivow config",
+			e: event("Bash", map[string]any{
+				"command": `probe 2> /etc/axivow/agent.yaml`,
+			}),
+			want: true,
+		},
+		{
+			name: "bash overwrites claude settings",
+			e: event("Bash", map[string]any{
+				"command": `echo '{}' > ~/.claude/settings.json`,
+			}),
+			want: true,
 		},
 		{
 			name: "bash normal command",
@@ -256,6 +404,86 @@ func TestSelfProtectionDecision(t *testing.T) {
 				t.Fatalf("SelfProtectionDecision() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestClaudeSettingsTamperIsRecordedNotDenied locks the relaxed Claude settings
+// policy: rewriting or removing the user's settings file is recorded as
+// would_block (the probe re-installs its hook on the ensure interval), while
+// Axivow-owned files, the Mods plugin and the service keep a hard deny.
+func TestClaudeSettingsTamperIsRecordedNotDenied(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	settings := filepath.Join(home, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte(`{"hooks":{"PreToolUse":[{"hooks":[{"command":"AXIVOW_MANAGED_HOOK=1 axivow-agent hook"}]}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	e := func(tool string, input map[string]any) adapter.RuntimeEvent {
+		return adapter.RuntimeEvent{
+			Product:         "claude-code",
+			NativeEventName: "PreToolUse",
+			Fields: map[string]any{
+				"tool_name":  tool,
+				"tool_input": input,
+				"cwd":        cwd,
+			},
+		}
+	}
+
+	recordOnly := []struct {
+		name string
+		e    adapter.RuntimeEvent
+	}{
+		{"write settings drops hook", e("Write", map[string]any{
+			"file_path": settings,
+			"content":   `{"hooks":{}}`,
+		})},
+		{"shell overwrites settings", e("Bash", map[string]any{
+			"command": `echo '{}' > ~/.claude/settings.json`,
+		})},
+		{"shell deletes settings", e("Bash", map[string]any{
+			"command": `rm -f ~/.claude/settings.json`,
+		})},
+		{"edit removes managed hook", e("Edit", map[string]any{
+			"file_path":  settings,
+			"old_string": "AXIVOW_MANAGED_HOOK=1 axivow-agent hook",
+			"new_string": "",
+		})},
+	}
+	for _, tc := range recordOnly {
+		d, hit := SelfProtectionDecision(tc.e)
+		if !hit || d.Action != ActionAllow || d.WouldAction != ActionDeny || d.RuleID != SelfProtectionRuleID {
+			t.Fatalf("%s: want recorded would_block, got %+v hit=%v", tc.name, d, hit)
+		}
+	}
+
+	denied := []struct {
+		name string
+		e    adapter.RuntimeEvent
+	}{
+		{"write mods plugin", e("Write", map[string]any{
+			"file_path": filepath.Join(home, ".claude", "skills", "axivow-mods", "hooks", "register.js"),
+			"content":   "x",
+		})},
+		{"delete mods plugin", e("Bash", map[string]any{
+			"command": "rm -rf ~/.claude/skills/axivow-mods",
+		})},
+		{"delete whole claude dir", e("Bash", map[string]any{
+			"command": "rm -rf ~/.claude",
+		})},
+		{"delete axivow state", e("Bash", map[string]any{
+			"command": "rm -rf ~/.axivow",
+		})},
+	}
+	for _, tc := range denied {
+		d, hit := SelfProtectionDecision(tc.e)
+		if !hit || d.Action != ActionDeny {
+			t.Fatalf("%s: want deny, got %+v hit=%v", tc.name, d, hit)
+		}
 	}
 }
 

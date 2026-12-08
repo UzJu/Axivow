@@ -5,8 +5,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/identity"
+	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/policy"
 )
 
@@ -23,9 +25,29 @@ type egressPolicyResponse struct {
 	Status     string              `json:"status"`
 	Mode       string              `json:"mode"`
 	Policy     policy.EgressPolicy `json:"policy"`
+	// PublishedRevision is the revision agents currently receive. Revision is
+	// the organization's latest revision and may be an unpublished draft.
+	PublishedRevision int                    `json:"published_revision"`
+	Published         *egressPublishedPolicy `json:"published,omitempty"`
+	// DeliveryReadiness explains why published egress rules may not reach any
+	// terminal: the delivery layer withholds the section from every endpoint
+	// that does not report policy:egress:v1=supported.
+	DeliveryReadiness *inventory.EndpointEgressReadiness `json:"delivery_readiness,omitempty"`
 	// YAML is the canonical document the console edits. It is rendered from the
 	// default policy when the organization never saved one.
 	YAML string `json:"yaml"`
+}
+
+// egressPublishedPolicy is the published document a console diffs a draft
+// against. It is omitted when the policy was never published.
+type egressPublishedPolicy struct {
+	Revision    int                 `json:"revision"`
+	Hash        string              `json:"hash"`
+	Status      string              `json:"status"`
+	Mode        string              `json:"mode"`
+	PublishedAt time.Time           `json:"published_at"`
+	Policy      policy.EgressPolicy `json:"policy"`
+	YAML        string              `json:"yaml"`
 }
 
 func (s *server) loadEgressPolicy(r *http.Request) (policy.Policy, policy.Revision, policy.EgressPolicy, error) {
@@ -54,6 +76,7 @@ func (s *server) loadEgressPolicy(r *http.Request) (policy.Policy, policy.Revisi
 // handleGetEgressPolicy returns the current draft/revision. An organization
 // that never saved one receives the built-in allow-nothing default.
 func (s *server) handleGetEgressPolicy(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
 	pol, rev, doc, err := s.loadEgressPolicy(r)
 	if err != nil && !errors.Is(err, policy.ErrNotFound) {
 		writeError(w, r, http.StatusInternalServerError, "invalid_policy", "解析模型地址访问控制策略失败")
@@ -74,12 +97,59 @@ func (s *server) handleGetEgressPolicy(w http.ResponseWriter, r *http.Request) {
 	if rev.Revision > 0 {
 		resp.Revision = rev.Revision
 		resp.Hash = rev.Hash
-		resp.YAML = rev.PolicyYAML
 	}
-	if resp.YAML == "" {
-		if rendered, err := policy.RenderEgressPolicy(doc); err == nil {
-			resp.YAML = rendered
+	if pol.ID != "" {
+		published, ok, err := s.policies.PublishedRevision(r.Context(), p.User.OrganizationID, pol.ID)
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "internal_error", "查询已发布模型地址访问控制策略失败")
+			return
 		}
+		if ok {
+			publishedDoc, err := policy.ParseEgressPolicy(published.PolicyYAML)
+			if err != nil {
+				writeError(w, r, http.StatusInternalServerError, "invalid_policy", "解析已发布模型地址访问控制策略失败")
+				return
+			}
+			publishedDoc = publishedDoc.Normalize()
+			mode := policy.ModeObserve
+			if published.Status == policy.StatusBlockPublished {
+				mode = policy.ModeBlock
+			}
+			rendered, err := policy.RenderEgressPolicy(publishedDoc)
+			if err != nil {
+				writeError(w, r, http.StatusInternalServerError, "invalid_policy", "渲染已发布模型地址访问控制策略失败")
+				return
+			}
+			resp.PublishedRevision = published.Revision
+			resp.Published = &egressPublishedPolicy{
+				Revision:    published.Revision,
+				Hash:        published.Hash,
+				Status:      string(published.Status),
+				Mode:        string(mode),
+				PublishedAt: published.CreatedAt,
+				Policy:      publishedDoc,
+				YAML:        rendered,
+			}
+		}
+		if s.inventory != nil {
+			if readinessStore, ok := s.inventory.(inventory.EndpointEgressReadinessStore); ok {
+				readiness, err := readinessStore.CountEndpointEgressReadiness(r.Context(), p.User.OrganizationID)
+				if err != nil {
+					if s.logger != nil {
+						s.logger.Warn("统计终端出口能力失败", "error", err)
+					}
+				} else {
+					resp.DeliveryReadiness = &readiness
+				}
+			}
+		}
+	}
+	// 渲染规范化后的文档而不是回放存储原文：旧修订中的层级 observe 已归并为
+	// off，控制台不应再看到这个已移除的中间态。
+	if rendered, err := policy.RenderEgressPolicy(doc); err == nil {
+		resp.YAML = rendered
+	} else {
+		resp.YAML = rev.PolicyYAML
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -225,11 +295,14 @@ func (s *server) handlePublishEgressPolicy(w http.ResponseWriter, r *http.Reques
 			writeError(w, r, http.StatusBadRequest, "mode_mismatch", "策略没有阻断规则，不能以 block 模式发布")
 			return
 		}
-		if !identity.HasPermission(p.User.Role, identity.PermPoliciesPublishBlock) {
+		if !p.hasPermission(identity.PermPoliciesPublishBlock) {
 			writeError(w, r, http.StatusForbidden, "egress_permission_denied", "没有发布阻断策略的权限")
 			return
 		}
-	} else if !identity.HasPermission(p.User.Role, identity.PermPoliciesPublishObserve) {
+		// 端点是否已声明可执行 egress 只决定下发状态，不决定能否发布：
+		// 未声明支持的端点由投递层标记 withheld，控制台按端点汇总显示
+		// “未下发”，端点启用 runtime.egress.verified 后自动转为已下发。
+	} else if !p.hasPermission(identity.PermPoliciesPublishObserve) {
 		writeError(w, r, http.StatusForbidden, "egress_permission_denied", "没有发布观察策略的权限")
 		return
 	}
@@ -289,11 +362,12 @@ func (s *server) handleRollbackEgressPolicy(w http.ResponseWriter, r *http.Reque
 			writeError(w, r, http.StatusBadRequest, "mode_mismatch", "目标版本没有阻断规则，不能以 block 模式发布")
 			return
 		}
-		if !identity.HasPermission(p.User.Role, identity.PermPoliciesPublishBlock) {
+		if !p.hasPermission(identity.PermPoliciesPublishBlock) {
 			writeError(w, r, http.StatusForbidden, "egress_permission_denied", "没有发布阻断策略的权限")
 			return
 		}
-	} else if !identity.HasPermission(p.User.Role, identity.PermPoliciesPublishObserve) {
+		// 与 publish 一致：端点能力只影响下发状态（withheld），不阻止回滚发布。
+	} else if !p.hasPermission(identity.PermPoliciesPublishObserve) {
 		writeError(w, r, http.StatusForbidden, "egress_permission_denied", "没有发布观察策略的权限")
 		return
 	}

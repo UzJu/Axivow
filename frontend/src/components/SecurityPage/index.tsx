@@ -7,7 +7,7 @@ import {
   MinusCircleFilled,
   SyncOutlined,
 } from '@ant-design/icons';
-import { Link } from '@umijs/max';
+import { Link, useIntl } from '@umijs/max';
 import { Card, Empty, Skeleton, Tag, Typography, theme } from 'antd';
 import { createStyles } from 'antd-style';
 import type { ReactNode } from 'react';
@@ -198,6 +198,7 @@ const useStyles = createStyles(({ token, css }) => {
     `,
     sectionTitle: css`
       display: flex;
+      white-space: normal;
       flex-direction: column;
       gap: 2px;
       min-width: 0;
@@ -211,7 +212,9 @@ const useStyles = createStyles(({ token, css }) => {
     sectionSubtitle: css`
       font-size: 12px;
       font-weight: 400;
+      line-height: 1.5;
       color: ${token.colorTextSecondary};
+      white-space: normal;
     `,
     sectionBody: css`
       display: flex;
@@ -354,6 +357,7 @@ export function MetricCard({
   error,
   to,
 }: MetricCardProps) {
+  const intl = useIntl();
   const { token } = theme.useToken();
   const { styles } = useStyles();
   const accent = color ?? token.colorPrimary;
@@ -390,11 +394,19 @@ export function MetricCard({
       <div className={styles.metricFoot}>
         {hasError ? (
           <span className={styles.metricError}>
-            <ExclamationCircleFilled /> 数据不可用
+            <ExclamationCircleFilled />{' '}
+            {intl.formatMessage({
+              id: 'component.securityPage.dataUnavailable',
+              defaultMessage: '数据不可用',
+            })}
           </span>
         ) : loading ? (
           <span className={styles.metricLoading}>
-            <SyncOutlined spin /> 正在加载
+            <SyncOutlined spin />{' '}
+            {intl.formatMessage({
+              id: 'component.securityPage.loading',
+              defaultMessage: '正在加载',
+            })}
           </span>
         ) : (
           footer
@@ -428,6 +440,7 @@ export type StatStripProps = {
 
 /** 紧凑指标条：一屏内并列展示 4–6 个关键数值，避免大卡片挤占列表首屏。 */
 export function StatStrip({ items, loading, error }: StatStripProps) {
+  const intl = useIntl();
   const { styles } = useStyles();
   return (
     <div className={styles.statStrip}>
@@ -449,7 +462,12 @@ export function StatStrip({ items, loading, error }: StatStripProps) {
               ) : null}
             </div>
             <div className={styles.statNote}>
-              {error ? '数据不可用' : item.note}
+              {error
+                ? intl.formatMessage({
+                    id: 'component.securityPage.dataUnavailable',
+                    defaultMessage: '数据不可用',
+                  })
+                : item.note}
             </div>
           </div>
         );
@@ -458,8 +476,8 @@ export function StatStrip({ items, loading, error }: StatStripProps) {
   );
 }
 
-function renderEmpty(empty: ReactNode) {
-  if (empty === true) return <EmptyState description="暂无数据" />;
+function renderEmpty(empty: ReactNode, emptyLabel: string) {
+  if (empty === true) return <EmptyState description={emptyLabel} />;
   if (typeof empty === 'string' || typeof empty === 'number') {
     return <EmptyState description={empty} />;
   }
@@ -485,8 +503,17 @@ export function SectionCard({
   children,
   className,
 }: SectionCardProps) {
+  const intl = useIntl();
   const { styles } = useStyles();
-  const emptyContent = empty ? renderEmpty(empty) : null;
+  const emptyContent = empty
+    ? renderEmpty(
+        empty,
+        intl.formatMessage({
+          id: 'component.securityPage.emptyDescription',
+          defaultMessage: '暂无数据',
+        }),
+      )
+    : null;
   return (
     <Card
       className={joinClass(styles.sectionCard, className)}
@@ -554,17 +581,24 @@ export type EmptyStateProps = {
 };
 
 export function EmptyState({
-  description = '暂无数据',
+  description,
   action,
   className,
 }: EmptyStateProps) {
+  const intl = useIntl();
   const { styles } = useStyles();
+  const label =
+    description ??
+    intl.formatMessage({
+      id: 'component.securityPage.emptyDescription',
+      defaultMessage: '暂无数据',
+    });
   return (
     <div className={joinClass(styles.emptyState, className)}>
       <Empty
         image={Empty.PRESENTED_IMAGE_SIMPLE}
         description={
-          <Typography.Text type="secondary">{description}</Typography.Text>
+          <Typography.Text type="secondary">{label}</Typography.Text>
         }
       />
       {action}

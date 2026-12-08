@@ -1,4 +1,5 @@
-import { Tag, Tooltip, Typography } from 'antd';
+import { getIntl } from '@umijs/max';
+import { Flex, Tag, Tooltip, Typography } from 'antd';
 import type { ReactNode } from 'react';
 import type {
   AlertDetectionSource,
@@ -33,84 +34,143 @@ export type JudgmentDisplay = {
   failed: boolean;
 };
 
-const untriedDisplay: JudgmentDisplay = {
-  tone: 'muted',
-  color: 'default',
-  label: '未研判',
-  note: '该告警尚未生成 AI 研判；未研判不代表没有风险。',
-  hasVerdict: false,
-  shadow: false,
-  stale: false,
-  failed: false,
-};
+function untriedDisplay(): JudgmentDisplay {
+  return {
+    tone: 'muted',
+    color: 'default',
+    label: msg('judgment.untried', '未研判'),
+    note: msg(
+      'judgment.untriedNote',
+      '该告警尚未生成 AI 研判；未研判不代表没有风险。',
+    ),
+    hasVerdict: false,
+    shadow: false,
+    stale: false,
+    failed: false,
+  };
+}
 
-const verdictMeta: Record<
+function verdictMeta(): Record<
   string,
   { label: string; color: string; tone: JudgmentTone; note: string }
-> = {
-  benign: {
-    label: '模型未发现风险',
-    color: 'green',
-    tone: 'success',
-    note: '模型未发现风险，这不代表安全；仍需结合检测结论与执行证据复核。',
-  },
-  suspicious: {
-    label: '可疑',
-    color: 'orange',
-    tone: 'warning',
-    note: '模型认为行为可疑；该结论是建议，不替代策略决定。',
-  },
-  malicious: {
-    label: '恶意',
-    color: 'red',
-    tone: 'danger',
-    note: '模型判定为恶意；该结论是建议，不替代策略决定。',
-  },
-  undetermined: {
-    label: '不可判定',
-    color: 'default',
-    tone: 'muted',
-    note: '模型无法给出确定结论；不可判定不代表没有风险。',
-  },
-};
+> {
+  return {
+    benign: {
+      label: msg('judgment.benign', '模型未发现风险'),
+      color: 'green',
+      tone: 'success',
+      note: msg(
+        'judgment.benignNote',
+        '模型未发现风险，这不代表安全；仍需结合检测结论与执行证据复核。',
+      ),
+    },
+    suspicious: {
+      label: msg('judgment.suspicious', '可疑'),
+      color: 'orange',
+      tone: 'warning',
+      note: msg(
+        'judgment.suspiciousNote',
+        '模型认为行为可疑；该结论是建议，不替代策略决定。',
+      ),
+    },
+    malicious: {
+      label: msg('judgment.malicious', '恶意'),
+      color: 'red',
+      tone: 'danger',
+      note: msg(
+        'judgment.maliciousNote',
+        '模型判定为恶意；该结论是建议，不替代策略决定。',
+      ),
+    },
+    undetermined: {
+      label: msg('judgment.undetermined', '不可判定'),
+      color: 'default',
+      tone: 'muted',
+      note: msg(
+        'judgment.undeterminedNote',
+        '模型无法给出确定结论；不可判定不代表没有风险。',
+      ),
+    },
+  };
+}
 
-const recommendedActionLabels: Record<string, string> = {
-  allow: '建议允许',
-  review: '建议复核',
-  block: '建议阻断',
-};
+function recommendedActionLabels(): Record<string, string> {
+  return {
+    allow: msg('judgment.recommended.allow', '建议允许'),
+    review: msg('judgment.recommended.review', '建议复核'),
+    block: msg('judgment.recommended.block', '建议阻断'),
+  };
+}
 
 /**
  * 平台上下文覆盖状态的中文展示。未知值原样保留，不推断为完整或安全；
  * 只有 complete 才能表达“覆盖完整”。
  */
-export const coverageStateMeta: Record<
-  string,
-  { label: string; color: string }
-> = {
-  complete: { label: '完整', color: 'green' },
-  partial: { label: '部分缺失', color: 'orange' },
-  not_collected: { label: '未采集', color: 'default' },
-  not_supported: { label: '产品不支持', color: 'purple' },
-};
+function coverageStateMeta(): Record<string, { label: string; color: string }> {
+  return {
+    complete: {
+      label: msg('judgment.coverage.complete', '完整'),
+      color: 'green',
+    },
+    partial: {
+      label: msg('judgment.coverage.partial', '部分缺失'),
+      color: 'orange',
+    },
+    not_collected: {
+      label: msg('judgment.coverage.notCollected', '未采集'),
+      color: 'default',
+    },
+    not_supported: {
+      label: msg('judgment.coverage.notSupported', '产品不支持'),
+      color: 'purple',
+    },
+  };
+}
 
 export function coverageStateLabel(state?: string): string {
-  if (!state) return '未上报';
-  return coverageStateMeta[state]?.label ?? state;
+  if (!state) return msg('common.notReported', '未上报');
+  return coverageStateMeta()[state]?.label ?? state;
 }
 
 export function coverageStateColor(state?: string): string {
   if (!state) return 'default';
-  return coverageStateMeta[state]?.color ?? 'default';
+  return coverageStateMeta()[state]?.color ?? 'default';
 }
 
 export function recommendedActionLabel(action?: string): string {
-  if (!action) return '未提供';
-  return recommendedActionLabels[action] ?? action;
+  if (!action) return msg('common.notProvided', '未提供');
+  return recommendedActionLabels()[action] ?? action;
 }
 
 export function formatConfidence(value: number): string {
   return Number.isFinite(value) ? value.toFixed(2) : '—';
+}
+
+/** 研判触发方式的统一展示；未知值原样保留。 */
+function judgmentTriggerLabels(): Record<string, string> {
+  return {
+    policy_decision: msg('judgment.trigger.policyDecision', '策略命中'),
+    session_event: msg('judgment.trigger.sessionEvent', '会话事件'),
+    user_prompt: msg('judgment.trigger.userPrompt', '用户输入'),
+    sampling: msg('judgment.trigger.sampling', '抽样'),
+    interval: msg('judgment.trigger.interval', '周期'),
+    session_end: msg('judgment.trigger.sessionEnd', '会话结束'),
+    session_timeout: msg('judgment.trigger.sessionTimeout', '会话超时'),
+  };
+}
+
+export function judgmentTriggerText(kind?: string): string {
+  if (!kind) return msg('common.notReported', '未上报');
+  return judgmentTriggerLabels()[kind] ?? kind;
+}
+
+/** 研判来源：同会话同步研判没有告警 ID，异步研判挂在告警上。 */
+export function judgmentOriginText(judgment: {
+  alert_id?: string | null;
+}): string {
+  return judgment.alert_id
+    ? msg('judgment.origin.alert', '告警研判')
+    : msg('judgment.origin.synchronous', '同步兜底');
 }
 
 function hasFailure(judgment: AlertJudgmentSummary): boolean {
@@ -124,7 +184,7 @@ function hasFailure(judgment: AlertJudgmentSummary): boolean {
 export function judgmentDisplay(
   judgment?: AlertJudgmentSummary | null,
 ): JudgmentDisplay {
-  if (!judgment) return untriedDisplay;
+  if (!judgment) return untriedDisplay();
   const shadow = judgment.shadow === true;
   const stale = judgment.stale === true;
   const errorCode = judgment.error_code?.trim() || undefined;
@@ -134,10 +194,17 @@ export function judgmentDisplay(
     return {
       tone: failedByStatus ? 'danger' : 'warning',
       color: failedByStatus ? 'red' : 'orange',
-      label: '研判失败',
+      label: msg('judgment.failed', '研判失败'),
       note: errorCode
-        ? `研判失败（${errorCode}）；失败结果不能作为安全或风险结论。`
-        : '研判失败；失败结果不能作为安全或风险结论。',
+        ? msg(
+            'judgment.failedNote.withCode',
+            '研判失败（{code}）；失败结果不能作为安全或风险结论。',
+            { code: errorCode },
+          )
+        : msg(
+            'judgment.failedNote',
+            '研判失败；失败结果不能作为安全或风险结论。',
+          ),
       hasVerdict: false,
       shadow,
       stale,
@@ -150,8 +217,11 @@ export function judgmentDisplay(
     return {
       tone: 'muted',
       color: 'default',
-      label: '预算跳过',
-      note: '研判预算不足，本次未执行；跳过不代表没有风险。',
+      label: msg('judgment.skippedBudget', '预算跳过'),
+      note: msg(
+        'judgment.skippedBudgetNote',
+        '研判预算不足，本次未执行；跳过不代表没有风险。',
+      ),
       hasVerdict: false,
       shadow,
       stale,
@@ -164,8 +234,11 @@ export function judgmentDisplay(
     return {
       tone: 'muted',
       color: 'default',
-      label: '不可判定',
-      note: '模型无法给出确定结论；不可判定不代表没有风险。',
+      label: msg('judgment.undetermined', '不可判定'),
+      note: msg(
+        'judgment.undeterminedNote',
+        '模型无法给出确定结论；不可判定不代表没有风险。',
+      ),
       hasVerdict: false,
       shadow,
       stale,
@@ -174,16 +247,16 @@ export function judgmentDisplay(
     };
   }
 
-  const verdict = verdictMeta[judgment.verdict ?? 'undetermined'];
+  const meta = verdictMeta()[judgment.verdict ?? 'undetermined'];
   const recognizedVerdict =
     judgment.verdict === 'benign' ||
     judgment.verdict === 'suspicious' ||
     judgment.verdict === 'malicious';
   return {
-    tone: verdict.tone,
-    color: verdict.color,
-    label: verdict.label,
-    note: verdict.note,
+    tone: meta.tone,
+    color: meta.color,
+    label: meta.label,
+    note: meta.note,
     hasVerdict: judgment.status === 'succeeded' && recognizedVerdict,
     shadow,
     stale,
@@ -209,28 +282,52 @@ export function judgmentTooltip(
   const rationale =
     typeof forwardRationale === 'string' ? forwardRationale.trim() : '';
   return (
-    <div className="alert-judgment-tooltip">
-      <div>
-        <strong>{display.label}</strong>
-      </div>
-      <div>建议处置：{recommendedActionLabel(judgment.recommended_action)}</div>
+    <Flex vertical gap={2}>
+      <Typography.Text strong>{display.label}</Typography.Text>
+      <Typography.Text>
+        {msg('judgment.tooltip.action', '建议处置：{action}', {
+          action: recommendedActionLabel(judgment.recommended_action),
+        })}
+      </Typography.Text>
       {rationale ? (
-        <div>
-          理由：
-          {clip(rationale)}
-        </div>
+        <Typography.Text>
+          {msg('judgment.tooltip.rationale', '理由：{rationale}', {
+            rationale: clip(rationale),
+          })}
+        </Typography.Text>
       ) : null}
-      <div>
-        风险分 {judgment.risk_score}/100 · 置信度{' '}
-        {formatConfidence(judgment.confidence)}
-      </div>
-      <div>研判时间：{formatAlertTime(judgment.created_at)}</div>
-      {display.errorCode ? <div>失败原因：{display.errorCode}</div> : null}
+      <Typography.Text>
+        {msg(
+          'judgment.tooltip.score',
+          '风险分 {score}/100 · 置信度 {confidence}',
+          {
+            score: judgment.risk_score,
+            confidence: formatConfidence(judgment.confidence),
+          },
+        )}
+      </Typography.Text>
+      <Typography.Text>
+        {msg('judgment.tooltip.time', '研判时间：{time}', {
+          time: formatAlertTime(judgment.created_at),
+        })}
+      </Typography.Text>
+      {display.errorCode ? (
+        <Typography.Text>
+          {msg('judgment.tooltip.failureReason', '失败原因：{code}', {
+            code: display.errorCode,
+          })}
+        </Typography.Text>
+      ) : null}
       {judgment.stale ? (
-        <div>该研判早于最近一次命中，结论可能已过期。</div>
+        <Typography.Text>
+          {msg(
+            'judgment.tooltip.stale',
+            '该研判早于最近一次命中，结论可能已过期。',
+          )}
+        </Typography.Text>
       ) : null}
-      <div>{display.note}</div>
-    </div>
+      <Typography.Text>{display.note}</Typography.Text>
+    </Flex>
   );
 }
 
@@ -264,14 +361,17 @@ export function JudgmentTag({
         alignItems: 'center',
         gap: 4,
         flexWrap: 'wrap',
+        // 列表单元格的纵向 Flex 会拉伸子项；不收缩会让 Tooltip 以整格宽度为锚点。
+        width: 'fit-content',
+        maxWidth: '100%',
       }}
     >
       <Tag color={display.color}>{display.label}</Tag>
       {showFlags && showShadow && display.shadow ? (
-        <Tag color="purple">影子</Tag>
+        <Tag color="purple">{msg('judgment.shadow', '影子')}</Tag>
       ) : null}
       {showFlags && display.stale ? (
-        <Tag color="gold">研判早于最近命中</Tag>
+        <Tag color="gold">{msg('judgment.stale', '研判早于最近命中')}</Tag>
       ) : null}
       {showErrorCode && display.errorCode ? (
         <Typography.Text
@@ -293,8 +393,13 @@ export function JudgmentTag({
       {showScore && display.hasVerdict && judgment ? (
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
           {compact
-            ? `风险 ${judgment.risk_score}`
-            : `风险 ${judgment.risk_score} · 置信 ${formatConfidence(judgment.confidence)}`}
+            ? msg('judgment.score.compact', '风险 {score}', {
+                score: judgment.risk_score,
+              })
+            : msg('judgment.score.full', '风险 {score} · 置信 {confidence}', {
+                score: judgment.risk_score,
+                confidence: formatConfidence(judgment.confidence),
+              })}
         </Typography.Text>
       ) : null}
     </span>
@@ -304,6 +409,7 @@ export function JudgmentTag({
 
 const detectionSourceColors: Record<AlertDetectionSource, string> = {
   ai: 'purple',
+  self_protection: 'red',
   unknown: 'default',
 };
 
@@ -323,7 +429,20 @@ export function DetectionSourceTag({
           {detection.source_label}
         </Tag>
       </Tooltip>
-      {detection.shadow ? <Tag color="gold">影子</Tag> : null}
+      {detection.shadow ? (
+        <Tag color="gold">{msg('judgment.shadow', '影子')}</Tag>
+      ) : null}
     </span>
+  );
+}
+
+function msg(
+  key: string,
+  defaultMessage: string,
+  values?: Record<string, string | number>,
+) {
+  return getIntl().formatMessage(
+    { id: `pages.runtime.alerts.${key}`, defaultMessage },
+    values,
   );
 }

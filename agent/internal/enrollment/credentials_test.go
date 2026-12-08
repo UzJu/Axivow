@@ -63,7 +63,7 @@ func TestStoreIdentityPermissions(t *testing.T) {
 	if err := StoreIdentity(dir, Identity{EndpointID: "ep-1", InstallationID: "inst-1", OrganizationID: "org-1", AgentToken: "tok-1"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{AgentTokenFile, InstallationIDFile, OrganizationIDFile} {
+	for _, name := range []string{AgentTokenFile, InstallationIDFile, OrganizationIDFile, EndpointIDFile} {
 		info, err := os.Stat(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatalf("缺少 %s：%v", name, err)
@@ -86,10 +86,28 @@ func TestStoreIdentityPermissions(t *testing.T) {
 	if loaded.OrganizationID != "org-1" {
 		t.Fatalf("organization.id 未加载：%q", loaded.OrganizationID)
 	}
+	if loaded.EndpointID != "ep-1" {
+		t.Fatalf("endpoint.id 未加载：%q", loaded.EndpointID)
+	}
 	for _, legacy := range []string{"client.pem", "private.pem", "ca.pem"} {
 		if _, err := os.Stat(filepath.Join(dir, legacy)); !os.IsNotExist(err) {
 			t.Fatalf("旧身份文件 %s 应被清理", legacy)
 		}
+	}
+}
+
+// 旧安装没有 endpoint.id 时仍必须能启动；该身份不声明 v3 offer 能力。
+func TestLoadIdentityWithoutEndpointID(t *testing.T) {
+	dir := t.TempDir()
+	if err := StoreIdentity(dir, Identity{InstallationID: "inst-1", AgentToken: "tok-1"}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadIdentity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.EndpointID != "" {
+		t.Fatalf("缺少 endpoint.id 时应为空，实际 %q", loaded.EndpointID)
 	}
 }
 

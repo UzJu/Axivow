@@ -8,7 +8,7 @@ backend:
   # 控制平面 HTTP 入口（enrollment / Skill 上传），与管理 API 同源；Bearer 令牌认证。
   endpoint: "http://127.0.0.1:8080"
   # Agent gRPC 控制流（Bearer 令牌认证；本地开发默认明文）。
-  grpc_addr: "127.0.0.1:9443"
+  grpc_addr: "127.0.0.1:9444"
   # 非回环地址必须启用 TLS；本地开发可保持关闭。
   # enabled 省略时按 grpc_addr 推导：回环（localhost、127.0.0.0/8、::1）默认明文，
   # 其他地址默认启用 TLS。非回环明文必须显式 allow_insecure: true（设备令牌会
@@ -75,11 +75,10 @@ runtime:
   judgment_risk_max_sessions: 512
   # 同步 Hook 预算（毫秒）。decision_budget_ms=0 时按产品 Hook 超时推导；显式值
   # 只允许 300–60000，且必须满足 observe_budget_ms < decision_budget_ms、
-  # authorize_max_ms + response_reserve_ms < decision_budget_ms。
+  # response_reserve_ms < decision_budget_ms。
   hook:
     decision_budget_ms: 0
     observe_budget_ms: 200
-    authorize_max_ms: 500
     response_reserve_ms: 100
     # true 时把冷启动 PID 解析移出同步路径；false 只用于回滚旧行为。
     defer_pid_resolution: true
@@ -88,10 +87,12 @@ runtime:
   # 只支持 IP/CIDR + 端口，不支持域名；域名需求视为 unsupported。
   egress:
     enabled: false
-    # 模型地址出口控制（平台下发的 egress 策略）是否已在本平台测试 VM 完成
-    # 验证。false 时 Agent 上报 policy:egress:v1=pending_review，后端不下发
-    # egress 策略块；验证通过后再置 true。
-    verified: false
+    # 模型地址出口控制（平台下发的 egress 策略）默认启用：安装/升级后 Agent
+    # 立即上报 policy:egress:v1=supported，后端随策略下发 egress 段，不需要
+    # 用户手动添加配置。只有尚未完成该平台验证、需要暂缓下发时才显式置 false
+    # （能力回到 pending_review，后端扣留 egress 段）。Agent 每 30 秒按内容
+    # 哈希轮询配置，修改本项无需重启服务；其余 runtime.egress 变更仍需重启。
+    verified: true
     # 通配域名需要本地 DNS 解析器；默认关闭，因为开启并改写系统 DNS 会影响
     # 整机解析。set_system_dns=true 时会在启用期间把系统 DNS 指向本地监听，
     # 并在撤销/崩溃恢复时还原。
@@ -145,6 +146,30 @@ probe:
   socket_interval_seconds: 15
   file_reconcile_seconds: 30
 integrations:
+  # 每用户 helper 的接入复查周期（秒，30–1800，默认 60）。helper 启动后立即
+  # 安装/修复一次，之后按该间隔复查，使用户在 helper 启动后新安装的产品无需
+  # 重启 helper 即可接入。已是最新的产品走只读快速路径，不重写 hooks.json；
+  # 单个产品安装失败按指数退避重试（基础间隔起翻倍，上限 10 分钟）。
+  ensure_interval_seconds: 60
+  # 机器服务（root/SYSTEM）是否为所有真实用户 home 安装/修复产品接入。
+  # 只处理已检测到 Claude Code（或对应产品）的用户，不会给不使用产品的员工
+  # 创建配置目录。安装脚本新装时写 true；已有部署升级默认 false，需管理员
+  # 显式开启。普通用户手动 install 不受该字段影响。
+  install_all_users: false
+  # 全用户修复周期（秒，60–3600，默认 300）。macOS/Windows 由机器服务后台
+  # 循环触发；Linux 由 axivow-agent-users.timer 每分钟以 --if-due 触发。
+  # 周期修复只重装 Axivow 自有条目，保留用户 Hook 与其他配置。
+  user_repair_interval_seconds: 300
+  claudecode:
+    # Claude Code 同步 Hook 决策预算（毫秒）。安装器不写每条 Hook 的 timeout，
+    # 客户端按自身默认放行；最紧的同步控制点 UserPromptSubmit 默认 30s。
+    # 0（默认）按平台下发的 runtime.judgment.sync.timeout_ms 加 1s 传输预留
+    # 推导，使策略允许的慢研判（例如 15000ms）不被探针默认 2000ms 截断；
+    # 策略未启用或未声明 timeout_ms 时回到 2000ms。显式值只允许 300–29000，
+    # 必须严格小于客户端 30s 上限，且大于 runtime.hook.observe_budget_ms 与
+    # response_reserve_ms。helper 自身等待上限为 15000ms。
+    # runtime.hook.decision_budget_ms 非 0 时仍覆盖所有产品（含本项）。
+    decision_budget_ms: 0
   cursor:
     # 是否安装 Cursor Hooks。false 时只保留发现与能力上报，不写任何 hooks.json。
     enabled: true
@@ -159,8 +184,14 @@ integrations:
     fail_closed: false
   # 各 AI 产品接入安装开关。uninstall 不受 enabled 影响，始终清理自有条目。
   codex:
-    # 为 false 时跳过 Codex hooks.json 安装（已有安装不会被自动移除）。
+    # 为 false 时跳过 Codex hooks 安装（已有安装不会被自动移除）。
     enabled: true
+    # hooks 安装范围：
+    #   user（默认，空值等价）：写 $CODEX_HOME/hooks.json，用户需在 Codex TUI 信任一次；
+    #   system：由 root 机器服务安装 /etc/codex/hooks.json，Codex 视为 managed，无需用户信任，
+    #           codex exec 无头场景也可执行；仅支持 Linux/macOS。
+    # both 会被拒绝：系统与用户 hooks 叠加会让每个事件执行两次。
+    scope: user
     # hooks.json 中普通事件的 handler 超时（秒，1–120）。
     hook_timeout_seconds: 10
     # SessionEnd/Interrupt 使用短超时（秒，1–3；Codex 自身上限为 3）。

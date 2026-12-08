@@ -1,5 +1,5 @@
 import { CodeOutlined, ExperimentOutlined } from '@ant-design/icons';
-import { Link, useAccess } from '@umijs/max';
+import { getIntl, Link, useAccess, useIntl } from '@umijs/max';
 import { Alert, Button, Drawer, Form, Input, Select, Skeleton } from 'antd';
 import { useEffect, useState } from 'react';
 import {
@@ -26,7 +26,14 @@ export function skillName(name: string) {
 }
 const messageOf = (error: unknown) => {
   const candidate = error as { data?: { message?: string }; message?: string };
-  return candidate?.data?.message || candidate?.message || '操作失败，请重试';
+  return (
+    candidate?.data?.message ||
+    candidate?.message ||
+    getIntl().formatMessage({
+      id: 'component.assessmentCreateDrawer.operationFailed',
+      defaultMessage: '操作失败，请重试',
+    })
+  );
 };
 export default function AssessmentCreateDrawer({
   open,
@@ -41,6 +48,7 @@ export default function AssessmentCreateDrawer({
   onClose: () => void;
   onCreated: (run: Run) => void;
 }) {
+  const intl = useIntl();
   const access = useAccess();
   const [form] = Form.useForm<{
     asset: string;
@@ -81,7 +89,13 @@ export default function AssessmentCreateDrawer({
         });
       })
       .catch(() => {
-        if (active) setError('无法检查模型状态，可稍后重试');
+        if (active)
+          setError(
+            getIntl().formatMessage({
+              id: 'component.assessmentCreateDrawer.readinessFailed',
+              defaultMessage: '无法检查模型状态，可稍后重试',
+            }),
+          );
       })
       .finally(() => {
         if (active) setCheckingModels(false);
@@ -100,7 +114,13 @@ export default function AssessmentCreateDrawer({
           if (active) setSkills(data.items);
         })
         .catch(() => {
-          if (active) setError('无法搜索 Skill，请重试');
+          if (active)
+            setError(
+              getIntl().formatMessage({
+                id: 'component.assessmentCreateDrawer.searchFailed',
+                defaultMessage: '无法搜索 Skill，请重试',
+              }),
+            );
         })
         .finally(() => {
           if (active) setLoadingSkills(false);
@@ -128,7 +148,13 @@ export default function AssessmentCreateDrawer({
         );
       })
       .catch(() => {
-        if (active) setError('内容版本加载失败，请重试');
+        if (active)
+          setError(
+            getIntl().formatMessage({
+              id: 'component.assessmentCreateDrawer.versionLoadFailed',
+              defaultMessage: '内容版本加载失败，请重试',
+            }),
+          );
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -167,18 +193,28 @@ export default function AssessmentCreateDrawer({
   return (
     <Drawer
       open={open}
-      title="新建检测任务"
+      title={intl.formatMessage({
+        id: 'component.assessmentCreateDrawer.title',
+        defaultMessage: '新建检测任务',
+      })}
       onClose={() => !busy && onClose()}
       size={540}
       destroyOnHidden
       footer={
         <div className={styles.footer}>
           <span className={styles.footerHint}>
-            任务提交后在后台执行，可关闭此窗口，稍后在列表查看结果。
+            {intl.formatMessage({
+              id: 'component.assessmentCreateDrawer.backgroundNote',
+              defaultMessage:
+                '任务提交后在后台执行，可关闭此窗口，稍后在列表查看结果。',
+            })}
           </span>
           <div className={styles.footerActions}>
             <Button onClick={onClose} disabled={busy || checkingModels}>
-              取消
+              {intl.formatMessage({
+                id: 'component.assessmentCreateDrawer.cancel',
+                defaultMessage: '取消',
+              })}
             </Button>
             <Button
               type="primary"
@@ -186,14 +222,21 @@ export default function AssessmentCreateDrawer({
               disabled={loading || !ready || checkingModels}
               onClick={() => form.submit()}
             >
-              创建任务
+              {intl.formatMessage({
+                id: 'component.assessmentCreateDrawer.create',
+                defaultMessage: '创建任务',
+              })}
             </Button>
           </div>
         </div>
       }
     >
       <p className={styles.intro}>
-        选择一个 Skill 的内容版本。检测结论会保留文件与行级证据，便于复核。
+        {intl.formatMessage({
+          id: 'component.assessmentCreateDrawer.intro',
+          defaultMessage:
+            '选择一个 Skill 的内容版本。检测结论会保留文件与行级证据，便于复核。',
+        })}
       </p>
       {error && (
         <Alert
@@ -211,20 +254,39 @@ export default function AssessmentCreateDrawer({
       >
         <Form.Item
           name="asset"
-          label="检测对象"
-          rules={[{ required: true, message: '请选择 Skill' }]}
+          label={intl.formatMessage({
+            id: 'component.assessmentCreateDrawer.assetLabel',
+            defaultMessage: '检测对象',
+          })}
+          rules={[
+            {
+              required: true,
+              message: intl.formatMessage({
+                id: 'component.assessmentCreateDrawer.assetRequired',
+                defaultMessage: '请选择 Skill',
+              }),
+            },
+          ]}
         >
           <Select
             disabled={Boolean(assetId)}
             showSearch={{ filterOption: false, onSearch: setQuery }}
             loading={loadingSkills}
-            placeholder="搜索 Skill 名称"
+            placeholder={intl.formatMessage({
+              id: 'component.assessmentCreateDrawer.assetPlaceholder',
+              defaultMessage: '搜索 Skill 名称',
+            })}
             options={
               assetId
                 ? [
                     {
                       value: assetId,
-                      label: asset ? skillName(asset.name) : '正在加载…',
+                      label: asset
+                        ? skillName(asset.name)
+                        : intl.formatMessage({
+                            id: 'component.assessmentCreateDrawer.loading',
+                            defaultMessage: '正在加载…',
+                          }),
                     },
                   ]
                 : skills.map((item) => ({
@@ -239,14 +301,42 @@ export default function AssessmentCreateDrawer({
         ) : (
           <Form.Item
             name="version"
-            label="内容版本"
-            rules={[{ required: true, message: '请选择可检测的版本' }]}
+            label={intl.formatMessage({
+              id: 'component.assessmentCreateDrawer.versionLabel',
+              defaultMessage: '内容版本',
+            })}
+            rules={[
+              {
+                required: true,
+                message: intl.formatMessage({
+                  id: 'component.assessmentCreateDrawer.versionRequired',
+                  defaultMessage: '请选择可检测的版本',
+                }),
+              },
+            ]}
           >
             <Select
-              placeholder="选择内容版本"
+              placeholder={intl.formatMessage({
+                id: 'component.assessmentCreateDrawer.versionPlaceholder',
+                defaultMessage: '选择内容版本',
+              })}
               options={asset?.versions.map((item, index) => ({
                 value: item.id,
-                label: `${versionName(item)}${index === 0 ? ' · 最新采集' : ''}${!item.content_available ? ' · 内容未就绪' : ''}`,
+                label: `${versionName(item)}${
+                  index === 0
+                    ? intl.formatMessage({
+                        id: 'component.assessmentCreateDrawer.latestVersionSuffix',
+                        defaultMessage: ' · 最新采集',
+                      })
+                    : ''
+                }${
+                  !item.content_available
+                    ? intl.formatMessage({
+                        id: 'component.assessmentCreateDrawer.notReadySuffix',
+                        defaultMessage: ' · 内容未就绪',
+                      })
+                    : ''
+                }`,
                 disabled: !item.content_available,
               }))}
             />
@@ -255,7 +345,10 @@ export default function AssessmentCreateDrawer({
         {asset && !version?.content_available && (
           <Alert
             type="warning"
-            title="内容尚未上传，暂不能检测"
+            title={intl.formatMessage({
+              id: 'component.assessmentCreateDrawer.contentNotUploaded',
+              defaultMessage: '内容尚未上传，暂不能检测',
+            })}
             action={
               <Button
                 size="small"
@@ -263,11 +356,21 @@ export default function AssessmentCreateDrawer({
                   setLoading(true);
                   void getAssessmentAsset(asset.id)
                     .then(setAsset)
-                    .catch(() => setError('内容刷新失败，请重试'))
+                    .catch(() =>
+                      setError(
+                        getIntl().formatMessage({
+                          id: 'component.assessmentCreateDrawer.refreshFailed',
+                          defaultMessage: '内容刷新失败，请重试',
+                        }),
+                      ),
+                    )
                     .finally(() => setLoading(false));
                 }}
               >
-                刷新
+                {intl.formatMessage({
+                  id: 'component.assessmentCreateDrawer.refresh',
+                  defaultMessage: '刷新',
+                })}
               </Button>
             }
             style={{ marginBottom: 20 }}
@@ -276,26 +379,47 @@ export default function AssessmentCreateDrawer({
         <Form.Item name="mode" hidden>
           <Input />
         </Form.Item>
-        <div className={styles.fieldLabel}>检测方式</div>
+        <div className={styles.fieldLabel}>
+          {intl.formatMessage({
+            id: 'component.assessmentCreateDrawer.mode',
+            defaultMessage: '检测方式',
+          })}
+        </div>
         <div
           className={styles.modePicker}
           role="radiogroup"
-          aria-label="检测方式"
+          aria-label={intl.formatMessage({
+            id: 'component.assessmentCreateDrawer.mode',
+            defaultMessage: '检测方式',
+          })}
         >
           {[
             {
               value: 'static',
               icon: <CodeOutlined />,
-              title: '规则检查',
-              description:
-                '危险命令、凭据、敏感路径与指令模式，结果确定且可复现。',
+              title: intl.formatMessage({
+                id: 'component.assessmentCreateDrawer.modeStaticTitle',
+                defaultMessage: '规则检查',
+              }),
+              description: intl.formatMessage({
+                id: 'component.assessmentCreateDrawer.modeStaticDescription',
+                defaultMessage:
+                  '危险命令、凭据、敏感路径与指令模式，结果确定且可复现。',
+              }),
             },
             {
               value: 'ai',
               icon: <ExperimentOutlined />,
-              title: '规则 + AI 分析',
+              title: intl.formatMessage({
+                id: 'component.assessmentCreateDrawer.modeAiTitle',
+                defaultMessage: '规则 + AI 分析',
+              }),
               description: models.length
-                ? '在规则检查基础上，补充语义风险判断与证据匹配。'
+                ? intl.formatMessage({
+                    id: 'component.assessmentCreateDrawer.modeAiDescription',
+                    defaultMessage:
+                      '在规则检查基础上，补充语义风险判断与证据匹配。',
+                  })
                 : readinessReason(readiness),
             },
           ].map((option) => {
@@ -331,23 +455,47 @@ export default function AssessmentCreateDrawer({
           <>
             <p
               style={{
-                color: 'var(--ant-color-text-secondary)',
+                color: 'var(--ant-color-text-secondary, #606874)',
                 lineHeight: 1.8,
               }}
             >
-              使用{' '}
-              {models.find((item) => item.id === selectedModel)?.name ||
-                '所选模型'}{' '}
-              分析 Skill 内容。
+              {intl.formatMessage(
+                {
+                  id: 'component.assessmentCreateDrawer.modelNote',
+                  defaultMessage: '使用 {model} 分析 Skill 内容。',
+                },
+                {
+                  model:
+                    models.find((item) => item.id === selectedModel)?.name ||
+                    intl.formatMessage({
+                      id: 'component.assessmentCreateDrawer.selectedModel',
+                      defaultMessage: '所选模型',
+                    }),
+                },
+              )}
             </p>
             <details>
               <summary style={{ cursor: 'pointer', marginBottom: 14 }}>
-                高级设置
+                {intl.formatMessage({
+                  id: 'component.assessmentCreateDrawer.advanced',
+                  defaultMessage: '高级设置',
+                })}
               </summary>
               <Form.Item
                 name="model"
-                label="AI 模型"
-                rules={[{ required: true, message: '请选择模型' }]}
+                label={intl.formatMessage({
+                  id: 'component.assessmentCreateDrawer.modelLabel',
+                  defaultMessage: 'AI 模型',
+                })}
+                rules={[
+                  {
+                    required: true,
+                    message: intl.formatMessage({
+                      id: 'component.assessmentCreateDrawer.modelRequired',
+                      defaultMessage: '请选择模型',
+                    }),
+                  },
+                ]}
               >
                 <Select
                   options={models.map((item) => ({
@@ -360,12 +508,23 @@ export default function AssessmentCreateDrawer({
           </>
         )}
         {!models.length && (
-          <p style={{ color: 'var(--ant-color-text-secondary)' }}>
-            AI 分析暂不可用。
+          <p style={{ color: 'var(--ant-color-text-secondary, #606874)' }}>
+            {intl.formatMessage({
+              id: 'component.assessmentCreateDrawer.aiUnavailable',
+              defaultMessage: 'AI 分析暂不可用。',
+            })}
             {access.canModels ? (
-              <Link to="/system/settings">配置模型</Link>
+              <Link to="/system/settings">
+                {intl.formatMessage({
+                  id: 'component.assessmentCreateDrawer.configureModels',
+                  defaultMessage: '配置模型',
+                })}
+              </Link>
             ) : (
-              '请联系管理员配置模型。'
+              intl.formatMessage({
+                id: 'component.assessmentCreateDrawer.contactAdmin',
+                defaultMessage: '请联系管理员配置模型。',
+              })
             )}
           </p>
         )}

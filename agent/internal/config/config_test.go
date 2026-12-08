@@ -90,6 +90,33 @@ func TestLoadAppliesBoundedDefaults(t *testing.T) {
 	}
 }
 
+func TestEnsureIntervalDefaultsAndValidation(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Integrations.EnsureInterval(); got != 60 {
+		t.Fatalf("ensure_interval_seconds 默认值 = %d，期望 60", got)
+	}
+
+	for _, value := range []string{"30", "1800"} {
+		cfg, err := Load(writeConfig(t, minimalYAML+"integrations:\n  ensure_interval_seconds: "+value+"\n"))
+		if err != nil {
+			t.Fatalf("边界值 %s 应被接受: %v", value, err)
+		}
+		if got, want := cfg.Integrations.EnsureInterval(), value; strconv.Itoa(got) != want {
+			t.Fatalf("ensure_interval_seconds = %d，期望 %s", got, want)
+		}
+	}
+
+	// 显式 0 不是“使用默认值”的写法：省略键才是。越界值同样必须启动失败。
+	for _, value := range []string{"0", "-1", "29", "1801"} {
+		if _, err := Load(writeConfig(t, minimalYAML+"integrations:\n  ensure_interval_seconds: "+value+"\n")); err == nil {
+			t.Fatalf("ensure_interval_seconds=%s 应被拒绝", value)
+		}
+	}
+}
+
 func TestDeepSeekHarnessDefaults(t *testing.T) {
 	cfg := validConfig(t)
 	dsh := cfg.Integrations.DeepSeekHarness
@@ -357,6 +384,48 @@ func TestIntegrationsCodexRejectsOutOfRange(t *testing.T) {
 		if _, err := Load(writeConfig(t, body)); err == nil {
 			t.Fatalf("%s 应被拒绝", name)
 		}
+	}
+}
+
+func TestIntegrationsCodexScope(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Integrations.Codex.Scope != "user" {
+		t.Fatalf("scope 默认值 = %q，期望 user", cfg.Integrations.Codex.Scope)
+	}
+
+	body := minimalYAML + `integrations:
+  codex:
+    scope: system
+`
+	cfg, err = Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("scope=system 应被接受: %v", err)
+	}
+	if cfg.Integrations.Codex.Scope != "system" {
+		t.Fatalf("scope = %q，期望 system", cfg.Integrations.Codex.Scope)
+	}
+
+	both := minimalYAML + `integrations:
+  codex:
+    scope: both
+`
+	if _, err := Load(writeConfig(t, both)); err == nil {
+		t.Fatal("scope=both 必须被拒绝")
+	} else if !strings.Contains(err.Error(), "执行两次") || !strings.Contains(err.Error(), "both") {
+		t.Fatalf("scope=both 错误文案应说明重复执行，实际: %v", err)
+	}
+
+	invalid := minimalYAML + `integrations:
+  codex:
+    scope: project
+`
+	if _, err := Load(writeConfig(t, invalid)); err == nil {
+		t.Fatal("未知 scope 必须被拒绝")
+	} else if !strings.Contains(err.Error(), "user 或 system") {
+		t.Fatalf("未知 scope 错误文案不明确: %v", err)
 	}
 }
 
@@ -980,7 +1049,7 @@ func TestRuntimeHookBudgetDefaults(t *testing.T) {
 	if hook.DecisionBudgetMS != 0 {
 		t.Fatalf("decision_budget_ms 默认值 = %d，期望 0（按产品推导）", hook.DecisionBudgetMS)
 	}
-	if hook.ObserveBudgetMS != 200 || hook.AuthorizeMaxMS != 500 || hook.ResponseReserveMS != 100 {
+	if hook.ObserveBudgetMS != 200 || hook.ResponseReserveMS != 100 {
 		t.Fatalf("hook 预算默认值 = %+v", hook)
 	}
 	if !hook.DeferPIDResolutionEnabled() {
@@ -993,7 +1062,6 @@ func TestRuntimeHookBudgetExplicitValues(t *testing.T) {
   hook:
     decision_budget_ms: 1000
     observe_budget_ms: 200
-    authorize_max_ms: 500
     response_reserve_ms: 100
     defer_pid_resolution: false
 `
@@ -1002,7 +1070,7 @@ func TestRuntimeHookBudgetExplicitValues(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	hook := cfg.Runtime.Hook
-	if hook.DecisionBudgetMS != 1000 || hook.AuthorizeMaxMS != 500 {
+	if hook.DecisionBudgetMS != 1000 {
 		t.Fatalf("hook 预算 = %+v", hook)
 	}
 	if hook.DeferPIDResolutionEnabled() {
@@ -1017,11 +1085,10 @@ func TestRuntimeHookBudgetValidation(t *testing.T) {
     decision_budget_ms: 500
     observe_budget_ms: 600
 `,
-		"authorize 加预留不小于 decision": `runtime:
+		"预留不小于 decision": `runtime:
   hook:
     decision_budget_ms: 500
-    authorize_max_ms: 500
-    response_reserve_ms: 100
+    response_reserve_ms: 600
 `,
 	}
 	for name, block := range cases {
@@ -1033,15 +1100,54 @@ func TestRuntimeHookBudgetValidation(t *testing.T) {
 
 func TestRuntimeHookBudgetRejectsOutOfRange(t *testing.T) {
 	cases := map[string]string{
-		"decision 过小":  "    decision_budget_ms: 299\n",
-		"decision 过大":  "    decision_budget_ms: 60001\n",
-		"observe 过小":   "    observe_budget_ms: 49\n",
-		"authorize 过小": "    authorize_max_ms: 49\n",
-		"预留过小":         "    response_reserve_ms: 19\n",
+		"decision 过小": "    decision_budget_ms: 299\n",
+		"decision 过大": "    decision_budget_ms: 60001\n",
+		"observe 过小":  "    observe_budget_ms: 49\n",
+		"预留过小":        "    response_reserve_ms: 19\n",
 	}
 	for name, line := range cases {
 		body := minimalYAML + "runtime:\n  hook:\n" + line
 		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Fatalf("%s 应被拒绝", name)
+		}
+	}
+}
+
+func TestClaudeCodeIntegrationBudget(t *testing.T) {
+	body := minimalYAML + `integrations:
+  claudecode:
+    decision_budget_ms: 16000
+`
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Integrations.ClaudeCode.DecisionBudgetMS != 16000 {
+		t.Fatalf("decision_budget_ms = %d，期望 16000", cfg.Integrations.ClaudeCode.DecisionBudgetMS)
+	}
+}
+
+func TestClaudeCodeIntegrationBudgetValidation(t *testing.T) {
+	for _, line := range []string{
+		"    decision_budget_ms: 0\n",
+		"    decision_budget_ms: 300\n",
+		"    decision_budget_ms: 29000\n",
+	} {
+		body := minimalYAML + "integrations:\n  claudecode:\n" + line
+		if _, err := Load(writeConfig(t, body)); err != nil {
+			t.Fatalf("%q 应被接受: %v", line, err)
+		}
+	}
+	cases := map[string]string{
+		"预算过小":    "integrations:\n  claudecode:\n    decision_budget_ms: 299\n",
+		"越过客户端上限": "integrations:\n  claudecode:\n    decision_budget_ms: 29001\n",
+		"observe 不小于 decision": "runtime:\n  hook:\n    observe_budget_ms: 600\n" +
+			"integrations:\n  claudecode:\n    decision_budget_ms: 500\n",
+		"预留不小于 decision": "runtime:\n  hook:\n    response_reserve_ms: 600\n" +
+			"integrations:\n  claudecode:\n    decision_budget_ms: 500\n",
+	}
+	for name, block := range cases {
+		if _, err := Load(writeConfig(t, minimalYAML+block)); err == nil {
 			t.Fatalf("%s 应被拒绝", name)
 		}
 	}
@@ -1192,5 +1298,33 @@ func TestSampleAgentConfigLoads(t *testing.T) {
 	path := filepath.Join("..", "..", "..", "configs", "agent.yaml")
 	if _, err := Load(path); err != nil {
 		t.Fatalf("示例配置 configs/agent.yaml 校验失败: %v", err)
+	}
+}
+
+// TestEgressVerifiedDefaultsOn 确认出口控制能力随安装/升级默认可用，不需要
+// 用户手动写入 verified；显式 false 仍可回退到 pending_review。
+func TestEgressVerifiedDefaultsOn(t *testing.T) {
+	if !(EgressConfig{}).VerifiedEnabled() {
+		t.Fatal("未配置 runtime.egress.verified 时应默认启用出口控制")
+	}
+	disabled := false
+	if (EgressConfig{Verified: &disabled}).VerifiedEnabled() {
+		t.Fatal("显式 verified: false 应保持 pending_review")
+	}
+	enabled := true
+	if !(EgressConfig{Verified: &enabled}).VerifiedEnabled() {
+		t.Fatal("显式 verified: true 应启用出口控制")
+	}
+}
+
+// TestLoadEgressVerifiedDefault 确认 YAML 省略 verified 时按启用处理。
+func TestLoadEgressVerifiedDefault(t *testing.T) {
+	body := minimalYAML + "runtime:\n  egress:\n    enabled: false\n"
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("加载配置: %v", err)
+	}
+	if !cfg.Runtime.Egress.VerifiedEnabled() {
+		t.Fatal("省略 verified 时能力应为 supported")
 	}
 }

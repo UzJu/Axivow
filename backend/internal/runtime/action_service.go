@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/authorization"
 )
 
@@ -32,33 +31,28 @@ func (e *ActionDeniedError) Error() string {
 	return fmt.Sprintf("runtime: action denied: %s", e.ReasonCode)
 }
 
-// CreateResult 是创建 intent 的结果。PendingApproval 为 true 时 action 处于
-// pending_approval，ApprovalRequest 是同一事务语义下创建的审批申请。
+// CreateResult 是创建 intent 的结果。授权通过的动作直接以 approved 创建。
 type CreateResult struct {
-	Action          Action
-	ApprovalRequest *approval.Request
-	PendingApproval bool
+	Action Action
 }
 
 // ActionListFilter 是控制动作列表过滤条件。store 当前只支持 org + cursor +
 // limit，其余条件在返回页内过滤；cursor 仍指向 store 的原始页边界。
 type ActionListFilter struct {
-	Statuses          []ActionStatus
-	Type              string
-	TargetType        string
-	TargetID          string
-	ApprovalRequestID string
-	CommandID         string
-	Cursor            string
-	Limit             int
+	Statuses   []ActionStatus
+	Type       string
+	TargetType string
+	TargetID   string
+	CommandID  string
+	Cursor     string
+	Limit      int
 }
 
-// ActionService 编排授权、审批和动作状态机。它不读取 detection finding 或
+// ActionService 编排授权和动作状态机。它不读取 detection finding 或
 // verdict：检测结论不能改变授权结果。
 type ActionService struct {
 	store     Store
 	evaluator *authorization.Evaluator
-	approvals approval.Service
 	now       func() time.Time
 }
 
@@ -75,8 +69,8 @@ func WithActionClock(now func() time.Time) ActionServiceOption {
 }
 
 // NewActionService 构造动作用例服务。
-func NewActionService(store Store, evaluator *authorization.Evaluator, approvals approval.Service, opts ...ActionServiceOption) *ActionService {
-	s := &ActionService{store: store, evaluator: evaluator, approvals: approvals, now: time.Now}
+func NewActionService(store Store, evaluator *authorization.Evaluator, opts ...ActionServiceOption) *ActionService {
+	s := &ActionService{store: store, evaluator: evaluator, now: time.Now}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
@@ -114,9 +108,6 @@ func mapIntentAction(intent ActionIntent) (intentActionMapping, error) {
 }
 
 // requiredCapabilityFallback mirrors authorization.actionSpecs' capability gate.
-// The evaluator only attaches RequiredCapability to require_approval
-// obligations; allow decisions currently omit it, so the service keeps an
-// explicit fallback instead of assuming the endpoint can execute the action.
 func requiredCapabilityFallback(action authorization.Action) string {
 	switch action {
 	case authorization.ActionRuntimeKillSession:
@@ -139,15 +130,6 @@ func obligationCapability(obligations []authorization.Obligation) string {
 		}
 	}
 	return ""
-}
-
-func obligationApprovals(obligations []authorization.Obligation) (int, string, bool) {
-	for _, obligation := range obligations {
-		if obligation.RequiredApprovals > 0 {
-			return obligation.RequiredApprovals, obligation.ApproverRole, true
-		}
-	}
-	return 0, "", false
 }
 
 func actorTypeFor(principal authorization.Principal) string {
@@ -183,8 +165,8 @@ func (s *ActionService) actor(principal authorization.Principal) (string, string
 	return actorTypeFor(principal), actorIDFor(principal)
 }
 
-// Create 校验 intent、执行授权判定，并按 allow / require_approval / deny 创建
-// action。deny 不创建任何记录；幂等键冲突返回 ErrDuplicateAction。
+// Create 校验 intent、执行授权判定，并按 allow / deny 创建 action。deny 不
+// 创建任何记录；幂等键冲突返回 ErrDuplicateAction。
 //
 // 恢复动作不能经通用 intent 创建：它必须引用原动作、解析所属端点并推进原
 // 动作状态机，只能由 Recover 产生。否则会创建一条没有 original_action_id
@@ -253,8 +235,6 @@ func (s *ActionService) Create(ctx context.Context, principal authorization.Prin
 		return CreateResult{}, &ActionDeniedError{ReasonCode: decision.ReasonCode}
 	case authorization.EffectAllow:
 		return s.createApproved(ctx, principal, principalID, intent, mapping, decision, expires)
-	case authorization.EffectRequireApproval:
-		return s.createPendingApproval(ctx, principal, principalID, intent, mapping, decision, now, expires)
 	default:
 		// 未知判定一律 fail closed。
 		return CreateResult{}, &ActionDeniedError{ReasonCode: "unknown_effect"}
@@ -306,113 +286,6 @@ func (s *ActionService) createApproved(
 	return CreateResult{Action: created}, nil
 }
 
-func (s *ActionService) createPendingApproval(
-	ctx context.Context,
-	principal authorization.Principal,
-	principalID string,
-	intent ActionIntent,
-	mapping intentActionMapping,
-	decision authorization.Decision,
-	now, expires time.Time,
-) (CreateResult, error) {
-	if s.approvals == nil {
-		return CreateResult{}, &ActionDeniedError{ReasonCode: "approval_unavailable"}
-	}
-	required, approverRole, ok := obligationApprovals(decision.Obligations)
-	if !ok {
-		return CreateResult{}, &ActionDeniedError{ReasonCode: "approval_obligation_missing"}
-	}
-	paramsHash, err := intent.ParamsHash()
-	if err != nil {
-		return CreateResult{}, fmt.Errorf("%w: %v", ErrInvalidIntent, err)
-	}
-	intentHash, err := intent.IntentHash()
-	if err != nil {
-		return CreateResult{}, fmt.Errorf("%w: %v", ErrInvalidIntent, err)
-	}
-
-	approvalTargetType, approvalTargetID, err := s.approvalTarget(ctx, principal.OrgID, intent)
-	if err != nil {
-		return CreateResult{}, err
-	}
-	requestTTL := expires.Sub(now)
-	if requestTTL < time.Minute {
-		requestTTL = time.Minute
-	}
-	if requestTTL > approval.MaxRequestTTL {
-		requestTTL = approval.MaxRequestTTL
-	}
-	req, err := s.approvals.CreateRequest(ctx, principal.OrgID, principalID, approval.CreateInput{
-		Action:            string(mapping.action),
-		TargetType:        approvalTargetType,
-		TargetID:          approvalTargetID,
-		ParamsHash:        paramsHash,
-		IntentHash:        intentHash,
-		RequiredApprovals: required,
-		ApproverRole:      approverRole,
-		Reason:            strings.TrimSpace(intent.Reason),
-		ExpiresIn:         requestTTL,
-	})
-	if err != nil {
-		return CreateResult{}, err
-	}
-
-	capability := obligationCapability(decision.Obligations)
-	if capability == "" {
-		capability = requiredCapabilityFallback(mapping.action)
-	}
-	actorType, actorID := s.actor(principal)
-	if actorID == "" {
-		actorID = principalID
-	}
-	action := Action{
-		Type:               strings.TrimSpace(intent.Type),
-		TargetType:         strings.TrimSpace(intent.TargetType),
-		TargetID:           strings.TrimSpace(intent.TargetID),
-		Status:             ActionPendingApproval,
-		Reason:             strings.TrimSpace(intent.Reason),
-		IdempotencyKey:     strings.TrimSpace(intent.IdempotencyKey),
-		Parameters:         cloneParameters(intent.Parameters),
-		IntentHash:         intentHash,
-		ExpiresAt:          &expires,
-		ApprovalRequestID:  req.ID,
-		RequiredCapability: capability,
-		CreatedByActorType: actorType,
-		CreatedByActorID:   actorID,
-	}
-	created, err := s.store.CreateAction(ctx, principal.OrgID, action)
-	if err != nil {
-		if errors.Is(err, ErrDuplicateAction) || isDuplicateIdempotencyError(err) {
-			return CreateResult{}, fmt.Errorf("%w: %s", ErrDuplicateAction, action.IdempotencyKey)
-		}
-		return CreateResult{}, err
-	}
-	// 存储层尚未持久化 approval_request_id（P0.4 列为 additive 扩展）；返回
-	// 对象保留链接，GET 需要等存储适配补齐后才可读到同一字段。
-	if created.ApprovalRequestID == "" {
-		created.ApprovalRequestID = req.ID
-	}
-	return CreateResult{Action: created, ApprovalRequest: &req, PendingApproval: true}, nil
-}
-
-// approvalTarget 把 recover 的 action 目标解析为审批允许的 endpoint/agent/
-// session 目标；审批注册表不接受 "action" 目标类型。
-func (s *ActionService) approvalTarget(ctx context.Context, orgID string, intent ActionIntent) (string, string, error) {
-	if strings.TrimSpace(intent.TargetType) != "action" {
-		return strings.TrimSpace(intent.TargetType), strings.TrimSpace(intent.TargetID), nil
-	}
-	original, err := s.store.GetAction(ctx, orgID, strings.TrimSpace(intent.TargetID))
-	if err != nil {
-		return "", "", err
-	}
-	switch original.TargetType {
-	case "endpoint", "agent", "session":
-		return original.TargetType, original.TargetID, nil
-	default:
-		return "", "", fmt.Errorf("%w: recover 目标动作的 target_type %q 不能用于审批", ErrInvalidIntent, original.TargetType)
-	}
-}
-
 func isDuplicateIdempotencyError(err error) bool {
 	if err == nil {
 		return false
@@ -461,9 +334,6 @@ func (s *ActionService) Cancel(ctx context.Context, principal authorization.Prin
 		OwnerOrgID: principal.OrgID,
 	})
 	if decision.Effect != authorization.EffectAllow {
-		if decision.Effect == authorization.EffectRequireApproval {
-			return Action{}, &ActionDeniedError{ReasonCode: decision.ReasonCode}
-		}
 		return Action{}, &ActionDeniedError{ReasonCode: decision.ReasonCode}
 	}
 
@@ -499,7 +369,7 @@ func isRecoverableActionStatus(status ActionStatus) bool {
 }
 
 // Recover 为原动作创建一条新的 endpoint 级恢复命令，而不是把数据库状态
-// 直接改成 recovered。它复用 Create 的授权/审批门禁：
+// 直接改成 recovered。它复用 Create 的授权门禁：
 //   - 只允许终态 succeeded/partial/failed/unsupported/expired 作为原动作；
 //   - 授权判定为 action:recover，资源是原动作（Evaluator 校验组织归属）；
 //   - 新动作 target 是原动作解析出的端点，parameters 记录原动作标识；
@@ -555,7 +425,7 @@ func (s *ActionService) Recover(ctx context.Context, principal authorization.Pri
 	switch decision.Effect {
 	case authorization.EffectDeny:
 		return CreateResult{}, &ActionDeniedError{ReasonCode: decision.ReasonCode}
-	case authorization.EffectAllow, authorization.EffectRequireApproval:
+	case authorization.EffectAllow:
 		// Supported below; unknown effects fail closed.
 	default:
 		return CreateResult{}, &ActionDeniedError{ReasonCode: "unknown_effect"}
@@ -590,16 +460,14 @@ func (s *ActionService) Recover(ctx context.Context, principal authorization.Pri
 	switch decision.Effect {
 	case authorization.EffectAllow:
 		result, err = s.createApproved(ctx, principal, principalID, intent, mapping, decision, expires)
-	case authorization.EffectRequireApproval:
-		result, err = s.createPendingApproval(ctx, principal, principalID, intent, mapping, decision, now, expires)
 	}
 	if err != nil {
 		return CreateResult{}, err
 	}
 
 	// The original action moves to recovery_requested only after the recovery
-	// command exists. A pending approval is still a requested recovery; it must
-	// never be presented as recovered before the Agent confirms.
+	// command exists; it must never be presented as recovered before the Agent
+	// confirms.
 	actorType, actorID := s.actor(principal)
 	if actorID == "" {
 		actorID = principalID
@@ -706,9 +574,6 @@ func matchActionFilter(action Action, filter ActionListFilter, statuses map[Acti
 		return false
 	}
 	if filter.TargetID != "" && action.TargetID != filter.TargetID {
-		return false
-	}
-	if filter.ApprovalRequestID != "" && action.ApprovalRequestID != filter.ApprovalRequestID {
 		return false
 	}
 	// command_id 在当前模型中就是 action id（delivery 用 action.ID 作为

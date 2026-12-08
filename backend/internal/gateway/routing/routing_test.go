@@ -210,3 +210,54 @@ func TestMatchNilRouter(t *testing.T) {
 		t.Fatal("nil router must not match")
 	}
 }
+
+func TestEffectiveID(t *testing.T) {
+	base := Route{
+		Hosts:            []string{"GW.local:8443", "api.example.com"},
+		Paths:            []string{"/v1/messages/", "/v1/chat"},
+		Protocol:         "anthropic",
+		Provider:         "deepseek",
+		StreamingProfile: "experience",
+		AuthMode:         AuthModePassthrough,
+	}
+	a := base.EffectiveID()
+	b := base.EffectiveID()
+	if a == "" || a != b {
+		t.Fatalf("EffectiveID must be stable: %q vs %q", a, b)
+	}
+	if len(a) > 64 {
+		t.Fatalf("EffectiveID too long: %q", a)
+	}
+	// Host and path order do not change identity.
+	reordered := base
+	reordered.Hosts = []string{"api.example.com", "gw.local"}
+	reordered.Paths = []string{"/v1/chat", "/v1/messages"}
+	if got := reordered.EffectiveID(); got != a {
+		t.Fatalf("reordered route id = %q, want %q", got, a)
+	}
+	// Editing the route changes the derived identity.
+	edited := base
+	edited.Provider = "other"
+	if got := edited.EffectiveID(); got == a {
+		t.Fatal("edited route must get a different id")
+	}
+	// An explicit id always wins.
+	explicit := base
+	explicit.ID = "route-deepseek"
+	if got := explicit.EffectiveID(); got != "route-deepseek" {
+		t.Fatalf("explicit id = %q", got)
+	}
+}
+
+func TestRouteIDValidation(t *testing.T) {
+	if _, err := New([]Route{{
+		ID: "bad id", Hosts: []string{"a"}, Paths: []string{"/v1"}, Provider: "p",
+	}}); err == nil {
+		t.Fatal("id with a space must be rejected")
+	}
+	if _, err := New([]Route{{
+		ID: "rt_0123456789abcdef", Hosts: []string{"a"}, Paths: []string{"/v1"}, Provider: "p",
+	}}); err != nil {
+		t.Fatalf("valid id rejected: %v", err)
+	}
+}

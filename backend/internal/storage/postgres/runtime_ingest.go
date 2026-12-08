@@ -17,13 +17,29 @@ import (
 
 const harnessProduct = "deepseek-harness"
 
+// 观察时间防御边界：Agent 时钟错误、缺失时间戳或恶意值不得把会话
+// started_at/last_event_at 拖到 2000 年前或遥远的未来。
+const observedAtFutureSlack = 5 * time.Minute
+
+var observedAtFloor = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// clampObservedAt 把缺失/越界的观察时间替换为接收时间。
+func clampObservedAt(t, now time.Time) time.Time {
+	if t.IsZero() || t.Before(observedAtFloor) || t.After(now.Add(observedAtFutureSlack)) {
+		return now
+	}
+	return t
+}
+
 // IngestEvents 按固定顺序处理一个批次：
-//  1. 按块多行插入唯一事件，冲突事件不推进任何 Session/run/策略状态；
-//  2. 按复合 Session 键分组排序，每个会话只创建/锁定一次，再批量回填
+//  1. OS 探针证据写入独立的 endpoint_probe_events 有界表并裁剪到最近 N 条，
+//     不再进入 runtime_events 热查询路径，也不参与 Session/研判派生；
+//  2. 其余事件按块多行插入唯一行，冲突事件不推进任何 Session/run/策略状态；
+//  3. 按复合 Session 键分组排序，每个会话只创建/锁定一次，再批量回填
 //     session_id；
-//  3. DeepSeek Harness 用已去重事件重算 run 与摘要；其他产品保持原有
+//  4. DeepSeek Harness 用已去重事件重算 run 与摘要；其他产品保持原有
 //     生命周期解释；
-//  4. 提交后才由调用方发送 ACK。
+//  5. 提交后才由调用方发送 ACK。
 func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime.Event) (int, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -49,18 +65,37 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 	summaryEnabled := settings.SessionMemory.Summary.Enabled &&
 		strings.EqualFold(settings.DataPolicy, "redacted_excerpt")
 
+	// OS 探针证据是高频点位观察，写入独立有界表；它不推进 Session，也不进入
+	// 研判/策略派生，因此与通用运行时事件分流处理。
+	var probeEvents []runtime.Event
+	regularEvents := make([]runtime.Event, 0, len(events))
+	for _, e := range events {
+		if isProbeEvent(e) {
+			probeEvents = append(probeEvents, e)
+			continue
+		}
+		regularEvents = append(regularEvents, e)
+	}
+	insertedProbes, err := insertEndpointProbeEventsBatch(ctx, tx, orgID, probeEvents)
+	if err != nil {
+		return 0, err
+	}
+	if err := pruneEndpointProbeEvents(ctx, tx, orgID, probeEventGroups(probeEvents), endpointProbeEventsKeep); err != nil {
+		return 0, err
+	}
+
 	// Events are inserted in chunks with one multi-row statement each. Asset
 	// links are resolved in input order first; links resolved earlier in the
 	// batch are reused for decision events that reference them, matching the
 	// previous per-event ordering where the target row was already inserted.
-	accepted := make([]runtime.Event, 0, len(events))
-	acceptedLinks := make(map[string]assetLink, len(events))
-	for start := 0; start < len(events); start += eventInsertChunkSize {
+	accepted := make([]runtime.Event, 0, len(regularEvents))
+	acceptedLinks := make(map[string]assetLink, len(regularEvents))
+	for start := 0; start < len(regularEvents); start += eventInsertChunkSize {
 		end := start + eventInsertChunkSize
-		if end > len(events) {
-			end = len(events)
+		if end > len(regularEvents) {
+			end = len(regularEvents)
 		}
-		chunk := events[start:end]
+		chunk := regularEvents[start:end]
 		pendingLinks := make(map[string]assetLink, len(chunk))
 		for i := range chunk {
 			// 资产关联在事件写入前解析；解析失败只记日志并留空（未知），不阻断
@@ -143,6 +178,7 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 	continuousJobs := make([]continuousJudgmentEntry, 0)
 	harnessSessions := map[string]bool{}
 	memoryEventsBySession := map[string][]runtime.Event{}
+	sessionIDByEvent := make(map[string]string, len(accepted))
 	for _, group := range groups {
 		sessionID, err := ensureSession(ctx, tx, orgID, group.sample, group.first, group.last)
 		if err != nil {
@@ -151,6 +187,9 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 		group.sessionID = sessionID
 		if err := bindEventSessionIDsBatch(ctx, tx, orgID, sessionID, group.events); err != nil {
 			return 0, err
+		}
+		for _, e := range group.events {
+			sessionIDByEvent[eventKey(e.InstallationID, e.EventID)] = sessionID
 		}
 		for _, e := range group.events {
 			if e.AgentProduct == harnessProduct {
@@ -220,10 +259,20 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 		}
 	}
 
+	// 读模型投影与事件写入在同一事务内完成：页面只读投影表，原始
+	// runtime_events 仅作为 Trace/Detection 的证据日志。
+	if err := s.applyIngestProjections(ctx, tx, ingestProjectionInput{
+		orgID:            orgID,
+		events:           accepted,
+		sessionIDByEvent: sessionIDByEvent,
+	}); err != nil {
+		return 0, err
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
 	}
-	return len(accepted), nil
+	return len(accepted) + len(insertedProbes), nil
 }
 
 func (s *Store) enqueueSummaryJobBestEffort(ctx context.Context, tx pgx.Tx, orgID, sessionID string, last runtime.Event) {
@@ -364,6 +413,12 @@ func (s *Store) recordIngestDerivationsCollect(ctx context.Context, tx pgx.Tx, o
 	if err := recordAntigravityDenial(ctx, tx, orgID, runtimeSessionID, e); err != nil {
 		return err
 	}
+	// Always-on self-protection denials raise a runtime alert independent of
+	// the AI judgment settings: the endpoint already enforced the decision and
+	// the alert is the control-plane record of that tampering attempt.
+	if err := s.recordSelfProtectionAlert(ctx, tx, orgID, runtimeSessionID, e); err != nil {
+		return err
+	}
 	if err := recordAlertExecution(ctx, tx, orgID, e); err != nil {
 		return err
 	}
@@ -400,6 +455,12 @@ func eventOrderKey(e runtime.Event) string {
 // 由 Harness 投影或旧产品规则决定。一个批次内同一 Session 只调用一次，
 // startedAt/lastEventAt 取该组事件的最小/最大观察时间。
 func ensureSession(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, startedAt, lastEventAt time.Time) (string, error) {
+	now := time.Now()
+	startedAt = clampObservedAt(startedAt, now)
+	lastEventAt = clampObservedAt(lastEventAt, now)
+	if lastEventAt.Before(startedAt) {
+		startedAt = lastEventAt
+	}
 	var sessionID string
 	err := tx.QueryRow(ctx, `
 INSERT INTO agent_sessions

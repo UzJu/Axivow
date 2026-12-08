@@ -45,23 +45,31 @@ func TestUploadSkillSendsBearerToken(t *testing.T) {
 	}
 }
 
-func TestUploadSkillKeepsLargeManifestOutOfHeaders(t *testing.T) {
+// TestUploadSkillOmitsManifestHeader 验证文件清单不再随请求头发送。大清单
+// 曾被 base64 后塞进 X-Axivow-Manifest，超过代理的单头 8 KiB 上限导致上传失败；
+// Backend 会从归档自行重建清单，因此请求中不应再出现该头。
+func TestUploadSkillOmitsManifestHeader(t *testing.T) {
 	archive := testArchive()
-	archive.Manifest = []byte(strings.Repeat("x", 64<<10))
+	archive.Manifest = []byte(strings.Repeat(`{"path":"deep/nested/file-name.md","size":1,"mode":420,"hash":"`+strings.Repeat("b", 64)+`"},`, 200))
+	if len(archive.Manifest) < 8192 {
+		t.Fatalf("测试清单应超过 8 KiB，实际 %d", len(archive.Manifest))
+	}
+	var manifestHeader []string
+	var present bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil || string(body) != string(archive.Archive) ||
-			r.Header.Get("X-Axivow-Manifest") != "" || r.Header.Get("Content-Type") != "application/gzip" {
-			t.Error("expected raw gzip upload without manifest header")
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
+		manifestHeader, present = r.Header["X-Axivow-Manifest"]
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
 	exists, err := UploadSkill(context.Background(), srv.Client(), srv.URL, "tok-1", archive)
-	if err != nil || !exists {
-		t.Fatalf("exists=%v, err=%v", exists, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exists {
+		t.Fatal("204 应返回 exists=true")
+	}
+	if present {
+		t.Fatalf("不应再发送 X-Axivow-Manifest，实际出现 %d 个值", len(manifestHeader))
 	}
 }
 
