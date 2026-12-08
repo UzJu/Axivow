@@ -1599,14 +1599,8 @@ export default {
   'pages.mcp.risk.col.severity': '严重度',
   'pages.mcp.risk.emptyFindings':
     '没有命中当前规则。这只说明已观测的配置与清单未触发规则，不代表工具或代码安全。',
-  'pages.mcp.risk.inventoryNotObserved': '未观测',
-  'pages.mcp.risk.inventoryObserved': '已观测',
   'pages.mcp.risk.level': '风险等级：{level}',
-  'pages.mcp.risk.limitationsTitle': '本次评估的已知盲区',
   'pages.mcp.risk.none': '未命中规则',
-  'pages.mcp.risk.notObservedDescription':
-    '没有该 Server 的工具观测数据，mcp.tool.* 规则未执行；工具层面状态为 unknown，不能据此判断工具安全。',
-  'pages.mcp.risk.notObservedTitle': '工具清单未观测',
   'pages.mcp.risk.panelNote':
     '配置与清单风险核对，不含代码级静态检测；未命中不代表安全。',
   'pages.mcp.risk.panelNoteTooltip':
@@ -1614,8 +1608,11 @@ export default {
   'pages.mcp.risk.rulesetNote':
     '规则集：未批准、远程传输、未固定运行器、定义漂移、定义变更、高风险能力名、采集缺口。总体等级取 finding 的最高严重度，不是独立评分。',
   'pages.mcp.risk.scope': '检测口径',
-  'pages.mcp.risk.summary':
-    '命中 {findings} 条规则 · 工具清单 {tools} 项 （{inventory}）',
+  'pages.mcp.risk.summary': '命中 {findings} 条规则',
+  'pages.mcp.risk.identifiedTools': '已识别 {count} 项工具',
+  'pages.mcp.risk.toolName': '工具名称',
+  'pages.mcp.risk.toolEndpointCount': '观测终端',
+  'pages.mcp.risk.emptyToolList': '服务返回了空工具清单。',
   'pages.mcp.risk.thisServer': '该 MCP Server',
   'pages.mcp.risk.unknown': '未知',
   'pages.mcp.riskLoadFailed': '风险核对加载失败',

@@ -1,9 +1,10 @@
 import { getIntl, useIntl } from '@umijs/max';
-import { Alert, Space, Table, Tag, Tooltip, Typography } from 'antd';
+import { Collapse, Space, Table, Tag, Tooltip, Typography } from 'antd';
 import type {
   McpRiskFinding,
   McpRiskLevel,
   McpRiskSeverity,
+  McpRiskTool,
   McpServerRisk,
 } from '@/services/axivow/mcp-risk';
 
@@ -148,21 +149,6 @@ export default function McpRiskPanel({ risk }: { risk: McpServerRisk }) {
           </span>
         </Tooltip>
       </Typography.Text>
-      {risk.tool_inventory === 'not_observed' ? (
-        <Alert
-          type="warning"
-          showIcon
-          title={intl.formatMessage({
-            id: 'pages.mcp.risk.notObservedTitle',
-            defaultMessage: '工具清单未观测',
-          })}
-          description={intl.formatMessage({
-            id: 'pages.mcp.risk.notObservedDescription',
-            defaultMessage:
-              '没有该 Server 的工具观测数据，mcp.tool.* 规则未执行；工具层面状态为 unknown，不能据此判断工具安全。',
-          })}
-        />
-      ) : null}
       <Space wrap size={8}>
         <Tag color={level.color}>
           {intl.formatMessage(
@@ -177,26 +163,64 @@ export default function McpRiskPanel({ risk }: { risk: McpServerRisk }) {
           {intl.formatMessage(
             {
               id: 'pages.mcp.risk.summary',
-              defaultMessage:
-                '命中 {findings} 条规则 · 工具清单 {tools} 项 （{inventory}）',
+              defaultMessage: '命中 {findings} 条规则',
             },
             {
               findings: risk.finding_count,
-              tools: risk.tool_count,
-              inventory:
-                risk.tool_inventory === 'observed'
-                  ? intl.formatMessage({
-                      id: 'pages.mcp.risk.inventoryObserved',
-                      defaultMessage: '已观测',
-                    })
-                  : intl.formatMessage({
-                      id: 'pages.mcp.risk.inventoryNotObserved',
-                      defaultMessage: '未观测',
-                    }),
             },
           )}
         </Typography.Text>
       </Space>
+      {risk.tools?.length ? (
+        <Collapse
+          size="small"
+          items={[
+            {
+              key: 'tools',
+              label: intl.formatMessage(
+                {
+                  id: 'pages.mcp.risk.identifiedTools',
+                  defaultMessage: '已识别 {count} 项工具',
+                },
+                { count: risk.tool_count },
+              ),
+              children: (
+                <Table<McpRiskTool>
+                  size="small"
+                  rowKey={(tool) => `${tool.asset_id}:${tool.scope}`}
+                  dataSource={risk.tools}
+                  pagination={{ pageSize: 10, hideOnSinglePage: true }}
+                  columns={[
+                    {
+                      title: intl.formatMessage({
+                        id: 'pages.mcp.risk.toolName',
+                        defaultMessage: '工具名称',
+                      }),
+                      dataIndex: 'name',
+                    },
+                    {
+                      title: intl.formatMessage({
+                        id: 'pages.mcp.risk.toolEndpointCount',
+                        defaultMessage: '观测终端',
+                      }),
+                      dataIndex: 'endpoint_count',
+                      align: 'right',
+                      width: 120,
+                    },
+                  ]}
+                />
+              ),
+            },
+          ]}
+        />
+      ) : risk.tool_inventory === 'observed' && risk.tool_count === 0 ? (
+        <Typography.Text type="secondary">
+          {intl.formatMessage({
+            id: 'pages.mcp.risk.emptyToolList',
+            defaultMessage: '服务返回了空工具清单。',
+          })}
+        </Typography.Text>
+      ) : null}
       <Typography.Text type="secondary">
         {intl.formatMessage({
           id: 'pages.mcp.risk.rulesetNote',
@@ -290,21 +314,13 @@ export default function McpRiskPanel({ risk }: { risk: McpServerRisk }) {
         ]}
       />
       {risk.limitations.length ? (
-        <Alert
-          type="warning"
-          showIcon
-          title={intl.formatMessage({
-            id: 'pages.mcp.risk.limitationsTitle',
-            defaultMessage: '本次评估的已知盲区',
-          })}
-          description={
-            <ul style={{ margin: 0, paddingInlineStart: 20 }}>
-              {risk.limitations.map((item) => (
-                <li key={item}>{item}</li>
-              ))}
-            </ul>
-          }
-        />
+        <Space orientation="vertical" size={4}>
+          {risk.limitations.map((item) => (
+            <Typography.Text type="secondary" key={item}>
+              {item}
+            </Typography.Text>
+          ))}
+        </Space>
       ) : null}
     </Space>
   );

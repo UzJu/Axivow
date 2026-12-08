@@ -13,6 +13,7 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/config"
 	"github.com/UzJu/Axivow/agent/internal/discovery"
+	"github.com/UzJu/Axivow/agent/internal/discovery/mcpinventory"
 	"github.com/UzJu/Axivow/agent/internal/discovery/mcptools"
 	"github.com/UzJu/Axivow/agent/internal/integration"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
@@ -163,6 +164,7 @@ func (a *App) discoverySnapshots(ctx context.Context, homes []string) []inventor
 				break
 			}
 			found := agentAdapter.Discover(ctx, home, workspaces)
+			mcpinventory.Collect(ctx, home, &found)
 			if !found.Complete {
 				snap.Complete = false
 			}
@@ -259,6 +261,9 @@ func markMCPServerToolCoverage(assets []inventory.Asset, result mcptools.Result)
 	}
 	for i := range assets {
 		if assets[i].AssetType != inventory.AssetMCPServer {
+			continue
+		}
+		if assets[i].Metadata["mcp_tools_coverage"] == "listed" {
 			continue
 		}
 		name, _ := assets[i].Metadata["name"].(string)
