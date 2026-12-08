@@ -49,8 +49,8 @@ func TestDSHStaticSkillRoots(t *testing.T) {
 		t.Fatalf("same-name skills from two roots must both be kept, got %d", len(reviews))
 	}
 	for _, asset := range reviews {
-		if asset.SourceHash == "" {
-			t.Fatalf("skill %s missing content hash", asset.SourcePath)
+		if asset.SourceHash == "" || asset.ContentState != "pending_upload" {
+			t.Fatalf("skill %s missing content hash or pending_upload state (%q)", asset.SourcePath, asset.ContentState)
 		}
 		if asset.Metadata["loaded"] != false {
 			t.Fatalf("static discovery must not claim loaded: %v", asset.Metadata)

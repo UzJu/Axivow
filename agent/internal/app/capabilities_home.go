@@ -62,7 +62,13 @@ func isPseudoUserHome(base string) bool {
 	case strings.EqualFold(base, "Public"),
 		strings.EqualFold(base, "Default"),
 		strings.EqualFold(base, "Default User"),
-		strings.EqualFold(base, "All Users"):
+		strings.EqualFold(base, "All Users"),
+		strings.EqualFold(base, "Administrator"),
+		strings.EqualFold(base, "AppData"),
+		strings.EqualFold(base, "GLCache"),
+		strings.EqualFold(base, "WDAGUtilityAccount"),
+		strings.EqualFold(base, "DefaultAppPool"),
+		strings.HasPrefix(strings.ToLower(base), "defaultuser"):
 		return true
 	default:
 		return false

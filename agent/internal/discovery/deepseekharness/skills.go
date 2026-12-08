@@ -103,10 +103,19 @@ func discoverSkills(opts Options, now time.Time) ([]inventory.Asset, bool, map[s
 				continue
 			}
 			candidates := []string{}
-			if entry.IsDir() {
-				candidates = append(candidates, filepath.Join(root.Path, name, "SKILL.md"))
+			entryPath := filepath.Join(root.Path, name)
+			isDir := entry.IsDir()
+			if !isDir && !entry.Type().IsRegular() {
+				if info, statErr := os.Stat(entryPath); statErr == nil && info.IsDir() {
+					if _, evalErr := filepath.EvalSymlinks(entryPath); evalErr == nil {
+						isDir = true
+					}
+				}
+			}
+			if isDir {
+				candidates = append(candidates, filepath.Join(entryPath, "SKILL.md"))
 			} else if strings.HasSuffix(strings.ToLower(name), ".md") {
-				candidates = append(candidates, filepath.Join(root.Path, name))
+				candidates = append(candidates, entryPath)
 			}
 			for _, path := range candidates {
 				asset, ok, err := readSkillAsset(opts, root, path, now)
@@ -145,6 +154,7 @@ func readSkillAsset(opts Options, root skillRoot, path string, now time.Time) (i
 	asset.SourcePath = path
 	asset.SourceHash = sha256Hex(data)
 	asset.ContentHash = asset.SourceHash
+	asset.ContentState = "pending_upload"
 	asset.Metadata = map[string]any{
 		"kind":                "skill",
 		"name":                meta.name,

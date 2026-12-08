@@ -307,7 +307,7 @@ func TestScannableHomeName(t *testing.T) {
 
 func TestDiscoveryHomesSkipsSharedGuestHiddenAndFiles(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"alice", "Shared", "Guest", ".hidden", "_mbsetupuser"} {
+	for _, name := range []string{"alice", "Shared", "Guest", ".hidden", "_mbsetupuser", "Administrator", "AppData", "GLCache", "defaultuser100000"} {
 		if err := os.MkdirAll(filepath.Join(dir, name), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -334,6 +334,10 @@ func TestDiscoveryHomesSkipsSharedGuestHiddenAndFiles(t *testing.T) {
 		// macOS/BSD 系统账户：默认 /Users/* 枚举不得把它当作用户 home，
 		// 否则会向该账户 home 写入 Agent 状态文件。
 		filepath.Join(dir, "_mbsetupuser"),
+		filepath.Join(dir, "Administrator"),
+		filepath.Join(dir, "AppData"),
+		filepath.Join(dir, "GLCache"),
+		filepath.Join(dir, "defaultuser100000"),
 		regularFile,
 	} {
 		if found[skipped] {
