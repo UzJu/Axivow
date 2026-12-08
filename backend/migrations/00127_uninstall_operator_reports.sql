@@ -1,6 +1,6 @@
 -- +goose Up
-ALTER TABLE control_actions ADD COLUMN uninstall_token_hash text;
-ALTER TABLE agent_installations ADD COLUMN last_heartbeat_at timestamptz;
+ALTER TABLE control_actions ADD COLUMN IF NOT EXISTS uninstall_token_hash text;
+ALTER TABLE agent_installations ADD COLUMN IF NOT EXISTS last_heartbeat_at timestamptz;
 
 -- Existing success rows have no independently attributed machine observation.
 -- Keep their original result and append a correction to the immutable timeline.
