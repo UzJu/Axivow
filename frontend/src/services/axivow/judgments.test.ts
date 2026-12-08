@@ -4,7 +4,10 @@ import { listSessionJudgments, normalizeSessionJudgments } from './judgments';
 
 const requestMock = vi.hoisted(() => vi.fn());
 
-vi.mock('@umijs/max', () => ({ request: requestMock }));
+vi.mock('@umijs/max', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@umijs/max')>();
+  return { ...actual, request: requestMock };
+});
 
 function judgment(overrides: Partial<RuntimeJudgment> = {}): RuntimeJudgment {
   return {

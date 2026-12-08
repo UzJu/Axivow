@@ -10,7 +10,11 @@ const api = vi.hoisted(() => ({
 }));
 
 vi.mock('@/services/axivow/sensitive-events', () => api);
-vi.mock('@/services/ant-design-pro/api', () => api);
+vi.mock('@/services/ant-design-pro/api', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/services/ant-design-pro/api')>();
+  return { ...actual, ...api };
+});
 
 const endpoints = [
   {

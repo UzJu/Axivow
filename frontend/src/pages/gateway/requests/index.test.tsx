@@ -395,7 +395,7 @@ describe('GatewayRequestsPage', () => {
       ),
     );
     await expect
-      .element(page.getByRole('button', { name: /Previous Page|上一页/ }))
+      .element(page.getByRole('listitem', { name: /Previous Page|上一页/ }).getByRole('button'))
       .toBeEnabled();
   });
 
