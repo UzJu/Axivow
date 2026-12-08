@@ -8,6 +8,11 @@ const endpointStates = {
   uninstall_lost: '卸载期间失联',
 };
 
+const BASE_URL = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:8000';
+const BASE_ORIGIN = new URL(BASE_URL).origin;
+
+test.use({ locale: 'zh-CN' });
+
 for (const canRevoke of [true, false]) {
   test(`uninstall lifecycle with revoke permission ${canRevoke}`, async ({
     page,
@@ -15,7 +20,7 @@ for (const canRevoke of [true, false]) {
     let requests = 0;
     await page.route('**/*', async (route) => {
       const url = new URL(route.request().url());
-      if (url.origin !== 'http://127.0.0.1:8000') return route.abort();
+      if (url.origin !== BASE_ORIGIN) return route.abort();
       if (!url.pathname.startsWith('/api/')) return route.continue();
       if (url.pathname === '/api/v1/auth/me') {
         return route.fulfill({
@@ -131,7 +136,7 @@ test('uninstall report and credential revocation preserve machine state', async 
   let revoked = false;
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
-    if (url.origin !== 'http://127.0.0.1:8000') return route.abort();
+    if (url.origin !== BASE_ORIGIN) return route.abort();
     if (!url.pathname.startsWith('/api/')) return route.continue();
     if (url.pathname === '/api/v1/auth/me') {
       return route.fulfill({
