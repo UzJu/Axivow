@@ -178,7 +178,9 @@ func discoverPluginDirs(opts Options) ([]inventory.Asset, bool) {
 	}); walkErr != nil {
 		complete = false
 	}
-	sort.Strings(manifestPaths)
+	sort.Slice(manifestPaths, func(i, j int) bool {
+		return filepath.ToSlash(manifestPaths[i]) < filepath.ToSlash(manifestPaths[j])
+	})
 
 	enablement := loadPluginEnablement(opts.Home)
 	var assets []inventory.Asset
