@@ -55,15 +55,11 @@ func newKiloEnv(t *testing.T) *kiloEnv {
 	if err := os.MkdirAll(env.home, 0o700); err != nil {
 		t.Fatalf("创建测试 home: %v", err)
 	}
-	// The helper always checks ToolGrant authorization for tool events. This
-	// synthetic test has no daemon, so provide a loopback bridge that records a
-	// deterministic allow instead of exercising the unavailable/fail-closed path.
+	// 这个合成测试没有 daemon，只需一个回环研判桥返回 allow；工具与数据
+	// 授权已从产品移除，helper 不再调用授权路径。
 	bridge, err := judgebridge.Start(judgebridge.Options{
 		Handler: func(context.Context, judgebridge.Request) (judgebridge.Response, error) {
 			return judgebridge.Response{Verdict: "benign", EffectiveAction: "allow"}, nil
-		},
-		AuthorizeHandler: func(context.Context, judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
-			return judgebridge.AuthorizeResponse{Effect: "allow", ReasonCode: "allowed"}, nil
 		},
 	})
 	if err != nil {

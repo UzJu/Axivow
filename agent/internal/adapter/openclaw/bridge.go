@@ -55,7 +55,9 @@ func knownBridgeEvent(name string) bool {
 		"before_tool_call", "after_tool_call", "agent_end",
 		"message_received", "message_sent",
 		"before_compaction", "after_compaction",
-		"subagent_spawned", "subagent_ended":
+		"subagent_spawned", "subagent_ended",
+		// 旧版兼容事件（2026.4.x 无 before_agent_run）：只观察，不参与决策。
+		"before_agent_start", "before_prompt_build":
 		return true
 	default:
 		return false

@@ -94,7 +94,10 @@ describe('alertSession', () => {
     ).toEqual({
       id: 'runtime-12345678',
       label: 'runtime-…',
-      link: { to: '/runtime/sessions/runtime-12345678', label: '查看会话 trace' },
+      link: {
+        to: '/runtime/sessions/runtime-12345678',
+        label: '查看会话 trace',
+      },
     });
   });
 

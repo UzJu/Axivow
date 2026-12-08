@@ -109,6 +109,67 @@ func VersionFromManifest(path string, names ...string) (string, string, string) 
 	return manifestVersion(path, names...)
 }
 
+// DirFromBinary 返回与一个已解析 CLI 路径关联的包根目录，即最近的包含
+// package.json 的目录。用于定位随包分发的资源（例如 OpenClaw 的 bundled
+// Skill）；函数不执行任何进程。
+func DirFromBinary(binaryPath string) (dir, reason string) {
+	path := strings.TrimSpace(binaryPath)
+	if path == "" {
+		return "", "未提供 CLI 路径"
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil && resolved != "" {
+		path = resolved
+	}
+	start := path
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		start = filepath.Dir(path)
+	}
+	for dir = start; ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, "package.json")); err == nil {
+			return dir, ""
+		}
+		if parent := filepath.Dir(dir); parent == dir {
+			break
+		}
+	}
+	return "", "未在 " + start + " 及其上级目录找到 package.json"
+}
+
+// DirFromNodeModules 在常见的全局 node_modules 根目录中按包名查找包目录。
+// 用于 CLI 入口是 dispatcher 或平台 shim（Windows .cmd）而非符号链接的情况。
+func DirFromNodeModules(home string, packageNames ...string) (dir, reason string) {
+	return dirFromNodeModulesAt(home, runtime.GOOS, packageNames...)
+}
+
+func dirFromNodeModulesAt(home, goos string, packageNames ...string) (dir, reason string) {
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	roots := execpaths.NodeModuleRoots(home, goos)
+	var reasons []string
+	for _, root := range roots {
+		for _, name := range packageNames {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				continue
+			}
+			candidate := filepath.Join(root, filepath.FromSlash(name))
+			manifest := filepath.Join(candidate, "package.json")
+			if _, err := os.Stat(manifest); err != nil {
+				if !os.IsNotExist(err) {
+					reasons = append(reasons, "无法读取 "+manifest)
+				}
+				continue
+			}
+			return candidate, ""
+		}
+	}
+	if len(reasons) > 0 {
+		return "", strings.Join(reasons, "；")
+	}
+	return "", "未在常见 node_modules 目录发现包 " + strings.Join(packageNames, ", ")
+}
+
 // manifestVersion 读取一个 package.json 的 version 字段。
 func manifestVersion(path string, names ...string) (version, manifestPath, reason string) {
 	data, err := fsread.ReadFileLimit(path, 128<<10)

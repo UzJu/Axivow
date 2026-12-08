@@ -46,8 +46,7 @@ func TestTransitionActionLifecycleAndEvents(t *testing.T) {
 		from runtime.ActionStatus
 		to   runtime.ActionStatus
 	}{
-		{runtime.ActionRequested, runtime.ActionPendingApproval},
-		{runtime.ActionPendingApproval, runtime.ActionApproved},
+		{runtime.ActionRequested, runtime.ActionApproved},
 		{runtime.ActionApproved, runtime.ActionDispatched},
 		{runtime.ActionDispatched, runtime.ActionAcknowledged},
 		{runtime.ActionAcknowledged, runtime.ActionExecuting},
@@ -373,45 +372,6 @@ func TestMarkActionDeliveredCAS(t *testing.T) {
 	}
 }
 
-func TestPendingActionsExcludesPendingApproval(t *testing.T) {
-	store := newTestStore(t)
-	ctx := context.Background()
-	orgID := bootstrapControlActionOrg(ctx, t, store)
-	endpointID := "00000000-0000-4000-8000-0000000000aa"
-	for i, spec := range []struct {
-		key    string
-		status runtime.ActionStatus
-	}{
-		{"pending-requested", runtime.ActionRequested},
-		{"pending-authorized", runtime.ActionAuthorized},
-		{"pending-approved", runtime.ActionApproved},
-		{"pending-approval", runtime.ActionPendingApproval},
-	} {
-		if _, err := store.CreateAction(ctx, orgID, runtime.Action{
-			Type:           "kill_switch",
-			TargetType:     "endpoint",
-			TargetID:       endpointID,
-			Status:         spec.status,
-			Reason:         "pending test",
-			IdempotencyKey: spec.key,
-		}); err != nil {
-			t.Fatalf("CreateAction %d: %v", i, err)
-		}
-	}
-	actions, err := store.PendingActionsForEndpoint(ctx, orgID, endpointID)
-	if err != nil {
-		t.Fatalf("PendingActionsForEndpoint: %v", err)
-	}
-	if len(actions) != 3 {
-		t.Fatalf("待投递动作数 = %d，期望 3（不含 pending_approval）", len(actions))
-	}
-	for _, action := range actions {
-		if action.Status == runtime.ActionPendingApproval {
-			t.Fatal("pending_approval 不应出现在待投递列表")
-		}
-	}
-}
-
 func createExpiringAction(t *testing.T, store *Store, ctx context.Context, orgID, key string, status runtime.ActionStatus, expiresAt *time.Time) runtime.Action {
 	t.Helper()
 	action, err := store.CreateAction(ctx, orgID, runtime.Action{
@@ -440,7 +400,6 @@ func TestExpireDueActionsExpiresPreDispatchStates(t *testing.T) {
 		status runtime.ActionStatus
 	}{
 		{"expire-requested", runtime.ActionRequested},
-		{"expire-pending-approval", runtime.ActionPendingApproval},
 		{"expire-approved", runtime.ActionApproved},
 	}
 	byID := make(map[string]runtime.ActionStatus, len(specs))
@@ -620,7 +579,7 @@ func TestExpireDueActionsIdempotentAndEventSeqContinues(t *testing.T) {
 	ctx := context.Background()
 	orgID := bootstrapControlActionOrg(ctx, t, store)
 	past := time.Now().UTC().Add(-time.Minute)
-	action := createExpiringAction(t, store, ctx, orgID, "idempotent-expiry", runtime.ActionPendingApproval, &past)
+	action := createExpiringAction(t, store, ctx, orgID, "idempotent-expiry", runtime.ActionRequested, &past)
 
 	if n, err := store.ExpireDueActions(ctx, orgID, time.Now().UTC(), 100); err != nil || n != 1 {
 		t.Fatalf("首次过期 n=%d err=%v，期望 1/nil", n, err)
@@ -801,13 +760,13 @@ func TestCreateActionBatchPersistsParentAndChildren(t *testing.T) {
 
 	batch := runtime.ActionBatch{
 		ActionType: "kill_switch", TargetType: "endpoint_group", TargetCount: 2,
-		Status: string(runtime.ActionPendingApproval), CreatedBy: "user-1",
+		Status: string(runtime.ActionApproved), CreatedBy: "user-1",
 	}
 	children := []runtime.Action{
 		{Type: "kill_switch", TargetType: "endpoint", TargetID: endpointA,
-			Status: runtime.ActionPendingApproval, Reason: "batch", IdempotencyKey: "batch-a"},
+			Status: runtime.ActionApproved, Reason: "batch", IdempotencyKey: "batch-a"},
 		{Type: "kill_switch", TargetType: "endpoint", TargetID: endpointB,
-			Status: runtime.ActionPendingApproval, Reason: "batch", IdempotencyKey: "batch-b"},
+			Status: runtime.ActionApproved, Reason: "batch", IdempotencyKey: "batch-b"},
 	}
 	createdBatch, createdActions, err := store.CreateActionBatch(ctx, orgID, batch, children)
 	if err != nil {
@@ -843,41 +802,5 @@ func TestCreateActionBatchPersistsParentAndChildren(t *testing.T) {
 	}
 	if batchCount != 1 {
 		t.Fatalf("批次数 = %d，期望 1", batchCount)
-	}
-}
-
-func TestRemainingBatchActionsCountsOnlyQueuedSiblings(t *testing.T) {
-	store := newTestStore(t)
-	ctx := context.Background()
-	orgID := bootstrapControlActionOrg(ctx, t, store)
-	endpointA := insertRiskTestEndpoint(t, store, orgID, "host-a")
-	endpointB := insertRiskTestEndpoint(t, store, orgID, "host-b")
-	createdBatch, createdActions, err := store.CreateActionBatch(ctx, orgID, runtime.ActionBatch{
-		ActionType: "kill_switch", TargetType: "endpoint_group", TargetCount: 2, Status: "approved",
-	}, []runtime.Action{
-		{Type: "kill_switch", TargetType: "endpoint", TargetID: endpointA,
-			Status: runtime.ActionApproved, Reason: "batch", IdempotencyKey: "rem-a"},
-		{Type: "kill_switch", TargetType: "endpoint", TargetID: endpointB,
-			Status: runtime.ActionApproved, Reason: "batch", IdempotencyKey: "rem-b"},
-	})
-	if err != nil {
-		t.Fatalf("CreateActionBatch: %v", err)
-	}
-	remaining, err := store.RemainingBatchActions(ctx, orgID, createdBatch.ID, createdActions[0].ID)
-	if err != nil {
-		t.Fatalf("RemainingBatchActions: %v", err)
-	}
-	if remaining != 1 {
-		t.Fatalf("remaining = %d，期望 1", remaining)
-	}
-	if err := store.MarkActionDelivered(ctx, orgID, createdActions[1].ID); err != nil {
-		t.Fatalf("MarkActionDelivered: %v", err)
-	}
-	remaining, err = store.RemainingBatchActions(ctx, orgID, createdBatch.ID, createdActions[0].ID)
-	if err != nil {
-		t.Fatalf("RemainingBatchActions: %v", err)
-	}
-	if remaining != 0 {
-		t.Fatalf("已投递的兄弟动作不应再持有共享 grant，remaining = %d", remaining)
 	}
 }

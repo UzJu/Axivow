@@ -1,9 +1,10 @@
+import { useIntl } from '@umijs/max';
 import { App, Alert, Form, Input, Modal, Radio } from 'antd';
 import { useState } from 'react';
 import type { SkillTask } from '@/services/axivow/assessments';
 import { disposeSkill } from '@/services/axivow/assessments';
 import { shortPath } from './presentation';
-import styles from './style.less';
+import styles from './style.module.less';
 
 const { TextArea } = Input;
 
@@ -18,6 +19,7 @@ export default function DispositionModal({
   onClose: () => void;
   onDone?: () => void;
 }) {
+  const intl = useIntl();
   const { message } = App.useApp();
   const [form] = Form.useForm<{ action: 'quarantine' | 'delete'; reason: string }>();
   const [busy, setBusy] = useState(false);
@@ -45,13 +47,25 @@ export default function DispositionModal({
         reason: values.reason.trim(),
       });
       message.success(
-        `处置请求已提交（${result.id.slice(0, 8)}），等待终端确认执行结果`,
+        intl.formatMessage(
+          {
+            id: 'pages.skills.detail.dispositionSubmitted',
+            defaultMessage:
+              '处置请求已提交（{id}），等待终端确认执行结果',
+          },
+          { id: result.id.slice(0, 8) },
+        ),
       );
       onDone?.();
       onClose();
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : '处置请求提交失败，请重试',
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.skills.detail.dispositionSubmitFailed',
+              defaultMessage: '处置请求提交失败，请重试',
+            }),
       );
     } finally {
       setBusy(false);
@@ -61,12 +75,28 @@ export default function DispositionModal({
   return (
     <Modal
       open={open}
-      title="处置 Skill"
+      title={intl.formatMessage({
+        id: 'pages.skills.detail.dispositionTitle',
+        defaultMessage: '处置 Skill',
+      })}
       onCancel={() => !busy && onClose()}
       onOk={submit}
-      okText={destructive ? '确认删除' : '确认隔离'}
+      okText={
+        destructive
+          ? intl.formatMessage({
+              id: 'pages.skills.detail.confirmDelete',
+              defaultMessage: '确认删除',
+            })
+          : intl.formatMessage({
+              id: 'pages.skills.detail.confirmQuarantine',
+              defaultMessage: '确认隔离',
+            })
+      }
       okButtonProps={{ danger: destructive, loading: busy }}
-      cancelText="取消"
+      cancelText={intl.formatMessage({
+        id: 'pages.skills.detail.cancel',
+        defaultMessage: '取消',
+      })}
       width={560}
       destroyOnHidden
     >
@@ -74,35 +104,82 @@ export default function DispositionModal({
         <Alert type="error" showIcon title={error} style={{ marginBottom: 16 }} />
       )}
       <p className={styles.dispositionLead}>
-        处置请求会下发到 <strong>{task.endpoint_hostname || '未知终端'}</strong>
-        ，由端点 Agent 重新校验 Skill 路径与内容哈希后执行；提交成功不等于已在终端生效。
+        {intl.formatMessage({
+          id: 'pages.skills.detail.dispositionLeadPrefix',
+          defaultMessage: '处置请求会下发到 ',
+        })}
+        <strong>
+          {task.endpoint_hostname ||
+            intl.formatMessage({
+              id: 'pages.skills.detail.unknownEndpoint',
+              defaultMessage: '未知终端',
+            })}
+        </strong>
+        {intl.formatMessage({
+          id: 'pages.skills.detail.dispositionLeadSuffix',
+          defaultMessage:
+            '，由端点 Agent 重新校验 Skill 路径与内容哈希后执行；提交成功不等于已在终端生效。',
+        })}
       </p>
       <dl className={styles.dispositionInfo}>
         <div>
-          <dt>终端</dt>
+          <dt>
+            {intl.formatMessage({
+              id: 'pages.skills.detail.endpoint',
+              defaultMessage: '终端',
+            })}
+          </dt>
           <dd>
-            {task.endpoint_hostname || '未知终端'}
+            {task.endpoint_hostname ||
+              intl.formatMessage({
+                id: 'pages.skills.detail.unknownEndpoint',
+                defaultMessage: '未知终端',
+              })}
             {task.endpoint_os ? ` · ${task.endpoint_os}` : ''}
           </dd>
         </div>
         <div>
-          <dt>Skill 路径</dt>
+          <dt>
+            {intl.formatMessage({
+              id: 'pages.skills.detail.skillPath',
+              defaultMessage: 'Skill 路径',
+            })}
+          </dt>
           <dd>
             <code title={task.source_path}>{shortPath(task.source_path)}</code>
           </dd>
         </div>
         <div>
-          <dt>内容版本</dt>
+          <dt>
+            {intl.formatMessage({
+              id: 'pages.skills.detail.contentVersion',
+              defaultMessage: '内容版本',
+            })}
+          </dt>
           <dd>
             <code title={task.content_hash}>{task.content_hash.slice(0, 12)}</code>
           </dd>
         </div>
         <div>
-          <dt>覆盖终端</dt>
+          <dt>
+            {intl.formatMessage({
+              id: 'pages.skills.detail.coveredEndpoints',
+              defaultMessage: '覆盖终端',
+            })}
+          </dt>
           <dd>
             {task.observation_count > 1
-              ? `共 ${task.observation_count} 台，本次只处置当前终端`
-              : '1 台'}
+              ? intl.formatMessage(
+                  {
+                    id: 'pages.skills.detail.coveredEndpointsMulti',
+                    defaultMessage: '共 {count} 台，本次只处置当前终端',
+                  },
+                  { count: task.observation_count },
+                )
+              : intl.formatMessage({
+                  id: 'pages.skills.detail.oneEndpoint',
+                  defaultMessage: '1 台',
+                })}
           </dd>
         </div>
       </dl>
@@ -111,30 +188,64 @@ export default function DispositionModal({
         layout="vertical"
         initialValues={{ action: 'quarantine' }}
       >
-        <Form.Item name="action" label="处置方式">
+        <Form.Item
+          name="action"
+          label={intl.formatMessage({
+            id: 'pages.skills.detail.dispositionMethod',
+            defaultMessage: '处置方式',
+          })}
+        >
           <Radio.Group
             options={[
               {
                 value: 'quarantine',
-                label: '隔离（重命名 SKILL.md，可恢复）',
+                label: intl.formatMessage({
+                  id: 'pages.skills.detail.quarantineOption',
+                  defaultMessage: '隔离（重命名 SKILL.md，可恢复）',
+                }),
               },
-              { value: 'delete', label: '删除（不可逆，保留归档）' },
+              {
+                value: 'delete',
+                label: intl.formatMessage({
+                  id: 'pages.skills.detail.deleteOption',
+                  defaultMessage: '删除（不可逆，保留归档）',
+                }),
+              },
             ]}
           />
         </Form.Item>
         <Form.Item
           name="reason"
-          label="处置原因"
+          label={intl.formatMessage({
+            id: 'pages.skills.detail.dispositionReason',
+            defaultMessage: '处置原因',
+          })}
           rules={[
-            { required: true, message: '请填写处置原因' },
-            { min: 4, message: '至少填写 4 个字符' },
+            {
+              required: true,
+              message: intl.formatMessage({
+                id: 'pages.skills.detail.reasonRequired',
+                defaultMessage: '请填写处置原因',
+              }),
+            },
+            {
+              min: 4,
+              message: intl.formatMessage({
+                id: 'pages.skills.detail.reasonMin',
+                defaultMessage: '至少填写 4 个字符',
+              }),
+            },
           ]}
         >
           <TextArea
             rows={3}
             maxLength={500}
             showCount
-            placeholder="例如：检测到提示词注入与凭据访问，需先隔离再复核"
+            placeholder={intl.formatMessage({
+              id: 'pages.skills.detail.dispositionReasonPlaceholder',
+              defaultMessage:
+                '例如：检测到提示词注入与凭据访问，需先隔离再复核',
+            })}
           />
         </Form.Item>
       </Form>
@@ -142,8 +253,18 @@ export default function DispositionModal({
         <Alert
           type="warning"
           showIcon
-          title="其他终端上的同版本 Skill 不会自动处置"
-          description={`该版本在 ${task.observation_count} 台终端被观察到。需要逐台确认路径后分别处置。`}
+          title={intl.formatMessage({
+            id: 'pages.skills.detail.otherEndpointsTitle',
+            defaultMessage: '其他终端上的同版本 Skill 不会自动处置',
+          })}
+          description={intl.formatMessage(
+            {
+              id: 'pages.skills.detail.otherEndpointsDescription',
+              defaultMessage:
+                '该版本在 {count} 台终端被观察到。需要逐台确认路径后分别处置。',
+            },
+            { count: task.observation_count },
+          )}
         />
       )}
     </Modal>

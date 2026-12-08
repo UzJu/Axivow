@@ -1,7 +1,4 @@
-export { AccessSummary } from './summary';
-export type { SummaryItem } from './summary';
-export { UserGlyph } from './UserGlyph';
-export { userIconSrc } from './userIcon';
+export type { RoleMeta } from './roleMeta';
 export {
   permissionDomains,
   permissionLabel,
@@ -11,4 +8,6 @@ export {
   roleLabel,
   roleMeta,
 } from './roleMeta';
-export type { RoleMeta } from './roleMeta';
+export type { SummaryItem } from './summary';
+export { AccessSummary } from './summary';
+export { UserGlyph } from './UserGlyph';

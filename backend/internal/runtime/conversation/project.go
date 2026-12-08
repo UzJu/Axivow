@@ -41,6 +41,7 @@ func Project(opts Options) Result {
 
 	profiles := runtime.ProfilesFor(opts.Product)
 	parsed := parseEvents(events, profiles, opts.Sensitive)
+	applyOpenClawUserFallback(parsed, opts.Product, opts.WindowFull)
 	dropped := droppedDuplicateUsers(parsed, profiles, events)
 	turns, skip, cut := assignTurns(parsed, dropped, limit)
 	end := len(parsed)

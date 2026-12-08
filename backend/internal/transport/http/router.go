@@ -7,12 +7,11 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/assessment"
 	"github.com/UzJu/Axivow/backend/internal/audit"
-	"github.com/UzJu/Axivow/backend/internal/authorization"
 	gatewayadmin "github.com/UzJu/Axivow/backend/internal/gateway/admin"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
@@ -21,32 +20,34 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/productversion"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
-	"github.com/UzJu/Axivow/backend/internal/toolgrant"
 	"github.com/UzJu/Axivow/internal/uninstallauth"
 )
 
 // Options carries the dependencies and bounded session/auth parameters the
 // HTTP layer needs. The app package maps config.Config into it.
 type Options struct {
-	SandboxConfigured bool
-	ModelManager      *modelprovider.Manager
-	Models            *modelprovider.Service
-	Logger            *slog.Logger
-	Identity          identity.Store
-	Inventory         inventory.Store
-	Assets            inventory.AssetStore
-	ModelUsage        inventory.ModelUsageStore
-	ModelEgress       inventory.ModelEgressStore
-	Policies          policy.Store
-	Approvals         approval.Service
-	ToolGrants        toolgrant.Service
-	// Delegations 是多 Agent 委派授权注册表；nil 时不注册委派路由。
-	Delegations authorization.DelegationService
+	SandboxConfigured  bool
+	Sandboxes          SandboxAPI
+	SandboxRuncEnabled bool
+	ModelManager       *modelprovider.Manager
+	Models             *modelprovider.Service
+	// ModelTests persists the latest reachability result per profile.
+	ModelTests  ModelTestStore
+	Logger      *slog.Logger
+	Identity    identity.Store
+	Inventory   inventory.Store
+	Assets      inventory.AssetStore
+	ModelUsage  inventory.ModelUsageStore
+	ModelEgress inventory.ModelEgressStore
+	Policies    policy.Store
 	Actions     *runtime.ActionService
 	Runtime     runtime.Store
 	Judgments   judgment.Store
 	Assessments assessment.Store
-	Ledger      audit.LedgerStore
+	// Rollouts is the Agent upgrade rollout service; nil disables the
+	// /api/v1/agent-rollouts routes.
+	Rollouts rolloutAPI
+	Ledger   audit.LedgerStore
 	// AuditIntegrity reports the latest scheduled audit chain check. It is
 	// process-local and starts as unknown after a restart.
 	AuditIntegrity audit.IntegrityReporter
@@ -59,12 +60,30 @@ type Options struct {
 	SkillUploadMaxBytes        int64
 	AgentReleasesDir           string
 	AgentReleasesPublicKeyPath string
-	GatewayAdmin               http.Handler
-	PolicySigner               *identity.PolicySigner
-	InstallerAgentPort         int
-	InstallerGRPCPort          int
-	// InstallerGRPCTLS mirrors backend.grpc_tls.enabled so generated install
-	// scripts request TLS only when the Agent gRPC listener actually serves it.
+	// AgentUploadsDir receives release bundles published from the console.
+	// Empty writes into AgentReleasesDir when that directory is writable.
+	AgentUploadsDir string
+	// InstallKeys persists the organization's reusable install key.
+	InstallKeys InstallKeyStore
+	// InstallKeySecretPath is the 32-byte AES key file used to encrypt the
+	// displayable install key. A missing file is created; empty disables the
+	// install-settings endpoint.
+	InstallKeySecretPath string
+	// AgentCommandTTL 是人工升级 action 的 expires_at 偏移，与 Agent gRPC
+	// 下发控制命令共用 agent.command_ttl；零值按 1h 处理。
+	AgentCommandTTL time.Duration
+	GatewayAdmin    http.Handler
+	// GatewayPolicySync refreshes the in-process gateway DLP rules after a
+	// sensitive-data policy publish. It must not publish a bundle: the console
+	// reports the pending change and an operator with gateway:write publishes
+	// it, matching the existing "save draft, publish explicitly" model.
+	GatewayPolicySync  func(ctx context.Context) error
+	PolicySigner       *identity.PolicySigner
+	InstallerAgentPort int
+	InstallerGRPCPort  int
+	// InstallerGRPCTLS reports that Agents must use TLS for the gRPC control
+	// stream: either the backend listener serves TLS, or a load balancer in
+	// front of it terminates TLS (installer.external_grpc_tls).
 	InstallerGRPCTLS   bool
 	LoginMaxFailures   int
 	LoginFailureWindow time.Duration
@@ -93,9 +112,16 @@ type channelCatalog interface {
 }
 
 type server struct {
-	sandboxConfigured          bool
-	modelManager               *modelprovider.Manager
-	models                     *modelprovider.Service
+	sandboxConfigured  bool
+	sandboxes          SandboxAPI
+	sandboxRuncEnabled bool
+	modelManager       *modelprovider.Manager
+	models             *modelprovider.Service
+	modelTests         ModelTestStore
+	// modelTestCancels maps an in-flight profile test to its cancel function so
+	// the console can stop work that a disconnected client cannot cancel
+	// through a reverse proxy.
+	modelTestCancels           sync.Map
 	logger                     *slog.Logger
 	identity                   identity.Store
 	inventory                  inventory.Store
@@ -103,14 +129,12 @@ type server struct {
 	modelUsage                 inventory.ModelUsageStore
 	modelEgress                inventory.ModelEgressStore
 	policies                   policy.Store
-	approvals                  approval.Service
-	toolGrants                 toolgrant.Service
-	delegations                authorization.DelegationService
 	actions                    *runtime.ActionService
 	runtime                    runtime.Store
 	productVersions            channelCatalog
 	judgments                  judgment.Store
 	assessments                assessment.Store
+	rollouts                   rolloutAPI
 	ledger                     audit.LedgerStore
 	auditIntegrity             audit.IntegrityReporter
 	auditExportDir             string
@@ -119,7 +143,11 @@ type server struct {
 	enrollmentTTL              time.Duration
 	skillUploadMax             int64
 	agentReleasesDir           string
+	agentUploadsDir            string
 	agentReleasesPublicKeyPath string
+	installKeys                InstallKeyStore
+	installKeySecret           []byte
+	agentCommandTTL            time.Duration
 	policySigner               *identity.PolicySigner
 	installerAgentPort         int
 	installerGRPCPort          int
@@ -130,6 +158,7 @@ type server struct {
 	autoEnqueuer               assessment.AutoEnqueuer
 	autoDetectors              []string
 	autoModelProfile           string
+	gatewayPolicySync          func(context.Context) error
 	limiter                    *loginRateLimiter
 
 	localUninstallTrustedTLSProxyIPs []netip.Addr
@@ -140,7 +169,9 @@ type server struct {
 // which is stricter than the gateway:read used by metadata views.
 func gatewayBodyReadPath(path string) bool {
 	if strings.HasPrefix(path, "/api/v1/gateway/request-logs/") {
-		return true
+		// The metadata endpoint reports availability only; it never returns
+		// captured plaintext.
+		return !strings.HasSuffix(path, "/metadata")
 	}
 	return strings.HasPrefix(path, "/api/v1/gateway/traces/") && strings.HasSuffix(path, "/content")
 }
@@ -158,15 +189,26 @@ func gatewayRoutePermission(method, path string) string {
 	return identity.PermGatewayRead
 }
 
-// withGatewayActorHeaders forwards the authenticated console principal to the
-// gateway admin handler through internal actor headers. The headers are
-// rewritten on every request, so a client-supplied value is always replaced,
-// and removed when no principal is present. They exist only between this
-// router and the in-process gateway admin handler; the gateway never forwards
-// them to the data plane or upstream providers.
+// withGatewayActorHeaders forwards the authenticated principal to the gateway
+// admin handler through internal actor headers. The headers are rewritten on
+// every request, so a client-supplied value is always replaced, and removed
+// when no principal is present. Console sessions are attributed as users;
+// OpenAPI keys as api_key actors. They exist only between this router and the
+// in-process gateway admin handler; the gateway never forwards them to the data
+// plane or upstream providers.
 func withGatewayActorHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if p, ok := principalFrom(r.Context()); ok && p.User.ID != "" {
+		p, ok := principalFrom(r.Context())
+		switch {
+		case ok && p.APIKey != nil:
+			r.Header.Set(gatewayadmin.ActorTypeHeader, gatewayadmin.ActorKindAPIKey)
+			r.Header.Set(gatewayadmin.ActorIDHeader, p.APIKey.ID)
+			if p.APIKey.Name != "" {
+				r.Header.Set(gatewayadmin.ActorNameHeader, p.APIKey.Name)
+			} else {
+				r.Header.Del(gatewayadmin.ActorNameHeader)
+			}
+		case ok && p.User.ID != "":
 			r.Header.Set(gatewayadmin.ActorTypeHeader, gatewayadmin.ActorKindUser)
 			r.Header.Set(gatewayadmin.ActorIDHeader, p.User.ID)
 			if p.User.Username != "" {
@@ -174,7 +216,7 @@ func withGatewayActorHeaders(next http.Handler) http.Handler {
 			} else {
 				r.Header.Del(gatewayadmin.ActorNameHeader)
 			}
-		} else {
+		default:
 			r.Header.Del(gatewayadmin.ActorTypeHeader)
 			r.Header.Del(gatewayadmin.ActorIDHeader)
 			r.Header.Del(gatewayadmin.ActorNameHeader)
@@ -191,8 +233,11 @@ func NewRouter(opts Options) http.Handler {
 	}
 	s := &server{
 		sandboxConfigured:          opts.SandboxConfigured,
+		sandboxes:                  opts.Sandboxes,
+		sandboxRuncEnabled:         opts.SandboxRuncEnabled,
 		modelManager:               opts.ModelManager,
 		models:                     opts.Models,
+		modelTests:                 opts.ModelTests,
 		logger:                     logger,
 		identity:                   opts.Identity,
 		inventory:                  opts.Inventory,
@@ -200,14 +245,12 @@ func NewRouter(opts Options) http.Handler {
 		modelUsage:                 opts.ModelUsage,
 		modelEgress:                opts.ModelEgress,
 		policies:                   opts.Policies,
-		approvals:                  opts.Approvals,
-		toolGrants:                 opts.ToolGrants,
-		delegations:                opts.Delegations,
 		actions:                    opts.Actions,
 		runtime:                    opts.Runtime,
 		productVersions:            productversion.NewCatalog(),
 		judgments:                  opts.Judgments,
 		assessments:                opts.Assessments,
+		rollouts:                   opts.Rollouts,
 		ledger:                     opts.Ledger,
 		auditIntegrity:             opts.AuditIntegrity,
 		auditExportDir:             opts.AuditExportDir,
@@ -216,7 +259,10 @@ func NewRouter(opts Options) http.Handler {
 		enrollmentTTL:              opts.EnrollmentTTL,
 		skillUploadMax:             opts.SkillUploadMaxBytes,
 		agentReleasesDir:           opts.AgentReleasesDir,
+		agentUploadsDir:            opts.AgentUploadsDir,
 		agentReleasesPublicKeyPath: opts.AgentReleasesPublicKeyPath,
+		installKeys:                opts.InstallKeys,
+		agentCommandTTL:            opts.AgentCommandTTL,
 		policySigner:               opts.PolicySigner,
 		installerAgentPort:         opts.InstallerAgentPort,
 		installerGRPCPort:          opts.InstallerGRPCPort,
@@ -227,9 +273,18 @@ func NewRouter(opts Options) http.Handler {
 		autoEnqueuer:               opts.AutoEnqueuer,
 		autoDetectors:              append([]string(nil), opts.AutoDetectors...),
 		autoModelProfile:           opts.AutoModelProfile,
+		gatewayPolicySync:          opts.GatewayPolicySync,
 		limiter:                    newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
 
 		localUninstallTrustedTLSProxyIPs: append([]netip.Addr(nil), opts.LocalUninstallTrustedTLSProxyIPs...),
+	}
+	if opts.InstallKeySecretPath != "" {
+		secret, err := identity.LoadOrCreateInstallKeySecret(opts.InstallKeySecretPath)
+		if err != nil {
+			logger.Error("安装密钥封装密钥不可用，安装配置接口将返回 503", "error", err)
+		} else {
+			s.installKeySecret = secret
+		}
 	}
 
 	mux := http.NewServeMux()
@@ -243,13 +298,15 @@ func NewRouter(opts Options) http.Handler {
 		mux.Handle("/api/v1/gateway/ingest/events", opts.GatewayAdmin)
 		mux.Handle("/api/v1/gateway/ingest/audit", opts.GatewayAdmin)
 		mux.Handle("/api/v1/gateway/ingest/request-log", opts.GatewayAdmin)
+		mux.Handle("/api/v1/gateway/heartbeat", opts.GatewayAdmin)
 		mux.Handle("/api/v1/gateway/internal/credentials/", opts.GatewayAdmin)
-		mux.Handle("/api/v1/gateway/", s.wrap(func(w http.ResponseWriter, r *http.Request) {
-			perm := gatewayRoutePermission(r.Method, r.URL.Path)
-			s.requirePermission(perm, withGatewayActorHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.Handle("/api/v1/gateway/", s.wrapComputed(func(w http.ResponseWriter, r *http.Request) {
+			withGatewayActorHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				opts.GatewayAdmin.ServeHTTP(w, r)
-			}))).ServeHTTP(w, r)
-		}, ""))
+			})).ServeHTTP(w, r)
+		}, func(r *http.Request) string {
+			return gatewayRoutePermission(r.Method, r.URL.Path)
+		}))
 	}
 
 	// Public.
@@ -266,11 +323,17 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/users/{id}", s.wrap(s.handleGetUser, identity.PermUsersRead))
 	mux.Handle("PATCH /api/v1/users/{id}", s.wrap(s.handleUpdateUser, identity.PermUsersWrite))
 	mux.Handle("GET /api/v1/roles", s.wrap(s.handleListRoles, identity.PermUsersRead))
+	mux.Handle("POST /api/v1/roles", s.wrap(s.handleCreateRole, identity.PermRolesWrite))
+	mux.Handle("PATCH /api/v1/roles/{id}", s.wrap(s.handleUpdateRole, identity.PermRolesWrite))
+	mux.Handle("DELETE /api/v1/roles/{id}", s.wrap(s.handleDeleteRole, identity.PermRolesWrite))
 
 	// Endpoints and groups.
 	mux.Handle("GET /api/v1/endpoints", s.wrap(s.handleListEndpoints, identity.PermEndpointsRead))
 	mux.Handle("GET /api/v1/endpoints/inventory-summary", s.wrap(s.handleEndpointInventorySummary, identity.PermEndpointsRead))
 	mux.Handle("GET /api/v1/endpoints/{id}", s.wrap(s.handleGetEndpoint, identity.PermEndpointsRead))
+	mux.Handle("PATCH /api/v1/endpoints/{id}", s.wrap(s.handleUpdateEndpoint, identity.PermEndpointsUpdate))
+	mux.Handle("POST /api/v1/endpoints/department-assignments", s.wrap(s.handleBulkAssignDepartments, identity.PermEndpointsUpdate))
+	mux.Handle("POST /api/v1/endpoints/owner-assignments", s.wrap(s.handleBulkAssignOwners, identity.PermEndpointsUpdate))
 	mux.Handle("GET /api/v1/endpoints/{id}/inventory", s.wrap(s.handleGetEndpointInventory, identity.PermEndpointsRead))
 	mux.Handle("POST /api/v1/endpoints/{id}/upgrade-jobs", s.wrap(s.handleCreateUpgradeJob, identity.PermEndpointsUpdate))
 	mux.Handle("POST /api/v1/endpoints/{id}/scan-jobs", s.wrap(s.handleCreateScanJob, identity.PermEndpointsUpdate))
@@ -279,12 +342,23 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("POST /api/v1/endpoints/{id}/uninstall-jobs/{action}/verification", s.wrap(s.handleUninstallVerification, identity.PermEndpointsRevoke))
 	mux.Handle("POST /api/v1/endpoints/{id}/uninstall-jobs/{action}/revoke", s.wrap(s.handleRevokeUninstallCredential, identity.PermEndpointsRevoke))
 	mux.Handle("POST /api/v1/endpoints/{id}/revoke", s.wrap(s.handleRevokeEndpoint, identity.PermEndpointsRevoke))
+	mux.Handle("DELETE /api/v1/endpoints/{id}", s.wrap(s.handleDeleteEndpoint, identity.PermEndpointsDelete))
 	mux.Handle("GET /api/v1/endpoint-groups", s.wrap(s.handleListEndpointGroups, identity.PermEndpointsRead))
 	mux.Handle("POST /api/v1/endpoint-groups", s.wrap(s.handleCreateEndpointGroup, identity.PermEndpointsUpdate))
 	mux.Handle("PATCH /api/v1/endpoint-groups/{id}", s.wrap(s.handleUpdateEndpointGroup, identity.PermEndpointsUpdate))
 
+	// Organization directory (department tree) and endpoint ownership.
+	mux.Handle("GET /api/v1/departments", s.wrap(s.handleListDepartments, identity.PermEndpointsRead))
+	mux.Handle("GET /api/v1/departments/{id}", s.wrap(s.handleGetDepartment, identity.PermEndpointsRead))
+	mux.Handle("POST /api/v1/departments", s.wrap(s.handleCreateDepartment, identity.PermEndpointsUpdate))
+	mux.Handle("PATCH /api/v1/departments/{id}", s.wrap(s.handleUpdateDepartment, identity.PermEndpointsUpdate))
+	mux.Handle("DELETE /api/v1/departments/{id}", s.wrap(s.handleDeleteDepartment, identity.PermEndpointsUpdate))
+
 	// Enrollment and agent releases.
 	mux.Handle("POST /api/v1/enrollment-tokens", s.wrap(s.handleCreateEnrollmentToken, identity.PermEndpointsEnroll))
+	mux.Handle("GET /api/v1/install-settings", s.wrap(s.handleGetInstallSettings, identity.PermEndpointsEnroll))
+	mux.Handle("POST /api/v1/install-keys/rotate", s.wrap(s.handleRotateInstallKey, identity.PermInstallKeysWrite))
+	mux.Handle("POST /api/v1/install-keys/revoke", s.wrap(s.handleRevokeInstallKey, identity.PermInstallKeysWrite))
 	// 安装器与制品为公开只读资源（签名产物），使一条命令安装不需要先登录；
 	// 注册码仍是唯一秘密且只交互输入。
 	mux.Handle("GET /api/v1/install/agent.sh", s.requestID(http.HandlerFunc(s.handleInstallScript)))
@@ -292,15 +366,22 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/install/uninstall-agent.ps1", s.requestID(http.HandlerFunc(s.handleUninstallScriptPS1)))
 	mux.Handle("POST "+uninstallauth.Route, s.requestID(http.HandlerFunc(s.handleLocalUninstallAuthorization)))
 	mux.Handle("GET /api/v1/agent-releases", s.requestID(http.HandlerFunc(s.handleListAgentReleases)))
+	mux.Handle("POST /api/v1/agent-releases", s.wrap(s.handlePublishAgentReleases, identity.PermAgentReleasesWrite))
 	mux.Handle("GET /api/v1/agent-releases/{version}/{os}/{arch}", s.requestID(http.HandlerFunc(s.handleGetAgentRelease)))
 	// Agent-facing endpoints: enrollment is authenticated by the one-time code
 	// header; Skill upload is authenticated by the per-Agent Bearer token. No
 	// web session or client certificate is involved.
 	mux.Handle("POST /api/v1/agent/enroll", s.requestID(http.HandlerFunc(s.handleEnrollAgent)))
+	// Side-effect-free token check used by `axivow-agent verify` before the
+	// installer decides to keep or replace an existing identity.
+	mux.Handle("GET /api/v1/agent/auth-check", s.requestID(http.HandlerFunc(s.handleAgentAuthCheck)))
 	mux.Handle("PUT /api/v1/agent/skill-contents/{sha256}", s.requestID(http.HandlerFunc(s.handleUploadSkillContent)))
 	// Session risks are pulled by the Agent daemon for local sync blocking; the
 	// installation token is the only scope input.
 	mux.Handle("GET /api/v1/agent/session-risks", s.requestID(http.HandlerFunc(s.handleAgentSessionRisks)))
+
+	// Agent upgrade rollouts (manual, wave-based; service optional).
+	s.registerAgentRolloutRoutes(mux)
 
 	// Assets.
 	mux.Handle("GET /api/v1/assets", s.wrap(s.handleListAssets, identity.PermAssetsRead))
@@ -320,22 +401,28 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/mcp-tools", s.wrap(s.handleListMCPTools, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/model-endpoints", s.wrap(s.handleListModelUsage, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/model-endpoints/addresses", s.wrap(s.handleListModelAddresses, identity.PermAssetsRead))
+	mux.Handle("GET /api/v1/model-endpoints/addresses/evidence", s.wrap(s.handleListModelAddressEvidence, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/model-endpoints/address-summary", s.wrap(s.handleModelAddressSummary, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/model-endpoints/egress-summary", s.wrap(s.handleEgressSummary, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/model-endpoints/{key}/endpoints", s.wrap(s.handleListModelUsageObservations, identity.PermAssetsRead))
 
 	mux.Handle("GET /api/v1/system/model-configuration", s.wrap(s.handleModelConfiguration, identity.PermModelsRead))
 	mux.Handle("PUT /api/v1/system/model-configuration", s.wrap(s.handleSaveModelConfiguration, identity.PermModelsWrite))
+	mux.Handle("GET /api/v1/system/model-profile-tests", s.wrap(s.handleListModelProfileTests, identity.PermModelsRead))
 	mux.Handle("POST /api/v1/system/model-profiles/{id}/test", s.wrap(s.handleTestModelProfile, identity.PermModelsTest))
+	mux.Handle("POST /api/v1/system/model-profiles/{id}/test/cancel", s.wrap(s.handleCancelModelTest, identity.PermModelsTest))
 	mux.Handle("PUT /api/v1/model-configuration", s.wrap(s.handleSaveModelConfiguration, identity.PermModelsWrite))
 	mux.Handle("GET /api/v1/model-configuration", s.wrap(s.handleModelConfiguration, identity.PermModelsRead))
+	mux.Handle("GET /api/v1/model-profile-tests", s.wrap(s.handleListModelProfileTests, identity.PermModelsRead))
 	mux.Handle("POST /api/v1/model-profiles/{id}/test", s.wrap(s.handleTestModelProfile, identity.PermModelsTest))
+	mux.Handle("POST /api/v1/model-profiles/{id}/test/cancel", s.wrap(s.handleCancelModelTest, identity.PermModelsTest))
 
 	// Reference catalogs for forms that must reference configured resources.
 	// references:read is intentionally separate from the managing permissions so
 	// policy/tool/audit writers can render pickers without models:read or
 	// users:read.
 	mux.Handle("GET /api/v1/references/model-profiles", s.wrap(s.handleListModelProfileReferences, identity.PermReferencesRead))
+	mux.Handle("GET /api/v1/references/model-profiles/{id}/usages", s.wrap(s.handleModelProfileUsages, identity.PermReferencesRead))
 	mux.Handle("GET /api/v1/references/users", s.wrap(s.handleListUserReferences, identity.PermReferencesRead))
 	mux.Handle("GET /api/v1/references/agents", s.wrap(s.handleListAgentReferences, identity.PermReferencesRead))
 	mux.Handle("GET /api/v1/references/endpoints", s.wrap(s.handleListEndpointReferences, identity.PermReferencesRead))
@@ -354,6 +441,7 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("POST /api/v1/sensitive-protection/publish", s.wrap(s.handlePublishSensitiveProtection, ""))
 	mux.Handle("POST /api/v1/sensitive-protection/validate", s.wrap(s.handleValidateSensitivePattern, identity.PermPoliciesRead))
 	mux.Handle("GET /api/v1/sensitive-events", s.wrap(s.handleListSensitiveEvents, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/sensitive-events/summary", s.wrap(s.handleSensitiveEventSummary, identity.PermRuntimeRead))
 	mux.Handle("POST /api/v1/sensitive-events/{eventID}/reveal", s.wrap(s.handleRevealSensitiveOriginal, identity.PermDlpReveal))
 
 	// Model endpoint egress policy (blocked/allowed model URLs per product).
@@ -393,12 +481,15 @@ func NewRouter(opts Options) http.Handler {
 
 	// Runtime sessions and control actions.
 	mux.Handle("GET /api/v1/sessions", s.wrap(s.handleListSessions, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/sessions/page", s.wrap(s.handleListSessionPage, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/sessions/summary", s.wrap(s.handleSessionSummary, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/sessions/new-count", s.wrap(s.handleNewSessionCount, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/tree", s.wrap(s.handleSessionTree, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/{id}/trace", s.wrap(s.handleGetSessionTrace, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/{id}/conversation", s.wrap(s.handleGetSessionConversation, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/{id}/events/{eventID}", s.wrap(s.handleGetSessionEvent, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/{id}/stream", s.wrap(s.handleSessionStream, identity.PermRuntimeRead))
-	// Control action intents: authorization + approval gate before any runnable
+	// Control action intents: authorization gate before any runnable action.
 	// action exists. When the action service is not wired (older embeddings) the
 	// legacy read/create routes stay available.
 	if opts.Actions != nil {
@@ -437,31 +528,12 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/audit/export-jobs/{id}", s.wrap(s.handleGetAuditExportJob, identity.PermAuditRead))
 	mux.Handle("GET /api/v1/audit/export-jobs/{id}/download", s.wrap(s.handleDownloadAuditExportJob, identity.PermAuditRead))
 
-	// Approval registry: request, approve/deny and revoke short-lived grants.
-	if opts.Approvals != nil {
-		mux.Handle("GET /api/v1/approval-requests", s.wrap(s.handleListApprovalRequests, identity.PermApprovalsRead))
-		// Bottleneck/abuse metrics: counts, ratios and latency, never reason text.
-		mux.Handle("GET /api/v1/approval-requests/metrics", s.wrap(s.handleApprovalMetrics, identity.PermApprovalsRead))
-		mux.Handle("POST /api/v1/approval-requests", s.wrap(s.handleCreateApprovalRequest, identity.PermActionsIssue))
-		mux.Handle("POST /api/v1/approval-requests/{id}/approve", s.wrap(s.handleApproveApprovalRequest, identity.PermApprovalsGrant))
-		mux.Handle("POST /api/v1/approval-requests/{id}/deny", s.wrap(s.handleDenyApprovalRequest, identity.PermApprovalsGrant))
-		mux.Handle("POST /api/v1/approval-grants/{id}/revoke", s.wrap(s.handleRevokeApprovalGrant, identity.PermApprovalsRevoke))
-	}
-
-	// Tool and data grants: execution-time authorization registry.
-	if opts.ToolGrants != nil {
-		mux.Handle("GET /api/v1/tool-grants", s.wrap(s.handleListToolGrants, identity.PermToolsRead))
-		mux.Handle("POST /api/v1/tool-grants", s.wrap(s.handleCreateToolGrant, identity.PermToolsWrite))
-		mux.Handle("POST /api/v1/tool-grants/{id}/revoke", s.wrap(s.handleRevokeToolGrant, identity.PermToolsWrite))
-	}
-
-	// Multi-agent delegations: a child agent only gets a subset of its parent's
-	// permissions. Runtime checks reject expired/revoked/over-broad delegations.
-	if opts.Delegations != nil {
-		mux.Handle("GET /api/v1/agent-delegations", s.wrap(s.handleListAgentDelegations, identity.PermAgentsRead))
-		mux.Handle("POST /api/v1/agent-delegations", s.wrap(s.handleCreateAgentDelegation, identity.PermAgentsDelegate))
-		mux.Handle("POST /api/v1/agent-delegations/{id}/revoke", s.wrap(s.handleRevokeAgentDelegation, identity.PermAgentsDelegate))
-	}
+	// 系统管理 → OpenAPI 密钥。只有 platform_admin 持有对应权限码。
+	mux.Handle("GET /api/v1/openapi-keys", s.wrap(s.handleListOpenAPIKeys, identity.PermOpenAPIKeysRead))
+	mux.Handle("POST /api/v1/openapi-keys", s.wrap(s.handleCreateOpenAPIKey, identity.PermOpenAPIKeysWrite))
+	mux.Handle("GET /api/v1/openapi-keys/{id}", s.wrap(s.handleGetOpenAPIKey, identity.PermOpenAPIKeysRead))
+	mux.Handle("PATCH /api/v1/openapi-keys/{id}", s.wrap(s.handleUpdateOpenAPIKey, identity.PermOpenAPIKeysWrite))
+	mux.Handle("DELETE /api/v1/openapi-keys/{id}", s.wrap(s.handleDeleteOpenAPIKey, identity.PermOpenAPIKeysWrite))
 
 	// Assessments and findings.
 	mux.Handle("GET /api/v1/skill-assessments", s.wrap(s.handleSkillTasks, identity.PermFindingsRead))
@@ -480,6 +552,29 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/findings/{id}/trace", s.wrap(s.handleGetFindingTrace, identity.PermFindingsRead))
 	mux.Handle("PATCH /api/v1/findings/{id}", s.wrap(s.handleTriageFinding, identity.PermFindingsTriage))
 
+	// General sandbox runtime. Every handler re-checks organization ownership
+	// through the Manager; the console never decides access locally.
+	mux.Handle("GET /api/v1/sandboxes", s.wrap(s.handleListSandboxes, identity.PermSandboxesRead))
+	mux.Handle("POST /api/v1/sandboxes", s.wrap(s.handleCreateSandbox, identity.PermSandboxesManage))
+	mux.Handle("GET /api/v1/sandboxes/runtime-options", s.wrap(s.handleSandboxRuntimeOptions, identity.PermSandboxesRead))
+	mux.Handle("GET /api/v1/sandboxes/{id}", s.wrap(s.handleGetSandbox, identity.PermSandboxesRead))
+	mux.Handle("DELETE /api/v1/sandboxes/{id}", s.wrap(s.handleDeleteSandbox, identity.PermSandboxesManage))
+	mux.Handle("POST /api/v1/sandboxes/{id}/exec", s.wrap(s.handleSandboxExec, identity.PermSandboxesExec))
+	mux.Handle("POST /api/v1/sandboxes/{id}/stop", s.wrap(s.handleStopSandbox, identity.PermSandboxesManage))
+	mux.Handle("POST /api/v1/sandboxes/{id}/start", s.wrap(s.handleStartSandbox, identity.PermSandboxesManage))
+	mux.Handle("GET /api/v1/sandboxes/{id}/executions", s.wrap(s.handleSandboxExecutions, identity.PermSandboxesRead))
+	mux.Handle("GET /api/v1/sandboxes/{id}/events", s.wrap(s.handleSandboxEvents, identity.PermSandboxesRead))
+	mux.Handle("GET /api/v1/sandboxes/{id}/logs", s.wrap(s.handleSandboxLogs, identity.PermSandboxesRead))
+	mux.Handle("GET /api/v1/sandboxes/{id}/network-events", s.wrap(s.handleSandboxNetworkEvents, identity.PermSandboxesRead))
+	mux.Handle("GET /api/v1/sandboxes/{id}/files", s.wrap(s.handleSandboxFiles, identity.PermSandboxesRead))
+	mux.Handle("GET /api/v1/sandboxes/{id}/files/content", s.wrap(s.handleReadSandboxFile, identity.PermSandboxesRead))
+	mux.Handle("PUT /api/v1/sandboxes/{id}/files/content", s.wrap(s.handleWriteSandboxFile, identity.PermSandboxesManage))
+	mux.Handle("GET /api/v1/sandbox-workers", s.wrap(s.handleSandboxWorkers, identity.PermSandboxWorkersRead))
+	mux.Handle("GET /api/v1/sandbox-egress-policies", s.wrap(s.handleListSandboxEgressPolicies, identity.PermSandboxesRead))
+	mux.Handle("POST /api/v1/sandbox-egress-policies", s.wrap(s.handleCreateSandboxEgressPolicy, identity.PermSandboxesManage))
+	mux.Handle("PUT /api/v1/sandbox-egress-policies/{id}", s.wrap(s.handleUpdateSandboxEgressPolicy, identity.PermSandboxesManage))
+	mux.Handle("DELETE /api/v1/sandbox-egress-policies/{id}", s.wrap(s.handleDeleteSandboxEgressPolicy, identity.PermSandboxesManage))
+
 	// Organization-level automatic and sandbox assessment settings.
 	mux.Handle("GET /api/v1/skill-assessment-settings", s.wrap(s.handleGetSkillAssessmentSettings, identity.PermFindingsRead))
 	mux.Handle("PUT /api/v1/skill-assessment-settings", s.wrap(s.handleSaveSkillAssessmentSettings, identity.PermAssessmentsRun))
@@ -487,13 +582,30 @@ func NewRouter(opts Options) http.Handler {
 	return mux
 }
 
-// wrap applies, from the inside out: permission check, CSRF, authentication,
-// and request ID.
+// wrap applies, from the inside out: permission check（无权限码时拒绝 API key）,
+// CSRF, authentication, and request ID.
 func (s *server) wrap(next http.HandlerFunc, perm string) http.Handler {
 	var h http.Handler = next
 	if perm != "" {
 		h = s.requirePermission(perm, h)
+	} else {
+		// 无权限码的路由面向控制台会话，OpenAPI 密钥一律拒绝。
+		h = s.rejectAPIKey(h)
 	}
+	h = s.csrfProtect(h)
+	h = s.authenticate(h)
+	h = s.requestID(h)
+	return h
+}
+
+// wrapComputed applies a request-dependent permission code. Routes registered
+// here always enforce a non-empty code, so OpenAPI keys are authenticated and
+// checked against their scopes instead of being rejected by rejectAPIKey.
+func (s *server) wrapComputed(next http.HandlerFunc, perm func(*http.Request) string) http.Handler {
+	checked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.requirePermission(perm(r), next).ServeHTTP(w, r)
+	})
+	var h http.Handler = checked
 	h = s.csrfProtect(h)
 	h = s.authenticate(h)
 	h = s.requestID(h)

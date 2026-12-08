@@ -18,6 +18,11 @@ const (
 )
 
 // PermissionState 描述采集时对该来源的访问权限状态。
+//
+// 资产条目只表达“存在证据”：产品未安装、来源不存在时不产生条目，也不计为
+// 覆盖缺口。PermissionNotFound 仅用于产品配置/清单明确声明存在、但磁盘上
+// 缺失的来源（例如 profile 选中的 bundle、显式配置的 CLI 路径），不得用于
+// 表达“产品未安装”。
 type PermissionState string
 
 const (
@@ -56,15 +61,27 @@ type Relationship struct {
 	Version    string `json:"version,omitempty"`
 }
 
+// ScopeOutcome 描述一次范围扫描的结果性质。空值表示旧版本 Agent 未上报，
+// 消费方按 Complete 解释。
+type ScopeOutcome string
+
+const (
+	ScopeOutcomeComplete      ScopeOutcome = "complete"
+	ScopeOutcomePartial       ScopeOutcome = "partial"
+	ScopeOutcomeUnsupported   ScopeOutcome = "unsupported"
+	ScopeOutcomeNotApplicable ScopeOutcome = "not_applicable"
+)
+
 // ScopeResult 是一次扫描中某个根目录（用户主目录或项目目录）的结果。
 // 即使该范围没有资产也会上报，用于区分“检查过且为空”和“没有检查”。
 type ScopeResult struct {
-	ScopeKey   string `json:"scope_key"`
-	Kind       string `json:"kind"`
-	Path       string `json:"path"`
-	Complete   bool   `json:"complete"`
-	AssetCount int    `json:"asset_count"`
-	Reason     string `json:"reason,omitempty"`
+	ScopeKey   string       `json:"scope_key"`
+	Kind       string       `json:"kind"`
+	Path       string       `json:"path"`
+	Complete   bool         `json:"complete"`
+	AssetCount int          `json:"asset_count"`
+	Reason     string       `json:"reason,omitempty"`
+	Outcome    ScopeOutcome `json:"outcome,omitempty"`
 }
 
 // Snapshot 是一次发现扫描的结果。AgentProduct 标识产出该快照的产品；

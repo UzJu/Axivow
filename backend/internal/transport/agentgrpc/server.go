@@ -13,13 +13,11 @@ import (
 	"google.golang.org/grpc/status"
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
-	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/policy"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
-	"github.com/UzJu/Axivow/backend/internal/toolgrant"
 )
 
 // revocationCheckInterval bounds how long a revoked agent can keep an
@@ -69,18 +67,15 @@ type Server struct {
 	policies  policy.Store
 	runtime   runtime.Store
 	judgments *judgment.Runner
-	// approvals validates and consumes approval grants before/after delivery.
-	// Nil keeps the legacy delivery path (tests, capability-unaware setups).
-	approvals approval.Service
 	// egress stores model endpoint egress state reported by the agent. Nil
 	// drops reports without failing the stream.
-	egress inventory.ModelEgressStore
-	// toolGrants answers synchronous AuthorizeRuntimeAction calls. Nil returns
-	// require_approval with an explicit unavailable reason (fail-safe).
-	toolGrants    toolgrant.Service
+	egress        inventory.ModelEgressStore
 	signer        PolicySigner
 	releaseLoader func() ([]inventory.AgentRelease, error)
 	pushInterval  time.Duration
+	// rollouts records Agent-reported upgrade progress on rollout targets. Nil
+	// keeps the legacy single-endpoint upgrade path.
+	rollouts rolloutTracker
 	// commandTTL 是下发 ControlCommand 的有效期；upgradeOfferTTL 是
 	// UpgradeOffer 的有效期。两者都可由配置覆盖。
 	commandTTL      time.Duration
@@ -97,6 +92,16 @@ func WithAgentReleasesDir(dir string) Option {
 	return func(s *Server) {
 		s.releaseLoader = func() ([]inventory.AgentRelease, error) {
 			return inventory.LoadReleaseIndex(dir)
+		}
+	}
+}
+
+// WithAgentReleaseLoader overrides how the release index is loaded. Production
+// uses it to merge the deployment directory with console uploads.
+func WithAgentReleaseLoader(loader func() ([]inventory.AgentRelease, error)) Option {
+	return func(s *Server) {
+		if loader != nil {
+			s.releaseLoader = loader
 		}
 	}
 }
@@ -124,25 +129,6 @@ func WithUpgradeOfferTTL(ttl time.Duration) Option {
 func WithJudgmentRunner(runner *judgment.Runner) Option {
 	return func(s *Server) {
 		s.judgments = runner
-	}
-}
-
-// WithApprovals injects the shared approval service used to validate and
-// consume grants for approval-linked actions before delivery. Production
-// assembly must always pass the same service the HTTP approval API uses; a nil
-// service keeps the legacy path for tests and capability-unaware setups.
-func WithApprovals(approvals approval.Service) Option {
-	return func(s *Server) {
-		s.approvals = approvals
-	}
-}
-
-// WithToolGrants injects the tool/data authorization service used by the
-// unary AuthorizeRuntimeAction RPC. A nil service makes the RPC return
-// require_approval with reason_code=authorization_unavailable.
-func WithToolGrants(grants toolgrant.Service) Option {
-	return func(s *Server) {
-		s.toolGrants = grants
 	}
 }
 

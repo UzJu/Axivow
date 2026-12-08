@@ -115,7 +115,7 @@ func versionFromCLI(home string, lookPath func(string) (string, error), systemPa
 	defer cancel()
 	out, err := exec.CommandContext(ctx, path, "--version").Output()
 	if err != nil {
-		return "", "无法执行 cursor-agent --version（未安装、超时或不可执行）"
+		return "", "cursor-agent --version failed (not installed, timed out or not executable)"
 	}
 	if m := versionPattern.FindString(string(out)); m != "" {
 		return m, ""
@@ -125,9 +125,9 @@ func versionFromCLI(home string, lookPath func(string) (string, error), systemPa
 		line = string(r[:versionMaxLen])
 	}
 	if line == "" {
-		return "", "cursor-agent --version 输出为空"
+		return "", "cursor-agent --version printed nothing"
 	}
-	return "", "cursor-agent --version 输出中没有版本号"
+	return "", "cursor-agent --version printed no version"
 }
 
 // resolveCursorBinary first uses PATH, then user-local install locations and
@@ -152,7 +152,7 @@ func resolveCursorBinary(home string, lookPath func(string) (string, error), sys
 			return candidate, ""
 		}
 	}
-	return "", "未在 PATH 或用户目录中发现 cursor-agent"
+	return "", "cursor-agent not found in PATH or the user home"
 }
 
 // versionFromInfoPlist reads CFBundleShortVersionString from an XML plist.

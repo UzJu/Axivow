@@ -74,6 +74,54 @@ func (f *fakeAssetStore) tombstonesByScope() map[string]tombstoneCall {
 	return out
 }
 
+// TestAssetSnapshotSkipsCandidatesForAbsentProduct 证明仅含 candidate/loaded=false
+// 的静态文件不能把未安装的产品变成产品；同一候选在安装资产存在时照常入库。
+func TestAssetSnapshotSkipsCandidatesForAbsentProduct(t *testing.T) {
+	metaCandidate, _ := structpb.NewStruct(map[string]any{
+		"kind": "instruction", "candidate": true, "loaded": false,
+	})
+	candidate := &agentv1.AssetItem{
+		AssetId: "p1", AssetType: agentv1.AssetType_ASSET_TYPE_PROMPT,
+		SourceScope: "deepseek-harness-instructions:/work",
+		SourceKey:   "deepseek-harness:instruction:/work/CLAUDE.md",
+		Metadata:    metaCandidate,
+	}
+	snap := &agentv1.AssetSnapshot{
+		ScanId: "scan-dsh", AgentProduct: "deepseek-harness", SourceScope: "deepseek-harness",
+		Complete: true, ObservedAtUnixNano: time.Now().UnixNano(),
+		Items: []*agentv1.AssetItem{candidate},
+	}
+	store := &fakeAssetStore{observedScopesByProduct: map[string][]string{
+		"deepseek-harness": {"deepseek-harness-instructions:/work"},
+	}}
+	srv := NewServer(nil, &fakeStatusStore{}, store, nil, nil, nil)
+	if err := srv.handleAssetSnapshot(context.Background(), endpointInst(), snap); err != nil {
+		t.Fatalf("handleAssetSnapshot: %v", err)
+	}
+	if len(store.upserts) != 0 {
+		t.Fatalf("未安装产品的候选资产不应入库: %+v", store.upserts)
+	}
+	if len(store.tombstones) == 0 || store.tombstones[0].scope != "deepseek-harness-instructions:/work" {
+		t.Fatalf("应回收候选 scope 的旧观测: %+v", store.tombstones)
+	}
+
+	// 同一候选在安装资产存在时必须保留。
+	install := &agentv1.AssetItem{
+		AssetId: "a1", AssetType: agentv1.AssetType_ASSET_TYPE_AGENT,
+		SourceScope: "deepseek-harness-install:/home", SourceKey: "deepseek-harness:install:cli",
+		AgentProduct: "deepseek-harness",
+	}
+	snap.Items = []*agentv1.AssetItem{install, candidate}
+	store = &fakeAssetStore{}
+	srv = NewServer(nil, &fakeStatusStore{}, store, nil, nil, nil)
+	if err := srv.handleAssetSnapshot(context.Background(), endpointInst(), snap); err != nil {
+		t.Fatalf("handleAssetSnapshot(installed): %v", err)
+	}
+	if len(store.upserts) != 2 {
+		t.Fatalf("安装资产存在时候选应保留，upserts = %d", len(store.upserts))
+	}
+}
+
 func TestAssetSnapshotStoresMetadataAndFriendlyNames(t *testing.T) {
 	store := &fakeAssetStore{}
 	srv := NewServer(nil, &fakeStatusStore{}, store, nil, nil, nil)

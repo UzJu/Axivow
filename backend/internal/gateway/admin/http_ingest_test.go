@@ -32,11 +32,20 @@ func (f *fakeTraceStore) Query(context.Context, trace.Query) (trace.Page, error)
 func (f *fakeTraceStore) Health(context.Context, time.Time) (persist.Health, error) {
 	return persist.Health{}, nil
 }
+func (f *fakeTraceStore) HealthFiltered(ctx context.Context, from time.Time, _ persist.UsageFilter) (persist.Health, error) {
+	return f.Health(ctx, from)
+}
 func (f *fakeTraceStore) Series(context.Context, time.Time) ([]persist.SeriesPoint, error) {
 	return nil, nil
 }
+func (f *fakeTraceStore) SeriesFiltered(ctx context.Context, from time.Time, _ persist.UsageFilter) ([]persist.SeriesPoint, error) {
+	return f.Series(ctx, from)
+}
 func (f *fakeTraceStore) Models(context.Context, time.Time) ([]persist.ModelUsage, error) {
 	return nil, nil
+}
+func (f *fakeTraceStore) ModelsFiltered(ctx context.Context, from time.Time, _ persist.UsageFilter) ([]persist.ModelUsage, error) {
+	return f.Models(ctx, from)
 }
 
 // fakeBatchTraceStore mirrors persist.Traces: metadata ingest goes through one

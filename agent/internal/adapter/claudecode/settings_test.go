@@ -11,6 +11,58 @@ import (
 
 const exePath = "/usr/local/bin/axivow-agent"
 
+func TestWindowsHookCommandMatchesClaudeCodeShell(t *testing.T) {
+	const bare = `"C:\Program Files\Axivow\axivow-agent.exe" hook --config "C:\ProgramData\Axivow\agent.yaml" --agent claude-code --event SessionStart --managed-by axivow`
+	original := gitBashPaths
+	defer func() { gitBashPaths = original }()
+
+	// 无 Git Bash：Claude Code 用 PowerShell 5.1 执行 shell 形式 Hook。
+	// 引号路径开头和 cmd 的 `set ... && ...` 都会解析失败，必须用调用运算符 `&`。
+	gitBashPaths = []string{filepath.Join(t.TempDir(), "missing", "bash.exe")}
+	command := windowsHookCommand(
+		`C:\Program Files\Axivow\axivow-agent.exe`,
+		`C:\ProgramData\Axivow\agent.yaml`,
+		"SessionStart",
+	)
+	if strings.Contains(command, "&&") || strings.Contains(command, "set ") {
+		t.Fatalf("Windows Hook 不应使用 cmd.exe 语法: %s", command)
+	}
+	if want := "& " + bare; command != want {
+		t.Fatalf("无 Git Bash 时 Hook 命令 = %q，期望 %q", command, want)
+	}
+
+	// 有 Git Bash：Claude Code 走 bash，行首 `&` 会被当成后台运算符。
+	bash := filepath.Join(t.TempDir(), "bash.exe")
+	if err := os.WriteFile(bash, []byte{}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitBashPaths = []string{bash}
+	if command := windowsHookCommand(
+		`C:\Program Files\Axivow\axivow-agent.exe`,
+		`C:\ProgramData\Axivow\agent.yaml`,
+		"SessionStart",
+	); command != bare {
+		t.Fatalf("有 Git Bash 时 Hook 命令 = %q，期望 %q", command, bare)
+	}
+}
+
+func TestIsAxivowHookCommandRecognizesBothMarkers(t *testing.T) {
+	cases := []struct {
+		command string
+		want    bool
+	}{
+		{`AXIVOW_MANAGED_HOOK=1 '/usr/local/bin/axivow-agent' hook --agent claude-code --event Stop`, true},
+		{`"C:\Axivow\axivow-agent.exe" hook --config "C:\Axivow\agent.yaml" --agent claude-code --event Stop --managed-by axivow`, true},
+		{`& "C:\Axivow\axivow-agent.exe" hook --config "C:\Axivow\agent.yaml" --agent claude-code --event Stop --managed-by axivow`, true},
+		{`"C:\tools\other.exe" hook --agent claude-code --event Stop`, false},
+	}
+	for _, tc := range cases {
+		if got := isAxivowHookCommand(tc.command); got != tc.want {
+			t.Fatalf("isAxivowHookCommand(%q) = %v，期望 %v", tc.command, got, tc.want)
+		}
+	}
+}
+
 func readHooks(t *testing.T, path string) map[string][]map[string]any {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -297,5 +349,59 @@ func TestInstallTargetsClaudeConfigDir(t *testing.T) {
 	}
 	if n := countManaged(t, readHooks(t, settings), "PreToolUse"); n != 1 {
 		t.Fatalf("CLAUDE_CONFIG_DIR 中 Axivow Hook 数 = %d", n)
+	}
+}
+
+func TestHooksNeedInstallDetectsMissingAndStaleEntries(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "settings.json")
+	configPath := filepath.Join(dir, ".axivow", "agent.yaml")
+
+	if !HooksNeedInstall(settings, exePath, configPath) {
+		t.Fatalf("缺少 settings.json 时应判定需要安装")
+	}
+	if err := manageHooks(settings, exePath, configPath, true); err != nil {
+		t.Fatalf("manageHooks install: %v", err)
+	}
+	if HooksNeedInstall(settings, exePath, configPath) {
+		t.Fatalf("完整安装后不应判定需要重装")
+	}
+
+	// 删除一个受管事件后必须触发重装。
+	data, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(data, &root); err != nil {
+		t.Fatal(err)
+	}
+	hooks, _ := root["hooks"].(map[string]any)
+	delete(hooks, "PreToolUse")
+	trimmed, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, trimmed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !HooksNeedInstall(settings, exePath, configPath) {
+		t.Fatalf("删除 PreToolUse 后应判定需要重装")
+	}
+
+	// 配置路径漂移（升级/迁移）同样触发重装。
+	if err := manageHooks(settings, exePath, configPath, true); err != nil {
+		t.Fatal(err)
+	}
+	if !HooksNeedInstall(settings, exePath, configPath+".old") {
+		t.Fatalf("Hook 指向旧配置路径时应判定需要重装")
+	}
+
+	// 损坏 JSON 不能当作已安装。
+	if err := os.WriteFile(settings, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !HooksNeedInstall(settings, exePath, configPath) {
+		t.Fatalf("损坏的 settings.json 应判定需要重装")
 	}
 }

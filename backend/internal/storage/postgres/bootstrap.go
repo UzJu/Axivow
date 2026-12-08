@@ -26,47 +26,6 @@ func (s *Store) GetOrganization(ctx context.Context) (identity.Organization, err
 	return org, err
 }
 
-func (s *Store) ListRoles(ctx context.Context) ([]identity.Role, error) {
-	rows, err := s.pool.Query(ctx, `
-SELECT r.name, r.display_name, p.code
-FROM roles r
-LEFT JOIN role_permissions rp ON rp.role_id = r.id
-LEFT JOIN permissions p ON p.id = rp.permission_id
-ORDER BY r.name, p.code`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	byName := make(map[string]*identity.Role)
-	var order []string
-	for rows.Next() {
-		var name, displayName string
-		var code *string
-		if err := rows.Scan(&name, &displayName, &code); err != nil {
-			return nil, err
-		}
-		role, ok := byName[name]
-		if !ok {
-			role = &identity.Role{Name: name, DisplayName: displayName}
-			byName[name] = role
-			order = append(order, name)
-		}
-		if code != nil {
-			role.Permissions = append(role.Permissions, *code)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	roles := make([]identity.Role, 0, len(order))
-	for _, name := range order {
-		roles = append(roles, *byName[name])
-	}
-	return roles, nil
-}
-
 // Bootstrap seeds the single organization, built-in roles and the initial
 // admin in one transaction. It must only be called when IsBootstrapped is
 // false; it never re-creates the default credentials.
@@ -83,28 +42,31 @@ func (s *Store) Bootstrap(ctx context.Context, org identity.Organization, roles 
 	}
 
 	roleIDs := make(map[string]string, len(roles))
+	if len(roles) > 0 {
+		codes := make([]string, 0, len(roles)*8)
+		for _, role := range roles {
+			codes = append(codes, role.Permissions...)
+		}
+		if _, err := tx.Exec(ctx, `
+INSERT INTO permissions (code)
+SELECT unnest($1::text[])
+ON CONFLICT (code) DO NOTHING`, codes); err != nil {
+			return err
+		}
+	}
 	for _, role := range roles {
 		var roleID string
 		if err := tx.QueryRow(ctx, `
-INSERT INTO roles (name, display_name) VALUES ($1, $2)
-ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
-RETURNING id`, role.Name, role.DisplayName).Scan(&roleID); err != nil {
+INSERT INTO roles (organization_id, name, display_name, is_builtin)
+VALUES ($1, $2, $3, true)
+ON CONFLICT (organization_id, name)
+DO UPDATE SET display_name = EXCLUDED.display_name, is_builtin = true
+RETURNING id`, org.ID, role.Name, role.DisplayName).Scan(&roleID); err != nil {
 			return err
 		}
 		roleIDs[role.Name] = roleID
-		for _, perm := range role.Permissions {
-			var permID string
-			if err := tx.QueryRow(ctx, `
-INSERT INTO permissions (code) VALUES ($1)
-ON CONFLICT (code) DO UPDATE SET code = EXCLUDED.code
-RETURNING id`, perm).Scan(&permID); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx,
-				`INSERT INTO role_permissions (role_id, permission_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-				roleID, permID); err != nil {
-				return err
-			}
+		if err := replaceRolePermissions(ctx, tx, roleID, role.Permissions); err != nil {
+			return err
 		}
 	}
 

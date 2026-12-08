@@ -42,9 +42,9 @@ func TestGatewayAuditSearchHTTP(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
 	events := []audit.Event{
-		{EventID: "e1", AppID: "app-a", Model: "gpt", KeyID: "k1", Decision: "allow", OccurredAt: now.Add(-3 * time.Hour)},
-		{EventID: "e2", AppID: "app-b", Model: "claude", KeyID: "k2", Decision: "deny", OccurredAt: now.Add(-2 * time.Hour)},
-		{EventID: "e3", AppID: "app-a", Model: "claude", KeyID: "k3", Decision: "deny", OccurredAt: now.Add(-time.Hour)},
+		{EventID: "e1", AppID: "app-a", Model: "gpt", KeyID: "k1", RouteID: "route-a", Decision: "allow", OccurredAt: now.Add(-3 * time.Hour)},
+		{EventID: "e2", AppID: "app-b", Model: "claude", KeyID: "k2", RouteID: "route-b", Decision: "deny", OccurredAt: now.Add(-2 * time.Hour)},
+		{EventID: "e3", AppID: "app-a", Model: "claude", KeyID: "k3", RouteID: "route-a", Decision: "deny", OccurredAt: now.Add(-time.Hour)},
 	}
 	for _, ev := range events {
 		if err := pg.RecordAudit(ctx, ev); err != nil {
@@ -106,6 +106,16 @@ func TestGatewayAuditSearchHTTP(t *testing.T) {
 	page = get(t, "/api/v1/gateway/audit?q=e2")
 	if got := ids(page.Items); len(got) != 1 || got[0] != "e2" {
 		t.Fatalf("q=e2 结果 = %v", got)
+	}
+
+	// route_id 是精确匹配：只返回该路由的事件，组织 B 的 e4 不出现。
+	page = get(t, "/api/v1/gateway/audit?route_id=route-a")
+	if got := ids(page.Items); len(got) != 2 || got[0] != "e3" || got[1] != "e1" {
+		t.Fatalf("route_id 结果 = %v", got)
+	}
+	page = get(t, "/api/v1/gateway/audit?route_id=route-a&decision=allow")
+	if got := ids(page.Items); len(got) != 1 || got[0] != "e1" {
+		t.Fatalf("route_id+decision 结果 = %v", got)
 	}
 }
 

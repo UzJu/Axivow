@@ -15,7 +15,7 @@
 - 宿主机已安装 Go 1.26.10、`python3` 和 PyYAML（`python3 -c 'import yaml'`）、`ssh`、`scp`、`curl`、`nc`。
 - Backend 可访问：
   - HTTP 入口（enrollment / 健康检查），例如 `http://192.168.1.253:8000`；
-  - Agent gRPC 入口，例如 `192.168.1.253:9443`；
+  - Agent gRPC 入口，例如 `192.168.1.253:9444`；
   - 已准备一次性 enrollment code。
 - VM 能访问上述两个端口；若不能，使用 `--ssh-reverse-tunnel`，脚本会在宿主机建立 `ssh -N -R <port>:127.0.0.1:<port>`，并把 Agent 指向 VM 的 `127.0.0.1`。
 - VM 上没有正在运行的 Axivow LaunchDaemon 依赖；脚本不会安装或修改 LaunchDaemon。
@@ -26,14 +26,14 @@
 # 直连 Backend
 scripts/vm-runtime-matrix.sh \
   --backend-http http://192.168.1.253:8000 \
-  --backend-grpc 192.168.1.253:9443 \
+  --backend-grpc 192.168.1.253:9444 \
   --enroll-code <一次性注册码> \
   --output-dir /tmp
 
 # VM 到 Backend 新端口不可达时
 scripts/vm-runtime-matrix.sh \
   --backend-http http://192.168.1.253:8000 \
-  --backend-grpc 192.168.1.253:9443 \
+  --backend-grpc 192.168.1.253:9444 \
   --enroll-code <一次性注册码> \
   --ssh-reverse-tunnel \
   --output-dir /tmp
@@ -56,6 +56,22 @@ scripts/vm-runtime-matrix.sh ... --skip-daemon
 | `--keep` | 保留本地 `/tmp/axivow-vm-matrix-*` 临时目录，便于排查。 |
 
 没有必填参数时打印用法并以退出码 2 退出，不会连接 VM。
+
+## CI VM 验证（vm-agent-verify）
+
+`agent-verification.yml` 的 `agent-vm-verify` job 在 `self-hosted, macOS, axivow-vm` runner 上执行 `scripts/vm-agent-verify.sh`。主机与凭据只由 runner 环境提供，不写入仓库：
+
+- `AXIVOW_VM_CONFIG`（可选）：runner 本地 YAML 配置路径；存在时优先使用，可提供 host/user/port 等字段。
+- `AXIVOW_VM_HOST`（未使用配置文件时必填）
+- `AXIVOW_VM_USER`（未使用配置文件时必填）
+- `AXIVOW_VM_PORT`（可选，默认 22）
+- `AXIVOW_VM_PASSWORD`（可选，需要 `sshpass`；优先使用 ssh-agent 或密钥）
+
+未设置配置文件或 host/user 时 job 打印 warning 并跳过，不会失败。脚本只检查已安装的 Agent，不执行安装。本地运行示例：
+
+```bash
+AXIVOW_VM_HOST=<host> AXIVOW_VM_USER=<user> bash scripts/vm-agent-verify.sh
+```
 
 ## 执行流程
 

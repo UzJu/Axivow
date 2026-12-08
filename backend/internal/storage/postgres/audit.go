@@ -147,45 +147,49 @@ func (s *Store) SummarizeAudit(ctx context.Context, orgID string, since, until *
 	}
 	where := strings.Join(conds, " AND ")
 
+	// One scan produces both grouping sets: per-actor totals for the "who acted"
+	// panel and per-result totals for the outcome mix. The previous shape ran
+	// two separate scans of the same range (one of them again joining users),
+	// doubling the time-window work on the audit page.
 	rows, err := s.pool.Query(ctx, `
-SELECT a.actor_id, COALESCE(u.display_name, ''), COALESCE(u.username, ''), COUNT(*)
+SELECT GROUPING(a.actor_id) AS result_group,
+       a.actor_id, COALESCE(u.display_name, ''), COALESCE(u.username, ''),
+       a.result, COUNT(*)
 FROM audit_records a
 LEFT JOIN users u ON u.organization_id = a.organization_id AND u.id::text = a.actor_id
 WHERE `+where+`
-GROUP BY a.actor_id, u.display_name, u.username
-ORDER BY COUNT(*) DESC, a.actor_id ASC`, args...)
+GROUP BY GROUPING SETS ((a.actor_id, u.display_name, u.username), (a.result))
+ORDER BY GROUPING(a.actor_id), COUNT(*) DESC, a.actor_id ASC`, args...)
 	if err != nil {
 		return audit.Summary{}, err
 	}
+	defer rows.Close()
 	for rows.Next() {
-		var actor audit.ActorSummary
-		if err := rows.Scan(&actor.ActorID, &actor.ActorName, &actor.ActorUsername, &actor.Count); err != nil {
-			rows.Close()
+		var resultGroup int
+		var actorID, result *string
+		var actorName, actorUsername string
+		var count int
+		if err := rows.Scan(&resultGroup, &actorID, &actorName, &actorUsername, &result, &count); err != nil {
 			return audit.Summary{}, err
+		}
+		if resultGroup == 1 {
+			if result != nil {
+				summary.Outcomes[audit.OutcomeForResult(*result)] += count
+			}
+			continue
+		}
+		actor := audit.ActorSummary{
+			ActorName:     actorName,
+			ActorUsername: actorUsername,
+			Count:         count,
+		}
+		if actorID != nil {
+			actor.ActorID = *actorID
 		}
 		summary.Actors = append(summary.Actors, actor)
 		summary.Total += actor.Count
 	}
-	rows.Close()
 	if err := rows.Err(); err != nil {
-		return audit.Summary{}, err
-	}
-
-	resultRows, err := s.pool.Query(ctx,
-		`SELECT a.result, COUNT(*) FROM audit_records a WHERE `+where+` GROUP BY a.result`, args...)
-	if err != nil {
-		return audit.Summary{}, err
-	}
-	defer resultRows.Close()
-	for resultRows.Next() {
-		var result string
-		var count int
-		if err := resultRows.Scan(&result, &count); err != nil {
-			return audit.Summary{}, err
-		}
-		summary.Outcomes[audit.OutcomeForResult(result)] += count
-	}
-	if err := resultRows.Err(); err != nil {
 		return audit.Summary{}, err
 	}
 	return summary, nil

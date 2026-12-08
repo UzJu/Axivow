@@ -62,6 +62,38 @@ func TestSavePolicyFilePermissions(t *testing.T) {
 	}
 }
 
+func TestSavePolicyRepairsRestrictiveDir(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("Windows 使用 ACL 而非 Unix mode")
+	}
+	dir := filepath.Join(t.TempDir(), "machine-state")
+	// 机器服务可能先以 0700 创建状态目录（身份目录的父级），非 root 的
+	// 用户 helper 将无法读取其中的策略缓存。
+	if err := os.MkdirAll(filepath.Join(dir, "identity"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := SavePolicy(filepath.Join(dir, "policy-cache.json"), DefaultObservePolicy()); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o755 {
+		t.Fatalf("写入策略后目录权限应为 0755，得到 %o", mode)
+	}
+	identity, err := os.Stat(filepath.Join(dir, "identity"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := identity.Mode().Perm(); mode != 0o700 {
+		t.Fatalf("身份子目录应保持 0700，得到 %o", mode)
+	}
+}
+
 func TestLoadPolicyMissingFallsBackObserve(t *testing.T) {
 	got := LoadPolicy(filepath.Join(t.TempDir(), "absent.json"))
 	if got.Mode != ModeObserve || got.Status != PolicyStatusMissing {

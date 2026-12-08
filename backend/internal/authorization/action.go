@@ -1,8 +1,6 @@
 package authorization
 
 import (
-	"time"
-
 	"github.com/UzJu/Axivow/backend/internal/identity"
 )
 
@@ -24,16 +22,12 @@ const (
 	ActionCancel  Action = "action:cancel"
 	ActionRecover Action = "action:recover"
 
-	// 审批注册表。
-	ActionApprovalGrant  Action = "approval:grant"
-	ActionApprovalRevoke Action = "approval:revoke"
-
 	// 审计账本。
 	ActionAuditRead   Action = "audit:read"
 	ActionAuditVerify Action = "audit:verify"
 	ActionAuditExport Action = "audit:export"
 
-	// 工具与数据授权（见计划 4.1.1）。
+	// 工具/数据动作词汇。
 	ActionToolExecute Action = "tool:execute"
 	ActionDataRead    Action = "data:read"
 	ActionDataEgress  Action = "data:egress"
@@ -44,28 +38,18 @@ const (
 	ActionPolicyPublishObserve Action = "policy:publish_observe"
 )
 
-// ApprovalGrantTTL 是审批 grant 的最长有效期：默认 15 分钟、单次消费。
-// 授权层只声明约束，不创建或消费 grant（P2.2 Approval service 负责）。
-const ApprovalGrantTTL = 15 * time.Minute
-
 // actionSpec 是动作的静态授权元数据。它不包含不变量之外的任何动态输入：
 // 检测结论、风险分数或模型建议都不能改变这里的结果。
 type actionSpec struct {
 	// permission 是人类 principal 必须具备的 identity 权限码。
 	permission string
 	// resourceType 是动作要求的目标资源类型；空字符串表示动作不绑定具体目标
-	// （如审计读取、审批授予），只要求组织边界。
+	// （如审计读取），只要求组织边界。
 	resourceType ResourceType
 	// requiredCapability 是端点必须上报为 supported 的能力键；空字符串表示
 	// 该动作不经过能力门禁。
 	requiredCapability string
-	// requiredApprovals 大于 0 时，判定为 require_approval。
-	requiredApprovals int
-	// approverRole 是允许审批的角色（审批人还必须具备 approvals:grant）。
-	approverRole string
-	// issueGrant 表示动作本身签发短期 grant，allow 时附带 TTL 义务。
-	issueGrant bool
-	// auditRequired 表示无论 allow/require_approval 都必须写审计。
+	// auditRequired 表示无论 allow 都必须写审计。
 	auditRequired bool
 }
 
@@ -78,8 +62,6 @@ type actionSpec struct {
 //	endpoint:scan           -> assessments:run
 //	action:cancel           -> actions:cancel
 //	action:recover          -> actions:recover
-//	approval:grant          -> approvals:grant
-//	approval:revoke         -> approvals:revoke
 //	audit:read/verify/export-> audit:read / audit:verify / audit:export
 //	tool:execute            -> actions:issue
 //	data:read               -> runtime:read_sensitive
@@ -91,32 +73,24 @@ var actionSpecs = map[Action]actionSpec{
 		permission:         identity.PermActionsIssue,
 		resourceType:       ResourceSession,
 		requiredCapability: "kill:session",
-		requiredApprovals:  1,
-		approverRole:       identity.RoleSecurityAdmin,
 		auditRequired:      true,
 	},
 	ActionRuntimeKillAgent: {
 		permission:         identity.PermActionsIssue,
 		resourceType:       ResourceAgentInstallation,
 		requiredCapability: "os:process:enumerate",
-		requiredApprovals:  1,
-		approverRole:       identity.RoleSecurityAdmin,
 		auditRequired:      true,
 	},
 	ActionRuntimeKillEndpoint: {
 		permission:         identity.PermActionsIssue,
 		resourceType:       ResourceEndpoint,
 		requiredCapability: "os:process:enumerate",
-		requiredApprovals:  1,
-		approverRole:       identity.RoleSecurityAdmin,
 		auditRequired:      true,
 	},
 	ActionEndpointUninstall: {
 		permission:         identity.PermEndpointsRevoke,
 		resourceType:       ResourceEndpoint,
 		requiredCapability: "agent:uninstall",
-		requiredApprovals:  2,
-		approverRole:       identity.RoleSecurityAdmin,
 		auditRequired:      true,
 	},
 	ActionEndpointScan: {
@@ -131,19 +105,8 @@ var actionSpecs = map[Action]actionSpec{
 		auditRequired: true,
 	},
 	ActionRecover: {
-		permission:        identity.PermActionsRecover,
-		resourceType:      ResourceControlAction,
-		requiredApprovals: 2,
-		approverRole:      identity.RoleSecurityAdmin,
-		auditRequired:     true,
-	},
-	ActionApprovalGrant: {
-		permission:    identity.PermApprovalsGrant,
-		issueGrant:    true,
-		auditRequired: true,
-	},
-	ActionApprovalRevoke: {
-		permission:    identity.PermApprovalsRevoke,
+		permission:    identity.PermActionsRecover,
+		resourceType:  ResourceControlAction,
 		auditRequired: true,
 	},
 	ActionAuditRead: {
@@ -158,20 +121,16 @@ var actionSpecs = map[Action]actionSpec{
 		auditRequired: true,
 	},
 	ActionToolExecute: {
-		permission:        identity.PermActionsIssue,
-		resourceType:      ResourceTool,
-		requiredApprovals: 1,
-		approverRole:      identity.RoleSecurityAdmin,
-		auditRequired:     true,
+		permission:    identity.PermActionsIssue,
+		resourceType:  ResourceTool,
+		auditRequired: true,
 	},
 	ActionDataRead: {
 		permission: identity.PermRuntimeReadSensitive,
 	},
 	ActionDataEgress: {
-		permission:        identity.PermActionsIssue,
-		requiredApprovals: 1,
-		approverRole:      identity.RoleSecurityAdmin,
-		auditRequired:     true,
+		permission:    identity.PermActionsIssue,
+		auditRequired: true,
 	},
 	ActionAssetReadContent: {
 		permission:   identity.PermAssetsContentRead,

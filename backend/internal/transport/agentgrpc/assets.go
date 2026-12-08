@@ -51,6 +51,26 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 	if snapshotProduct != "" {
 		products[snapshotProduct] = struct{}{}
 	}
+	// Static "candidate" files (for example a workspace CLAUDE.md a product
+	// might load) are not installation evidence. Older Agents report them for
+	// products that are not installed, which would otherwise create a phantom
+	// product with only config assets. Presence for this snapshot requires at
+	// least one agent/install asset for the same product; candidates are skipped
+	// only when that evidence is absent.
+	productPresent := map[string]bool{}
+	if snapshotProduct != "" {
+		productPresent[snapshotProduct] = false
+	}
+	for _, item := range snap.Items {
+		product := strings.TrimSpace(item.AgentProduct)
+		if product == "" {
+			product = snapshotProduct
+		}
+		if mapAssetType(item.AssetType) == inventory.AssetTypeAgent {
+			productPresent[product] = true
+		}
+	}
+	skippedCandidates := 0
 	var upsertErr error
 	rejected := 0
 	rejectedScopes := map[string]bool{}
@@ -108,6 +128,12 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 		}
 		if item.AdapterVersion != "" {
 			metadata["adapter_version"] = item.AdapterVersion
+		}
+		if candidate, _ := metadata["candidate"].(bool); candidate {
+			if loaded, _ := metadata["loaded"].(bool); !loaded && !productPresent[product] {
+				skippedCandidates++
+				continue
+			}
 		}
 		assetType := mapAssetType(item.AssetType)
 		if assetType == inventory.AssetTypeAgent {
@@ -192,6 +218,10 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 		}
 		presentByProductScope[productScope{product, scope}] = append(presentByProductScope[productScope{product, scope}], item.SourceKey)
 	}
+	if skippedCandidates > 0 {
+		s.logger.Info("跳过未安装产品的候选资产",
+			"endpoint_id", inst.EndpointID, "count", skippedCandidates)
+	}
 	// 旧 Agent 完全不报送产品信息：回落到空产品，保留其整端点回收语义。
 	if len(products) == 0 {
 		products[""] = struct{}{}
@@ -263,6 +293,7 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 				Kind:         scope.GetKind(),
 				Path:         scope.GetPath(),
 				Complete:     scope.GetComplete() && !rejectedScopes[scope.GetScopeKey()],
+				Outcome:      scopeOutcomeDomain(scope.GetOutcome()),
 				AssetCount:   scope.GetAssetCount(),
 				Reason:       scope.GetReason(),
 			})
@@ -380,6 +411,8 @@ func mapAssetType(t agentv1.AssetType) inventory.AssetType {
 	case agentv1.AssetType_ASSET_TYPE_UNSPECIFIED, agentv1.AssetType_ASSET_TYPE_AGENT:
 		// Legacy Agents predate the explicit agent enum and send zero.
 		return inventory.AssetTypeAgent
+	case agentv1.AssetType_ASSET_TYPE_AGENT:
+		return inventory.AssetTypeAgent
 	case agentv1.AssetType_ASSET_TYPE_SKILL:
 		return inventory.AssetTypeSkill
 	case agentv1.AssetType_ASSET_TYPE_MCP_SERVER:
@@ -439,5 +472,24 @@ func mapPermissionState(s agentv1.PermissionState) string {
 		return "unsupported"
 	default:
 		return "observed"
+	}
+}
+
+// scopeOutcomeDomain maps the agent-reported scope outcome into the inventory
+// domain string. UNSPECIFIED and unknown values map to the empty string so
+// consumers fall back to the legacy "complete" interpretation instead of
+// treating an unrecognized enum as a coverage gap.
+func scopeOutcomeDomain(outcome agentv1.ScanScopeOutcome) string {
+	switch outcome {
+	case agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_COMPLETE:
+		return "complete"
+	case agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_PARTIAL:
+		return "partial"
+	case agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_UNSUPPORTED:
+		return "unsupported"
+	case agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_NOT_APPLICABLE:
+		return "not_applicable"
+	default:
+		return ""
 	}
 }

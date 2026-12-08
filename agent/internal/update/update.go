@@ -23,8 +23,14 @@ const (
 	// selfCheckTimeout 是新版本二进制自检和版本查询的超时时间。
 	selfCheckTimeout = 5 * time.Second
 
-	// offerPayloadHeader 是升级 offer 签名载荷的固定首行。
+	// offerPayloadHeader 是升级 offer v1 签名载荷的固定首行。
 	offerPayloadHeader = "axivow-upgrade"
+	// offerPayloadHeaderV2 是升级 offer v2 签名载荷的固定首行；v2 在 v1 行序后
+	// 追加 min_source_version/rollout_id/rollback，v1 载荷逐字节不变。
+	offerPayloadHeaderV2 = "axivow-upgrade-v2"
+	// offerPayloadHeaderV3 是 v3 载荷首行；v3 在 v2 字段后追加本机
+	// installation_id 与 endpoint_id，v1/v2 载荷逐字节不变。
+	offerPayloadHeaderV3 = "axivow-upgrade-v3"
 )
 
 var (
@@ -66,3 +72,7 @@ func (i *Installer) pendingPath() string {
 	}
 	return i.ExePath + ".pending"
 }
+
+// rollbackMarkerPath 保存“已恢复旧版本但尚未上报失败”的标记；下一次启动
+// 的 ConsumePending 消费并删除它。
+func (i *Installer) rollbackMarkerPath() string { return i.ExePath + ".rolled-back" }

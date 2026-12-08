@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
@@ -12,7 +13,7 @@ import (
 
 // handleListAgentReleases returns the deployment's release index.
 func (s *server) handleListAgentReleases(w http.ResponseWriter, r *http.Request) {
-	releases, err := inventory.LoadReleaseIndex(s.agentReleasesDir)
+	releases, err := inventory.LoadMergedReleases(s.agentReleasesDir, s.agentUploadsDir)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "release_index_invalid", "release-index 无效: "+err.Error())
 		return
@@ -43,7 +44,7 @@ func (s *server) handleListAgentReleases(w http.ResponseWriter, r *http.Request)
 
 // handleGetAgentRelease serves a signed artifact with ETag=SHA-256.
 func (s *server) handleGetAgentRelease(w http.ResponseWriter, r *http.Request) {
-	releases, err := inventory.LoadReleaseIndex(s.agentReleasesDir)
+	releases, err := inventory.LoadMergedReleases(s.agentReleasesDir, s.agentUploadsDir)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "release_index_invalid", "release-index 无效")
 		return
@@ -57,7 +58,11 @@ func (s *server) handleGetAgentRelease(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	path, err := inventory.ReleasePath(s.agentReleasesDir, rel)
+	path, err := inventory.ArtifactPath(rel, s.agentUploadsDir, s.agentReleasesDir)
+	if errors.Is(err, os.ErrNotExist) {
+		writeError(w, r, http.StatusNotFound, "artifact_missing", "制品文件缺失")
+		return
+	}
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_release", err.Error())
 		return
@@ -80,5 +85,8 @@ func (s *server) handleGetAgentRelease(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("ETag", `"`+rel.FileSHA256+`"`)
 	w.Header().Set("Content-Disposition", `attachment; filename="`+rel.Artifact+`"`)
+	// ServeContent 不主动写 Content-Length：大文件会走 chunked，Agent 端
+	// 由于无法在写盘前锚定大小会拒绝升级。显式声明大小（与哈希校验一致）。
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 	http.ServeContent(w, r, rel.Artifact, info.ModTime(), f)
 }

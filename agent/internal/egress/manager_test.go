@@ -194,3 +194,32 @@ func TestProxyProductScopeMatchesInferredProduct(t *testing.T) {
 		t.Fatalf("其他产品不应命中，实际 %+v", decision)
 	}
 }
+
+func TestBlockedByReportsRuleAndEnforcement(t *testing.T) {
+	m := NewManager(nil)
+	m.policy = Policy{
+		DefaultAction: ActionAllow,
+		Rules: []Rule{{
+			ID: "block-api", Action: ActionBlock,
+			Hosts: []string{"api.deepseek.com"}, Ports: []int{443},
+		}},
+	}
+
+	rule, blocked, enforced, notice := m.BlockedBy("api.deepseek.com", 443, "claude-code")
+	if !blocked || rule != "block-api" || enforced {
+		t.Fatalf("未应用执行层时 = rule %q blocked %v enforced %v", rule, blocked, enforced)
+	}
+	if notice != "请求已被 Axivow 模型访问策略拦截：api.deepseek.com:443（规则 block-api）。如需放行请在 Axivow 控制台调整策略。" {
+		t.Fatalf("默认拦截文案 = %q", notice)
+	}
+
+	m.status = Status{Layers: []LayerResult{{Layer: "dns", State: StateApplied}}}
+	rule, blocked, enforced, _ = m.BlockedBy("API.DEEPSEEK.COM", 443, "claude-code")
+	if !blocked || !enforced || rule != "block-api" {
+		t.Fatalf("执行层已应用时 = rule %q blocked %v enforced %v", rule, blocked, enforced)
+	}
+
+	if _, blocked, _, _ := m.BlockedBy("other.example.com", 443, ""); blocked {
+		t.Fatal("未命中规则的主机不应报告阻断")
+	}
+}

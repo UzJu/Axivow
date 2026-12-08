@@ -676,10 +676,31 @@ func (m *Manager) BlockedHosts() []string {
 }
 
 // Decide delegates to the current policy for one host/product pair.
+// Decide returns the policy expectation for one host and AI product.
 func (m *Manager) Decide(host, product string) Decision {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.policy.Decide(host, product)
+}
+
+// BlockedBy 说明一次失败是否由当前模型访问策略造成：返回命中的阻断规则、
+// 是否至少有一个执行层处于 applied/partial，以及按策略配置渲染的拦截说明。
+// 调用方（Mods bridge）只能在 blocked && enforced 时把失败归因为 Axivow
+// 拦截；blocked 但无执行层时应表述为策略要求阻断、终端未生效，不得声称已拦截。
+func (m *Manager) BlockedBy(host string, port int, product string) (ruleID string, blocked, enforced bool, notice string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	decision := m.policy.Decide(host, product)
+	if decision.Expectation != ActionBlock {
+		return "", false, false, ""
+	}
+	for _, layer := range m.status.Layers {
+		if layer.State == StateApplied || layer.State == StatePartial {
+			enforced = true
+			break
+		}
+	}
+	return decision.RuleID, true, enforced, m.policy.RenderBlockedNotice(host, port, decision.RuleID)
 }
 
 func blockedHosts(p Policy) (hosts []string, wildcards int) {

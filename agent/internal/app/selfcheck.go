@@ -1,12 +1,27 @@
 package app
 
-import "github.com/UzJu/Axivow/agent/internal/platform"
+import (
+	"os"
+
+	"github.com/UzJu/Axivow/agent/internal/platform"
+)
 
 // logFullDiskAccess probes each user home at startup. On macOS a launchd
 // daemon without Full Disk Access cannot read Desktop/Documents/Downloads;
 // the install script waits for these markers and tells the operator how to
 // grant it instead of leaving unexplained coverage gaps later.
 func (a *App) logFullDiskAccess() {
+	// TCC records Full Disk Access against the binary's designated requirement.
+	// Ad-hoc or unsigned builds pin the cdhash, so the grant stops matching as
+	// soon as an upgrade replaces the binary; surface that build defect at
+	// startup instead of only after an upgrade silently drops coverage.
+	if exe, err := os.Executable(); err == nil {
+		if stable, detail := platform.CodeSignatureStable(exe); !stable {
+			a.logger.Warn("code_signature_unstable",
+				"detail", detail,
+				"hint", "该二进制为 ad-hoc 或未签名，macOS 完全磁盘访问权限会在升级替换后失效；发布制品必须使用 AXIVOW_CODESIGN_IDENTITY 以稳定身份签名")
+		}
+	}
 	state := platform.FullDiskAccessUnknown
 	detail := ""
 	for _, home := range a.discoveryHomes() {

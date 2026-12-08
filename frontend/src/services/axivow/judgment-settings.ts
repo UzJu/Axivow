@@ -62,6 +62,11 @@ export type DetectionPlan = {
 export type RuntimeJudgmentSettings = {
   /** 同步兜底研判：检测未给出决策时才调用模型。 */
   enabled: boolean;
+  /**
+   * GET/PUT 响应额外返回服务端计算的实际正文来源；data_policy 是上界，
+   * content_sources 只能收窄。该字段只读，保存前必须剔除。
+   */
+  effective_content_sources?: ContentSources;
   /** 异步告警研判：告警产生后由 Worker 分析。 */
   async_enabled: boolean;
   events: string[];
@@ -73,6 +78,8 @@ export type RuntimeJudgmentSettings = {
   shadow: boolean;
   /** 留空使用系统默认模型 Profile。 */
   profile_id: string;
+  /** 同步判定专用 Profile；留空沿用 profile_id。 */
+  sync_profile_id: string;
   /** metadata_only 不发送正文；redacted_excerpt 才发送脱敏摘录。 */
   data_policy: RuntimeDataPolicy;
   context_profile: 'minimal' | 'balanced' | 'extended';
@@ -139,13 +146,14 @@ export const defaultJudgmentSettings: RuntimeJudgmentSettings = {
   enabled: false,
   async_enabled: false,
   events: [...ALL_JUDGMENT_EVENTS],
-  timeout_ms: 2500,
+  timeout_ms: 3000,
   min_confidence: 0.8,
   failure_mode: 'observe',
   risk_block_threshold: 0,
   canary_percent: 100,
   shadow: false,
   profile_id: '',
+  sync_profile_id: '',
   data_policy: 'redacted_excerpt',
   context_profile: 'balanced',
   content_sources: {
@@ -244,8 +252,7 @@ export function normalizeJudgmentSettings(
   const summary = memory?.summary;
   return {
     ...defaultJudgmentSettings,
-    ...value,
-    events: value?.events?.length
+    ...value,    events: value?.events?.length
       ? [...value.events]
       : [...defaultJudgmentSettings.events],
     context_profile: value?.context_profile ?? defaultJudgmentSettings.context_profile,
@@ -280,12 +287,16 @@ export function getJudgmentSettings() {
 export async function saveJudgmentSettings(
   value: RuntimeJudgmentSettings,
 ): Promise<RuntimeJudgmentSettings> {
+  // effective_content_sources 是服务端计算的只读字段；后端拒绝未知字段，
+  // 必须显式剔除后再 PUT。
+  const { effective_content_sources: _effective, ...payload } =
+    normalizeJudgmentSettings(value);
   const saved = await request<RuntimeJudgmentSettings>(
     '/api/v1/runtime/judgment-settings',
     {
       method: 'PUT',
       headers: await mutationHeaders(),
-      data: normalizeJudgmentSettings(value),
+      data: payload,
     },
   );
   return normalizeJudgmentSettings(saved);

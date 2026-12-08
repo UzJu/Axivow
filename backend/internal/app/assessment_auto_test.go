@@ -53,7 +53,7 @@ func TestBuildAssessmentAutoWiringBindsModelAndSandboxRevision(t *testing.T) {
 	}
 	cfg := config.Config{
 		AssessmentAuto: config.AssessmentAutoConfig{Detectors: []string{"static", "ai"}},
-		Sandbox:        sandbox.ClientConfig{EvalRevision: "3"},
+		Sandbox:        config.SandboxRuntimeConfig{EvalRevision: "3"},
 	}
 
 	wiring := buildAssessmentAutoWiring(cfg, manager, testLogger())

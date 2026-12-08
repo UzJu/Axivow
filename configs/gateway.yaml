@@ -1,12 +1,15 @@
 # Axivow AI Security Gateway 配置示例
 # 仅通过 --config 指定；禁止环境变量覆盖。
 # 网关按 config.Config 严格解析，未知字段会启动失败。
+# 本文件是独立/生产部署示例。Compose 组合（compose.yaml + compose.gateway.yaml）
+# 使用 deployments/docker/gateway.yaml：controlPlane.baseURL 指向 Compose 网络内的
+# http://api:8080，本地实例不启用 TLS。
 listen:
   address: "0.0.0.0:8443"
   # TLS 部署示例：以下为容器内绝对路径，证书与私钥由部署方以只读方式挂载。
   # - 证书文件为 PEM 证书链（服务器证书 + 中间证书），私钥为未加密 PEM，权限 0600；
   # - Docker 部署参考 deployments/docker/compose.gateway.yaml 的注释挂载：
-  #     - ../../configs/tls:/etc/axivow/tls:ro
+  #     - ./tls:/etc/axivow/tls:ro
   # - 证书轮换当前在重启后生效；重启前用 openssl 校验证书与私钥匹配，
   #   并用 scripts/gateway/smoke.sh 复验 /livez、/readyz。
   tls:
@@ -21,6 +24,7 @@ controlPlane:
   #   bundleTokenFile     -> 拉取 /api/v1/gateway/bundles
   #   credentialTokenFile -> 拉取 /api/v1/gateway/internal/credentials/
   #   ingestTokenFile     -> 上报 /api/v1/gateway/ingest/*（audit/traces/events/request-log/capture）
+  #                          以及 /api/v1/gateway/heartbeat 实例心跳（每 30 秒）
   # bundleTokenFile: /etc/axivow/secrets/gateway-bundle-token
   # credentialTokenFile: /etc/axivow/secrets/gateway-credential-token
   # ingestTokenFile: /etc/axivow/secrets/gateway-ingest-token
@@ -36,7 +40,10 @@ controlPlane:
   # 以带签名的 JSON 信封格式重写 LKG，届时应改回 false。
   allowUnsignedLKG: false
 secrets:
-  kekFile: /etc/axivow/secrets/credential-kek
+  # 数据面不使用：网关不持有 KEK，Provider 凭证/正文加解密由 Backend 的
+  # gateway.kek_file 完成（见 docs/operations/gateway-runbook.md）。
+  # 保留字段仅为历史兼容；如未来需要再评估。
+  # kekFile: /etc/axivow/secrets/credential-kek
   # 虚拟 Key 的 HMAC 密钥。必须与 Backend 的 policy_signing.key_file 文件内容
   # 完全一致（Backend 用同一份密钥材料签发与校验 Key 记录）；否则所有虚拟 Key
   # 校验失败。该字段必填：为空、文件不可读、权限宽于 0600，或 PEM 私钥与

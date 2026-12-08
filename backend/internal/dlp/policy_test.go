@@ -164,7 +164,7 @@ func TestValidateConfigCursorEventsFollowControlPoints(t *testing.T) {
 	}
 	for _, event := range KnownEventsFor("cursor") {
 		rules := []Rule{{
-			ID: "cursor-" + event, Event: event, Detector: "pii.email", Action: ActionDeny,
+			ID: "cursor-" + event, Event: event, Detector: "pii.phone", Action: ActionDeny,
 		}}
 		err := ValidateConfig(ModeBlock, []string{"cursor"}, detectors, rules)
 		if synchronous[event] {
@@ -182,7 +182,7 @@ func TestValidateConfigCursorEventsFollowControlPoints(t *testing.T) {
 		}
 	}
 
-	rules := []Rule{{ID: "bad", Event: "noSuchEvent", Detector: "pii.email", Action: ActionDeny}}
+	rules := []Rule{{ID: "bad", Event: "noSuchEvent", Detector: "pii.phone", Action: ActionDeny}}
 	if err := ValidateConfig(ModeObserve, []string{"cursor"}, detectors, rules); err == nil {
 		t.Fatal("未知事件应被拒绝")
 	}
@@ -196,7 +196,7 @@ func TestValidateConfigCursorEventsFollowControlPoints(t *testing.T) {
 func TestValidateConfigObserveHasNoControlPointRequirement(t *testing.T) {
 	detectors := testDetectors(t)
 	rule := func(event string) []Rule {
-		return []Rule{{ID: "r", Event: event, Detector: "pii.email", Action: ActionDeny}}
+		return []Rule{{ID: "r", Event: event, Detector: "pii.phone", Action: ActionDeny}}
 	}
 
 	for _, event := range []string{"UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"} {
@@ -209,7 +209,7 @@ func TestValidateConfigObserveHasNoControlPointRequirement(t *testing.T) {
 		t.Fatalf("observe 下 cursor deny 应被接受: %v", err)
 	}
 	// observe 下任意已注册事件上的 redact 只记录 would_redact。
-	redact := []Rule{{ID: "r", Event: "PostToolUse", Field: "cwd", Detector: "pii.email", Action: ActionRedact}}
+	redact := []Rule{{ID: "r", Event: "PostToolUse", Field: "cwd", Detector: "pii.phone", Action: ActionRedact}}
 	if err := ValidateConfig(ModeObserve, nil, detectors, redact); err != nil {
 		t.Fatalf("observe 下非可改写控制点的 redact 应只记录 would_redact: %v", err)
 	}
@@ -229,7 +229,7 @@ func TestValidateConfigObserveHasNoControlPointRequirement(t *testing.T) {
 func TestValidateConfigCursorDenyNeedsExplicitProducts(t *testing.T) {
 	detectors := testDetectors(t)
 	rule := func(event string) []Rule {
-		return []Rule{{ID: "r", Event: event, Detector: "pii.email", Action: ActionDeny}}
+		return []Rule{{ID: "r", Event: event, Detector: "pii.phone", Action: ActionDeny}}
 	}
 
 	if err := ValidateConfig(ModeBlock, nil, detectors, rule("preToolUse")); err == nil {
@@ -273,7 +273,7 @@ func TestValidateConfigCursorRedactOnlyPreToolUse(t *testing.T) {
 	detectors := testDetectors(t)
 	redact := func(event, field string) []Rule {
 		return []Rule{{
-			ID: "r", Event: event, Field: field, Detector: "pii.email",
+			ID: "r", Event: event, Field: field, Detector: "pii.phone",
 			Action: ActionRedact, Replacement: "[redacted]",
 		}}
 	}
@@ -296,14 +296,14 @@ func TestValidateRuleModeValues(t *testing.T) {
 	detectors := testDetectors(t)
 	for _, mode := range []string{"", ModeObserve, ModeBlock} {
 		rules := []Rule{{
-			ID: "r", Event: "PreToolUse", Detector: "pii.email", Action: ActionDeny, Mode: mode,
+			ID: "r", Event: "PreToolUse", Detector: "pii.phone", Action: ActionDeny, Mode: mode,
 		}}
 		if err := ValidateConfig(ModeBlock, nil, detectors, rules); err != nil {
 			t.Fatalf("规则 mode %q 应被接受: %v", mode, err)
 		}
 	}
 	rules := []Rule{{
-		ID: "r", Event: "PreToolUse", Detector: "pii.email", Action: ActionDeny, Mode: "audit",
+		ID: "r", Event: "PreToolUse", Detector: "pii.phone", Action: ActionDeny, Mode: "audit",
 	}}
 	if err := ValidateConfig(ModeObserve, nil, detectors, rules); err == nil {
 		t.Fatal("非法规则 mode 应被拒绝")
@@ -315,7 +315,7 @@ func TestValidateRuleModeValues(t *testing.T) {
 func TestRuleModeOverridesPolicyMode(t *testing.T) {
 	detectors := testDetectors(t)
 	deny := func(event, mode string) []Rule {
-		return []Rule{{ID: "r", Event: event, Detector: "pii.email", Action: ActionDeny, Mode: mode}}
+		return []Rule{{ID: "r", Event: event, Detector: "pii.phone", Action: ActionDeny, Mode: mode}}
 	}
 
 	// 规则 observe 覆盖全局 block：非同步事件只记录 would_block。
@@ -337,7 +337,7 @@ func TestRuleModeOverridesPolicyMode(t *testing.T) {
 	}
 	// 规则 block 的 redact 仍受可改写控制点约束。
 	redact := []Rule{{
-		ID: "r", Event: "PostToolUse", Field: "tool_input", Detector: "pii.email",
+		ID: "r", Event: "PostToolUse", Field: "tool_input", Detector: "pii.phone",
 		Action: ActionRedact, Replacement: "[redacted]", Mode: ModeBlock,
 	}}
 	if err := ValidateConfig(ModeObserve, nil, detectors, redact); err == nil {
@@ -362,7 +362,7 @@ spec:
       when:
         event: PreToolUse
         field: tool_input
-        detector: pii.email
+        detector: pii.phone
       then:
         action: deny
 `
@@ -399,7 +399,7 @@ spec:
       priority: 100
       when:
         event: PreToolUse
-        detector: pii.email
+        detector: pii.phone
       then:
         action: deny
         mode: audit

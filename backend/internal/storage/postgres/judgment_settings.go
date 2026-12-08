@@ -82,7 +82,7 @@ SELECT enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
        session_memory_relevance_limit, session_memory_max_input_tokens,
        summary_enabled, summary_profile_id, summary_segment_events,
        summary_segment_bytes, summary_max_calls_per_session,
-       summary_max_input_tokens, summary_idle_timeout_seconds, updated_at
+       summary_max_input_tokens, summary_idle_timeout_seconds, updated_at, sync_profile_id
 FROM runtime_judgment_settings WHERE organization_id = $1`, orgID).Scan(
 		&item.Enabled, &item.AsyncEnabled, &events, &item.TimeoutMS, &item.MinConfidence, &item.FailureMode,
 		&item.RiskBlockThreshold, &item.CanaryPercent, &item.Shadow, &item.ProfileID, &item.DataPolicy,
@@ -93,7 +93,7 @@ FROM runtime_judgment_settings WHERE organization_id = $1`, orgID).Scan(
 		&item.SessionMemory.Summary.Enabled, &item.SessionMemory.Summary.ProfileID,
 		&item.SessionMemory.Summary.SegmentEvents, &item.SessionMemory.Summary.SegmentBytes,
 		&item.SessionMemory.Summary.MaxCallsPerSession, &item.SessionMemory.Summary.MaxInputTokens,
-		&item.SessionMemory.Summary.IdleTimeoutSeconds, &item.UpdatedAt)
+		&item.SessionMemory.Summary.IdleTimeoutSeconds, &item.UpdatedAt, &item.SyncProfileID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s.defaultJudgmentSettings(), nil
 	}
@@ -195,9 +195,9 @@ INSERT INTO runtime_judgment_settings
    summary_segment_bytes, summary_max_calls_per_session,
    summary_max_input_tokens, summary_idle_timeout_seconds, updated_at,
    context_profile, content_sources, semantic_detection_enabled, detection_plan,
-   detection_product_plans)
+   detection_product_plans, sync_profile_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, now(), $26, $27, $28, $29, $30)
+        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, now(), $26, $27, $28, $29, $30, $31)
 ON CONFLICT (organization_id) DO UPDATE SET
   enabled = EXCLUDED.enabled, async_enabled = EXCLUDED.async_enabled,
   events = EXCLUDED.events, timeout_ms = EXCLUDED.timeout_ms,
@@ -222,6 +222,7 @@ ON CONFLICT (organization_id) DO UPDATE SET
   semantic_detection_enabled = EXCLUDED.semantic_detection_enabled,
   detection_plan = EXCLUDED.detection_plan,
   detection_product_plans = EXCLUDED.detection_product_plans,
+  sync_profile_id = EXCLUDED.sync_profile_id,
   updated_at = now()
 RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
           risk_block_threshold, canary_percent, shadow, profile_id, data_policy,
@@ -232,7 +233,7 @@ RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mo
           session_memory_relevance_limit, session_memory_max_input_tokens,
           summary_enabled, summary_profile_id, summary_segment_events,
           summary_segment_bytes, summary_max_calls_per_session,
-          summary_max_input_tokens, summary_idle_timeout_seconds, updated_at`,
+          summary_max_input_tokens, summary_idle_timeout_seconds, updated_at, sync_profile_id`,
 		orgID, item.Enabled, item.AsyncEnabled, item.Events, item.TimeoutMS, item.MinConfidence, item.FailureMode,
 		item.RiskBlockThreshold, item.CanaryPercent, item.Shadow, item.ProfileID, item.DataPolicy,
 		item.MaxEvents, item.MaxInputTokens,
@@ -243,7 +244,7 @@ RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mo
 		item.SessionMemory.Summary.MaxCallsPerSession, item.SessionMemory.Summary.MaxInputTokens,
 		item.SessionMemory.Summary.IdleTimeoutSeconds,
 		item.ContextProfile, sourcesJSON, item.SemanticDetectionEnabled, planJSON,
-		productPlansJSON,
+		productPlansJSON, item.SyncProfileID,
 	).Scan(
 		&item.Enabled, &item.AsyncEnabled, &item.Events, &item.TimeoutMS, &item.MinConfidence, &item.FailureMode,
 		&item.RiskBlockThreshold, &item.CanaryPercent, &item.Shadow, &item.ProfileID, &item.DataPolicy,
@@ -254,7 +255,7 @@ RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mo
 		&item.SessionMemory.Summary.Enabled, &item.SessionMemory.Summary.ProfileID,
 		&item.SessionMemory.Summary.SegmentEvents, &item.SessionMemory.Summary.SegmentBytes,
 		&item.SessionMemory.Summary.MaxCallsPerSession, &item.SessionMemory.Summary.MaxInputTokens,
-		&item.SessionMemory.Summary.IdleTimeoutSeconds, &item.UpdatedAt)
+		&item.SessionMemory.Summary.IdleTimeoutSeconds, &item.UpdatedAt, &item.SyncProfileID)
 	if err != nil {
 		return judgment.Settings{}, err
 	}

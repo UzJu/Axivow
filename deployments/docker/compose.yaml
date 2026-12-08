@@ -2,11 +2,12 @@
 # Axivow 进程配置只经只读挂载的 YAML 与 secret 文件提供，不用环境变量注入。
 #
 # 端口边界：
-#   - web 8081：浏览器控制台（NGINX，生产在此终止 TLS）
+#   - web 80：浏览器控制台（NGINX，生产在此终止 TLS）
 #   - api 8080：管理 API 与 Agent 注册/Skill 上传共用 HTTP 监听（明文，仅经 NGINX 反代，不对外发布）
 #   - api 9443：Agent gRPC（Bearer 令牌认证；如直接暴露，由部署边界终止 TLS）
 services:
   postgres:
+    container_name: axivow-postgres
     image: postgres:18
     restart: unless-stopped
     environment:
@@ -25,8 +26,10 @@ services:
       retries: 10
 
   api:
+    container_name: axivow-backend
+    image: axivow/backend:1.0.0
     build:
-      context: ..
+      context: ../..
       dockerfile: deployments/docker/Dockerfile.backend
     restart: unless-stopped
     command: ["--config", "/etc/axivow/backend.yaml"]
@@ -37,34 +40,49 @@ services:
       - ./backend.yaml:/etc/axivow/backend.yaml:ro
       - ./secrets:/etc/axivow/secrets:ro
       - ./agent-releases:/etc/axivow/agent-releases:ro
+      # 控制台上传的发布包；可写卷与只读制品目录分开，避免容器进程改写部署制品。
+      - release_uploads:/var/lib/axivow/agent-releases
+      # 安装密钥封装密钥；API 首次启动自动生成 32 字节 0600 文件。
+      - install_state:/var/lib/axivow/install-state
+      # 控制台可编辑的模型配置与 0600 凭据；首次挂载从镜像预置空配置。
+      - models_config:/var/lib/axivow/models
     ports:
       # Agent gRPC 控制流：Bearer 令牌认证；不使用 CA 或客户端证书。
       # 如直接对端点暴露，须在部署边界终止 TLS。
       - "9443:9443"
 
+  # 异步 Worker（评估、审计、动作过期、Agent 升级计划自动推进）。与 api 共用
+  # 同一镜像，只切换入口；配置全部来自同一只读 YAML 与 Secret 文件。
   worker:
-    build:
-      context: ..
-      dockerfile: deployments/docker/Dockerfile.backend
-    restart: unless-stopped
+    container_name: axivow-worker
+    # 只引用 api 构建出的同一镜像，不再单独声明 build：两个服务并行构建并导出
+    # 同一 tag 时，BuildKit 会因 “image ... already exists” 竞态失败。
+    image: axivow/backend:1.0.0
     entrypoint: ["/usr/local/bin/axivow-worker"]
     command: ["--config", "/etc/axivow/backend.yaml"]
+    restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
     volumes:
       - ./backend.yaml:/etc/axivow/backend.yaml:ro
       - ./secrets:/etc/axivow/secrets:ro
+      - ./agent-releases:/etc/axivow/agent-releases:ro
+      # Worker 只读取上传目录以解析升级 offer，不写入。
+      - release_uploads:/var/lib/axivow/agent-releases:ro
+      # 与 API 共享同一模型配置文件，按内容哈希热加载控制台保存的新 revision。
+      - models_config:/var/lib/axivow/models
 
   web:
+    container_name: axivow-frontend
     build:
-      context: ..
+      context: ../..
       dockerfile: deployments/docker/Dockerfile.frontend
     restart: unless-stopped
     depends_on:
       - api
     ports:
-      - "8081:8080"
+      - "80:8080"
 
 secrets:
   postgres-password:
@@ -72,3 +90,9 @@ secrets:
 
 volumes:
   pgdata:
+  # 控制台上传的 Agent 发布包（release-index.yaml 与制品）。
+  release_uploads:
+  # 安装密钥封装密钥（首次启动生成）。
+  install_state:
+  # 控制台可编辑的模型配置与凭据（备份此卷；删除会丢失模型配置）。
+  models_config:

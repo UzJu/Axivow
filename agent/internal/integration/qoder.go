@@ -57,6 +57,26 @@ func ConfigureQoder(registry *Registry, qoderConfigDir, qoderCNConfigDir string)
 
 func (q *Qoder) Descriptor() adapter.Descriptor { return qoderadapter.New(q.Variant).Descriptor() }
 
+// InstallPerUser preserves the existing per-home install behavior for both
+// Qoder variants.
+func (*Qoder) InstallPerUser() bool { return true }
+
+// Present reports whether this user has the variant installed or an existing
+// config directory. An explicit config_dir override is treated as present so
+// the configured single-directory install still runs.
+func (q *Qoder) Present(home string) bool {
+	if home == "" {
+		return false
+	}
+	if path, _ := qoderadapter.BinaryPathForHome(home, q.Variant); path != "" {
+		return true
+	}
+	if _, err := os.Stat(qoderadapter.ConfigDir(home, q.configDir, q.Variant)); err == nil {
+		return true
+	}
+	return false
+}
+
 func (q *Qoder) InstanceID(home string) string { return qoderadapter.InstanceID(home, q.Variant) }
 
 func (q *Qoder) Capabilities(home string) []adapter.Capability {
@@ -92,7 +112,7 @@ func (q *Qoder) Install(opts InstallOptions) error {
 	if statePath == "" {
 		statePath = qoderadapter.StatePath(configDir)
 	}
-	if installed, reason := qoderInstalled(opts.Home, q.Variant, settingsPath, statePath); !installed {
+	if installed, _ := qoderInstalled(opts.Home, q.Variant, settingsPath, statePath); !installed {
 		// settings.json 或状态文件存在即代表旧版本留下了 Axivow 自有产物；清理
 		// 后要在 skip 原因中明确说明，避免看起来像什么都没做。
 		hadArtifacts := false
@@ -103,10 +123,11 @@ func (q *Qoder) Install(opts InstallOptions) error {
 			}
 		}
 		if err := q.removeOwnedArtifacts(settingsPath, statePath); err != nil {
-			return fmt.Errorf("清理未安装 %s 的 Axivow Hook: %w", q.Variant.ProductID, err)
+			return fmt.Errorf("remove Axivow hooks for uninstalled %s: %w", q.Variant.ProductID, err)
 		}
+		reason := fmt.Sprintf("not installed (%s CLI or user settings.json not found)", q.Variant.ProductID)
 		if hadArtifacts {
-			reason = fmt.Sprintf("未发现 %s 安装：%s（已清理 Axivow 自有 Hook）", q.Variant.ProductID, strings.TrimPrefix(reason, "未发现 "))
+			reason += "; removed Axivow-owned hooks"
 		}
 		q.setOutcome(InstallOutcome{Status: InstallStatusSkipped, Reason: reason})
 		return nil
@@ -116,9 +137,9 @@ func (q *Qoder) Install(opts InstallOptions) error {
 	case qoderadapter.BypassEnabled, qoderadapter.BypassHeadlessFastMode:
 		// headless fast hook 只影响 headless 会话，仍可安装。
 	case qoderadapter.BypassUnknown:
-		return fmt.Errorf("无法确认 %s 的 hooks 是否被禁用：%s", q.Variant.ProductID, bypass.Reason)
+		return fmt.Errorf("cannot confirm whether %s hooks are disabled: %s", q.Variant.ProductID, bypass.Reason)
 	default:
-		return fmt.Errorf("拒绝安装 %s hooks：%s", q.Variant.ProductID, bypass.Reason)
+		return fmt.Errorf("refusing to install %s hooks: %s", q.Variant.ProductID, bypass.Reason)
 	}
 	timeouts := qoderadapter.HookTimeouts{Normal: opts.HookTimeoutSeconds}
 	if err := qoderadapter.InstallHooks(settingsPath, q.Variant, opts.ExePath, opts.AxivowConfigPath, timeouts); err != nil {

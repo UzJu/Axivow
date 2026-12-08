@@ -114,7 +114,7 @@ func newPerfStore(t *testing.T) *Store {
 	if err := db.PingContext(ctx); err != nil {
 		t.Fatalf("连接性能库: %v", err)
 	}
-	if _, err := db.ExecContext(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
+	if _, err := db.ExecContext(ctx, `DROP SCHEMA IF EXISTS sandbox CASCADE; DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
 		t.Fatalf("重置性能库 schema: %v", err)
 	}
 	if err := Migrate(perfConfig(), tempIngestMigrationDir(t)); err != nil {

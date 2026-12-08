@@ -1,5 +1,50 @@
 import { request } from '@umijs/max';
 import type { Endpoint, Finding } from '@/services/ant-design-pro/api';
+import { mutationHeaders } from '@/services/axivow/mutations';
+
+export type AgentReleasePublishResult = {
+  published: Array<{ version: string; os: string; arch: string }>;
+};
+
+export type InstallSettings = {
+  key: string;
+  prefix: string;
+  name: string;
+  created_at: string;
+  last_used_at?: string;
+};
+
+/** 读取组织安装密钥与元数据；打开安装抽屉时自动调用。 */
+export async function getInstallSettings() {
+  return request<InstallSettings>('/api/v1/install-settings', {
+    method: 'GET',
+  });
+}
+
+/** 轮换安装密钥；已注册设备不受影响，旧密钥立即失效。 */
+export async function rotateInstallKey() {
+  const headers = await mutationHeaders();
+  return request<InstallSettings>('/api/v1/install-keys/rotate', {
+    method: 'POST',
+    headers,
+  });
+}
+
+/**
+ * 上传 tar.gz 发布包（根目录包含 release-index.yaml 与制品）。服务端校验
+ * 结构与每个制品的 SHA-256（配置发布公钥时还校验签名）后才落盘。
+ * 需要 agent_releases:write。
+ */
+export async function publishAgentReleaseBundle(file: File) {
+  const headers = await mutationHeaders();
+  const form = new FormData();
+  form.append('bundle', file);
+  return request<AgentReleasePublishResult>('/api/v1/agent-releases', {
+    method: 'POST',
+    data: form,
+    headers,
+  });
+}
 
 export type EndpointAsset = {
   asset_id: string;
@@ -64,6 +109,7 @@ export type DiscoveryScope = {
   asset_count: number;
   reason: string;
   observed_at: string;
+  outcome?: 'complete' | 'partial' | 'unsupported' | 'not_applicable';
 };
 
 export type RuntimeVersion = {

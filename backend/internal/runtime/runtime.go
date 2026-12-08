@@ -149,14 +149,10 @@ type Action struct {
 	Parameters  map[string]string `json:"parameters,omitempty"`
 	CreatedAt   time.Time         `json:"created_at"`
 	CompletedAt *time.Time        `json:"completed_at"`
-	// IntentHash binds the immutable intent (target + parameters) so an
-	// approval grant cannot be replayed for a different action.
+	// IntentHash binds the immutable intent (target + parameters).
 	IntentHash string `json:"intent_hash,omitempty"`
 	// ExpiresAt is the deadline after which the action may not be dispatched.
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	// ApprovalRequestID/ApprovalGrantID link the action to its approval.
-	ApprovalRequestID string `json:"approval_request_id,omitempty"`
-	ApprovalGrantID   string `json:"approval_grant_id,omitempty"`
 	// RequiredCapability is the endpoint capability gate checked before
 	// delivery.
 	RequiredCapability string `json:"required_capability,omitempty"`
@@ -313,6 +309,8 @@ type Store interface {
 	SessionDecisions(ctx context.Context, orgID, sessionID string) ([]Decision, error)
 	// ListSensitiveEvents 返回带 `_axivow_dlp` 元数据的运行时事件（最新在前）。
 	ListSensitiveEvents(ctx context.Context, orgID string, filter SensitiveEventFilter) (SensitiveEventPage, error)
+	// SummarizeSensitiveEvents 按终端聚合敏感事件命中，口径与列表筛选一致。
+	SummarizeSensitiveEvents(ctx context.Context, orgID string, filter SensitiveEventFilter) (SensitiveEventSummary, error)
 	// GetSensitiveEvent 返回单个敏感事件，用于权限受控的原文揭示。
 	GetSensitiveEvent(ctx context.Context, orgID, eventID string) (SensitiveEvent, error)
 
@@ -329,6 +327,10 @@ type Store interface {
 
 	CreateAction(ctx context.Context, orgID string, a Action) (Action, error)
 	GetAction(ctx context.Context, orgID, actionID string) (Action, error)
+	// ActionByIdempotencyKey returns the action stored under an idempotency key
+	// in the organization, or ErrNotFound. Callers use it to distinguish a
+	// duplicate submission from a retry after a terminal attempt.
+	ActionByIdempotencyKey(ctx context.Context, orgID, key string) (Action, error)
 	ListActions(ctx context.Context, orgID, cursor string, limit int) ([]Action, string, error)
 	// UpdateActionStatus records an Agent/operator-reported status. It loads the
 	// current state and only applies whitelisted transitions; it never performs
@@ -339,6 +341,9 @@ type Store interface {
 	// appends an immutable ActionEvent and returns the updated action. Repeating
 	// the current state (from == to) is an idempotent no-op.
 	TransitionAction(ctx context.Context, orgID, actionID string, from, to ActionStatus, actorType, actorID, reason string, evidence map[string]any) (Action, error)
+	// RecordActionEvidence merges Agent-reported progress evidence (for example
+	// an upgrade stage) into result_evidence without changing the status.
+	RecordActionEvidence(ctx context.Context, orgID, actionID string, evidence map[string]any) (Action, error)
 	// ListActionEvents returns the action timeline ordered by seq ascending.
 	ListActionEvents(ctx context.Context, orgID, actionID string) ([]ActionEvent, error)
 	// PendingActionsForEndpoint returns actions queued for delivery to an endpoint.

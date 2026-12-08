@@ -1,5 +1,10 @@
 import { request } from '@umijs/max';
 import type { Endpoint } from '@/services/ant-design-pro/api';
+import { mutationHeaders } from '@/services/axivow/mutations';
+import type {
+  DepartmentPathNode,
+  EndpointOwner,
+} from '@/services/axivow/departments';
 import type {
   DiscoveryScope,
   EndpointAsset,
@@ -67,12 +72,41 @@ export type EndpointListParams = {
   os?: string;
   status?: string;
   agent_product?: string;
+  department_id?: string;
+  include_descendants?: boolean;
+  unassigned?: boolean;
+};
+
+/** 终端上的部门引用；未归属时为 null。 */
+export type EndpointDepartmentRef = {
+  id: string;
+  name: string;
+  path: DepartmentPathNode[];
+};
+
+/** 端点最近一次平台发起的升级动作（含 Agent 回报的阶段进度）。 */
+export type EndpointUpgrade = {
+  action_id: string;
+  target_version: string;
+  status: string;
+  stage?: string | null;
+  outcome?: string | null;
+  reason?: string | null;
+  updated_at?: string | null;
+};
+
+/** 列表行：端点基础字段 + 升级目标版本 + 组织归属。 */
+export type EndpointRow = Endpoint & {
+  target_agent_version?: string | null;
+  upgrade?: EndpointUpgrade | null;
+  department?: EndpointDepartmentRef | null;
+  owner?: EndpointOwner | null;
 };
 
 export async function listEndpointsPage(
   params: EndpointListParams,
 ): Promise<{
-  items: Endpoint[];
+  items: EndpointRow[];
   next_cursor: string | null;
   total: number;
 }> {
@@ -112,5 +146,18 @@ export async function listUnattributedAssetsPage(params: {
   return request('/api/v1/inventory/unattributed', {
     method: 'GET',
     params: { ...params, cursor: params.cursor ?? undefined },
+  });
+}
+
+/**
+ * 永久删除已撤销或已卸载的终端。仍在线/离线的在册终端会被服务端拒绝
+ * （409 endpoint_not_deletable），必须先撤销或卸载。删除会级联清理该终端的
+ * 资产、会话与运行时事件；审计与响应动作历史保留。
+ */
+export async function deleteEndpoint(id: string, reason?: string) {
+  await request<void>(`/api/v1/endpoints/${id}`, {
+    method: 'DELETE',
+    data: reason ? { reason } : {},
+    headers: await mutationHeaders(),
   });
 }

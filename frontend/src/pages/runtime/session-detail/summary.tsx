@@ -1,3 +1,4 @@
+import { getIntl, useIntl } from '@umijs/max';
 import {
   Alert,
   Button,
@@ -6,6 +7,7 @@ import {
   Space,
   Tag,
   Typography,
+  theme,
 } from 'antd';
 import { formatAlertTime } from '@/pages/runtime/alerts/model';
 import type {
@@ -15,7 +17,14 @@ import type {
 } from '@/services/axivow/session-memory';
 
 function summaryModel(summary: SessionMemorySummary): string {
-  return summary.model_name || summary.model_profile || '未上报';
+  return (
+    summary.model_name ||
+    summary.model_profile ||
+    getIntl().formatMessage({
+      id: 'pages.runtime.sessionDetail.summary.notReported',
+      defaultMessage: '未上报',
+    })
+  );
 }
 
 function ClaimsView({
@@ -25,10 +34,16 @@ function ClaimsView({
   claims: SessionMemoryClaim[];
   onOpenEvent: (eventId: string) => void;
 }) {
+  const intl = useIntl();
+  const { token } = theme.useToken();
   if (!claims.length) {
     return (
       <Typography.Text type="secondary">
-        摘要没有返回可展示的 claim；没有 claim 不等于没有风险。
+        {intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.summary.noClaims',
+          defaultMessage:
+            '摘要没有返回可展示的 claim；没有 claim 不等于没有风险。',
+        })}
       </Typography.Text>
     );
   }
@@ -38,7 +53,7 @@ function ClaimsView({
         <div
           key={claim.claim_id}
           style={{
-            border: '1px solid rgba(5, 5, 5, 0.08)',
+            border: `1px solid ${token.colorBorderSecondary}`,
             borderRadius: 8,
             padding: '8px 10px',
           }}
@@ -46,7 +61,12 @@ function ClaimsView({
           <Space size={8} wrap>
             <Tag color="blue">{claim.claim_id}</Tag>
             {!claim.evidence_event_ids.length ? (
-              <Tag color="red">无事件证据</Tag>
+              <Tag color="red">
+                {intl.formatMessage({
+                  id: 'pages.runtime.sessionDetail.summary.noEventEvidence',
+                  defaultMessage: '无事件证据',
+                })}
+              </Tag>
             ) : null}
           </Space>
           <Typography.Paragraph style={{ margin: '6px 0 4px' }}>
@@ -54,7 +74,12 @@ function ClaimsView({
           </Typography.Paragraph>
           {claim.evidence_event_ids.length ? (
             <Space size={4} wrap>
-              <Typography.Text type="secondary">证据事件</Typography.Text>
+              <Typography.Text type="secondary">
+                {intl.formatMessage({
+                  id: 'pages.runtime.sessionDetail.summary.evidenceEvents',
+                  defaultMessage: '证据事件',
+                })}
+              </Typography.Text>
               {claim.evidence_event_ids.map((eventId) => (
                 <Button
                   key={eventId}
@@ -68,7 +93,11 @@ function ClaimsView({
             </Space>
           ) : (
             <Typography.Text type="secondary">
-              该 claim 没有可回查的事件证据，不能作为处置依据。
+              {intl.formatMessage({
+                id: 'pages.runtime.sessionDetail.summary.claimNoEvidence',
+                defaultMessage:
+                  '该 claim 没有可回查的事件证据，不能作为处置依据。',
+              })}
             </Typography.Text>
           )}
         </div>
@@ -90,14 +119,26 @@ export default function SessionMemorySummaryView({
   coverage: SessionMemoryCoverage;
   onOpenEvent: (eventId: string) => void;
 }) {
+  const intl = useIntl();
+  const notReported = intl.formatMessage({
+    id: 'pages.runtime.sessionDetail.summary.notReported',
+    defaultMessage: '未上报',
+  });
   if (!summary?.available) {
     if (coverage.summary_available === true) {
       return (
         <Alert
           type="warning"
           showIcon
-          title="摘要状态不一致"
-          description="后端声明摘要可用，但响应没有返回摘要内容；不能当作已完成语义研判。"
+          title={intl.formatMessage({
+            id: 'pages.runtime.sessionDetail.summary.inconsistentTitle',
+            defaultMessage: '摘要状态不一致',
+          })}
+          description={intl.formatMessage({
+            id: 'pages.runtime.sessionDetail.summary.inconsistentNote',
+            defaultMessage:
+              '后端声明摘要可用，但响应没有返回摘要内容；不能当作已完成语义研判。',
+          })}
         />
       );
     }
@@ -106,9 +147,15 @@ export default function SessionMemorySummaryView({
   return (
     <div>
       <Typography.Title level={5} style={{ marginTop: 0 }}>
-        语义摘要
+        {intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.summary.semanticTitle',
+          defaultMessage: '语义摘要',
+        })}
         <Tag color="purple" style={{ marginInlineStart: 8 }}>
-          模型生成 · 不是原文
+          {intl.formatMessage({
+            id: 'pages.runtime.sessionDetail.summary.modelGeneratedTag',
+            defaultMessage: '模型生成 · 不是原文',
+          })}
         </Tag>
       </Typography.Title>
       <Descriptions
@@ -117,41 +164,59 @@ export default function SessionMemorySummaryView({
         items={[
           {
             key: 'version',
-            label: '版本',
-            children: summary.version ? `v${summary.version}` : '未上报',
+            label: intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.summary.version',
+              defaultMessage: '版本',
+            }),
+            children: summary.version ? `v${summary.version}` : notReported,
           },
           {
             key: 'kind',
-            label: '摘要范围',
-            children: summary.kind || '未上报',
+            label: intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.summary.scope',
+              defaultMessage: '摘要范围',
+            }),
+            children: summary.kind || notReported,
           },
           {
             key: 'model',
-            label: '模型',
+            label: intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.summary.model',
+              defaultMessage: '模型',
+            }),
             children: summaryModel(summary),
           },
           {
             key: 'sequence',
-            label: '事件区间',
+            label: intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.summary.sequence',
+              defaultMessage: '事件区间',
+            }),
             children:
               summary.from_sequence !== undefined &&
               summary.to_sequence !== undefined
                 ? `${summary.from_sequence}–${summary.to_sequence}`
-                : '未上报',
+                : notReported,
           },
           {
             key: 'created',
-            label: '生成时间',
+            label: intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.summary.createdAt',
+              defaultMessage: '生成时间',
+            }),
             children: summary.created_at
               ? formatAlertTime(summary.created_at)
-              : '未上报',
+              : notReported,
           },
           {
             key: 'source',
-            label: 'Source Hash',
+            label: intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.summary.sourceHash',
+              defaultMessage: 'Source Hash',
+            }),
             children: (
               <Typography.Text code style={{ wordBreak: 'break-all' }}>
-                {summary.source_hash || '未上报'}
+                {summary.source_hash || notReported}
               </Typography.Text>
             ),
           },
@@ -161,23 +226,44 @@ export default function SessionMemorySummaryView({
         type="secondary"
         style={{ display: 'block', margin: '8px 0' }}
       >
-        摘要和 claim
-        由模型生成，不是原始证据；结论需回查引用事件和策略执行结果。
+        {intl.formatMessage({
+          id: 'pages.runtime.sessionDetail.summary.caveat',
+          defaultMessage:
+            '摘要和 claim 由模型生成，不是原始证据；结论需回查引用事件和策略执行结果。',
+        })}
       </Typography.Text>
       <Typography.Paragraph style={{ whiteSpace: 'pre-wrap' }}>
-        {summary.summary || '后端未返回摘要正文。'}
+        {summary.summary ||
+          intl.formatMessage({
+            id: 'pages.runtime.sessionDetail.summary.noBody',
+            defaultMessage: '后端未返回摘要正文。',
+          })}
       </Typography.Paragraph>
       {summary.degraded_reasons.length ? (
         <Alert
           type="warning"
           showIcon
           style={{ marginBottom: 8 }}
-          title="摘要降级"
-          description={summary.degraded_reasons.join('、')}
+          title={intl.formatMessage({
+            id: 'pages.runtime.sessionDetail.summary.degradedTitle',
+            defaultMessage: '摘要降级',
+          })}
+          description={summary.degraded_reasons.join(
+            intl.formatMessage({
+              id: 'pages.runtime.sessionDetail.summary.listSeparator',
+              defaultMessage: '、',
+            }),
+          )}
         />
       ) : null}
       <Typography.Title level={5}>
-        Claims（{summary.claims.length}）
+        {intl.formatMessage(
+          {
+            id: 'pages.runtime.sessionDetail.summary.claimsTitle',
+            defaultMessage: 'Claims（{count}）',
+          },
+          { count: summary.claims.length },
+        )}
       </Typography.Title>
       <ClaimsView claims={summary.claims} onOpenEvent={onOpenEvent} />
     </div>

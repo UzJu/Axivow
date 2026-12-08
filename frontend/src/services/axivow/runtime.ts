@@ -1,4 +1,9 @@
 import { request } from '@umijs/max';
+import type {
+  NewSessionCount,
+  SessionPage,
+  SessionSummary,
+} from '@/pages/runtime/sessions/types';
 
 export type ListResponse<T> = {
   items: T[];
@@ -11,7 +16,7 @@ export type RuntimeEndpoint = {
   os: string;
   architecture: string;
   status: string;
-  /** Agent 安装标识；委派与工具授权用它引用端点上的 Agent。 */
+  /** Agent 安装标识。 */
   installation_id?: string;
   agent_version?: string;
   last_heartbeat_at?: string;
@@ -301,8 +306,11 @@ export type SessionTreeResponse = {
 };
 
 export async function listRuntimeEndpoints() {
+  // 运行时视图依赖能力矩阵判断 Hook 覆盖与阻断状态；列表接口默认
+  // 不返回 capabilities（体积大），这里显式要求下发。
   return request<ListResponse<RuntimeEndpoint>>('/api/v1/endpoints', {
     method: 'GET',
+    params: { include_capabilities: true },
   });
 }
 
@@ -310,6 +318,87 @@ export async function listRuntimeSessions(params?: SessionQuery) {
   return request<ListResponse<RuntimeSession>>('/api/v1/sessions', {
     method: 'GET',
     params,
+  });
+}
+
+/** 会话页码查询的 wire 参数；字段名与 OpenAPI 契约一致（snake_case）。 */
+export type SessionPageParams = {
+  page: number;
+  page_size: 20 | 50 | 100;
+  as_of?: string;
+  from?: string;
+  to?: string;
+  endpoint_id?: string;
+  os_user_id?: string;
+  agent_product?: string;
+  agent_instance_id?: string;
+  status?: 'active' | 'resumed' | 'ended' | 'stale';
+  order?: 'recent' | 'oldest';
+  q?: string;
+  /**
+   * 服务端风险筛选（`risk` / `gap`）。OpenAPI 已声明该参数，
+   * 由后端实现后生效；前端不得退化为客户端全量筛选。
+   */
+  risk?: 'risk' | 'gap';
+};
+
+/** 会话摘要的 wire 参数；筛选条件与列表一致（不含分页与快照）。 */
+export type SessionSummaryParams = {
+  from?: string;
+  to?: string;
+  endpoint_id?: string;
+  os_user_id?: string;
+  agent_product?: string;
+  status?: 'active' | 'resumed' | 'ended' | 'stale';
+  q?: string;
+  /** 服务端风险筛选；OpenAPI 已声明，由后端实现后生效。 */
+  risk?: 'risk' | 'gap';
+};
+
+/** 新会话计数的 wire 参数；`since` 是上一次列表查询的 as_of。 */
+export type NewSessionCountParams = {
+  since: string;
+  endpoint_id?: string;
+  os_user_id?: string;
+  agent_product?: string;
+};
+
+/**
+ * 固定快照的页码会话列表。翻页必须原样带回上一页返回的 `as_of`，
+ * 否则后端会按新快照重新计算页码。`signal` 用于取消过期请求。
+ */
+export async function listSessionPage(
+  params: SessionPageParams,
+  signal?: AbortSignal,
+) {
+  return request<SessionPage>('/api/v1/sessions/page', {
+    method: 'GET',
+    params,
+    signal,
+  });
+}
+
+/** 当前查询范围内的近似会话计数；与列表快照相互独立。 */
+export async function getSessionSummary(
+  params: SessionSummaryParams,
+  signal?: AbortSignal,
+) {
+  return request<SessionSummary>('/api/v1/sessions/summary', {
+    method: 'GET',
+    params,
+    signal,
+  });
+}
+
+/** 自 `since` 之后新入库的会话数；只返回计数，不返回行。 */
+export async function getNewSessionCount(
+  params: NewSessionCountParams,
+  signal?: AbortSignal,
+) {
+  return request<NewSessionCount>('/api/v1/sessions/new-count', {
+    method: 'GET',
+    params,
+    signal,
   });
 }
 

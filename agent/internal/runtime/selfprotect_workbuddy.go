@@ -73,7 +73,7 @@ func workBuddyShellTamperReason(command string, roots []string) string {
 	if lower == "" {
 		return ""
 	}
-	if reason := axivowTamperReason(lower); reason != "" {
+	if reason := axivowTamperReason(original, firstRoot(roots)); reason != "" {
 		return reason
 	}
 	paths := workBuddySettingsPaths()

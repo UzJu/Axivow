@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,19 +18,18 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
-	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/assessment"
 	"github.com/UzJu/Axivow/backend/internal/audit"
-	"github.com/UzJu/Axivow/backend/internal/authorization"
 	"github.com/UzJu/Axivow/backend/internal/config"
 	"github.com/UzJu/Axivow/backend/internal/identity"
+	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/jobs"
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
+	"github.com/UzJu/Axivow/backend/internal/rollout"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 	"github.com/UzJu/Axivow/backend/internal/sandbox"
 	"github.com/UzJu/Axivow/backend/internal/storage/postgres"
-	"github.com/UzJu/Axivow/backend/internal/toolgrant"
 	"github.com/UzJu/Axivow/backend/internal/transport/agentgrpc"
 	"os"
 
@@ -283,6 +281,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	gwStore.SetContentStore(gwTraces)
 	gwRequestLogs := persist.NewRequestLogs(store.Pool())
 	gwStore.SetRequestLogStore(gwRequestLogs)
+	gwStore.SetRequestLogRetention(retentionDuration(cfg.Gateway.RequestLogRetentionDays))
 	gwAuditLogs := persist.NewAuditLogs(store.Pool())
 	gwStore.SetEventWriter(persist.NewEvents(store.Pool()))
 	gwStore.SetCredentialStore(gwPG)
@@ -409,54 +408,8 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	// so the verification key is stable across Backend restarts.
 	gatewayAdmin := gwStore.Handler(signer)
 
-	// Tool/data grants back both the console registry API and the Agent's
-	// synchronous AuthorizeRuntimeAction RPC. Audit writing is deferred to P3.3.
-	toolGrantService := toolgrant.NewService(store)
-	// One approval registry is shared by the approval API, the action intent
-	// gate and ToolGrant approvals so a grant is always bound to the same
-	// organization scope. On approval the tool context is materialized into a
-	// short-lived ToolGrant; a failure is surfaced to the approver instead of
-	// being swallowed, so the approval is never reported as effective on its own.
-	approvalService := approval.NewService(store, approval.WithOnApproved(func(ctx context.Context, orgID string, req approval.Request, grant approval.Grant) error {
-		if req.ToolContext == nil {
-			return nil
-		}
-		scope := toolgrant.ResourceScope{}
-		if len(req.ToolContext.Resource) > 0 {
-			if err := json.Unmarshal(req.ToolContext.Resource, &scope); err != nil {
-				logger.Error("审批工具上下文 resource 解析失败", "approval_request_id", req.ID, "error", err)
-				return err
-			}
-		}
-		created, err := toolGrantService.CreateFromApproval(ctx, orgID, toolgrant.ApprovalGrantInput{
-			Principal: toolgrant.Principal{
-				Type: toolgrant.PrincipalType(req.ToolContext.PrincipalType),
-				ID:   req.ToolContext.PrincipalID,
-			},
-			Product:           req.ToolContext.Product,
-			Tool:              req.ToolContext.Tool,
-			Action:            toolgrant.Action(req.ToolContext.Action),
-			ResourceScope:     scope,
-			ParamsHash:        req.ToolContext.ParamsHash,
-			ApprovalRequestID: req.ID,
-			ExpiresAt:         &grant.ExpiresAt,
-			CreatedBy:         grant.ApprovedBy,
-		})
-		if err != nil {
-			logger.Error("审批通过后创建 ToolGrant 失败", "approval_request_id", req.ID, "approval_grant_id", grant.ID, "error", err)
-			return err
-		}
-		logger.Info("审批通过后创建 ToolGrant", "approval_request_id", req.ID, "tool_grant_id", created.ID)
-		return nil
-	}))
-	// Multi-agent delegations: a child agent's authorization is further bounded
-	// by an active parent delegation. The same store backs the registry API and
-	// the evaluator's runtime lookup, so a revoked delegation takes effect on the
-	// next decision without a restart.
-	delegationService := authorization.NewDelegationService(store)
 	authorizationEvaluator := newAuthorizationEvaluator(organizationID, store, store)
-	authorizationEvaluator.WithDelegations(delegationService)
-	actionService := runtime.NewActionService(store, authorizationEvaluator, approvalService)
+	actionService := runtime.NewActionService(store, authorizationEvaluator)
 
 	// 上传触发的自动评估在每次请求时用当前模型配置构建策略；每小时上限与
 	// 沙箱策略修订来自 assessment_auto 部署配置。
@@ -466,10 +419,33 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		RequestConfig:  wiring.RequestConfig,
 	}, logger).WithAudit(store)
 
+	// Agent 升级计划服务由管理 API 与 Agent gRPC 结果回写共用。发布索引按
+	// 请求读取 release-index.yaml；控制台上传的制品存放在 uploads_dir，按
+	// 同一版本/平台覆盖部署自带条目，更新后无需重启。
+	releaseLoader := func() ([]inventory.AgentRelease, error) {
+		return inventory.LoadMergedReleases(cfg.AgentReleases.DirPath, cfg.AgentReleases.UploadsDirPath)
+	}
+	rolloutService := rollout.NewService(store, releaseLoader,
+		rollout.WithUpgradeOfferTTL(cfg.Agent.UpgradeOfferTTL.D()))
+
+	sandboxClient, err := newSandboxManagerClient(&cfg)
+	if err != nil {
+		return err
+	}
+	// 未配置 Manager 时保持接口为 nil，控制台 API 返回 503；
+	// 不能把 nil *ManagerClient 装进 interface，否则会绕过 nil 检查并在调用时 panic。
+	var sandboxes httptransport.SandboxAPI
+	if sandboxClient != nil {
+		sandboxes = sandboxClient
+	}
 	handler := httptransport.NewRouter(httptransport.Options{
+		Sandboxes:                  sandboxes,
+		SandboxRuncEnabled:         cfg.Sandbox.RuncAllowed(),
 		GatewayAdmin:               gatewayAdmin,
-		SandboxConfigured:          cfg.Sandbox.URL != "",
+		GatewayPolicySync:          gwStore.SyncPolicy,
+		SandboxConfigured:          cfg.Sandbox.Manager.URL != "",
 		ModelManager:               modelManager,
+		ModelTests:                 store,
 		Logger:                     logger,
 		Identity:                   store,
 		Inventory:                  store,
@@ -477,10 +453,8 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		ModelUsage:                 store,
 		ModelEgress:                store,
 		Policies:                   store,
-		Approvals:                  approvalService,
-		ToolGrants:                 toolGrantService,
-		Delegations:                delegationService,
 		Actions:                    actionService,
+		Rollouts:                   rolloutService,
 		Runtime:                    store,
 		Judgments:                  store,
 		Assessments:                store,
@@ -493,7 +467,11 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		EnrollmentTTL:              cfg.Enrollment.TokenTTL.D(),
 		SkillUploadMaxBytes:        cfg.Assets.SkillUploadMaxBytes,
 		AgentReleasesDir:           cfg.AgentReleases.DirPath,
+		AgentUploadsDir:            cfg.AgentReleases.UploadsDirPath,
 		AgentReleasesPublicKeyPath: cfg.AgentReleases.PublicKeyPath,
+		InstallKeys:                store,
+		InstallKeySecretPath:       cfg.Installer.SecretPath,
+		AgentCommandTTL:            cfg.Agent.CommandTTL.D(),
 		PolicySigner:               signer,
 
 		LocalUninstallTrustedTLSProxyIPs: cfg.LocalUninstallTrustedTLSProxyIPs,
@@ -501,9 +479,10 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		// 管理与 Agent API 共用同一监听，安装器不再需要独立的 Agent 端口。
 		InstallerAgentPort: 0,
 		InstallerGRPCPort:  portOf(cfg.GRPCAddr),
-		// 安装脚本按真实监听配置决定是否生成 grpc_tls，避免后端未启用 TLS
-		// 时安装出永远连不上的 Agent。
-		InstallerGRPCTLS:    cfg.GRPCTLS.Enabled,
+		// 安装脚本按真实对外链路决定是否生成 grpc_tls：后端自身启用 TLS，
+		// 或证书在 CLB/反向代理终止（external_grpc_tls）时，Agent 都必须
+		// 使用 TLS；否则生成明文配置，避免安装出永远连不上的 Agent。
+		InstallerGRPCTLS:    cfg.GRPCTLS.Enabled || cfg.Installer.ExternalGRPCTLS,
 		LoginMaxFailures:    cfg.Auth.LoginMaxFailures,
 		LoginFailureWindow:  cfg.Auth.LoginFailureWindow.D(),
 		LoginLockDuration:   cfg.Auth.LoginLockDuration.D(),
@@ -525,15 +504,17 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 
 	// Agent gRPC control stream: no TLS credentials; every RPC carries
 	// `authorization: Bearer <agent_token>` and is validated by interceptors.
+	// 投递层用 runtime store 的 GetRollout/GetRolloutTarget 守卫已中止计划的
+	// upgrade offer；装配期断言防止 wrapper 静默关闭该守卫。
+	if err := requireRolloutOfferGuard(store); err != nil {
+		return err
+	}
 	control := agentgrpc.NewServer(logger, store, store, store, store, signer,
-		agentgrpc.WithAgentReleasesDir(cfg.AgentReleases.DirPath),
+		agentgrpc.WithAgentReleaseLoader(releaseLoader),
 		agentgrpc.WithCommandTTL(cfg.Agent.CommandTTL.D()),
 		agentgrpc.WithUpgradeOfferTTL(cfg.Agent.UpgradeOfferTTL.D()),
 		agentgrpc.WithJudgmentRunner(judgeRunner),
-		// Same approval service as the HTTP approval API, so grants validated at
-		// delivery time always reference the registry an approver wrote to.
-		agentgrpc.WithApprovals(approvalService),
-		agentgrpc.WithToolGrants(toolGrantService),
+		agentgrpc.WithRolloutTracking(rolloutService),
 		agentgrpc.WithEgressStore(store))
 	grpcOpts := []grpc.ServerOption{
 		// 先恢复 panic，再做认证：任何 handler 的崩溃都只结束这一条流，
@@ -887,12 +868,12 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 	// runner 同时供快速阶段的沙箱任务入队与队列 Worker 使用；Runner 未配置时
 	// 沙箱 Worker 不启动，手动/自动沙箱任务保持排队。
 	var runner sandbox.Evaluator
-	if cfg.Sandbox.URL != "" {
-		client, err := sandbox.NewClient(cfg.Sandbox)
-		if err != nil {
-			return err
-		}
-		runner = client
+	sandboxClient, err := newSandboxManagerClient(&cfg)
+	if err != nil {
+		return err
+	}
+	if sandboxClient != nil {
+		runner = sandboxClient
 		worker.WithSandbox(runner)
 	}
 	var workers sync.WaitGroup
@@ -960,6 +941,20 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 	go func() {
 		if err := jobs.NewActionExpiryWorker(logger, store, 30*time.Second).Run(ctx); err != nil && ctx.Err() == nil {
 			logger.Error("动作过期 Worker 退出", "error", err)
+		}
+	}()
+	// Agent 升级计划自动推进：窗口内按 advance_interval 推进下一波；窗口结束
+	// 或失败率严格超过计划阈值时自动暂停。状态迁移继续走 P1 的
+	// ApplyRolloutTransition（From 状态 CAS），多个 Worker 并发扫描时只有一个
+	// 生效，no-op 结果不写审计。端点仍只按控制面物化的 upgrade action 升级。
+	rolloutService := rollout.NewService(store, func() ([]inventory.AgentRelease, error) {
+		return inventory.LoadMergedReleases(cfg.AgentReleases.DirPath, cfg.AgentReleases.UploadsDirPath)
+	}, rollout.WithAutoAdvanceInterval(time.Duration(cfg.AgentRollout.AdvanceIntervalSeconds)*time.Second),
+		rollout.WithUpgradeOfferTTL(cfg.Agent.UpgradeOfferTTL.D()))
+	go func() {
+		if err := jobs.NewRolloutAutoAdvanceWorker(logger, rolloutService, store,
+			time.Duration(cfg.AgentRollout.ScanIntervalSeconds)*time.Second).Run(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("Agent 灰度自动推进 Worker 退出", "error", err)
 		}
 	}()
 	// Asynchronous signed audit exports. The worker is a no-op when
@@ -1044,36 +1039,46 @@ func ensureBootstrapped(ctx context.Context, store identity.Store, logger *slog.
 	if err != nil {
 		return err
 	}
-	if bootstrapped {
-		return nil
-	}
+	seeds := builtinRoleSeeds()
+	if !bootstrapped {
+		adminHash, err := identity.HashPassword(bootstrapAdminPassword)
+		if err != nil {
+			return err
+		}
 
-	adminHash, err := identity.HashPassword(bootstrapAdminPassword)
-	if err != nil {
-		return err
+		org := identity.Organization{ID: newUUID(), Name: bootstrapOrgName}
+		admin := identity.CreateUser{
+			Username:           bootstrapAdminUsername,
+			DisplayName:        "管理员",
+			Role:               identity.RolePlatformAdmin,
+			PasswordHash:       adminHash,
+			MustChangePassword: true,
+		}
+		if err := store.Bootstrap(ctx, org, seeds, admin); err != nil {
+			return err
+		}
+		logger.Info("已初始化默认组织与管理员账号（首次登录需改密）")
 	}
+	// 每次启动同步内置角色权限：新版本新增的权限码会写入 registry 并授予
+	// platform_admin；自定义角色不受影响。
+	if err := store.SyncBuiltinRoles(ctx, seeds); err != nil {
+		return fmt.Errorf("同步内置角色失败: %w", err)
+	}
+	return nil
+}
 
-	org := identity.Organization{ID: newUUID(), Name: bootstrapOrgName}
+// builtinRoleSeeds materializes the code-defined built-in role matrix.
+func builtinRoleSeeds() []identity.Role {
 	roles := make([]identity.Role, 0, len(identity.BuiltinRoles))
 	for name, perms := range identity.BuiltinRoles {
 		roles = append(roles, identity.Role{
 			Name:        name,
 			DisplayName: identity.RoleDisplayNames[name],
+			IsBuiltin:   true,
 			Permissions: perms,
 		})
 	}
-	admin := identity.CreateUser{
-		Username:           bootstrapAdminUsername,
-		DisplayName:        "管理员",
-		Role:               identity.RolePlatformAdmin,
-		PasswordHash:       adminHash,
-		MustChangePassword: true,
-	}
-	if err := store.Bootstrap(ctx, org, roles, admin); err != nil {
-		return err
-	}
-	logger.Info("已初始化默认组织与管理员账号（首次登录需改密）")
-	return nil
+	return roles
 }
 
 // newUUID returns a random RFC 4122 version 4 UUID string.

@@ -7,6 +7,7 @@ import {
   SafetyCertificateOutlined,
   ToolOutlined,
 } from '@ant-design/icons';
+import { getIntl, getLocale, useIntl } from '@umijs/max';
 import {
   Handle,
   type Node,
@@ -48,23 +49,34 @@ function clockLabel(value?: string) {
   if (!value) return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleTimeString('zh-CN', { hour12: false });
+  return date.toLocaleTimeString(getLocale(), { hour12: false });
 }
 
 function turnPromptStatusLabel(state?: TurnPromptState): string | undefined {
+  const intl = getIntl();
   switch (state) {
     case 'not_observed':
-      return '未采集用户输入';
+      return intl.formatMessage({
+        id: 'component.sessionTrace.nodes.promptNotObserved',
+        defaultMessage: '未采集用户输入',
+      });
     case 'permission_denied':
-      return '无权限查看';
+      return intl.formatMessage({
+        id: 'component.sessionTrace.nodes.promptPermissionDenied',
+        defaultMessage: '无权限查看',
+      });
     case 'not_loaded':
-      return '未加载用户输入';
+      return intl.formatMessage({
+        id: 'component.sessionTrace.nodes.promptNotLoaded',
+        defaultMessage: '未加载用户输入',
+      });
     default:
       return undefined;
   }
 }
 
 function TraceNodeCard({ data, selected }: NodeProps<TraceFlowNode>) {
+  const intl = useIntl();
   const { token } = theme.useToken();
   const kindColor = traceKindColor(data.kind, token);
   const statusColor = traceStatusColor(data.status, token);
@@ -119,10 +131,26 @@ function TraceNodeCard({ data, selected }: NodeProps<TraceFlowNode>) {
           <span className="trace-node__pairing">{turnPromptStatus}</span>
         ) : null}
         {childCount > 0 ? (
-          <span className="trace-node__pairing">{childCount} 个区间</span>
+          <span className="trace-node__pairing">
+            {intl.formatMessage(
+              {
+                id: 'component.sessionTrace.nodes.spanCount',
+                defaultMessage: '{count} 个区间',
+              },
+              { count: childCount },
+            )}
+          </span>
         ) : null}
         {pointCount > 0 ? (
-          <span className="trace-node__pairing">{pointCount} 条事件</span>
+          <span className="trace-node__pairing">
+            {intl.formatMessage(
+              {
+                id: 'component.sessionTrace.nodes.eventCount',
+                defaultMessage: '{count} 条事件',
+              },
+              { count: pointCount },
+            )}
+          </span>
         ) : null}
       </div>
       <Handle type="source" position={Position.Bottom} isConnectable={false} />

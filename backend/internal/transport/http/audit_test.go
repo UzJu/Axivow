@@ -273,7 +273,7 @@ func TestListAuditEventsParsesFiltersAndCursor(t *testing.T) {
 	s := &server{ledger: ledger}
 	req := ledgerRequest(http.MethodGet,
 		"/api/v1/audit/events?action=endpoint&target_type=endpoint&target_id=e1&request_id=r1"+
-			"&command_id=c1&approval_id=a1&chain_id=default&outcome=succeeded"+
+			"&command_id=c1&chain_id=default&outcome=succeeded"+
 			"&since=2026-11-01T00:00:00Z&until=2026-11-02T00:00:00Z&cursor=7&limit=5",
 		nil, identity.RoleSecurityAnalyst)
 	rec := httptest.NewRecorder()
@@ -284,7 +284,7 @@ func TestListAuditEventsParsesFiltersAndCursor(t *testing.T) {
 	}
 	filter := ledger.filter
 	if filter.Action != "endpoint" || filter.TargetType != "endpoint" || filter.TargetID != "e1" ||
-		filter.RequestID != "r1" || filter.CommandID != "c1" || filter.ApprovalID != "a1" ||
+		filter.RequestID != "r1" || filter.CommandID != "c1" ||
 		filter.ChainID != "default" || filter.Outcome != audit.OutcomeSucceeded ||
 		filter.Cursor != "7" || filter.Limit != 5 {
 		t.Fatalf("账本筛选解析错误: %+v", filter)

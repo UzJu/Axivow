@@ -36,12 +36,20 @@ type Asset struct {
 	// AgentProduct is the AI product this asset belongs to (for example
 	// claude-code or codex). Empty means the producer did not report a product;
 	// it must not be treated as a shared/global asset.
-	AgentProduct string    `json:"agent_product"`
-	Observed     bool      `json:"observed"`
-	Approved     bool      `json:"approved"`
-	OwnerID      *string   `json:"owner_id"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	AgentProduct string `json:"agent_product"`
+	// Description is the latest non-empty purpose description reported on the
+	// asset's observations (for Skills, the SKILL.md front matter description).
+	// Empty means nothing was collected; never infer one.
+	Description string  `json:"description"`
+	Observed    bool    `json:"observed"`
+	Approved    bool    `json:"approved"`
+	OwnerID     *string `json:"owner_id"`
+	// ObservationEndpointCount counts distinct endpoints currently observing
+	// the asset. It is not a usage count and does not sum observation rows.
+	ObservationEndpointCount int        `json:"observation_endpoint_count"`
+	LastObservedAt           *time.Time `json:"last_observed_at,omitempty"`
+	CreatedAt                time.Time  `json:"created_at"`
+	UpdatedAt                time.Time  `json:"updated_at"`
 }
 
 // AssetVersion is an immutable, content-addressed version of an asset.

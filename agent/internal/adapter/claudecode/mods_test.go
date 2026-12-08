@@ -192,6 +192,42 @@ func TestInstallModsUsesOfficialSkillsDirLayout(t *testing.T) {
 	}
 }
 
+func TestInstallModsSkipsUnchangedTree(t *testing.T) {
+	claudeDir := t.TempDir()
+	bridge := testBridge(t)
+	dir, err := InstallMods(claudeDir, bridge, testTarget())
+	if err != nil {
+		t.Fatalf("安装失败: %v", err)
+	}
+	hooksPath := filepath.Join(dir, "hooks", "hooks.json")
+	first, err := os.Stat(hooksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallMods(claudeDir, bridge, testTarget()); err != nil {
+		t.Fatalf("重复安装失败: %v", err)
+	}
+	second, err := os.Stat(hooksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(first, second) {
+		t.Fatal("内容未变化时不应替换插件目录，否则 Claude Code 会重复输出重载日志")
+	}
+
+	bridge.Capability = "rotated-capability"
+	if _, err := InstallMods(claudeDir, bridge, testTarget()); err != nil {
+		t.Fatalf("bridge 轮换后安装失败: %v", err)
+	}
+	third, err := os.Stat(hooksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(second, third) {
+		t.Fatal("bridge 变化后必须重写插件文件")
+	}
+}
+
 func TestInstallModsWritesReviewedSourceVerbatim(t *testing.T) {
 	claudeDir := t.TempDir()
 	dir, err := InstallMods(claudeDir, testBridge(t), testTarget())

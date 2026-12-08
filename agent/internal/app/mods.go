@@ -31,13 +31,15 @@ func (a *App) ingestModsEvent(name string, payload []byte) {
 		}
 	}
 	normalizedEvent := modsbridge.NormalizedEventName(name)
-	nativeToolID := ""
+	// Mods tool.call 载荷携带原生 tool_use_id，提升为事件级原生工具 ID：
+	// 后端会话投影按 ID 合并 Hook/Mods 的同一次调用，检测链路也用它关联
+	// 工具结果。其他事件没有该字段时保持为空，不猜测工具身份。
+	nativeToolID := classicToolID(parsed.Payload)
 	if classic {
 		// 事件语义就是对应的 Settings Hook 事件；去掉 classic. 前缀让 Trace
 		// Profile、告警关联与前端结果匹配使用同一事件名。原始来源仍保留在
 		// fields["mods_event"] 与脱敏后的 Raw 中。
 		normalizedEvent = strings.TrimPrefix(name, "classic.")
-		nativeToolID = classicToolID(parsed.Payload)
 	}
 	// DLP 识别规则跟随当前平台策略；策略缓存不存在时回退内置默认规则。
 	// detector 在启动或 applyPolicy 时缓存，Mods 高频事件不逐条读盘。
@@ -273,7 +275,7 @@ func (a *App) cacheDetectors(bundle agentruntime.PolicyBundle) {
 func classicHookFields(payload map[string]any) map[string]any {
 	keys := []string{
 		"prompt", "prompt_id",
-		"tool_name", "tool_use_id", "tool_input", "tool_response",
+		"tool_name", "tool_use_id", "tool_input", "tool_response", "tool_calls",
 		"error", "duration_ms", "mcp_server", "cwd",
 	}
 	fields := make(map[string]any, len(keys)+1)

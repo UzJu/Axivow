@@ -5,7 +5,7 @@
 # 代理必须覆盖 X-Forwarded-Proto，并限制到后端的链路和侦听访问。
 local_uninstall_trusted_tls_proxy_ips: []
 http_addr: "0.0.0.0:8080"
-grpc_addr: "0.0.0.0:9443"
+grpc_addr: "0.0.0.0:9444"
 grpc_tls:
   # 可选：为 Agent 控制流启用服务端 TLS。非回环部署应启用；Agent 侧配置
   # backend.grpc_tls.enabled=true 并信任同一证书。
@@ -50,11 +50,31 @@ agent:
   command_ttl: "1h"
   # 升级 offer 有效期；Agent 必须在此期限内完成下载与应用，省略时默认 24h。
   upgrade_offer_ttl: "24h"
+agent_rollout:
+  # 自动推进 Worker 的扫描周期（秒），范围 5-300，省略时默认 15。
+  # Worker 只推进 auto_advance=true 的计划；端点仍然只按控制面物化的
+  # upgrade action 升级，不会自主拉取版本。
+  scan_interval_seconds: 15
+  # 上一波全部 target 结束后，到激活下一波的最小停留（秒），范围 30-86400，
+  # 省略时默认 300。自动推进只在 window_start/window_end 内生效；窗口结束后
+  # 未完成的计划自动 paused（reason=window_elapsed），已结束 target 的失败率
+  # 严格超过计划 failure_threshold 时自动 paused（reason=failure_threshold_exceeded）。
+  advance_interval_seconds: 300
 agent_releases:
-  # 只读发布目录，由 scripts/package-agent.sh 生成制品与 release-index.yaml。
-  dir: "agent-releases"
-  # 可选：发布制品签名公钥（PEM）。配置后安装脚本必须验证 file_signature。
+  # 部署提供的发布目录，由 scripts/package-agent.sh 或发布流水线生成制品与 release-index.yaml。
+  dir: "../agent-releases"
+  # 控制台上传发布包的可写目录。省略时写入 dir（要求 dir 可写，仅适合本地开发）；
+  # 容器部署应配置独立可写卷，与只读的 dir 分开。
+  # uploads_dir: "agent-release-uploads"
+  # 可选：发布制品签名公钥（PEM）。配置后控制台上传和安装脚本都必须验证 file_signature。
   # public_key_file: "secrets/release-public.pem"
+installer:
+  # 安装密钥加密封装密钥（32 字节，0600）。首次启动自动生成；必须位于可写目录。
+  # 省略时使用配置文件目录下的 install-key-secret。
+  # secret_file: "secrets/install-key-secret"
+  # 仅当 Agent 经 CLB/反向代理以 TLS 访问 gRPC（证书在代理终止）时设为 true。
+  # 后端 gRPC 监听仍为明文；安装脚本据此为 Agent 生成 grpc_tls.enabled=true。
+  external_grpc_tls: false
 policy_signing:
   # 平台策略快照签名密钥（ed25519，首次启动生成，权限 0600）。
   # AI Security Gateway 校验 Bundle 使用同一公钥（与 Agent 策略公钥一致）。
@@ -177,24 +197,32 @@ runtime_judgment:
       max_input_tokens: 12000
       idle_timeout_seconds: 1800
 
-# 可选：沙箱 Runner 连接。url 必须为 https；证书路径相对本配置文件目录解析。
+# 可选：Sandbox Manager 连接。默认 runtime 是普通 Docker 容器（runc）；
+# 显式选择 kata 时必须由节点提供 /dev/kvm 与 Kata。证书路径相对本配置文件解析。
 # assessment_auto.sandbox.enabled=true 时必须配置本段，否则启动校验失败。
-# 组织通过 POST /api/v1/skill-assessments 手动请求 sandbox 检测时也依赖本段。
+# 旧 gVisor Runner（sandbox.url）已删除，不存在回退路径。
 # sandbox:
-#   url: "https://127.0.0.1:9443"
-#   ca_file: "secrets/sandbox-ca.pem"
-#   cert_file: "secrets/sandbox-client.pem"
-#   key_file: "secrets/sandbox-client-key.pem"
-#   # Runner 镜像或场景升级时由运维显式递增。该值参与沙箱策略修订版本；
-#   # 递增后已完成快速阶段的 run 会按新修订重新补建沙箱阶段。默认 "1"。
 #   eval_revision: "1"
+#   eval_image_ref: "registry.example/axivow/sandbox-eval"
+#   eval_image_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+#   # 用户 Session/Persistent 镜像；省略时复用评估镜像。
+#   session_image_ref: "registry.example/axivow/sandbox-session"
+#   session_image_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+#   # true（默认）允许用户选择 runc；false 时只允许 kata。
+#   runc_enabled: true
+#   manager:
+#     url: "https://127.0.0.1:9445"
+#     ca_file: "secrets/sandbox-ca.pem"
+#     cert_file: "secrets/sandbox-client.pem"
+#     key_file: "secrets/sandbox-client-key.pem"
+#     timeout_seconds: 420
 
 # Skill 自动评估。enabled、sandbox.enabled、sandbox.trigger 与
 # sandbox.min_severity 是部署默认值：组织在控制台保存评估设置后以数据库为准，
 # 控制台修改无需重启；修改本文件则需重启 API/Worker 生效。
 # 其余 concurrency、配额和超时参数是部署容量参数，组织不能覆盖，修改后需重启。
 # AI 检测要求模型配置可解析；模型不可用时整轮跳过，不回退静态检测。
-# 沙箱并发应不大于 Runner 的总槽位。
+# 沙箱并发应不大于所有 Sandbox Worker 槽位之和。
 assessment_auto:
   enabled: true                  # 快速阶段自动评估部署默认；组织可覆盖
   detectors: [ai]                # ai|static；含 ai 时模型必须可用，不回退 static

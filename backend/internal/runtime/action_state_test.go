@@ -7,7 +7,6 @@ import (
 
 func TestActionStatusConstants(t *testing.T) {
 	cases := map[ActionStatus]string{
-		ActionPendingApproval:   "pending_approval",
 		ActionApproved:          "approved",
 		ActionDispatched:        "dispatched",
 		ActionPartial:           "partial",
@@ -15,7 +14,6 @@ func TestActionStatusConstants(t *testing.T) {
 		ActionRecoveryRequested: "recovery_requested",
 		ActionRecovering:        "recovering",
 		ActionCancelled:         "cancelled",
-		ActionDenied:            "denied",
 		// Legacy constants must keep their wire values.
 		ActionRequested:    "requested",
 		ActionAuthorized:   "authorized",
@@ -41,15 +39,10 @@ func TestCanTransitionWhitelist(t *testing.T) {
 		from ActionStatus
 		to   ActionStatus
 	}{
-		{ActionRequested, ActionPendingApproval},
 		{ActionRequested, ActionApproved},
 		{ActionRequested, ActionDispatched},
 		{ActionRequested, ActionSent},
 		{ActionRequested, ActionCancelled},
-		{ActionPendingApproval, ActionApproved},
-		{ActionPendingApproval, ActionDenied},
-		{ActionPendingApproval, ActionExpired},
-		{ActionPendingApproval, ActionCancelled},
 		{ActionApproved, ActionDispatched},
 		{ActionApproved, ActionSent},
 		{ActionApproved, ActionExpired},
@@ -99,7 +92,6 @@ func TestCanTransitionRejectsIllegalMoves(t *testing.T) {
 	}{
 		{ActionRequested, ActionSucceeded},
 		{ActionRequested, ActionAcknowledged},
-		{ActionPendingApproval, ActionDispatched},
 		{ActionApproved, ActionAcknowledged},
 		{ActionDispatched, ActionExecuting},
 		{ActionDispatched, ActionSucceeded},
@@ -124,13 +116,13 @@ func TestCanTransitionRejectsIllegalMoves(t *testing.T) {
 }
 
 func TestCanTransitionTerminalStates(t *testing.T) {
-	terminals := []ActionStatus{ActionDenied, ActionCancelled, ActionVerified}
+	terminals := []ActionStatus{ActionCancelled, ActionVerified}
 	all := []ActionStatus{
-		ActionRequested, ActionPendingApproval, ActionApproved, ActionDispatched,
+		ActionRequested, ActionApproved, ActionDispatched,
 		ActionSent, ActionAcknowledged, ActionExecuting, ActionSucceeded,
 		ActionPartial, ActionFailed, ActionUnsupported, ActionExpired,
 		ActionRecoveryRequested, ActionRecovering, ActionRecovered, ActionVerified,
-		ActionRolledBack, ActionDenied, ActionCancelled,
+		ActionRolledBack, ActionCancelled,
 	}
 	for _, terminal := range terminals {
 		for _, to := range all {
@@ -150,11 +142,11 @@ func TestCanTransitionTerminalStates(t *testing.T) {
 
 func TestCanTransitionSameStateIsIdempotent(t *testing.T) {
 	statuses := []ActionStatus{
-		ActionRequested, ActionPendingApproval, ActionApproved, ActionDispatched,
+		ActionRequested, ActionApproved, ActionDispatched,
 		ActionSent, ActionAcknowledged, ActionExecuting, ActionSucceeded,
 		ActionPartial, ActionFailed, ActionUnsupported, ActionExpired,
 		ActionRecoveryRequested, ActionRecovering, ActionRecovered, ActionVerified,
-		ActionRolledBack, ActionDenied, ActionCancelled,
+		ActionRolledBack, ActionCancelled,
 	}
 	for _, status := range statuses {
 		if !CanTransition(status, status) {

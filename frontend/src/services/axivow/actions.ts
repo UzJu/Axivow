@@ -1,5 +1,4 @@
-import { request } from '@umijs/max';
-import type { ApprovalRequest } from './approvals';
+import { getIntl, request } from '@umijs/max';
 import { mutationHeaders } from './mutations';
 
 /**
@@ -10,7 +9,6 @@ import { mutationHeaders } from './mutations';
 
 export type ActionState =
   | 'requested'
-  | 'pending_approval'
   | 'approved'
   | 'dispatched'
   | 'acknowledged'
@@ -24,7 +22,6 @@ export type ActionState =
   | 'recovering'
   | 'recovered'
   | 'verified'
-  | 'denied'
   | 'cancelled';
 
 export type UninstallReport = {
@@ -74,8 +71,6 @@ export type ControlActionIntent = {
   intent_hash?: string;
   required_capability?: string;
   state: string;
-  approval_request_id?: string;
-  approval_grant_id?: string;
   command_id?: string;
   parent_batch_id?: string;
   idempotency_key?: string;
@@ -103,7 +98,6 @@ export type ActionQuery = {
   type?: string;
   target_type?: string;
   target_id?: string;
-  approval_request_id?: string;
   command_id?: string;
   cursor?: string;
   limit?: number;
@@ -121,10 +115,15 @@ export type ActionRecoverInput = {
 
 export type ActionRecoverResult = {
   action: ControlActionIntent;
-  approval_request?: ApprovalRequest;
 };
 
-export function apiErrorMessage(error: unknown, fallback = '请求失败') {
+export function apiErrorMessage(
+  error: unknown,
+  fallback = getIntl().formatMessage({
+    id: 'service.requestFailed',
+    defaultMessage: '请求失败',
+  }),
+) {
   const candidate = error as {
     response?: { data?: { message?: string } };
     message?: string;
@@ -152,7 +151,6 @@ function buildQuery(params?: ActionQuery) {
     'type',
     'target_type',
     'target_id',
-    'approval_request_id',
     'command_id',
     'cursor',
   ] as const;
@@ -216,7 +214,6 @@ export async function recoverControlAction(
 
 export type ActionOverview = {
   total: number;
-  awaitingApproval: number;
   executing: number;
   failed: number;
   loaded: number;
@@ -235,7 +232,6 @@ const OVERVIEW_MAX_PAGES = 5;
 export async function loadActionOverview(): Promise<ActionOverview> {
   let cursor: string | undefined;
   let loaded = 0;
-  let awaitingApproval = 0;
   let executing = 0;
   let failed = 0;
   const seenCursors = new Set<string>();
@@ -248,7 +244,6 @@ export async function loadActionOverview(): Promise<ActionOverview> {
     for (const action of data.items ?? []) {
       loaded += 1;
       const state = actionStateOf(action);
-      if (state === 'pending_approval') awaitingApproval += 1;
       if (state === 'executing') executing += 1;
       if (state === 'failed') failed += 1;
     }
@@ -256,7 +251,6 @@ export async function loadActionOverview(): Promise<ActionOverview> {
     if (!next) {
       return {
         total: loaded,
-        awaitingApproval,
         executing,
         failed,
         loaded,
@@ -270,7 +264,6 @@ export async function loadActionOverview(): Promise<ActionOverview> {
 
   return {
     total: loaded,
-    awaitingApproval,
     executing,
     failed,
     loaded,

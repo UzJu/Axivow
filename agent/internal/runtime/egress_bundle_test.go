@@ -108,3 +108,41 @@ spec:
 		t.Fatal("legacy bundle must not invent an egress policy")
 	}
 }
+
+// TestPolicyBundleCarriesEgressNotice verifies the console-configured notice
+// reaches the agent and renders with the matched rule and address.
+func TestPolicyBundleCarriesEgressNotice(t *testing.T) {
+	doc := `apiVersion: axivow/v1
+kind: RuntimePolicyBundle
+spec:
+  runtime:
+    version: rev-4
+    mode: block
+    egress:
+      revision: "4"
+      default_action: allow
+      unknown_class_action: observe
+      notice:
+        blocked: "企业策略拦截：{address}（{rule}）。"
+      rules:
+        - id: deny-deepseek
+          action: block
+          hosts: ["api.deepseek.com"]
+          ports: [443]
+      enforcement: {config: off, dns: enforce, ip_rules: off, proxy: off, fail_mode: hold}
+  sensitive:
+    version: none
+    mode: observe
+`
+	bundle, err := ParsePolicyBundle([]byte(doc), "v1")
+	if err != nil {
+		t.Fatalf("ParsePolicyBundle: %v", err)
+	}
+	if bundle.Runtime.Egress == nil || bundle.Runtime.Egress.Notice == nil {
+		t.Fatal("notice missing from parsed bundle")
+	}
+	got := bundle.Runtime.Egress.RenderBlockedNotice("api.deepseek.com", 443, "deny-deepseek")
+	if got != "企业策略拦截：api.deepseek.com:443（规则 deny-deepseek）。" {
+		t.Fatalf("rendered notice = %q", got)
+	}
+}

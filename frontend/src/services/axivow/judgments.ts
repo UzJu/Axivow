@@ -1,4 +1,4 @@
-import { request } from '@umijs/max';
+import { getIntl, request } from '@umijs/max';
 import type { AlertJudgmentSummary } from './alerts';
 import { mutationHeaders } from './mutations';
 
@@ -79,17 +79,57 @@ export type SessionJudgmentsResponse = {
 
 /** 触发方式中文表达；未知值原样保留，不推断。 */
 export const judgmentTriggerLabels: Record<string, string> = {
-  policy_decision: '策略命中',
-  session_event: '会话事件',
-  user_prompt: '用户输入',
-  sampling: '抽样',
-  interval: '周期',
-  session_end: '会话结束',
-  session_timeout: '会话超时',
+  get policy_decision() {
+    return getIntl().formatMessage({
+      id: 'service.judgment.trigger.policyDecision',
+      defaultMessage: '策略命中',
+    });
+  },
+  get session_event() {
+    return getIntl().formatMessage({
+      id: 'service.judgment.trigger.sessionEvent',
+      defaultMessage: '会话事件',
+    });
+  },
+  get user_prompt() {
+    return getIntl().formatMessage({
+      id: 'service.judgment.trigger.userPrompt',
+      defaultMessage: '用户输入',
+    });
+  },
+  get sampling() {
+    return getIntl().formatMessage({
+      id: 'service.judgment.trigger.sampling',
+      defaultMessage: '抽样',
+    });
+  },
+  get interval() {
+    return getIntl().formatMessage({
+      id: 'service.judgment.trigger.interval',
+      defaultMessage: '周期',
+    });
+  },
+  get session_end() {
+    return getIntl().formatMessage({
+      id: 'service.judgment.trigger.sessionEnd',
+      defaultMessage: '会话结束',
+    });
+  },
+  get session_timeout() {
+    return getIntl().formatMessage({
+      id: 'service.judgment.trigger.sessionTimeout',
+      defaultMessage: '会话超时',
+    });
+  },
 };
 
 export function judgmentTriggerKindLabel(kind?: string): string {
-  if (!kind) return '未上报';
+  if (!kind) {
+    return getIntl().formatMessage({
+      id: 'service.judgment.trigger.unreported',
+      defaultMessage: '未上报',
+    });
+  }
   return judgmentTriggerLabels[kind] ?? kind;
 }
 
@@ -107,7 +147,15 @@ export function isSynchronousJudgment(
 export function judgmentOriginLabel(
   judgment: Pick<RuntimeJudgment, 'alert_id'>,
 ): '同步兜底' | '告警研判' {
-  return isSynchronousJudgment(judgment) ? '同步兜底' : '告警研判';
+  return isSynchronousJudgment(judgment)
+    ? (getIntl().formatMessage({
+        id: 'service.judgment.origin.syncFallback',
+        defaultMessage: '同步兜底',
+      }) as '同步兜底')
+    : (getIntl().formatMessage({
+        id: 'service.judgment.origin.alertJudgment',
+        defaultMessage: '告警研判',
+      }) as '告警研判');
 }
 
 /** 把完整研判结果裁剪为列表/摘要使用的形状。 */

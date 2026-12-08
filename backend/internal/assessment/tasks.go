@@ -51,8 +51,8 @@ type TaskDisposition struct {
 	CreatedAt *time.Time `json:"created_at"`
 }
 type TaskFilter struct {
-	Query, State, Mode  string
-	Days, Limit, Offset int
+	Query, State, Mode, Risk string
+	Days, Limit, Offset      int
 }
 type TaskPage struct {
 	Items []Task `json:"items"`

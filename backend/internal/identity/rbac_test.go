@@ -83,10 +83,9 @@ func TestGatewayBodyReadPermission(t *testing.T) {
 	}
 }
 
-func TestRBACActionApprovalAuditPermissions(t *testing.T) {
+func TestRBACActionAuditPermissions(t *testing.T) {
 	allNew := []string{
-		PermActionsRead, PermActionsCancel, PermApprovalsRead, PermApprovalsGrant,
-		PermApprovalsRevoke, PermAuditVerify, PermAuditExport,
+		PermActionsRead, PermActionsCancel, PermAuditVerify, PermAuditExport,
 	}
 	cases := []struct {
 		role    string
@@ -101,29 +100,27 @@ func TestRBACActionApprovalAuditPermissions(t *testing.T) {
 			role: RoleSecurityAdmin,
 			allowed: []string{
 				PermActionsIssue, PermActionsRead, PermActionsCancel, PermActionsRecover,
-				PermApprovalsRead, PermApprovalsGrant, PermApprovalsRevoke,
 				PermAuditRead, PermAuditVerify, PermAuditExport,
 			},
 		},
 		{
 			role:    RoleSecurityAnalyst,
-			allowed: []string{PermActionsRead, PermApprovalsRead, PermAuditRead},
+			allowed: []string{PermActionsRead, PermAuditRead},
 			denied: []string{
 				PermActionsIssue, PermActionsCancel, PermActionsRecover,
-				PermApprovalsGrant, PermApprovalsRevoke, PermAuditVerify, PermAuditExport,
+				PermAuditVerify, PermAuditExport,
 			},
 		},
 		{
 			role:    RoleEndpointAdmin,
 			allowed: []string{PermActionsRead, PermAuditRead},
 			denied: []string{
-				PermActionsCancel, PermActionsRecover, PermApprovalsRead,
-				PermApprovalsGrant, PermApprovalsRevoke, PermAuditVerify, PermAuditExport,
+				PermActionsCancel, PermActionsRecover, PermAuditVerify, PermAuditExport,
 			},
 		},
 		{
 			role:   RoleViewer,
-			denied: []string{PermActionsRead, PermApprovalsRead, PermAuditVerify, PermAuditExport},
+			denied: []string{PermActionsRead, PermAuditVerify, PermAuditExport},
 		},
 	}
 
@@ -153,7 +150,7 @@ func TestReferencesReadPermission(t *testing.T) {
 	if !registered {
 		t.Fatalf("%s 未注册到 allPermissions", PermReferencesRead)
 	}
-	// 能编辑研判、委派、授权和审计保留的角色需要引用目录来渲染选择器。
+	// 能编辑研判或审计保留的角色需要引用目录来渲染选择器。
 	for _, role := range []string{RolePlatformAdmin, RoleSecurityAdmin} {
 		if !HasPermission(role, PermReferencesRead) {
 			t.Errorf("角色 %s 应允许 %s", role, PermReferencesRead)

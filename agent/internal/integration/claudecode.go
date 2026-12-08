@@ -9,6 +9,7 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
+	"github.com/UzJu/Axivow/agent/internal/adapter/installfile"
 	ccdiscovery "github.com/UzJu/Axivow/agent/internal/discovery/claudecode"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
@@ -44,6 +45,79 @@ func (*ClaudeCode) Paths(home, axivowStateDir string) InstallPaths {
 	}
 }
 
+// InstallPerUser marks Claude Code as a per-user integration: the machine
+// service must enumerate every real user home instead of only the account that
+// ran the installer.
+func (*ClaudeCode) InstallPerUser() bool { return true }
+
+// PrepareHome creates ~/.claude (and its skills directory) for a user before a
+// root machine service writes settings. Directories that already exist are left
+// untouched; only ones created here are handed to the home owner so the atomic
+// settings write derives the right owner from its parent.
+func (*ClaudeCode) PrepareHome(home string) error {
+	if home == "" {
+		return nil
+	}
+	dir := claudecode.ConfigDir(home)
+	if err := prepareUserDir(dir, home); err != nil {
+		return err
+	}
+	return prepareUserDir(filepath.Join(dir, "skills"), home)
+}
+
+func prepareUserDir(dir, home string) error {
+	if _, err := os.Lstat(dir); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	chownToDirOwner(dir, home)
+	return nil
+}
+
+// Present reports whether this user has Claude Code installed or has already
+// used it. The all-users installer only creates ~/.claude for these users so
+// employees who never use Claude Code do not get an Axivow-owned config tree.
+// A machine-wide CLI (for example Homebrew's /opt/homebrew/bin/claude) counts
+// for every home, because every user can run it; only per-home candidates are
+// resolved from the home argument.
+func (*ClaudeCode) Present(home string) bool {
+	if home == "" {
+		return false
+	}
+	if len(claudecode.InstalledSurfaces(home)) > 0 {
+		return true
+	}
+	if _, err := os.Stat(claudecode.ConfigDir(home)); err == nil {
+		return true
+	}
+	if _, err := os.Stat(claudecode.SettingsPath(home)); err == nil {
+		return true
+	}
+	return false
+}
+
+// NeedsInstall is the read-only repair check used by the all-users pass. It
+// verifies every registered Hook command and the Mods status file; any missing
+// or stale entry falls back to a full, idempotent Install.
+func (*ClaudeCode) NeedsInstall(opts InstallOptions) bool {
+	settingsPath := opts.SettingsPath
+	if settingsPath == "" {
+		settingsPath = claudecode.SettingsPath(opts.Home)
+	}
+	if claudecode.HooksNeedInstall(settingsPath, opts.ExePath, opts.AxivowConfigPath) {
+		return true
+	}
+	if opts.ProductStatePath == "" {
+		return false
+	}
+	if _, err := os.Stat(claudecode.ModsStatusPath(opts.ProductStatePath)); err != nil {
+		return true
+	}
+	return false
+}
+
 // Install installs Settings Hooks first, then attempts the Mods plugin. A Mods
 // failure or an unsupported client version never undoes or blocks the Hook
 // installation: the outcome is recorded in mods-install.json beside the bridge
@@ -61,8 +135,8 @@ func (*ClaudeCode) Install(opts InstallOptions) error {
 	}
 
 	statusPath := claudecode.ModsStatusPath(opts.ProductStatePath)
-	version, versionReason := claudecode.DetectVersion(opts.Home)
-	surface := runtime.DetectSurface()
+	install := claudecode.InstallationSurface(opts.Home)
+	version, versionReason, surface := install.Version, install.VersionReason, install.Surface
 	support := claudecode.ModsSupport(version, surface)
 	status := claudecode.ModsInstallStatus{
 		Product:         "claude-code",
@@ -115,9 +189,16 @@ func (*ClaudeCode) Uninstall(opts UninstallOptions) error {
 		settingsPath = claudecode.SettingsPath(opts.Home)
 	}
 	var errs []error
-	if err := claudecode.Uninstall(settingsPath, opts.ExePath, opts.AxivowConfigPath); err != nil {
-		errs = append(errs, err)
+	// settings.json 不存在时没有可撤销的 Hook；不要为此创建 ~/.claude
+	// （机器服务会以 root 属主建出目录，用户从未安装过该产品）。
+	if _, statErr := os.Stat(settingsPath); statErr == nil {
+		if err := claudecode.Uninstall(settingsPath, opts.ExePath, opts.AxivowConfigPath); err != nil {
+			errs = append(errs, err)
+		}
+	} else if !os.IsNotExist(statErr) {
+		errs = append(errs, statErr)
 	}
+	installfile.RemoveOwnedBackups(settingsPath)
 	if err := claudecode.UninstallMods(filepath.Dir(settingsPath)); err != nil {
 		errs = append(errs, err)
 	}

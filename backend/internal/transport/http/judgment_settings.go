@@ -75,6 +75,7 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 	}
 	item.Events = normalizeJudgmentEvents(item.Events)
 	item.ProfileID = strings.TrimSpace(item.ProfileID)
+	item.SyncProfileID = strings.TrimSpace(item.SyncProfileID)
 	item.SessionMemory.Summary.ProfileID = strings.TrimSpace(item.SessionMemory.Summary.ProfileID)
 	if item.DataPolicy == "" {
 		item.DataPolicy = "redacted_excerpt"
@@ -184,6 +185,8 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 	s.recordAudit(r, "runtime.judgment.settings.save", "runtime_judgment_settings", p.User.OrganizationID, "success", map[string]any{
 		"enabled": saved.Enabled, "async_enabled": saved.AsyncEnabled,
 		"timeout_ms": saved.TimeoutMS, "shadow": saved.Shadow,
+		"profile_id":              saved.ProfileID,
+		"sync_profile_id":         saved.SyncProfileID,
 		"session_memory_enabled":  saved.SessionMemory.Enabled,
 		"summary_enabled":         saved.SessionMemory.Summary.Enabled,
 		"context_profile":         saved.ContextProfile,

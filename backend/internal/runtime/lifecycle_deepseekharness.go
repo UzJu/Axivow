@@ -10,10 +10,10 @@ import (
 // DeepSeek Harness 生命周期事件名。语义来自上游 Session/Agent 事件签名，
 // 见 docs/architecture/deepseek-harness-session-observability.md §3.2。
 const (
-	HarnessAgentCreated   = "agent/created"
-	HarnessAgentDisposed  = "agent/disposed"
-	HarnessAgentStatus    = "agent/status"
-	HarnessSessionCreated = "session/created"
+	HarnessAgentCreated    = "agent/created"
+	HarnessAgentDisposed   = "agent/disposed"
+	HarnessAgentStatus     = "agent/status"
+	HarnessSessionCreated  = "session/created"
 	HarnessSessionDisposed = "session/disposed"
 
 	// harnessRunEndAgentDisposed / harnessRunEndStoreDetached 是 run 结束的
@@ -51,7 +51,7 @@ type HarnessRunProjection struct {
 
 // HarnessSessionProjection 是从已去重事件推导的 Session 摘要。
 type HarnessSessionProjection struct {
-	Status       SessionStatus
+	Status      SessionStatus
 	StartedAt   time.Time
 	EndedAt     *time.Time
 	LastEventAt time.Time

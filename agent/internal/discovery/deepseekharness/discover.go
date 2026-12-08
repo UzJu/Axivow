@@ -92,6 +92,7 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 	installs, reason := discoverInstallations(opts)
 	opts.installs = installs
 	version := ""
+	exe := ""
 	seenInstalls := map[string]bool{}
 	for _, install := range opts.installs {
 		if seenInstalls[install.key] {
@@ -99,15 +100,35 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 		}
 		seenInstalls[install.key] = true
 		assets = append(assets, installAsset(install))
-		if version == "" && install.surface == "cli" {
-			version = install.version
+		if install.surface == "cli" {
+			if exe == "" {
+				exe = install.path
+			}
+			if version == "" {
+				version = install.version
+			}
 		}
 	}
-	if !seenSurface(opts.installs, "cli") {
-		install := newAsset(inventory.AssetAgent, "deepseek-harness-install", "deepseek-harness:install:cli:missing")
+	if !seenSurface(opts.installs, "cli") && strings.TrimSpace(opts.BinaryPath) != "" {
+		install := newAsset(inventory.AssetAgent, scopedScope("deepseek-harness-install", opts.Home), "deepseek-harness:install:cli")
 		install.PermissionState = inventory.PermissionNotFound
 		install.Metadata = map[string]any{"command": "dsh", "surface": "cli", "reason": reason}
 		assets = append(assets, install)
+	}
+
+	// 静态 Skill/指令目录（含工作区 AGENTS.md/CLAUDE.md）不是产品存在的证据：
+	// 工作区里的 CLAUDE.md 属于配置该工作区的任意 Agent 产品。只有解析到 CLI、
+	// 显式配置了 binary_path，或存在 DSH 自己的 home / 项目 .dsh 目录时，才把
+	// 这些候选归属到 deepseek-harness；否则产品视为未安装，不产生任何资产。
+	if !dshPresent(opts, exe) {
+		return inventory.Snapshot{
+			ScanID:       "deepseek-harness-" + now.Format("20060102T150405"),
+			SourceScope:  productID,
+			AgentProduct: productID,
+			Complete:     true,
+			Assets:       []inventory.Asset{},
+			ObservedAt:   now,
+		}
 	}
 
 	profilesDir := filepath.Join(opts.HarnessHome, "profiles")
@@ -237,6 +258,24 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 		Scopes:       scopes,
 		ObservedAt:   now,
 	}
+}
+
+// dshPresent reports whether the endpoint holds DeepSeek Harness-specific
+// evidence. A workspace AGENTS.md/CLAUDE.md is shared convention, not evidence
+// that this product is installed.
+func dshPresent(opts Options, exe string) bool {
+	if exe != "" || strings.TrimSpace(opts.BinaryPath) != "" {
+		return true
+	}
+	if info, err := os.Stat(opts.HarnessHome); err == nil && info.IsDir() {
+		return true
+	}
+	for _, workspace := range opts.Workspaces {
+		if info, err := os.Stat(filepath.Join(workspace, ".dsh")); err == nil && info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 func withDefaults(opts Options) Options {

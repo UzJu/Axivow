@@ -107,6 +107,9 @@ var gatewayTestSchema = []string{
 		id            text NOT NULL,
 		session_id    text NOT NULL DEFAULT '',
 		app_id        text NOT NULL DEFAULT '',
+		key_id        text NOT NULL DEFAULT '',
+		provider      text NOT NULL DEFAULT '',
+		route_id      text NOT NULL DEFAULT '',
 		model         text NOT NULL DEFAULT '',
 		status        text NOT NULL DEFAULT '',
 		started_at    timestamptz NOT NULL,
@@ -124,6 +127,14 @@ var gatewayTestSchema = []string{
 		created_at timestamptz NOT NULL,
 		content    bytea NOT NULL,
 		PRIMARY KEY (trace_id, created_at)
+	)`,
+	`CREATE TABLE gateway_heartbeats (
+		organization_id uuid NOT NULL DEFAULT '` + testOrgA + `',
+		instance_id text NOT NULL,
+		version     text NOT NULL DEFAULT '',
+		started_at  timestamptz NOT NULL,
+		reported_at timestamptz NOT NULL,
+		PRIMARY KEY (organization_id, instance_id)
 	)`,
 	`CREATE TABLE gateway_request_logs (
 		organization_id uuid NOT NULL DEFAULT '` + testOrgA + `',

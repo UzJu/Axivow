@@ -94,7 +94,7 @@ func (t HookTimeouts) normalized() (HookTimeouts, error) {
 type hookHandler struct {
 	Type           string `json:"type"`
 	Command        string `json:"command"`
-	CommandWindows string `json:"commandWindows"`
+	CommandWindows string `json:"commandWindows,omitempty"`
 	Timeout        int    `json:"timeout"`
 }
 
@@ -150,23 +150,7 @@ func InstallHooks(path, exePath, configPath string, opts HookTimeouts) error {
 		if err != nil {
 			return nil, err
 		}
-		changed := false
-		for _, event := range managedEvents {
-			want := desired[event]
-			if eventUpToDate(doc.hooks[event], want) {
-				continue
-			}
-			groups, err := withManagedHandler(doc.hooks[event], want)
-			if err != nil {
-				return nil, err
-			}
-			doc.hooks[event] = groups
-			changed = true
-		}
-		if !changed {
-			return nil, nil
-		}
-		return doc.marshal()
+		return applyDesiredHandlers(doc, desired)
 	}); err != nil {
 		return err
 	}
@@ -174,10 +158,32 @@ func InstallHooks(path, exePath, configPath string, opts HookTimeouts) error {
 	return nil
 }
 
+// applyDesiredHandlers 把 desired 中的每个事件合并进文档，返回新的文件内容；
+// 没有变化时返回 (nil, nil)。用户条目、description 与其他顶层字段保持不变。
+func applyDesiredHandlers(doc *hooksDocument, desired map[string]hookHandler) ([]byte, error) {
+	changed := false
+	for _, event := range managedEvents {
+		want := desired[event]
+		if eventUpToDate(doc.hooks[event], want) {
+			continue
+		}
+		groups, err := withManagedHandler(doc.hooks[event], want)
+		if err != nil {
+			return nil, err
+		}
+		doc.hooks[event] = groups
+		changed = true
+	}
+	if !changed {
+		return nil, nil
+	}
+	return doc.marshal()
+}
+
 // UninstallHooks 只移除命令含 Axivow 标记的 handler；组空删组、事件空删事件，
 // 保留 description、用户条目与其他顶层字段。文件不存在时不做任何事。
 func UninstallHooks(path string) error {
-	if err := installfile.Update(path, func(original []byte) ([]byte, error) {
+	if err := installfile.UpdateIfExists(path, func(original []byte) ([]byte, error) {
 		if len(bytes.TrimSpace(original)) == 0 {
 			return nil, nil
 		}

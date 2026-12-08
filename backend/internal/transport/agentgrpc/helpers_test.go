@@ -88,6 +88,23 @@ func (f *fakeActionStore) UpdateActionStatus(_ context.Context, _, actionID stri
 	return a, nil
 }
 
+func (f *fakeActionStore) RecordActionEvidence(_ context.Context, _, actionID string, evidence map[string]any) (runtime.Action, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a, ok := f.actions[actionID]
+	if !ok {
+		return runtime.Action{}, runtime.ErrNotFound
+	}
+	if a.ResultEvidence == nil {
+		a.ResultEvidence = map[string]any{}
+	}
+	for k, v := range evidence {
+		a.ResultEvidence[k] = v
+	}
+	f.actions[actionID] = a
+	return a, nil
+}
+
 // TransitionAction mirrors the real store's whitelist semantics for tests that
 // exercise the state machine through the fake.
 func (f *fakeActionStore) TransitionAction(_ context.Context, _, actionID string, from, to runtime.ActionStatus, actorType, actorID, reason string, evidence map[string]any) (runtime.Action, error) {

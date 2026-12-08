@@ -33,7 +33,7 @@ func kiloToolTamperReason(e adapter.RuntimeEvent) string {
 	path := resolveEventPath(firstStringField(input, "file_path", "filePath", "path"), roots)
 	switch tool {
 	case "bash":
-		return kiloShellTamperReason(stringField(input, "command"))
+		return kiloShellTamperReason(stringField(input, "command"), roots)
 	case "write", "edit", "patch":
 		if path != "" && isKiloPluginPath(path) {
 			return "attempted to modify the Axivow Kilo Code plugin"
@@ -51,51 +51,25 @@ func kiloToolTamperReason(e adapter.RuntimeEvent) string {
 
 // kiloShellTamperReason 只阻断删除/覆盖 Axivow 自有插件或服务，不干涉用户
 // 插件与 Kilo 自身配置。
-func kiloShellTamperReason(command string) string {
-	original := strings.TrimSpace(command)
-	lower := strings.ToLower(original)
-	if lower == "" {
+func kiloShellTamperReason(command string, roots []string) string {
+	if strings.TrimSpace(command) == "" {
 		return ""
 	}
-	if reason := axivowTamperReason(lower); reason != "" {
+	if reason := axivowTamperReason(command, firstRoot(roots)); reason != "" {
 		return reason
 	}
-	if !codexDestructiveRE.MatchString(lower) && !hasRedirectToKiloPlugin(original) {
-		return ""
-	}
-	if strings.Contains(lower, "axivow.js") &&
-		(strings.Contains(lower, "kilo") || strings.Contains(lower, "/plugin/") || strings.Contains(lower, `\plugin\`)) {
-		return "attempted to modify or remove the Axivow Kilo Code plugin"
-	}
-	for _, token := range shellPathTokens(original) {
-		path := resolveEventPath(token, nil)
-		if path == "" {
+	for _, target := range shellDestructiveTargets(command, firstRoot(roots)) {
+		if target.glob || target.path == "" {
 			continue
 		}
-		if isKiloPluginPath(path) {
+		if isKiloPluginPath(target.path) {
 			return "attempted to modify or remove the Axivow Kilo Code plugin"
 		}
-		if isKiloConfigDir(path) && kiloPluginInstalled() {
+		if isKiloConfigDir(target.path) && kiloPluginInstalled() {
 			return "attempted to delete Kilo configuration containing the Axivow plugin"
 		}
 	}
 	return ""
-}
-
-func hasRedirectToKiloPlugin(lower string) bool {
-	for _, match := range codexRedirectRE.FindAllStringSubmatch(lower, -1) {
-		if len(match) < 2 {
-			continue
-		}
-		target := strings.Trim(strings.TrimSpace(match[1]), `"'`)
-		if target == "" || target == "/dev/null" {
-			continue
-		}
-		if isKiloPluginPath(resolveEventPath(target, nil)) {
-			return true
-		}
-	}
-	return false
 }
 
 // isKiloPluginPath 识别 Axivow 自有插件：默认全局路径，或任意 plugin/plugins

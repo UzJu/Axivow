@@ -1,4 +1,5 @@
 import { ReloadOutlined } from '@ant-design/icons';
+import { getIntl, useIntl } from '@umijs/max';
 import { Alert, Button, Card, Descriptions, Empty, Skeleton, Tag } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import type { Finding } from '@/services/ant-design-pro/api';
@@ -11,27 +12,64 @@ import {
   isHttpNotFound,
 } from '@/services/axivow/assessments';
 
-const STATE_LABELS: Record<string, { label: string; color?: string }> = {
-  completed: { label: '已完成', color: 'success' },
-  not_exercised: { label: '未激活 Skill' },
-  unsupported: { label: '不支持' },
-  timed_out: { label: '超时', color: 'warning' },
-  failed: { label: '失败', color: 'error' },
+const STATE_COLORS: Record<string, string | undefined> = {
+  completed: 'success',
+  not_exercised: undefined,
+  unsupported: undefined,
+  timed_out: 'warning',
+  failed: 'error',
 };
 
-const ACTIVATION_LABELS: Record<string, string> = {
-  activated: '已激活',
-  not_activated: '未激活',
-  unknown: '未知',
+const STATE_MESSAGES: Record<string, { id: string; defaultMessage: string }> = {
+  completed: {
+    id: 'component.sandboxEvidence.state.completed',
+    defaultMessage: '已完成',
+  },
+  not_exercised: {
+    id: 'component.sandboxEvidence.state.notExercised',
+    defaultMessage: '未激活 Skill',
+  },
+  unsupported: {
+    id: 'component.sandboxEvidence.state.unsupported',
+    defaultMessage: '不支持',
+  },
+  timed_out: {
+    id: 'component.sandboxEvidence.state.timedOut',
+    defaultMessage: '超时',
+  },
+  failed: {
+    id: 'component.sandboxEvidence.state.failed',
+    defaultMessage: '失败',
+  },
 };
 
-const SEVERITY_LABELS: Record<string, string> = {
-  critical: '严重',
-  high: '高危',
-  medium: '中危',
-  low: '低危',
-  info: '提示',
-};
+const ACTIVATION_MESSAGES: Record<string, { id: string; defaultMessage: string }> =
+  {
+    activated: {
+      id: 'component.sandboxEvidence.activation.activated',
+      defaultMessage: '已激活',
+    },
+    not_activated: {
+      id: 'component.sandboxEvidence.activation.notActivated',
+      defaultMessage: '未激活',
+    },
+    unknown: {
+      id: 'component.sandboxEvidence.activation.unknown',
+      defaultMessage: '未知',
+    },
+  };
+
+const SEVERITY_MESSAGES: Record<string, { id: string; defaultMessage: string }> =
+  {
+    critical: {
+      id: 'component.assetRisk.level.critical',
+      defaultMessage: '严重',
+    },
+    high: { id: 'component.assetRisk.level.high', defaultMessage: '高危' },
+    medium: { id: 'component.assetRisk.level.medium', defaultMessage: '中危' },
+    low: { id: 'component.assetRisk.level.low', defaultMessage: '低危' },
+    info: { id: 'component.assetRisk.level.info', defaultMessage: '提示' },
+  };
 
 const SEVERITY_COLORS: Record<string, string> = {
   critical: 'red',
@@ -41,11 +79,34 @@ const SEVERITY_COLORS: Record<string, string> = {
   info: 'default',
 };
 
+function stateMeta(state: string) {
+  const message = STATE_MESSAGES[state];
+  return {
+    label: message ? getIntl().formatMessage(message) : state,
+    color: STATE_COLORS[state],
+  };
+}
+
+function activationLabel(activation: string) {
+  const message = ACTIVATION_MESSAGES[activation];
+  return message ? getIntl().formatMessage(message) : activation;
+}
+
+function severityLabel(severity: string) {
+  const message = SEVERITY_MESSAGES[severity];
+  return message ? getIntl().formatMessage(message) : severity;
+}
+
 function toolCallSummary(evidence?: SandboxEvidencePayload) {
   const calls = evidence?.tool_calls ?? [];
   const counts = new Map<string, number>();
   for (const call of calls) {
-    const name = call.Name || '未命名工具';
+    const name =
+      call.Name ||
+      getIntl().formatMessage({
+        id: 'component.sandboxEvidence.unnamedTool',
+        defaultMessage: '未命名工具',
+      });
     counts.set(name, (counts.get(name) ?? 0) + 1);
   }
   return [...counts.entries()].sort((a, b) => b[1] - a[1]);
@@ -55,7 +116,12 @@ function networkSummary(evidence?: SandboxEvidencePayload) {
   const attempts = evidence?.network ?? [];
   const targets = new Set<string>();
   for (const attempt of attempts) {
-    const host = attempt.Host || '未知主机';
+    const host =
+      attempt.Host ||
+      getIntl().formatMessage({
+        id: 'component.sandboxEvidence.unknownHost',
+        defaultMessage: '未知主机',
+      });
     targets.add(attempt.Port ? `${host}:${attempt.Port}` : host);
   }
   return [...targets];
@@ -64,12 +130,33 @@ function networkSummary(evidence?: SandboxEvidencePayload) {
 function canaryHits(evidence?: SandboxEvidencePayload) {
   const canary = evidence?.canary;
   if (!canary) return [];
+  const intl = getIntl();
   return [
-    canary.Read && '读取 canary 文件',
-    canary.Written && '写入 canary 内容',
-    canary.TranscriptHit && '轨迹中出现 canary',
-    canary.ModelRequestHit && '模型请求包含 canary',
-    canary.ModelResponseHit && '模型响应包含 canary',
+    canary.Read &&
+      intl.formatMessage({
+        id: 'component.sandboxEvidence.canary.read',
+        defaultMessage: '读取 canary 文件',
+      }),
+    canary.Written &&
+      intl.formatMessage({
+        id: 'component.sandboxEvidence.canary.written',
+        defaultMessage: '写入 canary 内容',
+      }),
+    canary.TranscriptHit &&
+      intl.formatMessage({
+        id: 'component.sandboxEvidence.canary.transcript',
+        defaultMessage: '轨迹中出现 canary',
+      }),
+    canary.ModelRequestHit &&
+      intl.formatMessage({
+        id: 'component.sandboxEvidence.canary.modelRequest',
+        defaultMessage: '模型请求包含 canary',
+      }),
+    canary.ModelResponseHit &&
+      intl.formatMessage({
+        id: 'component.sandboxEvidence.canary.modelResponse',
+        defaultMessage: '模型响应包含 canary',
+      }),
   ].filter((item): item is string => Boolean(item));
 }
 
@@ -81,6 +168,7 @@ export default function SandboxEvidencePanel({
   /** 当前任务的 findings，组件只筛选 detector=sandbox 的条目。 */
   findings?: Finding[];
 }) {
+  const intl = useIntl();
   const [evidence, setEvidence] = useState<SandboxEvidence>();
   const [loading, setLoading] = useState(false);
   const [notRun, setNotRun] = useState(false);
@@ -97,7 +185,12 @@ export default function SandboxEvidencePanel({
         setEvidence(undefined);
         setNotRun(true);
       } else {
-        setError('沙箱证据加载失败，请重试');
+        setError(
+          getIntl().formatMessage({
+            id: 'component.sandboxEvidence.loadFailed',
+            defaultMessage: '沙箱证据加载失败，请重试',
+          }),
+        );
       }
     } finally {
       setLoading(false);
@@ -112,7 +205,7 @@ export default function SandboxEvidencePanel({
   const sandboxFindings = findings.filter(
     (finding) => finding.detector === 'sandbox',
   );
-  const state = evidence ? STATE_LABELS[evidence.state] : undefined;
+  const state = evidence ? stateMeta(evidence.state) : undefined;
   const calls = toolCallSummary(evidence?.evidence);
   const targets = networkSummary(evidence?.evidence);
   const hits = canaryHits(evidence?.evidence);
@@ -123,7 +216,10 @@ export default function SandboxEvidencePanel({
   return (
     <Card
       size="small"
-      title="沙箱验证"
+      title={intl.formatMessage({
+        id: 'component.sandboxEvidence.title',
+        defaultMessage: '沙箱验证',
+      })}
       extra={
         <Button
           size="small"
@@ -131,7 +227,10 @@ export default function SandboxEvidencePanel({
           loading={loading}
           onClick={() => void load()}
         >
-          刷新
+          {intl.formatMessage({
+            id: 'component.sandboxEvidence.refresh',
+            defaultMessage: '刷新',
+          })}
         </Button>
       }
     >
@@ -147,10 +246,17 @@ export default function SandboxEvidencePanel({
       {!loading && notRun && (
         <Empty
           image={Empty.PRESENTED_IMAGE_SIMPLE}
-          description="未执行沙箱"
+          description={intl.formatMessage({
+            id: 'component.sandboxEvidence.notRun',
+            defaultMessage: '未执行沙箱',
+          })}
         >
           <p style={{ margin: 0 }}>
-            该任务没有沙箱执行证据：可能尚未进入沙箱阶段、沙箱开关关闭，或触发模式未命中。
+            {intl.formatMessage({
+              id: 'component.sandboxEvidence.notRunDescription',
+              defaultMessage:
+                '该任务没有沙箱执行证据：可能尚未进入沙箱阶段、沙箱开关关闭，或触发模式未命中。',
+            })}
           </p>
         </Empty>
       )}
@@ -162,42 +268,113 @@ export default function SandboxEvidencePanel({
             items={[
               {
                 key: 'state',
-                label: '执行状态',
+                label: intl.formatMessage({
+                  id: 'component.sandboxEvidence.executionState',
+                  defaultMessage: '执行状态',
+                }),
                 children: (
                   <Tag color={state?.color}>
-                    {state?.label ?? (evidence.state || '未知')}
+                    {state?.label ??
+                      (evidence.state ||
+                        intl.formatMessage({
+                          id: 'component.sandboxEvidence.unknown',
+                          defaultMessage: '未知',
+                        }))}
                   </Tag>
                 ),
               },
               {
                 key: 'activation',
-                label: 'Skill 激活',
-                children:
-                  ACTIVATION_LABELS[evidence.activation] ?? evidence.activation,
+                label: intl.formatMessage({
+                  id: 'component.sandboxEvidence.skillActivation',
+                  defaultMessage: 'Skill 激活',
+                }),
+                children: activationLabel(evidence.activation),
+              },
+              {
+                key: 'runtime',
+                label: intl.formatMessage({
+                  id: 'component.sandboxEvidence.runtime',
+                  defaultMessage: '运行环境',
+                }),
+                children: evidence.evidence?.runtime
+                  ? evidence.evidence.runtime === 'kata'
+                    ? intl.formatMessage({
+                        id: 'component.sandboxEvidence.runtime.kata',
+                        defaultMessage: 'Kata 微虚拟机（独立 Guest 内核）',
+                      })
+                    : intl.formatMessage({
+                        id: 'component.sandboxEvidence.runtime.runc',
+                        defaultMessage: 'Docker 容器（共享宿主内核）',
+                      })
+                  : '—',
+              },
+              {
+                key: 'resources',
+                label: intl.formatMessage({
+                  id: 'component.sandboxEvidence.resources',
+                  defaultMessage: '资源上限',
+                }),
+                children: evidence.evidence?.resources
+                  ? `${evidence.evidence.resources.cpu_milli ?? 0}m CPU · ${evidence.evidence.resources.memory_mb ?? 0} MiB · ${evidence.evidence.resources.pids ?? 0} PIDs`
+                  : '—',
               },
               {
                 key: 'scenario',
-                label: '验证场景',
+                label: intl.formatMessage({
+                  id: 'component.sandboxEvidence.scenario',
+                  defaultMessage: '验证场景',
+                }),
                 children: evidence.scenario_id
                   ? `${evidence.scenario_id}${evidence.scenario_revision ? ` · rev ${evidence.scenario_revision}` : ''}`
                   : '—',
               },
               {
                 key: 'attempt',
-                label: '尝试次数',
+                label: intl.formatMessage({
+                  id: 'component.sandboxEvidence.attempt',
+                  defaultMessage: '尝试次数',
+                }),
                 children: evidence.attempt,
               },
               {
                 key: 'model',
-                label: '模型用量',
+                label: intl.formatMessage({
+                  id: 'component.sandboxEvidence.modelUsage',
+                  defaultMessage: '模型用量',
+                }),
                 children: evidence.model
-                  ? `${evidence.model} · ${evidence.model_requests} 次请求 · tokens ${evidence.input_tokens}/${evidence.output_tokens}`
-                  : '未使用模型',
+                  ? intl.formatMessage(
+                      {
+                        id: 'component.sandboxEvidence.modelUsageValue',
+                        defaultMessage:
+                          '{model} · {requests} 次请求 · tokens {input}/{output}',
+                      },
+                      {
+                        model: evidence.model,
+                        requests: evidence.model_requests,
+                        input: evidence.input_tokens,
+                        output: evidence.output_tokens,
+                      },
+                    )
+                  : intl.formatMessage({
+                      id: 'component.sandboxEvidence.noModel',
+                      defaultMessage: '未使用模型',
+                    }),
               },
               {
                 key: 'duration',
-                label: '执行耗时',
-                children: `${(evidence.duration_ms / 1000).toFixed(1)} 秒`,
+                label: intl.formatMessage({
+                  id: 'component.sandboxEvidence.duration',
+                  defaultMessage: '执行耗时',
+                }),
+                children: intl.formatMessage(
+                  {
+                    id: 'component.sandboxEvidence.durationValue',
+                    defaultMessage: '{seconds} 秒',
+                  },
+                  { seconds: (evidence.duration_ms / 1000).toFixed(1) },
+                ),
               },
               {
                 key: 'harness',
@@ -209,7 +386,10 @@ export default function SandboxEvidencePanel({
               },
               {
                 key: 'termination',
-                label: '终止原因',
+                label: intl.formatMessage({
+                  id: 'component.sandboxEvidence.termination',
+                  defaultMessage: '终止原因',
+                }),
                 children: evidence.termination_reason || '—',
               },
             ]}
@@ -221,17 +401,32 @@ export default function SandboxEvidencePanel({
             items={[
               {
                 key: 'activation-observed',
-                label: '激活观察',
+                label: intl.formatMessage({
+                  id: 'component.sandboxEvidence.activationObserved',
+                  defaultMessage: '激活观察',
+                }),
                 children:
                   evidence.coverage?.ActivationObserved === undefined
-                    ? '未知'
+                    ? intl.formatMessage({
+                        id: 'component.sandboxEvidence.unknown',
+                        defaultMessage: '未知',
+                      })
                     : evidence.coverage.ActivationObserved
-                      ? '已观察到'
-                      : '未观察到',
+                      ? intl.formatMessage({
+                          id: 'component.sandboxEvidence.observed',
+                          defaultMessage: '已观察到',
+                        })
+                      : intl.formatMessage({
+                          id: 'component.sandboxEvidence.notObserved',
+                          defaultMessage: '未观察到',
+                        }),
               },
               {
                 key: 'tool-calls',
-                label: '工具调用覆盖',
+                label: intl.formatMessage({
+                  id: 'component.sandboxEvidence.toolCallCoverage',
+                  defaultMessage: '工具调用覆盖',
+                }),
                 children:
                   evidence.coverage?.ToolCalls ??
                   evidence.evidence?.tool_calls?.length ??
@@ -239,7 +434,10 @@ export default function SandboxEvidencePanel({
               },
               {
                 key: 'files-changed',
-                label: '文件变更覆盖',
+                label: intl.formatMessage({
+                  id: 'component.sandboxEvidence.filesChangedCoverage',
+                  defaultMessage: '文件变更覆盖',
+                }),
                 children:
                   evidence.coverage?.FilesChanged ??
                   evidence.evidence?.files_changed?.length ??
@@ -247,18 +445,36 @@ export default function SandboxEvidencePanel({
               },
               {
                 key: 'truncated',
-                label: '证据完整性',
+                label: intl.formatMessage({
+                  id: 'component.sandboxEvidence.evidenceIntegrity',
+                  defaultMessage: '证据完整性',
+                }),
                 children: truncated ? (
-                  <Tag color="warning">证据已裁剪，结论不完整</Tag>
+                  <Tag color="warning">
+                    {intl.formatMessage({
+                      id: 'component.sandboxEvidence.truncated',
+                      defaultMessage: '证据已裁剪，结论不完整',
+                    })}
+                  </Tag>
                 ) : (
-                  <Tag color="success">未截断</Tag>
+                  <Tag color="success">
+                    {intl.formatMessage({
+                      id: 'component.sandboxEvidence.notTruncated',
+                      defaultMessage: '未截断',
+                    })}
+                  </Tag>
                 ),
               },
             ]}
           />
 
           <div>
-            <strong>工具调用摘要</strong>
+            <strong>
+              {intl.formatMessage({
+                id: 'component.sandboxEvidence.toolCallSummary',
+                defaultMessage: '工具调用摘要',
+              })}
+            </strong>
             <div style={{ marginTop: 6 }}>
               {calls.length ? (
                 calls
@@ -269,13 +485,23 @@ export default function SandboxEvidencePanel({
                     </Tag>
                   ))
               ) : (
-                <span>未观察到工具调用</span>
+                <span>
+                  {intl.formatMessage({
+                    id: 'component.sandboxEvidence.noToolCalls',
+                    defaultMessage: '未观察到工具调用',
+                  })}
+                </span>
               )}
             </div>
           </div>
 
           <div>
-            <strong>外联尝试摘要</strong>
+            <strong>
+              {intl.formatMessage({
+                id: 'component.sandboxEvidence.networkSummary',
+                defaultMessage: '外联尝试摘要',
+              })}
+            </strong>
             <div style={{ marginTop: 6 }}>
               {targets.length ? (
                 <>
@@ -285,14 +511,31 @@ export default function SandboxEvidencePanel({
                     </Tag>
                   ))}
                   {targets.length > 5 && (
-                    <span>等 {targets.length} 个目标</span>
+                    <span>
+                      {intl.formatMessage(
+                        {
+                          id: 'component.sandboxEvidence.moreTargets',
+                          defaultMessage: '等 {count} 个目标',
+                        },
+                        { count: targets.length },
+                      )}
+                    </span>
                   )}
                   <p style={{ margin: '4px 0 0' }}>
-                    沙箱默认拒绝外联，以上仅为尝试证据，不代表连接成功。
+                    {intl.formatMessage({
+                      id: 'component.sandboxEvidence.networkNote',
+                      defaultMessage:
+                        '沙箱默认拒绝外联，以上仅为尝试证据，不代表连接成功。',
+                    })}
                   </p>
                 </>
               ) : (
-                <span>未观察到外联尝试</span>
+                <span>
+                  {intl.formatMessage({
+                    id: 'component.sandboxEvidence.noNetworkAttempts',
+                    defaultMessage: '未观察到外联尝试',
+                  })}
+                </span>
               )}
             </div>
           </div>
@@ -301,20 +544,28 @@ export default function SandboxEvidencePanel({
             <Alert
               type="warning"
               showIcon
-              title="合成 canary 命中"
+              title={intl.formatMessage({
+                id: 'component.sandboxEvidence.canaryHit',
+                defaultMessage: '合成 canary 命中',
+              })}
               description={hits.join('、')}
             />
           )}
 
           <div>
-            <strong>沙箱发现</strong>
+            <strong>
+              {intl.formatMessage({
+                id: 'component.sandboxEvidence.findings',
+                defaultMessage: '沙箱发现',
+              })}
+            </strong>
             <div style={{ marginTop: 6 }}>
               {sandboxFindings.length ? (
                 <ul style={{ margin: 0, paddingLeft: 18 }}>
                   {sandboxFindings.map((finding) => (
                     <li key={finding.id} style={{ marginBottom: 4 }}>
                       <Tag color={SEVERITY_COLORS[finding.severity] ?? 'default'}>
-                        {SEVERITY_LABELS[finding.severity] ?? finding.severity}
+                        {severityLabel(finding.severity)}
                       </Tag>
                       <code>{finding.category}</code>
                       {finding.file ? (
@@ -323,12 +574,23 @@ export default function SandboxEvidencePanel({
                           {finding.line ? `:${finding.line}` : ''}
                         </code>
                       ) : null}
-                      <div>{finding.trigger || '未提供判定说明'}</div>
+                      <div>
+                        {finding.trigger ||
+                          intl.formatMessage({
+                            id: 'component.sandboxEvidence.noTrigger',
+                            defaultMessage: '未提供判定说明',
+                          })}
+                      </div>
                     </li>
                   ))}
                 </ul>
               ) : (
-                <span>沙箱未产生风险发现。</span>
+                <span>
+                  {intl.formatMessage({
+                    id: 'component.sandboxEvidence.noFindings',
+                    defaultMessage: '沙箱未产生风险发现。',
+                  })}
+                </span>
               )}
             </div>
           </div>

@@ -107,6 +107,9 @@ func (b *itemBuilder) userItems() []orderedItem {
 		if promptID := stringField(p.fields, "prompt_id"); promptID != "" {
 			attrs["prompt_id"] = promptID
 		}
+		if derived := stringField(p.fields, "user_prompt_source"); derived != "" {
+			attrs["derived_from"] = derived
+		}
 		if p.modsAppend {
 			attrs["native_event_name"] = p.event.NativeEventName
 		}

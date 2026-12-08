@@ -50,7 +50,7 @@ func (s *server) handleAssetRiskSummary(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	p, _ := principalFrom(r.Context())
-	authorized, unauthorized := filterAuthorizedRiskSources(p.User.Role, requested)
+	authorized, unauthorized := filterAuthorizedRiskSources(p, requested)
 
 	items, err := store.ListAssetRiskSummaries(r.Context(), p.User.OrganizationID, assetIDs)
 	if err != nil {
@@ -202,16 +202,16 @@ func parseRiskSourceList(raw string, present bool) ([]inventory.RiskSource, erro
 
 // filterAuthorizedRiskSources splits the requested sources by permission.
 // mcp_config only needs assets:read, which the route already enforced.
-func filterAuthorizedRiskSources(role string, requested []inventory.RiskSource) ([]inventory.RiskSource, []inventory.RiskSource) {
+func filterAuthorizedRiskSources(p principal, requested []inventory.RiskSource) ([]inventory.RiskSource, []inventory.RiskSource) {
 	authorized := make([]inventory.RiskSource, 0, len(requested))
 	unauthorized := make([]inventory.RiskSource, 0)
 	for _, source := range requested {
 		allowed := true
 		switch source {
 		case inventory.RiskSourceSkillFindings:
-			allowed = identity.HasPermission(role, identity.PermFindingsRead)
+			allowed = p.hasPermission(identity.PermFindingsRead)
 		case inventory.RiskSourceRuntimeAlerts, inventory.RiskSourceSensitive:
-			allowed = identity.HasPermission(role, identity.PermRuntimeRead)
+			allowed = p.hasPermission(identity.PermRuntimeRead)
 		}
 		if allowed {
 			authorized = append(authorized, source)

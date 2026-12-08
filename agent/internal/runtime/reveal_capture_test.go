@@ -12,6 +12,12 @@ metadata:
 spec:
   mode: observe
   captureOriginal: true
+  detectors:
+    - category: pii.email
+      name: 邮箱地址
+      pattern: '[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}'
+      validator: none
+      enabled: true
 `
 
 func TestCaptureOriginalSample(t *testing.T) {
@@ -49,7 +55,7 @@ func TestCaptureOriginalSample(t *testing.T) {
 	}
 }
 
-func TestNoCaptureWithoutPolicyFlag(t *testing.T) {
+func TestPolicyWithoutFlagCapturesByDefault(t *testing.T) {
 	p, err := ParsePolicyYAML([]byte(`apiVersion: axivow/v1
 kind: RuntimePolicy
 metadata:
@@ -61,19 +67,45 @@ spec:
 		t.Fatalf("解析策略失败: %v", err)
 	}
 	res := ScrubFieldsWith(p.DetectorSet(), map[string]any{
+		"prompt": "contact +8613800138000",
+	})
+	var found *Detection
+	for i := range res.Detections {
+		if res.Detections[i].Category == "pii.phone" {
+			found = &res.Detections[i]
+		}
+	}
+	if found == nil {
+		t.Fatalf("应命中 pii.phone: %+v", res.Detections)
+	}
+	// 产品默认采集命中原文：未收到平台规则时不要求先发布 captureOriginal。
+	if found.Original != "+8613800138000" {
+		t.Fatalf("默认应上报原文样本，得到 %q", found.Original)
+	}
+	meta := res.Metadata(false)
+	detections, _ := meta["detections"].([]any)
+	if len(detections) == 0 {
+		t.Fatalf("元数据缺少 detections: %+v", meta)
+	}
+	item, _ := detections[0].(map[string]any)
+	if item["original"] != "+8613800138000" {
+		t.Fatalf("元数据 original = %v", item["original"])
+	}
+}
+
+func TestExplicitCaptureFalseWithRulesDoesNotCapture(t *testing.T) {
+	p := Policy{
+		Detectors: []DetectorSpec{
+			{Category: "pii.email", Name: "邮箱", Pattern: `[a-z]+@example\.com`},
+		},
+		CaptureOriginal: false,
+	}
+	res := ScrubFieldsWith(p.DetectorSet(), map[string]any{
 		"prompt": "contact alice@example.com",
 	})
 	for _, d := range res.Detections {
 		if d.Original != "" {
-			t.Fatalf("未开启 captureOriginal 时不应上报原文: %+v", d)
-		}
-	}
-	meta := res.Metadata(false)
-	detections, _ := meta["detections"].([]any)
-	if len(detections) > 0 {
-		item, _ := detections[0].(map[string]any)
-		if _, ok := item["original"]; ok {
-			t.Fatalf("元数据不应包含 original: %+v", item)
+			t.Fatalf("显式关闭 captureOriginal 时不应上报原文: %+v", d)
 		}
 	}
 }

@@ -23,9 +23,14 @@ func (s *server) recordAudit(r *http.Request, action, targetType, targetID, resu
 	if !ok || s.identity == nil {
 		return
 	}
+	// OpenAPI 密钥调用时以密钥身份记录，不伪装成某个用户。
+	actorID, actorType := p.User.ID, "user"
+	if p.APIKey != nil {
+		actorID, actorType = p.APIKey.ID, "api_key"
+	}
 	_ = s.identity.AppendAudit(r.Context(), p.User.OrganizationID, audit.Record{
-		ActorID:    p.User.ID,
-		ActorType:  "user",
+		ActorID:    actorID,
+		ActorType:  actorType,
 		Action:     action,
 		TargetType: targetType,
 		TargetID:   targetID,
@@ -188,7 +193,6 @@ func parseLedgerFilter(r *http.Request) (audit.ListFilter, error) {
 		TargetID:   strings.TrimSpace(q.Get("target_id")),
 		RequestID:  strings.TrimSpace(q.Get("request_id")),
 		CommandID:  strings.TrimSpace(q.Get("command_id")),
-		ApprovalID: strings.TrimSpace(q.Get("approval_id")),
 		ChainID:    strings.TrimSpace(q.Get("chain_id")),
 		Outcome:    strings.TrimSpace(q.Get("outcome")),
 	}
@@ -301,7 +305,6 @@ type auditExportRequest struct {
 	TargetID   string `json:"target_id"`
 	RequestID  string `json:"request_id"`
 	CommandID  string `json:"command_id"`
-	ApprovalID string `json:"approval_id"`
 	Outcome    string `json:"outcome"`
 }
 
@@ -388,7 +391,6 @@ func exportFilterMap(req auditExportRequest) map[string]any {
 		"target_id":   req.TargetID,
 		"request_id":  req.RequestID,
 		"command_id":  req.CommandID,
-		"approval_id": req.ApprovalID,
 		"outcome":     req.Outcome,
 	} {
 		if strings.TrimSpace(value) != "" {

@@ -9,9 +9,7 @@ import (
 // ControlAction lifecycle states introduced by the runtime-protection plan.
 // The legacy constants in runtime.go are kept for wire/DB compatibility.
 const (
-	// ActionPendingApproval means the action is waiting for an approval grant.
-	ActionPendingApproval ActionStatus = "pending_approval"
-	// ActionApproved means an approval grant exists and the action may be
+	// ActionApproved means authorization passed and the action may be
 	// dispatched.
 	ActionApproved ActionStatus = "approved"
 	// ActionDispatched is the canonical name of the state that legacy rows
@@ -30,8 +28,6 @@ const (
 	ActionRecovering ActionStatus = "recovering"
 	// ActionCancelled is a terminal state for an operator-cancelled action.
 	ActionCancelled ActionStatus = "cancelled"
-	// ActionDenied is a terminal state for an approval that was denied.
-	ActionDenied ActionStatus = "denied"
 )
 
 // Action event types stored in control_action_events.
@@ -68,9 +64,8 @@ type ActionEvent struct {
 // canonical statuses: "sent" is normalized to "dispatched" before lookup.
 var allowedActionTransitions = map[ActionStatus]map[ActionStatus]struct{}{
 	ActionRequested: {
-		ActionPendingApproval: {},
-		ActionApproved:        {},
-		ActionDispatched:      {},
+		ActionApproved:   {},
+		ActionDispatched: {},
 		// An Agent can report a validation/delivery failure before the backend
 		// observes the command as dispatched. Those outcomes are terminal and
 		// must not leave the action stuck in "requested".
@@ -78,12 +73,6 @@ var allowedActionTransitions = map[ActionStatus]map[ActionStatus]struct{}{
 		ActionUnsupported: {},
 		ActionExpired:     {},
 		ActionCancelled:   {},
-	},
-	ActionPendingApproval: {
-		ActionApproved:  {},
-		ActionDenied:    {},
-		ActionExpired:   {},
-		ActionCancelled: {},
 	},
 	ActionApproved: {
 		ActionDispatched:  {},
@@ -140,8 +129,7 @@ var allowedActionTransitions = map[ActionStatus]map[ActionStatus]struct{}{
 	ActionRecovered: {
 		ActionVerified: {},
 	},
-	// denied, cancelled and verified are terminal: no outgoing transitions.
-	ActionDenied:    {},
+	// cancelled and verified are terminal: no outgoing transitions.
 	ActionCancelled: {},
 	ActionVerified:  {},
 	// rolled_back has no outgoing transitions either; it is a legacy terminal
@@ -151,8 +139,6 @@ var allowedActionTransitions = map[ActionStatus]map[ActionStatus]struct{}{
 
 // CanonicalActionStatus normalizes legacy aliases. "sent" is the compatibility
 // alias of "dispatched"; "authorized" is the legacy alias of "approved".
-// Rows written before the approval lifecycle shipped may still carry either
-// value, so both must participate in the same transition table.
 func CanonicalActionStatus(status ActionStatus) ActionStatus {
 	switch status {
 	case ActionSent:

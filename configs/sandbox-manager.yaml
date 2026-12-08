@@ -1,0 +1,28 @@
+# Sandbox Manager：sandbox schema 的唯一写者。只接受 mTLS 内部请求，不执行容器。
+listen: "0.0.0.0:9445"
+cert_file: "secrets/sandbox-manager.pem"
+key_file: "secrets/sandbox-manager-key.pem"
+client_ca_file: "secrets/sandbox-ca.pem"
+
+database:
+  host: "127.0.0.1"
+  port: 5432
+  name: "axivow"
+  user: "axivow"
+  password_file: "secrets/postgres-password"
+  ssl_mode: "require"
+
+# 评估 Harness 可能运行数分钟；该超时必须覆盖单次沙箱任务预算。
+worker_client_timeout_seconds: 480
+
+scheduling:
+  max_sandboxes_per_org: 200
+  max_persistent_per_org: 20
+  max_persistent_workspace_mb_per_org: 51200
+  session_idle_timeout_seconds: 3600
+  reconcile_interval_seconds: 15
+
+retention:
+  execution_days: 30
+  network_days: 30
+  lifecycle_days: 90

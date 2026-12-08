@@ -54,6 +54,9 @@ func TestPolicyPublishAndRollback(t *testing.T) {
 	if rev.Revision != 1 {
 		t.Fatalf("revision = %d，期望 1", rev.Revision)
 	}
+	if _, ok, err := store.PublishedRevision(ctx, orgID, pol.ID); err != nil || ok {
+		t.Fatalf("未发布时 PublishedRevision = ok %v, err %v", ok, err)
+	}
 
 	published, err := store.PublishRevision(ctx, orgID, pol.ID, 1, policy.ModeObserve)
 	if err != nil {
@@ -61,6 +64,10 @@ func TestPolicyPublishAndRollback(t *testing.T) {
 	}
 	if published.Status != policy.StatusObservePublished || published.Mode != policy.ModeObserve {
 		t.Fatalf("发布后状态 = %q / 模式 = %q", published.Status, published.Mode)
+	}
+	publishedRevision, ok, err := store.PublishedRevision(ctx, orgID, pol.ID)
+	if err != nil || !ok || publishedRevision.Revision != 1 {
+		t.Fatalf("PublishedRevision = %+v, ok %v, err %v", publishedRevision, ok, err)
 	}
 
 	rollback, err := store.Rollback(ctx, orgID, pol.ID, 1)
@@ -72,6 +79,12 @@ func TestPolicyPublishAndRollback(t *testing.T) {
 	}
 	if rollback.PolicyYAML != samplePolicyYAML {
 		t.Fatal("回滚版本未复制目标版本的 YAML")
+	}
+	// Rollback only creates revision 2; it is not published until an explicit
+	// publish step, so agents still receive revision 1.
+	stillPublished, ok, err := store.PublishedRevision(ctx, orgID, pol.ID)
+	if err != nil || !ok || stillPublished.Revision != 1 {
+		t.Fatalf("回滚后 PublishedRevision = %+v, ok %v, err %v", stillPublished, ok, err)
 	}
 }
 

@@ -1,265 +1,288 @@
-# Axivow 产品功能说明
+# Axivow 产品功能展示
 
-> 版本：2026-11-18 ｜ 适用：Axivow 自托管控制台、端点 Agent 与 AI 安全网关
+> 版本：2026-12-06 ｜ 适用：Axivow 自托管控制台、端点 Agent 与 AI 安全网关
 
 ## 1. 产品定位
 
-Axivow 是面向 AI Agent 生态的统一安全平台，保护 Agent、Skill、MCP 集成与 Prompt。它把**资产发现、运行时防护、安全检测、访问控制、AI 网关**放在同一套治理平面里，覆盖从开发到部署运行的完整生命周期。
+Axivow 是面向 AI Agent 生态的统一安全平台，保护 Agent、Skill、MCP 集成与 Prompt。平台把**资产发现、运行时防护、安全检测、访问控制、AI 网关与审计治理**放在同一套 Control Plane 中，覆盖从开发、评估到部署运行的完整生命周期。
 
-首批交付适配 Claude Code，同时支持 Codex、Cursor、Cline、Hermes、OpenClaw、Qoder、WorkBuddy、Kilo Code、DeepSeek Harness 等 Agent 产品。资产、会话、事件、策略与审计保持 Agent 无关，产品专属的 Hook/插件接入封装在各自 adapter 中。
+首批交付适配 Claude Code，同时支持 Codex、Cursor、Cline、Kilo Code、OpenClaw、Qoder、WorkBuddy、Hermes 与 DeepSeek Harness。资产、会话、事件、策略与审计保持 Agent 无关，产品专属的 Hook/插件接入封装在各自 adapter 中。
 
-本文所有截图来自真实控制台（1920×1080，开发环境真实数据），覆盖全部 34 个页面与关键交互。
+本文截图全部来自本地开发环境的真实控制台（1600×1000，JPEG），使用开发库中的测试数据；逐项实现状态以各模块 README 与代码为准。需要按任务操作时，见[管理员操作手册](axivow-admin-guide.md)。
 
-## 2. 解决的问题
+## 2. 能力总览
 
-- **看不见**：端点上有哪些 AI Agent、Skill、MCP Server、插件、Prompt、模型端点，分别装在哪些机器上。
-- **管不住**：Agent 能访问哪些工具、数据与外部集成，敏感数据是否会被送出。
-- **拦不下**：Prompt Injection、数据外泄、危险工具调用发生时，能否在同步控制点阻断。
-- **说不清**：谁在什么时候做了什么、策略是否真的生效、失败时是否有覆盖缺口。
+| 能力 | 控制台入口 | 作用 |
+| --- | --- | --- |
+| 安全概览 | `/overview` | 汇总资产、风险、会话、评估与待处理事项 |
+| AI BOM | `/inventory` | 终端、AI Agent、Skill、MCP、AI 模型资产发现与治理 |
+| 运行时安全 | `/runtime` | 会话回放、告警、敏感数据事件、可观测性与响应动作 |
+| 安全检测 | `/detection` | Skill 与 MCP 检测、沙箱运行时 |
+| 安全防护 | `/protection` | 敏感信息识别、运行时 AI 研判、模型访问控制 |
+| AI Gateway | `/gateway` | 模型流量接入、路由、请求记录、可观测与用量 |
+| 系统管理 | `/system` | 用户与角色、OpenAPI 密钥、系统配置、审计日志 |
 
-## 3. 快速开始
+## 3. 登录与首次使用
 
-1. 启动 PostgreSQL 与 Backend、Web Console（见 `docs/architecture/deployment.md`）。
-2. 浏览器打开控制台，使用初始管理员账号登录；首次登录会要求修改密码。
+控制台使用本地账号认证。空库首次启动会创建初始管理员账号，首次登录要求修改密码；之后由平台管理员创建用户并分配角色。
 
-![登录](../ux/screenshots/login.jpg)
+![登录页](screenshots/2026-12/01-login.jpg)
 
-![首次登录改密](../ux/screenshots/force-change-password.jpg)
-
-3. 在「AI BOM → 终端」页生成注册码，按页面提示用安装脚本在端点上安装 Agent 并注册。
-4. Agent 上线后，在 AI BOM 中确认资产发现结果，在「安全防护」中配置规则并发布。
-5. 在「运行时安全 → Agent 会话」与「响应动作」中查看实际执行与阻断结果。
+登录后进入安全概览。端点 Agent 采用原生安装包（macOS LaunchDaemon、Windows 服务、Linux systemd），不运行在控制面容器内。
 
 ## 4. 安全概览
 
-登录后的首页汇总端点、AI 资产、高风险发现、运行会话、评估任务与待处理响应，并展示风险分布、资产构成和终端健康。
+首页按“AI Agent 资产、风险与运行态势”组织，顶部六张统计卡分别对应终端、AI 资产、高风险发现、运行中会话、评估任务与待处理响应，并给出在线率、审批状态和处理进度。
 
-![安全概览](../ux/screenshots/overview.jpg)
+中部展示风险分布、资产构成与终端健康；底部汇总模型地址、待处理事项、最近检测发现与最近响应操作。所有卡片都可下钻到对应页面。
+
+![安全概览](screenshots/2026-12/02-overview.jpg)
 
 ## 5. AI BOM（资产发现与治理）
 
-AI BOM 下设五个并列入口：终端、AI Agent、Skill、MCP、AI 模型。终端视角看电脑拥有哪些 Agent 与组件；AI Agent 以产品为中心查看实例、组件和所在电脑；Skill/MCP 是可反查使用方的组件目录；AI 模型从地址视角汇总模型端点与访问状态。
+AI BOM 从六个视角管理资产：终端、Agent 发布、AI Agent、Skill、MCP 与 AI 模型。终端视角回答“哪台电脑装了什么”，AI Agent 以产品为中心聚合实例与组件，Skill/MCP 支持反查使用方，AI 模型从地址视角汇总访问情况。
 
 ### 5.1 终端资产
 
-按端点展示系统、Agent 产品、资产概览、风险、模型端点与在线状态，支持搜索、筛选、资产刷新与注册安装。点击主机名打开端点详情抽屉，可查看该端点的产品、组件、覆盖缺口与观测记录。
+终端页展示终端数、AI 产品数、组件数与模型端点，并列出每台终端的系统、用户名、部门、采集覆盖、AI Agent、资产总览与风险。支持搜索、筛选、未归属终端指派、刷新资产与“注册并安装 Agent”。
 
-![终端资产](../ux/screenshots/endpoints.jpg)
+![终端资产](screenshots/2026-12/03-endpoints.jpg)
 
-![端点详情](../ux/screenshots/interaction-endpoint-drawer.jpg)
+点击终端名打开详情抽屉，可查看归属信息、AI 产品、组件、观测范围与逐项证据。
 
-终端的「升级」操作从发布索引选择与端点 os/arch 匹配的版本；索引不可用时回退为手动输入。
-
-![升级端点](../ux/screenshots/interaction-upgrade-options.jpg)
+![终端详情抽屉](screenshots/2026-12/03b-endpoint-detail.jpg)
 
 ### 5.2 AI Agent 资产
 
-按 Agent 产品聚合全组织的终端数量、组件构成、模型地址、覆盖缺口与风险；展开产品可查看每台终端的资产、版本、来源与路径证据。
+按 Agent 产品聚合全组织的终端数量、组件构成、模型地址、覆盖缺口与风险；展开产品可查看每台终端的资产、版本、来源与路径证据。产品列表只包含检测到 Agent 安装证据的产品（安装证据不可读的产品会保留并提示）；仅有接入/配置文件、未检测到安装的产品不计入 AI Agent 产品，其组件仍可在终端资产中查看。
 
-![AI Agent 资产](../ux/screenshots/assets.jpg)
+![AI Agent 资产](screenshots/2026-12/04-assets.jpg)
 
 ### 5.3 Skill 资产
 
-按 Skill 汇总版本、来源终端与使用情况；点击详情查看观测证据与关联检测任务。
+按 Skill 汇总版本、来源产品、观测终端、风险与检测状态、审批状态和最近观测时间，并支持按名称、AI 产品、风险与检测状态筛选及重新检测。
 
-![Skill 资产](../ux/screenshots/skills.jpg)
+![Skill 资产](screenshots/2026-12/05-skills.jpg)
 
-![Skill 详情](../ux/screenshots/skills-detail.jpg)
+点击 Skill 名打开详情抽屉，展示风险、内容与终端观测，以及带文件位置的检测发现。
+
+![Skill 详情抽屉](screenshots/2026-12/05b-skill-detail.jpg)
 
 ### 5.4 MCP 资产
 
-按 MCP Server 汇总使用终端与工具数量，提供「使用明细」抽屉。
+按 MCP Server 汇总使用终端、AI 产品、工具数量与配置风险，提供“使用明细”查看每台终端的配置与观测证据。
 
-![MCP 资产](../ux/screenshots/mcp.jpg)
+![MCP 资产](screenshots/2026-12/06-mcp.jpg)
 
-![MCP 使用明细](../ux/screenshots/mcp-detail.jpg)
+“使用明细”抽屉展示使用规模、审批状态、使用终端、来源、路径与配置版本。
+
+![MCP 使用明细抽屉](screenshots/2026-12/06b-mcp-usage.jpg)
 
 ### 5.5 AI 模型
 
-从模型地址视角汇总使用它的终端数量、Agent 分布与访问控制状态；详情列出使用终端、来源、地址类型、访问控制与证据。
+从模型地址视角汇总使用它的终端数量、Agent 分布与访问控制状态；详情列出使用终端、来源、地址类型、访问控制与证据。模型访问控制在“安全防护 → 模型访问控制”中配置。
 
-![AI 模型](../ux/screenshots/models.jpg)
+![AI 模型](screenshots/2026-12/07-models.jpg)
+
+点击模型打开详情抽屉，展示端点配置、使用终端、访问控制状态与逐终端证据。
+
+![AI 模型详情抽屉](screenshots/2026-12/07b-model-detail.jpg)
 
 ## 6. 运行时安全
 
-运行时安全采集 Agent 会话、Prompt、工具调用与策略判定，区分「观察」「阻断」「未实际阻断」并保留覆盖缺口。
+运行时安全采集 Agent 会话、Prompt、工具调用与策略判定，区分“观察”“阻断”“未实际阻断”，并保留覆盖缺口。所有结论都可以回到会话与原始事件核对。
 
-### 6.1 运行时告警
+### 6.1 Agent 会话
 
-聚焦风险、执行证据与会话上下文，可按状态/严重度筛选；详情抽屉展示检测依据、AI 研判、执行结论与会话跳转。
+会话页支持按时间、终端、Agent、用户和关键词筛选，左侧为会话列表，右侧回放当前会话。详情包含会话回放、执行链路、安全研判、采集详情四个视图，并展示来源 Agent、风险分、原始事件数、会话摘要和终端信息。
 
-![运行时告警](../ux/screenshots/runtime-alerts.jpg)
+![Agent 会话](screenshots/2026-12/08-runtime-sessions.jpg)
 
-![告警详情](../ux/screenshots/interaction-alert-detail.jpg)
+### 6.2 运行时告警
 
-### 6.2 Agent 会话
+告警队列按 AI 研判、策略与执行、终端 / Agent、最近命中与处置状态组织，支持按状态、严重度、终端、Agent 与关键词筛选。统计卡区分“当前查询”“待处理”“AI 判定恶意”“执行结果待核查”，避免把未读工具返回误报为已执行。
 
-按终端查看会话数、进行中会话、风险与覆盖缺口，支持搜索与进入会话。
+点击任一告警打开详情抽屉，包含告警概览、AI 研判（判定、风险分、置信度、影子标记）、策略决策、实际结果、事件链与处置记录，并可跳转到对应 Agent 会话。
 
-![Agent 会话](../ux/screenshots/runtime-sessions.jpg)
+![运行时告警](screenshots/2026-12/09-runtime-alerts.jpg)
 
-会话详情包含对话、执行图、瀑布、时间线、事件、策略、覆盖七个视图；终端会话页在同一结构下按终端聚合。
-
-![会话详情](../ux/screenshots/session-detail.jpg)
-
-![终端会话](../ux/screenshots/terminal-detail.jpg)
+![告警详情](screenshots/2026-12/09b-alert-detail.jpg)
 
 ### 6.3 敏感数据事件
 
-展示 DLP 命中事件与原文采集情况，可按时间、决策、应用过滤并分页。
+敏感数据事件页汇总事件数、涉及终端数与敏感分类数，支持按时间、终端、Agent、事件类型和分类过滤。列表展示命中时间、敏感分类、事件与命中位置、终端 / Agent、风险与证据入口；原文片段按采集与脱敏策略展示。
 
-![敏感数据事件](../ux/screenshots/runtime-data-events.jpg)
+![敏感数据事件](screenshots/2026-12/10-runtime-data-events.jpg)
+
+“查看证据”抽屉展示事件归属、命中字段与脱敏片段、采集来源、策略动作与执行结果；原文查看受权限、留存策略与审计约束。
+
+![敏感数据事件证据抽屉](screenshots/2026-12/10b-data-event-evidence.jpg)
 
 ### 6.4 可观测性
 
-按终端汇总会话总数、活跃会话、风险会话与覆盖缺口，未上报的字段明确显示为未知。
+可观测性按终端汇总会话总数、活跃会话、风险会话与覆盖缺口，并显示每个终端的在线状态、AI Agent、最近心跳。未上报的字段明确显示为未知，不据此判定安全。
 
-![可观测性](../ux/screenshots/runtime-observability.jpg)
+![可观测性](screenshots/2026-12/11-runtime-observability.jpg)
 
-### 6.5 审批中心
+### 6.5 响应动作
 
-高风险动作的审批收件箱：展示待审批、最老等待时长与审批延迟；详情展示动作、目标、申请人、所需审批、过期时间与 grant。
+响应动作页管理扫描、升级、Kill Switch 等控制动作的状态、下发与 Agent 执行结果。列表区分已确认、已成功、失败与已过期，详情抽屉包含事件时间线与恢复操作。
 
-已过期但后端仍为 pending 的请求会按实际状态显示「已过期」，不再提供审批入口；状态筛选支持「已过期」。
+![响应动作](screenshots/2026-12/12-runtime-actions.jpg)
 
-![审批中心](../ux/screenshots/runtime-approvals.jpg)
+“详情”抽屉展示动作类型、目标、发起人、原因、参数哈希与事件时间线。
 
-![过期审批详情](../ux/screenshots/interaction-approval-expired.jpg)
-
-![已过期筛选](../ux/screenshots/interaction-approvals-filter-expired.jpg)
-
-### 6.6 响应动作
-
-控制动作的状态、审批关联与 Agent 执行结果；详情抽屉包含事件时间线与「发起恢复」。
-
-![响应动作](../ux/screenshots/runtime-actions.jpg)
+![响应动作详情抽屉](screenshots/2026-12/12b-action-detail.jpg)
 
 ## 7. 安全检测
 
 ### 7.1 Skill 检测
 
-对 Skill 归档执行静态规则、AST 与 AI 语义分析，覆盖危险命令、凭据泄露、敏感路径与指令覆盖；每条结论带文件与行级证据。
+Skill 检测对 Skill 归档执行静态规则与 AI 语义分析，覆盖危险命令、凭据泄露、敏感路径与指令覆盖；任务列表展示检测对象、来源终端、检测方式、状态、风险发现与创建时间，并支持按风险与检测状态筛选。
 
-![Skill 检测](../ux/screenshots/detection-skills.jpg)
+![Skill 检测](screenshots/2026-12/13-detection-skills.jpg)
 
-检测任务详情包含检测报告、风险发现、结构与处置记录，并展示来源、受影响终端、覆盖缺口与沙箱证据（未执行沙箱时明确显示空态）。
+任务详情包含检测报告、风险发现、结构与处置记录。报告给出风险总数与严重度分布、带文件与行号的主要风险、AI 分析使用的模型与 token，以及来源设备和受影响终端。
 
-![检测任务详情](../ux/screenshots/detection-task-detail.jpg)
+![检测任务详情](screenshots/2026-12/13b-detection-task-detail.jpg)
 
 ### 7.2 MCP 检测
 
-按 MCP Server 展示检测结论、风险与覆盖情况。
+MCP 检测按 MCP Server 展示使用规模、工具清单、风险核对与观测 / 审批状态。检测基于配置与清单做风险核对，不包含代码静态检测；未命中规则不代表安全。
 
-![MCP 检测](../ux/screenshots/detection-mcp.jpg)
+![MCP 检测](screenshots/2026-12/14-detection-mcp.jpg)
+
+### 7.3 沙箱运行时
+
+沙箱由独立的 Sandbox Manager 与 Sandbox Worker 组成：Manager 负责生命周期、调度与心跳对账，Worker 在专用 Linux 节点创建普通 Docker 容器（runc）或 Kata 微虚拟机；出站流量默认拒绝，经 Egress Gateway 按白名单放行。
+
+当前本地开发环境尚未接入 Sandbox Worker，因此沙箱、Worker 节点与出站策略页面显示空态；页面结构可在接入节点后直接使用。
+
+![沙箱列表（当前环境未接入 Worker）](screenshots/2026-12/15-sandbox-list.jpg)
 
 ## 8. 安全防护
 
 ### 8.1 敏感信息防护
 
-内置 33 类识别规则（密钥、云厂商凭据、数据库连接串等），统一管理识别规则与执行模式（Observe / Block）；支持新增自定义类别。
+内置 33 类识别规则，覆盖云厂商凭据、代码托管令牌、数据库连接串、邮箱、密码等，支持新增自定义分类。顶部展示内置分类、自定义数量、参与匹配数量与运行规则数量，并按草稿执行模式（观察·仅记录 / 拦截·执行动作）发布。
 
-![敏感信息防护](../ux/screenshots/protection-sensitive-data.jpg)
+“识别分类”列出每类规则的名称、分类 ID、所属分组、来源与参与匹配开关；“运行规则”用于组合分类、配置动作并下发。
 
-![新增自定义类别](../ux/screenshots/interaction-dlp-category.jpg)
+![敏感信息防护](screenshots/2026-12/18-protection-sensitive-data.jpg)
 
-### 8.2 运行时安全
+### 8.2 运行时 AI 研判
 
-配置同步兜底研判、异步告警研判、语义检测、会话记忆与语义摘要；明确区分「同步兜底」与「异步建议」，并展示影子模式。
+运行时 AI 研判分为五个标签页：研判与执行、语义检测、模型与上下文、会话记忆、语义摘要。右侧“行为预览”随草稿实时解释配置含义，保存后由 Backend 处理后续事件，端点在下一次策略同步后执行。
 
-![运行时安全](../ux/screenshots/protection-runtime.jpg)
+研判与执行包含：
 
-### 8.3 工具与数据授权
+- **同步兜底研判**：检测无决策或仅放行时，在动作执行前调用模型；可配置超时、最低置信度与失败模式。
+- **异步告警研判**：告警生成后由 Worker 异步分析，只提供建议，不改变已发生的运行时动作。
+- **影子模式与灰度范围**：影子模式是执行语义开关，与同步 / 异步无关。开启后同步与异步研判都会照常记录结论，但任何结论都不会改变真实动作；灰度只决定哪些事件进入同步模型调用。
+- **会话风险阻断阈值**：按整个会话的累计风险分决定是否阻断下一步，0 表示关闭。
 
-按 Principal、产品、工具/MCP 与资源范围管理 allow/deny；deny 优先，列表展示有效授权、即将过期与覆盖产品。
+![运行时 AI 研判](screenshots/2026-12/19-protection-runtime.jpg)
 
-![工具与数据授权](../ux/screenshots/protection-tool-grants.jpg)
+### 8.3 模型访问控制
 
-### 8.4 Agent 委派
+模型访问控制展示端点上报的模型地址、分类、上报终端 / Agent、阻断规则、终端下发与执行结果。管理员可添加阻断规则并发布；列表区分“已配置阻断”“已下发”“仅观察”，终端实际执行结果以回报为准。
 
-管理父 Agent 向子 Agent 的权限子集与有效期；撤销父委派时下游同时失效。
+![模型访问控制](screenshots/2026-12/20-protection-model-access.jpg)
 
-![Agent 委派](../ux/screenshots/protection-delegations.jpg)
+“查看规则”抽屉展示规范地址、关联规则、终端下发与执行分布，并可继续添加阻断规则。
 
-### 8.5 模型访问控制
-
-查看已采集的模型地址、分类、访问状态与阻断规则，并把不允许的地址加入阻断规则；策略经签名文档下发、由端点本地执行层拦截。
-
-![模型访问控制](../ux/screenshots/protection-model-access.jpg)
-
-![配置策略](../ux/screenshots/model-access-policy.jpg)
+![模型访问规则抽屉](screenshots/2026-12/20b-model-access-rule.jpg)
 
 ## 9. AI Gateway
 
+AI Gateway 是独立的模型流量数据面，只覆盖实际经过 Gateway 的请求；端点本地观测不会出现在这里。
+
 ### 9.1 应用与接入
 
-管理应用与虚拟 Key，展示接入信息与 SDK 示例；支持「虚拟 Key 接入」与「透传接入」两种模式。
+管理应用与虚拟 Key，展示应用标识、分组、允许模型、有效期与启停状态；支持“虚拟 Key 接入”和“透传接入”两种模式，并提供接入示例与请求跳转。
 
-![应用与接入](../ux/screenshots/gateway-apps.jpg)
+![应用与接入](screenshots/2026-12/21-gateway-apps.jpg)
+
+“接入示例”抽屉给出网关 Base URL、协议与请求路径、模型标识、路由匹配与 Anthropic SDK / cURL 示例。
+
+![接入示例抽屉](screenshots/2026-12/21b-gateway-key-example.jpg)
 
 ### 9.2 模型与路由
 
-配置模型、上游与路由；支持编辑路由。
+按请求 Host / Path 配置入口匹配、转发上游、协议、接入方式与流式策略；保存只更新草稿，发布后网关按版本拉取。另有“上游服务”页签维护上游地址与凭证。
 
-![模型与路由](../ux/screenshots/gateway-routes.jpg)
+![模型与路由](screenshots/2026-12/22-gateway-routes.jpg)
 
-![编辑路由](../ux/screenshots/gateway-route-edit.jpg)
+“编辑”抽屉用于配置请求 Host / Path 匹配、上游服务、协议、上游 API 地址、接入方式与响应策略；保存只更新草稿，发布后才生效。
+
+![编辑路由抽屉](screenshots/2026-12/22b-gateway-route-edit.jpg)
 
 ### 9.3 请求记录
 
-只记录实际经过 Gateway 的请求与安全决策，支持时间范围、决策、搜索与导出。
+记录实际经过 Gateway 的请求与安全决策，展示应用 / Key、模型 / 协议、HTTP 结果、安全决策（放行 / 告警 / 阻断 / 拒绝）、耗时与详情，支持时间范围、决策、状态与关键词过滤并导出筛选结果。
 
-![请求记录](../ux/screenshots/gateway-requests.jpg)
+![请求记录](screenshots/2026-12/23-gateway-requests.jpg)
+
+“详情”抽屉包含概览、安全检测、请求与响应、关联事件，展示路由、上游、HTTP 结果、安全决策与延迟。
+
+![请求详情抽屉](screenshots/2026-12/23b-gateway-request-detail.jpg)
 
 ### 9.4 可观测
 
-展示 Gateway 的请求、延迟、DLP 与流式健康观测。
+按请求追踪模型调用：左侧按会话分组，右侧展示调用链（inspect / upstream）、模型、输入输出 token、总延迟与 TTFT，并提供输入输出、检测与评分、元数据视图。正文捕获由网关的 trace 采样配置决定。
 
-![可观测](../ux/screenshots/gateway-observability.jpg)
+![可观测](screenshots/2026-12/24-gateway-observability.jpg)
 
 ### 9.5 用量与健康
 
-按时间范围展示请求量、Token、延迟分解与模型分布；没有请求时给出明确空态。
+按时间范围展示请求数、Token 用量、请求趋势、Token 趋势与按模型分布，并支持按应用、模型、调用 Key 与上游 Provider 筛选；“健康与覆盖”页签汇总延迟、检测覆盖与流水线状态。
 
-![用量与健康](../ux/screenshots/gateway-usage.jpg)
+![用量与健康](screenshots/2026-12/25-gateway-usage.jpg)
 
 ## 10. 系统管理
 
 ### 10.1 用户与角色
 
-管理平台账号、角色与登录状态；创建用户会生成一次性初始密码，用户首次登录必须修改。
+用户管理展示账号总数、启用状态与待改密数量；列表包含用户、角色、状态、最近登录、创建时间与操作。新建用户会生成一次性初始密码，首次登录必须修改。
 
-![用户与角色](../ux/screenshots/system-users.jpg)
+![用户与角色](screenshots/2026-12/26-system-users.jpg)
 
-![新建用户](../ux/screenshots/interaction-user-create.jpg)
+编辑用户抽屉可调整显示名、角色与账号状态；用户名创建后不可修改。
+
+![编辑用户抽屉](screenshots/2026-12/26b-user-edit.jpg)
 
 ### 10.2 角色管理
 
-查看五个内置角色的权限覆盖与能力矩阵；权限由服务端逐请求校验，菜单显隐只影响体验。
+角色管理展示内置角色、自定义角色、权限代码与覆盖账号数量，并给出每个角色的权限数与成员数。内置角色包括端点管理员、平台管理员、安全管理员、安全分析师与只读查看者；后端对每个请求校验权限，菜单显隐只影响体验。
 
-![角色管理](../ux/screenshots/system-roles.jpg)
+![角色管理](screenshots/2026-12/27-system-roles.jpg)
 
 ### 10.3 系统配置
 
-管理模型供应商、可用模型与默认模型；模型连接测试与语义检测启用是两件事。
+系统配置包含“AI 模型”和“技能评估”两个页签。AI 模型页维护全局默认模型、供应商连接与连通性测试结果；模型连接测试与语义检测启用是两件独立的事。
 
-![系统配置](../ux/screenshots/system-settings.jpg)
+![系统配置](screenshots/2026-12/28-system-settings.jpg)
 
-### 10.4 数据与留存
+### 10.4 OpenAPI 密钥
 
-事件、Skill 内容与审计数据的保留、导出和删除策略仍在规划中，页面显式标注「规划中」，审计日志已可查询。
+OpenAPI 密钥页管理用于程序化访问 Backend 管理 API 的密钥，展示密钥状态、权限范围与最近使用情况。
 
-![数据与留存](../ux/screenshots/system-retention.jpg)
+![OpenAPI 密钥](screenshots/2026-12/30-system-openapi-keys.jpg)
 
 ### 10.5 审计日志
 
-记录身份、策略、动作与数据访问审计，支持搜索与详情查看。
+审计日志记录身份、策略、动作与数据访问操作，展示时间、操作人、操作与结果，支持搜索和详情查看。
 
-![审计日志](../ux/screenshots/system-audit.jpg)
+![审计日志](screenshots/2026-12/29-system-audit.jpg)
+
+“操作详情”抽屉展示操作人、动作、结果、目标、请求 ID 与变更摘要；审计链健康检查会显示链状态、链头序号与最近校验结果。
+
+![审计操作详情抽屉](screenshots/2026-12/29b-audit-detail.jpg)
 
 ## 11. 架构与部署
 
-```
-端点 Agent（macOS/Windows/Linux 原生服务）
+```text
+端点 Agent（macOS / Windows / Linux 原生服务）
   ├─ 每用户 helper（本机回环 HTTP，Hook 同步决策）
   ├─ 产品 adapter（Claude Code / Codex / Cursor / …）
   ├─ 本地状态（加密事件队列、身份、健康快照）
@@ -267,43 +290,50 @@ AI BOM 下设五个并列入口：终端、AI Agent、Skill、MCP、AI 模型。
         │
 Backend Control Plane（Go）
   ├─ REST API（浏览器控制台）
-  ├─ Agent gRPC（注册、事件流、策略分发、升级）
-  ├─ Worker（异步评估/扫描）
+  ├─ Agent gRPC（注册、事件流、策略分发、升级、同步研判）
+  ├─ Worker（异步评估、研判、清理等任务）
   ├─ Gateway（模型请求/响应安全代理，可选）
   └─ PostgreSQL（元数据、事件、策略、审计）
+        │
+Sandbox Manager / Worker（独立隔离节点）
+  ├─ Manager：生命周期、调度、心跳对账
+  └─ Worker：runc 容器或 Kata 微虚拟机；默认无网络
         │
 Web Console（React + Ant Design Pro）
 ```
 
-- Agent 与 Backend 是独立运行、构建和发布的程序，只通过 `api/` 中版本化协议协作。
-- 所有 Axivow 运行时配置使用 YAML 文件，不从环境变量读取或覆盖；密钥只以受控 Secret 文件引用。
-- Agent 以原生安装包分发（macOS LaunchDaemon、Windows 服务+计划任务、Linux systemd），不放入控制面容器。
-- 自托管部署目标为 Docker Engine + Compose v2（API / Worker / 可选 Gateway / PostgreSQL 分容器）；不可信 Skill 评估使用独立沙箱 Runner。
+- Agent 与 Backend 独立运行、构建和发布，只通过 `api/` 中的版本化协议协作。
+- Axivow 自有服务只读取严格校验的 YAML 配置，不从环境变量读取或覆盖；密钥以受控 Secret 文件引用。
+- 不可信 Skill / Agent 内容只在独立沙箱执行边界中运行，不在 API Server 或普通 Worker 进程中执行。
+- 自托管部署使用 Docker Engine + Compose v2；控制面 Compose 包含 web、api、worker、postgres，Gateway 使用独立 Compose 叠加启动。
 
-## 12. 支持矩阵与能力边界
+## 12. 接入范围与能力边界
 
-| 产品 | 接入方式 | 已验证范围 |
-|---|---|---|
-| Claude Code | Settings Hooks + Mods 插件 | Hook 全事件（52–87ms）、真实 deny 生效、Mods 加载 107 事件 |
-| Codex | hooks.json（12 事件） | 安装、TUI 信任流程、PreToolUse deny（0.166 exec / 0.169 TUI） |
-| Cursor | hooks.json | 安装与能力上报；真实 IDE 会话待账号验证 |
-| Cline | 文件式 Hook 脚本 | 按扩展版本逐事件能力上报 |
-| Hermes / OpenClaw / Qoder / WorkBuddy / Kilo / DeepSeek Harness | 各自 adapter | 按 adapter 文档与 VM 结果逐项标注 |
+| Agent 产品 | 接入方式 |
+| --- | --- |
+| Claude Code | Settings Hooks + Mods 插件 |
+| Codex | hooks.json |
+| Cursor | hooks.json |
+| Cline | 文件式 Hook 脚本 |
+| Kilo Code | 插件 / Hook 接入 |
+| OpenClaw | 插件与版本能力协商 |
+| Qoder | 产品 adapter |
+| WorkBuddy | 产品 adapter |
+| Hermes | 产品 adapter |
+| DeepSeek Harness | 产品 adapter |
 
-明确不支持或不在范围内的：
+边界说明：
 
-- Agent/Probe 不可见的字段不声称已检查；无法读取时标记覆盖缺口。
-- Codex 未信任的 Hook 不会执行，能力上报保持 `unknown`；信任由用户在 Codex 内完成。
-- Windows 防火墙语义不支持全局 `default_action=deny`，只支持显式 deny 规则。
-- Linux hardened systemd unit 下配置准入（config admission）不支持。
-- Windows `C:\ProgramData\Axivow` 下的运行时事件文件按本机用户可读设计；多用户生产端点需组织自行收紧 ACL。
-- 网关只覆盖经过它的模型流量；端点本地 DLP 覆盖范围受产品可见事件限制。
+- Agent/Probe 不可见的字段标记为未知或覆盖缺口，不声称已检查。
+- 策略下发成功不等于端点已执行；观察结果不得表述为阻断成功。
+- 影子模式只记录结论，不改变真实动作，与同步 / 异步链路均正交。
+- AI Gateway 只覆盖经过它的模型流量；端点本地 DLP 受产品可见事件限制。
+- 沙箱默认 runc（共享宿主内核），需要更强隔离时显式选择 Kata，界面与证据必须如实标注 runtime。
+- 各 adapter 的逐事件能力与验证范围以 `agent/README.md` 和相关 adapter 文档为准。
 
-## 13. 运维要点
+## 13. 截图说明
 
-- 健康快照（health.json）与覆盖缺口可判断 Agent 是否真的在工作；`healthy=false` 时同时给出原因。
-- 事件先写本地有界加密队列，按 ACK 续传；队列满时淘汰并计数，不静默丢事件。
-- 远程升级支持 offer 签名、SHA-256 校验、自检、备份与失败回滚；升级结果在后端有终态记录。
-- 卸载提供 purge 流程，按平台清理服务、配置、状态、规则与接入组件，不删除无关用户数据。
-- 「观察」与「阻断」分开记录；策略下发成功不等于端点已执行。
-- 异步检测依赖 `axivow-worker`；只启动 Backend 时检测任务会停留在排队状态，这是部署配置问题，不是页面缺陷。
+- 截图时间：2026-12-06；来源：本地开发环境真实控制台。
+- 分辨率：1600×1000；格式：JPEG（质量 85）。
+- 数据为开发库中的合成测试记录，可能包含本机用户名、测试终端名与本地路径，不代表生产数据。
+- 沙箱相关页面因当前环境未注册 Worker 而显示空态；其余页面均展示实际测试数据。

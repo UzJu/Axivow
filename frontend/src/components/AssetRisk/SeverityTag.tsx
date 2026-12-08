@@ -1,3 +1,4 @@
+import { useIntl } from '@umijs/max';
 import { Tag } from 'antd';
 import {
   riskLevelMetaOf,
@@ -15,13 +16,27 @@ export function SeverityTag({
   level?: string;
   count?: number;
 }) {
+  const intl = useIntl();
   const meta = riskLevelMetaOf(level);
   const text =
     typeof count === 'number' && count > 0
       ? `${meta.label} ${count}`
       : meta.label;
   return (
-    <Tag color={meta.color} title={level ? `原始等级：${level}` : undefined}>
+    <Tag
+      color={meta.color}
+      title={
+        level
+          ? intl.formatMessage(
+              {
+                id: 'component.assetRisk.rawLevel',
+                defaultMessage: '原始等级：{level}',
+              },
+              { level },
+            )
+          : undefined
+      }
+    >
       {text}
     </Tag>
   );

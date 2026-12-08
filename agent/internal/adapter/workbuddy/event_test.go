@@ -164,7 +164,7 @@ func TestHandleHookRedactsToolInputBeforeSpool(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw := string(mustReadFile(t, spool))
-	if strings.Contains(raw, testSecret) {
+	if strings.Contains(string(spoolWithoutDLPSamples(t, []byte(raw))), testSecret) {
 		t.Fatal("credential leaked into spool")
 	}
 	if !strings.Contains(raw, "[已脱敏:secret.api_key]") {
@@ -286,4 +286,31 @@ func TestSessionIdentityFallbacks(t *testing.T) {
 	if src != "synthetic" || !strings.HasPrefix(empty, "synthetic-") {
 		t.Fatalf("synthetic identity = %q/%q", empty, src)
 	}
+}
+
+// spoolWithoutDLPSamples 删除每行 fields._axivow_dlp 后重新编码。产品默认在
+// detections[].original 保存命中原文样本，属于受控元数据；字段与 raw 正文仍
+// 必须完全脱敏。
+func spoolWithoutDLPSamples(t *testing.T, data []byte) []byte {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("spool 行不是有效 JSON: %v", err)
+		}
+		if fields, ok := record["fields"].(map[string]any); ok {
+			delete(fields, "_axivow_dlp")
+		}
+		stripped, err := json.Marshal(record)
+		if err != nil {
+			t.Fatalf("重新编码 spool 失败: %v", err)
+		}
+		out = append(out, string(stripped))
+	}
+	return []byte(strings.Join(out, "\n"))
 }

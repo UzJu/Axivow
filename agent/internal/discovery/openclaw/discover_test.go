@@ -52,6 +52,9 @@ func fixtureOptions(t *testing.T, cfg map[string]string) Options {
 			}
 			return []byte(data), nil
 		},
+		RunSkills: func(context.Context, string, string) ([]byte, error) {
+			return []byte(`{"skills":[]}`), nil
+		},
 		packageVersion: func(string, string) (string, string) {
 			return "", "测试未提供 package.json"
 		},
@@ -233,6 +236,9 @@ func TestDiscoverReadsPackageVersionWithoutExecuting(t *testing.T) {
 		},
 		ReadConfig: func(context.Context, string, string, string) ([]byte, error) {
 			return nil, errPathAbsent
+		},
+		RunSkills: func(context.Context, string, string) ([]byte, error) {
+			return []byte(`{"skills":[]}`), nil
 		},
 	}
 	snap := Discover(context.Background(), opts)

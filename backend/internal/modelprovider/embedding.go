@@ -57,7 +57,7 @@ func (s *Service) Embed(ctx context.Context, profileID string, inputs []string) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, p.profile.Timeout())
 	defer cancel()
-	settle, err := s.reserve(ctx, p, total)
+	settle, err := s.reserve(ctx, p, total, p.profile.MaxOutputTokens)
 	if err != nil {
 		return EmbeddingResult{}, err
 	}
@@ -81,7 +81,7 @@ func (s *Service) Embed(ctx context.Context, profileID string, inputs []string) 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return EmbeddingResult{}, &upstreamStatusError{status: resp.StatusCode}
+		return EmbeddingResult{}, newUpstreamStatusError(resp.StatusCode, resp.Body, resp.Header.Get("Content-Type"))
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
 	if err != nil || len(raw) > 4<<20 {

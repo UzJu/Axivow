@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/authorization"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
@@ -125,7 +124,7 @@ func (l *killAuthLookups) LookupAction(_ context.Context, actionID string) (auth
 	return info, nil
 }
 
-func newKillSwitchHTTPServer() (*server, *fakeKillSwitchStore, *fakeApprovalService, *killAuthLookups) {
+func newKillSwitchHTTPServer() (*server, *fakeKillSwitchStore, *killAuthLookups) {
 	store := newFakeKillSwitchStore()
 	lookups := &killAuthLookups{
 		endpoints:     map[string]authorization.EndpointInfo{},
@@ -134,17 +133,8 @@ func newKillSwitchHTTPServer() (*server, *fakeKillSwitchStore, *fakeApprovalServ
 		actions:       map[string]authorization.ActionInfo{},
 	}
 	evaluator := authorization.NewEvaluator(lookups, lookups, lookups)
-	approvals := &fakeApprovalService{createFn: func(_ context.Context, orgID, requestedBy string, in approval.CreateInput) (approval.Request, error) {
-		return approval.Request{
-			ID: "req-kill", OrganizationID: orgID, Action: in.Action,
-			TargetType: in.TargetType, TargetID: in.TargetID,
-			ParamsHash: in.ParamsHash, IntentHash: in.IntentHash,
-			RequestedBy: requestedBy, RequiredApprovals: in.RequiredApprovals,
-			ApproverRole: in.ApproverRole, Status: approval.StatusPending,
-		}, nil
-	}}
-	service := runtime.NewActionService(store, evaluator, approvals)
-	return &server{actions: service}, store, approvals, lookups
+	service := runtime.NewActionService(store, evaluator)
+	return &server{actions: service}, store, lookups
 }
 
 func killSwitchRequestFor(body string, role string) *http.Request {
@@ -152,7 +142,7 @@ func killSwitchRequestFor(body string, role string) *http.Request {
 }
 
 func TestIssueKillSwitchEndpointThroughActionService(t *testing.T) {
-	s, store, _, lookups := newKillSwitchHTTPServer()
+	s, store, lookups := newKillSwitchHTTPServer()
 	lookups.endpoints["ep-1"] = authorization.EndpointInfo{
 		OrgID: "org-1", Capabilities: map[string]string{"os:process:enumerate": "supported"},
 	}
@@ -163,19 +153,15 @@ func TestIssueKillSwitchEndpointThroughActionService(t *testing.T) {
 		t.Fatalf("status = %d，期望 202: %s", rec.Code, rec.Body.String())
 	}
 	var resp struct {
-		ID                string `json:"id"`
-		Status            string `json:"status"`
-		TargetType        string `json:"target_type"`
-		ApprovalRequestID string `json:"approval_request_id"`
+		ID         string `json:"id"`
+		Status     string `json:"status"`
+		TargetType string `json:"target_type"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("响应不是 JSON: %v", err)
 	}
-	if resp.Status != "pending_approval" || resp.TargetType != "endpoint" {
+	if resp.Status != "approved" || resp.TargetType != "endpoint" {
 		t.Fatalf("action = %+v", resp)
-	}
-	if resp.ApprovalRequestID != "req-kill" {
-		t.Fatalf("approval_request_id = %q，期望 req-kill", resp.ApprovalRequestID)
 	}
 	if len(store.actions) != 1 {
 		t.Fatalf("持久化动作数 = %d，期望 1", len(store.actions))
@@ -183,7 +169,7 @@ func TestIssueKillSwitchEndpointThroughActionService(t *testing.T) {
 }
 
 func TestIssueKillSwitchSessionTargetResolvesNativeSession(t *testing.T) {
-	s, store, _, lookups := newKillSwitchHTTPServer()
+	s, store, lookups := newKillSwitchHTTPServer()
 	lookups.endpoints["ep-1"] = authorization.EndpointInfo{
 		OrgID: "org-1", Capabilities: map[string]string{"kill:session": "supported"},
 	}
@@ -215,8 +201,8 @@ func TestIssueKillSwitchSessionTargetResolvesNativeSession(t *testing.T) {
 	}
 }
 
-func TestIssueKillSwitchGroupCreatesBatchWithSharedApproval(t *testing.T) {
-	s, store, _, lookups := newKillSwitchHTTPServer()
+func TestIssueKillSwitchGroupCreatesBatch(t *testing.T) {
+	s, store, lookups := newKillSwitchHTTPServer()
 	lookups.endpoints["ep-1"] = authorization.EndpointInfo{OrgID: "org-1", Capabilities: map[string]string{"os:process:enumerate": "supported"}}
 	lookups.endpoints["ep-2"] = authorization.EndpointInfo{OrgID: "org-1", Capabilities: map[string]string{"os:process:enumerate": "supported"}}
 	store.groups["endpoint_group/group-1"] = []runtime.ActionTarget{
@@ -236,14 +222,9 @@ func TestIssueKillSwitchGroupCreatesBatchWithSharedApproval(t *testing.T) {
 			TargetCount int    `json:"target_count"`
 		} `json:"batch"`
 		Actions []struct {
-			TargetType        string `json:"target_type"`
-			ParentBatchID     string `json:"parent_batch_id"`
-			ApprovalRequestID string `json:"approval_request_id"`
+			TargetType    string `json:"target_type"`
+			ParentBatchID string `json:"parent_batch_id"`
 		} `json:"actions"`
-		ApprovalRequest *struct {
-			ID string `json:"id"`
-		} `json:"approval_request"`
-		PendingApproval bool `json:"pending_approval"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("响应不是 JSON: %v", err)
@@ -258,17 +239,11 @@ func TestIssueKillSwitchGroupCreatesBatchWithSharedApproval(t *testing.T) {
 		if action.ParentBatchID != resp.Batch.ID {
 			t.Fatalf("parent_batch_id = %q，期望 %q", action.ParentBatchID, resp.Batch.ID)
 		}
-		if resp.ApprovalRequest == nil || action.ApprovalRequestID != resp.ApprovalRequest.ID {
-			t.Fatal("批量子 action 必须共享同一个审批请求")
-		}
-	}
-	if !resp.PendingApproval {
-		t.Fatal("批量 kill 应要求审批")
 	}
 }
 
 func TestIssueKillSwitchRejectsInvalidTargetType(t *testing.T) {
-	s, store, _, _ := newKillSwitchHTTPServer()
+	s, store, _ := newKillSwitchHTTPServer()
 	body := `{"target_type":"organization","target_id":"org-1","reason":"x","idempotency_key":"k1"}`
 	rec := httptest.NewRecorder()
 	s.handleIssueKillSwitch(rec, killSwitchRequestFor(body, "security_admin"))
@@ -281,7 +256,7 @@ func TestIssueKillSwitchRejectsInvalidTargetType(t *testing.T) {
 }
 
 func TestIssueKillSwitchEmptyGroupReturns4xx(t *testing.T) {
-	s, store, _, _ := newKillSwitchHTTPServer()
+	s, store, _ := newKillSwitchHTTPServer()
 	store.groups["endpoint_group/empty"] = nil
 	body := `{"target_type":"endpoint_group","target_id":"empty","reason":"x","idempotency_key":"k-empty"}`
 	rec := httptest.NewRecorder()
@@ -295,7 +270,7 @@ func TestIssueKillSwitchEmptyGroupReturns4xx(t *testing.T) {
 }
 
 func TestIssueKillSwitchDuplicateKeyReturns409(t *testing.T) {
-	s, store, _, lookups := newKillSwitchHTTPServer()
+	s, store, lookups := newKillSwitchHTTPServer()
 	lookups.endpoints["ep-1"] = authorization.EndpointInfo{OrgID: "org-1", Capabilities: map[string]string{"os:process:enumerate": "supported"}}
 	store.groups["endpoint_group/group-1"] = []runtime.ActionTarget{
 		{TargetType: "endpoint", TargetID: "ep-1", EndpointID: "ep-1"},
@@ -317,7 +292,7 @@ func TestIssueKillSwitchDuplicateKeyReturns409(t *testing.T) {
 }
 
 func TestIssueKillSwitchDeniedReturns403(t *testing.T) {
-	s, store, _, lookups := newKillSwitchHTTPServer()
+	s, store, lookups := newKillSwitchHTTPServer()
 	lookups.endpoints["ep-1"] = authorization.EndpointInfo{OrgID: "org-1", Capabilities: map[string]string{"os:process:enumerate": "unsupported"}}
 	body := `{"target_type":"endpoint","target_id":"ep-1","reason":"x","idempotency_key":"k-denied"}`
 	rec := httptest.NewRecorder()

@@ -147,3 +147,117 @@ func TestNormalizeAllFixtures(t *testing.T) {
 		}
 	}
 }
+
+// TestNormalizeLLMOutputExtractsAssistantText：OpenClaw 2026.12.3 的
+// lastAssistant 是 OpenAI 风格消息，正文在 content parts 的 text 中；thinking
+// 与工具片段不属于助手正文。旧版字符串形态和 assistantTexts 回退也要保留。
+func TestNormalizeLLMOutputExtractsAssistantText(t *testing.T) {
+	cases := []struct {
+		name  string
+		event map[string]any
+		want  string
+	}{
+		{
+			name: "content parts",
+			event: map[string]any{"lastAssistant": map[string]any{
+				"role": "assistant",
+				"content": []any{
+					map[string]any{"type": "thinking", "thinking": "internal reasoning"},
+					map[string]any{"type": "text", "text": "final answer"},
+				},
+			}},
+			want: "final answer",
+		},
+		{
+			name:  "legacy string",
+			event: map[string]any{"lastAssistant": "legacy reply"},
+			want:  "legacy reply",
+		},
+		{
+			name: "assistant texts fallback",
+			event: map[string]any{
+				"lastAssistant":  nil,
+				"assistantTexts": []any{"first", "second"},
+			},
+			want: "first\nsecond",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := bridgePayload(t, "llm_output", tc.event, baseCtx())
+			event, err := parseBridgeEvent(payload)
+			if err != nil {
+				t.Fatalf("parseBridgeEvent: %v", err)
+			}
+			normalized := normalize(event)
+			if got, _ := normalized.Fields["output"].(string); got != tc.want {
+				t.Fatalf("output = %q，期望 %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestNormalizeLegacyMessageReceived：2026.4.15 的 message_received 把
+// messageId/senderId 放在 metadata，channelId 只在 ctx，且没有 session 标识；
+// 归一化必须保留这些证据，同时不伪造会话绑定。
+func TestNormalizeLegacyMessageReceived(t *testing.T) {
+	payload := bridgePayload(t, "message_received", map[string]any{
+		"from":    "",
+		"content": "asd",
+		"metadata": map[string]any{
+			"messageId":  "m-1",
+			"senderId":   "openclaw-control-ui",
+			"senderName": "Control UI",
+			"provider":   "webchat",
+		},
+	}, map[string]any{"channelId": "webchat", "conversationId": "conv-1"})
+	event, err := parseBridgeEvent(payload)
+	if err != nil {
+		t.Fatalf("parseBridgeEvent: %v", err)
+	}
+	normalized := normalize(event)
+	if normalized.NativeSessionID != "" {
+		t.Fatalf("4.15 message_received 不得伪造会话: %q", normalized.NativeSessionID)
+	}
+	fields := normalized.Fields
+	for key, want := range map[string]string{
+		"content":         "asd",
+		"message_id":      "m-1",
+		"sender_id":       "openclaw-control-ui",
+		"sender_name":     "Control UI",
+		"channel_id":      "webchat",
+		"conversation_id": "conv-1",
+	} {
+		if got, _ := fields[key].(string); got != want {
+			t.Fatalf("%s = %q, want %q", key, got, want)
+		}
+	}
+}
+
+// TestNormalizeLegacyAgentStartEvents：2026.4.x（含新版回退）没有
+// before_agent_run，兼容观察点必须能入库、保留 prompt 与会话身份。
+func TestNormalizeLegacyAgentStartEvents(t *testing.T) {
+	for _, name := range []string{"before_agent_start", "before_prompt_build"} {
+		payload := bridgePayload(t, name, map[string]any{
+			"prompt":       "nihao",
+			"systemPrompt": "You are a fixture agent.",
+		}, baseCtx())
+		event, err := parseBridgeEvent(payload)
+		if err != nil {
+			t.Fatalf("%s: parseBridgeEvent: %v", name, err)
+		}
+		normalized := normalize(event)
+		if normalized.NativeEventName != name {
+			t.Fatalf("%s: native = %q", name, normalized.NativeEventName)
+		}
+		if normalized.Fields["prompt"] != "nihao" {
+			t.Fatalf("%s: prompt = %v", name, normalized.Fields["prompt"])
+		}
+		if normalized.Fields["system_prompt"] != "You are a fixture agent." {
+			t.Fatalf("%s: system_prompt = %v", name, normalized.Fields["system_prompt"])
+		}
+		if normalized.NativeSessionID == "" {
+			t.Fatalf("%s: 缺少 session identity", name)
+		}
+	}
+}

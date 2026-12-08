@@ -45,14 +45,45 @@ func TestCapabilitiesAtBaseline(t *testing.T) {
 }
 
 func TestCapabilitiesBelowMinimumAreUnsupported(t *testing.T) {
-	caps := capabilitiesForVersion("2026.9.36", "")
+	caps := capabilitiesForVersion("2026.4.14", "")
 	if got := capabilityByName(t, caps, "openclaw.version"); got.State != adapter.CapabilityUnsupported {
 		t.Fatalf("openclaw.version = %q", got.State)
 	}
 	for _, name := range []string{"hook:bridge", "hook:install", "hook:observe:session_start", "hook:sync:before_tool_call"} {
 		if got := capabilityByName(t, caps, name); got.State != adapter.CapabilityUnsupported {
-			t.Errorf("%s = %q，低于最低版本应为 unsupported", name, got.State)
+			t.Errorf("%s = %q，低于兼容基线应为 unsupported", name, got.State)
 		}
+	}
+}
+
+// 2026.4.15 是已完成观察验证的旧版兼容基线：版本本身 supported，
+// 不要求 allowConversationAccess，但 before_agent_run 不存在且阻断未验证。
+func TestCapabilitiesLegacyBaseline(t *testing.T) {
+	gate := GateReport{State: "ok", ConversationAccess: false, PluginsEnabled: true,
+		PluginAllowed: true, EntryEnabled: true}
+	caps := capabilitiesWithGate(LegacySupportedVersion, "", gate)
+
+	if got := capabilityByName(t, caps, "openclaw.version"); got.State != adapter.CapabilitySupported {
+		t.Fatalf("openclaw.version = %q，期望 supported", got.State)
+	}
+	for _, event := range []string{"llm_input", "llm_output", "agent_end", "before_tool_call", "after_tool_call"} {
+		if got := capabilityByName(t, caps, "hook:observe:"+event); got.State != adapter.CapabilitySupported {
+			t.Errorf("hook:observe:%s = %q，旧版不需要 allowConversationAccess", event, got.State)
+		}
+	}
+	legacyRun := capabilityByName(t, caps, "hook:observe:before_agent_run")
+	if legacyRun.State != adapter.CapabilityUnsupported || !strings.Contains(legacyRun.Reason, "before_agent_run") {
+		t.Fatalf("hook:observe:before_agent_run = %+v", legacyRun)
+	}
+	syncRun := capabilityByName(t, caps, "hook:sync:before_agent_run")
+	if syncRun.State != adapter.CapabilityUnsupported || len(syncRun.Actions) != 0 {
+		t.Fatalf("hook:sync:before_agent_run = %+v", syncRun)
+	}
+	if got := capabilityByName(t, caps, "hook:sync:before_tool_call"); got.State != adapter.CapabilitySupported {
+		t.Fatalf("hook:sync:before_tool_call = %q", got.State)
+	}
+	if got := capabilityByName(t, caps, "hook:block:before_tool_call"); got.State != adapter.CapabilityPendingReview {
+		t.Fatalf("hook:block:before_tool_call = %q，阻断不得因旧版兼容被标为已验证", got.State)
 	}
 }
 

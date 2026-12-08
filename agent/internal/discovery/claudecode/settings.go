@@ -174,12 +174,15 @@ func parseSettings(path, scope, home string, enablement pluginEnablement, userSe
 	return assets, true
 }
 
-// axivowManagedHookMarker 是 Axivow 安装器写入 Hook 命令的标记。
+// axivowManagedHookMarker 是 Axivow 安装器写入 Hook 命令的标记。Windows
+// 安装改用 `--managed-by axivow`，两种都识别，避免升级前的旧 Hook 被误算成
+// 用户自建 Hook。
 const axivowManagedHookMarker = "AXIVOW_MANAGED_HOOK=1"
 
 // isAxivowManagedHookCommand 判断 Hook 命令是否由 Axivow 安装器注册。
 func isAxivowManagedHookCommand(command string) bool {
-	return strings.Contains(command, axivowManagedHookMarker)
+	return strings.Contains(command, axivowManagedHookMarker) ||
+		strings.Contains(command, "--managed-by axivow")
 }
 
 // userHookCount 返回一个事件下由用户自建的 Hook 数量。只有 command 类型

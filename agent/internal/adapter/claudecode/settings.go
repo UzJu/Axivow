@@ -1,9 +1,11 @@
 // Package claudecode 的 Settings 安装器。
 //
-// 所有权识别基于命令中的稳定 marker `AXIVOW_MANAGED_HOOK=1`，不依赖可执行文件路径：
-// 版本槽位切换或配置路径变化时，安装器会原地更新已有 Hook，卸载器仍能识别并删除，
-// 不会产生重复 Hook。写入前备份，临时文件 + rename 原子替换，并以锁文件串行化
-// 与用户/其他插件的并发修改。
+// 所有权识别基于命令中的稳定 marker，不依赖可执行文件路径：Unix 使用
+// `AXIVOW_MANAGED_HOOK=1`，Windows 使用 `--managed-by axivow`（纯参数命令，
+// 兼容 Git Bash / PowerShell / cmd.exe）。版本槽位切换或配置路径变化时，
+// 安装器会原地更新已有 Hook，卸载器仍能识别并删除，不会产生重复 Hook。
+// 写入前备份，临时文件 + rename 原子替换，并以锁文件串行化与用户/其他插件
+// 的并发修改。
 package claudecode
 
 import (
@@ -50,19 +52,57 @@ func (e *HooksDisabledError) Error() string { return e.Reason }
 // hookCommand builds the registered command, carrying the ownership marker.
 func hookCommand(exePath, configPath, event string) string {
 	if runtime.GOOS == "windows" {
-		return "set \"" + ManagedHookMarker + "\" && " + hookcmd.WindowsQuote(exePath) +
-			" hook --config " + hookcmd.WindowsQuote(configPath) +
-			" --agent claude-code --event " + event
+		return windowsHookCommand(exePath, configPath, event)
 	}
 	return ManagedHookMarker + " " + hookcmd.ShellQuote(exePath) +
 		" hook --config " + hookcmd.ShellQuote(configPath) +
 		" --agent claude-code --event " + event
 }
 
+// windowsHookCommand 不依赖 cmd.exe 语法。Claude Code 在 Windows 上以
+// shell 形式执行 Hook：有 Git Bash 时走 bash，没有时走 PowerShell 5.1。
+// 旧的 `set "AXIVOW_MANAGED_HOOK=1" && ...` 在 PowerShell 5.1 会因 `&&`
+// 直接报解析错误；但只去掉 cmd 语法仍不够——以引号包裹的可执行文件路径
+// 开头在 PowerShell 中同样不是合法命令（「表达式或语句中包含意外的标记」）。
+// 两种 shell 没有共同形式：PowerShell 必须用调用运算符 `&` 前缀，而 bash
+// 会把行首 `&` 当作后台运算符。因此按本机是否安装 Git Bash 选择命令形式。
+func windowsHookCommand(exePath, configPath, event string) string {
+	command := hookcmd.WindowsQuote(exePath) +
+		" hook --config " + hookcmd.WindowsQuote(configPath) +
+		" --agent claude-code --event " + event +
+		" --managed-by axivow"
+	if !gitBashInstalled() {
+		return "& " + command
+	}
+	return command
+}
+
+// gitBashPaths 是 Git for Windows 的默认安装位置。Claude Code 还支持
+// CLAUDE_CODE_GIT_BASH_PATH 自定义路径，但安装器运行在其他用户的进程外，
+// 看不到目标用户的环境变量，只能按默认位置判断。
+var gitBashPaths = []string{
+	`C:\Program Files\Git\bin\bash.exe`,
+	`C:\Program Files (x86)\Git\bin\bash.exe`,
+}
+
+func gitBashInstalled() bool {
+	for _, path := range gitBashPaths {
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
 // isAxivowHookCommand identifies Axivow-owned commands by the stable marker,
-// independent of the executable or config path.
+// independent of the executable or config path. The legacy env-var marker is
+// still recognized so existing installs can be upgraded in place.
 func isAxivowHookCommand(command string) bool {
-	return strings.Contains(command, ManagedHookMarker) && strings.Contains(command, " hook ")
+	if !strings.Contains(command, " hook ") {
+		return false
+	}
+	return strings.Contains(command, ManagedHookMarker) ||
+		strings.Contains(command, "--managed-by axivow")
 }
 
 // Install merges Axivow hooks into the settings file. It fails with
@@ -183,6 +223,50 @@ func installedHookEvents(settingsPath string) map[string]bool {
 		}
 	}
 	return installed
+}
+
+// HooksNeedInstall reports whether the settings file is missing any managed
+// hook command, or holds a stale command/path after an upgrade or config move.
+// It is read-only and returns true on any parse or read error so callers fall
+// back to the idempotent Install instead of assuming the integration is intact.
+func HooksNeedInstall(settingsPath, exePath, configPath string) bool {
+	data, err := os.ReadFile(settingsPath)
+	if err != nil {
+		return true
+	}
+	var root struct {
+		Hooks map[string][]struct {
+			Matcher string `json:"matcher"`
+			Hooks   []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if json.Unmarshal(data, &root) != nil {
+		return true
+	}
+	for _, event := range managedEvents {
+		want := hookCommand(exePath, configPath, event)
+		found := false
+		for _, group := range root.Hooks[event] {
+			if event == "FileChanged" && group.Matcher != fileChangedMatcher {
+				continue
+			}
+			for _, handler := range group.Hooks {
+				if handler.Command == want {
+					found = true
+					break
+				}
+			}
+			if found {
+				break
+			}
+		}
+		if !found {
+			return true
+		}
+	}
+	return false
 }
 
 func manageHooks(path, exePath, configPath string, install bool) error {

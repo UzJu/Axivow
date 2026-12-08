@@ -9,6 +9,7 @@ import type {
 } from '../types';
 import { buildGraph } from './buildGraph';
 import { layoutGraph } from './layout';
+import { absoluteRects } from './routing';
 
 const BASE_TIME = Date.parse('2026-01-01T00:00:00.000Z');
 
@@ -445,6 +446,9 @@ describe('buildGraph — fixture A: Claude Code session', () => {
     expect(result.unknownEvents.map((unknown) => unknown.event_id)).toEqual([
       'e5',
     ]);
+    expect(result.unknownGroups).toEqual([
+      { reason: 'unmapped', name: 'MysteryEvent', count: 1 },
+    ]);
     expect(findNode(result.nodes, 'evt:e5')).toBeUndefined();
     expect(findNode(result.nodes, 'evt:e6')).toBeUndefined();
     expect(result.nodes.some((node) => node.id.includes('e6'))).toBe(false);
@@ -499,7 +503,9 @@ describe('buildGraph — Turn prompt summary', () => {
       entry.event_id === 'e1'
         ? {
             ...entry,
-            normalized_fields: { prompt: '  请检查 /tmp 下的文件\n并给出结论  ' },
+            normalized_fields: {
+              prompt: '  请检查 /tmp 下的文件\n并给出结论  ',
+            },
           }
         : entry,
     );
@@ -755,11 +761,13 @@ describe('layoutGraph', () => {
   it('places parents above children and keeps sibling order', () => {
     const graph = buildGraph(claudeTrace());
     const laidOut = layoutGraph(graph.nodes, graph.edges);
-    const session = laidOut.find((node) => node.id === 's1');
-    const turn = laidOut.find((node) => node.id === 't1');
-    const tool = laidOut.find((node) => node.id === 'tool1');
-    expect(session?.position.y).toBeLessThan(turn?.position.y ?? 0);
-    expect(turn?.position.y).toBeLessThan(tool?.position.y ?? 0);
+    // 布局对子节点输出父节点相对坐标，比较层级时换算为绝对位置。
+    const rects = absoluteRects(laidOut);
+    const session = rects.get('s1');
+    const turn = rects.get('t1');
+    const tool = rects.get('tool1');
+    expect(session?.y).toBeLessThan(turn?.y ?? 0);
+    expect(turn?.y).toBeLessThan(tool?.y ?? 0);
   });
 });
 

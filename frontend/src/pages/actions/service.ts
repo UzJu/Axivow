@@ -1,7 +1,17 @@
+import { getIntl } from '@umijs/max';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 
 dayjs.extend(relativeTime);
+
+type MessageDescriptor = { id: string; defaultMessage: string };
+
+function lazyLabel(descriptor: MessageDescriptor) {
+  return {
+    enumerable: true,
+    get: () => getIntl().formatMessage(descriptor),
+  };
+}
 
 export type StatusTone =
   | 'success'
@@ -15,66 +25,188 @@ export type StatusTone =
  * 规范状态机词汇（ControlActionState）与展示语义。状态来自后端
  * `state`，前端不根据事件或时间自行推断。图标的补充映射在 index.tsx。
  */
+const stateMessages: Record<
+  string,
+  { label: MessageDescriptor; tone: StatusTone }
+> = {
+  requested: {
+    label: { id: 'pages.actions.state.requested', defaultMessage: '已请求' },
+    tone: 'info',
+  },
+  approved: {
+    label: { id: 'pages.actions.state.approved', defaultMessage: '已批准' },
+    tone: 'info',
+  },
+  dispatched: {
+    label: { id: 'pages.actions.state.dispatched', defaultMessage: '已下发' },
+    tone: 'processing',
+  },
+  acknowledged: {
+    label: {
+      id: 'pages.actions.state.acknowledged',
+      defaultMessage: '已确认',
+    },
+    tone: 'info',
+  },
+  executing: {
+    label: { id: 'pages.actions.state.executing', defaultMessage: '执行中' },
+    tone: 'processing',
+  },
+  succeeded: {
+    label: { id: 'pages.actions.state.succeeded', defaultMessage: '已成功' },
+    tone: 'success',
+  },
+  partial: {
+    label: { id: 'pages.actions.state.partial', defaultMessage: '部分成功' },
+    tone: 'warning',
+  },
+  failed: {
+    label: { id: 'pages.actions.state.failed', defaultMessage: '失败' },
+    tone: 'error',
+  },
+  unsupported: {
+    label: { id: 'pages.actions.state.unsupported', defaultMessage: '不支持' },
+    tone: 'error',
+  },
+  expired: {
+    label: { id: 'pages.actions.state.expired', defaultMessage: '已过期' },
+    tone: 'default',
+  },
+  recovery_requested: {
+    label: {
+      id: 'pages.actions.state.recoveryRequested',
+      defaultMessage: '已请求恢复',
+    },
+    tone: 'warning',
+  },
+  recovering: {
+    label: { id: 'pages.actions.state.recovering', defaultMessage: '恢复中' },
+    tone: 'processing',
+  },
+  recovered: {
+    label: { id: 'pages.actions.state.recovered', defaultMessage: '已恢复' },
+    tone: 'success',
+  },
+  verified: {
+    label: { id: 'pages.actions.state.verified', defaultMessage: '已验证' },
+    tone: 'success',
+  },
+  cancelled: {
+    label: { id: 'pages.actions.state.cancelled', defaultMessage: '已取消' },
+    tone: 'default',
+  },
+  // 早期端点返回的别名。
+  authorized: {
+    label: { id: 'pages.actions.state.approved', defaultMessage: '已批准' },
+    tone: 'info',
+  },
+  sent: {
+    label: { id: 'pages.actions.state.dispatched', defaultMessage: '已下发' },
+    tone: 'processing',
+  },
+};
+
 export const actionStateMeta: Record<
   string,
   { label: string; tone: StatusTone }
-> = {
-  requested: { label: '已请求', tone: 'info' },
-  pending_approval: { label: '等待审批', tone: 'warning' },
-  approved: { label: '已批准', tone: 'info' },
-  dispatched: { label: '已下发', tone: 'processing' },
-  acknowledged: { label: '已确认', tone: 'info' },
-  executing: { label: '执行中', tone: 'processing' },
-  succeeded: { label: '已成功', tone: 'success' },
-  partial: { label: '部分成功', tone: 'warning' },
-  failed: { label: '失败', tone: 'error' },
-  unsupported: { label: '不支持', tone: 'error' },
-  expired: { label: '已过期', tone: 'default' },
-  recovery_requested: { label: '已请求恢复', tone: 'warning' },
-  recovering: { label: '恢复中', tone: 'processing' },
-  recovered: { label: '已恢复', tone: 'success' },
-  verified: { label: '已验证', tone: 'success' },
-  denied: { label: '已拒绝', tone: 'error' },
-  cancelled: { label: '已取消', tone: 'default' },
-  // 早期端点返回的别名。
-  authorized: { label: '已批准', tone: 'info' },
-  sent: { label: '已下发', tone: 'processing' },
-};
+> = Object.fromEntries(
+  Object.entries(stateMessages).map(([key, meta]) => [
+    key,
+    Object.defineProperties(
+      { tone: meta.tone },
+      { label: lazyLabel(meta.label) },
+    ),
+  ]),
+) as Record<string, { label: string; tone: StatusTone }>;
 
 export const actionStateOptions = Object.entries(actionStateMeta)
   .filter(([value]) => value !== 'authorized' && value !== 'sent')
-  .map(([value, meta]) => ({ value, label: meta.label }));
+  .map(([value]) =>
+    Object.defineProperties(
+      { value },
+      { label: lazyLabel(stateMessages[value].label) },
+    ),
+  ) as Array<{ value: string; label: string }>;
 
-export const actionTypeOptions = [
-  { value: 'kill_switch', label: '终止开关' },
-  { value: 'kill_session', label: '终止会话' },
-  { value: 'kill_agent', label: '终止 Agent' },
-  { value: 'uninstall', label: '卸载 Agent' },
-  { value: 'upgrade', label: '升级 Agent' },
-  { value: 'scan', label: '立即扫描' },
-  { value: 'recover', label: '恢复' },
-  { value: 'skill_quarantine', label: 'Skill 隔离' },
-  { value: 'skill_delete', label: 'Skill 删除' },
-  { value: 'skill_restore', label: 'Skill 恢复' },
-];
-
-export const actionTypeLabel: Record<string, string> = Object.fromEntries(
-  actionTypeOptions.map((option) => [option.value, option.label]),
-);
-
-export const targetTypeLabel: Record<string, string> = {
-  endpoint: '终端',
-  agent: 'Agent',
-  session: '会话',
-  endpoint_group: '终端组',
-  device_group: '设备组',
+const actionTypeMessages: Record<string, MessageDescriptor> = {
+  kill_switch: {
+    id: 'pages.actions.type.killSwitch',
+    defaultMessage: '终止开关',
+  },
+  kill_session: {
+    id: 'pages.actions.type.killSession',
+    defaultMessage: '终止会话',
+  },
+  kill_agent: {
+    id: 'pages.actions.type.killAgent',
+    defaultMessage: '终止 Agent',
+  },
+  uninstall: {
+    id: 'pages.actions.type.uninstall',
+    defaultMessage: '卸载 Agent',
+  },
+  upgrade: { id: 'pages.actions.type.upgrade', defaultMessage: '升级 Agent' },
+  scan: { id: 'pages.actions.type.scan', defaultMessage: '立即扫描' },
+  recover: { id: 'pages.actions.type.recover', defaultMessage: '恢复' },
+  skill_quarantine: {
+    id: 'pages.actions.type.skillQuarantine',
+    defaultMessage: 'Skill 隔离',
+  },
+  skill_delete: {
+    id: 'pages.actions.type.skillDelete',
+    defaultMessage: 'Skill 删除',
+  },
+  skill_restore: {
+    id: 'pages.actions.type.skillRestore',
+    defaultMessage: 'Skill 恢复',
+  },
 };
 
-export const targetTypeOptions = [
-  { value: 'endpoint', label: '终端' },
-  { value: 'agent', label: 'Agent' },
-  { value: 'session', label: '会话' },
-];
+export const actionTypeOptions = Object.entries(actionTypeMessages).map(
+  ([value, descriptor]) =>
+    Object.defineProperties({ value }, { label: lazyLabel(descriptor) }),
+) as Array<{ value: string; label: string }>;
+
+export const actionTypeLabel: Record<string, string> = Object.defineProperties(
+  {},
+  Object.fromEntries(
+    Object.entries(actionTypeMessages).map(([value, descriptor]) => [
+      value,
+      lazyLabel(descriptor),
+    ]),
+  ),
+) as Record<string, string>;
+
+const targetTypeMessages: Record<string, MessageDescriptor> = {
+  endpoint: { id: 'pages.actions.target.endpoint', defaultMessage: '终端' },
+  agent: { id: 'pages.actions.target.agent', defaultMessage: 'Agent' },
+  session: { id: 'pages.actions.target.session', defaultMessage: '会话' },
+  endpoint_group: {
+    id: 'pages.actions.target.endpointGroup',
+    defaultMessage: '终端组',
+  },
+  device_group: {
+    id: 'pages.actions.target.deviceGroup',
+    defaultMessage: '设备组',
+  },
+};
+
+export const targetTypeLabel: Record<string, string> = Object.defineProperties(
+  {},
+  Object.fromEntries(
+    Object.entries(targetTypeMessages).map(([value, descriptor]) => [
+      value,
+      lazyLabel(descriptor),
+    ]),
+  ),
+) as Record<string, string>;
+
+export const targetTypeOptions = ['endpoint', 'agent', 'session'].map((value) =>
+  Object.defineProperties(
+    { value },
+    { label: lazyLabel(targetTypeMessages[value]) },
+  ),
+) as Array<{ value: string; label: string }>;
 
 export function actionTypeLabelOf(type: string) {
   return actionTypeLabel[type] ?? type;
@@ -83,7 +215,6 @@ export function actionTypeLabelOf(type: string) {
 /** Cancel 只适用于仍可转移到 cancelled 的状态；executing/终态由后端拒绝。 */
 const cancellableStates = new Set([
   'requested',
-  'pending_approval',
   'approved',
   // 早期端点把 authorized 作为 approved 的别名。
   'authorized',
@@ -126,12 +257,33 @@ export function formatRelativeTime(value?: string | null) {
 
 export function formatDurationSeconds(value?: number | null) {
   if (value == null || !Number.isFinite(value)) return '—';
+  const intl = getIntl();
   const seconds = Math.max(0, value);
-  if (seconds < 60) return `${Math.round(seconds)} 秒`;
+  if (seconds < 60) {
+    return intl.formatMessage(
+      {
+        id: 'pages.actions.duration.seconds',
+        defaultMessage: '{value} 秒',
+      },
+      { value: Math.round(seconds) },
+    );
+  }
   const minutes = seconds / 60;
   if (minutes < 60) {
-    return `${minutes < 10 ? minutes.toFixed(1) : Math.round(minutes)} 分钟`;
+    return intl.formatMessage(
+      {
+        id: 'pages.actions.duration.minutes',
+        defaultMessage: '{value} 分钟',
+      },
+      { value: minutes < 10 ? minutes.toFixed(1) : Math.round(minutes) },
+    );
   }
   const hours = minutes / 60;
-  return `${hours < 10 ? hours.toFixed(1) : Math.round(hours)} 小时`;
+  return intl.formatMessage(
+    {
+      id: 'pages.actions.duration.hours',
+      defaultMessage: '{value} 小时',
+    },
+    { value: hours < 10 ? hours.toFixed(1) : Math.round(hours) },
+  );
 }

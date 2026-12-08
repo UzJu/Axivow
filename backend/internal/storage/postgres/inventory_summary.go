@@ -4,41 +4,108 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
 
-// modelStatsScanLimit bounds the model observations scanned to compute
-// address-class stats in Go. It mirrors the model usage console limit; model
-// endpoints are far fewer than terminals, so the cap is not expected to bind.
-const modelStatsScanLimit = 10000
+// endpointInventoryAssetsQuery loads both positive identifications and coverage
+// gaps for a batch of endpoints in one scan. The permission test is returned as
+// a column so the caller can split the two views in Go; the WHERE clause is the
+// union of endpointAssetsPositiveWhere and endpointAssetsCoverageWhere.
+const endpointInventoryAssetsQuery = `
+SELECT o.endpoint_id, a.id, a.asset_type, a.name,
+       COALESCE(NULLIF(o.agent_product, ''), a.agent_product),
+       o.source_scope, o.source_key, o.source_path,
+       o.permission_state, o.state, o.metadata,
+       COALESCE(v.version, ''), COALESCE(v.content_hash, ''),
+       (o.permission_state = 'observed' OR o.permission_state = '') AS positive
+FROM endpoint_asset_observations o
+JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
+LEFT JOIN asset_versions v ON v.id = o.asset_version_id
+WHERE o.organization_id = $1 AND o.endpoint_id = ANY($2::uuid[]) AND o.state = 'observed'
+ORDER BY o.endpoint_id, a.asset_type, a.name, o.source_scope, o.source_key`
 
-// productRiskAssetLimit caps the risk-bearing asset ids carried per product.
-// The console joins the permission-gated risk read model with them.
-const productRiskAssetLimit = 200
+const endpointInventoryScopesQuery = `
+SELECT endpoint_id, agent_product, scope_key, kind, path, complete, outcome, asset_count, reason, observed_at
+FROM endpoint_discovery_scopes
+WHERE organization_id = $1 AND endpoint_id = ANY($2::uuid[])
+ORDER BY endpoint_id, kind ASC, path ASC, agent_product ASC`
 
+// EndpointInventorySummaries returns the console's endpoint-list inventory in a
+// constant number of queries: one scan for every endpoint's assets and coverage
+// gaps, and one for discovery scopes. It replaces the former per-endpoint loop
+// that issued three full inventory queries per row (up to 200x N+1).
+//
+// This function returns per-asset detail lists only, read through the existing
+// observation indexes; per-product aggregate counts and versions are served
+// from endpoint_inventory_rollups by EndpointProducts.
 func (s *Store) EndpointInventorySummaries(ctx context.Context, orgID string, endpointIDs []string) ([]inventory.EndpointInventorySummary, error) {
 	out := make([]inventory.EndpointInventorySummary, 0, len(endpointIDs))
+	if len(endpointIDs) == 0 {
+		return out, nil
+	}
+	assetsByID := make(map[string][]inventory.EndpointAsset, len(endpointIDs))
+	coverageByID := make(map[string][]inventory.EndpointAsset, len(endpointIDs))
+	scopesByID := make(map[string][]inventory.DiscoveryScope, len(endpointIDs))
+
+	rows, err := s.pool.Query(ctx, endpointInventoryAssetsQuery, orgID, endpointIDs)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var endpointID string
+		var asset inventory.EndpointAsset
+		var metadata []byte
+		var positive bool
+		if err := rows.Scan(&endpointID, &asset.AssetID, &asset.AssetType, &asset.Name, &asset.AgentProduct,
+			&asset.SourceScope, &asset.SourceKey, &asset.SourcePath, &asset.PermissionState, &asset.State,
+			&metadata, &asset.Version, &asset.ContentHash, &positive); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if len(metadata) > 0 {
+			_ = json.Unmarshal(metadata, &asset.Metadata)
+		}
+		if positive {
+			assetsByID[endpointID] = append(assetsByID[endpointID], asset)
+		} else {
+			coverageByID[endpointID] = append(coverageByID[endpointID], asset)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	rows, err = s.pool.Query(ctx, endpointInventoryScopesQuery, orgID, endpointIDs)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var endpointID string
+		var scope inventory.DiscoveryScope
+		if err := rows.Scan(&endpointID, &scope.AgentProduct, &scope.ScopeKey, &scope.Kind, &scope.Path,
+			&scope.Complete, &scope.Outcome, &scope.AssetCount, &scope.Reason, &scope.ObservedAt); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		scopesByID[endpointID] = append(scopesByID[endpointID], scope)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
 	for _, endpointID := range endpointIDs {
-		assets, err := s.EndpointAssets(ctx, orgID, endpointID, "")
-		if err != nil {
-			return nil, err
-		}
-		coverage, err := s.EndpointCoverage(ctx, orgID, endpointID, "")
-		if err != nil {
-			return nil, err
-		}
-		scopes, err := s.ListDiscoveryScopes(ctx, orgID, endpointID)
-		if err != nil {
-			return nil, err
-		}
+		assets := assetsByID[endpointID]
 		if assets == nil {
 			assets = []inventory.EndpointAsset{}
 		}
+		coverage := coverageByID[endpointID]
 		if coverage == nil {
 			coverage = []inventory.EndpointAsset{}
 		}
+		scopes := scopesByID[endpointID]
 		if scopes == nil {
 			scopes = []inventory.DiscoveryScope{}
 		}
@@ -87,22 +154,19 @@ func (s *Store) OrgInventoryStats(ctx context.Context, orgID string) (inventory.
 		return stats, err
 	}
 
-	if err := s.pool.QueryRow(ctx, `
-SELECT COUNT(DISTINCT a.id)
-FROM assets a
-JOIN endpoint_asset_observations o ON o.asset_id = a.id AND o.organization_id = a.organization_id
-WHERE a.organization_id = $1 AND a.asset_type <> 'agent' AND o.state = 'observed'
-  AND COALESCE(o.agent_product, '') = ''`, orgID).Scan(&stats.Unattributed); err != nil {
-		return stats, err
-	}
-
+	// Component totals are the distinct assets with at least one positive
+	// (state=observed and readable) observation, excluding agent installs. The
+	// rollup keeps each bucket's positive asset id set; the distinct union
+	// preserves the old organization-wide COUNT(DISTINCT a.id) semantics even
+	// when the same asset is observed on several endpoints. Types that only
+	// have coverage gaps are absent, like the old filtered GROUP BY.
 	rows, err = s.pool.Query(ctx, `
-SELECT a.asset_type, COUNT(DISTINCT a.id)
-FROM assets a
-JOIN endpoint_asset_observations o ON o.asset_id = a.id AND o.organization_id = a.organization_id
-WHERE a.organization_id = $1 AND a.asset_type <> 'agent' AND o.state = 'observed'
-  AND (o.permission_state = 'observed' OR o.permission_state = '')
-GROUP BY a.asset_type`, orgID)
+SELECT t.key AS asset_type, COUNT(DISTINCT x.value) AS component_count
+FROM endpoint_inventory_rollups r
+CROSS JOIN LATERAL jsonb_each(COALESCE(r.assets_by_type -> 'positive', '{}'::jsonb)) t
+CROSS JOIN LATERAL jsonb_array_elements_text(t.value) x
+WHERE r.organization_id = $1 AND t.key <> 'agent'
+GROUP BY t.key`, orgID)
 	if err != nil {
 		return stats, err
 	}
@@ -121,6 +185,19 @@ GROUP BY a.asset_type`, orgID)
 		return stats, err
 	}
 
+	// Unattributed counts distinct non-agent assets on observations that never
+	// reported a product. Coverage gaps count here too, like the old query;
+	// only the empty-product bucket contributes.
+	if err := s.pool.QueryRow(ctx, `
+SELECT COUNT(DISTINCT x.value)
+FROM endpoint_inventory_rollups r
+CROSS JOIN LATERAL jsonb_each(r.assets_by_type) section
+CROSS JOIN LATERAL jsonb_each(section.value) t
+CROSS JOIN LATERAL jsonb_array_elements_text(t.value) x
+WHERE r.organization_id = $1 AND r.agent_product = '' AND t.key <> 'agent'`, orgID).Scan(&stats.Unattributed); err != nil {
+		return stats, err
+	}
+
 	products, err := s.observedAgentProducts(ctx, orgID)
 	if err != nil {
 		return stats, err
@@ -136,9 +213,21 @@ GROUP BY a.asset_type`, orgID)
 }
 
 func (s *Store) observedAgentProducts(ctx context.Context, orgID string) ([]string, error) {
+	// A rollup bucket exists for every (endpoint, product) that ever reported
+	// an observation. It still counts as observed when at least one row is
+	// currently observed: asset_count + coverage_count > 0 exactly partitions
+	// the state='observed' rows into positive and coverage. The same product on
+	// several endpoints is one product, not one per endpoint.
+	//
+	// Only products with Agent installation evidence (an agent asset in the
+	// positive or coverage bucket) are AI Agent products. Prompt/rules assets
+	// alone — e.g. a shared AGENTS.md attributed to several adapters — mean the
+	// product was never detected on the endpoint and must not inflate counts.
 	rows, err := s.pool.Query(ctx, `
-SELECT DISTINCT agent_product FROM endpoint_asset_observations
-WHERE organization_id = $1 AND state = 'observed' AND agent_product <> ''
+SELECT DISTINCT agent_product FROM endpoint_inventory_rollups
+WHERE organization_id = $1 AND agent_product <> '' AND (asset_count > 0 OR coverage_count > 0)
+  AND (COALESCE(jsonb_array_length(assets_by_type -> 'positive' -> 'agent'), 0) > 0
+       OR COALESCE(jsonb_array_length(assets_by_type -> 'coverage' -> 'agent'), 0) > 0)
 ORDER BY agent_product`, orgID)
 	if err != nil {
 		return nil, err
@@ -153,263 +242,6 @@ ORDER BY agent_product`, orgID)
 		out = append(out, product)
 	}
 	return out, rows.Err()
-}
-
-func productFilterWhere(query, endpointID string, args *[]any) string {
-	where := `o.organization_id = $1 AND o.agent_product <> '' AND o.state = 'observed'`
-	if query != "" {
-		*args = append(*args, "%"+query+"%")
-		pattern := len(*args)
-		where += fmt.Sprintf(` AND (o.agent_product ILIKE $%d OR EXISTS (
-			SELECT 1 FROM assets qa WHERE qa.id = o.asset_id AND qa.organization_id = o.organization_id AND qa.name ILIKE $%d))`,
-			pattern, pattern)
-	}
-	if endpointID != "" {
-		*args = append(*args, endpointID)
-		where += fmt.Sprintf(` AND EXISTS (
-			SELECT 1 FROM endpoint_asset_observations p
-			WHERE p.organization_id = o.organization_id AND p.agent_product = o.agent_product AND p.endpoint_id = $%d)`,
-			len(*args))
-	}
-	return where
-}
-
-func (s *Store) ListProductSummaries(ctx context.Context, orgID, cursor string, limit int, query, endpointID string) ([]inventory.ProductSummary, string, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	args := []any{orgID}
-	where := productFilterWhere(query, endpointID, &args)
-	if cursor != "" {
-		args = append(args, cursor)
-		where += fmt.Sprintf(` AND o.agent_product > $%d`, len(args))
-	}
-	args = append(args, limit+1)
-	q := fmt.Sprintf(`
-SELECT o.agent_product,
-       COUNT(DISTINCT o.endpoint_id),
-       COUNT(DISTINCT o.asset_id) FILTER (WHERE o.state = 'observed' AND (o.permission_state = 'observed' OR o.permission_state = '')),
-       COUNT(*) FILTER (WHERE o.state = 'observed' AND o.permission_state <> '' AND o.permission_state <> 'observed')
-FROM endpoint_asset_observations o
-WHERE %s
-GROUP BY o.agent_product
-ORDER BY o.agent_product ASC
-LIMIT $%d`, where, len(args))
-
-	rows, err := s.pool.Query(ctx, q, args...)
-	if err != nil {
-		return nil, "", err
-	}
-	var products []inventory.ProductSummary
-	for rows.Next() {
-		var item inventory.ProductSummary
-		if err := rows.Scan(&item.AgentProduct, &item.EndpointCount, &item.AssetCount, &item.CoverageCount); err != nil {
-			rows.Close()
-			return nil, "", err
-		}
-		products = append(products, item)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, "", err
-	}
-	next := ""
-	if len(products) > limit {
-		products = products[:limit]
-		next = products[limit-1].AgentProduct
-	}
-	if err := s.fillProductDetails(ctx, orgID, products); err != nil {
-		return nil, "", err
-	}
-	return products, next, nil
-}
-
-func (s *Store) CountProductSummaries(ctx context.Context, orgID, query, endpointID string) (int, error) {
-	args := []any{orgID}
-	where := productFilterWhere(query, endpointID, &args)
-	var total int
-	if err := s.pool.QueryRow(ctx,
-		`SELECT COUNT(DISTINCT o.agent_product) FROM endpoint_asset_observations o WHERE `+where,
-		args...).Scan(&total); err != nil {
-		return 0, err
-	}
-	return total, nil
-}
-
-// fillProductDetails adds versions, component counts, model stats and risk
-// asset ids for the products on this page. All queries are scoped to the page
-// so cost stays proportional to what the console renders.
-func (s *Store) fillProductDetails(ctx context.Context, orgID string, products []inventory.ProductSummary) error {
-	if len(products) == 0 {
-		return nil
-	}
-	ids := make([]string, len(products))
-	index := make(map[string]*inventory.ProductSummary, len(products))
-	for i := range products {
-		products[i].Components = map[string]int{}
-		products[i].InstallSurfaces = map[string]int{}
-		products[i].ModelClasses = map[string]int{}
-		products[i].Versions = []string{}
-		products[i].RiskAssetIDs = []string{}
-		ids[i] = products[i].AgentProduct
-		index[products[i].AgentProduct] = &products[i]
-	}
-
-	rows, err := s.pool.Query(ctx, `
-SELECT o.agent_product, o.metadata->>'product_version'
-FROM endpoint_asset_observations o
-WHERE o.organization_id = $1 AND o.agent_product = ANY($2)
-  AND COALESCE(o.metadata->>'product_version', '') <> ''
-GROUP BY o.agent_product, o.metadata->>'product_version'
-ORDER BY o.agent_product, o.metadata->>'product_version'`, orgID, ids)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var product, version string
-		if err := rows.Scan(&product, &version); err != nil {
-			rows.Close()
-			return err
-		}
-		if item := index[product]; item != nil {
-			item.Versions = append(item.Versions, version)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
-	rows, err = s.pool.Query(ctx, `
-SELECT o.agent_product, a.asset_type, COUNT(DISTINCT a.id)
-FROM assets a
-JOIN endpoint_asset_observations o ON o.asset_id = a.id AND o.organization_id = a.organization_id
-WHERE a.organization_id = $1 AND o.agent_product = ANY($2) AND a.asset_type <> 'agent'
-  AND o.state = 'observed' AND (o.permission_state = 'observed' OR o.permission_state = '')
-GROUP BY o.agent_product, a.asset_type`, orgID, ids)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var product, assetType string
-		var count int
-		if err := rows.Scan(&product, &assetType, &count); err != nil {
-			rows.Close()
-			return err
-		}
-		if item := index[product]; item != nil {
-			item.Components[assetType] = count
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
-	rows, err = s.pool.Query(ctx, `
-SELECT o.agent_product, COALESCE(o.metadata->>'surface', ''), COUNT(DISTINCT a.id)
-FROM assets a
-JOIN endpoint_asset_observations o ON o.asset_id = a.id AND o.organization_id = a.organization_id
-WHERE a.organization_id = $1 AND o.agent_product = ANY($2) AND a.asset_type = 'agent'
-  AND o.state = 'observed' AND (o.permission_state = 'observed' OR o.permission_state = '')
-GROUP BY o.agent_product, COALESCE(o.metadata->>'surface', '')`, orgID, ids)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var product, surface string
-		var count int
-		if err := rows.Scan(&product, &surface, &count); err != nil {
-			rows.Close()
-			return err
-		}
-		if item := index[product]; item != nil {
-			item.InstallSurfaces[surface] += count
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
-	rows, err = s.pool.Query(ctx, `
-SELECT o.agent_product, COUNT(DISTINCT a.id)
-FROM assets a
-JOIN endpoint_asset_observations o ON o.asset_id = a.id AND o.organization_id = a.organization_id
-WHERE a.organization_id = $1 AND o.agent_product = ANY($2) AND a.asset_type = 'agent'
-  AND o.state = 'observed' AND o.permission_state IN ('permission_denied', 'unsupported')
-GROUP BY o.agent_product`, orgID, ids)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var product string
-		var count int
-		if err := rows.Scan(&product, &count); err != nil {
-			rows.Close()
-			return err
-		}
-		if item := index[product]; item != nil {
-			item.InstallUnreadable = count
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
-	rows, err = s.pool.Query(ctx, `
-SELECT agent_product, asset_id, rn FROM (
-  SELECT o.agent_product, a.id AS asset_id,
-         ROW_NUMBER() OVER (PARTITION BY o.agent_product ORDER BY a.id) AS rn
-  FROM assets a
-  JOIN endpoint_asset_observations o ON o.asset_id = a.id AND o.organization_id = a.organization_id
-  WHERE a.organization_id = $1 AND o.agent_product = ANY($2)
-    AND a.asset_type IN ('skill', 'mcp_server')
-    AND o.state = 'observed' AND (o.permission_state = 'observed' OR o.permission_state = '')
-  GROUP BY o.agent_product, a.id
-) ranked
-WHERE rn <= $3
-ORDER BY agent_product, asset_id`, orgID, ids, productRiskAssetLimit+1)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var product, assetID string
-		var rank int
-		if err := rows.Scan(&product, &assetID, &rank); err != nil {
-			rows.Close()
-			return err
-		}
-		item := index[product]
-		if item == nil {
-			continue
-		}
-		if rank > productRiskAssetLimit {
-			item.RiskIDsTruncated = true
-			continue
-		}
-		item.RiskAssetIDs = append(item.RiskAssetIDs, assetID)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
-	modelStats, err := s.productModelStats(ctx, orgID, ids)
-	if err != nil {
-		return err
-	}
-	for product, stats := range modelStats {
-		item := index[product]
-		if item == nil {
-			continue
-		}
-		item.ModelTotal = stats.totalCount
-		item.ModelRelay = stats.relayCount
-		item.ModelClasses = stats.classes
-	}
-	return nil
 }
 
 // ListUnattributedAssets pages components that have no reported agent_product.
@@ -467,146 +299,4 @@ LIMIT $%d`, where, len(args))
 		next = out[limit-1].AssetID
 	}
 	return out, next, nil
-}
-
-// modelAgg aggregates one product's model identities by address class. An
-// identity seen through several endpoints counts once, preferring any class
-// over "unknown", matching the console read model.
-type modelAgg struct {
-	classes    map[string]int
-	totalCount int
-	relayCount int
-}
-
-type modelAggregateSet map[string]*modelAgg
-
-func (a modelAggregateSet) total() (int, int, map[string]int) {
-	classes := map[string]int{}
-	total := 0
-	relay := 0
-	for _, item := range a {
-		total += item.totalCount
-		relay += item.relayCount
-		for class, count := range item.classes {
-			classes[class] += count
-		}
-	}
-	return total, relay, classes
-}
-
-func (s *Store) productModelStats(ctx context.Context, orgID string, products []string) (modelAggregateSet, error) {
-	args := []any{orgID}
-	where := `a.organization_id = $1 AND a.asset_type = 'model_endpoint'
-  AND o.state = 'observed' AND (o.permission_state = 'observed' OR o.permission_state = '')`
-	if len(products) > 0 {
-		args = append(args, products)
-		where += fmt.Sprintf(` AND o.agent_product = ANY($%d)`, len(args))
-	}
-	// Scan is bounded; the console query is per organization and model
-	// observations are far fewer than terminals.
-	rows, err := s.pool.Query(ctx, `
-SELECT o.endpoint_id, COALESCE(o.agent_product, ''), o.source_scope,
-       COALESCE(o.source_key, ''), COALESCE(a.name, ''), a.id, o.metadata
-FROM assets a
-JOIN endpoint_asset_observations o ON o.asset_id = a.id AND o.organization_id = a.organization_id
-WHERE `+where+`
-ORDER BY o.endpoint_id
-LIMIT `+strconv.Itoa(modelStatsScanLimit), args...)
-	if err != nil {
-		return nil, err
-	}
-	type modelRow struct {
-		endpointID string
-		product    string
-		asset      inventory.EndpointAsset
-	}
-	var rowsOut []modelRow
-	for rows.Next() {
-		var endpointID, product, scope, key, name, assetID string
-		var metadata []byte
-		if err := rows.Scan(&endpointID, &product, &scope, &key, &name, &assetID, &metadata); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		row := modelRow{
-			endpointID: endpointID,
-			product:    product,
-			asset: inventory.EndpointAsset{
-				AssetID:      assetID,
-				AssetType:    inventory.AssetTypeModelEndpoint,
-				Name:         name,
-				AgentProduct: product,
-				SourceScope:  scope,
-				SourceKey:    key,
-			},
-		}
-		if len(metadata) > 0 {
-			_ = json.Unmarshal(metadata, &row.asset.Metadata)
-		}
-		row.asset.AddressClass = inventory.ClassifyEndpointMetadata(row.asset.Metadata)
-		rowsOut = append(rowsOut, row)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	byEndpoint := map[string][]inventory.EndpointAsset{}
-	for _, row := range rowsOut {
-		byEndpoint[row.endpointID] = append(byEndpoint[row.endpointID], row.asset)
-	}
-	for endpointID, assets := range byEndpoint {
-		inventory.ResolveModelEndpointAddresses(assets)
-		for i := range assets {
-			assets[i].AddressClass = inventory.ClassifyEndpointMetadata(assets[i].Metadata)
-		}
-		inventory.AssignModelEndpointIdentities(assets)
-		byEndpoint[endpointID] = assets
-	}
-
-	out := map[string]*modelAgg{}
-	seen := map[string]map[string]bool{}
-	classes := map[string]map[string]inventory.EndpointAddressClass{}
-	for _, row := range rowsOut {
-		product := row.product
-		if product == "" {
-			continue
-		}
-		// Re-read the resolved assets for this endpoint so declarations and
-		// provider configs share one identity.
-		var resolved inventory.EndpointAsset
-		for _, asset := range byEndpoint[row.endpointID] {
-			if asset.AssetID == row.asset.AssetID {
-				resolved = asset
-				break
-			}
-		}
-		identity := resolved.ModelIdentity
-		if identity == "" {
-			identity = "id:" + resolved.AssetID
-		}
-		if seen[product] == nil {
-			seen[product] = map[string]bool{}
-			classes[product] = map[string]inventory.EndpointAddressClass{}
-		}
-		class := resolved.AddressClass
-		if !seen[product][identity] {
-			seen[product][identity] = true
-			classes[product][identity] = class
-		} else if classes[product][identity] == inventory.EndpointClassUnknown {
-			classes[product][identity] = class
-		}
-	}
-	for product, identities := range classes {
-		agg := &modelAgg{classes: map[string]int{}}
-		for _, class := range identities {
-			agg.totalCount++
-			agg.classes[string(class)]++
-			if class == inventory.EndpointClassRelay {
-				agg.relayCount++
-			}
-		}
-		out[product] = agg
-	}
-	return out, nil
 }

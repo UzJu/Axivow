@@ -1,0 +1,20 @@
+[Unit]
+Description=Axivow Sandbox Worker
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/axivow-sandbox-worker --config /etc/axivow/sandbox-worker.yaml
+Restart=on-failure
+RestartSec=5s
+# Worker 需要 Docker、chown workspace 与 nftables/nsenter；节点必须专用。
+# Persistent 工作区配额需部署侧用 XFS project quota 或其他存储策略保证。
+NoNewPrivileges=true
+ProtectHome=true
+PrivateTmp=true
+ReadOnlyPaths=/etc/axivow
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

@@ -352,15 +352,6 @@ var builtinDetectors = []Detector{
 		Enabled:     true,
 		Builtin:     true,
 	},
-	{
-		Category:    "pii.email",
-		Name:        "邮箱地址",
-		Description: "检测电子邮件地址",
-		Pattern:     `[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`,
-		Validator:   ValidatorNone,
-		Enabled:     true,
-		Builtin:     true,
-	},
 }
 
 // MergeBuiltins 以内置检测器为底合并自定义配置：

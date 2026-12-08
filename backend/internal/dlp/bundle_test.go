@@ -389,3 +389,43 @@ func TestBuildPolicyBundleCarriesEgressPublishMode(t *testing.T) {
 		t.Fatalf("egress 规则丢失或降级: %+v", doc.Spec.Runtime.Egress.Rules)
 	}
 }
+
+// 控制台配置的拦截文案必须随 egress section 一起下发，终端才能替换提示。
+func TestBuildPolicyBundleCarriesEgressNotice(t *testing.T) {
+	section := &EgressSection{
+		Mode: "block",
+		EgressPolicy: policy.EgressPolicy{
+			Revision:           "2",
+			DefaultAction:      "allow",
+			UnknownClassAction: "observe",
+			Notice:             &policy.EgressNotice{Blocked: "企业策略拦截：{address}（{rule}）。"},
+			Rules: []policy.EgressRuleSpec{{
+				ID: "r1", Action: "block", Hosts: []string{"blocked.example.com"}, Ports: []int{443},
+			}},
+			Enforcement: policy.EgressEnforcement{
+				Config: "off", DNS: "off", IPRules: "enforce", Proxy: "off", FailMode: "hold",
+			},
+		},
+	}
+	text, err := BuildPolicyBundleFromPublishedWithJudgmentAndEgress("", "", false, "", "", false, nil, section)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Spec struct {
+			Runtime struct {
+				Egress struct {
+					Notice struct {
+						Blocked string `yaml:"blocked"`
+					} `yaml:"notice"`
+				} `yaml:"egress"`
+			} `yaml:"runtime"`
+		} `yaml:"spec"`
+	}
+	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := doc.Spec.Runtime.Egress.Notice.Blocked; got != "企业策略拦截：{address}（{rule}）。" {
+		t.Fatalf("egress.notice.blocked = %q", got)
+	}
+}

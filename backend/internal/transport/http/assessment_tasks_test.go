@@ -75,3 +75,40 @@ func TestSkillTasksStateFilterIncludesSandboxPending(t *testing.T) {
 		t.Fatalf("非法状态不应到达存储：%+v", store.filters)
 	}
 }
+
+func TestSkillTasksRiskFilter(t *testing.T) {
+	store := &recordingTaskFilterStore{}
+	s := &server{assessments: store}
+	for _, risk := range []string{"has_risk", "critical", "high", "medium", "low"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/skill-assessments?risk="+risk, nil)
+		req = req.WithContext(withPrincipal(req.Context(), principal{
+			User: identity.User{ID: "u1", OrganizationID: "org-1"},
+		}))
+		rec := httptest.NewRecorder()
+		s.handleSkillTasks(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("risk=%s status=%d body=%s", risk, rec.Code, rec.Body.String())
+		}
+	}
+	if len(store.filters) != 5 {
+		t.Fatalf("任务存储收到 %d 个筛选条件，期望 5", len(store.filters))
+	}
+	for i, risk := range []string{"has_risk", "critical", "high", "medium", "low"} {
+		if store.filters[i].Risk != risk {
+			t.Fatalf("筛选风险透传错误：%+v", store.filters)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/skill-assessments?risk=severe", nil)
+	req = req.WithContext(withPrincipal(req.Context(), principal{
+		User: identity.User{ID: "u1", OrganizationID: "org-1"},
+	}))
+	rec := httptest.NewRecorder()
+	s.handleSkillTasks(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("非法风险筛选应 400，实际 %d", rec.Code)
+	}
+	if len(store.filters) != 5 {
+		t.Fatalf("非法风险筛选不应到达存储：%+v", store.filters)
+	}
+}

@@ -91,12 +91,18 @@ func normalize(event BridgeEvent) adapter.RuntimeEvent {
 		if v, ok := ev["senderIsOwner"].(bool); ok {
 			put("sender_is_owner", v)
 		}
+	// 旧版兼容：2026.4.x 没有 before_agent_run，用户输入只能从这些事件观察。
+	// 它们不参与同步门禁，字段缺失时按未观测处理，不能据此推断已阻断。
+	case "before_agent_start", "before_prompt_build":
+		put("prompt", firstString(ev["prompt"]))
+		put("system_prompt", firstString(ev["systemPrompt"]))
+		put("messages", ev["messages"])
 	case "llm_input":
 		put("system_prompt", firstString(ev["systemPrompt"]))
 		put("prompt", firstString(ev["prompt"]))
 		put("history", ev["historyMessages"])
 	case "llm_output":
-		put("output", firstString(ev["lastAssistant"]))
+		put("output", assistantOutput(ev["lastAssistant"], ev["assistantTexts"]))
 		put("messages", ev["assistantTexts"])
 		put("usage", ev["usage"])
 	case "before_tool_call", "after_tool_call":
@@ -129,14 +135,17 @@ func normalize(event BridgeEvent) adapter.RuntimeEvent {
 		put("duration_ms", ev["durationMs"])
 		put("messages", ev["messages"])
 	case "message_received":
+		// 2026.4.x 把 messageId/senderId 放在 metadata 里，channelId 只在
+		// ctx；4.15 的载荷没有 sessionKey/sessionId，无法绑定会话。
+		metadata, _ := ev["metadata"].(map[string]any)
 		put("from", firstString(ev["from"]))
 		put("content", firstString(ev["content"]))
-		put("channel_id", firstString(ev["channelId"]))
-		put("account_id", firstString(ev["accountId"]))
-		put("message_id", firstString(ev["messageId"]))
-		if metadata, ok := ev["metadata"].(map[string]any); ok {
-			put("sender_id", firstString(metadata["senderId"]))
-		}
+		put("channel_id", firstString(ev["channelId"], ctx["channelId"]))
+		put("account_id", firstString(ev["accountId"], ctx["accountId"]))
+		put("conversation_id", firstString(ctx["conversationId"]))
+		put("message_id", firstString(ev["messageId"], metadata["messageId"]))
+		put("sender_id", firstString(metadata["senderId"], ev["senderId"]))
+		put("sender_name", firstString(metadata["senderName"]))
 	case "message_sent":
 		put("to", firstString(ev["to"]))
 		put("content", firstString(ev["content"]))
@@ -210,6 +219,46 @@ func firstString(values ...any) string {
 	for _, value := range values {
 		if s, ok := value.(string); ok && strings.TrimSpace(s) != "" {
 			return s
+		}
+	}
+	return ""
+}
+
+// assistantOutput extracts the assistant body from an llm_output payload.
+// OpenClaw 2026.12.3 sends lastAssistant as an OpenAI-style message whose
+// content is a parts array (thinking/tool_use/text); older gateways sent a
+// plain string. assistantTexts is the fallback for providers that stream
+// separately.
+func assistantOutput(lastAssistant, assistantTexts any) string {
+	if text := messageText(lastAssistant); text != "" {
+		return text
+	}
+	return messageText(assistantTexts)
+}
+
+// messageText collects visible text from a message, a content-parts array or a
+// single part. Thinking and tool parts are not assistant body text.
+func messageText(value any) string {
+	switch v := value.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case []any:
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			if text := messageText(item); text != "" {
+				parts = append(parts, text)
+			}
+		}
+		return strings.Join(parts, "\n")
+	case map[string]any:
+		if kind := firstString(v["type"]); kind != "" && kind != "text" {
+			return ""
+		}
+		if text := firstString(v["text"]); text != "" {
+			return text
+		}
+		if content, ok := v["content"]; ok {
+			return messageText(content)
 		}
 	}
 	return ""

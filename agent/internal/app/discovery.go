@@ -234,7 +234,9 @@ func (a *App) discoverySnapshots(ctx context.Context, homes []string) []inventor
 		}
 		snapshots = append(snapshots, snap)
 	}
-	return snapshots
+	// CC Switch 的模型端点按应用归属到各产品快照；没有适配器的产品（例如
+	// Gemini、Grok）创建独立快照，确保所有已配置供应商都能上报。
+	return a.mergeCCSwitchDiscovery(ctx, homes, snapshots)
 }
 
 // collectMCPToolAssets 把端点 tool.describe 基线转换为 mcp_tool 资产并加入
@@ -590,6 +592,11 @@ func (a *App) runDiscovery(ctx context.Context, client *transport.Client, opts .
 	}
 	// 每轮发现后比较能力指纹，变化才中途重报（首次上报由 app.Run 负责）。
 	a.reportCapabilities(client)
+	// 出口策略在连接建立时下发，早于第一轮发现；只在上报策略应用时发送
+	// EgressReport 会让控制台在每次 Agent 重启后长期停留在"未上报"。发现完成
+	// 后补发一次，让新发现的地址立即带上执行与探测证据（离线模式由
+	// sendEgressReport 自行跳过）。
+	a.sendEgressReport()
 }
 
 // updateAssetIndex replaces one product's Skill-name index from a completed
@@ -728,6 +735,7 @@ func toProtoSnapshot(snap inventory.Snapshot) *agentv1.AssetSnapshot {
 			Complete:   scope.Complete,
 			AssetCount: int64(scope.AssetCount),
 			Reason:     scope.Reason,
+			Outcome:    scopeOutcomeProto(scope.Outcome, scope.Complete),
 		})
 	}
 	for scope := range rejectedScopes {
@@ -736,6 +744,24 @@ func toProtoSnapshot(snap inventory.Snapshot) *agentv1.AssetSnapshot {
 		}
 	}
 	return out
+}
+
+func scopeOutcomeProto(outcome inventory.ScopeOutcome, complete bool) agentv1.ScanScopeOutcome {
+	switch outcome {
+	case inventory.ScopeOutcomeComplete:
+		return agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_COMPLETE
+	case inventory.ScopeOutcomePartial:
+		return agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_PARTIAL
+	case inventory.ScopeOutcomeUnsupported:
+		return agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_UNSUPPORTED
+	case inventory.ScopeOutcomeNotApplicable:
+		return agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_NOT_APPLICABLE
+	}
+	// Older reporters leave Outcome empty; derive it from Complete.
+	if complete {
+		return agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_COMPLETE
+	}
+	return agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_PARTIAL
 }
 
 func assetTypeProto(t inventory.AssetType) agentv1.AssetType {

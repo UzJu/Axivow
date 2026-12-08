@@ -45,7 +45,7 @@ func (s *Service) ForwardAnthropic(ctx context.Context, profileID string, raw []
 	if len(body["messages"]) == 0 {
 		return nil, ErrInvalidOutput
 	}
-	settle, err := s.reserve(ctx, p, len(raw))
+	settle, err := s.reserve(ctx, p, len(raw), requested)
 	if err != nil {
 		return nil, err
 	}
