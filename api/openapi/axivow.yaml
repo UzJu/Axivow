@@ -10443,6 +10443,17 @@ components:
         updated_at: { type: string, format: date-time }
         tool_inventory: { type: string, enum: [observed, not_observed] }
         tool_count: { type: integer }
+        tools:
+          type: array
+          description: Tool catalogue used in the individual server risk assessment.
+          items:
+            type: object
+            required: [asset_id, name, scope, endpoint_count]
+            properties:
+              asset_id: { type: string }
+              name: { type: string }
+              scope: { type: string }
+              endpoint_count: { type: integer }
         risk_level: { type: string, enum: [high, medium, low, info, none] }
         finding_count: { type: integer }
         findings:
