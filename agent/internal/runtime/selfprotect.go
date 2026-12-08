@@ -280,18 +280,18 @@ func preToolSelfProtection(e adapter.RuntimeEvent) string {
 	cwd := stringField(e.Fields, "cwd")
 
 	switch toolName {
-	case "bash":
-		return bashTamperReason(stringField(input, "command"), cwd)
-	case "write":
-		path := stringField(input, "file_path")
+	case "bash", "shell", "run_command":
+		return bashTamperReason(firstStringField(input, "command", "CommandLine", "cmd"), cwd)
+	case "write", "write_file":
+		path := firstStringField(input, "file_path", "path")
 		if isAxivowOwnedPath(path, cwd) {
 			return "attempted to write Axivow Security files, plugin, or configuration"
 		}
 		if isClaudeSettingsPath(path, cwd) && settingsWouldLoseAxivow(path, stringField(input, "content"), cwd) {
 			return "attempted to rewrite Claude Code settings and remove the Axivow Security hook"
 		}
-	case "edit":
-		path := stringField(input, "file_path")
+	case "edit", "edit_file":
+		path := firstStringField(input, "file_path", "path")
 		if isAxivowOwnedPath(path, cwd) {
 			return "attempted to modify Axivow Security files, plugin, or configuration"
 		}

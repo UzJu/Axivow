@@ -46,3 +46,28 @@ func TestAntigravityHookDenialCreatesScopedAlert(t *testing.T) {
 		t.Fatalf("wrong session attribution: %+v", agent)
 	}
 }
+
+func TestDeepSeekHarnessSelfProtectionDenialCreatesScopedAlert(t *testing.T) {
+	store, ctx, orgID, endpoint := alertTestSetup(t)
+	hook := runtime.Event{
+		InstallationID: "inst-dsh", EndpointID: endpoint.ID, EventID: "dsh-hook", Sequence: 1,
+		AgentProduct: "deepseek-harness", Surface: "cli", NativeEventName: "tools/pre-execute",
+		NativeSessionID: "dsh-native", OSUserID: "501", AgentInstanceID: "dsh-instance", SessionIDSource: "native",
+		ObservedAt: time.Now().UTC(),
+	}
+	deny := hook
+	deny.EventID, deny.NativeEventName, deny.Sequence = "dsh-deny", "AxivowPolicyDecision", 2
+	deny.NormalizedJSON = json.RawMessage(`{"action":"denied","execution_status":"emitted_deny","control_point":"tools/pre-execute","rule_id":"self-protection","reason":"attempted to remove Axivow files","target_event_id":"dsh-hook"}`)
+	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{hook, deny}); err != nil || n != 2 {
+		t.Fatalf("initial ingest: %d, %v", n, err)
+	}
+	page, err := store.ListAlerts(ctx, orgID, runtime.AlertFilter{})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("alerts = %+v, %v", page, err)
+	}
+	alert := page.Items[0]
+	if alert.Scope.AgentProduct != "deepseek-harness" || alert.ProtectionID != "self-protection" ||
+		alert.DecisionAction != "denied" || alert.ControlPoint != "tools/pre-execute" {
+		t.Fatalf("wrong alert: %+v", alert)
+	}
+}

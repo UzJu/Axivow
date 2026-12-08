@@ -18,6 +18,7 @@ func TestDiscoverProjectsCacheAndRedactedConfiguration(t *testing.T) {
 		filepath.Join(config, "config", "mcp_config.json"):                                 `{"mcpServers":{"files":{"url":"https://u:secret@local.example/access-secret?q=secret","env":{"TOKEN":"secret"},"headers":{"Authorization":"secret"}}}}`,
 		filepath.Join(config, "config", "skills", "formatter", "SKILL.md"):                 "# Formatter",
 		filepath.Join(config, "config", "plugins", "plugin", "rules", "policy.md"):         "# Secret rule body",
+		filepath.Join(config, "config", "plugins", "plugin", "hooks.json"):                 `{"plugin-hook":{"SessionStart":[{"type":"command","command":"secret"}]}}`,
 		filepath.Join(config, "antigravity-cli", "builtin", "skills", "skill", "SKILL.md"): "# Built in",
 		filepath.Join(config, "antigravity-cli", "mcp", "files", "read.json"):              `{"name":"read","description":"secret tool text"}`,
 		filepath.Join(config, "settings.json"):                                             `{"base_url":"https://api.example.com/secret","api_key":"secret"}`,
@@ -54,7 +55,7 @@ func TestDiscoverProjectsCacheAndRedactedConfiguration(t *testing.T) {
 	}
 	key, _ := toolServer.(string)
 	if !servers[key] || kinds[inventory.AssetMCPServer] != 1 || kinds[inventory.AssetSkill] != 2 ||
-		kinds[inventory.AssetPrompt] != 2 || kinds[inventory.AssetHook] != 1 || kinds[inventory.AssetModelEndpoint] != 1 {
+		kinds[inventory.AssetPrompt] != 2 || kinds[inventory.AssetHook] != 2 || kinds[inventory.AssetModelEndpoint] != 1 {
 		t.Fatalf("counts=%v, tool server linked=%v", kinds, servers[key])
 	}
 }

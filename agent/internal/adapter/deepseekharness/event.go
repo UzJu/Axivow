@@ -106,7 +106,7 @@ func normalize(event BridgeEvent) adapter.RuntimeEvent {
 	case "tools/pre-execute":
 		put("tool_call_id", firstString(ev["call_id"]))
 		put("tool_name", firstString(ev["name"]))
-		put("tool_input", ev["arguments"])
+		put("tool_input", parseArguments(ev["arguments"]))
 	case "AxivowToolOutcome":
 		put("tool_call_id", firstString(ev["call_id"]))
 		put("tool_name", firstString(ev["name"]))

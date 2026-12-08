@@ -266,6 +266,7 @@ func (s *scanner) plugins(path, source string) {
 		s.add(inventory.AssetPlugin, dir, "plugin", map[string]any{"name": entry.Name(), "source": source, "installed_on_disk": true})
 		s.rules(filepath.Join(dir, "rules"), source)
 		s.skills(filepath.Join(dir, "skills"), source)
+		s.hooks(filepath.Join(dir, "hooks.json"))
 	}
 }
 

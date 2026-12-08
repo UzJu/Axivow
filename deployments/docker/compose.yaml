@@ -42,6 +42,20 @@ services:
       # 如直接对端点暴露，须在部署边界终止 TLS。
       - "9443:9443"
 
+  worker:
+    build:
+      context: ..
+      dockerfile: deployments/docker/Dockerfile.backend
+    restart: unless-stopped
+    entrypoint: ["/usr/local/bin/axivow-worker"]
+    command: ["--config", "/etc/axivow/backend.yaml"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./backend.yaml:/etc/axivow/backend.yaml:ro
+      - ./secrets:/etc/axivow/secrets:ro
+
   web:
     build:
       context: ..

@@ -62,34 +62,47 @@ func ArchiveSkillLimit(skillDir string, limitBytes int64) (SkillArchive, error) 
 	if !info.IsDir() {
 		return SkillArchive{}, errors.New("Skill 路径不是目录")
 	}
+	walkDir := skillDir
+	if resolved, evalErr := filepath.EvalSymlinks(skillDir); evalErr == nil {
+		walkDir = resolved
+	}
 
 	var entries []archiveEntry
-	if err := filepath.WalkDir(skillDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	var walkArchive func(dir string) error
+	walkArchive = func(dir string) error {
+		dirEntries, readErr := os.ReadDir(dir)
+		if readErr != nil {
+			return readErr
 		}
-		if d.IsDir() {
-			return nil
+		for _, d := range dirEntries {
+			path := filepath.Join(dir, d.Name())
+			if d.IsDir() {
+				if err := walkArchive(path); err != nil {
+					return err
+				}
+				continue
+			}
+			rel, err := filepath.Rel(walkDir, path)
+			if err != nil {
+				return err
+			}
+			rel = filepath.ToSlash(rel)
+			if rel == "." || strings.HasPrefix(rel, "../") || strings.HasPrefix(rel, "/") {
+				return errors.New("非法路径：" + rel)
+			}
+			fi, err := d.Info()
+			if err != nil {
+				return err
+			}
+			// 只归档普通文件与 symlink；其他类型（设备、FIFO 等）跳过，避免阻塞。
+			if !fi.Mode().IsRegular() && fi.Mode()&os.ModeSymlink == 0 {
+				continue
+			}
+			entries = append(entries, archiveEntry{path: path, rel: rel, mode: fi.Mode(), size: fi.Size()})
 		}
-		rel, err := filepath.Rel(skillDir, path)
-		if err != nil {
-			return err
-		}
-		rel = filepath.ToSlash(rel)
-		if rel == "." || strings.HasPrefix(rel, "../") || strings.HasPrefix(rel, "/") {
-			return errors.New("非法路径：" + rel)
-		}
-		fi, err := d.Info()
-		if err != nil {
-			return err
-		}
-		// 只归档普通文件与 symlink；其他类型（设备、FIFO 等）跳过，避免阻塞。
-		if !fi.Mode().IsRegular() && fi.Mode()&os.ModeSymlink == 0 {
-			return nil
-		}
-		entries = append(entries, archiveEntry{path: path, rel: rel, mode: fi.Mode(), size: fi.Size()})
 		return nil
-	}); err != nil {
+	}
+	if err := walkArchive(walkDir); err != nil {
 		return SkillArchive{}, err
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].rel < entries[j].rel })
