@@ -591,7 +591,7 @@ export default function EndpointsPage() {
     {
       title: '操作',
       valueType: 'option',
-      width: 120,
+      width: 156,
       fixed: 'right',
       render: (_, r) => {
         const primary: ReactNode[] = [];
@@ -666,12 +666,11 @@ export default function EndpointsPage() {
           canRevoke &&
           !['revoked', 'uninstalled', 'uninstalling'].includes(r.status)
         ) {
-          more.push(
+          primary.push(
             <Button
               key="uninstall"
-              type="text"
+              type="link"
               size="small"
-              block
               onClick={(e) => {
                 e.stopPropagation();
                 setConfirmAction({
