@@ -64,10 +64,14 @@ func selfProtectionDecision(e adapter.RuntimeEvent) (Decision, bool) {
 		if e.NativeEventName == "PreToolUse" && stringField(e.Fields, "tool_name") == "run_command" {
 			args, _ := e.Fields["tool_input"].(map[string]any)
 			command := strings.ToLower(stringField(args, "CommandLine"))
-			reason := axivowTamperReason(command)
-			if reason == "" && strings.Contains(strings.ReplaceAll(command, "\\", "/"), ".gemini/config/hooks.json") &&
-				hasAny(command, "rm ", "remove-item", "del ", "mv ", "move-item", "sed -i", ">", "set-content", "tee ") {
-				reason = "attempted to modify the Antigravity hooks configuration"
+			reason := axivowTamperReason(command, stringField(e.Fields, "cwd"))
+			if reason == "" && strings.Contains(strings.ReplaceAll(command, "\\", "/"), ".gemini/config/hooks.json") {
+				for _, verb := range []string{"rm ", "remove-item", "del ", "mv ", "move-item", "sed -i", ">", "set-content", "tee "} {
+					if strings.Contains(command, verb) {
+						reason = "attempted to modify the Antigravity hooks configuration"
+						break
+					}
+				}
 			}
 			if reason != "" {
 				return Decision{Action: ActionDeny, RuleID: SelfProtectionRuleID, Reason: reason}, true

@@ -64,8 +64,8 @@ func scanSkillRoot(root, scope, keyPrefix string) ([]inventory.Asset, bool) {
 	visited := map[string]bool{normalizeSkillWalkKey(rootPhysical): true}
 	excluder := platform.NewPathExcluder()
 
-	var walk func(logicalDir string, depth int)
-	walk = func(logicalDir string, depth int) {
+	var walk func(logicalDir, physicalDir string, depth int)
+	walk = func(logicalDir, physicalDir string, depth int) {
 		entries, readErr := os.ReadDir(logicalDir)
 		if readErr != nil {
 			complete = false
@@ -99,8 +99,16 @@ func scanSkillRoot(root, scope, keyPrefix string) ([]inventory.Asset, bool) {
 					complete = false
 					continue
 				}
-				physical, evalErr := filepath.EvalSymlinks(entryPath)
-				if evalErr != nil || !isSafeSkillWalkTarget(physical, excluder) {
+				physical := filepath.Join(physicalDir, name)
+				if isLink {
+					resolved, evalErr := filepath.EvalSymlinks(entryPath)
+					if evalErr == nil {
+						physical = resolved
+					} else if target, rlErr := os.Readlink(entryPath); rlErr == nil && filepath.IsAbs(target) {
+						physical = filepath.Clean(target)
+					}
+				}
+				if !isSafeSkillWalkTarget(physical, excluder) {
 					complete = false
 					continue
 				}
@@ -109,7 +117,7 @@ func scanSkillRoot(root, scope, keyPrefix string) ([]inventory.Asset, bool) {
 					continue
 				}
 				visited[key] = true
-				walk(entryPath, depth+1)
+				walk(entryPath, physical, depth+1)
 				delete(visited, key)
 				continue
 			}
@@ -157,7 +165,7 @@ func scanSkillRoot(root, scope, keyPrefix string) ([]inventory.Asset, bool) {
 			assets = append(assets, a)
 		}
 	}
-	walk(root, 0)
+	walk(root, rootPhysical, 0)
 	return assets, complete
 }
 

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/authorization"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
@@ -42,48 +41,42 @@ type actionRecoverJSON struct {
 // actionIntentJSON 对齐 OpenAPI ControlActionIntent。state 是规范状态机
 // 词汇；command_id 在当前模型中就是 action id。
 type actionIntentJSON struct {
-	ID                     string                         `json:"id"`
-	OrganizationID         string                         `json:"organization_id,omitempty"`
-	Action                 string                         `json:"action"`
-	TargetType             string                         `json:"target_type"`
-	TargetID               string                         `json:"target_id"`
-	Reason                 string                         `json:"reason,omitempty"`
-	Parameters             map[string]string              `json:"parameters,omitempty"`
-	ParamsHash             string                         `json:"params_hash,omitempty"`
-	IntentHash             string                         `json:"intent_hash,omitempty"`
-	RequiredCapability     string                         `json:"required_capability,omitempty"`
-	State                  string                         `json:"state"`
-	ApprovalRequestID      string                         `json:"approval_request_id,omitempty"`
-	ApprovalGrantID        string                         `json:"approval_grant_id,omitempty"`
-	CommandID              string                         `json:"command_id,omitempty"`
-	ParentBatchID          string                         `json:"parent_batch_id,omitempty"`
-	IdempotencyKey         string                         `json:"idempotency_key,omitempty"`
-	CreatedBy              string                         `json:"created_by,omitempty"`
-	CreatedAt              time.Time                      `json:"created_at"`
-	ExpiresAt              *time.Time                     `json:"expires_at,omitempty"`
-	CompletedAt            *time.Time                     `json:"completed_at,omitempty"`
-	Events                 []actionEventJSON              `json:"events,omitempty"`
-	UninstallTarget        *runtime.UninstallReportTarget `json:"uninstall_target,omitempty"`
-	UninstallPendingReboot bool                           `json:"uninstall_pending_reboot,omitempty"`
+	ID                 string            `json:"id"`
+	OrganizationID     string            `json:"organization_id,omitempty"`
+	Action             string            `json:"action"`
+	TargetType         string            `json:"target_type"`
+	TargetID           string            `json:"target_id"`
+	Reason             string            `json:"reason,omitempty"`
+	Parameters         map[string]string `json:"parameters,omitempty"`
+	ParamsHash         string            `json:"params_hash,omitempty"`
+	IntentHash         string            `json:"intent_hash,omitempty"`
+	RequiredCapability string            `json:"required_capability,omitempty"`
+	State              string            `json:"state"`
+	CommandID          string            `json:"command_id,omitempty"`
+	ParentBatchID      string            `json:"parent_batch_id,omitempty"`
+	IdempotencyKey     string            `json:"idempotency_key,omitempty"`
+	CreatedBy          string            `json:"created_by,omitempty"`
+	CreatedAt          time.Time         `json:"created_at"`
+	ExpiresAt          *time.Time        `json:"expires_at,omitempty"`
+	CompletedAt        *time.Time        `json:"completed_at,omitempty"`
+	Events             []actionEventJSON `json:"events,omitempty"`
 }
 
 type actionEventJSON struct {
-	ID                string         `json:"id"`
-	ActionID          string         `json:"action_id"`
-	Seq               int64          `json:"seq"`
-	State             string         `json:"state"`
-	Outcome           string         `json:"outcome,omitempty"`
-	Source            string         `json:"source,omitempty"`
-	ActorType         string         `json:"actor_type,omitempty"`
-	ActorID           string         `json:"actor_id,omitempty"`
-	Reason            string         `json:"reason,omitempty"`
-	OccurredAt        time.Time      `json:"occurred_at"`
-	UninstallEvidence map[string]any `json:"uninstall_evidence,omitempty"`
+	ID         string    `json:"id"`
+	ActionID   string    `json:"action_id"`
+	Seq        int64     `json:"seq"`
+	State      string    `json:"state"`
+	Outcome    string    `json:"outcome,omitempty"`
+	Source     string    `json:"source,omitempty"`
+	ActorType  string    `json:"actor_type,omitempty"`
+	ActorID    string    `json:"actor_id,omitempty"`
+	Reason     string    `json:"reason,omitempty"`
+	OccurredAt time.Time `json:"occurred_at"`
 }
 
 type actionCreateResponse struct {
-	Action          actionIntentJSON     `json:"action"`
-	ApprovalRequest *approvalRequestJSON `json:"approval_request,omitempty"`
+	Action actionIntentJSON `json:"action"`
 }
 
 func actionIntentResponse(action runtime.Action) actionIntentJSON {
@@ -98,8 +91,6 @@ func actionIntentResponse(action runtime.Action) actionIntentJSON {
 		IntentHash:         action.IntentHash,
 		RequiredCapability: action.RequiredCapability,
 		State:              string(runtime.CanonicalActionStatus(action.Status)),
-		ApprovalRequestID:  action.ApprovalRequestID,
-		ApprovalGrantID:    action.ApprovalGrantID,
 		CommandID:          action.ID,
 		ParentBatchID:      action.ParentBatchID,
 		IdempotencyKey:     action.IdempotencyKey,
@@ -122,25 +113,17 @@ func actionEventResponse(event runtime.ActionEvent) actionEventJSON {
 	case "agent":
 		source = "agent_grpc"
 	}
-	var uninstallEvidence map[string]any
-	switch event.EventType {
-	case runtime.UninstallOperatorReportEvent, runtime.UninstallCredentialRevokedEvent:
-		uninstallEvidence = event.Payload
-	case runtime.UninstallLegacyReclassifiedEvent:
-		uninstallEvidence = map[string]any{"source": event.Payload["source"], "legacy_uninstall_status": event.Payload["legacy_uninstall_status"]}
-	}
 	return actionEventJSON{
-		UninstallEvidence: uninstallEvidence,
-		ID:                strconv.FormatInt(event.ID, 10),
-		ActionID:          event.ActionID,
-		Seq:               event.Seq,
-		State:             string(runtime.CanonicalActionStatus(event.ToStatus)),
-		Outcome:           event.EventType,
-		Source:            source,
-		ActorType:         event.ActorType,
-		ActorID:           event.ActorID,
-		Reason:            event.Reason,
-		OccurredAt:        event.CreatedAt,
+		ID:         strconv.FormatInt(event.ID, 10),
+		ActionID:   event.ActionID,
+		Seq:        event.Seq,
+		State:      string(runtime.CanonicalActionStatus(event.ToStatus)),
+		Outcome:    event.EventType,
+		Source:     source,
+		ActorType:  event.ActorType,
+		ActorID:    event.ActorID,
+		Reason:     event.Reason,
+		OccurredAt: event.CreatedAt,
 	}
 }
 
@@ -184,13 +167,6 @@ func (s *server) handleActionCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := actionCreateResponse{Action: actionIntentResponse(result.Action)}
-	if result.ApprovalRequest != nil {
-		request := approvalRequestResponse(*result.ApprovalRequest)
-		out.ApprovalRequest = &request
-		if out.Action.ApprovalRequestID == "" {
-			out.Action.ApprovalRequestID = request.ID
-		}
-	}
 	writeJSON(w, http.StatusAccepted, out)
 }
 
@@ -209,14 +185,13 @@ func (s *server) handleActionList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	filter := runtime.ActionListFilter{
-		Statuses:          statuses,
-		Type:              strings.TrimSpace(q.Get("type")),
-		TargetType:        strings.TrimSpace(q.Get("target_type")),
-		TargetID:          strings.TrimSpace(q.Get("target_id")),
-		ApprovalRequestID: strings.TrimSpace(q.Get("approval_request_id")),
-		CommandID:         strings.TrimSpace(q.Get("command_id")),
-		Cursor:            q.Get("cursor"),
-		Limit:             parseLimit(r),
+		Statuses:   statuses,
+		Type:       strings.TrimSpace(q.Get("type")),
+		TargetType: strings.TrimSpace(q.Get("target_type")),
+		TargetID:   strings.TrimSpace(q.Get("target_id")),
+		CommandID:  strings.TrimSpace(q.Get("command_id")),
+		Cursor:     q.Get("cursor"),
+		Limit:      parseLimit(r),
 	}
 	actions, next, err := s.actions.List(r.Context(), p.User.OrganizationID, filter)
 	if err != nil {
@@ -242,19 +217,6 @@ func (s *server) handleActionGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := actionIntentResponse(action)
-	if action.Type == "uninstall" && action.TargetType == "endpoint" {
-		out.UninstallPendingReboot = action.ResultEvidence["pending_reboot"] == true
-		if store, ok := s.runtime.(uninstallOperatorStore); ok {
-			target, err := store.GetUninstallVerificationTarget(r.Context(), p.User.OrganizationID, action.ID, action.TargetID)
-			if err != nil && !errors.Is(err, runtime.ErrNotFound) {
-				s.writeActionError(w, r, err)
-				return
-			}
-			if err == nil {
-				out.UninstallTarget = &target
-			}
-		}
-	}
 	out.Events = make([]actionEventJSON, 0, len(events))
 	for _, event := range events {
 		out.Events = append(out.Events, actionEventResponse(event))
@@ -301,26 +263,20 @@ func (s *server) handleRecoverAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := actionCreateResponse{Action: actionIntentResponse(result.Action)}
-	if result.ApprovalRequest != nil {
-		request := approvalRequestResponse(*result.ApprovalRequest)
-		out.ApprovalRequest = &request
-		if out.Action.ApprovalRequestID == "" {
-			out.Action.ApprovalRequestID = request.ID
-		}
-	}
 	writeJSON(w, http.StatusAccepted, out)
 }
 
 func authorizationPrincipal(p principal) authorization.Principal {
 	return authorization.Principal{
-		Kind:   authorization.PrincipalUser,
-		OrgID:  p.User.OrganizationID,
-		UserID: p.User.ID,
-		Role:   p.User.Role,
+		Kind:        authorization.PrincipalUser,
+		OrgID:       p.User.OrganizationID,
+		UserID:      p.User.ID,
+		Role:        p.User.Role,
+		Permissions: p.Permissions,
 	}
 }
 
-// writeActionError 把授权/审批/状态机哨兵映射为稳定的 HTTP 语义。
+// writeActionError 把授权/状态机哨兵映射为稳定的 HTTP 语义。
 func (s *server) writeActionError(w http.ResponseWriter, r *http.Request, err error) {
 	var denied *runtime.ActionDeniedError
 	switch {
@@ -342,12 +298,6 @@ func (s *server) writeActionError(w http.ResponseWriter, r *http.Request, err er
 		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "分页游标无效")
 	case errors.Is(err, runtime.ErrNotFound):
 		writeError(w, r, http.StatusNotFound, "not_found", "动作不存在")
-	case errors.Is(err, approval.ErrDuplicatePending):
-		writeError(w, r, http.StatusConflict, "approval_exists", "同一参数已有待审批申请")
-	case errors.Is(err, approval.ErrInvalidInput):
-		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
-	case errors.Is(err, approval.ErrRequestExpired), errors.Is(err, approval.ErrAlreadyDecided):
-		writeError(w, r, http.StatusConflict, "approval_conflict", "审批申请已过期或已处理")
 	default:
 		if s.logger != nil {
 			s.logger.Error("动作操作失败", "error", err, "method", r.Method, "path", r.URL.Path)

@@ -58,7 +58,6 @@ func commandHasV3Fields(cmd *agentv1.ControlCommand) bool {
 		cmd.Product != "" ||
 		cmd.IssuedAtUnixNano != 0 ||
 		cmd.Nonce != "" ||
-		cmd.ApprovalId != "" ||
 		cmd.ParamsHash != "" ||
 		cmd.RequiredCapability != "" ||
 		cmd.KeyId != ""
@@ -68,14 +67,14 @@ func commandHasV3Fields(cmd *agentv1.ControlCommand) bool {
 //
 //	axivow-command-v3\n<organization_id>\n<installation_id>\n<command_id>\n
 //	<action>\n<target_type>\n<target_id>\n<product>\n<issued_at>\n<expires_at>\n
-//	<nonce>\n<approval_id>\n<params_hash>\n<required_capability>\n<key_id>\n
+//	<nonce>\n<params_hash>\n<required_capability>\n<key_id>\n
 //	<reason>\n<canonical-json(parameters)>
 //
 // Action and target type stay numeric for wire stability. The last line is the
 // key-sorted, whitespace-free JSON of the parameters; the Agent recomputes it
 // and rejects a command whose params_hash does not match.
 func commandSignPayloadV3(cmd *agentv1.ControlCommand) []byte {
-	return []byte(fmt.Sprintf("axivow-command-v3\n%s\n%s\n%s\n%d\n%d\n%s\n%s\n%d\n%d\n%s\n%s\n%s\n%s\n%s\n%s\n%s",
+	return []byte(fmt.Sprintf("axivow-command-v3\n%s\n%s\n%s\n%d\n%d\n%s\n%s\n%d\n%d\n%s\n%s\n%s\n%s\n%s\n%s",
 		cmd.OrganizationId,
 		cmd.InstallationId,
 		cmd.CommandId,
@@ -86,7 +85,6 @@ func commandSignPayloadV3(cmd *agentv1.ControlCommand) []byte {
 		cmd.IssuedAtUnixNano,
 		cmd.ExpiresAtUnixNano,
 		cmd.Nonce,
-		cmd.ApprovalId,
 		cmd.ParamsHash,
 		cmd.RequiredCapability,
 		cmd.KeyId,
@@ -569,26 +567,15 @@ func (s *Server) deliverPending(ctx context.Context, out *sendQueue, inst invent
 				fmt.Sprintf("未知的目标类型 %q，未投递", a.TargetType), "")
 			continue
 		}
-		// Approval-linked actions must present a live, single-use grant bound to
-		// the persisted parameters before anything leaves the Control Plane. A
-		// Server without an approval service keeps the legacy path (tests and
-		// capability-unaware deployments); production always injects one.
-		var approvalGrantID, approvalParamsHash string
-		if a.Type == "uninstall" && (s.approvals == nil || a.ApprovalGrantID == "") {
-			logWithheldOnce(s.logger, a, "卸载需要有效审批授权", "")
-			continue
-		}
-		if s.approvals != nil &&
-			(strings.TrimSpace(a.ApprovalRequestID) != "" || strings.TrimSpace(a.ApprovalGrantID) != "") {
-			grantID, paramsHash, reason := s.checkApprovalGrant(ctx, inst.OrganizationID, a)
-			if reason != "" {
-				logWithheldOnce(s.logger, a, reason, "")
-				continue
-			}
-			approvalGrantID, approvalParamsHash = grantID, paramsHash
-		}
 		if a.Type == "upgrade" {
 			if s.releaseLoader == nil {
+				continue
+			}
+			// An action past its persisted deadline must not be dispatched even
+			// before the expiry worker terminalizes it. This closes the window
+			// where a materialized rollout action outlives the offer TTL.
+			if a.ExpiresAt != nil && !a.ExpiresAt.After(time.Now()) {
+				logWithheldOnce(s.logger, a, "动作已过期，未投递", "")
 				continue
 			}
 			// Upgrade is the bootstrap path for capability reporting: an Agent
@@ -609,24 +596,34 @@ func (s *Server) deliverPending(ctx context.Context, out *sendQueue, inst invent
 				}
 				releasesLoaded = true
 			}
-			release, ok := inventory.FindRelease(releases, a.Reason, osName, arch)
+			release, ok := inventory.FindRelease(releases, upgradeTargetVersion(a), osName, arch)
 			if !ok {
 				continue
 			}
-			deadline := time.Now().Add(s.upgradeOfferTTL).UnixNano()
-			offer := &agentv1.UpgradeOffer{
-				JobId:            a.ID,
-				Version:          release.Version,
-				Os:               release.OS,
-				Architecture:     release.Arch,
-				ArtifactSha256:   release.FileSHA256,
-				DeadlineUnixNano: deadline,
+			// A rollout-sourced action must still belong to a live plan and a
+			// non-terminal target. If materialize raced with abort, the action
+			// stays pending with a logged reason instead of upgrading an
+			// endpoint whose plan no longer authorizes it.
+			withholdReason, err := s.rolloutOfferWithholdReason(ctx, inst.OrganizationID, a)
+			if err != nil {
+				return err
 			}
-			// 用 enrollment 下发的同一 policy 公钥签名，Agent 在下载前
-			// 校验 offer 未被篡改且仍在期限内。
-			if s.signer != nil {
-				offer.Signature = s.signer.Sign(upgradeOfferSignPayload(
-					offer.Version, offer.Os, offer.Architecture, offer.ArtifactSha256, offer.DeadlineUnixNano, offer.JobId))
+			if withholdReason != "" {
+				logWithheldOnce(s.logger, a, withholdReason, "")
+				continue
+			}
+			// Offer deadline is bounded by both the deployment TTL and the
+			// action's persisted expiry: a materialized rollout action carries
+			// expires_at = materialize time + upgrade_offer_ttl, so it must not
+			// advertise a later deadline than the action itself.
+			deadline := time.Now().Add(s.upgradeOfferTTL)
+			if a.ExpiresAt != nil && a.ExpiresAt.Before(deadline) {
+				deadline = *a.ExpiresAt
+			}
+			offer, withholdReason := s.buildUpgradeOffer(a, release, deadline.UnixNano(), caps, inst)
+			if withholdReason != "" {
+				logWithheldOnce(s.logger, a, withholdReason, capabilityAgentUpgradeOfferV2)
+				continue
 			}
 			if err := out.Send(&agentv1.BackendMessage{Body: &agentv1.BackendMessage_UpgradeOffer{UpgradeOffer: offer}}); err != nil {
 				return err
@@ -634,7 +631,7 @@ func (s *Server) deliverPending(ctx context.Context, out *sendQueue, inst invent
 			if err := s.runtime.MarkActionDelivered(ctx, inst.OrganizationID, a.ID); err != nil {
 				return err
 			}
-			if err := s.consumeApprovalGrant(ctx, inst.OrganizationID, a, approvalGrantID, approvalParamsHash); err != nil {
+			if err := s.markTargetOffered(ctx, inst, a.ID); err != nil {
 				return err
 			}
 			continue
@@ -691,15 +688,13 @@ func (s *Server) deliverPending(ctx context.Context, out *sendQueue, inst invent
 			ExpiresAtUnixNano: expiresAt.UnixNano(),
 			Parameters:        params,
 			// v3 bindings: organization, installation, product, issuance
-			// window, a deterministic nonce, the approval grant (only when one
-			// exists), the parameter hash and the signing key fingerprint are
-			// all covered by the v3 signature.
+			// window, a deterministic nonce, the parameter hash and the signing
+			// key fingerprint are all covered by the v3 signature.
 			OrganizationId:     inst.OrganizationID,
 			InstallationId:     inst.InstallationID,
 			Product:            gate.product,
 			IssuedAtUnixNano:   now.UnixNano(),
 			Nonce:              commandNonce(a),
-			ApprovalId:         a.ApprovalGrantID,
 			ParamsHash:         commandParamsHash(params),
 			RequiredCapability: gate.required,
 			KeyId:              keyID,
@@ -707,109 +702,14 @@ func (s *Server) deliverPending(ctx context.Context, out *sendQueue, inst invent
 		if s.signer != nil {
 			cmd.Signature = s.signer.Sign(commandSignPayload(cmd))
 		}
-		if a.Type == "uninstall" {
-			binding, ok := s.runtime.(interface {
-				BindUninstallDispatch(context.Context, string, string, string, string, string) (bool, error)
-			})
-			auth, authenticated := authContextFrom(ctx)
-			if !ok || !authenticated || s.signer == nil {
-				logWithheldOnce(s.logger, a, "uninstall requires signed, installation-bound delivery", "")
-				continue
-			}
-			bound, err := binding.BindUninstallDispatch(ctx, inst.OrganizationID, a.ID, inst.EndpointID, inst.InstallationID, auth.TokenHash)
-			if err != nil {
-				return err
-			}
-			if !bound {
-				continue
-			}
-		}
 		if err := out.Send(&agentv1.BackendMessage{Body: &agentv1.BackendMessage_Command{Command: cmd}}); err != nil {
 			return err
 		}
 		if err := s.runtime.MarkActionDelivered(ctx, inst.OrganizationID, a.ID); err != nil {
 			return err
 		}
-		// Batch children share one approval request and therefore one grant. A
-		// grant is single-use, so only the last sibling to leave the Control
-		// Plane consumes it; every earlier sibling validates the still-unconsumed
-		// grant. If a sibling stays withheld the grant simply expires.
-		deferred, err := s.deferBatchGrantConsumption(ctx, inst.OrganizationID, a)
-		if err != nil {
-			return err
-		}
-		if deferred {
-			continue
-		}
-		// The command is already on the wire. A failed consumption is surfaced as
-		// an error (for alerting) but must never be reported as "not sent"; the
-		// v3 nonce still dedupes a resend on the Agent side.
-		if err := s.consumeApprovalGrant(ctx, inst.OrganizationID, a, approvalGrantID, approvalParamsHash); err != nil {
-			return err
-		}
 	}
 	return nil
-}
-
-// checkApprovalGrant validates the approval binding of an action that carries
-// an approval request/grant. It returns the grant id and the canonical params
-// hash (identical to the one stored on the approval request) that must be
-// consumed after a successful send. A non-empty reason means the action stays
-// pending; the reason is safe to log because it never contains parameters.
-func (s *Server) checkApprovalGrant(ctx context.Context, orgID string, a runtime.Action) (grantID, paramsHash, withholdReason string) {
-	if runtime.CanonicalActionStatus(a.Status) != runtime.ActionApproved {
-		return "", "", fmt.Sprintf("审批动作状态为 %s，不是 approved，未投递", a.Status)
-	}
-	if strings.TrimSpace(a.ApprovalGrantID) == "" {
-		return "", "", "审批动作缺少 approval_grant_id，未投递"
-	}
-	hash, err := runtime.ParametersHash(a.Parameters)
-	if err != nil {
-		return "", "", "动作参数无法规范化，无法校验审批 grant，未投递"
-	}
-	if _, err := s.approvals.ValidateGrant(ctx, orgID, a.ApprovalGrantID, hash); err != nil {
-		return "", "", fmt.Sprintf("审批 grant 校验失败: %v", err)
-	}
-	return a.ApprovalGrantID, hash, ""
-}
-
-// consumeApprovalGrant burns the single-use grant after the command has been
-// sent and marked delivered. Consumption failures are logged and returned so
-// the caller can alert, but the delivery result is already durable.
-func (s *Server) consumeApprovalGrant(ctx context.Context, orgID string, a runtime.Action, grantID, paramsHash string) error {
-	if grantID == "" || s.approvals == nil {
-		return nil
-	}
-	if _, err := s.approvals.ConsumeGrant(ctx, orgID, grantID, paramsHash); err != nil {
-		s.logger.Error("审批 grant 消费失败（命令已发送）",
-			"action_id", a.ID, "grant_id", grantID, "error", err)
-		return fmt.Errorf("消费审批 grant %s: %w", grantID, err)
-	}
-	return nil
-}
-
-// batchGrantCoordinator is implemented by stores that can count sibling
-// actions of a batch. It is optional so legacy/test stores keep the per-action
-// consumption path.
-type batchGrantCoordinator interface {
-	RemainingBatchActions(ctx context.Context, orgID, batchID, excludeActionID string) (int, error)
-}
-
-// deferBatchGrantConsumption reports whether the action's shared approval grant
-// must stay valid for other siblings of the same batch.
-func (s *Server) deferBatchGrantConsumption(ctx context.Context, orgID string, a runtime.Action) (bool, error) {
-	if a.ParentBatchID == "" || s.approvals == nil {
-		return false, nil
-	}
-	coordinator, ok := s.runtime.(batchGrantCoordinator)
-	if !ok {
-		return false, nil
-	}
-	remaining, err := coordinator.RemainingBatchActions(ctx, orgID, a.ParentBatchID, a.ID)
-	if err != nil {
-		return false, fmt.Errorf("统计批次 %s 剩余动作: %w", a.ParentBatchID, err)
-	}
-	return remaining > 0, nil
 }
 
 // resolveActionProduct resolves the product sent to the Agent. Persisted action

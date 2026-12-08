@@ -411,8 +411,6 @@ func mapAssetType(t agentv1.AssetType) inventory.AssetType {
 	case agentv1.AssetType_ASSET_TYPE_UNSPECIFIED, agentv1.AssetType_ASSET_TYPE_AGENT:
 		// Legacy Agents predate the explicit agent enum and send zero.
 		return inventory.AssetTypeAgent
-	case agentv1.AssetType_ASSET_TYPE_AGENT:
-		return inventory.AssetTypeAgent
 	case agentv1.AssetType_ASSET_TYPE_SKILL:
 		return inventory.AssetTypeSkill
 	case agentv1.AssetType_ASSET_TYPE_MCP_SERVER:
