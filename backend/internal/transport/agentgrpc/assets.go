@@ -19,10 +19,8 @@ import (
 // empty snapshot product keeps the legacy endpoint-wide behavior for older
 // agents that predate the field.
 // tombstoneableScope reports whether an absent observation may be retired by a
-// complete snapshot. MCP tool observations come from passive tool.describe,
-// which is not a complete tools/list; deleting the local baseline must not be
-// interpreted as "the tool disappeared". Backend baseline/approval owns that
-// decision later.
+// generally complete snapshot. MCP tool scopes require their own successful
+// tools/list before they can be reconciled.
 func tombstoneableScope(scope string) bool {
 	return !strings.HasPrefix(scope, "mcp-tool:")
 }
@@ -191,6 +189,22 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 		// Skip tombstones because this snapshot is incomplete on the server
 		// side, and let the caller reconnect and resend.
 		return upsertErr
+	}
+	// A successful tools/list is complete for its own server. Even an empty
+	// list retires earlier tools from that server alone. A failed probe and
+	// passive tool.describe observations never retire a tool.
+	if snapshotProduct != "" {
+		for _, scope := range snap.Scopes {
+			if !scope.GetComplete() || scope.GetOutcome() != agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_COMPLETE ||
+				scope.GetKind() != "mcp_tool" || !strings.HasPrefix(scope.GetScopeKey(), "mcp-tool:listed:") {
+				continue
+			}
+			key := scope.GetScopeKey()
+			keys := append([]string{}, presentByProductScope[productScope{snapshotProduct, key}]...)
+			if err := s.assets.TombstoneAbsentObservations(ctx, inst.OrganizationID, inst.EndpointID, snapshotProduct, key, keys); err != nil {
+				return err
+			}
+		}
 	}
 	if snap.Complete {
 		for group, keys := range presentByProductScope {

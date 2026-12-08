@@ -276,6 +276,7 @@ func TestRiskyToolTokens(t *testing.T) {
 func TestInspectRunner(t *testing.T) {
 	tests := []struct {
 		target string
+		args   []string
 		runner string
 		found  bool
 		pinned bool
@@ -292,16 +293,55 @@ func TestInspectRunner(t *testing.T) {
 		{target: "uvx pkg==1.0.0", runner: "uvx", found: true, pinned: true},
 		{target: "uvx pkg==1.*", runner: "uvx", found: true},
 		{target: "uvx pkg>=1.0.0", runner: "uvx", found: true},
+		{target: "npx", runner: "npx"},
+		{target: "npx", args: []string{"-y"}, runner: "npx"},
+		{target: "npx", args: []string{"-y", "@scope/pkg@1.2.3", "--token", "[已脱敏]"}, runner: "npx", found: true, pinned: true},
+		{target: "npx", args: []string{"-y", "@scope/pkg@latest"}, runner: "npx", found: true},
+		{target: "npx", args: []string{"--package", "pkg@1.2.3", "--package=pkg2@latest", "cmd"}, runner: "npx", found: true},
+		{target: "npx", args: []string{"--userconfig", "npmrc", "pkg"}, runner: "npx"},
+		{target: "bunx", args: []string{"--package", "[已脱敏]", "cmd"}, runner: "bunx"},
+		{target: "uvx", args: []string{"--from=pkg==1.2", "cmd"}, runner: "uvx", found: true, pinned: true},
+		{target: "uvx", args: []string{"--from", "https://example.test/archive", "cmd"}, runner: "uvx"},
 		{target: "python server.py"},
 		{target: ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.target, func(t *testing.T) {
-			runner, pinned, found := inspectRunner(tc.target)
-			if runner != tc.runner || found != tc.found || pinned != tc.pinned {
-				t.Fatalf("inspectRunner(%q) = (%q, %t, %t)，期望 (%q, %t, %t)",
-					tc.target, runner, pinned, found, tc.runner, tc.pinned, tc.found)
+			runner, spec, pinned := inspectRunner(tc.target, tc.args)
+			if runner != tc.runner || (spec != "") != tc.found || pinned != tc.pinned {
+				t.Fatalf("inspectRunner(%q, %v) = (%q, %q, %t)，期望 runner=%q，有包配置=%t，已固定=%t",
+					tc.target, tc.args, runner, spec, pinned, tc.runner, tc.found, tc.pinned)
 			}
 		})
+	}
+}
+
+func TestMCPConfigurationEffectiveTransport(t *testing.T) {
+	for _, tc := range []struct {
+		config MCPServerConfiguration
+		want   string
+	}{
+		{MCPServerConfiguration{Command: "npx"}, "stdio"},
+		{MCPServerConfiguration{Transport: "unknown", Endpoint: "https://server.example.test/mcp"}, "http"},
+		{MCPServerConfiguration{Transport: "SSE", Endpoint: "https://server.example.test/mcp"}, "sse"},
+		{MCPServerConfiguration{Command: "npx", Endpoint: "https://server.example.test/mcp"}, ""},
+		{MCPServerConfiguration{Endpoint: "file:///tmp/mcp"}, ""},
+	} {
+		if got := tc.config.EffectiveTransport(); got != tc.want {
+			t.Errorf("EffectiveTransport(%+v) = %q, want %q", tc.config, got, tc.want)
+		}
+	}
+}
+
+func TestAssessMCPServerRiskRunnerWithoutPackageEvidence(t *testing.T) {
+	server := baseMCPServer()
+	server.Target = "npx"
+	server.Approved = false
+	risk := AssessMCPServerRisk(server, nil, time.Now())
+	if got := findingRules(risk.Findings); len(got) != 1 || got[0] != RuleMCPServerUnapproved {
+		t.Fatalf("仅有运行器命令时 findings = %v", got)
+	}
+	if !strings.Contains(strings.Join(risk.Limitations, "\n"), "版本固定状态未知") || risk.ToolInventory != MCPToolInventoryNotObserved {
+		t.Fatalf("应保留包版本和工具清单的采集缺口: %+v", risk)
 	}
 }

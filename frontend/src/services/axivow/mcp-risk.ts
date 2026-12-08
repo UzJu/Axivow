@@ -4,6 +4,13 @@ export type McpRiskSeverity = 'high' | 'medium' | 'low' | 'info';
 export type McpRiskLevel = McpRiskSeverity | 'none';
 export type McpToolInventoryState = 'observed' | 'not_observed';
 
+export type McpRiskTool = {
+  asset_id: string;
+  name: string;
+  scope: string;
+  endpoint_count: number;
+};
+
 export type McpRiskFinding = {
   rule_id: string;
   title: string;
@@ -29,6 +36,7 @@ export type McpServerRisk = {
   updated_at: string;
   tool_inventory: McpToolInventoryState;
   tool_count: number;
+  tools?: McpRiskTool[];
   risk_level: McpRiskLevel;
   finding_count: number;
   findings: McpRiskFinding[];
