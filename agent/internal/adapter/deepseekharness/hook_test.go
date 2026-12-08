@@ -441,12 +441,8 @@ func TestCapabilitiesKeepSynchronousControlPointsPendingReview(t *testing.T) {
 }
 
 func TestHandleHookSelfProtectionDeniesTamperAndRecordsDecision(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
 	argsJSON, err := json.Marshal(map[string]any{
-		"command": "rm -rf " + filepath.Join(home, ".axivow"),
+		"command": "rm -rf ~/.axivow",
 	})
 	if err != nil {
 		t.Fatal(err)

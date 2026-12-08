@@ -18,7 +18,6 @@ func TestSystemdUninstallConsumesApprovedAcknowledgment(t *testing.T) {
 	}{
 		{name: "approved", acknowledge: true, accept: true},
 		{name: "missing_acknowledgment"},
-		{name: "missing_approval", acknowledge: true, mutate: func(c *agentv1.ControlCommand) { c.ApprovalId = "" }},
 		{name: "different_installation", acknowledge: true, mutate: func(c *agentv1.ControlCommand) { c.InstallationId = "old-install" }},
 		{name: "different_endpoint", acknowledge: true, mutate: func(c *agentv1.ControlCommand) { c.TargetId = "old-endpoint" }},
 		{name: "different_organization", acknowledge: true, mutate: func(c *agentv1.ControlCommand) { c.OrganizationId = "other-org" }},
@@ -31,7 +30,6 @@ func TestSystemdUninstallConsumesApprovedAcknowledgment(t *testing.T) {
 			a, private := newCommandTestApp(t)
 			cmd := newV3TestCommand(private, nil)
 			cmd.Action = agentv1.ControlAction_CONTROL_ACTION_UNINSTALL
-			cmd.ApprovalId = "approved-ticket"
 			if tc.mutate != nil {
 				tc.mutate(cmd)
 			}

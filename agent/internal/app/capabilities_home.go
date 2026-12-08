@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 )
 
 // capabilityHome picks a real user home for capability probing. The daemon
@@ -82,6 +83,8 @@ func preferredCapabilityHome(own string, globHomes []string) string {
 func isPseudoUserHome(base string) bool {
 	switch {
 	case base == "":
+		return true
+	case !utf8.ValidString(base) || strings.ContainsRune(base, '\ufffd'):
 		return true
 	case strings.HasPrefix(base, "_"):
 		return true
