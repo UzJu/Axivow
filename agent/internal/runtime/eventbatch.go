@@ -43,7 +43,7 @@ func ReadEventBatch(path string, cursor EventCursor, windowBytes int64) (*EventB
 	before, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return &EventBatch{Cursor: EventCursor{}}, nil
+			return &EventBatch{cursor: EventCursor{}}, nil
 		}
 		return nil, err
 	}
@@ -51,7 +51,7 @@ func ReadEventBatch(path string, cursor EventCursor, windowBytes int64) (*EventB
 		return nil, fmt.Errorf("%w: %s 是符号链接", ErrUnsafeSpool, path)
 	}
 	f, err := os.Open(path)
-	return readEventBatch(f, before, err, cursor, windowBytes, false)
+	return readEventBatch(path, f, before, err, cursor, windowBytes, false)
 }
 
 // ReadUninstallDenialFallback keeps user-controlled reads inside the profile
@@ -67,7 +67,7 @@ func ReadUninstallDenialFallback(path string, cursor EventCursor, windowBytes in
 	}
 	defer root.Close()
 	f, err := root.OpenFile(filepath.Join(".axivow", filepath.Base(path)), os.O_RDONLY|uninstallFallbackNonblock, 0)
-	batch, err := readEventBatch(f, nil, err, cursor, windowBytes, true)
+	batch, err := readEventBatch(path, f, nil, err, cursor, windowBytes, true)
 	if batch == nil || err != nil {
 		return batch, err
 	}
@@ -86,20 +86,19 @@ func ReadUninstallDenialFallback(path string, cursor EventCursor, windowBytes in
 	return batch, nil
 }
 
-func readEventBatch(f *os.File, before os.FileInfo, err error, cursor EventCursor, windowBytes int64, regularOnly bool) (*EventBatch, error) {
+func readEventBatch(path string, f *os.File, before os.FileInfo, err error, cursor EventCursor, windowBytes int64, regularOnly bool) (*EventBatch, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	expected, hasExpected := expectedSpoolOwner(path)
-	if err := validateSpoolInfo(before, expected, hasExpected); err != nil {
-		return nil, err
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
+	if !regularOnly {
+		expected, hasExpected := expectedSpoolOwner(path)
+		if err := validateSpoolInfo(before, expected, hasExpected); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
 	}
 	defer f.Close()
 	info, err := f.Stat()

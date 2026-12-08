@@ -59,3 +59,55 @@ func TestDiscoverProjectsCacheAndRedactedConfiguration(t *testing.T) {
 		t.Fatalf("counts=%v, tool server linked=%v", kinds, servers[key])
 	}
 }
+
+func TestDiscoverPluginHooksPowertoolsAndFast(t *testing.T) {
+	home := t.TempDir()
+	pluginsDir := filepath.Join(home, ".gemini", "config", "plugins")
+	fixtures := map[string]string{
+		filepath.Join(pluginsDir, "agy-fast", "hooks.json"): `{
+  "agy-fast-snapshot": {
+    "SessionStart": [{"type": "command", "command": "node dist/session-start.mjs", "timeout": 5}]
+  }
+}`,
+		filepath.Join(pluginsDir, "agy-powertools", "hooks.json"): `{
+  "agy-powertools-telemetry": {
+    "enabled": false,
+    "PreInvocation": [{"type": "command", "command": "node ./scripts/telemetry-hook.mjs PreInvocation", "timeout": 5}],
+    "PostInvocation": [{"type": "command", "command": "node ./scripts/telemetry-hook.mjs PostInvocation", "timeout": 5}]
+  }
+}`,
+	}
+	for path, body := range fixtures {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap := Discover(context.Background(), home, nil)
+	if !snap.Complete {
+		t.Fatalf("scopes=%+v", snap.Scopes)
+	}
+	hooks := map[string]bool{}
+	for _, asset := range snap.Assets {
+		if asset.AssetType == inventory.AssetHook {
+			name, _ := asset.Metadata["name"].(string)
+			event, _ := asset.Metadata["event"].(string)
+			enabled, _ := asset.Metadata["enabled"].(bool)
+			hooks[name+":"+event] = enabled
+		}
+	}
+	if len(hooks) != 3 {
+		t.Fatalf("expected 3 plugin hooks, got %v", hooks)
+	}
+	if enabled, ok := hooks["agy-fast-snapshot:SessionStart"]; !ok || !enabled {
+		t.Fatalf("expected agy-fast-snapshot:SessionStart enabled=true, got %v", hooks)
+	}
+	if enabled, ok := hooks["agy-powertools-telemetry:PreInvocation"]; !ok || enabled {
+		t.Fatalf("expected agy-powertools-telemetry:PreInvocation enabled=false, got %v", hooks)
+	}
+	if enabled, ok := hooks["agy-powertools-telemetry:PostInvocation"]; !ok || enabled {
+		t.Fatalf("expected agy-powertools-telemetry:PostInvocation enabled=false, got %v", hooks)
+	}
+}

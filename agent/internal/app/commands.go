@@ -216,11 +216,6 @@ func (a *App) executeCommand(cmd *agentv1.ControlCommand, result *agentv1.Action
 			result.Reason = "扫描已在进行中，已合并本次请求"
 		}
 	case agentv1.ControlAction_CONTROL_ACTION_UNINSTALL:
-		if strings.TrimSpace(cmd.GetApprovalId()) == "" {
-			result.Status = agentv1.ActionStatus_ACTION_STATUS_FAILED
-			result.Reason = "远程卸载需要平台审批授权"
-			return result
-		}
 		if !a.uninstallStarted.CompareAndSwap(false, true) {
 			result.Status = agentv1.ActionStatus_ACTION_STATUS_FAILED
 			result.Reason = "端点已有卸载正在执行"

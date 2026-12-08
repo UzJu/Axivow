@@ -163,7 +163,7 @@ func (a *App) consumeSystemdUninstall(cmd *agentv1.ControlCommand) error {
 	// records lack endpoint.id and cannot provide an additional endpoint check.
 	if !commandHasV3Fields(cmd) || cmd.GetAction() != agentv1.ControlAction_CONTROL_ACTION_UNINSTALL ||
 		cmd.GetTargetType() != agentv1.ControlTargetType_CONTROL_TARGET_TYPE_ENDPOINT ||
-		cmd.GetTargetId() == "" || cmd.GetCommandId() == "" || cmd.GetApprovalId() == "" ||
+		cmd.GetTargetId() == "" || cmd.GetCommandId() == "" ||
 		a.currentInstallationID() == "" || cmd.GetInstallationId() != a.currentInstallationID() ||
 		(a.currentEndpointID() != "" && a.currentEndpointID() != cmd.GetTargetId()) {
 		return errors.New("远程卸载缺少审批或与本机安装不匹配")

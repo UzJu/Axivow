@@ -17,8 +17,7 @@ import (
 // query uses it so scanAction always receives the same column order.
 const actionColumns = `id, organization_id, type, target_type, target_id, status, reason, idempotency_key,
        parameters, created_at, completed_at,
-       intent_hash, expires_at, COALESCE(approval_request_id::text, ''),
-       COALESCE(approval_grant_id::text, ''), required_capability,
+       intent_hash, expires_at, required_capability,
        delivered_at, result_evidence, COALESCE(parent_batch_id::text, ''),
        state_version, created_by_actor_type, created_by_actor_id, updated_at`
 
@@ -28,7 +27,7 @@ func actionOutcomeCompleted(status runtime.ActionStatus) bool {
 	switch runtime.CanonicalActionStatus(status) {
 	case runtime.ActionSucceeded, runtime.ActionPartial, runtime.ActionFailed,
 		runtime.ActionUnsupported, runtime.ActionExpired, runtime.ActionRecovered,
-		runtime.ActionRolledBack, runtime.ActionDenied, runtime.ActionCancelled,
+		runtime.ActionRolledBack, runtime.ActionCancelled,
 		runtime.ActionVerified:
 		return true
 	default:
@@ -66,13 +65,13 @@ func (s *Store) TransitionAction(ctx context.Context, orgID, actionID string, fr
 	var currentStatus string
 	var actionType string
 	var stateVersion int64
-	var targetType, targetID, approvalGrantID, uninstallInstallation string
+	var targetType, targetID string
 	err = tx.QueryRow(ctx, `
-SELECT status, type, state_version, target_type, target_id, COALESCE(approval_grant_id::text, ''), COALESCE(uninstall_installation_id, '')
+SELECT status, type, state_version, target_type, target_id
 FROM control_actions
 WHERE organization_id = $1 AND id = $2
 FOR UPDATE`, orgID, actionID).Scan(&currentStatus, &actionType, &stateVersion,
-		&targetType, &targetID, &approvalGrantID, &uninstallInstallation)
+		&targetType, &targetID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return runtime.Action{}, runtime.ErrNotFound
 	}
@@ -82,15 +81,6 @@ FOR UPDATE`, orgID, actionID).Scan(&currentStatus, &actionType, &stateVersion,
 	current := runtime.ActionStatus(currentStatus)
 	if !runtime.ActionStatusEquivalent(from, current) {
 		return runtime.Action{}, fmt.Errorf("%w: 当前状态 %s，期望 %s", runtime.ErrActionStateConflict, current, from)
-	}
-	canonicalTo := runtime.CanonicalActionStatus(to)
-	// No independent collector feeds this release. Neither administrator nor
-	// Agent input may promote an uninstall to VERIFIED.
-	if actionType == "uninstall" && canonicalTo == runtime.ActionVerified {
-		return runtime.Action{}, runtime.ErrInvalidActionTransition
-	}
-	if actionType == "uninstall" && actorType == "agent" && uninstallInstallation != actorID {
-		return runtime.Action{}, runtime.ErrActionStateConflict
 	}
 	// A repeated report of the current state is an idempotent no-op: no update
 	// and no new event. The row lock is released before re-reading.
@@ -105,6 +95,7 @@ FOR UPDATE`, orgID, actionID).Scan(&currentStatus, &actionType, &stateVersion,
 			return runtime.Action{}, err
 		}
 	}
+	canonicalTo := runtime.CanonicalActionStatus(to)
 	completed := actionOutcomeCompleted(canonicalTo)
 	// nil keeps the existing result_evidence; a supplied map replaces it.
 	var evidenceParam any
@@ -148,7 +139,6 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
 		TargetType:   targetType,
 		TargetID:     targetID,
 		ActionID:     actionID,
-		ApprovalID:   approvalGrantID,
 		ActorType:    actorType,
 		ActorID:      actorID,
 		Reason:       reason,
@@ -158,17 +148,6 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
 		Evidence:     evidence,
 	}); err != nil {
 		return runtime.Action{}, err
-	}
-	if actionType == "uninstall" && targetType == "endpoint" && actorType == "agent" {
-		// The action result and endpoint projection must either both commit or
-		// both roll back, including token invalidation.
-		if status, ok := evidence["endpoint_status"].(string); ok && status != "uninstalled" {
-			_, err := tx.Exec(ctx, `UPDATE endpoints SET status = $1
-WHERE organization_id = $2 AND id::text = $3 AND status NOT IN ('revoked', 'uninstalled')`, status, orgID, targetID)
-			if err != nil {
-				return runtime.Action{}, err
-			}
-		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return runtime.Action{}, err
@@ -212,10 +191,14 @@ ORDER BY seq ASC`, orgID, actionID)
 }
 
 // actionExpiryDueStatusesSQL 列出可被后台过期任务改写的前置状态：
-// requested、pending_approval、approved 以及 approved 的旧别名 authorized。
+// requested、approved 以及 approved 的旧别名 authorized。
 // dispatched/acknowledged/executing 已由 Agent 租约接管，终态不可回退，二者
-// 都不参与离线过期。
-const actionExpiryDueStatusesSQL = `('requested', 'pending_approval', 'approved', 'authorized')`
+// 都不参与离线过期——upgrade 例外：offer 已投递但 Agent 在截止时间前没有任何
+// 回报（例如投递后控制流中断），动作会永远停在 dispatched，因此 upgrade 的
+// dispatched 也按截止时间收敛为 expired，端点可据此后重新发起升级。
+const actionExpiryDueStatusesSQL = `('requested', 'approved', 'authorized')`
+
+const actionExpiryDueCondition = `(status IN ` + actionExpiryDueStatusesSQL + ` OR (type = 'upgrade' AND status = 'dispatched'))`
 
 // actionExpiryReason 是系统过期迁移写入事件流的固定原因。
 const actionExpiryReason = "deadline_exceeded"
@@ -241,20 +224,19 @@ func (s *Store) ExpireDueActions(ctx context.Context, orgID string, now time.Tim
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	type dueAction struct {
-		id            string
-		status        string
-		stateVersion  int64
-		targetType    string
-		targetID      string
-		approvalGrant string
+		id           string
+		status       string
+		stateVersion int64
+		targetType   string
+		targetID     string
 	}
 	var total int64
 	for {
 		rows, err := tx.Query(ctx, `
-SELECT id, status, state_version, target_type, target_id, COALESCE(approval_grant_id::text, '')
+SELECT id, status, state_version, target_type, target_id
 FROM control_actions
 WHERE organization_id = $1
-  AND status IN `+actionExpiryDueStatusesSQL+`
+  AND `+actionExpiryDueCondition+`
   AND expires_at IS NOT NULL
   AND expires_at <= $2
 ORDER BY expires_at ASC, id ASC
@@ -267,7 +249,7 @@ FOR UPDATE SKIP LOCKED`, orgID, now.UTC(), limit)
 		for rows.Next() {
 			var row dueAction
 			if err := rows.Scan(&row.id, &row.status, &row.stateVersion,
-				&row.targetType, &row.targetID, &row.approvalGrant); err != nil {
+				&row.targetType, &row.targetID); err != nil {
 				rows.Close()
 				return 0, err
 			}
@@ -323,7 +305,6 @@ VALUES ($1, $2, $3, $4, $5, $6, 'system', '', $7, '{}')`,
 				TargetType:   row.targetType,
 				TargetID:     row.targetID,
 				ActionID:     row.id,
-				ApprovalID:   row.approvalGrant,
 				Source:       audit.SourceWorker,
 				ActorType:    "system",
 				Reason:       actionExpiryReason,
@@ -352,7 +333,7 @@ func (s *Store) ExpireDueActionsAll(ctx context.Context, now time.Time) (int64, 
 	rows, err := s.pool.Query(ctx, `
 SELECT DISTINCT organization_id
 FROM control_actions
-WHERE status IN `+actionExpiryDueStatusesSQL+`
+WHERE `+actionExpiryDueCondition+`
   AND expires_at IS NOT NULL
   AND expires_at <= $1`, now.UTC())
 	if err != nil {

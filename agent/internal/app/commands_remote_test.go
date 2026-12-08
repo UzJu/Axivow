@@ -38,16 +38,11 @@ func TestRemoteUninstallUsesUnifiedPurge(t *testing.T) {
 	defer func() { sendUninstallResult = oldSend }()
 	command := newV3TestCommand(private, nil)
 	command.Action = agentv1.ControlAction_CONTROL_ACTION_UNINSTALL
-	command.Signature = ed25519.Sign(private, commandSignPayloadV3(command))
-	if result := a.handleCommand(command); result.Status != agentv1.ActionStatus_ACTION_STATUS_FAILED {
-		t.Fatalf("unapproved command reached cleanup: %v", result)
-	}
 	command.CommandId = "cmd-9"
 	command.Nonce = "test-approval-nonce"
-	command.ApprovalId = "fixture-approval"
 	command.Signature = ed25519.Sign(private, commandSignPayloadV3(command))
 	if result := a.handleCommand(command); result.Status != agentv1.ActionStatus_ACTION_STATUS_ACKNOWLEDGED {
-		t.Fatalf("signed, approved command was not acknowledged: %v", result)
+		t.Fatalf("signed command was not acknowledged: %v", result)
 	}
 
 	select {

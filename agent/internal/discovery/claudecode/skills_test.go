@@ -83,3 +83,33 @@ func TestSafeSkillWalkTargetRejectsExcludedAndRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoverSkillsFollowsJunctionSkillsRoot(t *testing.T) {
+	home := t.TempDir()
+	externalRoot := t.TempDir()
+	writeFixture(t, filepath.Join(externalRoot, "root-skill", "SKILL.md"), "# Root Skill\n")
+
+	claudeDir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	skillsRoot := filepath.Join(claudeDir, "skills")
+	if err := os.Symlink(externalRoot, skillsRoot); err != nil {
+		if runtime.GOOS == "windows" {
+			if out, jErr := exec.Command("cmd", "/c", "mklink", "/J", skillsRoot, externalRoot).CombinedOutput(); jErr != nil {
+				t.Skipf("symlink and junction both unavailable: %v (%s)", jErr, string(out))
+			}
+		} else {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+	}
+
+	snap := Discover(context.Background(), testOptions(home))
+	skills := findAssets(snap, inventory.AssetSkill)
+	if len(skills) != 1 || skills[0].Metadata["name"] != "root-skill" {
+		t.Fatalf("expected 1 skill from symlinked/junctioned skills root, got %+v", skills)
+	}
+	if skills[0].ContentState != "pending_upload" || skills[0].ContentHash == "" {
+		t.Fatalf("unexpected content state=%q hash=%q", skills[0].ContentState, skills[0].ContentHash)
+	}
+}
