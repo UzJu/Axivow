@@ -61,7 +61,6 @@ import {
   saveEgressPolicyDocument,
   validateEgressPolicyDocument,
 } from './service';
-import './style.less';
 
 const statusMeta: Record<string, { label: string; color: string }> = {
   draft: { label: '草稿', color: 'default' },
