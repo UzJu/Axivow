@@ -1708,14 +1708,8 @@ export default {
   'pages.mcp.risk.col.severity': 'Severity',
   'pages.mcp.risk.emptyFindings':
     'No current rules matched. This only means the observed configuration and inventory did not trigger any rules; it does not mean the tools or code are safe.',
-  'pages.mcp.risk.inventoryNotObserved': 'Not observed',
-  'pages.mcp.risk.inventoryObserved': 'Observed',
   'pages.mcp.risk.level': 'Risk level：{level}',
-  'pages.mcp.risk.limitationsTitle': 'Known blind spots in this assessment',
   'pages.mcp.risk.none': 'No rules matched',
-  'pages.mcp.risk.notObservedDescription':
-    'No tool observation data for this Server, so mcp.tool.* rules were not executed; tool-level status is unknown and cannot be used to judge tool safety.',
-  'pages.mcp.risk.notObservedTitle': 'Tool inventory not observed',
   'pages.mcp.risk.panelNote':
     'Risk check based on configuration and inventory, excluding code-level static scanning; no match does not mean it is safe.',
   'pages.mcp.risk.panelNoteTooltip':
@@ -1723,8 +1717,11 @@ export default {
   'pages.mcp.risk.rulesetNote':
     'Rule set：not approved, remote transport, unpinned runner, definition drift, definition change, high-risk capability names, collection gaps. The overall level is the highest severity among findings, not an independent score.',
   'pages.mcp.risk.scope': 'Detection scope',
-  'pages.mcp.risk.summary':
-    '{findings} rules matched · tool inventory {tools} items （{inventory}）',
+  'pages.mcp.risk.summary': '{findings} rules matched',
+  'pages.mcp.risk.identifiedTools': '{count} tools identified',
+  'pages.mcp.risk.toolName': 'Tool name',
+  'pages.mcp.risk.toolEndpointCount': 'Observed endpoints',
+  'pages.mcp.risk.emptyToolList': 'The server returned an empty tool list.',
   'pages.mcp.risk.thisServer': 'This MCP Server',
   'pages.mcp.risk.unknown': 'Unknown',
   'pages.mcp.riskLoadFailed': 'Failed to load the risk check',

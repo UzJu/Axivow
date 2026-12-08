@@ -71,19 +71,9 @@ func (s *Store) ListAssetRiskSummaries(ctx context.Context, orgID string, assetI
 	if err != nil {
 		return nil, err
 	}
-	names := make([]string, 0, len(servers))
-	for _, server := range servers {
-		if server.Name != "" {
-			names = append(names, server.Name)
-		}
-	}
-	tools, err := s.listMCPRiskTools(ctx, orgID, names)
+	toolsByServer, err := s.listMCPRiskTools(ctx, orgID, mcpIDs)
 	if err != nil {
 		return nil, err
-	}
-	toolsByServer := make(map[string][]inventory.MCPToolSummary, len(servers))
-	for _, tool := range tools {
-		toolsByServer[tool.Server] = append(toolsByServer[tool.Server], tool)
 	}
 
 	now := time.Now().UTC()
@@ -99,7 +89,7 @@ func (s *Store) ListAssetRiskSummaries(ctx context.Context, orgID string, assetI
 		case inventory.AssetTypeMCPServer:
 			server, observed := servers[id]
 			if observed {
-				asset.Sources = append(asset.Sources, mcpConfigRiskSource(server, toolsByServer[server.Name], now))
+				asset.Sources = append(asset.Sources, mcpConfigRiskSource(server, toolsByServer[id], now))
 			} else {
 				asset.Sources = append(asset.Sources, mcpConfigUnobservedRiskSource())
 			}
@@ -231,13 +221,13 @@ SELECT a.id::text, a.name, a.observed, a.approved, a.updated_at,
   count(DISTINCT o.agent_product) FILTER (WHERE %[1]s AND o.agent_product <> '') AS product_count,
   coalesce(array_agg(DISTINCT o.agent_product) FILTER (WHERE %[1]s AND o.agent_product <> ''), '{}'::text[]) AS products,
   count(*) FILTER (WHERE o.state = 'observed' AND NOT (%[1]s)) AS coverage_count,
-  coalesce((array_agg(o.metadata->>'transport' ORDER BY o.last_seen_at DESC) FILTER (WHERE %[1]s))[1], '') AS transport,
-  coalesce((array_agg(coalesce(o.metadata->>'command', o.metadata->>'endpoint') ORDER BY o.last_seen_at DESC) FILTER (WHERE %[1]s))[1], '') AS target
+  %[2]s AS config,
+  coalesce(bool_or(o.metadata->>'mcp_tools_coverage' = 'listed') FILTER (WHERE %[1]s), false) AS tools_listed
 FROM assets a
 JOIN endpoint_asset_observations o ON o.asset_id = a.id AND o.organization_id = a.organization_id
 WHERE a.organization_id = $1 AND a.asset_type = 'mcp_server' AND a.id = ANY($2::uuid[])
 GROUP BY a.id, a.name, a.observed, a.approved, a.updated_at
-HAVING count(*) FILTER (WHERE %[1]s) > 0`, mcpObservedPredicate)
+HAVING count(*) FILTER (WHERE %[1]s) > 0`, mcpObservedPredicate, fmt.Sprintf(mcpServerConfigAggregate, mcpObservedPredicate))
 	rows, err := s.pool.Query(ctx, q, orgID, assetIDs)
 	if err != nil {
 		return nil, err
@@ -245,14 +235,16 @@ HAVING count(*) FILTER (WHERE %[1]s) > 0`, mcpObservedPredicate)
 	defer rows.Close()
 	for rows.Next() {
 		var item inventory.MCPServerSummary
+		var config mcpServerConfig
 		if err := rows.Scan(&item.AssetID, &item.Name, &item.Observed, &item.Approved, &item.UpdatedAt,
 			&item.EndpointCount, &item.ProductCount, &item.Products, &item.CoverageCount,
-			&item.Transport, &item.Target); err != nil {
+			&config, &item.ToolInventoryListed); err != nil {
 			return nil, err
 		}
 		if item.Products == nil {
 			item.Products = []string{}
 		}
+		config.apply(&item)
 		out[item.AssetID] = item
 	}
 	return out, rows.Err()

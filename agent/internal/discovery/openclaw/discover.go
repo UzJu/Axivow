@@ -278,6 +278,7 @@ func buildConfigAssets(cfg productConfig, opts Options, version string) []invent
 	for _, name := range sortedKeys(cfg.MCP.Servers) {
 		server := cfg.MCP.Servers[name]
 		a := newAsset(inventory.AssetMCPServer, scope, "openclaw:mcp:"+name)
+		a.SourcePath = adapteropenclaw.ConfigPath(opts.Home)
 		transport := strings.TrimSpace(server.Transport)
 		switch {
 		case transport != "":
