@@ -143,6 +143,7 @@ type RuntimeInfo struct {
 
 type WorkerStatus struct {
 	ID              string                 `json:"id"`
+	Kind            string                 `json:"kind,omitempty"`
 	NodeName        string                 `json:"node_name"`
 	Address         string                 `json:"address"`
 	State           string                 `json:"state"`

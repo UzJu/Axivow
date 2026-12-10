@@ -263,16 +263,16 @@ export default function SkillTaskDetail() {
                           setTab('findings');
                         }}
                       />
+                      <SandboxEvidencePanel
+                        assessmentId={task.id}
+                        findings={data.findings}
+                      />
                     </main>
                     <aside className={styles.aside}>
                       <SourceInfo task={task} />
                       <AffectedEndpoints task={task} />
                       <RuntimeInvocations assetId={task.asset_id} />
                       <Coverage run={task} />
-                      <SandboxEvidencePanel
-                        assessmentId={task.id}
-                        findings={data.findings}
-                      />
                     </aside>
                   </div>
                 ),

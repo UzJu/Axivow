@@ -18,6 +18,10 @@ const (
 	// MinSupportedVersion 是契约支持的最低 Kilo 版本。低于该版本或无法探测时
 	// 报告 unsupported/unknown，不猜测兼容性。
 	MinSupportedVersion = "7.8.0"
+	// DenyVerifiedVersion 完成了真实客户端 sentinel deny 对照（2026-12-08，
+	// Linux VM：write 工具被拒绝，目标文件未写入）。只有该精确版本可声明
+	// hook:tool.execute.before 阻断已生效。
+	DenyVerifiedVersion = "7.8.40"
 	versionTimeout      = 3 * time.Second
 	versionMaxLen       = 64
 )

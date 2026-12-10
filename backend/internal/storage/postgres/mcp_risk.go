@@ -122,6 +122,8 @@ WITH server_endpoints AS (
          COALESCE(NULLIF(o.metadata->>'tool',''), '') AS tool,
          COALESCE(NULLIF(o.metadata->>'scope',''), NULLIF(o.source_scope,''), '') AS scope,
          COALESCE(NULLIF(v.content_hash,''), NULLIF(v.source_hash,''), '') AS effective_hash,
+         COALESCE(v.content_hash,'') AS content_hash,
+         COALESCE(v.source_hash,'') AS source_hash,
          v.created_at AS version_created_at
   FROM endpoint_asset_observations o
   JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
@@ -145,13 +147,15 @@ WITH server_endpoints AS (
   WHERE o.scope = 'server_listed'
 )
 SELECT g.server_id::text, g.server, g.tool, g.scope, g.asset_id, g.hash,
-       g.truncated, g.deferred, g.endpoint_count,
+       g.content_hash, g.source_hash, g.truncated, g.deferred, g.endpoint_count,
        COALESCE(prev.hash, '') AS previous_hash,
        COALESCE(variants.items, '[]'::jsonb) AS hash_variants
 FROM (
   SELECT server_id, server, tool, scope,
     COALESCE((array_agg(asset_id ORDER BY last_seen_at DESC, obs_id DESC))[1], '') AS asset_id,
     COALESCE((array_agg(effective_hash ORDER BY last_seen_at DESC, obs_id DESC) FILTER (WHERE effective_hash <> ''))[1], '') AS hash,
+    COALESCE((array_agg(content_hash ORDER BY last_seen_at DESC, obs_id DESC) FILTER (WHERE content_hash <> ''))[1], '') AS content_hash,
+    COALESCE((array_agg(source_hash ORDER BY last_seen_at DESC, obs_id DESC) FILTER (WHERE source_hash <> ''))[1], '') AS source_hash,
     bool_or(COALESCE(metadata->>'truncated','') = 'true') AS truncated,
     bool_or(COALESCE(metadata->>'is_deferred','') = 'true') AS deferred,
     count(DISTINCT endpoint_id) AS endpoint_count
@@ -201,7 +205,8 @@ ORDER BY g.server_id, g.tool, g.scope`, mcpObservedPredicate)
 		var serverID string
 		var item inventory.MCPToolSummary
 		var variants []byte
-		if err := rows.Scan(&serverID, &item.Server, &item.Tool, &item.Scope, &item.AssetID, &item.Hash,
+		if err := rows.Scan(&serverID, &item.Server, &item.Tool, &item.Scope, &item.AssetID,
+			&item.Hash, &item.ContentHash, &item.SourceHash,
 			&item.Truncated, &item.Deferred, &item.EndpointCount,
 			&item.PreviousHash, &variants); err != nil {
 			return nil, err
@@ -216,5 +221,30 @@ ORDER BY g.server_id, g.tool, g.scope`, mcpObservedPredicate)
 		item.Changed = item.PreviousHash != "" && item.PreviousHash != item.Hash
 		out[serverID] = append(out[serverID], item)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Approval status is computed after scanning so the risk rules and the tool
+	// catalogue share the same classification function.
+	assetIDs := make([]string, 0)
+	for _, tools := range out {
+		for _, tool := range tools {
+			assetIDs = append(assetIDs, tool.AssetID)
+		}
+	}
+	approvals, err := s.loadApprovedHashes(ctx, orgID, assetIDs)
+	if err != nil {
+		return nil, err
+	}
+	for serverID, tools := range out {
+		for i := range tools {
+			status, approvedHash, approvedKind := inventory.ClassifyMCPToolDefinition(
+				tools[i].ContentHash, tools[i].SourceHash, approvals[tools[i].AssetID])
+			tools[i].ApprovalStatus = status
+			tools[i].ApprovedHash = approvedHash
+			tools[i].ApprovedHashKind = approvedKind
+		}
+		out[serverID] = tools
+	}
+	return out, nil
 }

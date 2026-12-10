@@ -77,7 +77,7 @@ func (r *Runner) saveSkipped(ctx context.Context, job Job, judgment Judgment, co
 	judgment.Status = StatusSkipped
 	judgment.Verdict = VerdictUndetermined
 	judgment.ErrorCode = code
-	judgment.Rationale = skipRationale(cause)
+	judgment.Rationale = skipRationale(code, cause)
 	judgment.UpdatedAt = r.now()
 	if r.Logger != nil {
 		r.Logger.Warn("研判任务跳过", "job", job.ID, "code", code, "error", cause)
@@ -92,7 +92,10 @@ func (r *Runner) saveSkipped(ctx context.Context, job Job, judgment Judgment, co
 }
 
 // skipRationale never claims the model saw something it did not.
-func skipRationale(cause error) string {
+func skipRationale(code string, cause error) string {
+	if code == "async_disabled" {
+		return "异步检测已关闭，本次未执行研判"
+	}
 	var budget *sessionBudgetError
 	if errors.As(cause, &budget) {
 		return fmt.Sprintf(

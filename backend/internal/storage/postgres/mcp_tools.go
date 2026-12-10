@@ -201,5 +201,25 @@ LIMIT $%[2]d OFFSET $%[3]d`, where,
 		}
 		out = append(out, item)
 	}
-	return out, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(out) > 0 {
+		ids := make([]string, 0, len(out))
+		for _, item := range out {
+			ids = append(ids, item.AssetID)
+		}
+		approvals, err := s.loadApprovedHashes(ctx, orgID, ids)
+		if err != nil {
+			return nil, 0, err
+		}
+		for i := range out {
+			status, approvedHash, approvedKind := inventory.ClassifyMCPToolDefinition(
+				out[i].ContentHash, out[i].SourceHash, approvals[out[i].AssetID])
+			out[i].ApprovalStatus = status
+			out[i].ApprovedHash = approvedHash
+			out[i].ApprovedHashKind = approvedKind
+		}
+	}
+	return out, total, nil
 }

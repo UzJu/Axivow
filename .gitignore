@@ -65,6 +65,7 @@ deployments/docker/secrets/*
 # 部署脚本按 --grpc-tls/--secure-cookies 生成的运行时配置，不入库
 deployments/docker/backend.runtime.yaml
 deployments/docker/compose.runtime.yaml
+deployments/docker/skill-sandbox.runtime.yaml
 
 # 本地 Agent 发布制品（由 scripts/package-agent.sh 生成，不提交）
 /agent-releases/
@@ -79,6 +80,10 @@ deployments/docker/agent-releases/
 /axivow-backend
 /out/
 **/.lock
+
+# 本地生成的安装密钥与脚本缓存（不入库）
+configs/install-key-secret
+scripts/__pycache__/
 
 # 生成的产品文档 HTML（由 docs/product/*.md 生成，不提交）
 docs/product/*.html

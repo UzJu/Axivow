@@ -1,0 +1,10 @@
+{
+  "hook_event_name": "PostModelRequest",
+  "session_id": "fixture-model-session",
+  "turn_id": "fixture-model-turn",
+  "cwd": "/tmp/fixture",
+  "model": "gpt-5",
+  "status": "failed",
+  "error": "fixture provider error",
+  "token_usage": {"input_tokens": 7, "output_tokens": 3}
+}

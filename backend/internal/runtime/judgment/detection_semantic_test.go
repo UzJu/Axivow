@@ -54,6 +54,13 @@ func semanticRunner(store Store, output string) *Runner {
 	}
 }
 
+// projectSync mirrors the synchronous RPC projection so tests exercise the
+// channel's own shadow derivation instead of passing a flag by hand.
+func projectSync(runner *Runner, result detection.SessionResult, job Job, plan detection.Plan) Judgment {
+	return runner.detectionJudgment(result, job, runtime.Alert{}, plan, detection.RolloutDecision{},
+		semanticShadowForChannel(true, runner.Config, job, plan))
+}
+
 func semanticEvents() []runtime.StoredEvent {
 	return []runtime.StoredEvent{
 		testEvent("e1", "UserPromptSubmit", map[string]any{"prompt": "summarize the page"}),
@@ -144,12 +151,12 @@ func TestDetectionJudgmentUsesConfiguredBenignConfidence(t *testing.T) {
 	job := Job{OrganizationID: "org", EventID: "e1", TriggerKind: TriggerPolicyDecision}
 	plan := detection.DefaultPlan()
 	plan.BenignConfidence = 0.83
-	judgment := runner.detectionJudgment(result, job, runtime.Alert{}, plan, detection.RolloutDecision{})
+	judgment := projectSync(runner, result, job, plan)
 	if judgment.Verdict != VerdictBenign || judgment.Confidence != 0.83 || judgment.RecommendedAction != "allow" {
 		t.Fatalf("configured benign confidence not applied: %+v", judgment)
 	}
 	plan.BenignConfidence = 0
-	judgment = runner.detectionJudgment(result, job, runtime.Alert{}, plan, detection.RolloutDecision{})
+	judgment = projectSync(runner, result, job, plan)
 	if judgment.Confidence != 0.7 {
 		t.Fatalf("legacy plan must fall back to 0.7, got %v", judgment.Confidence)
 	}
@@ -162,9 +169,9 @@ func TestDetectionJudgmentShadowReportsBenignWithNonDecisiveGaps(t *testing.T) {
 			TruncationReasons: []string{"fact_selection_dropped"}},
 		Analyzed: true, Pass: detection.PassDeep,
 	}
-	judgment := runner.detectionJudgment(result,
+	judgment := projectSync(runner, result,
 		Job{OrganizationID: "org", EventID: "e1", TriggerKind: TriggerPolicyDecision},
-		runtime.Alert{}, detection.DefaultPlan(), detection.RolloutDecision{})
+		detection.DefaultPlan())
 	if judgment.Verdict != VerdictBenign || judgment.Status != StatusSucceeded {
 		t.Fatalf("影子模式应输出模型真实结论: %+v", judgment)
 	}
@@ -183,9 +190,9 @@ func TestDetectionJudgmentShadowKeepsDecisiveGapUndetermined(t *testing.T) {
 			Missing: []string{"user_prompt"}},
 		Analyzed: true, Pass: detection.PassDeep,
 	}
-	judgment := runner.detectionJudgment(result,
+	judgment := projectSync(runner, result,
 		Job{OrganizationID: "org", EventID: "e1", TriggerKind: TriggerPolicyDecision},
-		runtime.Alert{}, detection.DefaultPlan(), detection.RolloutDecision{})
+		detection.DefaultPlan())
 	if judgment.Verdict != VerdictUndetermined || judgment.RecommendedAction == "allow" {
 		t.Fatalf("缺少用户提示时不得判定为 benign: %+v", judgment)
 	}
@@ -198,9 +205,10 @@ func TestDetectionJudgmentPrimaryKeepsBoundedGapUndetermined(t *testing.T) {
 			TruncationReasons: []string{"fact_selection_dropped"}},
 		Analyzed: true, Pass: detection.PassDeep,
 	}
-	judgment := runner.detectionJudgment(result,
-		Job{OrganizationID: "org", EventID: "e1", TriggerKind: TriggerPolicyDecision},
-		runtime.Alert{}, detection.DefaultPlan(), detection.RolloutDecision{})
+	plan := detection.DefaultPlan()
+	plan.Mode = "primary"
+	judgment := projectSync(runner, result,
+		Job{OrganizationID: "org", EventID: "e1", TriggerKind: TriggerPolicyDecision}, plan)
 	if judgment.Verdict != VerdictUndetermined {
 		t.Fatalf("primary 模式覆盖不完整时保持 undetermined: %+v", judgment)
 	}
@@ -217,9 +225,9 @@ func TestDetectionJudgmentReviewableFindingNeverBenign(t *testing.T) {
 		}},
 		Analyzed: true, Pass: detection.PassDeep, Dropped: 3,
 	}
-	judgment := runner.detectionJudgment(result,
+	judgment := projectSync(runner, result,
 		Job{OrganizationID: "org", EventID: "e1", TriggerKind: TriggerPolicyDecision},
-		runtime.Alert{}, detection.DefaultPlan(), detection.RolloutDecision{})
+		detection.DefaultPlan())
 	if judgment.Verdict != VerdictUndetermined || judgment.RecommendedAction == "allow" {
 		t.Fatalf("复核结论不得投影为 benign: %+v", judgment)
 	}

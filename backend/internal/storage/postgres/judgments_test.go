@@ -221,7 +221,9 @@ func TestIngestEnqueuesContinuousJudgmentForPromptToolResult(t *testing.T) {
 	if job.EventID != "result-1" {
 		t.Fatalf("per-turn merge should keep the latest continuous event, got %+v", job)
 	}
-	if job.AlertID != "" || job.SessionID == "" || !job.Shadow || job.TriggerKind != judgment.TriggerSessionEvent {
+	// The job row does not hardcode shadow; the worker derives it from the
+	// current async shadow switch and detection plan.
+	if job.AlertID != "" || job.SessionID == "" || job.Shadow || job.TriggerKind != judgment.TriggerSessionEvent {
 		t.Fatalf("merged job fields wrong: %+v", job)
 	}
 	if _, err := store.ClaimJob(ctx); !errors.Is(err, judgment.ErrNoJob) {

@@ -35,6 +35,8 @@ type SandboxAPI interface {
 	DeleteEgressPolicy(context.Context, string, string) error
 }
 
+type SkillRunnerStatus func() protocol.WorkerStatus
+
 func (s *server) sandboxUnavailable(w http.ResponseWriter, r *http.Request) bool {
 	if s.sandboxes != nil {
 		return false
@@ -307,13 +309,20 @@ func (s *server) handleWriteSandboxFile(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) handleSandboxWorkers(w http.ResponseWriter, r *http.Request) {
-	if s.sandboxUnavailable(w, r) {
+	if s.skillRunnerStatus == nil && s.sandboxUnavailable(w, r) {
 		return
 	}
-	workers, err := s.sandboxes.ListWorkers(r.Context())
-	if err != nil {
-		s.writeSandboxError(w, r, err)
-		return
+	var workers []protocol.WorkerStatus
+	if s.sandboxes != nil {
+		var err error
+		workers, err = s.sandboxes.ListWorkers(r.Context())
+		if err != nil {
+			s.writeSandboxError(w, r, err)
+			return
+		}
+	}
+	if s.skillRunnerStatus != nil {
+		workers = append(workers, s.skillRunnerStatus())
 	}
 	writeJSON(w, http.StatusOK, emptyIfNil(workers))
 }
@@ -325,7 +334,10 @@ func (s *server) handleSandboxRuntimeOptions(w http.ResponseWriter, r *http.Requ
 		runtimes = []string{"runc", "kata"}
 		defaultRuntime = "runc"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"runtimes": runtimes, "default": defaultRuntime})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"runtimes": runtimes, "default": defaultRuntime,
+		"manager_configured": s.sandboxes != nil, "skill_runner_configured": s.skillRunnerStatus != nil,
+	})
 }
 
 func (s *server) writeSandboxError(w http.ResponseWriter, r *http.Request, err error) {

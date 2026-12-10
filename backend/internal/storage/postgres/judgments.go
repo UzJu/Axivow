@@ -43,8 +43,10 @@ FROM runtime_judgments`
 // that receive a continuous session judgment. Lifecycle, notification,
 // compaction and policy-decision events are deliberately excluded: they add
 // context but not a new action to adjudicate.
-// deepJudgmentEvents trigger a deep pass at session end. Stop/SessionEnd carry
-// no new action but are the right point to analyze the full chain.
+// deepJudgmentEvents trigger a deep full-chain pass at session end.
+// SessionEnd carries no new action but is the right point to analyze the whole
+// conversation once. Per-turn Stop is deliberately not a trigger: it fires on
+// every turn and would multiply deep model calls.
 var deepJudgmentEvents = map[string]bool{
 	"SessionEnd": true, "session_end": true,
 }

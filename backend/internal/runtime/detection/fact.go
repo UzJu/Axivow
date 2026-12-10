@@ -12,16 +12,16 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
 
 const (
-	// FactSchemaVersion 升到 2：新增 context 事实，供聚合输入与 Skill 内容使用。
-	FactSchemaVersion    = "runtime-fact-2"
-	ContextVersion       = "runtime-facts-2"
-	PromptVersion        = "runtime-detection-002"
+	// FactSchemaVersion 升到 3：主文本字段按 token 预算分块，新增分块元数据。
+	FactSchemaVersion = "runtime-fact-3"
+	// ContextVersion 升到 4：analyzer packet 暴露分块元数据与分块证据规则。
+	ContextVersion       = "runtime-facts-4"
+	PromptVersion        = "runtime-detection-004"
 	EffectiveVersion     = "runtime-detection-effective-1"
 	DefaultMaxFacts      = 80
 	DefaultMaxGraphNodes = 120
@@ -160,6 +160,14 @@ type Fact struct {
 	ObservedAt    time.Time   `json:"observed_at"`
 	RawEventID    string      `json:"raw_event_id"`
 	Coverage      Coverage    `json:"coverage"`
+	// Chunk metadata describes one non-overlapping window of a long primary
+	// text field. Facts outside a chunked field leave these empty/zero.
+	ParentEventID string `json:"parent_event_id,omitempty"`
+	ChunkIndex    int    `json:"chunk_index,omitempty"`
+	ChunkCount    int    `json:"chunk_count,omitempty"`
+	TextStart     int    `json:"text_start,omitempty"`
+	TextEnd       int    `json:"text_end,omitempty"`
+	FieldPath     string `json:"field_path,omitempty"`
 }
 
 // FactText is the exact text the model may quote as evidence for a fact.
@@ -317,11 +325,11 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 			prompt = text
 		}
 	}
+	// excerptText is the primary text field of this fact; it is split into
+	// token-bounded chunks after every source branch has had a chance to set it.
+	excerptText := ""
 	if kind == FactPrompt {
-		fact.Data.Excerpt = boundText(prompt, 2000)
-		if utf8.RuneCountInString(prompt) > 2000 {
-			fact.Coverage.TruncationReasons = appendUniqueString(fact.Coverage.TruncationReasons, "prompt_text_cap")
-		}
+		excerptText = prompt
 		if prompt == "" {
 			fact.Coverage.State = CoveragePartial
 			fact.Coverage.Missing = appendUniqueString(fact.Coverage.Missing, "prompt_text")
@@ -333,27 +341,21 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 		}
 	} else if kind == FactContext {
 		// 聚合输入或 Skill 内容：正文可以进分析，但只能作为不可信上下文。
-		fact.Data.Excerpt = boundText(prompt, 2000)
+		excerptText = prompt
 		fact.Coverage.Fields["context_content"] = "excerpt_included"
-		if utf8.RuneCountInString(prompt) > 2000 {
-			fact.Coverage.TruncationReasons = appendUniqueString(fact.Coverage.TruncationReasons, "context_content_cap")
-		}
 		if prompt == "" {
 			fact.Coverage.State = CoveragePartial
 			fact.Coverage.Missing = appendUniqueString(fact.Coverage.Missing, "context_content")
 		}
 	} else if assistantOutput && prompt != "" {
-		fact.Data.Excerpt = boundText(prompt, 2000)
-		if utf8.RuneCountInString(prompt) > 2000 {
-			fact.Coverage.TruncationReasons = appendUniqueString(fact.Coverage.TruncationReasons, "assistant_text_cap")
-		}
+		excerptText = prompt
 		fact.Coverage.Fields["assistant_text"] = "excerpt_included"
 	}
 	if fact.Kind == FactMCPTool {
 		fact.Integrity = IntegrityToolDesc
 		description := firstString(fields, "tool_description", "description", "mcp_description")
 		if description != "" {
-			fact.Data.Excerpt = boundText(description, 2000)
+			excerptText = description
 			fact.Coverage.Fields["mcp_description"] = "excerpt_included"
 		} else {
 			fact.Coverage.Fields["mcp_description"] = "not_collected"
@@ -371,10 +373,7 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 			"result", "result_json", "output", "response", "edits",
 			"error_message", "error_details", "error")
 		if result != "" {
-			fact.Data.Excerpt = boundText(result, 2000)
-			if len(result) > 2000 {
-				fact.Coverage.TruncationReasons = appendUniqueString(fact.Coverage.TruncationReasons, "tool_result_cap")
-			}
+			excerptText = result
 			fact.Coverage.Fields["tool_result_text"] = "excerpt_included"
 		} else if kind == FactToolResult && !assistantOutput {
 			// observed 不等于正文可见：工具结果事件存在但没有正文时显式声明缺口。
@@ -387,10 +386,9 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 	// 子代理委派的任务/目标正文是间接注入的常见载体，保留有界摘录。
 	if kind == FactSubagent {
 		if text := firstString(fields, "task", "prompt", "description", "summary", "child_goal"); text != "" {
-			fact.Data.Excerpt = boundText(text, 1200)
+			excerptText = text
 		}
 	}
-
 	raw := event.NativePayload
 	if len(raw) == 0 {
 		raw = event.Normalized
@@ -434,42 +432,52 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 	}
 	applyFieldCoverage(&fact, event.FieldCoverage)
 
-	out := []Fact{fact}
+	// Long primary text becomes multiple non-overlapping facts before derived
+	// file/network/subagent nodes are built. Chunking is the only truncation
+	// path; there is no 2000-rune cap any more.
+	out := chunkFactText(fact, excerptText, "data.excerpt")
+	base := out[0]
+	// Derived-node caps count derived facts, not primary text chunks: a long
+	// event split into several chunks must still yield its file/network nodes.
+	derivedStart := len(out)
 	// Derived file and network nodes are not new evidence: they reference the
 	// same raw event and only make explicit data flow edges available. A primary
 	// file fact (FileChanged) already is the file node; deriving it again would
 	// only duplicate the same path under a new ID.
-	if fact.Kind != FactFile {
-		for _, path := range fact.Data.Paths {
-			if len(out) >= 4 {
+	if base.Kind != FactFile {
+		for _, path := range base.Data.Paths {
+			if len(out)-derivedStart >= 3 {
 				break
 			}
-			derived := fact
+			derived := base
 			derived.ID = FactID(sessionID, event.EventID, FactFile) + "_" + shortHash(path)
 			derived.Kind = FactFile
 			derived.Tool = ToolFact{}
 			derived.Data = DataFact{Paths: []string{path}}
 			derived.Network = NetworkFact{}
-			derived.Integrity = MinJoin(fact.Integrity, IntegrityToolUntrusted)
+			derived.Integrity = MinJoin(base.Integrity, IntegrityToolUntrusted)
+			resetFactChunkFields(&derived)
 			out = append(out, derived)
 		}
 	}
-	for _, host := range fact.Network.Hosts {
-		if fact.Kind == FactNetwork || len(out) >= 6 {
+	for _, host := range base.Network.Hosts {
+		if base.Kind == FactNetwork || len(out)-derivedStart >= 5 {
 			break
 		}
-		derived := fact
+		derived := base
 		derived.ID = FactID(sessionID, event.EventID, FactNetwork) + "_" + shortHash(host)
 		derived.Kind = FactNetwork
 		derived.Tool = ToolFact{}
 		derived.Data = DataFact{}
 		derived.Network = NetworkFact{Hosts: []string{host}, Direction: "egress"}
+		resetFactChunkFields(&derived)
 		out = append(out, derived)
 	}
-	if isDelegationTool(fact.Tool.Name) {
-		derived := fact
+	if isDelegationTool(base.Tool.Name) {
+		derived := base
 		derived.ID = FactID(sessionID, event.EventID, FactSubagent)
 		derived.Kind = FactSubagent
+		resetFactChunkFields(&derived)
 		out = append(out, derived)
 	}
 	return out, reason

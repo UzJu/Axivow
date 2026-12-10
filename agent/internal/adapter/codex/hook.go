@@ -69,6 +69,9 @@ type HookEvent struct {
 	ToolUseID            string          `json:"tool_use_id"`
 	ToolInput            json.RawMessage `json:"tool_input"`
 	ToolResponse         json.RawMessage `json:"tool_response"`
+	RequestStatus        string          `json:"status"`
+	RequestError         string          `json:"error"`
+	TokenUsage           json.RawMessage `json:"token_usage"`
 	// Extra 保留未声明的顶层字段原值，未知字段不静默丢弃；normalize 不使用它，
 	// 原始 JSON 仍由调用方脱敏后写入 RuntimeEvent.Raw。
 	Extra map[string]json.RawMessage `json:"-"`
@@ -208,6 +211,11 @@ func normalize(e HookEvent) adapter.RuntimeEvent {
 		fields["stop_hook_active"] = *e.StopHookActive
 	}
 	addStringField(fields, "last_assistant_message", e.LastAssistantMessage)
+	if e.HookEventName == "PostModelRequest" {
+		addStringField(fields, "status", e.RequestStatus)
+		addStringField(fields, "error", e.RequestError)
+		addRawField(fields, "token_usage", e.TokenUsage)
+	}
 	return adapter.RuntimeEvent{
 		Product:         adapter.ProductID(productID),
 		AdapterVersion:  adapterVersion,

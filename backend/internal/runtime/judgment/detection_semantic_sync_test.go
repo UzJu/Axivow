@@ -111,3 +111,47 @@ func TestEvaluateSemanticCompactOutputKeepsOneFinding(t *testing.T) {
 		t.Fatalf("同步路径应持久化 compact finding，upserted=%d", len(store.upserted))
 	}
 }
+
+// A failure_mode=closed organization must not turn a shadow-plan sync failure
+// into an enforceable deny. The plan stages semantic rollout for the sync path
+// as well, so the failure judgment must carry the plan-derived shadow.
+func TestSyncSemanticFailureUnderPlanShadowIsNotEnforceable(t *testing.T) {
+	model := &captureModel{err: context.DeadlineExceeded}
+	runner := syncRunner(&fakeSemanticStore{}, model)
+	runner.Config.FailureMode = "closed"
+
+	judgment, ok := runner.EvaluateSemantic(context.Background(), testAlert(), semanticEvents(), "e2", "p-1", false)
+	if !ok {
+		t.Fatal("同步语义失败不得回退 legacy")
+	}
+	if !judgment.Shadow {
+		t.Fatalf("plan shadow 必须传导到同步失败判定: %+v", judgment)
+	}
+	ApplyFailureClosed(&judgment, runner.Config)
+	if judgment.Enforceable || judgment.EffectiveAction == string(EffectiveBlock) {
+		t.Fatalf("plan shadow 下失败关闭不得变成可执行拒绝: enforce=%v action=%s", judgment.Enforceable, judgment.EffectiveAction)
+	}
+}
+
+// Under a primary plan the same failure is enforceable when the organization
+// chose failure_mode=closed.
+func TestSyncSemanticFailureUnderPrimaryPlanEnforcesClosed(t *testing.T) {
+	model := &captureModel{err: context.DeadlineExceeded}
+	runner := syncRunner(&fakeSemanticStore{}, model)
+	runner.Config.FailureMode = "closed"
+	plan := detection.DefaultPlan()
+	plan.Mode = "primary"
+	runner.Config.DetectionPlan = plan
+
+	judgment, ok := runner.EvaluateSemantic(context.Background(), testAlert(), semanticEvents(), "e2", "p-1", false)
+	if !ok {
+		t.Fatal("同步语义失败不得回退 legacy")
+	}
+	if judgment.Shadow {
+		t.Fatalf("primary 计划不应标记 shadow: %+v", judgment)
+	}
+	ApplyFailureClosed(&judgment, runner.Config)
+	if !judgment.Enforceable || judgment.EffectiveAction != string(EffectiveBlock) {
+		t.Fatalf("failure_mode=closed 应可执行拒绝: enforce=%v action=%s", judgment.Enforceable, judgment.EffectiveAction)
+	}
+}

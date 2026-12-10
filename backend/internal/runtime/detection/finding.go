@@ -3,11 +3,17 @@ package detection
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 )
+
+// ErrFindingNotFound reports a missing detection finding. Storage wraps it so
+// HTTP handlers can answer 404 while surfacing real failures as 500 instead of
+// disguising every error as "not found".
+var ErrFindingNotFound = errors.New("detection finding not found")
 
 // Family is one risk family. A finding is always scoped to exactly one family;
 // the model never returns a single global verdict.
@@ -211,6 +217,9 @@ func ApplyCoverageGate(finding *Finding, coverage Coverage) {
 		if finding.Severity == "critical" || finding.Severity == "high" {
 			finding.Severity = "medium"
 		}
+		// The alert projection derives severity from RiskScore, so a downgraded
+		// conclusion must not keep a score that maps back to high/critical.
+		finding.RiskScore = minInt(finding.RiskScore, 59)
 		finding.Status = StatusNeedsReview
 		finding.MissingContext = appendUniqueStrings(finding.MissingContext, coverage.Missing...)
 	}

@@ -25,6 +25,7 @@ import (
 type Options struct {
 	SandboxConfigured  bool
 	Sandboxes          SandboxAPI
+	SkillRunnerStatus  SkillRunnerStatus
 	SandboxRuncEnabled bool
 	ModelManager       *modelprovider.Manager
 	Models             *modelprovider.Service
@@ -105,6 +106,7 @@ type Options struct {
 type server struct {
 	sandboxConfigured  bool
 	sandboxes          SandboxAPI
+	skillRunnerStatus  SkillRunnerStatus
 	sandboxRuncEnabled bool
 	modelManager       *modelprovider.Manager
 	models             *modelprovider.Service
@@ -222,6 +224,7 @@ func NewRouter(opts Options) http.Handler {
 	s := &server{
 		sandboxConfigured:          opts.SandboxConfigured,
 		sandboxes:                  opts.Sandboxes,
+		skillRunnerStatus:          opts.SkillRunnerStatus,
 		sandboxRuncEnabled:         opts.SandboxRuncEnabled,
 		modelManager:               opts.ModelManager,
 		models:                     opts.Models,
@@ -380,6 +383,11 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/mcp-servers/{id}/usage", s.wrap(s.handleListMCPUsage, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/mcp-servers/{id}/risk", s.wrap(s.handleGetMCPServerRisk, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/mcp-tools", s.wrap(s.handleListMCPTools, identity.PermAssetsRead))
+	// MCP 工具定义按哈希审批。审批绑定 (asset, hash_kind, hash)，读取沿用
+	// assets:read，写入沿用 assets:approve。
+	mux.Handle("GET /api/v1/mcp-tools/definitions", s.wrap(s.handleListRuntimeToolDefinitions, identity.PermAssetsRead))
+	mux.Handle("POST /api/v1/mcp-tools/definitions/approve", s.wrap(s.handleApproveMCPToolHash, identity.PermAssetsApprove))
+	mux.Handle("POST /api/v1/mcp-tools/definitions/revoke", s.wrap(s.handleRevokeMCPToolHash, identity.PermAssetsApprove))
 	mux.Handle("GET /api/v1/model-endpoints", s.wrap(s.handleListModelUsage, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/model-endpoints/addresses", s.wrap(s.handleListModelAddresses, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/model-endpoints/addresses/evidence", s.wrap(s.handleListModelAddressEvidence, identity.PermAssetsRead))
@@ -435,7 +443,8 @@ func NewRouter(opts Options) http.Handler {
 	// Runtime judgment settings (organization-level AI adjudication switches).
 	mux.Handle("GET /api/v1/runtime/judgment-settings", s.wrap(s.handleGetJudgmentSettings, identity.PermPoliciesRead))
 	mux.Handle("PUT /api/v1/runtime/judgment-settings", s.wrap(s.handleSaveJudgmentSettings, identity.PermPoliciesDraft))
-
+	mux.Handle("GET /api/v1/runtime/protection-settings", s.wrap(s.handleGetProtectionSettings, identity.PermPoliciesRead))
+	mux.Handle("PUT /api/v1/runtime/protection-settings", s.wrap(s.handleSaveProtectionSettings, identity.PermPoliciesDraft))
 	// Runtime alerts: deduplicated protection hits and their triage lifecycle.
 	mux.Handle("GET /api/v1/runtime/alerts", s.wrap(s.handleListAlerts, identity.PermRuntimeRead))
 	mux.Handle("POST /api/v1/runtime/alerts/{alertID}/triage", s.wrap(s.handleTriageAlert, identity.PermRuntimeTriage))
@@ -445,6 +454,7 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/runtime/detection-rollouts", s.wrap(s.handleListDetectionRollouts, identity.PermPoliciesRead))
 	mux.Handle("POST /api/v1/runtime/detection-rollouts", s.wrap(s.handleCreateDetectionRollout, identity.PermPoliciesDraft))
 	mux.Handle("GET /api/v1/runtime/detection-campaigns", s.wrap(s.handleListDetectionCampaigns, identity.PermRuntimeJudgmentRead))
+	mux.Handle("GET /api/v1/runtime/behavior-baselines", s.wrap(s.handleListBehaviorBaselines, identity.PermRuntimeJudgmentRead))
 	mux.Handle("GET /api/v1/runtime/detection-feedback-candidates", s.wrap(s.handleDetectionFeedbackCandidates, identity.PermRuntimeJudgmentRead))
 	mux.Handle("GET /api/v1/runtime/detection-findings", s.wrap(s.handleListDetectionFindings, identity.PermRuntimeJudgmentRead))
 	mux.Handle("GET /api/v1/runtime/detection-findings/{detectionID}", s.wrap(s.handleGetDetectionFinding, identity.PermRuntimeJudgmentRead))

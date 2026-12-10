@@ -99,7 +99,7 @@ export default function SessionDetailBridge({
       ),
       turns: buildTurns(state.trace, state.conversation),
       judgments,
-      coverage: buildCoverage(state.trace, state.capabilities),
+      coverage: buildCoverage(state.trace),
       trace: state.trace,
       collectionNote: state.conversationError
         ? intl.formatMessage(

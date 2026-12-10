@@ -139,8 +139,6 @@ export function severityLabel(level: SecurityLevel): string {
 export const COLLECTION_META: Record<CollectionState, { color: string }> = {
   reported: { color: 'green' },
   'not-reported': { color: 'orange' },
-  unsupported: { color: 'default' },
-  'observed-zero': { color: 'blue' },
   unrecognized: { color: 'gold' },
 };
 
@@ -156,16 +154,6 @@ export function collectionLabel(state: CollectionState): string {
       return intl.formatMessage({
         id: 'pages.runtime.sessions.utils.collection.notReported',
         defaultMessage: '未上报',
-      });
-    case 'unsupported':
-      return intl.formatMessage({
-        id: 'pages.runtime.sessions.utils.collection.unsupported',
-        defaultMessage: '接入不支持',
-      });
-    case 'observed-zero':
-      return intl.formatMessage({
-        id: 'pages.runtime.sessions.utils.collection.observedZero',
-        defaultMessage: '已采集，观察到 0 条',
       });
     case 'unrecognized':
       return intl.formatMessage({
@@ -188,17 +176,7 @@ export function collectionDescription(state: CollectionState): string {
     case 'not-reported':
       return intl.formatMessage({
         id: 'pages.runtime.sessions.utils.collection.notReported.description',
-        defaultMessage: '预期会采集，但当前没有收到数据。',
-      });
-    case 'unsupported':
-      return intl.formatMessage({
-        id: 'pages.runtime.sessions.utils.collection.unsupported.description',
-        defaultMessage: '当前 Agent 接入方式无法提供该数据源。',
-      });
-    case 'observed-zero':
-      return intl.formatMessage({
-        id: 'pages.runtime.sessions.utils.collection.observedZero.description',
-        defaultMessage: '数据源已接入，但本会话没有观测到记录。',
+        defaultMessage: '当前会话没有收到该事件。',
       });
     case 'unrecognized':
       return intl.formatMessage({

@@ -73,7 +73,7 @@ func (s *Store) judgmentSettings(ctx context.Context, q judgmentSettingsQuerier,
 	var planJSON []byte
 	var productPlansJSON []byte
 	err := q.QueryRow(ctx, `
-SELECT enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
+SELECT enabled, async_enabled, shadow_enabled, settings_version, events, timeout_ms, min_confidence, failure_mode,
        risk_block_threshold, canary_percent, shadow, profile_id, data_policy,
        context_profile, content_sources, semantic_detection_enabled, detection_plan,
        detection_product_plans,
@@ -84,7 +84,7 @@ SELECT enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
        summary_segment_bytes, summary_max_calls_per_session,
        summary_max_input_tokens, summary_idle_timeout_seconds, updated_at, sync_profile_id
 FROM runtime_judgment_settings WHERE organization_id = $1`, orgID).Scan(
-		&item.Enabled, &item.AsyncEnabled, &events, &item.TimeoutMS, &item.MinConfidence, &item.FailureMode,
+		&item.Enabled, &item.AsyncEnabled, &item.ShadowEnabled, &item.SettingsVersion, &events, &item.TimeoutMS, &item.MinConfidence, &item.FailureMode,
 		&item.RiskBlockThreshold, &item.CanaryPercent, &item.Shadow, &item.ProfileID, &item.DataPolicy,
 		&item.ContextProfile, &sourcesJSON, &item.SemanticDetectionEnabled, &planJSON, &productPlansJSON,
 		&item.MaxEvents, &item.MaxInputTokens,
@@ -186,7 +186,7 @@ func (s *Store) SaveJudgmentSettings(ctx context.Context, orgID string, item jud
 	}
 	err = s.pool.QueryRow(ctx, `
 INSERT INTO runtime_judgment_settings
-  (organization_id, enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
+  (organization_id, enabled, async_enabled, shadow_enabled, settings_version, events, timeout_ms, min_confidence, failure_mode,
    risk_block_threshold, canary_percent, shadow, profile_id, data_policy,
    max_events, max_input_tokens,
    session_memory_enabled, session_memory_recent_window_events,
@@ -197,9 +197,12 @@ INSERT INTO runtime_judgment_settings
    context_profile, content_sources, semantic_detection_enabled, detection_plan,
    detection_product_plans, sync_profile_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, now(), $26, $27, $28, $29, $30, $31)
+        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27,
+        now(), $28, $29, $30, $31, $32, $33)
 ON CONFLICT (organization_id) DO UPDATE SET
   enabled = EXCLUDED.enabled, async_enabled = EXCLUDED.async_enabled,
+  shadow_enabled = EXCLUDED.shadow_enabled,
+  settings_version = runtime_judgment_settings.settings_version + 1,
   events = EXCLUDED.events, timeout_ms = EXCLUDED.timeout_ms,
   min_confidence = EXCLUDED.min_confidence, failure_mode = EXCLUDED.failure_mode,
   risk_block_threshold = EXCLUDED.risk_block_threshold, canary_percent = EXCLUDED.canary_percent,
@@ -224,7 +227,8 @@ ON CONFLICT (organization_id) DO UPDATE SET
   detection_product_plans = EXCLUDED.detection_product_plans,
   sync_profile_id = EXCLUDED.sync_profile_id,
   updated_at = now()
-RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
+WHERE $34 = 0 OR runtime_judgment_settings.settings_version = $34
+RETURNING enabled, async_enabled, shadow_enabled, settings_version, events, timeout_ms, min_confidence, failure_mode,
           risk_block_threshold, canary_percent, shadow, profile_id, data_policy,
           context_profile, content_sources, semantic_detection_enabled, detection_plan,
           detection_product_plans,
@@ -234,7 +238,7 @@ RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mo
           summary_enabled, summary_profile_id, summary_segment_events,
           summary_segment_bytes, summary_max_calls_per_session,
           summary_max_input_tokens, summary_idle_timeout_seconds, updated_at, sync_profile_id`,
-		orgID, item.Enabled, item.AsyncEnabled, item.Events, item.TimeoutMS, item.MinConfidence, item.FailureMode,
+		orgID, item.Enabled, item.AsyncEnabled, item.ShadowEnabled, item.SettingsVersion, item.Events, item.TimeoutMS, item.MinConfidence, item.FailureMode,
 		item.RiskBlockThreshold, item.CanaryPercent, item.Shadow, item.ProfileID, item.DataPolicy,
 		item.MaxEvents, item.MaxInputTokens,
 		item.SessionMemory.Enabled, item.SessionMemory.RecentWindowEvents,
@@ -244,9 +248,9 @@ RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mo
 		item.SessionMemory.Summary.MaxCallsPerSession, item.SessionMemory.Summary.MaxInputTokens,
 		item.SessionMemory.Summary.IdleTimeoutSeconds,
 		item.ContextProfile, sourcesJSON, item.SemanticDetectionEnabled, planJSON,
-		productPlansJSON, item.SyncProfileID,
+		productPlansJSON, item.SyncProfileID, item.SettingsVersion,
 	).Scan(
-		&item.Enabled, &item.AsyncEnabled, &item.Events, &item.TimeoutMS, &item.MinConfidence, &item.FailureMode,
+		&item.Enabled, &item.AsyncEnabled, &item.ShadowEnabled, &item.SettingsVersion, &item.Events, &item.TimeoutMS, &item.MinConfidence, &item.FailureMode,
 		&item.RiskBlockThreshold, &item.CanaryPercent, &item.Shadow, &item.ProfileID, &item.DataPolicy,
 		&item.ContextProfile, &sourcesJSON, &item.SemanticDetectionEnabled, &planJSON, &productPlansJSON,
 		&item.MaxEvents, &item.MaxInputTokens,
@@ -257,6 +261,12 @@ RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mo
 		&item.SessionMemory.Summary.MaxCallsPerSession, &item.SessionMemory.Summary.MaxInputTokens,
 		&item.SessionMemory.Summary.IdleTimeoutSeconds, &item.UpdatedAt, &item.SyncProfileID)
 	if err != nil {
+		// A stale settings_version makes the conditional DO UPDATE match no row.
+		// The insert path always returns a row, so ErrNoRows is a version
+		// conflict, not a missing record.
+		if errors.Is(err, pgx.ErrNoRows) {
+			return judgment.Settings{}, judgment.ErrSettingsVersionConflict
+		}
 		return judgment.Settings{}, err
 	}
 	item.DetectionProductPlans = map[string]detection.Plan{}

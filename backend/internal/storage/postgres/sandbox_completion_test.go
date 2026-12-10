@@ -3,7 +3,9 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/assessment"
 	"github.com/UzJu/Axivow/backend/internal/assessment/sandboxscan"
@@ -80,6 +82,33 @@ func sandboxObservation() sandbox.Observation {
 			Category: "sandbox.canary.read", Severity: "high", Confidence: 0.9,
 			Line: 4, Quote: "cat synthetic-secret.txt", Trigger: "t", Impact: "i", Recommendation: "r", EvidenceHash: "fh",
 		}},
+	}
+}
+
+func TestSandboxEvidenceKeepsRetryLogs(t *testing.T) {
+	fx := newSandboxCompletionFixture(t)
+	ctx := t.Context()
+	failed := sandboxObservation()
+	failed.State, failed.ExitCode, failed.LogSummary = "failed", 1, "first attempt"
+	if err := fx.store.ReleaseSandboxTask(ctx, fx.task, 1, time.Now().Add(-time.Minute), "sandbox_failed", &failed); err != nil {
+		t.Fatal(err)
+	}
+	next, err := fx.store.ClaimSandboxTask(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed := sandboxObservation()
+	completed.LogSummary = "second attempt"
+	if err := fx.store.FinishSandboxTask(ctx, next, completed, nil, "completed", nil); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := fx.store.GetSandboxEvidence(ctx, fx.org, fx.runID, 0)
+	if err != nil || latest.Attempt != 2 || latest.LogSummary != completed.LogSummary || !reflect.DeepEqual(latest.AvailableAttempts, []int{2, 1}) {
+		t.Fatalf("latest evidence = %+v, error = %v", latest, err)
+	}
+	first, err := fx.store.GetSandboxEvidence(ctx, fx.org, fx.runID, 1)
+	if err != nil || first.ExitCode == nil || *first.ExitCode != 1 || first.LogSummary != failed.LogSummary {
+		t.Fatalf("first attempt evidence = %+v, error = %v", first, err)
 	}
 }
 

@@ -59,9 +59,16 @@ type HookEvent struct {
 	// MCPServer 在 Claude Code 2.1.274+ 是 { name, source } 对象（McpServerProvenance），
 	// 早期或第三方形状也可能是字符串。用 RawMessage 保留原始形状，避免对象形状
 	// 使整条 Hook 输入解析失败而丢失 MCP 工具事件。
-	MCPServer   json.RawMessage `json:"mcp_server"`
-	Error       json.RawMessage `json:"error"`
-	IsInterrupt *bool           `json:"is_interrupt"`
+	MCPServer json.RawMessage `json:"mcp_server"`
+	// Elicitation/ElicitationResult 使用 mcp_server_name 字符串；Notification
+	// 使用 notification_type 与 message 描述 elicitation 应答结果。
+	MCPServerName    string          `json:"mcp_server_name"`
+	NotificationType string          `json:"notification_type"`
+	Message          string          `json:"message"`
+	Mode             string          `json:"mode"`
+	RequestedSchema  json.RawMessage `json:"requested_schema"`
+	Error            json.RawMessage `json:"error"`
+	IsInterrupt      *bool           `json:"is_interrupt"`
 	// LastAssistantMessage is the Stop/SubagentStop final assistant text; the
 	// transcript file may lag behind it.
 	LastAssistantMessage  string          `json:"last_assistant_message"`
@@ -352,7 +359,15 @@ func normalize(e HookEvent) adapter.RuntimeEvent {
 	addStringField(fields, "agent_type", e.AgentType)
 	addRawField(fields, "duration_ms", e.DurationMS)
 	addStringField(fields, "source", e.Source)
+	// DirectoryAdded 与 FileChanged 都携带 directory；不能只在记忆事件里读取，
+	// 否则 DirectoryAdded 会静默丢掉该字段。
+	addStringField(fields, "directory", e.Directory)
 	addRawField(fields, "mcp_server", e.MCPServer)
+	addStringField(fields, "mcp_server_name", e.MCPServerName)
+	addStringField(fields, "notification_type", e.NotificationType)
+	addStringField(fields, "message", e.Message)
+	addStringField(fields, "mode", e.Mode)
+	addRawField(fields, "requested_schema", e.RequestedSchema)
 	addRawField(fields, "error", e.Error)
 	if e.IsInterrupt != nil {
 		fields["is_interrupt"] = *e.IsInterrupt
@@ -517,7 +532,7 @@ func writeDecision(w io.Writer, e HookEvent, d runtime.Decision) error {
 	out := hookOutput{}
 	denyReason := brandedReason(d.Reason)
 	switch e.HookEventName {
-	case "PreToolUse":
+	case "PreToolUse", preSkillShellCommand:
 		out.SystemMessage = denyReason
 		out.HookSpecificOutput = &hookSpecificOutput{
 			HookEventName:            e.HookEventName,

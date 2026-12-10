@@ -17,8 +17,6 @@ package hermes
 import (
 	"errors"
 	"os"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -27,6 +25,11 @@ import (
 // minSupportedVersion 是本 adapter 已验证的最低 Hermes 版本。契约按行为式
 // 增量兼容处理更高版本：事件只加、语义不降级，因此不设版本上限。
 const minSupportedVersion = "0.20.5"
+
+// denyVerifiedVersion 完成了真实客户端 pre_tool_call sentinel deny 对照
+// （2026-12-08，Linux VM Hermes 0.23.6：write_file 被拒绝，目标文件未写入，
+// spool 记录 AxivowPolicyDecision）。只有该精确版本可声明阻断已验证。
+const denyVerifiedVersion = "0.23.6"
 
 // 细粒度事实标记。它们不是 adapter.CapabilityState 取值，只出现在 Reason 中。
 const (
@@ -57,14 +60,17 @@ const (
 	// hermesSyncPendingReviewReason 记录真实客户端矩阵（2026-11-06，Hermes
 	// 0.22.5）的缺口：hook 条目可安装/可加载，但未完成 pre_tool_call deny 对照。
 	hermesSyncPendingReviewReason = "pending_review：VM Hermes 0.22.5 未完成 pre_tool_call deny 对照；hook 已安装/已加载不等同阻断已验证"
-	cliSurfaceReason              = "v0.20.5 CLI 启动时注册 shell hooks"
-	desktopSurfaceReason          = "v0.20.5 的 shell hooks 未在这些表面注册"
-	gatewaySurfaceReason          = "v0.20.5 网关启动时注册 shell hooks"
-	integrityOKReason             = "配置完整"
-	integrityMissingReason        = "config.yaml 中没有 Axivow 自有 Hook 条目"
-	integrityModifiedReason       = "Axivow 自有 Hook 条目被修改或部分删除"
-	integrityForeignReason        = "存在 Axivow 自有条目，但没有已记录的安装指纹"
-	integrityUnknownFallback      = "无法确认 Axivow 自有 Hook 条目的完整性"
+	// hermesSyncDenyVerifiedReason 是 2026-12-08 Linux VM 的结论：本地假模型
+	// 驱动 write_file，受保护路径写入被拒绝且目标文件不存在。
+	hermesSyncDenyVerifiedReason = "deny_verified：2026-12-08 Linux VM Hermes 0.23.6 真实客户端 sentinel deny 对照通过（write_file 被拒绝，目标文件未写入）"
+	cliSurfaceReason             = "v0.20.5 CLI 启动时注册 shell hooks"
+	desktopSurfaceReason         = "v0.20.5 的 shell hooks 未在这些表面注册"
+	gatewaySurfaceReason         = "v0.20.5 网关启动时注册 shell hooks"
+	integrityOKReason            = "配置完整"
+	integrityMissingReason       = "config.yaml 中没有 Axivow 自有 Hook 条目"
+	integrityModifiedReason      = "Axivow 自有 Hook 条目被修改或部分删除"
+	integrityForeignReason       = "存在 Axivow 自有条目，但没有已记录的安装指纹"
+	integrityUnknownFallback     = "无法确认 Axivow 自有 Hook 条目的完整性"
 )
 
 // CapabilityOptions 是能力探测的部署侧输入。HooksEnabled 对应
@@ -87,6 +93,7 @@ type capabilityFacts struct {
 	integrityReason string
 	stateUnreadable bool
 	lastHookEventAt *time.Time
+	installedEvents map[string]bool
 }
 
 // Capabilities 如实报告 Hermes 在当前 home 下的能力。它无法读取部署配置，
@@ -110,6 +117,12 @@ func CapabilitiesWithOptions(home string, opts CapabilityOptions) []adapter.Capa
 	configReason := ""
 	if hashErr != nil {
 		configReason = integrityUnreadable
+	}
+	installedEvents := map[string]bool{}
+	if doc, err := readConfigDocument(configPath); err == nil {
+		for _, pair := range managedConsentPairs(doc) {
+			installedEvents[pair[0]] = true
+		}
 	}
 
 	// 状态文件缺失与损坏必须区分：缺失说明还没有首个事件（pending_restart），
@@ -154,6 +167,7 @@ func CapabilitiesWithOptions(home string, opts CapabilityOptions) []adapter.Capa
 		integrityReason: integrityReason,
 		stateUnreadable: stateUnreadable,
 		lastHookEventAt: lastEventAt,
+		installedEvents: installedEvents,
 	})
 }
 
@@ -206,10 +220,10 @@ func buildCapabilities(f capabilityFacts) []adapter.Capability {
 		runtimeReason = runtimeSupportedReason
 	}
 
-	// 只有 pre_tool_call 是已验证的同步控制点；只有 consent 与完整性都确认、
-	// 且运行时已生效时才声明 block 意图。真实客户端矩阵（2026-11-06，
-	// Hermes 0.22.5）尚未完成 pre_tool_call 的 deny 对照，因此阻断能力保持
-	// pending_review，不能进入 canary/执行。
+	// 只有 pre_tool_call 是同步控制点；只有 consent 与完整性都确认、
+	// 且运行时已生效时才声明 block 意图。0.20.5–0.22.x 的真实客户端矩阵
+	// 未完成 deny 对照，保持 pending_review；仅 denyVerifiedVersion 的精确
+	// 版本上报 supported，相邻版本不得沿用。
 	syncState := adapter.CapabilityUnknown
 	syncActions := []string{"observe"}
 	syncReason := runtimeReason
@@ -218,6 +232,10 @@ func buildCapabilities(f capabilityFacts) []adapter.Capability {
 		syncState = adapter.CapabilityPendingReview
 		syncActions = []string{"observe", "block"}
 		syncReason = hermesSyncPendingReviewReason
+		if f.version == denyVerifiedVersion {
+			syncState = adapter.CapabilitySupported
+			syncReason = hermesSyncDenyVerifiedReason
+		}
 	case runtimeState == adapter.CapabilityUnsupported:
 		syncState = adapter.CapabilityUnsupported
 		syncActions = nil
@@ -254,7 +272,7 @@ func buildCapabilities(f capabilityFacts) []adapter.Capability {
 	consentState, consentReasonText := consentCapability(consent)
 	integrityState, integrityReasonText := integrityCapability(f.integrity, f.integrityReason)
 
-	caps := make([]adapter.Capability, 0, 8+len(managedEvents)+4)
+	caps := make([]adapter.Capability, 0, 8+len(ManagedEvents())+4)
 	caps = append(caps,
 		adapter.Capability{
 			Name:           "hermes.version",
@@ -308,16 +326,25 @@ func buildCapabilities(f capabilityFacts) []adapter.Capability {
 		},
 	)
 
-	// 全部 11 个事件各上报一条 observe 能力；pre_tool_call 另有上面的同步能力。
-	for _, event := range managedEvents {
-		caps = append(caps, adapter.Capability{
+	for _, event := range ManagedEvents() {
+		capability := adapter.Capability{
 			Name:           "hook:observe:" + event,
 			State:          observeState,
 			Actions:        observeActions,
 			Reason:         observeReason,
 			ProductVersion: f.version,
 			Surface:        surfaceCLI,
-		})
+		}
+		if f.version != "" && !supportsShellEvent(event, f.version) {
+			capability.State = adapter.CapabilityUnsupported
+			capability.Actions = nil
+			capability.Reason = "该事件的 shell Hook 最低版本为 Hermes " + minShellEventVersion(event)
+		} else if f.installedEvents != nil && !f.installedEvents[event] && capability.State == adapter.CapabilitySupported {
+			capability.State = adapter.CapabilityUnknown
+			capability.Actions = nil
+			capability.Reason = "当前 Hermes 配置中未发现该 Axivow Hook"
+		}
+		caps = append(caps, capability)
 	}
 
 	cliSurface := adapter.Capability{
@@ -413,75 +440,4 @@ func integrityFactReason(state string) string {
 	}
 }
 
-// versionSupported 报告 version 是否达到 minSupportedVersion。无法解析的版本
-// 按不支持处理，不猜测。
-func versionSupported(version string) bool {
-	return compareSemver(version, minSupportedVersion) >= 0
-}
-
-// compareSemver 比较两个语义版本，返回 -1/0/1；任一无法解析时返回 -1（不支持）。
-// 预发布版本低于同号正式版本，构建元数据（+...）不参与比较。
-func compareSemver(a, b string) int {
-	am, an, ap, apre, aok := parseSemver(a)
-	bm, bn, bp, bpre, bok := parseSemver(b)
-	if !aok || !bok {
-		return -1
-	}
-	switch {
-	case am != bm:
-		return sign(am - bm)
-	case an != bn:
-		return sign(an - bn)
-	case ap != bp:
-		return sign(ap - bp)
-	}
-	switch {
-	case apre == "" && bpre != "":
-		return 1
-	case apre != "" && bpre == "":
-		return -1
-	case apre != bpre:
-		return strings.Compare(apre, bpre)
-	default:
-		return 0
-	}
-}
-
-// parseSemver 解析 major.minor.patch[-prerelease][+build]。versionPattern 已
-// 保证输入形状；这里只处理比较所需的部分。
-func parseSemver(version string) (major, minor, patch int, pre string, ok bool) {
-	if version == "" {
-		return 0, 0, 0, "", false
-	}
-	if i := strings.IndexByte(version, '+'); i >= 0 {
-		version = version[:i]
-	}
-	if i := strings.IndexByte(version, '-'); i >= 0 {
-		pre = version[i+1:]
-		version = version[:i]
-	}
-	parts := strings.Split(version, ".")
-	if len(parts) != 3 {
-		return 0, 0, 0, "", false
-	}
-	numbers := make([]int, 3)
-	for i, part := range parts {
-		value, err := strconv.Atoi(part)
-		if err != nil || value < 0 {
-			return 0, 0, 0, "", false
-		}
-		numbers[i] = value
-	}
-	return numbers[0], numbers[1], numbers[2], pre, true
-}
-
-func sign(value int) int {
-	switch {
-	case value < 0:
-		return -1
-	case value > 0:
-		return 1
-	default:
-		return 0
-	}
-}
+// versionSupported 与语义版本比较见 version_compare.go。

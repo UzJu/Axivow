@@ -395,6 +395,10 @@ func toProtoCoverage(coverage []agentruntime.FieldCoverage) []*agentv1.FieldCove
 			state = agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_NOT_OBSERVED
 		case agentruntime.CoverageNotCollected:
 			state = agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_NOT_COLLECTED
+		case agentruntime.CoverageTruncated:
+			// The wire enum has no TRUNCATED value yet; a truncated field was not
+			// fully collected. Keep the reason so the backend still sees the gap.
+			state = agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_NOT_COLLECTED
 		}
 		out = append(out, &agentv1.FieldCoverage{FieldPath: c.Path, State: state, Reason: c.Reason})
 	}

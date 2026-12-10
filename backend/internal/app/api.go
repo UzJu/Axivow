@@ -28,7 +28,6 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/rollout"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
-	"github.com/UzJu/Axivow/backend/internal/sandbox"
 	"github.com/UzJu/Axivow/backend/internal/storage/postgres"
 	"github.com/UzJu/Axivow/backend/internal/transport/agentgrpc"
 	"os"
@@ -430,10 +429,11 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	}
 	handler := httptransport.NewRouter(httptransport.Options{
 		Sandboxes:                  sandboxes,
+		SkillRunnerStatus:          newSkillRunnerStatus(&cfg),
 		SandboxRuncEnabled:         cfg.Sandbox.RuncAllowed(),
 		GatewayAdmin:               gatewayAdmin,
 		GatewayPolicySync:          gwStore.SyncPolicy,
-		SandboxConfigured:          cfg.Sandbox.Manager.URL != "",
+		SandboxConfigured:          cfg.Sandbox.SkillConfigured(),
 		ModelManager:               modelManager,
 		ModelTests:                 store,
 		Logger:                     logger,
@@ -854,13 +854,11 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		WithAudit(store)
 	// runner 同时供快速阶段的沙箱任务入队与队列 Worker 使用；Runner 未配置时
 	// 沙箱 Worker 不启动，手动/自动沙箱任务保持排队。
-	var runner sandbox.Evaluator
-	sandboxClient, err := newSandboxManagerClient(&cfg)
+	runner, err := newSkillEvaluator(&cfg)
 	if err != nil {
 		return err
 	}
-	if sandboxClient != nil {
-		runner = sandboxClient
+	if runner != nil {
 		worker.WithSandbox(runner)
 	}
 	var workers sync.WaitGroup
@@ -984,6 +982,14 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 	go func() {
 		if err := summaryWorker.Run(ctx); err != nil && ctx.Err() == nil {
 			logger.Error("会话摘要 Worker 退出", "error", err)
+		}
+	}()
+	// 跨会话行为基线是纯信号：Worker 按固定周期聚合最近会话，先写 fast/slow
+	// 基线，再由控制台/后续检测上下文读取；它不生成 finding 或告警。
+	behaviorWorker := jobs.NewBehaviorBaselineWorker(logger, store, 10*time.Minute)
+	go func() {
+		if err := behaviorWorker.Run(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("行为基线 Worker 退出", "error", err)
 		}
 	}()
 	// 评估 Worker、沙箱 Worker 和 Sweeper 都已在后台运行；收到关闭信号后等待

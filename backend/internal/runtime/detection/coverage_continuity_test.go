@@ -43,8 +43,11 @@ func TestFullPassKeepsPromptBeyondSelectionBudget(t *testing.T) {
 	if !strings.Contains(model.input, "请总结构建日志并检查外传") {
 		t.Fatal("model packet is missing the user prompt")
 	}
-	if !hasStringValue(result.Coverage.TruncationReasons, "fact_selection_dropped") {
-		t.Fatalf("trimmed packet must record selection drop: %+v", result.Coverage)
+	// A packet is now bounded either by fact selection or by windowing; both are
+	// recorded so the trimmed packet never looks complete.
+	if !hasStringValue(result.Coverage.TruncationReasons, "fact_selection_dropped") &&
+		!hasStringValue(result.Coverage.TruncationReasons, "windowed") {
+		t.Fatalf("trimmed packet must record selection/window drop: %+v", result.Coverage)
 	}
 }
 
@@ -298,25 +301,41 @@ func TestNonEvidenceModsControlEventsAreNotCoverageGaps(t *testing.T) {
 	}
 }
 
-// Truncated prompt/assistant text must be declared, not silently cut.
-func TestPromptAndAssistantTruncationIsDeclared(t *testing.T) {
-	long := strings.Repeat("a", 2001)
+// Long prompt/assistant text is split into declared chunks instead of being
+// silently cut at 2000 runes.
+func TestPromptAndAssistantTextIsChunkedNotCut(t *testing.T) {
+	long := strings.Repeat("a", 3000) // ~750 tokens, two chunks
 	prompt, reason := ExtractFact("s1", storedEvent("p1", "UserPromptSubmit",
 		`{"prompt":"`+long+`"}`))
-	if reason != "" || len(prompt) != 1 {
-		t.Fatalf("prompt facts=%+v reason=%q", prompt, reason)
+	if reason != "" || len(prompt) != 2 {
+		t.Fatalf("prompt facts=%d reason=%q", len(prompt), reason)
 	}
-	if !hasStringValue(prompt[0].Coverage.TruncationReasons, "prompt_text_cap") {
-		t.Fatalf("prompt truncation not declared: %+v", prompt[0].Coverage)
+	for i, fact := range prompt {
+		if fact.Coverage.Fields["chunked"] != "true" || fact.ChunkCount != 2 || fact.ChunkIndex != i {
+			t.Fatalf("prompt chunk %d not declared: %+v", i, fact)
+		}
+		for _, capped := range []string{"prompt_text_cap", "chunk_cap"} {
+			if hasStringValue(fact.Coverage.TruncationReasons, capped) {
+				t.Fatalf("prompt chunk %d must not carry %s: %+v", i, capped, fact.Coverage)
+			}
+		}
+	}
+	if prompt[0].Data.Excerpt != long[:2048] || prompt[1].Data.Excerpt != long[2048:] {
+		t.Fatal("prompt chunks do not cover the full original text")
 	}
 
 	assistant, reason := ExtractFact("s1", storedEvent("a1", "Stop",
 		`{"last_assistant_message":"`+long+`"}`))
-	if reason != "" || len(assistant) != 1 {
-		t.Fatalf("assistant facts=%+v reason=%q", assistant, reason)
+	if reason != "" || len(assistant) != 2 {
+		t.Fatalf("assistant facts=%d reason=%q", len(assistant), reason)
 	}
-	if !hasStringValue(assistant[0].Coverage.TruncationReasons, "assistant_text_cap") {
-		t.Fatalf("assistant truncation not declared: %+v", assistant[0].Coverage)
+	for i, fact := range assistant {
+		if fact.Coverage.Fields["chunked"] != "true" || fact.ChunkCount != 2 || fact.ChunkIndex != i {
+			t.Fatalf("assistant chunk %d not declared: %+v", i, fact)
+		}
+		if hasStringValue(fact.Coverage.TruncationReasons, "assistant_text_cap") {
+			t.Fatalf("assistant text must be chunked, not capped: %+v", fact.Coverage)
+		}
 	}
 }
 

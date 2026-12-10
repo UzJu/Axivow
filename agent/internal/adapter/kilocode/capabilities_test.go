@@ -205,3 +205,20 @@ func TestKiloCapabilitiesNamesAreExplicitAndUnique(t *testing.T) {
 		}
 	}
 }
+
+// DenyVerifiedVersion 的 write 工具在真实客户端完成了 deny 对照：只有
+// tool.execute.before 声明 supported；其他事件和相邻版本仍为 pending_review。
+func TestKiloDenyVerifiedVersion(t *testing.T) {
+	before := eventCapability("hook:tool.execute.before", DenyVerifiedVersion, "覆盖经过工具流水线的调用", "observe", "block")
+	if before.State != adapter.CapabilitySupported || !strings.Contains(before.Reason, "deny_verified") {
+		t.Fatalf("tool.execute.before = %+v，期望 supported + deny_verified", before)
+	}
+	after := eventCapability("hook:tool.execute.after", DenyVerifiedVersion, "不能阻止副作用", "observe")
+	if after.State != adapter.CapabilityPendingReview {
+		t.Fatalf("tool.execute.after = %q，未验证事件不得 supported", after.State)
+	}
+	neighbor := eventCapability("hook:tool.execute.before", "7.8.41", "覆盖经过工具流水线的调用", "observe", "block")
+	if neighbor.State != adapter.CapabilityPendingReview {
+		t.Fatalf("相邻未验证版本 = %q，不得沿用 deny_verified", neighbor.State)
+	}
+}

@@ -123,6 +123,18 @@ func (s experimentFindingStore) UpsertCampaignForFinding(ctx context.Context, or
 	return recorder.UpsertCampaignForFinding(ctx, orgID, finding)
 }
 
+// RecordDetectionPass keeps the optional pass recorder reachable through the
+// experiment wrapper. Embedding detection.Store would hide the capability from
+// the engine's type assertion, so experiment/shadow passes would silently stop
+// producing observability rows.
+func (s experimentFindingStore) RecordDetectionPass(ctx context.Context, record detection.PassRecord) error {
+	recorder, ok := s.Store.(detection.PassRecorder)
+	if !ok {
+		return nil
+	}
+	return recorder.RecordDetectionPass(ctx, record)
+}
+
 // rolloutStore is the optional storage capability used to select the active
 // experiment and resolve its most specific rollout for one session.
 type rolloutStore interface {

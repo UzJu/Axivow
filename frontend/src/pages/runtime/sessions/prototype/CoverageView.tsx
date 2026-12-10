@@ -13,7 +13,7 @@ import {
 
 type Props = { detail: SessionDetail };
 
-/** 采集详情：逐项区分未上报、接入不支持、观察到 0 条与尚未识别。 */
+/** 采集详情：逐项区分已上报、未上报与尚未识别。 */
 export default function CoverageView({ detail }: Props) {
   const intl = useIntl();
   const { styles } = useWorkbenchStyles();
@@ -21,7 +21,7 @@ export default function CoverageView({ detail }: Props) {
     (row) => row.state === 'reported',
   ).length;
   const missing = detail.coverage.filter(
-    (row) => row.state === 'not-reported' || row.state === 'unsupported',
+    (row) => row.state === 'not-reported',
   ).length;
   const unrecognized = detail.session.unrecognizedCount;
 
@@ -42,7 +42,7 @@ export default function CoverageView({ detail }: Props) {
                   {intl.formatMessage(
                     {
                       id: 'pages.runtime.sessions.coverage.missingSources',
-                      defaultMessage: '{count} 个数据源未上报或接入不支持。',
+                      defaultMessage: '{count} 个数据源未上报。',
                     },
                     { count: missing },
                   )}
@@ -186,8 +186,8 @@ export default function CoverageView({ detail }: Props) {
         <div className={styles.coverageStat}>
           <div className={styles.coverageStatLabel}>
             {intl.formatMessage({
-              id: 'pages.runtime.sessions.coverage.missingOrUnsupported',
-              defaultMessage: '未上报 / 不支持',
+              id: 'pages.runtime.sessions.coverage.missing',
+              defaultMessage: '未上报',
             })}
           </div>
           <div className={styles.coverageStatValue}>{missing}</div>

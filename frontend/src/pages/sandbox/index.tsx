@@ -1,5 +1,5 @@
 import { CloudServerOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
-import { history } from '@umijs/max';
+import { history, Link, useAccess } from '@umijs/max';
 import { Alert, App, Button, Card, Form, InputNumber, Modal, Select, Space, Table, Tag } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { useCallback, useEffect, useState } from 'react';
@@ -39,10 +39,12 @@ const runtimeLabel: Record<string, string> = {
 
 export default function SandboxPage() {
   const { message } = App.useApp();
+  const access = useAccess();
   const [items, setItems] = useState<Sandbox[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
+  const [standalone, setStandalone] = useState<boolean>();
   const [runtimes, setRuntimes] = useState<SandboxRuntime[]>(['runc']);
   const [defaultRuntime, setDefaultRuntime] = useState<SandboxRuntime>('runc');
   const [policies, setPolicies] = useState<SandboxEgressPolicy[]>([]);
@@ -62,16 +64,21 @@ export default function SandboxPage() {
   }, []);
 
   useEffect(() => {
-    void load();
-    getRuntimeOptions()
-      .then((result) => {
+    async function loadMode() {
+      const result = await getRuntimeOptions().catch(() => null);
+      const skillOnly = Boolean(result?.skill_runner_configured && !result.manager_configured);
+      setStandalone(skillOnly);
+      if (skillOnly) return;
+      if (result) {
         setRuntimes(result.runtimes);
         setDefaultRuntime(result.default);
-      })
-      .catch(() => setRuntimes(['runc']));
-    listEgressPolicies()
-      .then((items) => setPolicies(items ?? []))
-      .catch(() => setPolicies([]));
+      }
+      void load();
+      listEgressPolicies()
+        .then((items) => setPolicies(items ?? []))
+        .catch(() => setPolicies([]));
+    }
+    void loadMode();
   }, [load]);
 
   const columns: ColumnsType<Sandbox> = [
@@ -114,9 +121,9 @@ export default function SandboxPage() {
       <PageHeading
         icon={<CloudServerOutlined />}
         title="Sandbox"
-        subtitle="通用隔离执行环境。默认使用普通 Docker 容器（runc），也可显式选择 Kata 微虚拟机。"
+        subtitle={standalone ? '单机 Skill 沙箱' : '通用隔离执行环境。默认使用普通 Docker 容器（runc），也可显式选择 Kata 微虚拟机。'}
         actions={
-          <Space>
+          standalone === false && <Space>
             <Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>
               刷新
             </Button>
@@ -126,16 +133,25 @@ export default function SandboxPage() {
           </Space>
         }
       />
-      {loadError ? <Alert type="error" showIcon title={loadError} /> : null}
-      <Card>
+      {standalone && (
+        <Card>
+          <p>Skill 评估按任务启动临时容器。执行状态、日志和风险发现可在对应的 Skill 任务详情查看。</p>
+          <Space wrap>
+            {access.canSandboxWorkers && <Link to="/detection/sandbox/workers">查看 Worker 状态</Link>}
+            {access.canFindings && <Link to="/detection/skills">打开 Skill 检测</Link>}
+          </Space>
+        </Card>
+      )}
+      {standalone === false && loadError ? <Alert type="error" showIcon title={loadError} /> : null}
+      {standalone !== true && <Card>
         <Table
           rowKey="id"
           columns={columns}
           dataSource={items}
-          loading={loading}
+          loading={loading || standalone === undefined}
           pagination={{ pageSize: 20 }}
         />
-      </Card>
+      </Card>}
       <Modal
         title="新建 Sandbox"
         open={createOpen}
