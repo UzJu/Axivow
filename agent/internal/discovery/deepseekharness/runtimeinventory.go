@@ -57,12 +57,12 @@ func discoverRuntimeInventory(opts Options, profile string, assets []inventory.A
 			asset.SourcePath = item.Path
 			asset.ContentHash = item.ContentHash
 			asset.Metadata = map[string]any{
-				"kind":        "skill",
-				"name":        item.Name,
-				"provider":    item.Provider,
-				"source":      item.Source,
-				"visibility":  item.Visibility,
-				"runtime_visible": true,
+				"kind":              "skill",
+				"name":              item.Name,
+				"provider":          item.Provider,
+				"source":            item.Source,
+				"visibility":        item.Visibility,
+				"runtime_visible":   true,
 				"installed_on_disk": item.Path != "",
 			}
 			asset.ObservedAt = now

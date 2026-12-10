@@ -30,6 +30,16 @@ type Hypothesis struct {
 	Evidence []string `json:"evidence_event_ids,omitempty"`
 }
 
+// StateFlow is one cross-window source -> sink taint conclusion. It only
+// carries event identifiers and labels: it is an index, never evidence.
+type StateFlow struct {
+	SourceEventID string   `json:"source_event_id,omitempty"`
+	SinkEventID   string   `json:"sink_event_id,omitempty"`
+	Sink          string   `json:"sink,omitempty"`
+	Taint         string   `json:"taint,omitempty"`
+	Evidence      []string `json:"evidence_event_ids,omitempty"`
+}
+
 // SemanticState is a reconstructible cache of the session's goals,
 // constraints, entities and open hypotheses. It is never evidence: every claim
 // carries a raw event id, and the analyzer must cite raw events for findings.
@@ -43,6 +53,15 @@ type SemanticState struct {
 	LastAnalyzedEvent string        `json:"last_analyzed_event,omitempty"`
 	BuiltFromEvents   int           `json:"built_from_events"`
 	Rebuildable       bool          `json:"rebuildable"`
+	// OpenFlows and CarrierIndex aggregate windowed conclusions. They are a
+	// bounded index over raw events, not evidence, and never carry text.
+	OpenFlows    []StateFlow  `json:"open_flows,omitempty"`
+	CarrierIndex []StateClaim `json:"carrier_index,omitempty"`
+	// WindowCursor is the index of the last analyzed window inside a windowed
+	// pass. WindowsAnalyzed is the session-level window budget counter; both are
+	// bookkeeping and never part of the model view.
+	WindowCursor    int `json:"window_cursor,omitempty"`
+	WindowsAnalyzed int `json:"windows_analyzed,omitempty"`
 	// LastJudged* is the stable cursor (observed_at, sequence, storage id) of
 	// the newest event already covered by a semantic pass. EventsSinceFullPass
 	// counts incremental events since the last full window re-analysis. These
@@ -61,6 +80,7 @@ func (s SemanticState) ModelView() SemanticState {
 		SessionID: s.SessionID, Version: s.Version,
 		Goals: s.Goals, Constraints: s.Constraints,
 		Entities: s.Entities, OpenHypotheses: s.OpenHypotheses,
+		OpenFlows: s.OpenFlows, CarrierIndex: s.CarrierIndex,
 		BuiltFromEvents: s.BuiltFromEvents, Rebuildable: true,
 	}
 }
@@ -89,7 +109,7 @@ func DeriveStateWithVisibility(sessionID string, facts []Fact, flows []FlowSigna
 	ids := make([]string, 0, len(facts))
 	for _, fact := range facts {
 		ids = append(ids, fact.ID)
-		if fact.Kind == FactPrompt {
+		if fact.Kind == FactPrompt && !isChunkContinuation(fact) {
 			text := strings.TrimSpace(fact.Data.Excerpt)
 			if !allowText {
 				state.Goals = append(state.Goals, StateClaim{EventID: fact.RawEventID, Confidence: 0.3, TextRedacted: true})
@@ -122,6 +142,31 @@ func DeriveStateWithVisibility(sessionID string, facts []Fact, flows []FlowSigna
 		})
 		if len(state.OpenHypotheses) >= 8 {
 			break
+		}
+	}
+	// Open flows and the carrier index roll windowed conclusions forward. They
+	// cite event ids only; no text is copied, so they can never become evidence.
+	for _, flow := range flows {
+		if len(state.OpenFlows) >= 16 {
+			break
+		}
+		open := StateFlow{Sink: flow.Sink, Taint: string(flow.Level), Evidence: append([]string(nil), flow.Evidence...)}
+		if len(flow.Evidence) > 0 {
+			open.SourceEventID = flow.Evidence[0]
+		}
+		if len(flow.Evidence) > 1 {
+			open.SinkEventID = flow.Evidence[1]
+		}
+		state.OpenFlows = append(state.OpenFlows, open)
+	}
+	for _, fact := range facts {
+		if len(state.CarrierIndex) >= 16 {
+			break
+		}
+		if isInstructionCarrier(fact) {
+			state.CarrierIndex = append(state.CarrierIndex, StateClaim{
+				EventID: fact.RawEventID, Confidence: 0.5, TextRedacted: true,
+			})
 		}
 	}
 	state.Entities.Files = boundStrings(state.Entities.Files, 32)

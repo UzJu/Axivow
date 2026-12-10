@@ -85,7 +85,7 @@ func deepseekHarnessSelfProtection(e adapter.RuntimeEvent) (Decision, bool) {
 // claudeCodeSelfProtection is the M1 Claude Code mapping.
 func claudeCodeSelfProtection(e adapter.RuntimeEvent) (Decision, bool) {
 	switch e.NativeEventName {
-	case "PreToolUse":
+	case "PreToolUse", "PreSkillShellCommand":
 		if reason := preToolSelfProtection(e); reason != "" {
 			return claudeCodeTamperDecision(reason), true
 		}

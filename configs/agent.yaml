@@ -216,6 +216,9 @@ integrations:
     fallback_timeout_ms: 3000
     # 观察事件节流（毫秒，0–60000；0 关闭节流，缺省 1000）。
     observe_throttle_ms: 1000
+    # helper 不可用或输入被截断时，在已验证同步控制点（tool.execute.before）
+    # 按失败关闭拒绝。插件加载失败/被删除仍为 fail-open，本开关不覆盖该路径。
+    fail_closed: false
 
   openclaw:
     # 桥接插件同步决策超时（秒）；范围 1–30。

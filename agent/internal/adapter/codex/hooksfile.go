@@ -41,7 +41,7 @@ const (
 // managedMarkerRE 编译一次，供所有 handler 判定复用。
 var managedMarkerRE = regexp.MustCompile(managedMarkerPattern)
 
-// managedEvents 是契约事件目录中的 12 个官方事件。安装顺序即信任状态
+// managedEvents 是契约事件目录中的 14 个官方事件。安装顺序即信任状态
 // event_key 的枚举顺序。
 var managedEvents = []string{
 	"SessionStart",
@@ -56,6 +56,8 @@ var managedEvents = []string{
 	"UserPromptSubmit",
 	"Stop",
 	"Interrupt",
+	"PreModelRequest",
+	"PostModelRequest",
 }
 
 // shortTimeoutEvents 使用 hook_timeout_short_seconds；Codex 对这两个事件

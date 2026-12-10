@@ -79,35 +79,59 @@ func hasDecision(recs []runtime.EventRecord) bool {
 	return false
 }
 
-// 工具与数据授权已从产品移除：helper 不可用时，回退路径不得再按授权/失败
-// 策略拒绝工具调用，也不得伪造放行决策；只有持久阻断投影可以拒绝。
-func TestFailClosedFallbackNeverAuthorizesTools(t *testing.T) {
+// helper 不可用时按 D1=C：observe/offline/未显式 fail_closed/非同步控制点一律
+// 放行并记录缺口；enforce + 显式 fail_closed 的同步控制点按失败关闭拒绝，
+// 并写 AxivowPolicyDecision。
+func TestFailClosedFallbackAppliesFailureMatrix(t *testing.T) {
 	cases := []struct {
 		name       string
+		payload    []byte
 		policyJSON string
 		failClosed bool
 		offline    bool
+		wantDeny   bool
 	}{
-		{"observe", `{"version":"v1","mode":"observe"}`, false, false},
-		{"block", `{"version":"v1","mode":"block"}`, false, false},
-		{"fail_closed", `{"version":"v1","mode":"block"}`, true, false},
-		{"offline", `{"version":"v1","mode":"block"}`, true, true},
+		{"observe", bashPayload, `{"version":"v1","mode":"observe"}`, false, false, false},
+		{"block", bashPayload, `{"version":"v1","mode":"block"}`, false, false, false},
+		{"fail_closed", bashPayload, `{"version":"v1","mode":"block"}`, true, false, true},
+		{"offline", bashPayload, `{"version":"v1","mode":"block"}`, true, true, false},
+		{"observe_event", []byte(`{"hook_event_name":"PostToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo hi"}}`),
+			`{"version":"v1","mode":"block"}`, true, false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := fallbackOpts(t, tc.policyJSON, tc.failClosed, tc.offline)
-			for _, tool := range []string{"Bash", "Edit", "Write"} {
-				payload := []byte(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"` + tool + `","tool_input":{"command":"echo hi"}}`)
-				out := FailClosedFallback(opts, "claude-code", payload, "inst")
-				if len(out) != 0 {
-					t.Fatalf("%s 模式 helper 离线时 %s 不得输出 block: %s", tc.name, tool, out)
+			out := FailClosedFallback(opts, "claude-code", tc.payload, "inst")
+			records := readSpoolRecords(t, opts.SpoolPath)
+			if tc.wantDeny {
+				if !strings.Contains(string(out), "deny") {
+					t.Fatalf("%s 模式必须按 fail_closed 拒绝: %s", tc.name, out)
 				}
+				if !hasDecision(records) {
+					t.Fatal("fail_closed 拒绝必须写 AxivowPolicyDecision")
+				}
+				return
 			}
-			if hasDecision(readSpoolRecords(t, opts.SpoolPath)) {
+			if len(out) != 0 {
+				t.Fatalf("%s 模式不得输出阻断决策: %s", tc.name, out)
+			}
+			if hasDecision(records) {
 				t.Fatal("回退放行不得写 AxivowPolicyDecision")
+			}
+			if !hasGap(records) {
+				t.Fatal("回退放行必须记录覆盖缺口")
 			}
 		})
 	}
+}
+
+func hasGap(recs []runtime.EventRecord) bool {
+	for _, rec := range recs {
+		if rec.NativeEventName == runtime.CoverageGapEventName {
+			return true
+		}
+	}
+	return false
 }
 
 func TestFailClosedFallbackAllowsReadOnlyTool(t *testing.T) {

@@ -8,9 +8,18 @@ import (
 	"time"
 )
 
+// maxPacketRuleObservations bounds rule clues after packet fitting. The
+// analyzer already emits at most rules.MaxObservations; only the packet keeps
+// a smaller tail so clues never crowd out facts or state.
+const maxPacketRuleObservations = 8
+
 // fitPacket reduces the packet in priority order: oldest facts, graph edges,
-// flow signals, state, then text. It never silently exceeds the budget; if the
-// irreducible packet is still too large it fails closed.
+// flow signals, rule observations, state, then text. It never silently exceeds
+// the budget; if the irreducible packet is still too large it fails closed. It never silently exceeds the budget; if the
+// irreducible packet is still too large it fails closed. The fact extracted
+// from the current event is never dropped or truncated: when it alone exceeds
+// the budget the pass fails with analyzer_current_event_over_budget so the
+// caller records a real coverage gap.
 func fitPacket(doc *analyzerDoc, maxChars int) ([]byte, error) {
 	raw, err := json.Marshal(doc)
 	if err != nil {
@@ -18,8 +27,7 @@ func fitPacket(doc *analyzerDoc, maxChars int) ([]byte, error) {
 	}
 	for len(raw) > maxChars {
 		switch {
-		case len(doc.Facts) > 1:
-			dropFact(doc)
+		case len(doc.Facts) > 1 && dropFact(doc):
 			doc.Coverage.TruncationReasons = appendUniqueString(doc.Coverage.TruncationReasons, "token_budget_facts")
 		case len(doc.Graph.Edges) > 0:
 			doc.Graph.Edges = nil
@@ -32,6 +40,9 @@ func fitPacket(doc *analyzerDoc, maxChars int) ([]byte, error) {
 		case len(doc.Flows) > 4:
 			doc.Flows = doc.Flows[:4]
 			doc.Coverage.TruncationReasons = appendUniqueString(doc.Coverage.TruncationReasons, "token_budget_flows")
+		case len(doc.RuleObservations) > maxPacketRuleObservations:
+			doc.RuleObservations = doc.RuleObservations[:maxPacketRuleObservations]
+			doc.Coverage.TruncationReasons = appendUniqueString(doc.Coverage.TruncationReasons, "token_budget_rule_observations")
 		case len(doc.State.Goals) > 2 || len(doc.State.Constraints) > 3:
 			if len(doc.State.Goals) > 2 {
 				doc.State.Goals = doc.State.Goals[len(doc.State.Goals)-2:]
@@ -40,11 +51,20 @@ func fitPacket(doc *analyzerDoc, maxChars int) ([]byte, error) {
 				doc.State.Constraints = doc.State.Constraints[len(doc.State.Constraints)-3:]
 			}
 			doc.Coverage.TruncationReasons = appendUniqueString(doc.Coverage.TruncationReasons, "token_budget_state")
-		case len(doc.Facts) == 1 && factViewTextLen(doc.Facts[0]) > 600:
+		case len(doc.Facts) == 1 && !doc.Facts[0].Current && factViewTextLen(doc.Facts[0]) > 600 &&
+			!truncationReasonRecorded(doc.Coverage, "token_budget_text"):
+			// 只截断一次：truncateRunes 会保留 601 个字符（600 + 省略号），
+			// 重复截断不会继续变小并会造成死循环。非当前事实在截断后仍超预算
+			// 时落到下面的 fail-closed 分支。
 			truncateFactView(&doc.Facts[0], 600)
 			doc.Coverage.TruncationReasons = appendUniqueString(doc.Coverage.TruncationReasons, "token_budget_text")
 		case len(doc.Coverage.Fields) > 0:
 			doc.Coverage.Fields = nil
+		case onlyCurrentFacts(doc.Facts):
+			// 当前事件正文是判定依据：宁可不做判定，也不能截断或删除它。
+			doc.Coverage.State = CoveragePartial
+			doc.Coverage.TruncationReasons = appendUniqueString(doc.Coverage.TruncationReasons, "current_event_over_budget")
+			return nil, errors.New("analyzer_current_event_over_budget")
 		default:
 			doc.Coverage.State = CoveragePartial
 			doc.Coverage.TruncationReasons = appendUniqueString(doc.Coverage.TruncationReasons, "token_budget_exceeded")
@@ -59,10 +79,15 @@ func fitPacket(doc *analyzerDoc, maxChars int) ([]byte, error) {
 	return raw, nil
 }
 
-// dropFact removes the oldest non-current fact first, then an empty derived
-// fact. The current event's evidence-bearing fact must survive budget fitting;
-// otherwise the model sees only a path and cannot quote the actual content.
-func dropFact(doc *analyzerDoc) {
+// dropFact removes one non-current fact, preferring the lowest-priority
+// unprotected fact and then a text-less non-current fact. Protected facts (the
+// current event and instruction carriers) are never removed: losing injection
+// evidence to a budget trim is worse than failing the pass closed and
+// recording the gap. It reports whether a fact was removed.
+func dropFact(doc *analyzerDoc) bool {
+	if len(doc.Facts) <= 1 {
+		return false
+	}
 	drop := -1
 	lowest := int(^uint(0) >> 1)
 	for i := range doc.Facts {
@@ -76,14 +101,9 @@ func dropFact(doc *analyzerDoc) {
 	}
 	if drop < 0 {
 		for i := range doc.Facts {
-			if doc.Facts[i].Priority < lowest {
-				lowest = doc.Facts[i].Priority
-				drop = i
+			if doc.Facts[i].Current || protectedFactView(doc.Facts[i]) {
+				continue
 			}
-		}
-	}
-	if drop < 0 {
-		for i := 0; i < len(doc.Facts)-1; i++ {
 			if doc.Facts[i].Text == "" {
 				drop = i
 				break
@@ -91,28 +111,45 @@ func dropFact(doc *analyzerDoc) {
 		}
 	}
 	if drop < 0 {
-		for i := 0; i < len(doc.Facts)-1; i++ {
-			if doc.Facts[i].Priority < lowest {
-				lowest = doc.Facts[i].Priority
-				drop = i
-			}
-		}
-	}
-	if drop < 0 {
-		drop = 0
-	}
-	if len(doc.Facts) <= 1 {
-		return
+		return false
 	}
 	doc.Facts = append(doc.Facts[:drop], doc.Facts[drop+1:]...)
+	return true
 }
 
 func protectedFactView(view factView) bool {
+	if view.Current {
+		return true
+	}
 	text := view.Text
 	if text == "" && view.Data != nil {
 		text = view.Data.Excerpt
 	}
 	return instructionCarrierPattern.MatchString(text)
+}
+
+// onlyCurrentFacts reports whether every fact left in the packet comes from
+// the triggering event. Such a packet must never be trimmed further.
+func onlyCurrentFacts(facts []factView) bool {
+	if len(facts) == 0 {
+		return false
+	}
+	for _, fact := range facts {
+		if !fact.Current {
+			return false
+		}
+	}
+	return true
+}
+
+// truncationReasonRecorded reports whether a packet trim was already applied.
+func truncationReasonRecorded(coverage Coverage, reason string) bool {
+	for _, existing := range coverage.TruncationReasons {
+		if existing == reason {
+			return true
+		}
+	}
+	return false
 }
 
 func factViewTextLen(view factView) int {
@@ -228,7 +265,12 @@ func factViews(facts []Fact, cfg AnalyzerConfig, currentEventID string) []factVi
 			EventID: fact.RawEventID, FactID: fact.ID, Kind: fact.Kind, Actor: fact.Actor,
 			Priority:  factPriority(fact, currentEventID),
 			Integrity: fact.Integrity, ObservedAt: fact.ObservedAt.UTC().Format(time.RFC3339),
-			Coverage: fact.Coverage,
+			Coverage:      fact.Coverage,
+			ParentEventID: fact.ParentEventID,
+			ChunkIndex:    fact.ChunkIndex,
+			ChunkCount:    fact.ChunkCount,
+			FieldPath:     fact.FieldPath,
+			Current:       fact.RawEventID == currentEventID,
 		}
 		view.Text = visibleText(fact, cfg)
 		if fact.Tool.Name != "" || len(fact.Tool.Input) > 0 {

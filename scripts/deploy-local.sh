@@ -9,6 +9,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSE_DIR="$ROOT/deployments/docker"
 COMPOSE_FILE="$COMPOSE_DIR/compose.yaml"
 GATEWAY_FILE="$COMPOSE_DIR/compose.gateway.yaml"
+SKILL_SANDBOX_FILE="$COMPOSE_DIR/compose.skill-sandbox.yaml"
+SKILL_RUNNER_CONFIG="$COMPOSE_DIR/skill-sandbox.runtime.yaml"
 SECRETS_DIR="$COMPOSE_DIR/secrets"
 RELEASES_DIR="$COMPOSE_DIR/agent-releases"
 
@@ -16,6 +18,8 @@ PROJECT="axivow"
 WEB_PORT=80
 WITH_AGENT=0
 WITH_GATEWAY=0
+WITH_SANDBOX=0
+SKILL_MODELS_FILE=""
 AGENT_BUNDLE=""
 AGENT_VERSION="$(date +%Y.%m.%d)"
 GRPC_TLS=0
@@ -34,6 +38,9 @@ usage() {
   --with-agent          从当前源码构建全平台 Agent 制品到 agent-releases/ 并同步
                         （默认会自动同步仓库根目录 agent-releases/ 的最新构建）
   --with-gateway        生成 Gateway secret 并启动可选 AI Security Gateway
+  --with-sandbox        构建并部署单机 Skill 沙箱，使用控制台的默认 Anthropic 模型
+  --sandbox-models-file PATH
+                        为 Runner 指定模型配置，PATH 为 models_config 卷内的绝对路径
   --agent-bundle PATH   导入已构建的发布包（tar.gz 或目录，含 release-index.yaml
                         与制品）；存在 PATH.sha256 时先校验发布包完整性
   --agent-version VER   配合 --with-agent 指定制品版本（默认当天日期）
@@ -159,7 +166,7 @@ ensure_dependencies() {
     packages+=(docker-compose-v2)
   fi
 
-  if agent_release_needed; then
+  if agent_release_needed || [ "$WITH_SANDBOX" = 1 ]; then
     if command -v python3 >/dev/null 2>&1; then
       python3 -c 'import yaml' >/dev/null 2>&1 \
         || { missing+=(PyYAML); packages+=(python3-yaml); }
@@ -220,6 +227,14 @@ while [ $# -gt 0 ]; do
       WITH_GATEWAY=1
       shift
       ;;
+    --with-sandbox)
+      WITH_SANDBOX=1
+      shift
+      ;;
+    --sandbox-models-file)
+      SKILL_MODELS_FILE="${2:?--sandbox-models-file 缺少路径}"
+      shift 2
+      ;;
     --agent-bundle)
       AGENT_BUNDLE="${2:?--agent-bundle 缺少发布包路径}"
       shift 2
@@ -261,6 +276,11 @@ while [ $# -gt 0 ]; do
 done
 
 [[ "$PROJECT" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "项目名只能包含小写字母、数字、- 和 _：$PROJECT"
+if [ -n "$SKILL_MODELS_FILE" ]; then
+  [ "$WITH_SANDBOX" = 1 ] || die "--sandbox-models-file 需配合 --with-sandbox"
+  [[ "$SKILL_MODELS_FILE" =~ ^/var/lib/axivow/models/[A-Za-z0-9_.-]+\.yaml$ ]] \
+    || die "模型配置须为 /var/lib/axivow/models/ 下的 YAML 文件"
+fi
 
 ensure_dependencies
 
@@ -271,6 +291,9 @@ fi
 
 compose() {
   local files=(-f "$COMPOSE_FILE" -f "$GATEWAY_FILE")
+  if [ "$WITH_SANDBOX" = 1 ]; then
+    files+=(-f "$SKILL_SANDBOX_FILE")
+  fi
   if [ -f "$RUNTIME_OVERRIDE" ]; then
     files+=(-f "$RUNTIME_OVERRIDE")
   fi
@@ -317,16 +340,16 @@ prepare_signing_key() {
 # 删除旧生成物，避免上一次的 TLS 配置悄悄继续生效。
 write_runtime_config() {
   rm -f "$RUNTIME_CONFIG" "$RUNTIME_OVERRIDE"
-  if [ "$GRPC_TLS" = 0 ] && [ "$SECURE_COOKIES" = 0 ]; then
+  if [ "$GRPC_TLS" = 0 ] && [ "$SECURE_COOKIES" = 0 ] && [ "$WITH_SANDBOX" = 0 ]; then
     return 0
   fi
   need_cmd python3
   python3 -c 'import yaml' >/dev/null 2>&1 ||
-    die "启用 --grpc-tls/--secure-cookies 需要 python3 与 PyYAML（pip install pyyaml 或发行版包）"
+    die "生成部署配置需要 python3 与 PyYAML（pip install pyyaml 或发行版包）"
   python3 - "$COMPOSE_DIR/backend.yaml" "$RUNTIME_CONFIG" "$GRPC_TLS" \
-    "$SECURE_COOKIES" <<'PY'
-import os, sys, yaml
-src, dst, grpc, cookies = sys.argv[1:5]
+    "$SECURE_COOKIES" "$WITH_SANDBOX" "$SKILL_RUNNER_CONFIG" "${SKILL_IMAGE_ID:-}" "$SKILL_MODELS_FILE" <<'PY'
+import os, re, sys, yaml
+src, dst, grpc, cookies, sandbox, runner_path, image, sandbox_models_file = sys.argv[1:]
 with open(src, encoding="utf-8") as fh:
     cfg = yaml.safe_load(fh) or {}
 if grpc == "1":
@@ -339,6 +362,24 @@ if cookies == "1":
     section = cfg.get("session") or {}
     section["cookies_secure"] = True
     cfg["session"] = section
+if sandbox == "1":
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
+        sys.exit("Skill 评估镜像 ID 无效")
+    socket = "/run/axivow-skill-sandbox/runner.sock"
+    cfg.setdefault("sandbox", {})["skill_runner_socket"] = socket
+    auto_sandbox = cfg.setdefault("assessment_auto", {}).setdefault("sandbox", {})
+    concurrency = auto_sandbox.setdefault("concurrency", 1)
+    runner = {
+        "socket": socket,
+        "image": image,
+        "models_file": sandbox_models_file or cfg.get("models_file") or "/var/lib/axivow/models/models.yaml",
+        "concurrency": concurrency,
+    }
+    runner_tmp = runner_path + ".tmp"
+    with open(runner_tmp, "w", encoding="utf-8") as fh:
+        yaml.safe_dump(runner, fh, sort_keys=False)
+    os.chmod(runner_tmp, 0o644)
+    os.replace(runner_tmp, runner_path)
 tmp = dst + ".tmp"
 with open(tmp, "w", encoding="utf-8") as fh:
     yaml.safe_dump(cfg, fh, sort_keys=False, allow_unicode=True)
@@ -346,19 +387,47 @@ with open(tmp, "w", encoding="utf-8") as fh:
 os.chmod(tmp, 0o644)
 os.replace(tmp, dst)
 PY
+  local backend_digest
+  backend_digest="$(openssl dgst -sha256 -r "$RUNTIME_CONFIG" | awk '{print $1}')"
   cat >"$RUNTIME_OVERRIDE" <<EOF
 services:
   api:
+    labels:
+      com.axivow.backend-config: "$backend_digest"
     volumes:
       - $RUNTIME_CONFIG:/etc/axivow/backend.yaml:ro
   worker:
+    labels:
+      com.axivow.backend-config: "$backend_digest"
     volumes:
       - $RUNTIME_CONFIG:/etc/axivow/backend.yaml:ro
 EOF
+  if [ "$WITH_SANDBOX" = 1 ]; then
+    local runner_digest
+    runner_digest="$(openssl dgst -sha256 -r "$SKILL_RUNNER_CONFIG" | awk '{print $1}')"
+    cat >>"$RUNTIME_OVERRIDE" <<EOF
+  skill-sandbox:
+    labels:
+      com.axivow.skill-sandbox-config: "$runner_digest"
+EOF
+  fi
   say "已生成运行时配置：$RUNTIME_CONFIG"
   if [ "$SECURE_COOKIES" = 1 ]; then
     printf '提示：--secure-cookies 仅在浏览器经 HTTPS 访问控制台时启用；纯 HTTP 本地访问会无法保持登录。\n' >&2
   fi
+}
+
+prepare_skill_sandbox() {
+  local tag="axivow/skill-eval:$PROJECT"
+  say "构建 Skill 评估镜像"
+  docker build -f "$ROOT/deployments/skill-sandbox/Dockerfile.eval" \
+    -t "$tag" "$ROOT/deployments/skill-sandbox"
+  SKILL_IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$tag")"
+}
+
+stop_skill_sandbox() {
+  [ -f "$SKILL_RUNNER_CONFIG" ] || return 0
+  docker compose -f "$COMPOSE_FILE" -f "$SKILL_SANDBOX_FILE" -p "$PROJECT" stop skill-sandbox
 }
 
 # prepare_gateway_secrets 只在 --with-gateway 时调用：生成 Backend/Gateway 共用的
@@ -625,6 +694,9 @@ wait_for_gateway() {
 }
 
 if [ "$ACTION" = "down" ]; then
+  if [ -f "$SKILL_RUNNER_CONFIG" ]; then
+    WITH_SANDBOX=1
+  fi
   compose down
   say "已停止容器与网络；数据卷 ${PROJECT}_pgdata 保留"
   exit 0
@@ -636,6 +708,11 @@ if [ "$WITH_GATEWAY" = 1 ]; then
   prepare_gateway_secrets
 fi
 prepare_secret_ownership
+if [ "$WITH_SANDBOX" = 1 ]; then
+  prepare_skill_sandbox
+else
+  stop_skill_sandbox
+fi
 write_runtime_config
 check_port "$WEB_PORT"
 check_port 9443
@@ -669,18 +746,28 @@ say "构建并启动 Control Plane（首次构建需要数分钟）"
 compose up -d --build
 wait_for_health
 check_services
+if [ "$WITH_SANDBOX" = 1 ]; then
+  compose exec -T skill-sandbox curl -fsS --unix-socket /run/axivow-skill-sandbox/runner.sock http://localhost/healthz </dev/null
+  say "Skill 沙箱 Runner 就绪"
+fi
 
 if [ "$WITH_GATEWAY" = 1 ]; then
   say "启动可选 AI Security Gateway"
   compose --profile gateway up -d --build gateway
   wait_for_gateway
 fi
-
 say "部署完成"
 printf '  - 控制台: http://localhost:%s\n' "$WEB_PORT"
 printf '  - 首次登录（全新数据卷）: admin / 123456，会强制改密；已初始化的数据卷请用既有管理员账号\n'
 if [ "$WITH_GATEWAY" = 1 ]; then
   printf '  - AI Gateway: http://localhost:8443（/readyz 就绪需要 Backend 已发布策略 Bundle）\n'
+fi
+if [ "$WITH_SANDBOX" = 1 ]; then
+  if [ -n "$SKILL_MODELS_FILE" ]; then
+    printf '  - Skill 沙箱：使用独立模型配置 %s，可在 Skill 检测任务中启用沙箱。\n' "$SKILL_MODELS_FILE"
+  else
+    printf '  - Skill 沙箱：为控制台设置 Anthropic 协议默认模型，再在 Skill 检测任务中启用沙箱。\n'
+  fi
 fi
 printf '  - 日志: docker compose -f %s -f %s -p %s logs -f api\n' "$COMPOSE_FILE" "$GATEWAY_FILE" "$PROJECT"
 printf '  - 停止: bash %s/deploy-local.sh --project %s --down\n' "$ROOT/scripts" "$PROJECT"

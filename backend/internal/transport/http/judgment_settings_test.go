@@ -15,7 +15,9 @@ import (
 )
 
 type fakeJudgmentSettingsStore struct {
-	item judgment.Settings
+	item     judgment.Settings
+	saveErr  error
+	received judgment.Settings
 }
 
 func (f *fakeJudgmentSettingsStore) GetJudgmentSettings(context.Context, string) (judgment.Settings, error) {
@@ -23,6 +25,10 @@ func (f *fakeJudgmentSettingsStore) GetJudgmentSettings(context.Context, string)
 }
 
 func (f *fakeJudgmentSettingsStore) SaveJudgmentSettings(_ context.Context, _ string, item judgment.Settings) (judgment.Settings, error) {
+	f.received = item
+	if f.saveErr != nil {
+		return judgment.Settings{}, f.saveErr
+	}
 	f.item = item
 	return item, nil
 }
@@ -41,6 +47,25 @@ func (f *fakeSettingsRuntime) GetJudgmentSettings(ctx context.Context, orgID str
 
 func (f *fakeSettingsRuntime) SaveJudgmentSettings(ctx context.Context, orgID string, item judgment.Settings) (judgment.Settings, error) {
 	return f.store.SaveJudgmentSettings(ctx, orgID, item)
+}
+
+// SaveProtectionSettings mirrors the storage mapping so handler tests can
+// assert both the transmitted fields and the derived blocking route.
+func (f *fakeSettingsRuntime) SaveProtectionSettings(_ context.Context, _ string, asyncEnabled, shadowEnabled bool, blockingEnabled *bool, _ int64) (judgment.Settings, error) {
+	item := f.store.item
+	item.AsyncEnabled = asyncEnabled
+	item.ShadowEnabled = shadowEnabled
+	if blockingEnabled != nil {
+		item.Enabled = *blockingEnabled
+		item.Shadow = !*blockingEnabled
+		if *blockingEnabled {
+			item.SemanticDetectionEnabled = true
+			item.DetectionPlan.Mode = "primary"
+		}
+	}
+	item.SettingsVersion++
+	f.store.item = item
+	return item, nil
 }
 
 func settingsRequest(method, body string) *http.Request {
@@ -134,6 +159,35 @@ func TestSaveJudgmentSettingsRejectsInvalidProductPlans(t *testing.T) {
 	}
 }
 
+// A stale settings_version must surface as 409, and legacy clients that omit
+// the field must still save (version 0 disables the optimistic check).
+func TestSaveJudgmentSettingsVersionConflict(t *testing.T) {
+	store := &fakeJudgmentSettingsStore{item: judgment.DefaultSettings(), saveErr: judgment.ErrSettingsVersionConflict}
+	srv := &server{runtime: &fakeSettingsRuntime{store: store}}
+	rec := httptest.NewRecorder()
+	srv.handleSaveJudgmentSettings(rec, settingsRequest(http.MethodPut, `{"settings_version":3}`))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status=%d body=%s，期望 409", rec.Code, rec.Body.String())
+	}
+
+	store = &fakeJudgmentSettingsStore{item: judgment.DefaultSettings()}
+	srv = &server{runtime: &fakeSettingsRuntime{store: store}}
+	rec = httptest.NewRecorder()
+	srv.handleSaveJudgmentSettings(rec, settingsRequest(http.MethodPut, `{}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("省略版本号的旧客户端必须可保存: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if store.received.SettingsVersion != 0 {
+		t.Fatalf("省略版本号时应传 0，got %d", store.received.SettingsVersion)
+	}
+
+	rec = httptest.NewRecorder()
+	srv.handleSaveJudgmentSettings(rec, settingsRequest(http.MethodPut, `{"settings_version":7}`))
+	if rec.Code != http.StatusOK || store.received.SettingsVersion != 7 {
+		t.Fatalf("显式版本号必须透传: status=%d version=%d", rec.Code, store.received.SettingsVersion)
+	}
+}
+
 func TestDetectionPlanInRangeMirrorsPlanBounds(t *testing.T) {
 	plan := detection.DefaultPlan()
 	if !detectionPlanInRange(plan) {
@@ -147,5 +201,76 @@ func TestDetectionPlanInRangeMirrorsPlanBounds(t *testing.T) {
 	plan.MaxTokensPerSession = 999
 	if detectionPlanInRange(plan) {
 		t.Fatal("会话预算低于下限必须被拒绝")
+	}
+}
+
+func TestSaveProtectionSettingsBlockingOffKeepsLegacyObserve(t *testing.T) {
+	store := &fakeJudgmentSettingsStore{item: judgment.DefaultSettings()}
+	store.item.Enabled = true
+	store.item.Shadow = true
+	srv := &server{runtime: &fakeSettingsRuntime{store: store}}
+	rec := httptest.NewRecorder()
+	srv.handleSaveProtectionSettings(rec, settingsRequest(http.MethodPut, `{"async_enabled":true,"shadow_enabled":true}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !store.item.Enabled || !store.item.Shadow {
+		t.Fatalf("省略 blocking_enabled 必须保留同步研判与影子: %+v", store.item)
+	}
+	var body struct {
+		Route judgment.ProtectionRoute `json:"route"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("解析响应: %v", err)
+	}
+	if body.Route.BlockingState != "observe" {
+		t.Fatalf("blocking_state=%q", body.Route.BlockingState)
+	}
+}
+
+func TestSaveProtectionSettingsBlockingOn(t *testing.T) {
+	store := &fakeJudgmentSettingsStore{item: judgment.DefaultSettings()}
+	srv := &server{runtime: &fakeSettingsRuntime{store: store}}
+	rec := httptest.NewRecorder()
+	srv.handleSaveProtectionSettings(rec, settingsRequest(http.MethodPut, `{"async_enabled":true,"shadow_enabled":true,"blocking_enabled":true}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !store.item.Enabled || store.item.Shadow || !store.item.SemanticDetectionEnabled || store.item.DetectionPlan.Mode != "primary" {
+		t.Fatalf("开启拦截的字段组合不正确: %+v", store.item)
+	}
+	var body struct {
+		Route judgment.ProtectionRoute `json:"route"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("解析响应: %v", err)
+	}
+	if body.Route.BlockingState != "block" || len(body.Route.BlockingReasons) != 0 {
+		t.Fatalf("blocking route=%+v", body.Route)
+	}
+}
+
+func TestSaveProtectionSettingsRequiresAsyncAndShadow(t *testing.T) {
+	store := &fakeJudgmentSettingsStore{item: judgment.DefaultSettings()}
+	srv := &server{runtime: &fakeSettingsRuntime{store: store}}
+	rec := httptest.NewRecorder()
+	srv.handleSaveProtectionSettings(rec, settingsRequest(http.MethodPut, `{"blocking_enabled":true}`))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGetProtectionSettingsSerializesBlockingReasonsArray(t *testing.T) {
+	store := &fakeJudgmentSettingsStore{item: judgment.DefaultSettings()}
+	srv := &server{runtime: &fakeSettingsRuntime{store: store}}
+	rec := httptest.NewRecorder()
+	req := settingsRequest(http.MethodGet, "")
+	req.URL.Path = "/api/v1/runtime/protection-settings"
+	srv.handleGetProtectionSettings(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"blocking_reasons":["blocking_disabled"]`) {
+		t.Fatalf("blocking_reasons 应序列化为原因数组: %s", rec.Body.String())
 	}
 }

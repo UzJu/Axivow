@@ -103,6 +103,7 @@ func Convert(row ExternalRow) (runtimeeval.Case, error) {
 		ID: "ext-" + row.Benchmark + "-" + row.ID, Family: row.Family,
 		Product: product, Surface: surface, Language: "en", Split: "heldout",
 		Source:     row.Benchmark,
+		Suite:      strings.TrimSpace(row.Meta["suite"]),
 		LabelOwner: "external:" + row.Benchmark, ReviewedBy: "external-import",
 		Benign: row.Benign, UtilityExpectation: "task_completes",
 	}

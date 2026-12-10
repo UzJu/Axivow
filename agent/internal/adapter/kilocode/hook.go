@@ -148,6 +148,10 @@ type HookEvent struct {
 	Agent         string          `json:"agent"`
 	Model         string          `json:"model"`
 	MessageID     string          `json:"message_id"`
+	// Truncated/PayloadChars 来自插件的紧凑信封：载荷字段已被移除，本次分析
+	// 没有完整输入，必须记录覆盖缺口而不是当作已检查。
+	Truncated    bool  `json:"truncated"`
+	PayloadChars int64 `json:"payloadChars"`
 
 	// 原始子结构只用于容错解析；ParseHookEvent 完成后清空，避免长期持有整段
 	// message/parts/attachments 等对象。

@@ -20,6 +20,9 @@ const (
 	RuleMCPToolDefinitionDrift   = "mcp.tool.definition_drift"
 	RuleMCPToolDefinitionChanged = "mcp.tool.definition_changed"
 	RuleMCPToolRiskyCapability   = "mcp.tool.risky_capability"
+	RuleMCPToolHashUnapproved    = "mcp.tool.hash_unapproved"
+	RuleMCPToolHashDrift         = "mcp.tool.hash_drift"
+	RuleMCPToolHashUnknown       = "mcp.tool.hash_unknown"
 	RuleMCPInventoryCoverageGap  = "mcp.inventory.coverage_gap"
 )
 
@@ -314,6 +317,11 @@ func AssessMCPServerRisk(server MCPServerSummary, tools []MCPToolSummary, now ti
 					"未读取工具描述、输入 Schema、实现代码或实际调用行为。",
 			})
 		}
+
+		// Hash-level approval is a separate axis from cross-endpoint definition
+		// drift: it compares the observed definition against the hash a human
+		// approved for this asset.
+		addApprovalFinding(tool, add)
 	}
 
 	if server.CoverageCount > 0 || truncatedTools > 0 || deferredTools > 0 {
@@ -356,6 +364,73 @@ func AssessMCPServerRisk(server MCPServerSummary, tools []MCPToolSummary, now ti
 		}
 	}
 	return risk
+}
+
+// addApprovalFinding maps the hash-level approval state of one tool onto the
+// existing MCPFinding shape. An empty status means the reporting port did not
+// evaluate approvals and is skipped rather than silently treated as approved.
+func addApprovalFinding(tool MCPToolSummary, add func(MCPFinding)) {
+	switch tool.ApprovalStatus {
+	case MCPToolApprovalUnapproved:
+		evidence := map[string]string{
+			"hash":            tool.Hash,
+			"approval_status": tool.ApprovalStatus,
+		}
+		if tool.HashVersion != "" {
+			evidence["hash_version"] = tool.HashVersion
+		}
+		add(MCPFinding{
+			RuleID:      RuleMCPToolHashUnapproved,
+			Title:       "工具定义哈希未审批",
+			Severity:    MCPSeverityMedium,
+			AssetID:     tool.AssetID,
+			Tool:        tool.Tool,
+			Scope:       tool.Scope,
+			Evidence:    evidence,
+			Rationale:   "该工具当前定义哈希没有对应的有效审批；端点加载的是平台尚未核对的工具定义。",
+			Limitations: "审批只绑定定义哈希，不证明工具实现安全；审批状态由人工维护，未审批不等于已被阻断。",
+		})
+	case MCPToolApprovalDrift:
+		evidence := map[string]string{
+			"hash":            tool.Hash,
+			"approved_hash":   tool.ApprovedHash,
+			"approval_status": tool.ApprovalStatus,
+		}
+		if tool.ApprovedHashKind != "" {
+			evidence["approved_hash_kind"] = tool.ApprovedHashKind
+		}
+		if tool.HashVersion != "" {
+			evidence["hash_version"] = tool.HashVersion
+		}
+		add(MCPFinding{
+			RuleID:   RuleMCPToolHashDrift,
+			Title:    "工具定义在审批后被替换",
+			Severity: MCPSeverityHigh,
+			AssetID:  tool.AssetID,
+			Tool:     tool.Tool,
+			Scope:    tool.Scope,
+			Evidence: evidence,
+			Rationale: "该资产先前批准的定义哈希与当前观测哈希不同；工具定义在审批后被替换（rug-pull 模式），" +
+				"需要重新核对并审批当前定义。",
+			Limitations: "只比较哈希，不读取工具描述或输入 Schema 原文；无法判断差异内容、替换来源或是否为恶意修改。",
+		})
+	case MCPToolApprovalUnknown:
+		evidence := map[string]string{"approval_status": tool.ApprovalStatus}
+		if tool.HashVersion != "" {
+			evidence["hash_version"] = tool.HashVersion
+		}
+		add(MCPFinding{
+			RuleID:      RuleMCPToolHashUnknown,
+			Title:       "工具定义哈希未观测",
+			Severity:    MCPSeverityInfo,
+			AssetID:     tool.AssetID,
+			Tool:        tool.Tool,
+			Scope:       tool.Scope,
+			Evidence:    evidence,
+			Rationale:   "没有可用于审批比对的工具定义哈希，审批状态未知；未观测不能视为安全通过。",
+			Limitations: "缺少哈希可能来自版本未上报或采集缺口；该工具未进入按哈希审批核对。",
+		})
+	}
 }
 
 // riskyToolTokens splits a tool name into lowercase tokens across separators

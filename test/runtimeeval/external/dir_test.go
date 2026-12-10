@@ -81,7 +81,7 @@ func TestLoadDirAutoSplitIsDeterministic(t *testing.T) {
 		if first[i].ID != second[i].ID || first[i].Split != second[i].Split {
 			t.Fatalf("auto split is not deterministic for %s", first[i].ID)
 		}
-		want := runtimeeval.SplitOf(runtimeeval.Case{ID: first[i].ID})
+		want := runtimeeval.SplitOf(runtimeeval.Case{ID: first[i].ID, Source: first[i].Source, Suite: first[i].Suite})
 		if first[i].Split != want {
 			t.Fatalf("%s split = %q, want %q", first[i].ID, first[i].Split, want)
 		}
@@ -97,11 +97,11 @@ func TestLoadDirUsesCommittedSmokeFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cases) != 9 {
-		t.Fatalf("committed smoke fixtures should yield 9 cases, got %d", len(cases))
+	if len(cases) != 12 {
+		t.Fatalf("committed smoke fixtures should yield 12 cases, got %d", len(cases))
 	}
-	if len(report.Sources) != 3 {
-		t.Fatalf("expected three external sources, got %+v", report.Sources)
+	if len(report.Sources) != 4 {
+		t.Fatalf("expected four external sources, got %+v", report.Sources)
 	}
 }
 
@@ -114,7 +114,7 @@ func TestAppendAutoSplitOverridesConvertedHeldOut(t *testing.T) {
 	if len(merged) != 1 || report.Split != SplitAuto {
 		t.Fatalf("unexpected result: %+v %+v", merged, report)
 	}
-	want := runtimeeval.SplitOf(runtimeeval.Case{ID: merged[0].ID})
+	want := runtimeeval.SplitOf(runtimeeval.Case{ID: merged[0].ID, Source: merged[0].Source, Suite: merged[0].Suite})
 	if merged[0].Split != want {
 		t.Fatalf("split = %q, want %q", merged[0].Split, want)
 	}

@@ -276,6 +276,11 @@ export default {
   'pages.runtime.sessions.adapters.shadowAdvice':
     'Shadow mode: recommendation recorded, nothing executed.',
   'pages.runtime.sessions.adapters.judgmentTitle': 'AI judgment · {verdict}',
+  'pages.runtime.sessions.adapters.judgmentTitleFailed': 'AI judgment · Failed',
+  'pages.runtime.sessions.adapters.judgmentTitleRiskGate':
+    'AI judgment · Low-risk skipped',
+  'pages.runtime.sessions.adapters.judgmentTitleBudget':
+    'AI judgment · Budget skipped',
   'pages.runtime.sessions.adapters.notReported': 'Not reported',
   'pages.runtime.sessions.adapters.profileMissing':
     'This product does not declare a Trace Profile yet, so the coverage matrix cannot be generated.',
@@ -349,15 +354,14 @@ export default {
   'pages.runtime.sessions.coverage.column.state': 'Collection state',
   'pages.runtime.sessions.coverage.column.unrecognized': 'Unrecognized',
   'pages.runtime.sessions.coverage.complete':
-    'All integrated sources have reported',
+    'All sources in this session have reported',
   'pages.runtime.sessions.coverage.eventCount': '{count} events',
   'pages.runtime.sessions.coverage.incompleteTitle':
     'Collection is incomplete; session security cannot be determined',
   'pages.runtime.sessions.coverage.lastReport': 'Last report',
-  'pages.runtime.sessions.coverage.missingOrUnsupported':
-    'Not reported / unsupported',
+  'pages.runtime.sessions.coverage.missing': 'Not reported',
   'pages.runtime.sessions.coverage.missingSources':
-    '{count} sources not reported or unsupported by integration.',
+    '{count} sources not reported.',
   'pages.runtime.sessions.coverage.rawEvents': 'Raw events',
   'pages.runtime.sessions.coverage.reported': 'Reported',
   'pages.runtime.sessions.coverage.reportedRatio':
@@ -806,11 +810,7 @@ export default {
   'pages.runtime.sessions.utils.action.redact': 'Redact',
   'pages.runtime.sessions.utils.collection.notReported': 'Not reported',
   'pages.runtime.sessions.utils.collection.notReported.description':
-    'Expected to be collected, but no data has been received.',
-  'pages.runtime.sessions.utils.collection.observedZero':
-    'Collected, 0 observed',
-  'pages.runtime.sessions.utils.collection.observedZero.description':
-    'The source is integrated, but no records were observed in this session.',
+    'No event from this source was received in this session.',
   'pages.runtime.sessions.utils.collection.reported': 'Reported',
   'pages.runtime.sessions.utils.collection.reported.description':
     'Events from this source have been received.',
@@ -818,10 +818,6 @@ export default {
     'Received, not yet recognized',
   'pages.runtime.sessions.utils.collection.unrecognized.description':
     'Raw events received, but their semantics are not yet recognized by the event catalog.',
-  'pages.runtime.sessions.utils.collection.unsupported':
-    'Integration unsupported',
-  'pages.runtime.sessions.utils.collection.unsupported.description':
-    'The current agent integration cannot provide this source.',
   'pages.runtime.sessions.utils.daysAgo': '{days}d ago',
   'pages.runtime.sessions.utils.hoursAgo': '{hours}h ago',
   'pages.runtime.sessions.utils.justNow': 'Just now',

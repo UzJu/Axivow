@@ -398,9 +398,9 @@ func sessionSource(source string) string {
 const decisionEventName = "AxivowPolicyDecision"
 
 // recordDecision persists a policy decision carried by a decision event.
-func (s *Store) recordDecision(ctx context.Context, tx pgx.Tx, orgID string, sessionID *string, e runtime.Event) {
+func (s *Store) recordDecision(ctx context.Context, tx pgx.Tx, orgID string, sessionID *string, e runtime.Event) error {
 	if e.NativeEventName != decisionEventName || len(e.NormalizedJSON) == 0 {
-		return
+		return nil
 	}
 	var d struct {
 		Action          string `json:"action"`
@@ -413,17 +413,23 @@ func (s *Store) recordDecision(ctx context.Context, tx pgx.Tx, orgID string, ses
 		TargetEventID   string `json:"target_event_id"`
 	}
 	if err := json.Unmarshal(e.NormalizedJSON, &d); err != nil || d.Action == "" {
-		return
+		return nil
 	}
 	target := d.TargetEventID
 	if target == "" {
 		target = e.EventID
 	}
-	_, _ = tx.Exec(ctx, `
+	// The decision row carries its own observed_at; clamp it like the event row
+	// so a far-future timestamp cannot skew audits or retention windows.
+	observed := clampObservedAt(e.ObservedAt, time.Now())
+	if _, err := tx.Exec(ctx, `
 INSERT INTO policy_decisions
   (organization_id, session_id, event_id, policy_id, policy_version, rule_id, action, control_point, reason, execution_status, observed_at)
 VALUES ($1, $2, $3, NULLIF($4, '')::uuid, $5, $6, $7, $8, $9, $10, $11)`,
-		orgID, sessionID, target, d.PolicyID, d.PolicyVersion, d.RuleID, d.Action, d.ControlPoint, d.Reason, d.ExecutionStatus, e.ObservedAt)
+		orgID, sessionID, target, d.PolicyID, d.PolicyVersion, d.RuleID, d.Action, d.ControlPoint, d.Reason, d.ExecutionStatus, observed); err != nil {
+		return fmt.Errorf("写入策略决定证据: %w", err)
+	}
+	return nil
 }
 
 // SessionEventsByNative resolves a product-native session to the internal

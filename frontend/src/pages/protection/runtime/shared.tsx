@@ -215,6 +215,7 @@ export function settingsShape(
   return {
     enabled: item.enabled,
     async_enabled: item.async_enabled,
+    shadow_enabled: item.shadow_enabled,
     timeout_ms: item.timeout_ms,
     min_confidence: item.min_confidence,
     failure_mode: item.failure_mode,

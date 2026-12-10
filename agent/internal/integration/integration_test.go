@@ -855,6 +855,13 @@ func TestHermesPathsUsePerUserState(t *testing.T) {
 func TestHermesInstallWritesManagedHooks(t *testing.T) {
 	home := t.TempDir()
 	a, opts := hermesInstallOptions(home, true)
+	repo := filepath.Join(hermesadapter.HermesHome(home), "hermes-agent")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "VERSION"), []byte("0.23.6\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := a.Install(opts); err != nil {
 		t.Fatalf("Hermes Install: %v", err)
 	}

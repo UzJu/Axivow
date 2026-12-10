@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,8 +122,12 @@ func TestSaveDirectCreatesAIOnlyAlert(t *testing.T) {
 		t.Fatalf("detection history = %+v", detections[0])
 	}
 	for _, alert := range page.Items {
-		if alert.ID == first.AlertID && (alert.AggregationVersion != 2 || alert.DetectionKey == "") {
-			t.Fatalf("AI alert aggregation fields = %+v", alert)
+		if alert.ID == first.AlertID && (alert.AggregationVersion != 3 ||
+			!strings.HasPrefix(alert.DetectionKey, "rt|v1|detection|")) {
+			t.Fatalf("AI alert 应使用 v3 统一告警键: %+v", alert)
+		}
+		if alert.ID == first.AlertID && !strings.Contains(alert.DetectionKey, "|"+internalID+"|") {
+			t.Fatalf("AI 告警键应包含内部会话 ID: %q", alert.DetectionKey)
 		}
 	}
 
@@ -233,5 +238,81 @@ func TestSaveDirectPersistsModelMissingContext(t *testing.T) {
 	}
 	if len(got.MissingContext) != 2 || got.MissingContext[0] != "tool_result" {
 		t.Fatalf("missing_context = %+v", got.MissingContext)
+	}
+}
+
+func TestAIAlertSeverityHonorsGatedConfidence(t *testing.T) {
+	if got := aiAlertSeverity(judgment.Judgment{RiskScore: 85, Confidence: 0.55}); got != "medium" {
+		t.Fatalf("低置信度不得产出 high 以上严重度: %s", got)
+	}
+	if got := aiAlertSeverity(judgment.Judgment{RiskScore: 85, Confidence: 0.9}); got != "critical" {
+		t.Fatalf("高置信度高风险应为 critical: %s", got)
+	}
+	if got := aiAlertSeverity(judgment.Judgment{RiskScore: 90, Confidence: 0.9, Shadow: true}); got != "info" {
+		t.Fatalf("影子必须为 info: %s", got)
+	}
+}
+
+func TestSaveDirectExperimentAlertsUseV3Isolation(t *testing.T) {
+	store, ctx, orgID, endpoint := alertTestSetup(t)
+	t0 := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
+	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{
+		decisionEventFor(endpoint.ID, "d-exp", 1, "denied", "rule-exp", t0, "target-exp"),
+	}); err != nil || n != 1 {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	internalID := internalSessionID(t, store, orgID, "sess-alerts")
+
+	save := func(eventID, experimentID, arm string, at time.Time) judgment.Judgment {
+		t.Helper()
+		item, err := store.SaveDirect(ctx, judgment.Judgment{
+			OrganizationID: orgID, EventID: eventID, SessionID: internalID,
+			EndpointID: endpoint.ID, ControlPoint: "PreToolUse",
+			Status: judgment.StatusSucceeded, Verdict: judgment.VerdictMalicious,
+			RiskScore: 80, Confidence: 0.9, RecommendedAction: "block",
+			Categories: []string{"prompt_injection", "data_egress"},
+			Rationale:  "实验告警隔离测试", TriggerKind: judgment.TriggerSessionEvent,
+			ExperimentID: experimentID, Arm: arm,
+			CreatedAt: at, UpdatedAt: at,
+		})
+		if err != nil {
+			t.Fatalf("SaveDirect(%s): %v", eventID, err)
+		}
+		return item
+	}
+
+	plain := save("exp-plain", "", "", t0.Add(time.Minute))
+	exp1 := save("exp-1-a", "exp-1", "primary", t0.Add(2*time.Minute))
+	exp1Again := save("exp-1-b", "exp-1", "primary", t0.Add(3*time.Minute))
+	exp2 := save("exp-2-a", "exp-2", "primary", t0.Add(4*time.Minute))
+	control := save("exp-control", "exp-1", "control_no_alert", t0.Add(5*time.Minute))
+
+	if plain.AlertID == "" || exp1.AlertID == "" || exp2.AlertID == "" {
+		t.Fatalf("可发布告警缺失: plain=%q exp1=%q exp2=%q", plain.AlertID, exp1.AlertID, exp2.AlertID)
+	}
+	if exp1.AlertID == plain.AlertID {
+		t.Fatalf("实验告警不得并入普通告警")
+	}
+	if exp2.AlertID == exp1.AlertID {
+		t.Fatalf("不同实验必须隔离")
+	}
+	if exp1Again.AlertID != exp1.AlertID {
+		t.Fatalf("同实验同 arm 应聚合: first=%s again=%s", exp1.AlertID, exp1Again.AlertID)
+	}
+	if control.AlertID != "" {
+		t.Fatalf("control arm 不得发布告警: %s", control.AlertID)
+	}
+
+	expAlert, err := store.GetAlert(ctx, orgID, exp1.AlertID)
+	if err != nil {
+		t.Fatalf("GetAlert exp1: %v", err)
+	}
+	if expAlert.AggregationVersion != 3 ||
+		!strings.HasPrefix(expAlert.DetectionKey, "rt|v1|detection|") ||
+		!strings.HasSuffix(expAlert.DetectionKey, "|exp:exp-1|arm:primary") {
+		t.Fatalf("实验告警 v3 键格式错误: %+v", expAlert)
+	}
+	if expAlert.Count != 2 {
+		t.Fatalf("同实验聚合 count=%d，期望 2", expAlert.Count)
 	}
 }

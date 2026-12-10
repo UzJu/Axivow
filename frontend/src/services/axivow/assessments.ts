@@ -257,6 +257,7 @@ export type SandboxEvidencePayload = {
   resources?: { cpu_milli?: number; memory_mb?: number; pids?: number; disk_mb?: number };
   transcript_hash?: string;
   truncated?: boolean;
+  destroyed?: boolean;
 };
 
 /** GET /api/v1/skill-assessments/{id}/sandbox 的响应结构。 */
@@ -275,6 +276,9 @@ export type SandboxEvidence = {
   model_profile: string;
   model: string;
   termination_reason: string;
+  exit_code?: number;
+  log_summary?: string;
+  available_attempts?: number[];
   duration_ms: number;
   coverage?: SandboxCoverage;
   evidence?: SandboxEvidencePayload;

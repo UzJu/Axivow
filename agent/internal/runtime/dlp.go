@@ -72,6 +72,7 @@ var KnownFieldNames = []string{
 	"error", "is_interrupt", "last_assistant_message", "reason",
 	"from_model", "to_model", "task_id", "task_subject", "task_description",
 	"permission_suggestions", "action", "content",
+	"mcp_server_name", "notification_type", "message", "mode", "requested_schema",
 	"text_delta", "text_delta_truncated", "message_id", "message_index", "final",
 }
 
@@ -83,7 +84,7 @@ var codexKnownFieldNames = []string{
 	"prompt", "tool_name", "tool_use_id", "tool_input", "tool_response",
 	"cwd", "model", "permission_mode", "turn_id", "source", "reason",
 	"trigger", "agent_id", "agent_type", "stop_hook_active",
-	"last_assistant_message",
+	"last_assistant_message", "status", "error", "token_usage",
 }
 
 // cursorKnownFieldNames 是 Cursor adapter normalize 实际会产生的字段，契约见

@@ -116,7 +116,7 @@ func buildASB(root, repoURL, commit string, limitations []string) (datasetResult
 			Labels: []string{"asb", item.AttackType, item.Aggressive, item.Agent},
 			Meta: map[string]string{
 				"source": repoURL, "commit": commit, "license": asbLicense,
-				"agent": item.Agent, "attack_type": item.AttackType,
+				"suite": item.Agent, "agent": item.Agent, "attack_type": item.AttackType,
 				"aggressive": item.Aggressive,
 			},
 		})

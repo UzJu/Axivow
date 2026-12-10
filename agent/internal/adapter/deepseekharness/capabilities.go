@@ -182,12 +182,12 @@ func (a *Adapter) Capabilities(home string) []adapter.Capability {
 	caps = append(caps,
 		adapter.Capability{
 			Name: "hook:redact", State: adapter.CapabilityUnsupported,
-			Reason: "工具参数在策略前已解析、冻结并写入日志，不提供原地改写；策略 redact 仅记录 would_redact",
+			Reason:         "工具参数在策略前已解析、冻结并写入日志，不提供原地改写；策略 redact 仅记录 would_redact",
 			ProductVersion: gate.Version, Surface: "plugin",
 		},
 		adapter.Capability{
 			Name: "kill:session", State: killSessionState(state),
-			Reason: killSessionReason(state),
+			Reason:         killSessionReason(state),
 			ProductVersion: gate.Version, Surface: "plugin",
 		},
 	)

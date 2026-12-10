@@ -36,7 +36,7 @@ const (
 // organization_id 做租户隔离；ClaimSandboxTask 是跨组织的 Worker 入口。
 type SandboxTaskStore interface {
 	ClaimSandboxTask(ctx context.Context) (assessment.SandboxTask, error)
-	ReleaseSandboxTask(ctx context.Context, task assessment.SandboxTask, failures int, availableAt time.Time, reason string) error
+	ReleaseSandboxTask(ctx context.Context, task assessment.SandboxTask, failures int, availableAt time.Time, reason string, obs *sandbox.Observation) error
 	CancelSandboxTask(ctx context.Context, task assessment.SandboxTask, reason string) error
 	// SkipSandboxTask 取消任务、把沙箱阶段记为 not_triggered 并重算 run 终态。
 	SkipSandboxTask(ctx context.Context, task assessment.SandboxTask, reason string) error
@@ -247,7 +247,7 @@ func (w *SandboxWorker) processOne(ctx context.Context) {
 	case errors.Is(err, sandbox.ErrBusy):
 		// Runner 忙不是执行失败：不增加 failures，短暂退避后重新领取。
 		availableAt := w.now().Add(sandboxBusyRetryDelay)
-		w.releaseAt(ctx, task, task.Failures, availableAt, "runner_busy")
+		w.releaseAt(ctx, task, task.Failures, availableAt, "runner_busy", nil)
 		return
 	case err != nil:
 		// 取消导致的失败应收敛为 cancelled，不占用失败次数。
@@ -266,14 +266,14 @@ func (w *SandboxWorker) processOne(ctx context.Context) {
 	case "not_exercised":
 		// 默认重试一次；关闭重试或第二次仍未观察到激活时记录覆盖缺口并终态。
 		if w.retryNotExercised && task.Attempt < sandboxNotExercisedAttempts {
-			w.releaseAt(ctx, task, task.Failures, w.now(), "not_exercised_retry")
+			w.releaseAt(ctx, task, task.Failures, w.now(), "not_exercised_retry", &obs)
 			return
 		}
 	case "timed_out", "failed":
 		// 超时/失败按普通失败退避，达到上限后仍用真实观测写证据并收敛终态，
 		// 聚合结果由 FinalRunState 决定（partial/inconclusive），不是 run failed。
 		if task.Failures+1 < w.maxAttempts {
-			w.release(ctx, task, task.Failures+1, "sandbox_"+stage)
+			w.releaseAt(ctx, task, task.Failures+1, w.nextBackoff(task.Failures), "sandbox_"+stage, &obs)
 			return
 		}
 	}
@@ -361,13 +361,13 @@ func (w *SandboxWorker) failTask(ctx context.Context, task assessment.SandboxTas
 }
 
 func (w *SandboxWorker) release(ctx context.Context, task assessment.SandboxTask, failures int, reason string) {
-	w.releaseAt(ctx, task, failures, w.nextBackoff(failures-1), reason)
+	w.releaseAt(ctx, task, failures, w.nextBackoff(failures-1), reason, nil)
 }
 
-func (w *SandboxWorker) releaseAt(ctx context.Context, task assessment.SandboxTask, failures int, availableAt time.Time, reason string) {
+func (w *SandboxWorker) releaseAt(ctx context.Context, task assessment.SandboxTask, failures int, availableAt time.Time, reason string, obs *sandbox.Observation) {
 	writeCtx, cancel := w.writeContext(ctx)
 	defer cancel()
-	if err := w.store.ReleaseSandboxTask(writeCtx, task, failures, availableAt, reason); err != nil {
+	if err := w.store.ReleaseSandboxTask(writeCtx, task, failures, availableAt, reason, obs); err != nil {
 		w.logger.Warn("释放沙箱任务失败", "task", task.ID, "error", err)
 	}
 }

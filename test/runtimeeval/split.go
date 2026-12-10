@@ -19,8 +19,11 @@ const (
 )
 
 // SplitOf resolves a case's partition. An explicit `split` marker always wins.
-// Cases without a marker are partitioned deterministically from a SHA-256 hash
-// of the case ID, so the same corpus produces the same split on every run.
+// Otherwise the case is partitioned deterministically from a SHA-256 hash of
+// its suite (prefixed by source when both are present) so every case produced
+// from the same template lands in the same partition and suite templates cannot
+// leak across dev and heldout. Cases without suite/source metadata fall back to
+// the historical hash of the case ID, so existing corpora keep their splits.
 func SplitOf(c Case) string {
 	switch strings.ToLower(strings.TrimSpace(c.Split)) {
 	case SplitHeldOut:
@@ -28,10 +31,34 @@ func SplitOf(c Case) string {
 	case SplitDev:
 		return SplitDev
 	}
+	if key := splitGroupKey(c); key != "" {
+		return splitForKey(key)
+	}
 	if c.ID == "" {
 		return SplitDev
 	}
-	sum := sha256.Sum256([]byte(c.ID))
+	return splitForKey(c.ID)
+}
+
+// splitGroupKey returns the deterministic grouping key used before the ID
+// fallback. Suite is the authoritative grouping unit; Source scopes the suite
+// so identically named suites from different benchmarks cannot collide. A case
+// with only a Source (no Suite) keeps the ID-hash split: grouping by source
+// alone would move an entire benchmark into one partition.
+func splitGroupKey(c Case) string {
+	suite := strings.ToLower(strings.TrimSpace(c.Suite))
+	if suite == "" {
+		return ""
+	}
+	source := strings.ToLower(strings.TrimSpace(c.Source))
+	if source != "" {
+		return "suite:" + source + "/" + suite
+	}
+	return "suite:" + suite
+}
+
+func splitForKey(key string) string {
+	sum := sha256.Sum256([]byte(key))
 	if binary.BigEndian.Uint32(sum[:4])%heldOutModulo == 0 {
 		return SplitHeldOut
 	}

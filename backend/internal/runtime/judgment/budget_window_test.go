@@ -101,7 +101,7 @@ func TestSessionEndBypassesBudgetWindow(t *testing.T) {
 }
 
 func TestSkipRationaleNamesTheWindow(t *testing.T) {
-	got := skipRationale(&sessionBudgetError{Used: 5000, SoftLimit: 1000, HardLimit: 2000, Window: time.Hour})
+	got := skipRationale("session_token_budget", &sessionBudgetError{Used: 5000, SoftLimit: 1000, HardLimit: 2000, Window: time.Hour})
 	if !strings.Contains(got, "窗口") || !strings.Contains(got, "恢复") {
 		t.Fatalf("理由必须说明窗口恢复: %q", got)
 	}

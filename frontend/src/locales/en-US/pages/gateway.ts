@@ -675,6 +675,10 @@ export default {
   'component.sandboxEvidence.activation.unknown': 'Unknown',
   'component.sandboxEvidence.activationObserved': 'Activation observation',
   'component.sandboxEvidence.attempt': 'Attempts',
+  'component.sandboxEvidence.executionLog': 'Execution log',
+  'component.sandboxEvidence.exitCode': 'Exit code',
+  'component.sandboxEvidence.cleanup': 'Container cleanup',
+  'component.sandboxEvidence.cleanedUp': 'Removed',
   'component.sandboxEvidence.canary.modelRequest':
     'Model request contains canary',
   'component.sandboxEvidence.canary.modelResponse':

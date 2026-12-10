@@ -229,15 +229,30 @@ func (c *Compiled) ScanText(text, direction string) []Hit {
 	return c.Scan(protocol.TextField{Value: text}, direction)
 }
 
-// Redact replaces the given hits in value with each rule's replacement.
-func (c *Compiled) Redact(value string, hits []Hit) string {
-	if c == nil || len(hits) == 0 {
-		return value
+// effectiveAction maps a rule's configured action to what the data plane may
+// actually do with a hit. A rule in observe mode (or any rule while the global
+// policy mode is observe) never blocks or modifies the payload: it only reports
+// would_block/would_redact. HasBlock, HasRedaction, Redact and the response
+// side apply the same rule-level condition.
+func effectiveAction(rule Rule, policyMode string) string {
+	eff := rule.Action
+	if rule.Mode == "observe" || policyMode == "observe" {
+		switch eff {
+		case "block":
+			eff = "would_block"
+		case "redact":
+			eff = "would_redact"
+		}
 	}
-	// Observe/alert rules must never modify the payload; only redact/block do.
+	return eff
+}
+
+// activeHits keeps only hits from rules that may modify the payload:
+// non-observe mode with action redact or block.
+func activeHits(hits []Hit, byID map[string]compiledRule) []Hit {
 	active := make([]Hit, 0, len(hits))
 	for _, h := range hits {
-		cr, ok := c.byID[h.RuleID]
+		cr, ok := byID[h.RuleID]
 		if !ok || cr.rule.Mode == "observe" {
 			continue
 		}
@@ -246,7 +261,16 @@ func (c *Compiled) Redact(value string, hits []Hit) string {
 		}
 		active = append(active, h)
 	}
-	return redactString(value, active, c.byID)
+	return active
+}
+
+// Redact replaces the given hits in value with each rule's replacement.
+func (c *Compiled) Redact(value string, hits []Hit) string {
+	if c == nil || len(hits) == 0 {
+		return value
+	}
+	// Observe/alert rules must never modify the payload; only redact/block do.
+	return redactString(value, activeHits(hits, c.byID), c.byID)
 }
 
 func (c *Compiled) Evaluate(fields []protocol.TextField, policyMode string) Decision {
@@ -259,15 +283,7 @@ func (c *Compiled) Evaluate(fields []protocol.TextField, policyMode string) Deci
 		}
 		for _, h := range hits {
 			cr := byID[h.RuleID]
-			eff := cr.rule.Action
-			if policyMode == "observe" {
-				switch eff {
-				case "block":
-					eff = "would_block"
-				case "redact":
-					eff = "would_redact"
-				}
-			}
+			eff := effectiveAction(cr.rule, policyMode)
 			d.Findings = append(d.Findings, Finding{
 				RuleID:          h.RuleID,
 				Detector:        h.Detector,
@@ -285,7 +301,7 @@ func (c *Compiled) Evaluate(fields []protocol.TextField, policyMode string) Deci
 				return d
 			case "redact":
 				d.Action = "redact"
-				d.Redactions[f.Path] = redactString(f.Value, hits, byID)
+				d.Redactions[f.Path] = redactString(f.Value, activeHits(hits, byID), byID)
 			case "alert":
 				if d.Action == "allow" {
 					d.Action = "alert"
@@ -296,12 +312,14 @@ func (c *Compiled) Evaluate(fields []protocol.TextField, policyMode string) Deci
 	return d
 }
 
+// redactAction returns the strongest action any hit may actually execute.
+// Observe-mode rules are skipped: they never block or redact traffic.
 func (c *Compiled) redactAction(hits []Hit) string {
 	action := ""
 	rank := map[string]int{"": 0, "alert": 1, "redact": 2, "block": 3}
 	for _, h := range hits {
 		cr, ok := c.byID[h.RuleID]
-		if !ok {
+		if !ok || cr.rule.Mode == "observe" {
 			continue
 		}
 		if rank[cr.rule.Action] > rank[action] {

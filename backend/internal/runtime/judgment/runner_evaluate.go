@@ -82,7 +82,15 @@ func (r *Runner) evaluateBundle(ctx context.Context, judgment Judgment, bundle C
 	}
 	judgment.ModelProfile = profileID
 	started := time.Now()
-	result, callErr := model.Generate(ctx, profileID, SystemPrompt(), string(bundle.JSON))
+	var result modelprovider.Result
+	var callErr error
+	if queued, ok := model.(modelprovider.QueuedGenerator); ok {
+		// Asynchronous judgments wait for profile capacity; a busy profile is
+		// not a permanent judgment failure.
+		result, callErr = queued.GenerateQueued(ctx, profileID, SystemPrompt(), string(bundle.JSON), 0, modelprovider.WorkloadJudgment)
+	} else {
+		result, callErr = model.Generate(ctx, profileID, SystemPrompt(), string(bundle.JSON))
+	}
 	judgment.LatencyMS = time.Since(started).Milliseconds()
 	judgment.InputTokens = result.InputTokens
 	judgment.OutputTokens = result.OutputTokens
@@ -180,7 +188,9 @@ func (r *Runner) evaluateSessionMemory(ctx context.Context, alert runtime.Alert,
 	if err != nil {
 		return Judgment{}, err
 	}
-	return r.EvaluateBundle(ctx, alert, bundle, job.EventID, job.TriggerKind, job.PolicyVersion, job.Shadow || r.Config.Shadow), nil
+	// Asynchronous channel: the customer-facing async shadow switch governs
+	// alert publication; the blocking shadow belongs to the synchronous path.
+	return r.EvaluateBundle(ctx, alert, bundle, job.EventID, job.TriggerKind, job.PolicyVersion, job.Shadow || r.Config.ShadowEnabled), nil
 }
 
 // relevantMemory selects mid-session projections related to the current action.

@@ -104,8 +104,16 @@ func (s *server) handleGetDetectionFinding(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	item, err := store.GetDetectionFinding(r.Context(), p.User.OrganizationID, r.PathValue("detectionID"))
-	if err != nil {
+	if errors.Is(err, detection.ErrFindingNotFound) {
 		writeError(w, r, http.StatusNotFound, "not_found", "检测结论不存在")
+		return
+	}
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Error("读取检测结论失败", "organization_id", p.User.OrganizationID,
+				"detection_id", r.PathValue("detectionID"), "error", err)
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "读取检测结论失败")
 		return
 	}
 	item.FamilyLabel = detection.FamilyLabel(item.Family)
@@ -135,8 +143,16 @@ func (s *server) handleTriageDetectionFinding(w http.ResponseWriter, r *http.Req
 		return
 	}
 	item, err := store.UpdateFindingTriage(r.Context(), p.User.OrganizationID, r.PathValue("detectionID"), body.Status)
-	if err != nil {
+	if errors.Is(err, detection.ErrFindingNotFound) {
 		writeError(w, r, http.StatusNotFound, "not_found", "检测结论不存在")
+		return
+	}
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Error("更新检测结论处置失败", "organization_id", p.User.OrganizationID,
+				"detection_id", r.PathValue("detectionID"), "status", body.Status, "error", err)
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "更新检测结论处置失败")
 		return
 	}
 	item.FamilyLabel = detection.FamilyLabel(item.Family)

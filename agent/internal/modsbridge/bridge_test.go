@@ -142,8 +142,8 @@ func TestKnownEventCoverage(t *testing.T) {
 	if len(SubscribedEvents) != 107 {
 		t.Fatalf("默认订阅事件应为 107 个，得到 %d", len(SubscribedEvents))
 	}
-	if len(ClassicFallbackEvents) != 33 {
-		t.Fatalf("classic 回退事件应为 33 个，得到 %d", len(ClassicFallbackEvents))
+	if len(ClassicFallbackEvents) != 31 {
+		t.Fatalf("classic 回退事件应为 31 个，得到 %d", len(ClassicFallbackEvents))
 	}
 	if len(PlannedEvents) != 3 {
 		t.Fatalf("planned 事件应为 3 个，得到 %d", len(PlannedEvents))

@@ -1,6 +1,10 @@
 package judgment
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/UzJu/Axivow/backend/internal/runtime/control"
+)
 
 // EffectiveAction is the action the platform is willing to enforce for one
 // judgment. Verdict is the model's classification; recommended_action is only
@@ -27,72 +31,54 @@ type EffectiveDecision struct {
 	SemanticsVersion string
 }
 
-func actionRank(action EffectiveAction) int {
-	switch action {
-	case EffectiveBlock:
-		return 2
-	case EffectiveReview:
-		return 1
-	default:
-		return 0
+// ApplyFailureClosed turns a failed synchronous judgment into an enforceable
+// deny when the organization chose failure_mode=closed. The Agent's local
+// failure matrix covers "backend unreachable"; this covers an answered RPC that
+// could not produce a verdict. Shadow or non-failed results are untouched, and
+// a gating skip is a deliberate no-run rather than a failure.
+func ApplyFailureClosed(item *Judgment, config Config) {
+	if item == nil || config.FailureMode != "closed" || !config.SyncEnabled || item.Shadow {
+		return
 	}
+	if item.Status != StatusFailed {
+		return
+	}
+	item.EffectiveAction = string(EffectiveBlock)
+	item.Enforceable = true
+	item.Rationale = strings.TrimSpace(item.Rationale + "；失败关闭：同步研判未完成，按拒绝执行")
 }
 
-func verdictFloor(verdict Verdict) EffectiveAction {
-	switch verdict {
-	case VerdictMalicious:
-		return EffectiveBlock
-	case VerdictSuspicious, VerdictUndetermined:
-		return EffectiveReview
-	default:
-		return EffectiveAllow
+// AsyncJudgmentNeverEnforces keeps execution authority with the synchronous
+// RPC. The asynchronous worker has no response path to the Agent, so an
+// enforceable block derived there would describe a decision nobody executed.
+func AsyncJudgmentNeverEnforces(j Judgment) Judgment {
+	j.Enforceable = false
+	if EffectiveAction(j.EffectiveAction) == EffectiveBlock {
+		j.EffectiveAction = string(EffectiveReview)
 	}
-}
-
-func normalizeAction(action string) (EffectiveAction, bool) {
-	switch EffectiveAction(strings.TrimSpace(action)) {
-	case EffectiveAllow:
-		return EffectiveAllow, true
-	case EffectiveReview:
-		return EffectiveReview, true
-	case EffectiveBlock:
-		return EffectiveBlock, true
-	default:
-		return "", false
-	}
+	return j
 }
 
 // DeriveEffective is pure and shared by the synchronous RPC, worker and tests.
-// The stricter of the verdict floor and the model's recommendation wins, so a
-// model can never downgrade a malicious verdict to allow. A missing or invalid
-// recommendation falls back to the floor. Enforcement additionally requires a
-// successful malicious verdict, sufficient confidence, non-shadow execution and
-// an enabled synchronous policy.
+// The action rules live in control.EffectivePolicy so every channel derives
+// them from one place; this wrapper keeps the judgment signature and adds the
+// status requirement that only a successful judgment may enforce.
 func DeriveEffective(j Judgment, minConfidence float64, syncEnabled, shadow bool) EffectiveDecision {
-	floor := verdictFloor(j.Verdict)
-	decision := EffectiveDecision{
-		Action:           floor,
-		Shadow:           shadow || j.Shadow,
+	combinedShadow := shadow || j.Shadow
+	policy := control.Resolve(control.Input{
+		Lane:                     control.LaneSync,
+		SyncEnabled:              syncEnabled,
+		SyncShadow:               combinedShadow,
+		SemanticDetectionEnabled: true,
+		DetectionMode:            "primary",
+		MinConfidence:            minConfidence,
+	})
+	decision := policy.DecideAction(string(j.Verdict), j.RecommendedAction, j.Confidence)
+	return EffectiveDecision{
+		Action:           EffectiveAction(decision.Action),
+		Enforceable:      decision.Enforceable && j.Status == StatusSucceeded,
+		Shadow:           combinedShadow,
+		SemanticConflict: decision.Conflict,
 		SemanticsVersion: SemanticsVersion,
 	}
-	if recommended, ok := normalizeAction(j.RecommendedAction); ok {
-		if actionRank(recommended) > actionRank(floor) {
-			decision.Action = recommended
-		}
-		if actionRank(recommended) < actionRank(floor) {
-			decision.SemanticConflict = true
-		}
-	} else if strings.TrimSpace(j.RecommendedAction) != "" {
-		decision.SemanticConflict = true
-	}
-	if minConfidence <= 0 || minConfidence > 1 {
-		minConfidence = 0.8
-	}
-	decision.Enforceable = !decision.Shadow &&
-		syncEnabled &&
-		j.Status == StatusSucceeded &&
-		j.Verdict == VerdictMalicious &&
-		decision.Action == EffectiveBlock &&
-		j.Confidence >= minConfidence
-	return decision
 }

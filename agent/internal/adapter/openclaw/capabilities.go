@@ -184,23 +184,25 @@ func appendAll(caps []adapter.Capability, state adapter.CapabilityState, reason,
 	}
 	toolState := state
 	toolReason := reason
-	// 真实客户端矩阵（test/vm/real-client-matrix/README.md，2026-11-06）只观察到
-	// OpenClaw deny_observed：deny 后 spool 的 after_tool_call.error 为
-	// explicit_deny，不是 sentinel 执行证据。因此 bridge/runtime 可以 supported，
-	// 但 before_tool_call 的阻断能力只能 partial：
-	//   - hook:sync:before_tool_call 只声明 observe（状态表示 hook 可用）；
-	//   - hook:block:before_tool_call 保持 pending_review，声明预期 block 动作，
-	//     供控制台展示，但不能进入 canary 或被当作已验证阻断。
+	// 2026.10.9 只有 deny_observed：spool 的 after_tool_call.error 为
+	// explicit_deny，不是 sentinel 执行证据。2026.12.5 在 2026-12-08 的 Linux VM
+	// 真实客户端对照中完成了 sentinel deny：受保护文件未写入，并记录
+	// AxivowPolicyDecision。只有该版本的 before_tool_call 阻断能力为 supported；
+	// 其他版本的阻断能力保持 pending_review，不能进入 canary/执行。
 	if state == adapter.CapabilitySupported && !gatesOK {
 		toolState = adapter.CapabilityUnsupported
 	}
 	toolActions := []string{"observe", "block"}
 	if state == adapter.CapabilitySupported {
-		if gatesOK {
+		switch {
+		case !gatesOK:
+			toolActions = nil
+		case denyVerified(version):
+			toolActions = []string{"observe", "block"}
+			toolReason = openclawDenyVerifiedReason
+		default:
 			toolActions = []string{"observe"}
 			toolReason = openclawDenyObservedReason
-		} else {
-			toolActions = nil
 		}
 	}
 	caps = append(caps,
@@ -242,13 +244,21 @@ func appendAll(caps []adapter.Capability, state adapter.CapabilityState, reason,
 
 const (
 	openclawDenyObservedReason = "deny_observed：VM 2026.10.9 在 spool after_tool_call.error 观察到 explicit_deny；不是 sentinel 执行验证，仅部分证据，不宣称 block 已验证"
+	openclawDenyVerifiedReason = "deny_verified：2026-12-08 Linux VM OpenClaw 2026.12.5 真实客户端 sentinel deny 对照通过（目标文件未写入，记录 AxivowPolicyDecision）"
 	openclawBlockPendingReason = "deny_observed 仅部分证据：真实客户端矩阵未完成 sentinel 执行对照，阻断能力保持 pending_review，不进入 canary/执行"
 	legacyAgentRunReason       = "OpenClaw 2026.4.x 没有 before_agent_run（2026.5.12 起提供）；旧版用户输入由 llm_input 回退派生"
 )
 
+// denyVerified reports whether this exact OpenClaw release completed the
+// real-client sentinel deny comparison. Versions above the baseline stay
+// unknown until the same check runs; do not infer from version ordering.
+func denyVerified(version string) bool {
+	return version == DenyVerifiedVersion
+}
+
 // blockCapability 把 OpenClaw 的阻断能力与 hook 运行时可用性分开上报。
-// hook 可用（supported）不等于阻断已验证：真实证据是 deny_observed，不是
-// deny_verified，因此阻断能力最多 pending_review。
+// hook 可用（supported）不等于阻断已验证；只有 DenyVerifiedVersion 的
+// before_tool_call 有 sentinel deny 证据，其他版本最多 pending_review。
 func blockCapability(name string, hookState adapter.CapabilityState, gatesOK bool, version, reason string) adapter.Capability {
 	capability := adapter.Capability{
 		Name: name, State: adapter.CapabilityPendingReview, Actions: []string{"block"},
@@ -262,10 +272,15 @@ func blockCapability(name string, hookState adapter.CapabilityState, gatesOK boo
 			capability.Reason = reason
 		}
 	case adapter.CapabilitySupported:
-		if !gatesOK {
+		switch {
+		case !gatesOK:
 			capability.State = adapter.CapabilityUnsupported
 			capability.Actions = nil
 			capability.Reason = openclawDenyObservedReason
+		case denyVerified(version):
+			capability.State = adapter.CapabilitySupported
+			capability.Actions = []string{"block"}
+			capability.Reason = openclawDenyVerifiedReason
 		}
 	}
 	return capability

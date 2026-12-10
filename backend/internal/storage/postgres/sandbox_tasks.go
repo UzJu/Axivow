@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/UzJu/Axivow/backend/internal/assessment"
+	"github.com/UzJu/Axivow/backend/internal/sandbox"
 )
 
 // sandboxTaskColumns 与 sandboxTaskScan 必须保持一致。
@@ -99,7 +100,7 @@ WHERE id=$1 AND organization_id=$2 AND state IN ('sandbox_pending','sandbox_runn
 
 // ReleaseSandboxTask 把任务放回 retry_wait，并让 run 回到 sandbox_pending，
 // 使下一次 claim 能重新领取同一任务。attempt 栅栏防止旧执行覆盖新状态。
-func (s *Store) ReleaseSandboxTask(ctx context.Context, task assessment.SandboxTask, failures int, availableAt time.Time, reason string) error {
+func (s *Store) ReleaseSandboxTask(ctx context.Context, task assessment.SandboxTask, failures int, availableAt time.Time, reason string, obs *sandbox.Observation) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -116,10 +117,16 @@ WHERE id=$1 AND organization_id=$2 AND attempt=$6 AND state='running'`,
 	if tag.RowsAffected() != 1 {
 		return errors.New("sandbox task attempt no longer owns execution")
 	}
-	if _, err := tx.Exec(ctx, `
+	run, err := tx.Exec(ctx, `
 UPDATE assessment_runs SET state='sandbox_pending'
-WHERE id=$1 AND organization_id=$2 AND state='sandbox_running'`, task.AssessmentRunID, task.OrganizationID); err != nil {
+WHERE id=$1 AND organization_id=$2 AND state='sandbox_running'`, task.AssessmentRunID, task.OrganizationID)
+	if err != nil {
 		return err
+	}
+	if obs != nil && run.RowsAffected() == 1 {
+		if err := upsertSandboxObservation(ctx, tx, task, *obs); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }

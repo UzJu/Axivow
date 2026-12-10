@@ -13,6 +13,18 @@ const fallbackAutoInputTokens = 16000
 // are still truncated here so one job cannot build an unbounded request.
 const maxAutoInputTokens = 1_000_000
 
+// systemPromptReserveTokens reserves room for the judgment system prompt when
+// the budget is derived from a known context window.
+const systemPromptReserveTokens = 4096
+
+// contextSafetyMarginTokens keeps a margin below the hard window so tokenizer
+// approximation differences do not turn a sized request into an upstream 400.
+const contextSafetyMarginTokens = 1024
+
+// minAutoInputTokens is the floor for a derived budget. A smaller budget cannot
+// carry a useful judgment prompt, so the model call would fail regardless.
+const minAutoInputTokens = 1024
+
 // defaultSessionTokenBudget is the rolling one-hour session budget used when
 // the judgment model cannot report a context window. It matches the previous
 // tuned deployment default.
@@ -48,24 +60,34 @@ func (r *Runner) resolveModelProfile(profileID string) (modelprovider.Profile, b
 }
 
 // modelInputBudget resolves the prompt token budget for one judgment call.
-// An explicit organization limit always wins. Zero means automatic: derive the
-// usable input capacity from the selected model profile so large-context models
-// are not artificially limited to a legacy 8k/16k window.
+// It takes the smallest of every authoritative bound: the explicit
+// organization limit, the profile's per-request input cap, and the known
+// context window minus the completion cap, system prompt reservation and
+// safety margin. An explicit organization limit always participates, so a
+// small window still lowers it. When no window or input cap is known the
+// legacy fallback is returned and no system prompt reserve is deducted.
 func (r *Runner) modelInputBudget(profileID string) int {
+	budget := 0
 	if r.Config.MaxInputTokens > 0 {
-		return r.Config.MaxInputTokens
+		budget = r.Config.MaxInputTokens
 	}
 	profile, ok := r.resolveModelProfile(profileID)
-	if !ok {
+	if ok {
+		if limit := modelprovider.EffectiveInputLimit(profile); limit > 0 && (budget == 0 || limit < budget) {
+			budget = limit
+		}
+		if window := modelprovider.EffectiveContextWindow(profile); window > 0 {
+			derived := window - profile.MaxOutputTokens - systemPromptReserveTokens - contextSafetyMarginTokens
+			if budget == 0 || derived < budget {
+				budget = derived
+			}
+		}
+	}
+	if budget == 0 {
 		return fallbackAutoInputTokens
 	}
-	window := modelprovider.EffectiveContextWindow(profile)
-	if window <= 0 {
-		return fallbackAutoInputTokens
-	}
-	budget := window - profile.MaxOutputTokens - 2048
-	if budget < 1024 {
-		return 1024
+	if budget < minAutoInputTokens {
+		return minAutoInputTokens
 	}
 	if budget > maxAutoInputTokens {
 		return maxAutoInputTokens

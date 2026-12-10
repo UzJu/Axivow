@@ -1,9 +1,9 @@
 import type { GraphNode, TraceSpan } from '@/components/SessionTrace/types';
-import type { SessionTrace } from '@/services/axivow/runtime';
 import type {
   RuntimeJudgmentStatus,
   RuntimeJudgmentVerdict,
 } from '@/services/axivow/judgments';
+import type { SessionTrace } from '@/services/axivow/runtime';
 
 /** Agent 会话重设计原型的数据类型。数据集中在 data.ts，页面只依赖这些类型。 */
 
@@ -18,13 +18,8 @@ export type SecurityLevel = 'high' | 'medium' | 'low';
 
 export type ReceiptState = 'confirmed' | 'pending' | 'not-required';
 
-/** 采集状态必须是显式的五态，不能用空值代替“未采集”。 */
-export type CollectionState =
-  | 'reported'
-  | 'not-reported'
-  | 'unsupported'
-  | 'observed-zero'
-  | 'unrecognized';
+/** 采集状态只反映实际观测：收到事件即已上报，否则为未上报。 */
+export type CollectionState = 'reported' | 'not-reported' | 'unrecognized';
 
 export type ReplayItemKind =
   | 'user'

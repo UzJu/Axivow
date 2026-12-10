@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/UzJu/Axivow/backend/internal/modelprovider"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
 )
@@ -128,10 +129,31 @@ func allMissingContext(findings []detection.Finding, coverage detection.Coverage
 	return unique
 }
 
+// detectionShadow is the single shadow rule for semantic detection. A plan in
+// shadow mode only persists findings and never reaches the execution path, and
+// the console derives blocking_state from the same condition, so the rule must
+// hold for every trigger kind rather than only continuous session events.
+func detectionShadow(configuredShadow bool, job Job, plan detection.Plan) bool {
+	return configuredShadow || job.Shadow || plan.Mode != "primary"
+}
+
+// semanticShadowForChannel selects the channel's own shadow switch. The
+// synchronous RPC is governed by the blocking shadow (`shadow`): it decides
+// whether the Agent may enforce. The asynchronous pipeline is governed by the
+// customer-facing async switch (`shadow_enabled`): it decides whether alerts are
+// informational only. A plan in shadow mode stages semantic rollout and applies
+// to both channels; the other channel's switch must never leak across.
+func semanticShadowForChannel(sync bool, config Config, job Job, plan detection.Plan) bool {
+	if sync {
+		return detectionShadow(config.Shadow, job, plan)
+	}
+	return detectionShadow(config.ShadowEnabled, job, plan)
+}
+
 // detectionJudgment projects a semantic detection result onto the existing
-// judgment shape. Shadow is derived from the job and plan; a session job in
-// shadow mode never enters the execution path.
-func (r *Runner) detectionJudgment(result detection.SessionResult, job Job, alert runtime.Alert, plan detection.Plan, rollout detection.RolloutDecision) Judgment {
+// judgment shape. Shadow is derived by the caller for its channel; a judgment
+// in shadow mode never enters the execution path.
+func (r *Runner) detectionJudgment(result detection.SessionResult, job Job, alert runtime.Alert, plan detection.Plan, rollout detection.RolloutDecision, shadow bool) Judgment {
 	now := r.now()
 	promptVersion := result.PromptVersion
 	if promptVersion == "" {
@@ -150,10 +172,6 @@ func (r *Runner) detectionJudgment(result detection.SessionResult, job Job, aler
 		ModelProfile: modelProfile, ModelName: result.ModelName,
 		ContextHash: result.ContextHash, InputTokens: result.InputTokens, OutputTokens: result.OutputTokens,
 		LatencyMS: result.LatencyMS,
-	}
-	shadow := job.Shadow || r.Config.Shadow
-	if job.AlertID == "" && job.TriggerKind == TriggerSessionEvent {
-		shadow = r.Config.Shadow || plan.Mode != "primary"
 	}
 	judgment.Shadow = shadow
 	top, positive := detection.TopFinding(result.Findings)
@@ -234,12 +252,18 @@ func (r *Runner) detectionJudgment(result detection.SessionResult, job Job, aler
 }
 
 // syncSemanticFailure converts a bounded synchronous analyzer failure into an
-// explicit judgment. It never runs a second model call: the event is recorded
-// as a coverage gap and the asynchronous deep pass still analyzes the session.
+// explicit failed judgment. It never runs a second model call: the event is
+// recorded as a coverage gap and the asynchronous deep pass still analyzes the
+// session. When the organization selected failure_mode=closed, the RPC layer
+// turns this failed judgment into an enforceable deny.
 func (r *Runner) syncSemanticFailure(alert runtime.Alert, eventID, policyVersion string, shadow bool, rollout detection.RolloutDecision, err error) Judgment {
 	now := r.now()
 	code := "sync_semantic_failed"
 	switch {
+	case errors.Is(err, modelprovider.ErrContextOverflow):
+		// Local budget prechecks and upstream "context too long" responses are
+		// the same failure class, distinct from a generic model failure.
+		code = "context_overflow"
 	case errors.Is(err, context.DeadlineExceeded):
 		code = "sync_semantic_timeout"
 	case errors.Is(err, context.Canceled):
@@ -294,7 +318,9 @@ func (r *Runner) syncSemanticFailure(alert runtime.Alert, eventID, policyVersion
 
 // EvaluateSemantic runs the fast semantic pass for the synchronous gRPC path.
 // It uses the request's bounded event window, never waits for a database
-// snapshot, and falls back to the legacy path on any analyzer failure.
+// snapshot, and returns an explicit failed judgment on analyzer errors: the
+// legacy event-window path is not re-run, so the caller always sees one model
+// conclusion (or one recorded failure) per request.
 func (r *Runner) EvaluateSemantic(ctx context.Context, alert runtime.Alert, events []runtime.StoredEvent, eventID, policyVersion string, shadow bool) (Judgment, bool) {
 	if !r.Config.SemanticDetectionEnabled || len(events) == 0 {
 		return Judgment{}, false
@@ -307,7 +333,8 @@ func (r *Runner) EvaluateSemantic(ctx context.Context, alert runtime.Alert, even
 		AgentProduct: alert.Scope.AgentProduct,
 		EndpointID:   alert.Scope.EndpointID,
 	}, nativeSessionID)
-	plan := r.PlanForProduct(alert.Scope.AgentProduct)
+	policy := r.EffectivePolicyForProduct(alert.Scope.AgentProduct)
+	plan := policy.Plan()
 	profileID := strings.TrimSpace(r.Config.SyncProfileID)
 	if profileID == "" {
 		profileID = r.Config.ProfileID
@@ -324,6 +351,13 @@ func (r *Runner) EvaluateSemantic(ctx context.Context, alert runtime.Alert, even
 		Plan: plan, Logger: r.Logger, Now: r.Now,
 	}
 	sessionID := strings.TrimSpace(alert.Scope.RuntimeSessionID)
+	// Build the job before the call so the success and failure paths share one
+	// channel shadow derivation. Passing the raw request flag into the failure
+	// path ignored a shadow detection plan, which let failure_mode=closed turn a
+	// staged rollout into an enforceable deny.
+	job := Job{OrganizationID: alert.OrganizationID, AlertID: alert.ID, EventID: eventID,
+		SessionID: sessionID, TriggerKind: TriggerPolicyDecision, PolicyVersion: policyVersion, Shadow: shadow}
+	channelShadow := semanticShadowForChannel(true, r.Config, job, plan)
 	// Findings, graph and state stay on the synchronous path so family
 	// detection, quality metrics and campaigns do not miss inline judgments.
 	// Persist only into the resolved internal session id.
@@ -334,12 +368,10 @@ func (r *Runner) EvaluateSemantic(ctx context.Context, alert runtime.Alert, even
 		if r.Logger != nil {
 			r.Logger.Warn("同步语义检测失败，不再回退 legacy", "event_id", eventID, "error", err)
 		}
-		return r.syncSemanticFailure(alert, eventID, policyVersion, shadow, rollout, err), true
+		return r.syncSemanticFailure(alert, eventID, policyVersion, channelShadow, rollout, err), true
 	}
 	result.PersistenceSkipped = persistenceSkipped
-	job := Job{OrganizationID: alert.OrganizationID, AlertID: alert.ID, EventID: eventID,
-		SessionID: sessionID, TriggerKind: TriggerPolicyDecision, PolicyVersion: policyVersion, Shadow: shadow}
-	judgment := r.detectionJudgment(result, job, alert, plan, rollout)
+	judgment := r.detectionJudgment(result, job, alert, plan, rollout, channelShadow)
 	if !result.Analyzed {
 		judgment.Status = StatusSkipped
 		judgment.Verdict = VerdictUndetermined
