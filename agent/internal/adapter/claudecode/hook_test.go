@@ -196,6 +196,23 @@ func TestNormalizeSessionStartIncludesSource(t *testing.T) {
 	}
 }
 
+// TestNormalizeDirectoryAddedFields 固定 DirectoryAdded 的 directory/source：
+// 该事件由 SDK register_repo_root control_request 触发，directory 不能在归一化
+// 时被丢弃（此前只在 InstructionsLoaded/FileChanged 上采集）。
+func TestNormalizeDirectoryAddedFields(t *testing.T) {
+	var event HookEvent
+	if err := json.Unmarshal([]byte(`{"hook_event_name":"DirectoryAdded","session_id":"s1","directory":"/repo/added","source":"register_repo_root"}`), &event); err != nil {
+		t.Fatal(err)
+	}
+	fields := normalize(event).Fields
+	if fields["directory"] != "/repo/added" {
+		t.Fatalf("Fields[directory] = %#v，期望 /repo/added", fields["directory"])
+	}
+	if fields["source"] != "register_repo_root" {
+		t.Fatalf("Fields[source] = %#v，期望 register_repo_root", fields["source"])
+	}
+}
+
 func TestNormalizeIncludesDurationMS(t *testing.T) {
 	var event HookEvent
 	if err := json.Unmarshal([]byte(`{"hook_event_name":"PostToolUse","session_id":"s1","duration_ms":1234}`), &event); err != nil {
@@ -823,4 +840,40 @@ func spoolWithoutDLPSamples(t *testing.T, path string) string {
 		out = append(out, string(trimmed))
 	}
 	return strings.Join(out, "\n")
+}
+
+// TestNormalizeElicitationFields 固定 Elicitation / ElicitationResult /
+// Notification 的实际字段名：Claude Code 在 elicitation 事件里使用
+// mcp_server_name 字符串（MCP 工具事件才用 mcp_server 对象）。
+func TestNormalizeElicitationFields(t *testing.T) {
+	var event HookEvent
+	input := `{"hook_event_name":"Elicitation","session_id":"s1","prompt_id":"p1",
+		"mcp_server_name":"fake","message":"Please provide username","mode":"form",
+		"requested_schema":{"type":"object","properties":{"username":{"type":"string"}}}}`
+	if err := json.Unmarshal([]byte(input), &event); err != nil {
+		t.Fatal(err)
+	}
+	fields := normalize(event).Fields
+	if fields["mcp_server_name"] != "fake" || fields["mode"] != "form" || fields["message"] != "Please provide username" {
+		t.Fatalf("Elicitation 字段 = %v", fields)
+	}
+	if _, ok := fields["requested_schema"].(map[string]any); !ok {
+		t.Fatalf("requested_schema 应为对象，实际 %T", fields["requested_schema"])
+	}
+
+	var result HookEvent
+	if err := json.Unmarshal([]byte(`{"hook_event_name":"ElicitationResult","session_id":"s1","mcp_server_name":"fake","mode":"form","action":"cancel"}`), &result); err != nil {
+		t.Fatal(err)
+	}
+	if got := normalize(result).Fields; got["action"] != "cancel" || got["mcp_server_name"] != "fake" {
+		t.Fatalf("ElicitationResult 字段 = %v", got)
+	}
+
+	var notification HookEvent
+	if err := json.Unmarshal([]byte(`{"hook_event_name":"Notification","session_id":"s1","notification_type":"elicitation_response","message":"x"}`), &notification); err != nil {
+		t.Fatal(err)
+	}
+	if got := normalize(notification).Fields; got["notification_type"] != "elicitation_response" {
+		t.Fatalf("Notification 字段 = %v", got)
+	}
 }

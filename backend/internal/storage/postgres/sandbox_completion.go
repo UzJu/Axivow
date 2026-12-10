@@ -45,35 +45,7 @@ func (s *Store) FinishSandboxTask(ctx context.Context, task assessment.SandboxTa
 		return finishCancelledSandboxTaskTx(ctx, tx, task, "run_not_pending")
 	}
 
-	coverage, err := json.Marshal(obs.Coverage)
-	if err != nil {
-		return err
-	}
-	evidence, err := json.Marshal(obs.Evidence)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `
-INSERT INTO sandbox_runs
-  (organization_id, assessment_run_id, content_hash, policy_revision, attempt, state, activation,
-   scenario_id, scenario_revision, harness_product, harness_version, image_digest,
-   model_profile, model, termination_reason, coverage, evidence, evidence_hash,
-   duration_ms, model_requests, input_tokens, output_tokens)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
-ON CONFLICT (assessment_run_id, policy_revision, attempt) DO UPDATE SET
-  state=EXCLUDED.state, activation=EXCLUDED.activation, scenario_id=EXCLUDED.scenario_id,
-  scenario_revision=EXCLUDED.scenario_revision, harness_product=EXCLUDED.harness_product,
-  harness_version=EXCLUDED.harness_version, image_digest=EXCLUDED.image_digest,
-  model_profile=EXCLUDED.model_profile, model=EXCLUDED.model,
-  termination_reason=EXCLUDED.termination_reason, coverage=EXCLUDED.coverage,
-  evidence=EXCLUDED.evidence, evidence_hash=EXCLUDED.evidence_hash,
-  duration_ms=EXCLUDED.duration_ms, model_requests=EXCLUDED.model_requests,
-  input_tokens=EXCLUDED.input_tokens, output_tokens=EXCLUDED.output_tokens, created_at=now()`,
-		task.OrganizationID, task.AssessmentRunID, task.ContentHash, task.PolicyRevision, task.Attempt,
-		obs.State, obs.Activation, obs.ScenarioID, obs.ScenarioRevision, obs.HarnessProduct,
-		obs.HarnessVersion, obs.ImageDigest, obs.ModelProfile, obs.Model, obs.TerminationReason,
-		coverage, evidence, obs.EvidenceHash, obs.DurationMS,
-		obs.Usage.Requests, obs.Usage.InputTokens, obs.Usage.OutputTokens); err != nil {
+	if err := upsertSandboxObservation(ctx, tx, task, obs); err != nil {
 		return err
 	}
 
@@ -308,8 +280,11 @@ func (s *Store) GetSandboxEvidence(ctx context.Context, orgID, runID string, att
 SELECT assessment_run_id, attempt, content_hash, policy_revision, state, activation,
        scenario_id, scenario_revision, harness_product, harness_version, image_digest,
        model_profile, model, termination_reason, duration_ms, coverage, evidence,
-       evidence_hash, model_requests, input_tokens, output_tokens, created_at
-FROM sandbox_runs WHERE organization_id=$1 AND assessment_run_id=$2`
+       evidence_hash, model_requests, input_tokens, output_tokens, created_at, exit_code, log_summary,
+       ARRAY(SELECT prev.attempt FROM sandbox_runs prev
+             WHERE prev.organization_id=r.organization_id AND prev.assessment_run_id=r.assessment_run_id
+               AND prev.policy_revision=r.policy_revision ORDER BY prev.attempt DESC LIMIT 50)
+FROM sandbox_runs r WHERE organization_id=$1 AND assessment_run_id=$2`
 	args := []any{orgID, runID}
 	if attempt > 0 {
 		query += ` AND attempt=$3`
@@ -320,7 +295,8 @@ FROM sandbox_runs WHERE organization_id=$1 AND assessment_run_id=$2`
 		&item.RunID, &item.Attempt, &item.ContentHash, &item.PolicyRevision, &item.State, &item.Activation,
 		&item.ScenarioID, &item.ScenarioRevision, &item.HarnessProduct, &item.HarnessVersion, &item.ImageDigest,
 		&item.ModelProfile, &item.Model, &item.TerminationReason, &item.DurationMS, &coverage, &evidence,
-		&item.EvidenceHash, &item.ModelRequests, &item.InputTokens, &item.OutputTokens, &item.CreatedAt)
+		&item.EvidenceHash, &item.ModelRequests, &item.InputTokens, &item.OutputTokens, &item.CreatedAt,
+		&item.ExitCode, &item.LogSummary, &item.AvailableAttempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return item, assessment.ErrNotFound
 	}

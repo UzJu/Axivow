@@ -172,7 +172,7 @@ export default [
       {
         path: '/detection/sandbox/workers',
         name: 'sandboxWorkers',
-        access: 'canSandboxes',
+        access: 'canSandboxWorkers',
         component: './sandbox/workers',
       },
       {
@@ -207,6 +207,13 @@ export default [
         name: 'runtime',
         access: 'canPolicies',
         component: './protection/runtime',
+      },
+      {
+        path: '/protection/runtime/legacy',
+        name: 'runtimeLegacy',
+        hideInMenu: true,
+        access: 'canPolicies',
+        component: './protection/runtime/legacy',
       },
       {
         path: '/protection/model-access',

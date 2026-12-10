@@ -1,0 +1,137 @@
+name: AI client compatibility
+
+on:
+  workflow_dispatch:
+    inputs:
+      product:
+        description: Client to test
+        type: choice
+        options: [all, claude-code, codex, hermes, openclaw, kilocode, deepseek-harness, workbuddy, qoder, qoder-cn]
+        default: all
+      version:
+        description: Exact version or latest (leave latest when using a range)
+        default: latest
+      from_version:
+        description: First version in an inclusive range (optional)
+      to_version:
+        description: Last version in an inclusive range (optional)
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      products: ${{ steps.resolve.outputs.products }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Resolve the same exact versions for all runners
+        id: resolve
+        shell: bash
+        env:
+          MATRIX_PRODUCT: ${{ inputs.product }}
+          MATRIX_VERSION: ${{ inputs.version }}
+          MATRIX_FROM: ${{ inputs.from_version }}
+          MATRIX_TO: ${{ inputs.to_version }}
+        run: |
+          args=()
+          if [[ -n "$MATRIX_FROM" || -n "$MATRIX_TO" ]]; then
+            if [[ -n "$MATRIX_VERSION" && "$MATRIX_VERSION" != latest ]]; then
+              echo 'Choose an exact version or a range.' >&2
+              exit 2
+            fi
+            if [[ -n "$MATRIX_FROM" ]]; then args+=(--from "$MATRIX_FROM"); fi
+            if [[ -n "$MATRIX_TO" ]]; then args+=(--to "$MATRIX_TO"); fi
+          elif [[ -n "$MATRIX_VERSION" && "$MATRIX_VERSION" != latest ]]; then
+            args+=(--version "$MATRIX_VERSION")
+          fi
+          products=("$MATRIX_PRODUCT")
+          if [[ "$MATRIX_PRODUCT" == all ]]; then
+            if (( ${#args[@]} > 0 )); then
+              echo 'Choose a single product when testing an exact version or a range.' >&2
+              exit 2
+            fi
+            products=(claude-code codex hermes openclaw kilocode deepseek-harness workbuddy qoder qoder-cn)
+          fi
+          mkdir -p client-versions
+          for product in "${products[@]}"; do
+            python scripts/agent-version-matrix.py --product "$product" --list "${args[@]}" > "client-versions/$product.txt"
+          done
+          python -c 'import json,sys; print("products=" + json.dumps(sys.argv[1:]))' "${products[@]}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-versions
+          path: client-versions
+
+  test:
+    needs: resolve
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+        product: ${{ fromJSON(needs.resolve.outputs.products) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Prepare Hermes installer
+        if: matrix.product == 'hermes'
+        run: python -m pip install uv
+      - uses: actions/download-artifact@v4
+        with:
+          name: client-versions
+          path: client-versions
+      - name: Run real client compatibility cases
+        shell: bash
+        env:
+          MATRIX_PRODUCT: ${{ matrix.product }}
+        run: python scripts/agent-version-matrix.py --product "$MATRIX_PRODUCT" --versions-file "client-versions/$MATRIX_PRODUCT.txt" --output out/agent-version-matrix
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.product }}-${{ matrix.os }}
+          path: out/agent-version-matrix
+
+
+  adapter-fixtures:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check every registered Hook envelope
+        run: go test ./agent/internal/integration -run '^TestRegisteredHookEnvelopes$'
+      - name: Replay adapter fixtures
+        run: python scripts/adapter-fixture-matrix.py --output out/adapter-fixtures.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: adapter-fixtures-${{ matrix.os }}
+          path: out/adapter-fixtures.json

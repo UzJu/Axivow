@@ -1004,8 +1004,6 @@ export function register(on, options) {
     on('classic.CwdChanged', async ($, e, next) => { send($, 'classic.CwdChanged', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.CwdChanged', $, e, next));
     on('classic.DirectoryAdded', async ($, e, next) => { send($, 'classic.DirectoryAdded', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.DirectoryAdded', $, e, next));
     on('classic.FileChanged', async ($, e, next) => { send($, 'classic.FileChanged', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.FileChanged', $, e, next));
-    on('classic.WorktreeCreate', async ($, e, next) => { send($, 'classic.WorktreeCreate', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.WorktreeCreate', $, e, next));
-    on('classic.WorktreeRemove', async ($, e, next) => { send($, 'classic.WorktreeRemove', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.WorktreeRemove', $, e, next));
     on('classic.PreCompact', async ($, e, next) => { send($, 'classic.PreCompact', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.PreCompact', $, e, next));
     on('classic.PostCompact', async ($, e, next) => { send($, 'classic.PostCompact', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.PostCompact', $, e, next));
     on('classic.PreModelSwitch', async ($, e, next) => { send($, 'classic.PreModelSwitch', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.PreModelSwitch', $, e, next));

@@ -1,0 +1,13 @@
+[
+  {"product":"claude-code","event":"PreToolUse","file":"claude-code.pre-tool-use.json","session":"hxvm-20261105-claude-001"},
+  {"product":"codex","event":"PreToolUse","file":"codex.pre-tool-use.json","session":"hxvm-20261105-codex-001"},
+  {"product":"cursor","event":"preToolUse","file":"cursor.pre-tool-use.json","session":"hxvm-20261105-cursor-001"},
+  {"product":"qoder","event":"PreToolUse","file":"qoder.pre-tool-use.json","session":"hxvm-20261105-qoder-001"},
+  {"product":"qoder-cn","event":"PreToolUse","file":"qoder-cn.pre-tool-use.json","session":"hxvm-20261105-qoder-cn-001"},
+  {"product":"workbuddy","event":"PreToolUse","file":"workbuddy.pre-tool-use.json","session":"hxvm-20261105-workbuddy-001"},
+  {"product":"hermes","event":"pre_tool_call","file":"hermes.pre-tool-call.json","session":"hxvm-20261105-hermes-001"},
+  {"product":"kilocode","event":"tool.execute.before","file":"kilocode.tool-execute-before.json","session":"hxvm-20261105-kilo-001"},
+  {"product":"cline","event":"PreToolUse","file":"cline.pre-tool-use.json","session":"hxvm-20261105-cline-001"},
+  {"product":"openclaw","event":"before_tool_call","file":"openclaw.before-tool-call.json","session":"hxvm-20261105-openclaw-001"},
+  {"product":"deepseek-harness","event":"tools/pre-execute","file":"deepseek-harness.tools-pre-execute.json","session":"hxvm-20261105-dsh-001"}
+]

@@ -300,9 +300,9 @@ func (c Config) validateAssessmentAuto() error {
 		minAssessmentSandboxMaxAttempts, maxAssessmentSandboxMaxAttempts); err != nil {
 		return err
 	}
-	if sandbox.Enabled {
-		if err := c.Sandbox.Validate(); err != nil {
-			return fmt.Errorf("assessment_auto.sandbox.enabled=true 时 sandbox 配置无效: %w", err)
+	if sandbox.Enabled || c.Sandbox.SkillRunnerSocket != "" {
+		if err := c.Sandbox.ValidateSkill(); err != nil {
+			return fmt.Errorf("Skill sandbox 配置无效: %w", err)
 		}
 	}
 	if !evalRevisionPattern.MatchString(c.Sandbox.EvalRevision) {

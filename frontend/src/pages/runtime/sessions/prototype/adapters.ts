@@ -9,7 +9,6 @@ import {
 import { selectProfiles } from '@/components/SessionTrace/profiles';
 import type { RuntimeJudgment } from '@/services/axivow/judgments';
 import type {
-  Capability,
   ConversationItem,
   ConversationPage,
   RuntimeEndpoint,
@@ -512,27 +511,37 @@ export function highestSeverity(
   }, undefined);
 }
 
-function capabilityFor(
-  capabilities: Capability[] | undefined,
-  event: string,
-): Capability | undefined {
-  if (!capabilities?.length) return undefined;
-  return capabilities.find(
-    (capability) =>
-      capability.capability === `hook:${event}` ||
-      capability.capability.endsWith(`:${event}`),
+/**
+ * 只覆盖本次会话实际使用的接入面：有观测事件的 Profile、实际开启区间的
+ * Profile，或与会话 surface 一致的 Profile。其他接入面的事件（例如 Hook
+ * 会话里的 Mods 事件）不属于该会话的采集范围，不能计为未上报。
+ * 无法判断接入面时保留全部 Profile，避免隐藏潜在缺口。
+ */
+export function activeProfiles(
+  trace: SessionTrace,
+  profiles: ReturnType<typeof selectProfiles>,
+): ReturnType<typeof selectProfiles> {
+  if (profiles.length <= 1) return profiles;
+  const observed = new Set(
+    trace.events.map((event) => event.native_event_name),
   );
+  const surface = trace.session?.surface;
+  const active = profiles.filter(
+    (profile) =>
+      profile.events.some((event) => observed.has(event.name)) ||
+      (trace.interval_profile_id &&
+        profile.profile_id === trace.interval_profile_id) ||
+      (surface && profile.hook_surface === surface),
+  );
+  return active.length ? active : profiles;
 }
 
 /**
- * 覆盖来自 Profile 声明 × 端点能力 × 实际观测。没有 Profile 时显式给出
- * 一条未上报记录，不能把“无法生成覆盖矩阵”展示成全部通过。
+ * 覆盖来自 Profile 声明 × 实际观测：收到事件即已上报，未收到即未上报。
+ * 没有 Profile 时显式给出未上报记录，不能把“无法生成覆盖矩阵”展示成全部通过。
  */
-export function buildCoverage(
-  trace: SessionTrace,
-  capabilities?: Capability[],
-): CoverageRow[] {
-  const profiles = selectProfiles(trace);
+export function buildCoverage(trace: SessionTrace): CoverageRow[] {
+  const profiles = activeProfiles(trace, selectProfiles(trace));
   if (!profiles.length) {
     return [
       {
@@ -560,26 +569,19 @@ export function buildCoverage(
   return profiles.flatMap((profile) =>
     profile.events.map((event) => {
       const hit = observed.get(event.name);
-      const capability = capabilityFor(capabilities, event.name);
-      const state: CollectionState = hit?.count
-        ? 'reported'
-        : capability?.state === 'supported'
-          ? 'observed-zero'
-          : capability?.state === 'unsupported'
-            ? 'unsupported'
-            : 'not-reported';
+      const state: CollectionState = hit?.count ? 'reported' : 'not-reported';
       return {
         key: `${profile.profile_id}:${event.name}`,
         source: event.name,
         state,
         lastReportAt: hit?.last,
         rawCount: hit?.count ?? 0,
-        note:
-          capability?.reason ??
-          getIntl().formatMessage({
-            id: 'pages.runtime.sessions.adapters.capabilityNotReported',
-            defaultMessage: '端点未上报该事件能力',
-          }),
+        note: hit?.count
+          ? undefined
+          : getIntl().formatMessage({
+              id: 'pages.runtime.sessions.adapters.capabilityNotReported',
+              defaultMessage: '当前会话未收到该事件。',
+            }),
       };
     }),
   );

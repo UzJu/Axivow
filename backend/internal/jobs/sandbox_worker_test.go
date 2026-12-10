@@ -74,7 +74,7 @@ func (s *fakeSandboxStore) ClaimSandboxTask(context.Context) (assessment.Sandbox
 	return s.task, s.claimErr
 }
 
-func (s *fakeSandboxStore) ReleaseSandboxTask(ctx context.Context, _ assessment.SandboxTask, failures int, availableAt time.Time, reason string) error {
+func (s *fakeSandboxStore) ReleaseSandboxTask(ctx context.Context, _ assessment.SandboxTask, failures int, availableAt time.Time, reason string, _ *sandbox.Observation) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

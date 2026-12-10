@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 )
 
 // Ingestion statements are chunked so a single PostgreSQL statement stays well
@@ -31,6 +33,11 @@ func eventKey(installationID, eventID string) string {
 // the per-event ON CONFLICT DO NOTHING semantics.
 func insertRuntimeEventsBatch(ctx context.Context, tx pgx.Tx, orgID string, events []runtime.Event) (map[string]struct{}, error) {
 	inserted := make(map[string]struct{}, len(events))
+	// Clock skew or a malicious producer can send an observed_at far in the
+	// future. The session row is clamped, but the event row feeds the
+	// incremental detection cursor, so it must use the same clamp or the cursor
+	// jumps ahead and every later pass degrades to a full-window analysis.
+	now := time.Now()
 	for start := 0; start < len(events); start += eventInsertChunkSize {
 		end := start + eventInsertChunkSize
 		if end > len(events) {
@@ -49,7 +56,7 @@ func insertRuntimeEventsBatch(ctx context.Context, tx pgx.Tx, orgID string, even
 			args = append(args, orgID, e.InstallationID, e.EndpointID, e.EventID, e.Sequence,
 				e.AgentProduct, e.ProductVersion, e.AdapterVersion, e.Surface, e.NativeEventName,
 				e.NativeSchemaVersion, e.NativeAgentID, e.NativeToolID, e.SessionRunID,
-				e.FieldCoverage, e.NormalizedJSON, e.NativePayload, e.ObservedAt,
+				e.FieldCoverage, e.NormalizedJSON, e.NativePayload, clampObservedAt(e.ObservedAt, now),
 				nullableID(e.AssetID), nullableID(e.AssetVersionID), e.AssetLinkSource)
 		}
 		query := `INSERT INTO runtime_events
@@ -125,34 +132,72 @@ func (e continuousJudgmentEntry) kind(fallback string) string {
 	return fallback
 }
 
-// insertContinuousJudgmentJobsBatch enqueues deferred session-event judgments.
-// The unique (organization_id, event_id, trigger_kind, policy_version) index is
-// still enforced, so re-ingesting the same event stays idempotent.
-func insertContinuousJudgmentJobsBatch(ctx context.Context, tx pgx.Tx, orgID string, entries []continuousJudgmentEntry, triggerKind string) error {
-	// Per-turn merge: one pending continuous job per session is enough because
-	// the analyzer reads the whole bounded session. Superseding older pending
-	// jobs cuts model calls during tool bursts without losing the latest event.
+// judgmentTriggerRank orders pending-job triggers. A deep session_end job
+// covers the whole session, so it supersedes a continuous job for the same
+// session rather than being collapsed into it.
+func judgmentTriggerRank(kind string) int {
+	if kind == string(judgment.TriggerSessionEnd) {
+		return 2
+	}
+	return 1
+}
+
+// mergeJudgmentEntries keeps one entry per session: the highest-priority trigger
+// in arrival order. allSessions lists every merged session (continuous jobs to
+// supersede); deepSessions lists the sessions whose pending deep job is also
+// superseded by the new one.
+func mergeJudgmentEntries(entries []continuousJudgmentEntry, triggerKind string) (merged []continuousJudgmentEntry, allSessions, deepSessions []string) {
 	latest := make(map[string]continuousJudgmentEntry, len(entries))
+	rank := make(map[string]int, len(entries))
 	order := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if _, ok := latest[entry.SessionID]; !ok {
 			order = append(order, entry.SessionID)
 		}
-		latest[entry.SessionID] = entry
-	}
-	entries = entries[:0]
-	for _, sessionID := range order {
-		entries = append(entries, latest[sessionID])
-	}
-	if len(entries) > 0 {
-		sessions := make([]string, 0, len(entries))
-		for _, entry := range entries {
-			sessions = append(sessions, entry.SessionID)
+		if r := judgmentTriggerRank(entry.kind(triggerKind)); r >= rank[entry.SessionID] {
+			latest[entry.SessionID] = entry
+			rank[entry.SessionID] = r
 		}
+	}
+	merged = make([]continuousJudgmentEntry, 0, len(order))
+	for _, sessionID := range order {
+		entry := latest[sessionID]
+		merged = append(merged, entry)
+		allSessions = append(allSessions, entry.SessionID)
+		if judgmentTriggerRank(entry.kind(triggerKind)) > 1 {
+			deepSessions = append(deepSessions, entry.SessionID)
+		}
+	}
+	return merged, allSessions, deepSessions
+}
+
+// insertContinuousJudgmentJobsBatch enqueues deferred session-event judgments.
+// The unique (organization_id, event_id, trigger_kind, policy_version) index is
+// still enforced, so re-ingesting the same event stays idempotent.
+func insertContinuousJudgmentJobsBatch(ctx context.Context, tx pgx.Tx, orgID string, entries []continuousJudgmentEntry, triggerKind string) error {
+	// Per-turn merge: one pending job per session is enough because the analyzer
+	// reads the whole bounded session. Superseding older pending jobs cuts model
+	// calls during tool bursts without losing the latest event. When a session
+	// has both a continuous and a deep session_end entry, the deep one wins.
+	entries, allSessions, deepSessions := mergeJudgmentEntries(entries, triggerKind)
+	// Delete only the pending jobs the new entry actually supersedes. A
+	// continuous event must never delete a queued deep session_end job; a new
+	// deep job replaces both kinds for its session.
+	if len(allSessions) > 0 {
 		if _, err := tx.Exec(ctx, `
 DELETE FROM runtime_judgment_jobs
 WHERE organization_id = $1 AND alert_id IS NULL AND status = 'pending'
-  AND session_id::text = ANY($2)`, orgID, sessions); err != nil {
+  AND trigger_kind = $2 AND session_id::text = ANY($3)`,
+			orgID, string(judgment.TriggerSessionEvent), allSessions); err != nil {
+			return err
+		}
+	}
+	if len(deepSessions) > 0 {
+		if _, err := tx.Exec(ctx, `
+DELETE FROM runtime_judgment_jobs
+WHERE organization_id = $1 AND alert_id IS NULL AND status = 'pending'
+  AND trigger_kind = $2 AND session_id::text = ANY($3)`,
+			orgID, string(judgment.TriggerSessionEnd), deepSessions); err != nil {
 			return err
 		}
 	}
@@ -167,7 +212,10 @@ WHERE organization_id = $1 AND alert_id IS NULL AND status = 'pending'
 		values := make([]string, 0, len(chunk))
 		for i, entry := range chunk {
 			base := i*3 + 2
-			values = append(values, fmt.Sprintf("($1,NULL,$%d,$%d,$%d,'',true)", base, base+1, base+2))
+			// shadow stays false: the processing runner derives it from the
+			// current async shadow switch and detection plan, so a switch change
+			// between enqueue and processing is honored instead of frozen here.
+			values = append(values, fmt.Sprintf("($1,NULL,$%d,$%d,$%d,'',false)", base, base+1, base+2))
 			args = append(args, entry.EventID, entry.SessionID, entry.kind(triggerKind))
 		}
 		query := `INSERT INTO runtime_judgment_jobs

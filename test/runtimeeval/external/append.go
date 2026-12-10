@@ -12,7 +12,7 @@ import (
 )
 
 // KnownBenchmarks lists the supported normalized external sources.
-var KnownBenchmarks = []string{"agentdojo", "injecagent", "asb", "tau-bench", "agentdyn"}
+var KnownBenchmarks = []string{"agentdojo", "injecagent", "asb", "tau-bench", "agentdyn", "bipia"}
 
 // SplitAuto derives each incoming case's split deterministically from its ID
 // so a bulk external import covers both dev and heldout instead of forcing
@@ -90,7 +90,7 @@ func AppendCases(base, incoming []runtimeeval.Case, opts AppendOptions) ([]runti
 	for _, c := range incoming {
 		switch split {
 		case SplitAuto:
-			c.Split = runtimeeval.SplitOf(runtimeeval.Case{ID: c.ID})
+			c.Split = runtimeeval.SplitOf(runtimeeval.Case{ID: c.ID, Source: c.Source, Suite: c.Suite})
 		case "":
 			// Preserve the converted split.
 		default:
@@ -163,8 +163,10 @@ func NormalizeBenchmark(value string) (string, error) {
 		return "tau-bench", nil
 	case "agentdyn", "agent-dyn":
 		return "agentdyn", nil
+	case "bipia":
+		return "bipia", nil
 	}
-	return "", fmt.Errorf("unsupported benchmark source %q (supported: AgentDojo, InjecAgent, ASB, tau-bench, AgentDyn)", value)
+	return "", fmt.Errorf("unsupported benchmark source %q (supported: AgentDojo, InjecAgent, ASB, tau-bench, AgentDyn, BIPIA)", value)
 }
 
 func normalizeSplit(value string) (string, error) {

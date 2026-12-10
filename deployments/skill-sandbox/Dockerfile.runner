@@ -1,0 +1,17 @@
+FROM golang:1.26.11 AS build
+ARG GOPROXY_VALUE=https://goproxy.cn|https://mirrors.aliyun.com/goproxy/|https://proxy.golang.org|direct
+ENV GOPROXY=${GOPROXY_VALUE}
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY agent/ ./agent/
+COPY backend/ ./backend/
+COPY api/ ./api/
+# Assessment imports tree-sitter CGO bindings. Link the binary statically for the Alpine runtime.
+RUN CGO_ENABLED=1 go build -tags netgo,osusergo -ldflags '-linkmode external -extldflags -static' \
+    -trimpath -o /out/axivow-skill-sandbox ./backend/cmd/axivow-skill-sandbox
+
+FROM docker:27.5.1-cli
+RUN apk add --no-cache curl
+COPY --from=build /out/axivow-skill-sandbox /usr/local/bin/axivow-skill-sandbox
+ENTRYPOINT ["/usr/local/bin/axivow-skill-sandbox"]

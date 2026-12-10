@@ -78,9 +78,11 @@ func (*Hermes) Install(opts InstallOptions) error {
 		if configPath == "" {
 			configPath = hermes.ConfigPath(opts.Home)
 		}
+		version, _ := hermes.LocalVersion(opts.Home)
 		if err := hermes.InstallHooks(configPath, opts.ExePath, opts.AxivowConfigPath, hermes.HookOptions{
 			TimeoutSeconds: opts.Hooks.TimeoutSeconds,
 			FailClosed:     opts.Hooks.FailClosed,
+			ProductVersion: version,
 		}); err != nil {
 			return err
 		}

@@ -63,7 +63,29 @@ func TestFetchContextWindowFromCatalog(t *testing.T) {
 		provider: Provider{Protocol: "openai_compatible", BaseURL: server.URL, Secret: "test-secret"},
 		client:   server.Client(),
 	}
-	if got := fetchContextWindow(pc, pc.client); got != 1048576 {
+	if got := fetchMetaForTest(pc); got != 1048576 {
 		t.Fatalf("discovered context window=%d, want 1048576", got)
+	}
+}
+
+func fetchMetaForTest(pc *profileClient) int {
+	window, _ := fetchModelMeta(pc, pc.client)
+	return window
+}
+
+func TestInputLimitParsedSeparatelyFromWindow(t *testing.T) {
+	entry := map[string]any{"context_window": float64(1048576), "max_input_tokens": float64(8192)}
+	if got := contextWindowFromEntry(entry); got != 1048576 {
+		t.Fatalf("window=%d, want 1048576", got)
+	}
+	if got := inputLimitFromEntry(entry); got != 8192 {
+		t.Fatalf("input limit=%d, want 8192", got)
+	}
+	onlyInput := map[string]any{"max_input_tokens": float64(4096)}
+	if got := contextWindowFromEntry(onlyInput); got != 0 {
+		t.Fatalf("max_input_tokens must not be treated as the total window, got %d", got)
+	}
+	if got := inputLimitFromEntry(onlyInput); got != 4096 {
+		t.Fatalf("input limit=%d, want 4096", got)
 	}
 }

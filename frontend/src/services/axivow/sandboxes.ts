@@ -71,6 +71,7 @@ export type SandboxNetworkEvent = {
 
 export type SandboxWorker = {
   id: string;
+  kind?: 'skill_runner';
   node_name: string;
   address: string;
   state: string;
@@ -121,9 +122,12 @@ export const getSandbox = (id: string) =>
   sandboxRequest<Sandbox>(`/api/v1/sandboxes/${encodeURIComponent(id)}`);
 
 export const getRuntimeOptions = () =>
-  sandboxRequest<{ runtimes: SandboxRuntime[]; default: SandboxRuntime }>(
-    '/api/v1/sandboxes/runtime-options',
-  );
+  sandboxRequest<{
+    runtimes: SandboxRuntime[];
+    default: SandboxRuntime;
+    manager_configured?: boolean;
+    skill_runner_configured?: boolean;
+  }>('/api/v1/sandboxes/runtime-options');
 
 export async function createSandbox(body: {
   type: 'session' | 'persistent';

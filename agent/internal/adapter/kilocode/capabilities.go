@@ -109,6 +109,10 @@ func runtimeCapability(version string, installed bool, stateDir string) adapter.
 // 证据结论：插件被加载，但 provider 未认证、未完成 deny 对照。
 const kiloPendingReviewReason = "pending_review：VM Kilo 7.8.18 已加载插件（spool plugin.loaded/chat.message），但 provider 未认证/超时，未完成工具调用 deny 对照"
 
+// kiloDenyVerifiedReason 是 2026-12-08 Linux VM 的真实客户端对照结论：
+// 本地假模型驱动 write 工具，受保护路径写入被拒绝且目标文件不存在。
+const kiloDenyVerifiedReason = "deny_verified：2026-12-08 Linux VM Kilo 7.8.40 真实客户端 sentinel deny 对照通过（write 被拒绝，目标文件未写入）"
+
 // hookGate maps the detected version to hook availability. Unknown and
 // unsupported versions never advertise actions for plugin API events.
 func hookGate(version string) (adapter.CapabilityState, string) {
@@ -126,9 +130,15 @@ func eventCapability(name, version, reason string, actions ...string) adapter.Ca
 	state, gateReason := hookGate(version)
 	capability := adapter.Capability{Name: name, State: state, ProductVersion: version}
 	if state == adapter.CapabilitySupported {
-		// 版本满足只说明插件 API 存在；真实客户端矩阵没有完成 deny 对照，
-		// 事件能力最多 pending_review。Actions 保留预期控制点供展示，但状态
+		// DenyVerifiedVersion 的 tool.execute.before 完成了真实客户端 sentinel
+		// deny 对照；其他版本与其他事件最多 pending_review，Actions 仅供展示，
 		// 不允许进入 canary/执行。
+		if name == "hook:tool.execute.before" && version == DenyVerifiedVersion {
+			capability.State = adapter.CapabilitySupported
+			capability.Actions = actions
+			capability.Reason = reason + "；" + kiloDenyVerifiedReason
+			return capability
+		}
 		capability.State = adapter.CapabilityPendingReview
 		capability.Actions = actions
 		capability.Reason = reason + "；" + kiloPendingReviewReason

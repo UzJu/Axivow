@@ -128,6 +128,15 @@ func TestPublishedPolicyBundle(t *testing.T) {
 	orgID := "00000000-0000-4000-8000-000000000001"
 	bootstrapOrg(ctx, t, store, orgID, "org-a", "admin")
 
+	// 模拟迁移前已存在、从未保存运行时研判设置的组织：异步与影子关闭。
+	// 新组织默认异步开启，但本用例验证旧组织的发布契约。
+	legacy := judgment.DefaultSettings()
+	legacy.AsyncEnabled = false
+	legacy.ShadowEnabled = false
+	if _, err := store.SaveJudgmentSettings(ctx, orgID, legacy); err != nil {
+		t.Fatalf("SaveJudgmentSettings(legacy): %v", err)
+	}
+
 	// 两个分类都未发布：ok=false。
 	if _, _, ok, err := store.PublishedPolicyBundle(ctx, orgID); err != nil || ok {
 		t.Fatalf("未发布时 bundle = ok %v, err %v，期望 ok=false", ok, err)

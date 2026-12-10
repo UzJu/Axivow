@@ -40,7 +40,7 @@ spec:
         在 Mods 与 Settings Hook 两条入口重复采集。
   eventCoverage:
     subscribed: 107
-    classicFallback: 33
+    classicFallback: 31
     planned: 3
   # 默认注册的官方 Mods 事件与 Mods API 方法事件（observe-only）。
   subscribedEvents:
@@ -177,8 +177,6 @@ spec:
     - classic.CwdChanged
     - classic.DirectoryAdded
     - classic.FileChanged
-    - classic.WorktreeCreate
-    - classic.WorktreeRemove
     - classic.PreCompact
     - classic.PostCompact
     - classic.PreModelSwitch

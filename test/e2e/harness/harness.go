@@ -14,9 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -47,80 +45,63 @@ func RepoRoot(t *testing.T) string {
 	}
 }
 
-// BuildAgent 在 root 下构建 axivow-agent 到调用方测试的临时目录。
+// BuildAgent 复用矩阵构建的 Agent，或将 axivow-agent 构建到测试临时目录。
 // 返回的路径可直接用作 Hook 命令中的可执行文件。
-func BuildAgent(t *testing.T, root string) string {
+func BuildAgent(t *testing.T) string {
 	t.Helper()
+	if path := os.Getenv("AXIVOW_TEST_AGENT_BIN"); path != "" {
+		if !filepath.IsAbs(path) {
+			t.Fatalf("AXIVOW_TEST_AGENT_BIN 必须为绝对路径: %q", path)
+		}
+		return path
+	}
 	bin := filepath.Join(t.TempDir(), "axivow-agent")
 	if runtime.GOOS == "windows" {
 		bin += ".exe"
 	}
-	stdout, stderr, err := RunCmd(t, root, os.Environ(), "", "go", "build", "-o", bin, "./agent/cmd/axivow-agent")
+	stdout, stderr, err := RunCmd(t, RepoRoot(t), os.Environ(), "", "go", "build", "-o", bin, "./agent/cmd/axivow-agent")
 	if err != nil {
 		t.Fatalf("构建 axivow-agent 失败: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
 	}
 	return bin
 }
 
-// claudeVersionPattern 匹配 `claude --version` 输出中的语义版本，
-// 例如 "2.1.314 (Claude Code)"。
-var claudeVersionPattern = regexp.MustCompile(`(\d+)\.(\d+)\.(\d+)`)
+// ClaudeCommand is a native Claude binary or the Node entry point used by
+// historical npm releases.
+type ClaudeCommand struct {
+	Path string
+	Args []string
+}
 
-// RequireClaude 校验真实 Claude Code 可用且版本不低于门槛，返回其绝对路径。
-//
-// 缺失或版本过低时使用 t.Skipf 跳过，原因中明确写“矩阵层必须把该 skip 视为
-// 失败”，避免把环境缺失误报成通过。Windows 上 Hook 命令依赖 sh/tee 管道，
-// 当前未适配，同样跳过并注明。
-func RequireClaude(t *testing.T, minMajor, minMinor, minPatch int) string {
+// RequireClaude only runs the exact executable selected by the VM matrix.
+// A developer running go test never implicitly launches a client from PATH.
+func RequireClaude(t *testing.T) ClaudeCommand {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows 上 Claude Code Hook 命令使用 sh/tee 管道且路径语义未适配；矩阵层必须把该 skip 视为失败")
+	path := os.Getenv("AXIVOW_TEST_CLAUDE_BIN")
+	if path == "" {
+		t.Skip("请通过专用 VM 版本矩阵指定 Claude Code 的可执行文件和版本")
 	}
-	path, err := exec.LookPath("claude")
-	if err != nil {
-		t.Skip("PATH 中未找到 claude（L3 端到端需要真实 Claude Code）；矩阵层必须把该 skip 视为失败")
+	want := os.Getenv("AXIVOW_TEST_CLAUDE_VERSION")
+	if !filepath.IsAbs(path) || want == "" {
+		t.Fatal("版本矩阵需要 Claude Code 的绝对路径和预期版本")
 	}
-	stdout, stderr, err := RunCmd(t, "", os.Environ(), "", path, "--version")
-	if err != nil {
-		t.Skipf("执行 claude --version 失败: %v（stdout=%q stderr=%q）；矩阵层必须把该 skip 视为失败", err, stdout, stderr)
-	}
-	got, ok := parseClaudeVersion(stdout + "\n" + stderr)
-	if !ok {
-		t.Skipf("无法从 claude --version 输出解析语义版本（stdout=%q stderr=%q）；矩阵层必须把该 skip 视为失败", stdout, stderr)
-	}
-	want := [3]int{minMajor, minMinor, minPatch}
-	if !versionAtLeast(got, want) {
-		t.Skipf("Claude Code 版本 %d.%d.%d 低于门槛 %d.%d.%d；矩阵层必须把该 skip 视为失败",
-			got[0], got[1], got[2], want[0], want[1], want[2])
-	}
-	return path
-}
-
-// parseClaudeVersion 从版本输出中提取第一个 x.y.z。
-func parseClaudeVersion(output string) ([3]int, bool) {
-	m := claudeVersionPattern.FindStringSubmatch(output)
-	if m == nil {
-		return [3]int{}, false
-	}
-	var v [3]int
-	for i := 0; i < 3; i++ {
-		n, err := strconv.Atoi(m[i+1])
+	command := ClaudeCommand{Path: path}
+	switch filepath.Ext(path) {
+	case ".js", ".mjs", ".cjs":
+		node, err := exec.LookPath("node")
 		if err != nil {
-			return [3]int{}, false
+			t.Fatal(err)
 		}
-		v[i] = n
+		command = ClaudeCommand{Path: node, Args: []string{path}}
 	}
-	return v, true
-}
-
-// versionAtLeast 报告 got 是否不低于 want。
-func versionAtLeast(got, want [3]int) bool {
-	for i := 0; i < 3; i++ {
-		if got[i] != want[i] {
-			return got[i] > want[i]
-		}
+	home := t.TempDir()
+	args := append(append([]string{}, command.Args...), "--version")
+	stdout, stderr, err := RunCmd(t, home, IsolatedEnv(t, home, home), "", command.Path, args...)
+	fields := strings.Fields(stdout)
+	if err != nil || len(fields) == 0 || fields[0] != want {
+		t.Fatalf("预期 Claude Code %s，实际 stdout=%q stderr=%q err=%v", want, stdout, stderr, err)
 	}
-	return true
+	return command
 }
 
 // keptEnvNames 是隔离环境里保留的自有变量。其余变量一律丢弃：
@@ -154,19 +135,27 @@ var keptEnvNames = map[string]bool{
 func IsolatedEnv(t *testing.T, home, cfgDir string) []string {
 	t.Helper()
 	overrides := map[string]string{
-		"HOME":              home,
-		"USERPROFILE":       home,
-		"CLAUDE_CONFIG_DIR": cfgDir,
-		"DISABLE_UPDATES":   "1",
+		"HOME":                home,
+		"USERPROFILE":         home,
+		"CLAUDE_CONFIG_DIR":   cfgDir,
+		"DISABLE_UPDATES":     "1",
+		"DISABLE_AUTOUPDATER": "1",
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
 		"ANTHROPIC_API_KEY":                        "sk-ant-api03-dummy",
 		"ANTHROPIC_BASE_URL":                       "http://127.0.0.1:1",
+	}
+	if runtime.GOOS == "windows" {
+		overrides["APPDATA"] = filepath.Join(home, "AppData", "Roaming")
+		overrides["LOCALAPPDATA"] = filepath.Join(home, "AppData", "Local")
 	}
 	out := make([]string, 0, len(os.Environ())+len(overrides))
 	for _, item := range os.Environ() {
 		key, _, ok := strings.Cut(item, "=")
 		if !ok {
 			continue
+		}
+		if runtime.GOOS == "windows" {
+			key = strings.ToUpper(key)
 		}
 		if _, replaced := overrides[key]; replaced {
 			continue
@@ -207,6 +196,7 @@ func RunCmd(t *testing.T, dir string, env []string, stdin, name string, args ...
 	ctx, cancel := context.WithTimeout(context.Background(), cmdTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.Stdin = strings.NewReader(stdin)

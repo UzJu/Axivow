@@ -1,8 +1,8 @@
 // Package claudecode 的 Settings 安装器。
 //
 // 所有权识别基于命令中的稳定 marker，不依赖可执行文件路径：Unix 使用
-// `AXIVOW_MANAGED_HOOK=1`，Windows 使用 `--managed-by axivow`（纯参数命令，
-// 兼容 Git Bash / PowerShell / cmd.exe）。版本槽位切换或配置路径变化时，
+// `AXIVOW_MANAGED_HOOK=1`，Windows 使用 `--managed-by axivow`。
+// 版本槽位切换或配置路径变化时，
 // 安装器会原地更新已有 Hook，卸载器仍能识别并删除，不会产生重复 Hook。
 // 写入前备份，临时文件 + rename 原子替换，并以锁文件串行化与用户/其他插件
 // 的并发修改。
@@ -36,7 +36,7 @@ var managedEvents = []string{
 	"Notification", "SubagentStart", "SubagentStop", "TaskCreated",
 	"TaskCompleted", "Stop", "StopFailure", "TeammateIdle",
 	"ConfigChange", "CwdChanged", "DirectoryAdded", "FileChanged",
-	"WorktreeCreate", "WorktreeRemove", "PreCompact", "PostCompact",
+	"PreCompact", "PostCompact",
 	"PreModelSwitch", "PostModelSwitch", "SessionEnd",
 	"Elicitation", "ElicitationResult",
 }
@@ -86,7 +86,7 @@ var gitBashPaths = []string{
 }
 
 func gitBashInstalled() bool {
-	for _, path := range gitBashPaths {
+	for _, path := range append([]string{os.Getenv("CLAUDE_CODE_GIT_BASH_PATH")}, gitBashPaths...) {
 		if info, err := os.Stat(path); err == nil && !info.IsDir() {
 			return true
 		}
@@ -107,16 +107,16 @@ func isAxivowHookCommand(command string) bool {
 
 // Install merges Axivow hooks into the settings file. It fails with
 // *HooksDisabledError when hooks are disabled by settings or managed policy.
-func Install(settingsPath, exePath, configPath string) error {
+func Install(settingsPath, exePath, configPath, version string) error {
 	if err := ensureHooksAllowed(settingsPath); err != nil {
 		return err
 	}
-	return manageHooks(settingsPath, exePath, configPath, true)
+	return manageHooks(settingsPath, exePath, configPath, version, true)
 }
 
 // Uninstall removes only Axivow-owned hooks and the backups it created.
 func Uninstall(settingsPath, exePath, configPath string) error {
-	if err := manageHooks(settingsPath, exePath, configPath, false); err != nil {
+	if err := manageHooks(settingsPath, exePath, configPath, "", false); err != nil {
 		return err
 	}
 	installfile.RemoveOwnedBackups(settingsPath)
@@ -203,20 +203,14 @@ func installedHookEvents(settingsPath string) map[string]bool {
 	if err != nil {
 		return installed
 	}
-	var root struct {
-		Hooks map[string][]struct {
-			Hooks []struct {
-				Command string `json:"command"`
-			} `json:"hooks"`
-		} `json:"hooks"`
-	}
-	if json.Unmarshal(data, &root) != nil {
+	root, err := parseSettingsHooks(data)
+	if err != nil {
 		return installed
 	}
-	for event, groups := range root.Hooks {
+	for event, groups := range root {
 		for _, group := range groups {
 			for _, handler := range group.Hooks {
-				if isAxivowCommand(handler.Command) {
+				if handler.owned() || isAxivowCommand(handler.Command) {
 					installed[event] = true
 				}
 			}
@@ -229,47 +223,38 @@ func installedHookEvents(settingsPath string) map[string]bool {
 // hook command, or holds a stale command/path after an upgrade or config move.
 // It is read-only and returns true on any parse or read error so callers fall
 // back to the idempotent Install instead of assuming the integration is intact.
-func HooksNeedInstall(settingsPath, exePath, configPath string) bool {
+func HooksNeedInstall(settingsPath, exePath, configPath, version string) bool {
 	data, err := os.ReadFile(settingsPath)
 	if err != nil {
 		return true
 	}
-	var root struct {
-		Hooks map[string][]struct {
-			Matcher string `json:"matcher"`
-			Hooks   []struct {
-				Command string `json:"command"`
-			} `json:"hooks"`
-		} `json:"hooks"`
-	}
-	if json.Unmarshal(data, &root) != nil {
+	hooks, err := parseSettingsHooks(data)
+	if err != nil {
 		return true
 	}
-	for _, event := range managedEvents {
-		want := hookCommand(exePath, configPath, event)
-		found := false
-		for _, group := range root.Hooks[event] {
-			if event == "FileChanged" && group.Matcher != fileChangedMatcher {
-				continue
-			}
+	for _, event := range settingsEvents() {
+		want := desiredSettingsHook(exePath, configPath, event, version, runtime.GOOS)
+		wantInstalled := settingsEventSupported(event, version)
+		count := 0
+		for _, group := range hooks[event] {
 			for _, handler := range group.Hooks {
-				if handler.Command == want {
-					found = true
-					break
+				if !handler.owned() {
+					continue
+				}
+				count++
+				if !wantInstalled || !handler.matches(want) || !settingsMatcherMatches(event, group.Matcher) {
+					return true
 				}
 			}
-			if found {
-				break
-			}
 		}
-		if !found {
+		if wantInstalled && count != 1 {
 			return true
 		}
 	}
 	return false
 }
 
-func manageHooks(path, exePath, configPath string, install bool) error {
+func manageHooks(path, exePath, configPath, version string, install bool) error {
 	return installfile.Update(path, func(data []byte) ([]byte, error) {
 		if data == nil {
 			if !install {
@@ -292,9 +277,9 @@ func manageHooks(path, exePath, configPath string, install bool) error {
 		}
 
 		changed := false
-		for _, event := range managedEvents {
-			cmd := hookCommand(exePath, configPath, event)
-			groups, eventChanged, err := reconcileEvent(hooks[event], cmd, event, install)
+		for _, event := range settingsEvents() {
+			want := desiredSettingsHook(exePath, configPath, event, version, runtime.GOOS)
+			groups, eventChanged, err := reconcileEvent(hooks[event], want, event, install && settingsEventSupported(event, version))
 			if err != nil {
 				return nil, err
 			}
@@ -326,181 +311,6 @@ func manageHooks(path, exePath, configPath string, install bool) error {
 		}
 		return append(result, '\n'), nil
 	})
-}
-
-// reconcileEvent makes the event's managed hooks match exactly one command:
-// existing Axivow handlers are updated in place (upgrade/config change),
-// duplicates are removed, and uninstall drops them entirely. Other handlers
-// and groups are preserved untouched.
-func reconcileEvent(groups []json.RawMessage, want string, event string, install bool) ([]json.RawMessage, bool, error) {
-	if event == "FileChanged" {
-		// FileChanged needs a literal filename matcher; rebuilding the group
-		// avoids leaving an old no-matcher handler that would never fire.
-		return reconcileMatchedEvent(groups, want, fileChangedMatcher, install)
-	}
-	out := make([]json.RawMessage, 0, len(groups))
-	changed := false
-	found := false
-
-	for _, groupRaw := range groups {
-		var group map[string]json.RawMessage
-		if err := json.Unmarshal(groupRaw, &group); err != nil {
-			return nil, false, err
-		}
-		var handlers []json.RawMessage
-		if raw, ok := group["hooks"]; ok {
-			if err := json.Unmarshal(raw, &handlers); err != nil {
-				return nil, false, err
-			}
-		}
-		kept := make([]json.RawMessage, 0, len(handlers))
-		for _, h := range handlers {
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(h, &fields); err != nil {
-				return nil, false, err
-			}
-			var current string
-			_ = json.Unmarshal(fields["command"], &current)
-			if !isAxivowHookCommand(current) {
-				kept = append(kept, h)
-				continue
-			}
-			if !install {
-				changed = true
-				continue
-			}
-			if !found {
-				found = true
-				if current != want {
-					fields["command"] = mustJSON(want)
-					updated, err := json.Marshal(fields)
-					if err != nil {
-						return nil, false, err
-					}
-					kept = append(kept, updated)
-					changed = true
-				} else {
-					kept = append(kept, h)
-				}
-				continue
-			}
-			changed = true // 删除重复的 Axivow 处理器
-		}
-		if len(kept) == 0 {
-			changed = true
-			continue
-		}
-		b, err := json.Marshal(kept)
-		if err != nil {
-			return nil, false, err
-		}
-		group["hooks"] = b
-		groupRaw, err = json.Marshal(group)
-		if err != nil {
-			return nil, false, err
-		}
-		out = append(out, groupRaw)
-	}
-
-	if install && !found {
-		newGroup := map[string]any{"hooks": []map[string]string{{"type": "command", "command": want}}}
-		if event == "PreToolUse" || event == "PostToolUse" {
-			newGroup["matcher"] = "*"
-		}
-		b, err := json.Marshal(newGroup)
-		if err != nil {
-			return nil, false, err
-		}
-		out = append(out, b)
-		changed = true
-	}
-	return out, changed, nil
-}
-
-// reconcileMatchedEvent rebuilds a single Axivow group with the required
-// literal matcher while preserving every non-Axivow handler and group. It
-// reuses an already-correct group so repeat installs stay idempotent.
-func reconcileMatchedEvent(groups []json.RawMessage, want, matcher string, install bool) ([]json.RawMessage, bool, error) {
-	out := make([]json.RawMessage, 0, len(groups)+1)
-	changed := false
-	reused := false
-	for _, groupRaw := range groups {
-		var group map[string]json.RawMessage
-		if err := json.Unmarshal(groupRaw, &group); err != nil {
-			return nil, false, err
-		}
-		var handlers []json.RawMessage
-		if raw, ok := group["hooks"]; ok {
-			if err := json.Unmarshal(raw, &handlers); err != nil {
-				return nil, false, err
-			}
-		}
-		if install && !reused && len(handlers) == 1 {
-			var groupMatcher string
-			if raw, ok := group["matcher"]; ok {
-				_ = json.Unmarshal(raw, &groupMatcher)
-			}
-			var fields map[string]json.RawMessage
-			var current string
-			if groupMatcher == matcher && json.Unmarshal(handlers[0], &fields) == nil {
-				_ = json.Unmarshal(fields["command"], &current)
-			}
-			if current == want && isAxivowHookCommand(current) {
-				out = append(out, groupRaw)
-				reused = true
-				continue
-			}
-		}
-
-		kept := make([]json.RawMessage, 0, len(handlers))
-		removed := false
-		for _, h := range handlers {
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(h, &fields); err != nil {
-				return nil, false, err
-			}
-			var current string
-			_ = json.Unmarshal(fields["command"], &current)
-			if isAxivowHookCommand(current) {
-				removed = true
-				continue
-			}
-			kept = append(kept, h)
-		}
-		if removed {
-			changed = true
-		}
-		if len(kept) == 0 {
-			continue
-		}
-		if len(kept) == len(handlers) {
-			out = append(out, groupRaw)
-			continue
-		}
-		b, err := json.Marshal(kept)
-		if err != nil {
-			return nil, false, err
-		}
-		group["hooks"] = b
-		groupRaw, err = json.Marshal(group)
-		if err != nil {
-			return nil, false, err
-		}
-		out = append(out, groupRaw)
-	}
-
-	if install && !reused {
-		b, err := json.Marshal(map[string]any{
-			"matcher": matcher,
-			"hooks":   []map[string]string{{"type": "command", "command": want}},
-		})
-		if err != nil {
-			return nil, false, err
-		}
-		out = append(out, b)
-		changed = true
-	}
-	return out, changed, nil
 }
 
 func mustJSON(v any) json.RawMessage {

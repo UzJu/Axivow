@@ -25,5 +25,6 @@ export default function access(initialState?: {
     canAudit: has('audit:read'),
     canGateway: has('gateway:read'),
     canSandboxes: has('sandboxes:read'),
+    canSandboxWorkers: has('sandbox_workers:read'),
   };
 }

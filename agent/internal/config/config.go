@@ -295,6 +295,10 @@ type KilocodeIntegrationConfig struct {
 	// ObserveThrottleMS throttles observe events. nil selects the 1000 ms
 	// default; an explicit 0 disables throttling. Range 0..60000 ms.
 	ObserveThrottleMS *int `yaml:"observe_throttle_ms"`
+	// FailClosed denies at the verified synchronous control point when the
+	// helper is unavailable or the input was truncated. Plugin load failure or
+	// removal still fails open and cannot be covered by this switch.
+	FailClosed bool `yaml:"fail_closed"`
 }
 
 // IsEnabled reports whether Kilo integration installation is enabled; the

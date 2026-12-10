@@ -539,12 +539,14 @@ func TestE2ECapabilityStates(t *testing.T) {
 	brokenCaps := e2eCapabilities(t, brokenHome, true)
 	e2eWantCapability(t, brokenCaps, "hook:install", adapter.CapabilityUnsupported, "无法读取")
 
-	// 版本升级（0.21.0）：首期 11 个事件继续按增量兼容支持，新增事件不订阅。
-	// observe 能力集合与写死的 11 个事件逐一比对，而不是用能力列表自证。
+	// 0.21.0 可以安装旧版 shell Hook。扩展事件要到 0.22.5 才安装。
 	upgradeHome := e2eStubHermesHome(t, "0.21.0")
 	upgradeCaps := e2eCapabilities(t, upgradeHome, true)
 	e2eWantCapability(t, upgradeCaps, "hook:install", adapter.CapabilitySupported, ">= 0.20.5")
-	e2eAssertObserveNames(t, upgradeCaps)
+	for _, event := range e2eManagedEventNames {
+		e2eWantCapability(t, upgradeCaps, "hook:observe:"+event, adapter.CapabilityUnsupported, "尚未安装")
+	}
+	e2eWantCapability(t, upgradeCaps, "hook:observe:pre_api_request", adapter.CapabilityUnsupported, "0.22.5")
 
 	e2eAssertAllReasons(t, caps)
 	e2eAssertNoSecret(t, "能力上报", string(e2eMarshal(t, caps)))
@@ -1216,8 +1218,8 @@ func e2eAssertHooksEventKeys(t *testing.T, hooks map[string]any, userKeys ...str
 func e2eAssertObserveNames(t *testing.T, caps map[string]adapter.Capability) {
 	t.Helper()
 	got := make([]string, 0, len(e2eManagedEventNames))
-	for name := range caps {
-		if event, ok := strings.CutPrefix(name, "hook:observe:"); ok {
+	for name, capability := range caps {
+		if event, ok := strings.CutPrefix(name, "hook:observe:"); ok && capability.State == adapter.CapabilitySupported {
 			got = append(got, event)
 		}
 	}

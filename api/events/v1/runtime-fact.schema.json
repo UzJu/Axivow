@@ -19,7 +19,7 @@
     "coverage"
   ],
   "properties": {
-    "schema_version": { "const": "runtime-fact-2" },
+    "schema_version": { "const": "runtime-fact-3" },
     "fact_id": { "type": "string", "minLength": 1, "maxLength": 128 },
     "session_id": { "type": "string", "minLength": 1, "maxLength": 128 },
     "kind": {
@@ -48,7 +48,7 @@
       "properties": {
         "paths": { "type": "array", "maxItems": 32, "items": { "type": "string", "maxLength": 1024 } },
         "content_digest": { "type": "string", "maxLength": 128 },
-        "excerpt": { "type": "string", "maxLength": 2000 },
+        "excerpt": { "type": "string", "maxLength": 4096 },
         "sensitive": { "type": "string", "enum": ["unknown", "none", "credential", "personal", "secret"] }
       }
     },
@@ -74,6 +74,12 @@
     },
     "observed_at": { "type": "string", "format": "date-time" },
     "raw_event_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "parent_event_id": { "type": "string", "maxLength": 128 },
+    "chunk_index": { "type": "integer", "minimum": 0, "maximum": 7 },
+    "chunk_count": { "type": "integer", "minimum": 1, "maximum": 8 },
+    "text_start": { "type": "integer", "minimum": 0 },
+    "text_end": { "type": "integer", "minimum": 1 },
+    "field_path": { "type": "string", "maxLength": 128 },
     "coverage": {
       "type": "object",
       "additionalProperties": false,

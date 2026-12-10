@@ -41,11 +41,11 @@ func synchronousEvents(t *testing.T, product string) []string {
 }
 
 func TestCodexCatalogRegistersOfficialEvents(t *testing.T) {
-	// Codex 官方只有 12 个 hook 事件（docs/architecture/codex-adapter-hooks.md §2）。
+	// Codex 0.164.0 的官方 Hook 目录。
 	official := []string{
 		"Interrupt", "PermissionRequest", "PostCompact", "PostToolUse",
 		"PreCompact", "PreToolUse", "SessionEnd", "SessionStart", "Stop",
-		"SubagentStart", "SubagentStop", "UserPromptSubmit",
+		"SubagentStart", "SubagentStop", "UserPromptSubmit", "PreModelRequest", "PostModelRequest",
 	}
 	registered := registeredEvents(t, "codex")
 	if len(registered) != len(official) {
@@ -64,11 +64,10 @@ func TestCodexCatalogRegistersOfficialEvents(t *testing.T) {
 		}
 	}
 
-	// 不存在的旧事件名与 experimental 事件都不得进入目录。
+	// 不存在的旧事件名不得进入目录。
 	for _, legacy := range []string{
 		"TurnStart", "TurnEnd", "ToolCall", "ToolResult",
 		"PostToolUseFailure", "Notification", "ConfigChange", "FileChanged",
-		"PreModelRequest", "PostModelRequest",
 	} {
 		if seen[legacy] {
 			t.Errorf("Codex 事件目录不应包含 %s", legacy)
@@ -97,7 +96,7 @@ func TestCodexSynchronousEvents(t *testing.T) {
 func TestClaudeCodeSynchronousEvents(t *testing.T) {
 	// M1 契约把 PermissionRequest、ConfigChange、PostToolBatch 纳入同步阻断；
 	// 只阻断，不改写。PostToolUse 等观察事件不是同步控制点。
-	want := []string{"ConfigChange", "PermissionRequest", "PostToolBatch", "PreToolUse", "UserPromptSubmit"}
+	want := []string{"ConfigChange", "PermissionRequest", "PostToolBatch", "PreSkillShellCommand", "PreToolUse", "UserPromptSubmit"}
 	got := synchronousEvents(t, "claude-code")
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Claude Code 同步控制点应为 %v，得到 %v", want, got)
@@ -227,12 +226,58 @@ func TestKiloCatalogRegistersEvents(t *testing.T) {
 }
 
 func TestHermesCatalogRegistersShellHookEvents(t *testing.T) {
-	// Hermes 只注册 shell hook 可见的 11 个事件。
+	// Hermes 0.22.5 shell Hook 注册目录。
 	want := []string{
-		"on_session_end", "on_session_finalize", "on_session_reset",
-		"on_session_start", "post_llm_call", "post_tool_call",
-		"pre_llm_call", "pre_tool_call", "pre_verify",
-		"subagent_start", "subagent_stop",
+		"agent_loop_stopped",
+		"api_request_error",
+		"gateway_platform_event",
+		"kanban_task_blocked",
+		"kanban_task_claimed",
+		"kanban_task_completed",
+		"on_human_input_request",
+		"on_human_input_resolved",
+		"on_interim_message",
+		"on_kanban_dispatch_tick",
+		"on_kanban_task_updated",
+		"on_kanban_worker_exited",
+		"on_kanban_worker_spawned",
+		"on_kanban_worker_stale_claim",
+		"on_room_member_activity",
+		"on_session_delete",
+		"on_session_end",
+		"on_session_finalize",
+		"on_session_open",
+		"on_session_prompt",
+		"on_session_prompt_settled",
+		"on_session_reset",
+		"on_session_start",
+		"on_skill_lifecycle",
+		"on_stream_delta",
+		"on_stream_end",
+		"on_stream_start",
+		"on_tool_start",
+		"post_api_request",
+		"post_approval_response",
+		"post_auxiliary_call",
+		"post_compaction",
+		"post_curator_run",
+		"post_gateway_admission",
+		"post_llm_call",
+		"post_tool_call",
+		"pre_api_request",
+		"pre_approval_request",
+		"pre_auxiliary_call",
+		"pre_command",
+		"pre_gateway_dispatch",
+		"pre_llm_call",
+		"pre_tool_call",
+		"pre_transcription",
+		"pre_verify",
+		"subagent_start",
+		"subagent_stop",
+		"transform_llm_output",
+		"transform_terminal_output",
+		"transform_tool_result",
 	}
 	registered := registeredEvents(t, "hermes")
 	if len(registered) != len(want) {
@@ -248,13 +293,7 @@ func TestHermesCatalogRegistersShellHookEvents(t *testing.T) {
 			t.Errorf("Hermes 事件 %s 应可被策略引用", name)
 		}
 	}
-	// API/transform/stream/gateway/approval/kanban 事件不可见。
-	for _, excluded := range []string{
-		"pre_api_request", "post_api_request", "api_request_error",
-		"transform_tool_result", "transform_llm_output",
-		"on_stream_start", "on_stream_delta", "on_stream_end",
-		"gateway_request", "approval_request", "kanban_update",
-	} {
+	for _, excluded := range []string{"transform_api_error_classification", "gateway_request", "approval_request", "kanban_update"} {
 		if knownEventForAnyProduct(excluded) {
 			t.Errorf("Hermes 事件目录不应包含 %s", excluded)
 		}

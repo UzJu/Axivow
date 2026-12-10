@@ -82,6 +82,7 @@ export default {
   'menu.protection': '安全防护',
   'menu.protection.sensitiveData': '敏感信息防护',
   'menu.protection.runtime': '运行时策略',
+  'menu.protection.runtimeLegacy': '运行时策略（旧版）',
   'menu.protection.modelAccess': '模型访问控制',
   'menu.gateway': 'AI Gateway',
   'menu.gateway.apps': '应用与接入',

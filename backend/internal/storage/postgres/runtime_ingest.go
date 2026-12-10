@@ -47,18 +47,15 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 	}
 	defer tx.Rollback(ctx)
 
-	// Async adjudication is an organization-level switch. Read it once per
-	// batch so a disabled organization enqueues no continuous judgment jobs.
-	judgmentEnabled, err := judgmentAsyncEnabled(ctx, tx, orgID)
-	if err != nil {
-		return 0, err
-	}
-	// Organization settings are read once per batch so memory, summary and
-	// content policy changes take effect without restarting API or Worker.
+	// Organization settings are read once per batch so memory, summary,
+	// content policy and the case-pipeline switch take effect without
+	// restarting API or Worker. Async adjudication is the first customer
+	// switch for both the legacy continuous jobs and the case pipeline.
 	settings, err := s.judgmentSettingsTx(ctx, tx, orgID)
 	if err != nil {
 		return 0, err
 	}
+	judgmentEnabled := settings.AsyncEnabled
 	memoryEnabled := settings.SessionMemory.Enabled
 	// Summaries contain excerpts; metadata_only must not enqueue a model call
 	// that would receive content or produce an empty index.
@@ -137,7 +134,9 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 		if e.NativeSessionID != "" {
 			continue
 		}
-		s.recordDecision(ctx, tx, orgID, nil, e)
+		if err := s.recordDecision(ctx, tx, orgID, nil, e); err != nil {
+			return 0, err
+		}
 		if err := s.recordIngestDerivations(ctx, tx, orgID, e, "", judgmentEnabled); err != nil {
 			return 0, err
 		}
@@ -189,7 +188,9 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 			} else if err := applyLegacyLifecycle(ctx, tx, sessionID, e); err != nil {
 				return 0, err
 			}
-			s.recordDecision(ctx, tx, orgID, &sessionID, e)
+			if err := s.recordDecision(ctx, tx, orgID, &sessionID, e); err != nil {
+				return 0, err
+			}
 			if err := s.recordIngestDerivationsCollect(ctx, tx, orgID, e, sessionID, judgmentEnabled, &continuousJobs); err != nil {
 				return 0, err
 			}

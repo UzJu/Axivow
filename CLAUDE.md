@@ -11,7 +11,7 @@ Axivow is a unified AI security platform designed to protect agents, skills, MCP
 - **威胁检测（Threat Detection）**：发现 Prompt Injection、数据泄露和不安全交互。
 - **AI 安全网关（AI Security Gateway）**：治理可接入网关的模型请求与响应。
 - **审计与治理（Audit & Governance）**：记录事件、策略决策和交互过程，支持从开发到部署的治理。
-- **通用 Sandbox Runtime（执行能力）**：Sandbox 是平台级通用执行能力，不得只面向 Skill 检测定制；Skill 评估只是首个消费者，Agent Session、用户工作区与后续工具复用同一 Manager/Worker 契约。核心对象、协议和配置不得依赖 Skill、AssessmentRun、findings、canary 等产品字段；这些字段留在各自 adapter 与消费者证据中。
+- **沙箱执行**。单机 Skill 评估复用评估队列，由独立 Runner 执行一次性容器。通用 Sandbox Runtime 服务 Agent Session、用户工作区及其他消费者。通用对象、协议和配置保持领域独立，Skill、AssessmentRun、findings 和 canary 等字段由评估接口与消费者证据承载。
 
 Axivow 面向通用 AI Agent 安全，不是 Claude Code 专用产品。首批交付适配 Claude Code；后续可扩展 Hermes、OpenClaw 等 Agent。资产、会话、事件、策略、DLP、审计和 Backend API 必须保持 Agent 无关；产品专属发现逻辑、Hook/插件接入、事件字段和能力差异封装在各自 adapter 中。任何 Claude Code 专属事件或 Mods 细节不得成为通用领域对象的必填条件。
 
@@ -121,6 +121,7 @@ Axivow/
 - Go 基线为 Go 1.26.11，根目录 `go.mod` 用 `go 1.26.0` 声明语言版本并以 `toolchain go1.26.11` 锁定工具链。Go 工具链下限为 macOS 12+、Windows 10/Server 2016+、Linux amd64 kernel 3.2+；这不是全功能 Probe 的产品支持承诺，平台采集/控制 API 需按 OS 单独验证。
 - 优先使用 Go 标准库；新增依赖前检查维护状态、许可证、Go 版本和 macOS/Windows/Linux 支持矩阵，并记录用途。现有依赖包括 YAML/TOML 解析、PostgreSQL 驱动（pgx/v5）、迁移（goose）、tree-sitter 系列、gRPC/Protobuf 与 `golang.org/x/*` 等，详见根 `go.mod`；增加其他依赖仍需说明具体用途和跨平台兼容性。
 - 包保持小而聚焦；错误包含必要上下文；避免全局可变状态、静默失败和隐式副作用。
+- 单个代码文件不得超过 500 行；超过时必须按职责拆分为多个文件（必要时拆包），拆分后保持职责单一、导出面最小、无重复逻辑。禁止通过压缩代码、合并行等格式手段规避限制。已有超限文件在被改动时应一并拆分。
 - Agent/Backend 单元测试与代码包同目录，OS 专属用例注明平台；跨进程流程放入 `test/integration/` 并使用合成数据。
 - Go 代码使用 `gofmt`；常规验证包括 `go test ./...`、`go vet ./...` 和目标构建。
 - 前端采用 React、TypeScript、Umi Max（`@umijs/max`）、antd 6、ProComponents 3 与 TanStack Query；包管理为 npm + 已提交的 `package-lock.json`，Node.js 基线为 ≥ 22。技术细节以 `frontend/CLAUDE.md` 为单一来源。
@@ -135,6 +136,23 @@ Axivow/
 - 测试失败或无法验证时如实报告，不得改用本地安装作为替代验证方式。
 - 纯单元测试（如 `go test ./...`、`go vet ./...`）和前端构建不在此限制内，可直接在开发机执行。
 - 虚拟机连接方式、安装路径和排查命令维护在 `CLAUDE.local.md`（不入库）；凭据不得写入可提交文件。
+
+### Agent Hook 兼容性测试标准
+
+1. **先锁版本和场景。** 每次运行记录 Axivow 构建摘要、客户端精确版本、发行来源、OS、架构、运行表面和用例清单。接入或修改 Hook 时至少覆盖该事件最低支持版本、相邻旧版本及当前稳定版。全历史审计先导出官方版本清单，再在各平台分批跑同一份清单。平台、版本、运行表面和用例证据分别记录。
+2. **在专用 VM 复现生产安装。** 每例使用独立临时 HOME、工作目录、配置、事件队列和隔离的后端或本地假模型。按精确版本下载并检查客户端实际 `--version`，用 `axivow-agent install` 生成真实 Hook 配置。回归安装、升级和卸载时检查自有条目幂等及用户条目保留。Worktree 行为只在 VM 内的独立临时 Git 仓库验证。
+3. **为每个 Hook 建立可复现的触发用例。** 以该发行版的原生事件目录和支持的运行表面为基准，登记会话启动与退出、用户输入、工具成功与失败、权限请求、压缩、子代理及产品特有场景。真实客户端用例验证原生触发、Axivow 队列中的事件名和关联标识。同步控制点做放行与拒绝对照，至少校验原生决策、目标事件 ID，以及临时文件或其他副作用有无发生。观察点只校验实际交付的事件和字段。
+4. **分别保留四层证据。** `real_client` 证明真实场景执行，`native_dispatch` 证明上游原生注册器能加载和派发指定事件，`integration_install` 证明实际安装、升级或卸载，`adapter_fixture` 证明载荷解析和队列输出。每个产品、版本、表面按 Hook 记录适用性、触发结果和验证层级。未触发、缺少认证、该表面不提供 Hook 和断言失败都保留各自原因。计划中应通过的用例若跳过或缺失，矩阵返回失败。发布说明仅声明对应层级已经验证的能力。
+5. **保存回归证据并使用同一入口。** 本地 VM 和 GitHub Actions 的 `AI client compatibility` 都运行 `scripts/agent-version-matrix.py`。版本报告包含用例状态与 `hook_evidence`，原始测试日志与 `summary.json` 一并保留。验证缺口时保留触发命令、脱敏后的事件摘要和失败原因。Hook 修复必须新增原场景的回归断言，并附修复后的精确版本日志。完整运行参数见 [`test/README.md`](test/README.md)。
+
+```bash
+# 在能够访问官方发行源的环境解析一次版本，三台专用 VM 共用这份文件。
+python3 scripts/agent-version-matrix.py --product claude-code --all --list > claude-versions.txt
+# 在每台专用 VM 中运行。长历史可改用 --from 和 --to 分批。
+python3 scripts/agent-version-matrix.py --product claude-code --versions-file claude-versions.txt --resume
+python3 scripts/agent-version-matrix.py --product all --resume
+python3 scripts/adapter-fixture-matrix.py
+```
 
 ## 全局配置与多人协作约束
 

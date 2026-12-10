@@ -61,6 +61,47 @@ func TestModelInputBudgetUnknownFallsBack(t *testing.T) {
 	}
 }
 
+func TestModelInputBudgetExplicitLoweredBySmallWindow(t *testing.T) {
+	runner := Runner{
+		Config: Config{MaxInputTokens: 8000},
+		Models: func() (Model, error) {
+			return profileModel{profile: modelprovider.Profile{ContextWindow: 16384, MaxOutputTokens: 4096}}, nil
+		},
+	}
+	want := 16384 - 4096 - systemPromptReserveTokens - contextSafetyMarginTokens
+	if got := runner.modelInputBudget(""); got != want {
+		t.Fatalf("input budget=%d, want %d lowered by the small window", got, want)
+	}
+}
+
+func TestModelInputBudgetClampsTinyWindowToFloor(t *testing.T) {
+	runner := Runner{
+		Config: Config{MaxInputTokens: 8000},
+		Models: func() (Model, error) {
+			return profileModel{profile: modelprovider.Profile{ContextWindow: 8192, MaxOutputTokens: 4096}}, nil
+		},
+	}
+	if got := runner.modelInputBudget(""); got != minAutoInputTokens {
+		t.Fatalf("input budget=%d, want floor %d", got, minAutoInputTokens)
+	}
+}
+
+func TestModelInputBudgetUsesEffectiveInputLimit(t *testing.T) {
+	runner := Runner{
+		Config: Config{MaxInputTokens: 0},
+		Models: func() (Model, error) {
+			return profileModel{profile: modelprovider.Profile{
+				ContextWindow:   1048576,
+				MaxOutputTokens: 16384,
+				MaxInputTokens:  6000,
+			}}, nil
+		},
+	}
+	if got := runner.modelInputBudget(""); got != 6000 {
+		t.Fatalf("input budget=%d, want profile input limit 6000", got)
+	}
+}
+
 func TestSessionTokenBudgetAutoUsesContextWindow(t *testing.T) {
 	runner := Runner{
 		Models: func() (Model, error) {

@@ -27,7 +27,8 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 	// The effective plan is a complete per-product snapshot when one is
 	// configured; otherwise it is the base plan. Its session token budget also
 	// bounds the per-product pass.
-	plan := r.PlanForProduct(alert.Scope.AgentProduct)
+	policy := r.EffectiveAsyncPolicyForProduct(alert.Scope.AgentProduct)
+	plan := policy.Plan()
 	var budgetRoute []string
 	decision := r.budgetDecision(ctx, job, plan)
 	if decision.Stop {
@@ -44,6 +45,10 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 		}
 	}
 	prior, events := r.incrementalContext(ctx, job, plan)
+	// windowReasons carries input-scope gaps owned by the caller (for example a
+	// recent-event window that came back exactly full). They only mark coverage;
+	// no event is ever synthesized.
+	var windowReasons []string
 	var carryPrior *detection.SemanticState
 	if prior == nil {
 		// A full pass still needs the persisted goals: the prompt usually left
@@ -51,7 +56,7 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 		// long session would report a false user_prompt coverage gap.
 		carryPrior = r.fullPassPriorState(ctx, job)
 		var loadErr error
-		events, loadErr = r.detectionEvents(ctx, job)
+		events, windowReasons, loadErr = r.detectionEvents(ctx, job)
 		if loadErr != nil {
 			return Judgment{}, loadErr
 		}
@@ -73,6 +78,7 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 			Logger: r.Logger,
 		},
 		Store: detectionStore, Plan: plan, Embedder: embedder, Logger: r.Logger, Now: r.Now,
+		WindowReasons: windowReasons,
 	}
 	var result detection.SessionResult
 	var err error
@@ -87,6 +93,10 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 		return Judgment{}, err
 	}
 	result.BudgetRoute = append(result.BudgetRoute, budgetRoute...)
+	// The asynchronous pipeline is governed by the customer-facing async shadow
+	// switch, never by the blocking shadow: turning blocking off must not make
+	// every async alert informational.
+	shadow := semanticShadowForChannel(false, r.Config, job, plan)
 	if !result.Analyzed && (result.SkippedByGate || result.SkippedBySampling) {
 		now := r.now()
 		reason := "risk_gate_skipped"
@@ -99,7 +109,7 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 			ControlPoint: alert.ControlPoint, PolicyVersion: job.PolicyVersion,
 			TriggerKind: job.TriggerKind, Status: StatusSkipped, Verdict: VerdictUndetermined,
 			Rationale: "检测计划跳过本次事件：" + reason, ErrorCode: reason,
-			Shadow:        job.Shadow || r.Config.Shadow || plan.Mode != "primary",
+			Shadow:        shadow,
 			PromptVersion: detection.PromptVersion, ContextVersion: detection.ContextVersion,
 			ModelProfile: analyzerConfig.ProfileID, CreatedAt: now, UpdatedAt: now,
 			ContextCoverage: coverageJSONFor(result, string(job.TriggerKind)),
@@ -107,27 +117,37 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 		ApplyRolloutDecision(&skipped, rollout)
 		return skipped, nil
 	}
-	return r.detectionJudgment(result, job, alert, plan, rollout), nil
+	return r.detectionJudgment(result, job, alert, plan, rollout, shadow), nil
 }
 
+// detectionEventWindow is the recent-event bound used instead of loading a
+// whole long session. A result that fills the window exactly may have older
+// events outside it, so the pass records window_truncated rather than claiming
+// complete coverage.
+const detectionEventWindow = 600
+
 // detectionEvents bounds fact extraction to a recent window when the store
-// supports it, while preserving the triggering event.
-func (r *Runner) detectionEvents(ctx context.Context, job Job) ([]runtime.StoredEvent, error) {
+// supports it, while preserving the triggering event. The returned reasons
+// describe caller-owned input gaps and never synthesize an event.
+func (r *Runner) detectionEvents(ctx context.Context, job Job) ([]runtime.StoredEvent, []string, error) {
 	if reader, ok := r.Store.(interface {
 		SessionEventsRecent(context.Context, string, string, int) ([]runtime.StoredEvent, error)
 	}); ok {
-		events, err := reader.SessionEventsRecent(ctx, job.OrganizationID, job.SessionID, 600)
+		events, err := reader.SessionEventsRecent(ctx, job.OrganizationID, job.SessionID, detectionEventWindow)
 		if err == nil {
 			for _, event := range events {
 				if event.EventID == job.EventID {
-					return events, nil
+					if len(events) >= detectionEventWindow {
+						return events, []string{"window_truncated"}, nil
+					}
+					return events, nil, nil
 				}
 			}
 		}
 	}
 	events, err := r.Store.SessionEvents(ctx, job.OrganizationID, job.SessionID)
 	if err != nil {
-		return nil, fmt.Errorf("读取会话事件: %w", err)
+		return nil, nil, fmt.Errorf("读取会话事件: %w", err)
 	}
-	return events, nil
+	return events, nil, nil
 }

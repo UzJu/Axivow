@@ -22,6 +22,11 @@ var (
 	ErrUnavailable     = errors.New("model_unavailable")
 	ErrInvalidOutput   = errors.New("model_invalid_output")
 	ErrOutputTruncated = errors.New("model_output_truncated")
+	// ErrContextOverflow marks a request rejected because its input exceeds the
+	// model's usable context, whether rejected locally before the call or by
+	// the upstream provider. Callers match it with errors.Is and keep the
+	// ErrUnavailable semantics for upstream status errors.
+	ErrContextOverflow = errors.New("model_context_overflow")
 )
 
 // upstreamStatusError 保留模型服务的 HTTP 状态码，用于区分限流、鉴权失败和
@@ -31,11 +36,20 @@ type upstreamStatusError struct {
 	status      int
 	detail      string
 	contentType string
+	// contextOverflow is set when the status and body identify a request that
+	// exceeded the model context; it only changes error classification.
+	contextOverflow bool
 }
 
 func (e *upstreamStatusError) Error() string { return fmt.Sprintf("model_http_status_%d", e.status) }
 
 func (e *upstreamStatusError) Unwrap() error { return ErrUnavailable }
+
+// Is keeps both sentinel contracts after wrapping: every upstream status is an
+// ErrUnavailable, and an identified context overflow is also ErrContextOverflow.
+func (e *upstreamStatusError) Is(target error) bool {
+	return target == ErrContextOverflow && e.contextOverflow
+}
 
 // HTTPStatus 返回上游状态码，供调用方写入执行详情。
 func (e *upstreamStatusError) HTTPStatus() int { return e.status }
@@ -44,17 +58,98 @@ func (e *upstreamStatusError) HTTPStatus() int { return e.status }
 // access-control error markers. The snippet never leaves this package.
 const upstreamBodyLimit = 2 << 10
 
+// contextOverflowMarkers are phrases providers use when a request exceeds the
+// model's usable input/context capacity. They are only trusted for
+// request-shaped status codes so a generic bad request or a server failure is
+// never reclassified as a context overflow.
+var contextOverflowMarkers = []string{
+	"context length",
+	"context_length",
+	"context window",
+	"context_window",
+	"maximum context",
+	"max context",
+	"prompt is too long",
+	"input is too long",
+	"reduce the length",
+	"too many tokens",
+	"token limit",
+	"too long",
+}
+
+// contextOverflowStatus limits body-based overflow classification to statuses
+// providers use for an oversized request body.
+func contextOverflowStatus(status int) bool {
+	return status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge || status == http.StatusUnprocessableEntity
+}
+
 func newUpstreamStatusError(status int, body io.Reader, contentType string) *upstreamStatusError {
 	raw, _ := io.ReadAll(io.LimitReader(body, upstreamBodyLimit))
-	return &upstreamStatusError{status: status, detail: strings.ToLower(string(raw)), contentType: strings.ToLower(contentType)}
+	detail := strings.ToLower(string(raw))
+	err := &upstreamStatusError{status: status, detail: detail, contentType: strings.ToLower(contentType)}
+	if contextOverflowStatus(status) {
+		for _, marker := range contextOverflowMarkers {
+			if strings.Contains(detail, marker) {
+				err.contextOverflow = true
+				break
+			}
+		}
+	}
+	return err
 }
+
+// inputTooLargeError reports the local pre-call bound. It is a context
+// overflow class so callers treat local and upstream overflow identically,
+// while the message keeps the historical code for logs and diagnostics.
+type inputTooLargeError struct{}
+
+func (inputTooLargeError) Error() string { return "model_input_too_large" }
+
+func (inputTooLargeError) Is(target error) bool { return target == ErrContextOverflow }
+
+var errModelInputTooLarge = inputTooLargeError{}
 
 type profileClient struct {
 	profile  Profile
 	provider Provider
 	client   *http.Client
 	slots    chan struct{}
+	// judgmentSlots caps asynchronous continuous-judgment calls below the
+	// total so case reviews always have free total slots. Nil means no
+	// reservation (the profile allows a single concurrent call).
+	judgmentSlots chan struct{}
 }
+
+// WorkloadClass selects admission control. Synchronous callers keep the
+// fail-fast behavior; asynchronous callers wait for capacity instead of
+// turning a busy profile into a permanent failure.
+type WorkloadClass int
+
+const (
+	WorkloadJudgment WorkloadClass = iota
+	WorkloadReview
+)
+
+// QueuedGenerator admits asynchronous calls by waiting for profile capacity.
+type QueuedGenerator interface {
+	GenerateQueued(ctx context.Context, profileID, system, input string, maxOutputTokens int, class WorkloadClass) (Result, error)
+}
+
+type workloadContextKey struct{}
+
+// WithWorkload marks a context as asynchronous background work. Shared
+// Generate/GenerateLimited calls then wait for capacity under the class's
+// admission limits instead of failing fast with ErrBusy. Synchronous callers
+// do not set it, so their fail-fast contract is unchanged.
+func WithWorkload(ctx context.Context, class WorkloadClass) context.Context {
+	return context.WithValue(ctx, workloadContextKey{}, class)
+}
+
+func workloadFromContext(ctx context.Context) (WorkloadClass, bool) {
+	class, ok := ctx.Value(workloadContextKey{}).(WorkloadClass)
+	return class, ok
+}
+
 type Service struct {
 	ledger    BudgetLedger
 	testMu    sync.Mutex
@@ -103,11 +198,71 @@ func New(c Config) (*Service, error) {
 				if provider.Secret == "" {
 					return nil, errors.New("模型凭据未加载")
 				}
-				s.profiles[profile.ID] = &profileClient{profile, provider, safeClient(provider), make(chan struct{}, profile.MaxConcurrency)}
+				s.profiles[profile.ID] = newProfileClient(profile, provider)
 			}
 		}
 	}
 	return s, nil
+}
+
+// acquire admits one call. Synchronous callers (class < 0) keep the existing
+// fail-fast contract; asynchronous callers wait for a slot until ctx ends.
+// Judgments also hold a judgment token so they cannot consume the capacity
+// reserved for reviews.
+func (p *profileClient) acquire(ctx context.Context, class WorkloadClass) (func(), error) {
+	if class < 0 {
+		select {
+		case p.slots <- struct{}{}:
+			return func() { <-p.slots }, nil
+		default:
+			return nil, ErrBusy
+		}
+	}
+	if class == WorkloadJudgment && p.judgmentSlots != nil {
+		select {
+		case p.judgmentSlots <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		select {
+		case p.slots <- struct{}{}:
+			return func() {
+				<-p.slots
+				<-p.judgmentSlots
+			}, nil
+		case <-ctx.Done():
+			<-p.judgmentSlots
+			return nil, ctx.Err()
+		}
+	}
+	select {
+	case p.slots <- struct{}{}:
+		return func() { <-p.slots }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// newProfileClient partitions profile capacity: judgments may occupy at most
+// total-reviewReserve, so a review backlog is never starved by continuous
+// judgments. Reviews and synchronous calls can use the whole profile.
+func newProfileClient(profile Profile, provider Provider) *profileClient {
+	total := profile.MaxConcurrency
+	reviewReserve := 0
+	if total >= 2 {
+		reviewReserve = total / 4
+		if reviewReserve < 1 {
+			reviewReserve = 1
+		}
+	}
+	var judgmentSlots chan struct{}
+	if judgment := total - reviewReserve; judgment > 0 && judgment < total {
+		judgmentSlots = make(chan struct{}, judgment)
+	}
+	return &profileClient{
+		profile: profile, provider: provider, client: safeClient(provider),
+		slots: make(chan struct{}, total), judgmentSlots: judgmentSlots,
+	}
 }
 
 func (s *Service) View() ConfigurationView {
@@ -134,13 +289,32 @@ func (s *Service) Generate(ctx context.Context, profileID, system, input string)
 }
 
 // GenerateLimited applies a per-call completion cap without changing the
-// shared profile. The synchronous judgment uses it to bound generation time;
-// maxOutputTokens <= 0 keeps the profile value.
+// shared profile. maxOutputTokens <= 0 keeps the profile value. It fails fast
+// with ErrBusy unless ctx was marked with WithWorkload.
 func (s *Service) GenerateLimited(ctx context.Context, profileID, system, input string, maxOutputTokens int) (Result, error) {
 	return s.generate(ctx, profileID, system, input, maxOutputTokens)
 }
 
+// GenerateQueued is the asynchronous entry point: it waits for profile
+// capacity (bounded by ctx) instead of returning ErrBusy, and judgment calls
+// are capped below the total so case reviews keep reserved capacity.
+func (s *Service) GenerateQueued(ctx context.Context, profileID, system, input string, maxOutputTokens int, class WorkloadClass) (Result, error) {
+	return s.generateQueued(ctx, profileID, system, input, maxOutputTokens, class)
+}
+
 func (s *Service) generate(ctx context.Context, profileID, system, input string, maxOutputTokens int) (Result, error) {
+	class := WorkloadClass(-1)
+	if marked, ok := workloadFromContext(ctx); ok {
+		class = marked
+	}
+	return s.generateWith(ctx, profileID, system, input, maxOutputTokens, class)
+}
+
+func (s *Service) generateQueued(ctx context.Context, profileID, system, input string, maxOutputTokens int, class WorkloadClass) (Result, error) {
+	return s.generateWith(ctx, profileID, system, input, maxOutputTokens, class)
+}
+
+func (s *Service) generateWith(ctx context.Context, profileID, system, input string, maxOutputTokens int, class WorkloadClass) (Result, error) {
 	if s == nil {
 		return Result{}, ErrNotConfigured
 	}
@@ -152,15 +326,19 @@ func (s *Service) generate(ctx context.Context, profileID, system, input string,
 		return Result{}, ErrNotConfigured
 	}
 	profile := p.profile
-	if window := s.cachedContextWindow(profileID); window > 0 {
-		profile.ContextWindow = window
+	if meta := s.cachedModelMeta(profileID); meta.window > 0 || meta.inputLimit > 0 {
+		if profile.ContextWindow == 0 {
+			profile.ContextWindow = meta.window
+		}
+		if profile.MaxInputTokens == 0 {
+			profile.MaxInputTokens = meta.inputLimit
+		}
 	}
-	select {
-	case p.slots <- struct{}{}:
-		defer func() { <-p.slots }()
-	default:
-		return Result{}, ErrBusy
+	release, err := p.acquire(ctx, class)
+	if err != nil {
+		return Result{}, err
 	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, p.profile.Timeout())
 	defer cancel()
 	outputLimit := p.profile.MaxOutputTokens
@@ -168,7 +346,7 @@ func (s *Service) generate(ctx context.Context, profileID, system, input string,
 		outputLimit = maxOutputTokens
 	}
 	if len(system)+len(input) > modelInputByteLimit(profile, outputLimit) {
-		return Result{}, errors.New("model_input_too_large")
+		return Result{}, errModelInputTooLarge
 	}
 	body := map[string]any{"model": p.profile.Model, "stream": false}
 	route := "/chat/completions"
@@ -328,8 +506,13 @@ func (s *Service) ResolveProfile(id string) (Profile, error) {
 		return Profile{}, ErrNotConfigured
 	}
 	profile := p.profile
-	if window := s.cachedContextWindow(id); window > 0 {
-		profile.ContextWindow = window
+	if meta := s.cachedModelMeta(id); meta.window > 0 || meta.inputLimit > 0 {
+		if profile.ContextWindow == 0 {
+			profile.ContextWindow = meta.window
+		}
+		if profile.MaxInputTokens == 0 {
+			profile.MaxInputTokens = meta.inputLimit
+		}
 	}
 	s.startContextDiscovery(id, p)
 	return profile, nil

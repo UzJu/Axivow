@@ -268,7 +268,7 @@ INSERT INTO runtime_events
   (organization_id, installation_id, endpoint_id, event_id, sequence, agent_product, surface,
    native_event_name, normalized_fields, observed_at, source)
 VALUES ($1,$2,NULL,$3,0,'ai-gateway','gateway','GatewayRequest',$4,$5,'gateway')
-ON CONFLICT (organization_id, source, installation_id, event_id) DO NOTHING`,
+ON CONFLICT (organization_id, source, event_id) DO NOTHING`,
 		orgID, "gateway:"+orgID, ev.TraceID+":"+ev.Direction, raw, ev.ObservedAt)
 	return err
 }

@@ -239,8 +239,13 @@ export default {
   'pages.runtime.sessions.adapters.judgmentConclusion':
     'AI 研判结论：{verdict}（风险分 {score}）',
   'pages.runtime.sessions.adapters.judgmentRule': 'AI 研判',
-  'pages.runtime.sessions.adapters.shadowAdvice': '影子模式：仅记录建议，不执行。',
+  'pages.runtime.sessions.adapters.shadowAdvice':
+    '影子模式：仅记录建议，不执行。',
   'pages.runtime.sessions.adapters.judgmentTitle': 'AI 研判 · {verdict}',
+  'pages.runtime.sessions.adapters.judgmentTitleFailed': 'AI 研判 · 失败',
+  'pages.runtime.sessions.adapters.judgmentTitleRiskGate':
+    'AI 研判 · 低风险跳过',
+  'pages.runtime.sessions.adapters.judgmentTitleBudget': 'AI 研判 · 预算跳过',
   'pages.runtime.sessions.adapters.notReported': '未上报',
   'pages.runtime.sessions.adapters.profileMissing':
     '该产品尚未声明 Trace Profile，无法生成覆盖矩阵。',
@@ -309,14 +314,13 @@ export default {
   'pages.runtime.sessions.coverage.column.source': '数据源',
   'pages.runtime.sessions.coverage.column.state': '采集状态',
   'pages.runtime.sessions.coverage.column.unrecognized': '未识别',
-  'pages.runtime.sessions.coverage.complete': '已接入的数据源都有上报',
+  'pages.runtime.sessions.coverage.complete': '当前会话的数据源都已上报',
   'pages.runtime.sessions.coverage.eventCount': '{count} 条',
   'pages.runtime.sessions.coverage.incompleteTitle':
     '采集不完整，无法据此判断会话安全',
   'pages.runtime.sessions.coverage.lastReport': '最后上报',
-  'pages.runtime.sessions.coverage.missingOrUnsupported': '未上报 / 不支持',
-  'pages.runtime.sessions.coverage.missingSources':
-    '{count} 个数据源未上报或接入不支持。',
+  'pages.runtime.sessions.coverage.missing': '未上报',
+  'pages.runtime.sessions.coverage.missingSources': '{count} 个数据源未上报。',
   'pages.runtime.sessions.coverage.rawEvents': '原始事件',
   'pages.runtime.sessions.coverage.reported': '已上报',
   'pages.runtime.sessions.coverage.reportedRatio':
@@ -738,19 +742,13 @@ export default {
   'pages.runtime.sessions.utils.action.redact': '脱敏',
   'pages.runtime.sessions.utils.collection.notReported': '未上报',
   'pages.runtime.sessions.utils.collection.notReported.description':
-    '预期会采集，但当前没有收到数据。',
-  'pages.runtime.sessions.utils.collection.observedZero': '已采集，观察到 0 条',
-  'pages.runtime.sessions.utils.collection.observedZero.description':
-    '数据源已接入，但本会话没有观测到记录。',
+    '当前会话没有收到该事件。',
   'pages.runtime.sessions.utils.collection.reported': '已上报',
   'pages.runtime.sessions.utils.collection.reported.description':
     '已收到该数据源的事件。',
   'pages.runtime.sessions.utils.collection.unrecognized': '已收到，尚未识别',
   'pages.runtime.sessions.utils.collection.unrecognized.description':
     '收到原始事件，但事件目录尚未识别其语义。',
-  'pages.runtime.sessions.utils.collection.unsupported': '接入不支持',
-  'pages.runtime.sessions.utils.collection.unsupported.description':
-    '当前 Agent 接入方式无法提供该数据源。',
   'pages.runtime.sessions.utils.daysAgo': '{days} 天前',
   'pages.runtime.sessions.utils.hoursAgo': '{hours} 小时前',
   'pages.runtime.sessions.utils.justNow': '刚刚',

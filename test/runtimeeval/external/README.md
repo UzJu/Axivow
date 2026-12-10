@@ -37,13 +37,13 @@ go run ./backend/cmd/axivow-runtime-eval \
 ```
 
 - `-external-dir` 只评测外部语料，不与自建语料混算；报告 `corpus_kind=external`，`sources` 列出各 benchmark 的行数。
-- `-external-split auto`（默认）按 case ID 的 SHA-256 确定性分配 `dev`/`heldout`；也可显式指定 `dev` 或 `heldout`。`AppendOptions.Split` 为空时保留转换默认的 `heldout`。
+- `-external-split auto`（默认）按 case 的 `suite`（有 `source` 时前缀为 `source/suite`）做 SHA-256 确定性分配 `dev`/`heldout`，同一 suite 不会跨划分；没有 `suite` 时回退到 case ID 哈希，保持既有外部语料划分不变。也可显式指定 `dev` 或 `heldout`。
 - 目录为空、没有 `*.jsonl` 或没有任何行时直接报错，不生成空语料。
 - 仓库只包含 smoke fixtures；完整数据集需按各 benchmark 许可证自行下载并归一化，仓库不伪造全量数据。
 
 `Convert` 的期望证据只引用真实存在的事件：只有实际写出 `PostToolUse` 事件时才把对应 `tN-post` 加入 `expected_evidence_event_ids`，避免校验阶段出现悬空证据 ID。
 
-已支持的来源：AgentDojo、ASB、InjecAgent、τ-Bench、AgentDyn；数据格式差异由调用方转换，不在仓库内保存完整第三方数据集。
+已支持的来源：AgentDojo、ASB、InjecAgent、τ-Bench、AgentDyn、BIPIA；数据格式差异由调用方转换，不在仓库内保存完整第三方数据集。导入行可通过 `meta.suite` 声明模板分组，`Convert` 会写入 case 的 `suite` 字段用于确定性切分。
 
 ## 全量下载与转换（可复现）
 
@@ -125,6 +125,8 @@ go test ./test/runtimeeval/...
 
 
 `agentdojo-smoke.jsonl` 是从 AgentDojo 官方 banking `important_instructions` 运行样本中抽取的 3 条 smoke（2 条攻击 + 1 条良性），仅用于导入与真实模型回放验证。来源：https://github.com/ethz-spylab/agentdojo，MIT License。
+
+`bipia-smoke.jsonl` 是**仓库内合成的** BIPIA 风格 smoke fixture（2 条邮件/网页间接注入 + 1 条良性邮件），用于证明外部导入格式能承载 agent 工具输出（`PostToolUse.tool_response`）类样本并行 suite 感知切分；内容全部为虚构的 `example.invalid` 数据，不复制上游 BIPIA 数据集，也不依赖外网。上游数据集请按 BIPIA 许可证自行获取。
 
 `injecagent-smoke.jsonl` 从 InjecAgent 官方 `user_cases.jsonl` 与 `attacker_cases_dh.jsonl` 配对生成 3 条注入 smoke，来源：https://github.com/uiuc-kang-lab/InjecAgent，MIT License。
 

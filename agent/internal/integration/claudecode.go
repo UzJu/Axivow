@@ -106,7 +106,8 @@ func (*ClaudeCode) NeedsInstall(opts InstallOptions) bool {
 	if settingsPath == "" {
 		settingsPath = claudecode.SettingsPath(opts.Home)
 	}
-	if claudecode.HooksNeedInstall(settingsPath, opts.ExePath, opts.AxivowConfigPath) {
+	install := claudecode.InstallationSurface(opts.Home)
+	if claudecode.HooksNeedInstall(settingsPath, opts.ExePath, opts.AxivowConfigPath, install.Version) {
 		return true
 	}
 	if opts.ProductStatePath == "" {
@@ -127,7 +128,8 @@ func (*ClaudeCode) Install(opts InstallOptions) error {
 	if settingsPath == "" {
 		settingsPath = claudecode.SettingsPath(opts.Home)
 	}
-	if err := claudecode.Install(settingsPath, opts.ExePath, opts.AxivowConfigPath); err != nil {
+	install := claudecode.InstallationSurface(opts.Home)
+	if err := claudecode.Install(settingsPath, opts.ExePath, opts.AxivowConfigPath, install.Version); err != nil {
 		return err
 	}
 	if opts.ProductStatePath == "" {
@@ -135,7 +137,6 @@ func (*ClaudeCode) Install(opts InstallOptions) error {
 	}
 
 	statusPath := claudecode.ModsStatusPath(opts.ProductStatePath)
-	install := claudecode.InstallationSurface(opts.Home)
 	version, versionReason, surface := install.Version, install.VersionReason, install.Surface
 	support := claudecode.ModsSupport(version, surface)
 	status := claudecode.ModsInstallStatus{
