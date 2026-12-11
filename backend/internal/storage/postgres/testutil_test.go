@@ -3,7 +3,10 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"net"
+	"net/url"
 	"os"
+	"strconv"
 	"testing"
 )
 
@@ -20,19 +23,40 @@ func testDatabaseName() string {
 	return "axivow_test"
 }
 
+// testEnv 返回测试环境变量覆盖值；AXIVOW_TEST_* 只影响本地/CI 测试连接，
+// 不参与 Backend 运行时配置（测试进程也允许并行指向独立实例）。
+func testEnv(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
 func testConfig() Config {
+	port := 5432
+	if v, err := strconv.Atoi(testEnv("AXIVOW_TEST_PG_PORT", "")); err == nil {
+		port = v
+	}
 	return Config{
-		Host:     "127.0.0.1",
-		Port:     5432,
+		Host:     testEnv("AXIVOW_TEST_PG_HOST", "127.0.0.1"),
+		Port:     port,
 		Database: testDatabaseName(),
-		User:     "axivow",
-		Password: testDBPassword,
+		User:     testEnv("AXIVOW_TEST_PG_USER", "axivow"),
+		Password: testEnv("AXIVOW_TEST_PG_PASSWORD", testDBPassword),
 		SSLMode:  "disable",
 	}
 }
 
 func testDSN() string {
-	return "postgres://axivow:" + testDBPassword + "@127.0.0.1:5432/" + testDatabaseName() + "?sslmode=disable"
+	cfg := testConfig()
+	u := url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(cfg.User, cfg.Password),
+		Host:     net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)),
+		Path:     "/" + cfg.Database,
+		RawQuery: "sslmode=" + cfg.SSLMode,
+	}
+	return u.String()
 }
 
 // resetTestSchema drops and recreates the public schema, then applies
