@@ -280,6 +280,9 @@ def version_test_cases(product, version, target):
             cases += ("TestClaudeCodeWorktreeCompatibility", "TestClaudeCodeLifecycleHooks")
         if core >= (2, 1, 332) and not target.startswith("win32-"):
             cases += ("TestClaudeCodeSkillShellHook", "TestClaudeCodeGapEvents")
+        if core >= (2, 1, 337) and not target.startswith("win32-"):
+            # TeammateIdle 只在交互式 agent teams 中派发，用例需要 tmux。
+            cases += ("TestClaudeCodeTeammateIdle",)
         return cases, "real_client"
     if product == "hermes" and core >= (0, 22, 5):
         return CLIENT_CASES + ("TestHermesShellRegistry",), "real_client"
