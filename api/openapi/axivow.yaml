@@ -1230,10 +1230,18 @@ paths:
       operationId: getInstallSettings
       summary: Get the organization's reusable install key
       description: >-
-        返回组织安装密钥（完整值）、前缀和元数据。安装密钥不限设备台数，内嵌在
+        返回安装密钥（完整值）、前缀和元数据。安装密钥不限设备台数，内嵌在
         控制台生成的部署命令中；有 endpoints:enroll 权限的管理员可读取。
+        传入 department_id 时返回该部门专属密钥，安装的设备自动归入该部门；
+        省略时为组织级密钥。
       tags: [endpoints]
       x-permission: endpoints:enroll
+      parameters:
+        - name: department_id
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+          description: 按部门获取/创建安装密钥；省略时为组织级密钥。
       responses:
         '200':
           description: Install key and metadata
@@ -1254,11 +1262,19 @@ paths:
     post:
       operationId: rotateInstallKey
       summary: Rotate the reusable install key
-      description: 生成新安装密钥并立即吊销旧密钥；已注册设备的设备令牌不受影响。
+      description: 生成新安装密钥并立即吊销同范围的旧密钥；已注册设备的设备令牌不受影响。传入 department_id 时只轮换该部门的密钥。
       tags: [endpoints]
       x-permission: install_keys:write
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                department_id: { type: string, format: uuid, nullable: true }
       responses:
         '200':
           description: New install key and metadata
@@ -1279,11 +1295,19 @@ paths:
     post:
       operationId: revokeInstallKey
       summary: Revoke the reusable install key
-      description: 停用当前安装密钥；之后的新注册和重装会失败，直到管理员轮换出新密钥。
+      description: 停用当前范围的安装密钥；之后的新注册和重装会失败，直到管理员轮换出新密钥。传入 department_id 时只吊销该部门的密钥。
       tags: [endpoints]
       x-permission: install_keys:write
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                department_id: { type: string, format: uuid, nullable: true }
       responses:
         '204':
           description: Install key revoked
@@ -8466,6 +8490,12 @@ components:
           type: string
           description: 可展示的密钥前缀。
         name: { type: string }
+        department_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: 部门专属密钥的部门 ID；省略表示组织级密钥。
+        department_name: { type: string }
         created_at: { type: string, format: date-time }
         last_used_at: { type: string, format: date-time }
 
