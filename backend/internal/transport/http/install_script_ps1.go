@@ -10,11 +10,13 @@ const installScriptPS1 = `# Axivow Agent installer (Windows, Administrator Power
 # Credentials: the reusable install key or a one-time enrollment code is never passed via
 # environment variables. The code is read from a restricted file, a redirected stdin, or a
 # hidden Read-Host prompt, then piped to "enroll" on stdin. Reinstalls verify the existing
-# token first and only re-enroll when the control plane rejects it.
+# token first and only re-enroll when the control plane rejects it; -ReEnroll forces
+# re-enrollment so a new department-scoped credential takes effect.
 param(
   [string]$InstallKey = '',
   [string]$EnrollmentCodeFile = '',
-  [switch]$NonInteractive
+  [switch]$NonInteractive,
+  [switch]$ReEnroll
 )
 $ErrorActionPreference = 'Stop'
 # Interactive terminals use a hidden prompt. Automation should pass -InstallKey or
@@ -205,11 +207,20 @@ try {
 }
 
 # Reinstalling a registered endpoint only upgrades it: verify the existing token first and
-# re-enroll only when the control plane rejects it.
+# re-enroll only when the control plane rejects it. -ReEnroll forces re-enrollment.
 $tokenPath = Join-Path $StateDir 'identity\agent_token'
 $installationPath = Join-Path $StateDir 'identity\installation.id'
 $identityPath = Join-Path $StateDir 'identity'
-if ((Test-Path -LiteralPath $tokenPath) -and (Test-Path -LiteralPath $installationPath)) {
+$identityRegistered = (Test-Path -LiteralPath $tokenPath) -and (Test-Path -LiteralPath $installationPath)
+if ($identityRegistered -and $ReEnroll) {
+  Write-Host '==> Re-enrolling with the provided credential'
+  $plain = Read-EnrollmentCode
+  if (-not $plain) { throw 'No enrollment code provided; cannot re-enroll' }
+  $plain | & $targetExe enroll --config $ConfigPath
+  if ($LASTEXITCODE -ne 0) { throw 'Re-enrollment failed; the previous identity was kept' }
+  Write-Host '  Re-enrolled; the new department scope is applied'
+  Remove-EnrollmentCodeFile
+} elseif ($identityRegistered) {
   Write-Host '==> Verifying the existing device identity token'
   & $targetExe verify --config $ConfigPath
   if ($LASTEXITCODE -eq 0) {

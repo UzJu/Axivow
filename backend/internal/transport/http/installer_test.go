@@ -753,3 +753,16 @@ func TestUnixLauncherRestoresUnreadyCandidate(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestInstallScriptsSupportReEnroll(t *testing.T) {
+	sh, ps1 := renderInstallScripts()
+	if !strings.Contains(sh, "--re-enroll") {
+		t.Fatal("agent.sh 缺少 --re-enroll")
+	}
+	if !strings.Contains(sh, `[ "$RE_ENROLL" = 1 ]`) {
+		t.Fatal("agent.sh 未在已注册分支使用 RE_ENROLL")
+	}
+	if !strings.Contains(ps1, "ReEnroll") {
+		t.Fatal("agent.ps1 缺少 -ReEnroll")
+	}
+}

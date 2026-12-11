@@ -11,7 +11,8 @@ const installScript = `#!/bin/sh
 # code can be read from a 0400/0600 file with --enrollment-code-file; interactive installs
 # prompt with a hidden echo. Codes never enter URLs, environment variables or argv, and are
 # piped to "enroll" on stdin only. Reinstalls verify the existing token first and re-enroll
-# only when the control plane rejects it.
+# only when the control plane rejects it; --re-enroll forces re-enrollment so a new
+# department-scoped credential takes effect.
 # The optional positional argument is a controlled per-user install config (full agent.yaml);
 # non-interactive installs without it enable no optional product integrations.
 # When the deployment has a release public key, signatures are verified; otherwise only
@@ -32,10 +33,12 @@ die() { printf 'Error: %%s\n' "$*" >&2; exit 1; }
 #   --install-key KEY            reusable install key embedded in the deployment command
 #   --enrollment-code-file PATH  one-time enrollment code file (0400/0600)
 #   --non-interactive            never read the terminal; fail when no credential is given
+#   --re-enroll                  re-enroll even when the existing token is still valid
 #   default                      hidden interactive prompt on a terminal
 CODE_FILE=''
 INSTALL_KEY=''
 NON_INTERACTIVE=0
+RE_ENROLL=0
 PRODUCT_CONFIG=''
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -59,6 +62,10 @@ while [ $# -gt 0 ]; do
       ;;
     --non-interactive)
       NON_INTERACTIVE=1
+      shift
+      ;;
+    --re-enroll)
+      RE_ENROLL=1
       shift
       ;;
     --)
@@ -329,8 +336,17 @@ identity_registered() {
 }
 
 # Reinstalling a registered endpoint only upgrades it: verify the existing token first and
-# back up/re-enroll only when the control plane rejects it.
-if identity_registered; then
+# back up/re-enroll only when the control plane rejects it. --re-enroll skips the verify and
+# re-enrolls with the provided credential so a new department scope takes effect.
+if identity_registered && [ "$RE_ENROLL" = 1 ]; then
+  prompt_enrollment_code
+  say "==> Re-enrolling the device with the provided credential"
+  if ! printf '%%s' "$CODE" | "$INSTALL_DIR/axivow-agent" enroll --config /etc/axivow/agent.yaml; then
+    die "Re-enrollment failed; the previous identity was kept"
+  fi
+  remove_enrollment_code_file
+  say "Re-enrolled; the new department scope is applied"
+elif identity_registered; then
   say "==> Existing device identity found; verifying its token"
   if "$INSTALL_DIR/axivow-agent" verify --config /etc/axivow/agent.yaml; then
     say "==> Token is valid; skipping enrollment (upgrade only)"
