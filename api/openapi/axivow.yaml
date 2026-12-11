@@ -2763,11 +2763,21 @@ paths:
       description: |
         Server-side aggregation so the console does not group a truncated
         session page on the client. Counts cover all sessions in scope while
-        each instance returns at most `limit` recent sessions.
+        each instance returns at most `limit` recent sessions. Pass
+        `endpoint_limit`/`endpoint_offset` to page the terminal rows; the
+        organization-level counts still cover every terminal and
+        `total_endpoints` reports the full row count.
       parameters:
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - name: endpoint_limit
+          in: query
+          description: 只返回前 N 个终端；省略时返回全部终端。
+          schema: { type: integer, minimum: 1, maximum: 200 }
+        - name: endpoint_offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
       responses:
         '200':
           description: Session tree
@@ -11419,6 +11429,9 @@ components:
         hostname: { type: string }
         endpoint_owner: { $ref: '#/components/schemas/EndpointOwner' }
         status: { type: string }
+        os: { type: string }
+        agent_version: { type: string }
+        last_seen_at: { type: [string, 'null'], format: date-time }
         users:
           type: array
           items: { $ref: '#/components/schemas/SessionTreeUser' }
@@ -11435,10 +11448,12 @@ components:
         endpoints:
           type: array
           items: { $ref: '#/components/schemas/SessionTreeEndpoint' }
+        total_endpoints: { type: integer, description: 组织内终端总数，不受 endpoint_limit 影响。 }
         total_sessions: { type: integer }
         active_sessions: { type: integer }
         risk_count: { type: integer }
         blocked_count: { type: integer }
+        coverage_gap_count: { type: integer, description: 组织内终端覆盖缺口之和，不受 endpoint_limit 影响。 }
         generated_at: { type: string, format: date-time }
 
     # ----------------------------------------------------------------- policies
