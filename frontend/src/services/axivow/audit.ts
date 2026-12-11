@@ -253,10 +253,10 @@ export type AuditCheckpointVerifyResult = {
   verified_at_unix_ms?: number;
 };
 
-export async function listAuditCheckpoints(limit = 50) {
-  return request<{ items: AuditCheckpoint[] }>('/api/v1/audit/checkpoints', {
+export async function listAuditCheckpoints(params: { cursor?: string | null; limit?: number } = {}) {
+  return request<{ items: AuditCheckpoint[]; next_cursor: string | null }>('/api/v1/audit/checkpoints', {
     method: 'GET',
-    params: { limit },
+    params: { cursor: params.cursor ?? undefined, limit: params.limit },
   });
 }
 

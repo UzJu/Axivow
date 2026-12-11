@@ -125,7 +125,7 @@ func TestAuditCheckpointSignsHeadAndVerifies(t *testing.T) {
 		t.Fatalf("缺失 checkpoint 应报告 checkpoint_missing: %+v err=%v", missing, err)
 	}
 
-	list, err := store.ListAuditCheckpoints(ctx, orgID, 10)
+	list, _, err := store.ListAuditCheckpoints(ctx, orgID, "", 10)
 	if err != nil || len(list) != 1 || list[0].Seq != 2 {
 		t.Fatalf("ListAuditCheckpoints = %+v err=%v", list, err)
 	}
