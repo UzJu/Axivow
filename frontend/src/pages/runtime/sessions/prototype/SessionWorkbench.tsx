@@ -872,10 +872,12 @@ export default function SessionWorkbench() {
   const refreshing = pageState.fetching || summaryState.loading;
 
   useEffect(() => {
-    if (pageState.data && pageState.data.page !== page) {
-      setPage(pageState.data.page);
-    }
-  }, [pageState.data, page]);
+    // 翻页请求期间 data 仍是 keepPreviousData 保留的上一页占位数据，
+    // 只有真实响应才能表示服务端夹页；否则会把页码改回旧页并连带
+    // 取消刚发出的新页请求（表现为 axios "canceled"）。
+    if (!pageState.data || pageState.isPlaceholder) return;
+    if (pageState.data.page !== page) setPage(pageState.data.page);
+  }, [pageState.data, pageState.isPlaceholder, page]);
 
   // 选中的会话不在当前页（翻页或时间/筛选变化）时回到当前页第一行；
   // 深链 /runtime/sessions/:id 打开时保留该会话，即使它不在列表中。
