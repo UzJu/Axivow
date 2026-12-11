@@ -96,7 +96,7 @@ describe('SessionTraceWorkspace', () => {
     }
 
     await page.getByRole('tab', { name: '策略' }).click();
-    await expect.element(page.getByText('deny')).toBeVisible();
+    await expect.element(page.getByText('阻断')).toBeVisible();
     await expect.element(page.getByText('pre_tool_use')).toBeVisible();
   });
 });

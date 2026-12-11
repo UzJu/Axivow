@@ -4,6 +4,7 @@ import {
   alertSession,
   conclusionMeta,
   effectMeta,
+  executionReviewMeta,
   formatAlertTime,
   resultMeta,
   severityMeta,
@@ -160,6 +161,20 @@ describe('conclusionMeta', () => {
     ).toMatchObject({ title: '已改写', tone: 'success' });
   });
 
+  it('does not call a session-level judgment a missing control point', () => {
+    expect(
+      conclusionMeta({
+        decision_action: 'denied',
+        control_point: '',
+        effect_status: 'enforced',
+        protection_id: 'runtime.ai-context',
+      }),
+    ).toMatchObject({
+      title: '已阻断',
+      description: 'Axivow 在会话级研判中阻止了该操作。',
+    });
+  });
+
   it('does not claim blocking for observe-mode decisions', () => {
     expect(
       conclusionMeta({
@@ -194,6 +209,21 @@ describe('conclusionMeta', () => {
     });
     expect(missing.title).toBe('执行结果未确认');
     expect(missing.description).toContain('未上报');
+  });
+});
+
+describe('executionReviewMeta', () => {
+  it('explains that a session-level alert has no single control point', () => {
+    const meta = executionReviewMeta({
+      control_point: '',
+      decision_action: 'denied',
+      effect_status: 'enforced',
+      protection_id: 'runtime.ai-context',
+    });
+    expect(meta.label).toBe('执行结果待核查');
+    expect(meta.note).toContain('会话级研判');
+    expect(meta.note).not.toContain('无法判断是否存在工具调用');
+    expect(meta.reviewable).toBe(false);
   });
 });
 

@@ -23,11 +23,15 @@ export default {
 
   'pages.runtime.alerts.conclusion.denied.noPoint':
     'Axivow 已阻止该操作，控制点未上报。',
+  'pages.runtime.alerts.conclusion.denied.sessionLevel':
+    'Axivow 在会话级研判中阻止了该操作。',
   'pages.runtime.alerts.conclusion.denied.title': '已阻断',
   'pages.runtime.alerts.conclusion.denied.withPoint':
     'Axivow 在 {point} 阻止了该操作。',
   'pages.runtime.alerts.conclusion.redacted.noPoint':
     'Axivow 已改写命中内容，控制点未上报。',
+  'pages.runtime.alerts.conclusion.redacted.sessionLevel':
+    'Axivow 在会话级研判中改写了命中内容。',
   'pages.runtime.alerts.conclusion.redacted.title': '已改写',
   'pages.runtime.alerts.conclusion.redacted.withPoint':
     'Axivow 在 {point} 改写了命中内容。',
@@ -248,8 +252,7 @@ export default {
   'pages.runtime.alerts.eventChain.triggerAction': '触发动作（已观测）',
   'pages.runtime.alerts.eventChain.userInput': '用户输入',
 
-  'pages.runtime.alerts.evidence.ambiguousResult.label':
-    '同一工具 ID 存在多个 run，无法确认',
+  'pages.runtime.alerts.evidence.ambiguousResult.label': '—',
   'pages.runtime.alerts.evidence.ambiguousResult.note':
     '同一 native tool ID 出现在多个 run 中，而当前观测缺少可判定的 run 身份；不能任选其中一个结果，也不代表工具未执行。',
   'pages.runtime.alerts.evidence.ambiguousResult.preNote':
@@ -257,30 +260,30 @@ export default {
   'pages.runtime.alerts.evidence.loading.label': '正在读取会话结果',
   'pages.runtime.alerts.evidence.loading.note':
     '正在读取会话事件，尚未确认工具是否回执。',
-  'pages.runtime.alerts.evidence.noToolId.label': '缺少 tool_use_id，无法关联',
+  'pages.runtime.alerts.evidence.noToolId.label': '—',
   'pages.runtime.alerts.evidence.noToolId.note':
-    '该告警没有可用的 tool_use_id，无法按工具调用关联返回事件；这不代表工具未执行，也不代表执行成功。',
+    '证据事件未携带 tool_use_id 或 native_tool_id。',
+  'pages.runtime.alerts.evidence.sessionLevel.label': '不适用（会话级研判）',
+  'pages.runtime.alerts.evidence.sessionLevel.note':
+    '该告警来自会话级 AI 研判，没有单一控制点、工具调用或工具返回。',
   'pages.runtime.alerts.evidence.notApplicable.label': '该控制点没有工具调用',
   'pages.runtime.alerts.evidence.notApplicable.note':
-    '告警来自 {controlPoint}，该控制点不是工具调用，不存在 tool_use_id 或工具返回；请在该控制点语义下理解执行结果。',
+    '告警来自 {controlPoint}，该控制点不是工具调用，证据事件也没有携带工具标识；工具证据以下方证据事件为准，不据此判断某个工具是否执行。',
   'pages.runtime.alerts.evidence.notApplicable.promptNote':
     '告警来自 UserPromptSubmit：Axivow 在用户输入提交阶段返回策略决定，不存在工具调用、tool_use_id 或工具返回。这里不需要关联工具结果，也不能据此判断某个工具已执行或未执行。',
-  'pages.runtime.alerts.evidence.notReported.label':
-    '未收到 Post 事件（未回执）',
+  'pages.runtime.alerts.evidence.notReported.label': '—',
   'pages.runtime.alerts.evidence.notReported.note':
     '没有找到该 tool_use_id 的工具结束事件。调用可能仍在执行、被权限拒绝、客户端未上报或已超出事件窗口；未回执 ≠ 未执行，也不代表执行成功。',
   'pages.runtime.alerts.evidence.notRequested.label': '执行结果未读取',
   'pages.runtime.alerts.evidence.notRequested.note':
     '告警已关联到具体 tool_use_id。读取会话事件后才能确认是否回执；未读取不代表未执行。',
-  'pages.runtime.alerts.evidence.preWithoutPost.label':
-    'PreToolUse 已见，未回执',
+  'pages.runtime.alerts.evidence.preWithoutPost.label': '—',
   'pages.runtime.alerts.evidence.preWithoutPost.note':
     '已看到 PreToolUse，但没有对应的 PostToolUse / PostToolUseFailure 事件。调用可能仍在执行、在权限阶段被拒绝（此类拒绝不触发失败事件）、客户端未上报或已超出事件窗口；未回执 ≠ 未执行，也不代表执行成功。',
-  'pages.runtime.alerts.evidence.productUnsupported.label':
-    '产品不回执工具结果',
+  'pages.runtime.alerts.evidence.productUnsupported.label': '—',
   'pages.runtime.alerts.evidence.productUnsupported.note':
     '该 Agent 产品的 Trace Profile 未声明工具结束事件，无法获得工具执行结果；这不代表工具未执行，也不代表执行成功。',
-  'pages.runtime.alerts.evidence.profileUnknown.label': '产品能力未声明',
+  'pages.runtime.alerts.evidence.profileUnknown.label': '—',
   'pages.runtime.alerts.evidence.profileUnknown.note':
     '该产品未声明 Trace Profile，无法确认是否会回执工具结果；未回执 ≠ 未执行，也不代表执行成功。',
   'pages.runtime.alerts.evidence.reported.label': '已采集工具返回',
@@ -316,7 +319,7 @@ export default {
   'pages.runtime.alerts.evidence.traceFailed.label': '会话结果读取失败',
   'pages.runtime.alerts.evidence.traceFailed.note':
     '读取会话事件失败，无法确认工具是否回执；这不代表工具未执行，也不代表执行成功。',
-  'pages.runtime.alerts.evidence.truncated.label': '事件窗口已截断，无法确认',
+  'pages.runtime.alerts.evidence.truncated.label': '—',
   'pages.runtime.alerts.evidence.truncated.note':
     '会话事件已按最近窗口截断，无法确认该 tool_use_id 是否另有 Post 事件；未回执 ≠ 未执行，也不代表执行成功。',
 
@@ -338,7 +341,7 @@ export default {
   'pages.runtime.alerts.evidenceContext.eventsLoading': '正在读取证据事件…',
   'pages.runtime.alerts.evidenceContext.expandJudgment': '展开 AI 研判详情',
   'pages.runtime.alerts.evidenceContext.footerNote':
-    '证据按后端脱敏投影展示；未采集、读取失败和未上报分别标注，不推断执行成功。',
+    '证据按后端脱敏投影展示；缺失字段以 — 表示，不推断执行成功。',
   'pages.runtime.alerts.evidenceContext.fromReference': '来自证据事件引用',
   'pages.runtime.alerts.evidenceContext.judgmentRecordNote':
     '结论、证据、上下文覆盖与人工确认',
@@ -352,6 +355,7 @@ export default {
   'pages.runtime.alerts.evidenceContext.noSessionLink':
     '未关联内部会话 ID，无法打开会话回放。',
   'pages.runtime.alerts.evidenceContext.notCollected': '未采集',
+  'pages.runtime.alerts.evidenceContext.notProvided': '—',
   'pages.runtime.alerts.evidenceContext.notRead': '未读取',
   'pages.runtime.alerts.evidenceContext.notReadYet': '尚未读取',
   'pages.runtime.alerts.evidenceContext.observedEvent': '观测事件',
@@ -360,6 +364,8 @@ export default {
   'pages.runtime.alerts.evidenceContext.readFailed': '读取失败',
   'pages.runtime.alerts.evidenceContext.reading': '读取中',
   'pages.runtime.alerts.evidenceContext.relatedId': '关联标识',
+  'pages.runtime.alerts.evidenceContext.sessionLevelNotApplicable':
+    '不适用（会话级研判）',
   'pages.runtime.alerts.evidenceContext.resultRestricted':
     '已采集工具结束事件，但当前账号无权查看返回内容。',
   'pages.runtime.alerts.evidenceContext.resultTitle': '工具返回 · {eventId}',
@@ -375,6 +381,8 @@ export default {
   'pages.runtime.alerts.executionReview.noControlPoint.label': '执行结果待核查',
   'pages.runtime.alerts.executionReview.noControlPoint.note':
     '告警未上报控制点，无法判断是否存在工具调用；未读取工具返回不代表未执行。',
+  'pages.runtime.alerts.executionReview.sessionLevel.note':
+    '该告警来自会话级研判，没有单一控制点或工具调用；未读取工具返回不代表未执行。',
   'pages.runtime.alerts.executionReview.noTool.label': '该控制点无工具调用',
   'pages.runtime.alerts.executionReview.noTool.note':
     '告警来自 {controlPoint}，该控制点不存在工具调用与工具返回。',
@@ -623,7 +631,7 @@ export default {
   'pages.runtime.alerts.overview.aiJudgment': 'AI 研判',
   'pages.runtime.alerts.overview.callTool': '调用 {tool}',
   'pages.runtime.alerts.overview.clipped': '（已截断）',
-  'pages.runtime.alerts.overview.controlPointNotReported': '控制点未上报',
+  'pages.runtime.alerts.overview.controlPointNotReported': '—',
   'pages.runtime.alerts.overview.endpointReceiptNoVersion':
     '端点回执：{receipt} · 策略版本未上报',
   'pages.runtime.alerts.overview.endpointReceiptWithVersion':

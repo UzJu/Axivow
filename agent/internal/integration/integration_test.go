@@ -869,8 +869,10 @@ func TestHermesInstallWritesManagedHooks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取 Hermes 配置: %v", err)
 	}
-	if got := strings.Count(string(data), "--managed-by axivow"); got != len(hermesadapter.ManagedEvents()) {
-		t.Fatalf("自有条目数量 = %d，期望 %d", got, len(hermesadapter.ManagedEvents()))
+	// VERSION=0.23.6：on_tool_start 是 1.0.0 新增事件，旧版本安装器不写入。
+	expectedManaged := len(hermesadapter.ManagedEvents()) - 1
+	if got := strings.Count(string(data), "--managed-by axivow"); got != expectedManaged {
+		t.Fatalf("自有条目数量 = %d，期望 %d", got, expectedManaged)
 	}
 	if got := strings.Count(string(data), "fail_closed: true"); got != 1 {
 		t.Fatalf("fail_closed 条目数量 = %d，期望 1（仅 pre_tool_call）", got)

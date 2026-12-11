@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { selectProfiles } from '@/components/SessionTrace/profiles';
 import type { SessionTrace } from '@/services/axivow/runtime';
-import { activeProfiles, buildCoverage } from './adapters';
+import { activeProfiles, buildCoverage, knownEventNames } from './adapters';
 
 const hookProfile = {
   profile_id: 'claude-code-hook',
@@ -20,6 +20,7 @@ const modsProfile = {
   profile_id: 'claude-code-mods',
   agent_product: 'claude-code',
   hook_surface: 'plugin',
+  point_fallback: true,
   events: [
     { name: 'tool.call', role: 'point', node_kind: 'event' },
     { name: 'session.start', role: 'session_start', node_kind: 'session' },
@@ -64,20 +65,20 @@ describe('buildCoverage', () => {
     const rows = buildCoverage(trace);
     expect(rows.map((row) => row.source)).not.toContain('tool.call');
     expect(rows.filter((row) => row.state === 'reported')).toHaveLength(1);
-    expect(rows.filter((row) => row.state === 'not-reported')).toHaveLength(
+    expect(rows.filter((row) => row.state === 'not-triggered')).toHaveLength(
       hookProfile.events.length - 1,
     );
   });
 
-  it('覆盖只按实际观测判定：收到即已上报，未收到即未上报', () => {
+  it('覆盖只按实际观测判定：收到即已上报，未收到即未触发', () => {
     const rows = buildCoverage(makeTrace());
     const stateOf = (source: string) =>
       rows.find((row) => row.source === source)?.state;
     expect(stateOf('PreToolUse')).toBe('reported');
-    expect(stateOf('SessionStart')).toBe('not-reported');
-    expect(stateOf('UserPromptSubmit')).toBe('not-reported');
-    expect(stateOf('Stop')).toBe('not-reported');
-    expect(stateOf('WorktreeCreate')).toBe('not-reported');
+    expect(stateOf('SessionStart')).toBe('not-triggered');
+    expect(stateOf('UserPromptSubmit')).toBe('not-triggered');
+    expect(stateOf('Stop')).toBe('not-triggered');
+    expect(stateOf('WorktreeCreate')).toBe('not-triggered');
   });
 
   it('无法判断接入面时保留全部 Profile，隐藏潜在缺口', () => {
@@ -94,5 +95,26 @@ describe('buildCoverage', () => {
         (profile) => profile.profile_id,
       ),
     ).toEqual(['claude-code-hook', 'claude-code-mods']);
+  });
+
+  it('点状事件族沿用后端 PointFallback：目录外的带点事件名不算未识别', () => {
+    const dotEvent = {
+      event_id: 'ev2',
+      native_event_name: 'ui.future-event',
+      observed_at: '2026-12-10T00:00:02Z',
+    } as SessionTrace['events'][number];
+    expect(
+      knownEventNames(makeTrace({ events: [dotEvent] })).has('ui.future-event'),
+    ).toBe(true);
+    expect(
+      knownEventNames(
+        makeTrace({
+          trace_profiles: [
+            hookProfile,
+          ] as unknown as SessionTrace['trace_profiles'],
+          events: [dotEvent],
+        }),
+      ).has('ui.future-event'),
+    ).toBe(false);
   });
 });

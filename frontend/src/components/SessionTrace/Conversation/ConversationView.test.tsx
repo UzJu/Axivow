@@ -110,7 +110,7 @@ describe('ConversationView', () => {
       .toBeVisible();
     await expect.element(page.getByText('脱敏后的用户消息')).toBeVisible();
     await expect.element(page.getByText('已脱敏').first()).toBeVisible();
-    await expect.element(page.getByText('未采集').first()).toBeVisible();
+    await expect.element(page.getByText('—').first()).toBeVisible();
     await expect.element(page.getByText('被截断的用户消息')).toBeVisible();
     await expect.element(page.getByText('已截断').first()).toBeVisible();
     await expect.element(page.getByText(/## 助手标题/)).toBeVisible();
