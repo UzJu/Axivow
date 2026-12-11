@@ -1,11 +1,11 @@
-//go:build !darwin
+//go:build !darwin && !linux && !windows
 
 package platform
 
 import "os"
 
-// Hostname returns the OS hostname on Linux and Windows.
-func Hostname() string {
+// rawHostname returns the OS hostname on platforms without a richer source.
+func rawHostname() string {
 	host, _ := os.Hostname()
 	return host
 }
