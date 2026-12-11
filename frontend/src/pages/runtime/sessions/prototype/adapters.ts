@@ -342,7 +342,17 @@ function verdictLabel(verdict?: string): string {
   }
 }
 
-function severityOfJudgment(judgment: RuntimeJudgment): SecurityLevel {
+export function severityOfJudgment(judgment: RuntimeJudgment): SecurityLevel {
+  // 未定、失败、跳过都不是“低危”：它们没有风险结论，必须保持未定，
+  // 否则会话头的“最高风险”会把不可判定显示成无风险。
+  if (
+    judgment.status === 'undetermined' ||
+    judgment.status === 'failed' ||
+    judgment.status === 'skipped_budget' ||
+    judgment.verdict === 'undetermined'
+  ) {
+    return 'unknown';
+  }
   const score = Number.isFinite(judgment.risk_score) ? judgment.risk_score : 0;
   if (judgment.verdict === 'malicious' || score >= 70) return 'high';
   if (judgment.verdict === 'suspicious' || score >= 40) return 'medium';
@@ -491,6 +501,7 @@ const severityOrder: Record<SecurityLevel, number> = {
   high: SEVERITY_META.high.order,
   medium: SEVERITY_META.medium.order,
   low: SEVERITY_META.low.order,
+  unknown: SEVERITY_META.unknown.order,
 };
 
 export function highestSeverity(
