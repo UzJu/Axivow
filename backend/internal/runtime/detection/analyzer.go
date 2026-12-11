@@ -15,6 +15,12 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/runtime/detection/rules"
 )
 
+// ErrContextOverflow marks a model call rejected because the packet exceeds the
+// provider's real context window. The local character budget is an estimate;
+// the analyzer refits the same packet once with a smaller budget when the
+// provider disagrees.
+var ErrContextOverflow = errors.New("detection_context_overflow")
+
 // ModelResult is the bounded model response used by the analyzer. It carries
 // usage metadata separately from text so cost can be attributed without
 // parsing the model's output.
@@ -339,8 +345,9 @@ func (a *Analyzer) analyzeOnce(ctx context.Context, orgID, sessionID, currentEve
 	if err != nil {
 		return AnalyzeResult{}, err
 	}
-	if a.Config.MaxInputTokens > 0 {
-		fitted, fitErr := fitPacket(&doc, a.Config.MaxInputTokens*2)
+	packetBudget := a.Config.MaxInputTokens * 2
+	if packetBudget > 0 {
+		fitted, fitErr := fitPacket(&doc, packetBudget)
 		// fitPacket records every budget trim on doc.Coverage; the returned
 		// coverage must be the packet the model actually saw. A failed fit still
 		// returns that coverage so the engine can persist the coverage gap
@@ -374,6 +381,18 @@ func (a *Analyzer) analyzeOnce(ctx context.Context, orgID, sessionID, currentEve
 				// The synchronous path has a hard wall-clock budget: a retry
 				// cannot complete in it and only doubles the wait.
 				return AnalyzeResult{}, fmt.Errorf("model_generate: %w", err)
+			}
+			// The local character budget is an estimate. When the provider's real
+			// window is smaller, refit the same packet once at half the budget
+			// instead of failing every long-session judgment with the oversized
+			// packet.
+			if attempt == 0 && packetBudget > 0 && errors.Is(err, ErrContextOverflow) {
+				if refit, fitErr := fitPacket(&doc, packetBudget/2); fitErr == nil {
+					packetBudget /= 2
+					coverage = doc.Coverage
+					raw = refit
+					continue
+				}
 			}
 			if attempt == 0 && (strings.Contains(err.Error(), "invalid output") ||
 				strings.Contains(err.Error(), "invalid_model_output") ||
