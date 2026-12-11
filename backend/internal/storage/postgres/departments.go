@@ -335,6 +335,14 @@ WHERE organization_id = $1 AND id = $2`, orgID, departmentID).Scan(
 		}
 	}
 
+	// 部门删除后绑定该部门的安装密钥不能再把设备注册进一个已删除的部门。
+	if _, err := tx.Exec(ctx, `
+UPDATE enrollment_tokens SET revoked_at = now()
+WHERE organization_id = $1 AND kind = 'install' AND revoked_at IS NULL
+  AND device_group_id = $2`, orgID, departmentID); err != nil {
+		return inventory.DepartmentDeleteResult{}, err
+	}
+
 	if _, err := tx.Exec(ctx,
 		`DELETE FROM endpoint_groups WHERE organization_id = $1 AND id = $2`,
 		orgID, departmentID); err != nil {
