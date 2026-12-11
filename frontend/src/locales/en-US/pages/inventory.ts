@@ -357,6 +357,7 @@ export default {
   'pages.endpoints.status.degraded': 'Degraded',
   'pages.endpoints.status.offline': 'Offline',
   'pages.endpoints.status.online': 'Online',
+  'pages.endpoints.status.registered': 'Registered (not online)',
   'pages.endpoints.status.revoked': 'Revoked',
   'pages.endpoints.status.rollback': 'Rolling back',
   'pages.endpoints.status.uninstalling': 'Uninstalling',
