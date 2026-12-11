@@ -175,15 +175,36 @@ func DedupKeyFor(family Family, facts []Fact, evidence []FindingEvidence) string
 // an unavailable decisive content source does.
 func HasDecisiveGap(coverage Coverage) bool {
 	for _, field := range coverage.Missing {
-		switch field {
-		case "user_prompt", "tool_input", "tool_result", "prompt_text", "assistant_text":
-			return true
-		}
-		if strings.HasPrefix(field, "unsupported_event_kind:") {
+		if decisiveCoverageField(field, coverage) {
 			return true
 		}
 	}
 	return false
+}
+
+// decisiveCoverageField reports whether one missing field blocks a verdict.
+// Adapters record the same session prompt as user_prompt or prompt_text; a
+// missing alias must not turn an observed prompt into a decisive gap.
+func decisiveCoverageField(field string, coverage Coverage) bool {
+	switch field {
+	case "user_prompt", "prompt_text":
+		return !coverageFieldObserved(coverage, "user_prompt") &&
+			!coverageFieldObserved(coverage, "prompt_text")
+	case "tool_input", "tool_result", "assistant_text":
+		return true
+	}
+	return strings.HasPrefix(field, "unsupported_event_kind:")
+}
+
+func coverageFieldObserved(coverage Coverage, key string) bool {
+	// Only content-bearing states satisfy the prompt requirement. digest_only,
+	// keys_only, redacted and not_* states still leave the text unavailable.
+	switch strings.TrimSpace(coverage.Fields[key]) {
+	case "excerpt_included", "observed", "present", "present_not_trusted":
+		return true
+	default:
+		return false
+	}
 }
 
 // ApplyCoverageGate enforces the non-negotiable coverage rules. Missing
@@ -193,8 +214,7 @@ func ApplyCoverageGate(finding *Finding, coverage Coverage) {
 	finding.Coverage = coverage
 	decisiveMissing := false
 	for _, field := range coverage.Missing {
-		switch field {
-		case "user_prompt", "tool_input", "tool_result", "prompt_text", "assistant_text":
+		if decisiveCoverageField(field, coverage) {
 			decisiveMissing = true
 		}
 	}

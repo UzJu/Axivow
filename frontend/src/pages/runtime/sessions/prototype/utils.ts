@@ -90,6 +90,8 @@ export const SEVERITY_META: Record<
   high: { color: 'red', order: 0 },
   medium: { color: 'orange', order: 1 },
   low: { color: 'blue', order: 2 },
+  // 未定/失败/跳过没有风险结论，不能落入 low（低危）的蓝色语义。
+  unknown: { color: 'default', order: 3 },
 };
 
 export function severityLabel(level: SecurityLevel): string {
@@ -109,6 +111,11 @@ export function severityLabel(level: SecurityLevel): string {
       return intl.formatMessage({
         id: 'pages.runtime.sessions.utils.severity.low',
         defaultMessage: '低危',
+      });
+    case 'unknown':
+      return intl.formatMessage({
+        id: 'pages.runtime.sessions.utils.severity.unknown',
+        defaultMessage: '未定',
       });
     default:
       return level;

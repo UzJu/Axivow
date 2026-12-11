@@ -481,3 +481,40 @@ func TestProductEvidenceEventsAreExtracted(t *testing.T) {
 		})
 	}
 }
+
+// TestPromptAliasIsNotADecisiveGap 保留旧会话的覆盖数据：一个 prompt 事实没有
+// 正文时记 prompt_text，另一个事实已用 user_prompt 记录了同一提示。两个别名
+// 指向同一来源，已观测的提示不能再被当成决定性缺口把会话判成未定。
+func TestPromptAliasIsNotADecisiveGap(t *testing.T) {
+	coverage := Coverage{
+		State:   CoveragePartial,
+		Missing: []string{"prompt_text"},
+		Fields:  map[string]string{"user_prompt": "excerpt_included"},
+	}
+	if HasDecisiveGap(coverage) {
+		t.Fatal("user_prompt 已观测时 prompt_text 缺失不应是决定性缺口")
+	}
+	finding := Finding{Verdict: VerdictBenign, Status: StatusOpen, Confidence: 0.7, RiskScore: 10}
+	ApplyCoverageGate(&finding, coverage)
+	if finding.Verdict != VerdictBenign {
+		t.Fatalf("已观测提示不应把 benign 降成 %s", finding.Verdict)
+	}
+}
+
+// TestMissingPromptWithoutAliasStaysDecisive 确认别名修复没有放宽真实缺口：
+// 两个 prompt 字段都未观测时，缺失仍然阻止 benign 结论。
+func TestMissingPromptWithoutAliasStaysDecisive(t *testing.T) {
+	coverage := Coverage{
+		State:   CoveragePartial,
+		Missing: []string{"prompt_text"},
+		Fields:  map[string]string{"prompt_text": "not_observed"},
+	}
+	if !HasDecisiveGap(coverage) {
+		t.Fatal("未观测任何 prompt 字段时必须保留决定性缺口")
+	}
+	finding := Finding{Verdict: VerdictBenign, Status: StatusOpen, Confidence: 0.7, RiskScore: 10}
+	ApplyCoverageGate(&finding, coverage)
+	if finding.Verdict != VerdictUndetermined {
+		t.Fatalf("未观测提示时必须降为 undetermined，得到 %s", finding.Verdict)
+	}
+}
