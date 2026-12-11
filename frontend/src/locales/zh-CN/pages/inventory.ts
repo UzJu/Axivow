@@ -152,6 +152,14 @@ export default {
   'pages.endpoints.install.copyCommand': '复制命令',
   'pages.endpoints.install.currentArtifact': '当前制品',
   'pages.endpoints.install.devicePlatform': '设备平台',
+  'pages.endpoints.install.department': '部门',
+  'pages.endpoints.install.departmentHint':
+    '安装后设备自动归入该部门；归属不改变权限与策略。',
+  'pages.endpoints.install.departmentLoadFailed': '加载部门失败',
+  'pages.endpoints.install.departmentPlaceholder': '不指定部门（组织级）',
+  'pages.endpoints.install.departmentScope': '部门：{name}',
+  'pages.endpoints.install.orgScope': '组织级',
+  'pages.endpoints.install.retry': '重试',
   'pages.endpoints.install.installKey': '安装密钥',
   'pages.endpoints.install.keyIncluded':
     'axik_{prefix}… · 不限台数 · 已内嵌到命令',
