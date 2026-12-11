@@ -484,6 +484,10 @@ func TestEndpointProductsAggregate(t *testing.T) {
 		}
 	}
 
+	// 写入路径只标记脏桶，读取汇总前先投影一次。
+	if _, err := store.ProjectInventoryRollups(ctx, 100); err != nil {
+		t.Fatalf("ProjectInventoryRollups: %v", err)
+	}
 	products, err := store.EndpointProducts(ctx, orgID, endpoint.ID)
 	if err != nil {
 		t.Fatalf("EndpointProducts: %v", err)
@@ -558,6 +562,10 @@ func TestEndpointProductsUsesLatestAgentObservationVersion(t *testing.T) {
 			Metadata: map[string]any{"product_version": "1.10.0", "adapter_version": "0.9.0"},
 		}, now)
 
+	// 写入路径只标记脏桶，读取汇总前先投影一次。
+	if _, err := store.ProjectInventoryRollups(ctx, 100); err != nil {
+		t.Fatalf("ProjectInventoryRollups: %v", err)
+	}
 	products, err := store.EndpointProducts(ctx, orgID, endpointID)
 	if err != nil {
 		t.Fatalf("EndpointProducts: %v", err)
@@ -629,6 +637,10 @@ func TestEndpointProductsIgnoresRemovedAndNonAgentVersions(t *testing.T) {
 		t.Fatalf("TombstoneAbsentObservations: %v", err)
 	}
 
+	// 写入路径只标记脏桶，读取汇总前先投影一次。
+	if _, err := store.ProjectInventoryRollups(ctx, 100); err != nil {
+		t.Fatalf("ProjectInventoryRollups: %v", err)
+	}
 	products, err := store.EndpointProducts(ctx, orgID, endpointID)
 	if err != nil {
 		t.Fatalf("EndpointProducts: %v", err)
@@ -665,6 +677,10 @@ func TestEndpointProductsVersionEmptyWithoutAgentObservation(t *testing.T) {
 			Metadata: map[string]any{"product_version": "0.9.0", "adapter_version": "0.3.0"},
 		}, time.Now().UTC())
 
+	// 写入路径只标记脏桶，读取汇总前先投影一次。
+	if _, err := store.ProjectInventoryRollups(ctx, 100); err != nil {
+		t.Fatalf("ProjectInventoryRollups: %v", err)
+	}
 	products, err := store.EndpointProducts(ctx, orgID, endpointID)
 	if err != nil {
 		t.Fatalf("EndpointProducts: %v", err)

@@ -3,6 +3,8 @@ package postgres
 import (
 	"context"
 	"testing"
+
+	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
 
 // seedSnapshotOrg 建一个测试组织；资产与 rollup 用例共用。
@@ -71,6 +73,59 @@ VALUES ($1, $2, 'claude-code')`, orgID, ep.ID); err != nil {
 	}
 	if dirty != 0 {
 		t.Fatalf("投影后脏桶应为空，得到 %d", dirty)
+	}
+}
+
+func TestApplyAssetSnapshotMarksDirtyWithoutRollup(t *testing.T) {
+	resetTestSchema(t)
+	store := newTestStore(t)
+	defer store.Close()
+	ctx := context.Background()
+	orgID := seedSnapshotOrg(t, store, ctx, "org-snapshot-batch")
+	ep := seedAggregateEndpoint(t, store, ctx, orgID, "host-snap")
+
+	in := inventory.AssetSnapshotWrite{
+		Observations: []inventory.AssetSnapshotObservation{{
+			Asset:   inventory.Asset{AssetType: inventory.AssetTypeAgent, Name: "Claude Code", AgentProduct: "claude-code"},
+			Version: inventory.AssetVersion{Version: "1.2.3"},
+			Observation: inventory.EndpointAssetObservation{
+				EndpointID: ep.ID, AgentProduct: "claude-code",
+				SourceScope: "user", SourceKey: "install:claude-code",
+			},
+		}},
+		Products: []string{"claude-code"},
+	}
+	if err := store.ApplyAssetSnapshot(ctx, orgID, ep.ID, in); err != nil {
+		t.Fatalf("ApplyAssetSnapshot: %v", err)
+	}
+	var obs int
+	if err := store.pool.QueryRow(ctx,
+		`SELECT count(*) FROM endpoint_asset_observations WHERE endpoint_id=$1`, ep.ID).Scan(&obs); err != nil {
+		t.Fatal(err)
+	}
+	if obs != 1 {
+		t.Fatalf("观测数 = %d，期望 1", obs)
+	}
+	// 写入路径不得同步 rollup
+	var rollup int
+	if err := store.pool.QueryRow(ctx,
+		`SELECT count(*) FROM endpoint_inventory_rollups WHERE endpoint_id=$1`, ep.ID).Scan(&rollup); err != nil {
+		t.Fatal(err)
+	}
+	if rollup != 0 {
+		t.Fatalf("写入路径不得同步 rollup，得到 %d 行", rollup)
+	}
+	// 脏桶恰好一行，投影后 rollup 生效
+	var dirty int
+	if err := store.pool.QueryRow(ctx,
+		`SELECT count(*) FROM inventory_rollup_dirty WHERE endpoint_id=$1`, ep.ID).Scan(&dirty); err != nil {
+		t.Fatal(err)
+	}
+	if dirty != 1 {
+		t.Fatalf("脏桶数 = %d，期望 1", dirty)
+	}
+	if n, err := store.ProjectInventoryRollups(ctx, 10); err != nil || n != 1 {
+		t.Fatalf("投影 = (%d, %v)，期望 (1, nil)", n, err)
 	}
 }
 
