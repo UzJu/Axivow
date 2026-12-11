@@ -1,4 +1,5 @@
 import type { GraphNode, TraceSpan } from '@/components/SessionTrace/types';
+import type { EndpointOwner } from '@/services/ant-design-pro/api';
 import type {
   RuntimeJudgmentStatus,
   RuntimeJudgmentVerdict,
@@ -140,6 +141,8 @@ export type SessionListItem = {
   terminalName: string;
   terminalStatus: TerminalStatus;
   terminalLastReportAt: string;
+  /** 组织登记的终端归属人；null/undefined 表示未登记。 */
+  terminalOwner?: EndpointOwner | null;
   osUser: string;
   status: SessionRunStatus;
   startedAt: string;
@@ -176,6 +179,8 @@ export type Terminal = {
   status: TerminalStatus;
   lastReportAt: string;
   products: AgentProduct[];
+  /** 组织登记的终端归属人；null 表示未登记。 */
+  owner?: EndpointOwner | null;
 };
 
 export type SessionView = 'replay' | 'trace' | 'judgment' | 'coverage';
