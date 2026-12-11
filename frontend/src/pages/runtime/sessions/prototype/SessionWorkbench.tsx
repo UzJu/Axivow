@@ -31,6 +31,9 @@ import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ProductTag } from '@/components/AIInventory';
 import { productNames } from '@/components/AIInventory/model';
+import EndpointIdentity, {
+  endpointOwnerText,
+} from '@/components/EndpointIdentity';
 import { PageHeading } from '@/components/SecurityPage';
 import {
   listRuntimeEndpoints,
@@ -174,13 +177,12 @@ function SessionListPanel({
                 </span>
                 <span className={styles.rowMeta}>
                   <ProductTag product={session.product} />
-                  <Tooltip
-                    title={`${session.terminalName} · ${session.terminalId}`}
-                  >
-                    <span className={styles.rowMetaText}>
-                      {session.terminalName}
-                    </span>
-                  </Tooltip>
+                  <EndpointIdentity
+                    layout="inline"
+                    hostname={session.terminalName}
+                    endpointId={session.terminalId}
+                    owner={session.terminalOwner}
+                  />
                   <span>·</span>
                   <span className={styles.rowMetaText}>{session.osUser}</span>
                 </span>
@@ -289,6 +291,21 @@ function TerminalBoard({
   const products = [
     ...new Set(terminalSessions.map((session) => session.product)),
   ];
+  const ownerLabel = (owner: Terminal['owner']) => {
+    const text = endpointOwnerText(owner);
+    return text
+      ? intl.formatMessage(
+          {
+            id: 'component.endpointIdentity.owner',
+            defaultMessage: '归属：{owner}',
+          },
+          { owner: text },
+        )
+      : intl.formatMessage({
+          id: 'component.endpointIdentity.unregistered',
+          defaultMessage: '归属：未登记',
+        });
+  };
 
   return (
     <>
@@ -360,6 +377,8 @@ function TerminalBoard({
                   <span className={styles.rowMeta}>
                     <span>{terminal.os}</span>
                     <span>·</span>
+                    <span>{ownerLabel(terminal.owner)}</span>
+                    <span>·</span>
                     <span>
                       {intl.formatMessage(
                         {
@@ -425,6 +444,9 @@ function TerminalBoard({
                   <ProductTag key={product} product={product} />
                 ))}
               </div>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {ownerLabel(selected.owner)}
+              </Typography.Text>
               <Descriptions
                 size="small"
                 column={{ xs: 1, md: 2, xl: 3 }}
