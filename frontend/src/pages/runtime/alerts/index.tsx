@@ -31,6 +31,7 @@ import dayjs from 'dayjs';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SecurityPage } from '@/components/SecurityPage';
+import { endpointOwnerText } from '@/components/EndpointIdentity';
 import { listEndpoints } from '@/services/ant-design-pro/api';
 import type { RuntimeAlert } from '@/services/axivow/alerts';
 import { listRuntimeAlerts } from '@/services/axivow/alerts';
@@ -892,6 +893,22 @@ export default function RuntimeAlertsPage() {
                   defaultMessage: '终端未提供',
                 })}
             </Typography.Text>
+            {id ? (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {endpointOwnerText(record.endpoint_owner)
+                  ? intl.formatMessage(
+                      {
+                        id: 'component.endpointIdentity.owner',
+                        defaultMessage: '归属：{owner}',
+                      },
+                      { owner: endpointOwnerText(record.endpoint_owner) },
+                    )
+                  : intl.formatMessage({
+                      id: 'component.endpointIdentity.unregistered',
+                      defaultMessage: '归属：未登记',
+                    })}
+              </Typography.Text>
+            ) : null}
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               {product} ·{' '}
               {user ||

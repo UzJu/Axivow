@@ -83,11 +83,11 @@ func canonicalSessionSQL(alias string) string {
 }
 
 // sessionPageColumns lists the Session contract fields plus the endpoint
-// hostname joined for the listing row.
+// hostname and registered owner joined for the listing row.
 const sessionPageColumns = `s.id, s.endpoint_id, s.os_user_id, s.agent_instance_id, s.agent_product,
        s.native_session_id, s.session_id_source, s.status, s.cwd, s.transcript_path,
        s.parent_session_id, s.started_at, s.ended_at, s.last_event_at,
-       COALESCE(e.hostname, '')`
+       COALESCE(e.hostname, ''), COALESCE(e.owner_name, ''), COALESCE(e.owner_account, '')`
 
 // sessionPageScope builds the organization-scoped, non-time filter clause used
 // by the page, summary and new-count queries. The caller must add its own
@@ -256,12 +256,14 @@ LIMIT $%d OFFSET $%d`,
 	ids := make([]string, 0, pageSize)
 	for rows.Next() {
 		var item runtime.SessionPageItem
+		var ownerName, ownerAccount string
 		if err := rows.Scan(&item.ID, &item.EndpointID, &item.OSUserID, &item.AgentInstanceID,
 			&item.AgentProduct, &item.NativeSessionID, &item.SessionIDSource, &item.Status,
 			&item.Cwd, &item.TranscriptPath, &item.ParentSessionID, &item.StartedAt,
-			&item.EndedAt, &item.LastEventAt, &item.Hostname); err != nil {
+			&item.EndedAt, &item.LastEventAt, &item.Hostname, &ownerName, &ownerAccount); err != nil {
 			return runtime.SessionPageResult{}, fmt.Errorf("读取会话页行: %w", err)
 		}
+		item.EndpointOwner = runtime.NewEndpointOwner(ownerName, ownerAccount)
 		items = append(items, item)
 		ids = append(ids, item.ID)
 	}

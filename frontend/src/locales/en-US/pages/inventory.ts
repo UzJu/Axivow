@@ -29,6 +29,9 @@ export default {
   'component.resourceSelect.user.placeholder': 'Select user',
   'component.resourceSelect.user.unmatched': ' (no matching user)',
 
+  'component.endpointIdentity.owner': 'Owner: {owner}',
+  'component.endpointIdentity.unregistered': 'Owner: not registered',
+
   'pages.endpoints.action.assignDepartment': 'Assign department',
   'pages.endpoints.action.assignOwner': 'Assign owner',
   'pages.endpoints.action.clearSelection': 'Clear selection',

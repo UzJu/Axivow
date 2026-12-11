@@ -1,4 +1,5 @@
 import { request } from '@umijs/max';
+import type { EndpointOwner } from '@/services/ant-design-pro/api';
 
 /**
  * Skill 资产与运行时调用 / 告警的关联契约。
@@ -13,6 +14,8 @@ export type SkillRuntimeInvocation = {
   session_id: string;
   endpoint_id: string;
   endpoint_hostname: string;
+  /** 组织登记的终端归属人；null 表示尚未登记。 */
+  endpoint_owner?: EndpointOwner | null;
   agent_product: string;
   /** 适配器原生会话 ID。 */
   native_session_id: string;
@@ -53,6 +56,8 @@ export type AlertRelatedSkill = {
   agent_product?: string;
   endpoint_id: string;
   endpoint_hostname: string;
+  /** 组织登记的终端归属人；null 表示尚未登记。 */
+  endpoint_owner?: EndpointOwner | null;
   session_id?: string;
   native_session_id?: string;
   invocation_count: number;
@@ -71,6 +76,8 @@ export type UnmatchedSkillName = {
   last_invoked_at: string;
   endpoint_id?: string;
   endpoint_hostname?: string;
+  /** 组织登记的终端归属人；null 表示尚未登记。 */
+  endpoint_owner?: EndpointOwner | null;
   reason: string;
 };
 

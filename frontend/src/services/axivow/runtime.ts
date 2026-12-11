@@ -1,4 +1,5 @@
 import { request } from '@umijs/max';
+import type { EndpointOwner } from '@/services/ant-design-pro/api';
 import type {
   NewSessionCount,
   SessionPage,
@@ -16,6 +17,8 @@ export type RuntimeEndpoint = {
   os: string;
   architecture: string;
   status: string;
+  /** 组织登记的终端归属人；null 表示尚未登记。 */
+  owner?: EndpointOwner | null;
   /** Agent 安装标识。 */
   installation_id?: string;
   agent_version?: string;
@@ -287,6 +290,8 @@ export type SessionTreeUser = {
 export type SessionTreeEndpoint = {
   endpoint_id: string;
   hostname: string;
+  /** 组织登记的终端归属人；null 表示尚未登记。 */
+  endpoint_owner?: EndpointOwner | null;
   status: string;
   users: SessionTreeUser[];
   session_count: number;

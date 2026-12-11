@@ -187,7 +187,8 @@ func (s *Store) ListMCPUsage(ctx context.Context, orgID, assetID, query string, 
 	}
 	args = append(args, limit, offset)
 	q := fmt.Sprintf(`
-SELECT o.endpoint_id, e.hostname, e.status, o.agent_product, o.source_scope,
+SELECT o.endpoint_id, e.hostname, COALESCE(e.owner_name, ''), COALESCE(e.owner_account, ''),
+       e.status, o.agent_product, o.source_scope,
        o.source_path, o.permission_state, o.state, o.last_seen_at, count(*) OVER() AS total
 FROM endpoint_asset_observations o
 JOIN endpoints e ON e.id = o.endpoint_id AND e.organization_id = o.organization_id
@@ -203,10 +204,13 @@ LIMIT $%d OFFSET $%d`, where, len(args)-1, len(args))
 	var total int64
 	for rows.Next() {
 		var item inventory.MCPUsageRow
-		if err := rows.Scan(&item.EndpointID, &item.Hostname, &item.EndpointStatus, &item.AgentProduct,
-			&item.SourceScope, &item.SourcePath, &item.PermissionState, &item.State, &item.LastSeenAt, &total); err != nil {
+		var ownerName, ownerAccount string
+		if err := rows.Scan(&item.EndpointID, &item.Hostname, &ownerName, &ownerAccount, &item.EndpointStatus,
+			&item.AgentProduct, &item.SourceScope, &item.SourcePath, &item.PermissionState, &item.State,
+			&item.LastSeenAt, &total); err != nil {
 			return nil, 0, err
 		}
+		item.EndpointOwner = inventory.NewEndpointOwner(ownerName, ownerAccount)
 		out = append(out, item)
 	}
 	return out, total, rows.Err()

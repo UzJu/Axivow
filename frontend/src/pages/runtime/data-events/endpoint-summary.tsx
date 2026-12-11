@@ -17,6 +17,7 @@ import type {
   SensitiveEndpointGroup,
   SensitiveEventSummary,
 } from '@/services/axivow/sensitive-events';
+import { endpointOwnerText } from '@/components/EndpointIdentity';
 import { categoryColor, categoryLabel, shortId } from './shared';
 
 function EndpointCell({ group }: { group: SensitiveEndpointGroup }) {
@@ -29,6 +30,20 @@ function EndpointCell({ group }: { group: SensitiveEndpointGroup }) {
             id: 'pages.runtime.dataEvents.unnamedEndpoint',
             defaultMessage: '未命名终端',
           })}
+      </Typography.Text>
+      <Typography.Text type="secondary">
+        {endpointOwnerText(group.endpoint_owner)
+          ? intl.formatMessage(
+              {
+                id: 'component.endpointIdentity.owner',
+                defaultMessage: '归属：{owner}',
+              },
+              { owner: endpointOwnerText(group.endpoint_owner) },
+            )
+          : intl.formatMessage({
+              id: 'component.endpointIdentity.unregistered',
+              defaultMessage: '归属：未登记',
+            })}
       </Typography.Text>
       <Typography.Text type="secondary">
         ID {shortId(group.endpoint_id)}

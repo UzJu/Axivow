@@ -40,10 +40,12 @@ type agentReference struct {
 }
 
 type endpointReference struct {
-	ID             string `json:"id"`
-	Hostname       string `json:"hostname"`
-	Status         string `json:"status"`
-	InstallationID string `json:"installation_id,omitempty"`
+	ID             string                  `json:"id"`
+	Hostname       string                  `json:"hostname"`
+	Status         string                  `json:"status"`
+	InstallationID string                  `json:"installation_id,omitempty"`
+	// Owner is the organization-recorded device owner for rendering pickers.
+	Owner *inventory.EndpointOwner `json:"owner"`
 }
 
 // modelProfileView 返回当前生效的模型配置视图。控制台保存的模型配置由
@@ -193,6 +195,7 @@ func (s *server) handleListEndpointReferences(w http.ResponseWriter, r *http.Req
 			Hostname:       endpoint.Hostname,
 			Status:         string(endpoint.Status),
 			InstallationID: endpoint.InstallationID,
+			Owner:          endpoint.Owner,
 		})
 	}
 	writeList(w, items, "")

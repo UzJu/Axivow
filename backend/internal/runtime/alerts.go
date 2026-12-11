@@ -163,6 +163,10 @@ type Alert struct {
 	PolicyVersion    string          `json:"policy_version"`
 	ModelVersion     string          `json:"model_version"`
 	Scope            AlertScope      `json:"scope"`
+	// EndpointOwner is the registered owner of Scope.EndpointID, decorated by
+	// the HTTP layer from the endpoint inventory. Nil means the endpoint is
+	// unknown or has no registered owner.
+	EndpointOwner *EndpointOwner `json:"endpoint_owner"`
 	ExceptionID      *string         `json:"exception_id"`
 	Comment          string          `json:"comment"`
 	CreatedAt        time.Time       `json:"created_at"`

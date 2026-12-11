@@ -73,6 +73,9 @@ type SessionTree struct {
 type SessionTreeEndpoint struct {
 	EndpointID       string            `json:"endpoint_id"`
 	Hostname         string            `json:"hostname"`
+	// EndpointOwner is the organization-recorded device owner. Nil means the
+	// endpoint has no registered owner.
+	EndpointOwner    *EndpointOwner    `json:"endpoint_owner"`
 	Status           string            `json:"status"`
 	Users            []SessionTreeUser `json:"users"`
 	SessionCount     int               `json:"session_count"`
