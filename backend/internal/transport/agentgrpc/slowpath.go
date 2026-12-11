@@ -12,7 +12,8 @@ import (
 )
 
 const (
-	// slowPathQueueDepth 限制每条连接排队等待持久化的消息数。Agent 新窗口
+	// slowPathQueueDepth 限制每个慢路径实例排队等待持久化的消息数（每连接
+	// 每类）；事件与资产快照各一个实例，两条路径合计上限 2×。Agent 新窗口
 	// 通常只留 1-2 条在途，16 条足以吸收重连瞬间的突发。
 	slowPathQueueDepth = 16
 	// slowPathEnqueueWait 是队列满时允许阻塞收包循环的上限。超过后断流，
@@ -25,9 +26,10 @@ const (
 	// 按慢路径失败断流，Agent 重连后从 LastAcked 重放。该兜底依赖下游 store
 	// 遵守 ctx 取消语义（事件入库与资产快照当前全链路透传 ctx）。
 	slowPathJobTimeout = 3 * time.Minute
-	// slowPathQueueBytes 是每条连接慢路径排队负载的字节上限。只按条数限流时，
-	// 16 个接近 gRPC 4 MiB 上限的资产快照可占约 64 MiB；按字节限流后单连接
-	// 排队内存有明确上界，单个超过上限的任务在队列为空时仍允许执行。
+	// slowPathQueueBytes 是每个慢路径实例排队负载的字节上限（每连接每类）；
+	// 事件与资产快照两条路径合计上限 2×。只按条数限流时，16 个接近 gRPC
+	// 4 MiB 上限的资产快照可占约 64 MiB；按字节限流后排队内存有明确上界，
+	// 单个超过上限的任务在队列为空时仍允许执行。
 	slowPathQueueBytes int64 = 16 << 20
 )
 
@@ -38,9 +40,10 @@ type streamJob struct {
 	run   func(context.Context) error
 }
 
-// slowPath 是每连接一个的串行 worker：事件与资产快照按入队顺序处理，
-// 心跳等快消息不经过这里。worker 失败时关闭 failed，Connect 立即返回错误；
-// EOF 时 wait 保证已入队任务处理完再结束流。
+// slowPath 是每类慢任务一个的串行 worker：Connect 为事件与资产快照各建一个
+// 实例，两类之间不保证顺序，同一实例内按入队顺序处理；心跳等快消息不经过这里。
+// worker 失败时关闭 failed，Connect 立即返回错误；EOF 时 wait 保证已入队任务
+// 处理完再结束流。
 type slowPath struct {
 	logger *slog.Logger
 	out    *sendQueue
