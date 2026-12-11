@@ -5,9 +5,11 @@ package runtime
 import (
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	clinediscovery "github.com/UzJu/Axivow/agent/internal/discovery/cline"
 )
 
 func TestSelfProtectionDecision(t *testing.T) {
@@ -527,7 +529,18 @@ func TestSelfProtectionProductExtensions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	clineHooksDir := filepath.Join(home, "Documents", "Cline", "Hooks")
+	// 与安装器一致：Linux 未配置 XDG_DOCUMENTS_DIR 时全局 Hook 目录是
+	// $HOME/Cline/Hooks，测试不能写死 ~/Documents。
+	clineDocuments, ok := clinediscovery.DocumentsDir(home, goruntime.GOOS)
+	if !ok {
+		t.Fatal("无法解析 Cline Documents 目录")
+	}
+	clineHooksDir := filepath.Join(clineDocuments, "Cline", "Hooks")
+	clineHooksRel, err := filepath.Rel(home, clineHooksDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tildeClineHooks := "~/" + clineHooksRel
 	if err := os.MkdirAll(clineHooksDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -696,7 +709,7 @@ func TestSelfProtectionProductExtensions(t *testing.T) {
 		},
 		{
 			name: "cline shell removes hooks dir with managed hook",
-			e:    clineEvent("execute_command", map[string]any{"command": "rm -rf ~/Documents/Cline/Hooks"}),
+			e:    clineEvent("execute_command", map[string]any{"command": "rm -rf " + tildeClineHooks}),
 			want: true,
 		},
 		{
@@ -756,7 +769,7 @@ func TestSelfProtectionProductExtensions(t *testing.T) {
 				NativeEventName: "UserPromptSubmit",
 				Fields: map[string]any{
 					"tool_name":  "execute_command",
-					"tool_input": map[string]any{"command": "rm -rf ~/Documents/Cline/Hooks"},
+					"tool_input": map[string]any{"command": "rm -rf " + tildeClineHooks},
 				},
 			},
 			want: false,

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	clinediscovery "github.com/UzJu/Axivow/agent/internal/discovery/cline"
 )
 
 // ---------------------------------------------------------------------------
@@ -130,31 +131,19 @@ func clineShellTamperReason(command string, roots []string) string {
 	return ""
 }
 
-// clineGlobalHooksDir 返回全局 Hook 目录。Documents 无法确定时返回空，调用方
-// 视为无法确认。
+// clineGlobalHooksDir 返回全局 Hook 目录。语义与安装器一致：Linux 按目标用户
+// XDG_DOCUMENTS_DIR 解析，未配置时回退 $HOME（实测 Hook 目录为
+// $HOME/Cline/Hooks）；Windows 两个候选都不存在时返回空而不是猜测。
 func clineGlobalHooksDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
 		return ""
 	}
-	documents := filepath.Join(home, "Documents")
-	if goruntime.GOOS == "windows" {
-		// Windows 的 Documents 可能被重定向到 OneDrive；两者都不存在时无法
-		// 确认全局 Hook 目录，返回空而不是猜测。
-		if !dirExists(documents) {
-			documents = filepath.Join(home, "OneDrive", "Documents")
-			if !dirExists(documents) {
-				return ""
-			}
-		}
+	documents, ok := clinediscovery.DocumentsDir(home, goruntime.GOOS)
+	if !ok {
+		return ""
 	}
 	return filepath.Join(documents, "Cline", "Hooks")
-}
-
-// dirExists 报告路径是否为已存在的目录。
-func dirExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
 }
 
 func clineHooksDirs(roots []string) []string {
