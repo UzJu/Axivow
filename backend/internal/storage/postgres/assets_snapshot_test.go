@@ -129,6 +129,33 @@ func TestApplyAssetSnapshotMarksDirtyWithoutRollup(t *testing.T) {
 	}
 }
 
+// TestApplyAssetSnapshotBumpsDirtyVersionOnRemark 证明重复快照只递增脏桶版本号：
+// 投影器的版本栅栏据此识别"投影期间被再次标记"的行，避免丢掉最后一次更新。
+func TestApplyAssetSnapshotBumpsDirtyVersionOnRemark(t *testing.T) {
+	resetTestSchema(t)
+	store := newTestStore(t)
+	defer store.Close()
+	ctx := context.Background()
+	orgID := seedSnapshotOrg(t, store, ctx, "org-snapshot-remark")
+	ep := seedAggregateEndpoint(t, store, ctx, orgID, "host-remark")
+
+	in := inventory.AssetSnapshotWrite{Products: []string{"claude-code"}}
+	if err := store.ApplyAssetSnapshot(ctx, orgID, ep.ID, in); err != nil {
+		t.Fatalf("首次 ApplyAssetSnapshot: %v", err)
+	}
+	if err := store.ApplyAssetSnapshot(ctx, orgID, ep.ID, in); err != nil {
+		t.Fatalf("再次 ApplyAssetSnapshot: %v", err)
+	}
+	var version int64
+	if err := store.pool.QueryRow(ctx,
+		`SELECT version FROM inventory_rollup_dirty WHERE endpoint_id=$1`, ep.ID).Scan(&version); err != nil {
+		t.Fatalf("读取脏桶版本: %v", err)
+	}
+	if version != 2 {
+		t.Fatalf("脏桶版本 = %d，期望 2", version)
+	}
+}
+
 func TestInventoryRollupDirtyTableMigrates(t *testing.T) {
 	resetTestSchema(t)
 	store := newTestStore(t)

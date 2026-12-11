@@ -249,6 +249,15 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 	// 观测、墓碑与脏桶在同一事务内提交：任一项失败整批回滚，Connect 记录后
 	// 结束流，Agent 重连时重放整个快照。
 	if err := s.assets.ApplyAssetSnapshot(ctx, inst.OrganizationID, inst.EndpointID, in); err != nil {
+		// 整批回滚后 Agent 会重连重放；必须留下服务端证据，否则失败对运维不可见。
+		if s.logger != nil {
+			s.logger.Error("资产快照写入失败，整批回滚",
+				"endpoint_id", inst.EndpointID,
+				"agent_product", snap.GetAgentProduct(),
+				"items", len(in.Observations),
+				"tombstones", len(in.Tombstones),
+				"error", err)
+		}
 		return fmt.Errorf("写入资产快照: %w", err)
 	}
 	if store, ok := s.assets.(inventory.DiscoveryScopeStore); ok && snapshotProduct != "" {
