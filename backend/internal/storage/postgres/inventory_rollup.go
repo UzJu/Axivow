@@ -28,3 +28,59 @@ func syncInventoryRollup(ctx context.Context, tx pgx.Tx, orgID, endpointID, agen
 		orgID, endpointID, agentProduct)
 	return err
 }
+
+// ProjectInventoryRollups 领取至多 limit 个脏桶并重算汇总，返回投影数。
+// 领用使用 FOR UPDATE SKIP LOCKED 支持多 Worker；删除带版本号栅栏：
+// 投影期间被再次标记（version 递增）的行保留给下一轮。
+func (s *Store) ProjectInventoryRollups(ctx context.Context, limit int) (int, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+
+	rows, err := tx.Query(ctx, `
+SELECT organization_id, endpoint_id, agent_product, version
+FROM inventory_rollup_dirty
+ORDER BY updated_at, endpoint_id, agent_product
+LIMIT $1
+FOR UPDATE SKIP LOCKED`, limit)
+	if err != nil {
+		return 0, err
+	}
+	type claim struct {
+		orgID, endpointID, product string
+		version                    int64
+	}
+	var claims []claim
+	for rows.Next() {
+		var c claim
+		if err := rows.Scan(&c.orgID, &c.endpointID, &c.product, &c.version); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		claims = append(claims, c)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, c := range claims {
+		if err := syncInventoryRollup(ctx, tx, c.orgID, c.endpointID, c.product); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(ctx, `
+DELETE FROM inventory_rollup_dirty
+WHERE organization_id = $1 AND endpoint_id = $2 AND agent_product = $3 AND version = $4`,
+			c.orgID, c.endpointID, c.product, c.version); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return len(claims), nil
+}
