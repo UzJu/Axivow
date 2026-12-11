@@ -10,4 +10,5 @@ export default {
     '{count} platform limitations, not missed scans: {reason}',
   'pages.endpoints.coverage.partialTooltip':
     '{incomplete} scopes incomplete: {reason}',
+  'pages.endpoints.status.registered': 'Terdaftar (belum online)',
 };

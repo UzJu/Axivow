@@ -322,6 +322,7 @@ export default {
   'pages.endpoints.status.degraded': '异常',
   'pages.endpoints.status.offline': '离线',
   'pages.endpoints.status.online': '在线',
+  'pages.endpoints.status.registered': '已注册·未上线',
   'pages.endpoints.status.revoked': '已撤销',
   'pages.endpoints.status.rollback': '回滚中',
   'pages.endpoints.status.uninstalling': '卸载中',
