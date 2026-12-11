@@ -61,6 +61,15 @@ type EndpointOwner struct {
 	Account string `json:"account"`
 }
 
+// NewEndpointOwner returns nil when no owner is recorded so read-model rows
+// carry null instead of an empty object.
+func NewEndpointOwner(name, account string) *EndpointOwner {
+	if name == "" && account == "" {
+		return nil
+	}
+	return &EndpointOwner{Name: name, Account: account}
+}
+
 // DepartmentRef is the department decoration attached to an endpoint row.
 type DepartmentRef struct {
 	ID   string               `json:"id"`
@@ -279,6 +288,15 @@ type Store interface {
 // serialization.
 type EndpointSummaryStore interface {
 	ListEndpointSummaries(ctx context.Context, orgID, cursor string, limit int, filter EndpointFilter) ([]Endpoint, string, error)
+}
+
+// EndpointOwnerLookup is optionally implemented by stores that can resolve
+// registered owners for a bounded set of endpoint ids in one query. Read
+// models that only carry an endpoint id (for example runtime alerts) use it to
+// decorate rows without loading full endpoint records. Unknown or malformed
+// ids are omitted from the result, never treated as errors.
+type EndpointOwnerLookup interface {
+	EndpointOwners(ctx context.Context, orgID string, endpointIDs []string) (map[string]EndpointOwner, error)
 }
 
 // EndpointEgressReadiness counts the organization's live endpoints by whether

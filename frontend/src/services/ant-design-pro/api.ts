@@ -66,6 +66,15 @@ export type Role = {
 
 export type RoleList = List<Role> & { available_permissions?: string[] };
 
+/**
+ * 端点归属人：组织登记的终端使用人姓名与可选账号/工号。
+ * 属于组织元数据，不是 Axivow 登录账号；null 表示尚未登记。
+ */
+export type EndpointOwner = {
+  name: string;
+  account: string;
+};
+
 export type Endpoint = {
   id: string;
   hostname: string;
@@ -79,6 +88,7 @@ export type Endpoint = {
   last_heartbeat_at: string | null;
   last_seen_at: string | null;
   spool_depth: number;
+  owner?: EndpointOwner | null;
   // 列表接口默认不下发能力矩阵（体积大），详情接口在已上报时返回；
   // 需要能力信息的调用方显式传 include_capabilities=true。
   capabilities?: unknown[];
@@ -554,6 +564,7 @@ export type SensitiveEvent = {
   event_id: string;
   endpoint_id: string;
   hostname: string;
+  endpoint_owner?: EndpointOwner | null;
   agent_product: string;
   session_id: string;
   native_event_name: string;

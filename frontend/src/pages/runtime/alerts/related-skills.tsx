@@ -11,6 +11,7 @@ import {
   Typography,
 } from 'antd';
 import { useEffect, useState } from 'react';
+import { endpointOwnerText } from '@/components/EndpointIdentity';
 import type {
   AlertRelatedSkill,
   AlertRelatedSkills as AlertRelatedSkillsResponse,
@@ -197,11 +198,34 @@ export default function AlertRelatedSkills({ alertId }: { alertId: string }) {
                     }),
                     key: 'endpoint',
                     render: (_, item) => (
-                      <Link
-                        to={`/inventory/endpoints?endpoint=${encodeURIComponent(item.endpoint_id)}`}
-                      >
-                        {item.endpoint_hostname || item.endpoint_id}
-                      </Link>
+                      <Flex vertical gap={0}>
+                        <Link
+                          to={`/inventory/endpoints?endpoint=${encodeURIComponent(item.endpoint_id)}`}
+                        >
+                          {item.endpoint_hostname || item.endpoint_id}
+                        </Link>
+                        <Typography.Text
+                          type="secondary"
+                          style={{ fontSize: 12 }}
+                        >
+                          {endpointOwnerText(item.endpoint_owner)
+                            ? intl.formatMessage(
+                                {
+                                  id: 'component.endpointIdentity.owner',
+                                  defaultMessage: '归属：{owner}',
+                                },
+                                {
+                                  owner: endpointOwnerText(
+                                    item.endpoint_owner,
+                                  ),
+                                },
+                              )
+                            : intl.formatMessage({
+                                id: 'component.endpointIdentity.unregistered',
+                                defaultMessage: '归属：未登记',
+                              })}
+                        </Typography.Text>
+                      </Flex>
                     ),
                   },
                   {
@@ -349,13 +373,42 @@ export default function AlertRelatedSkills({ alertId }: { alertId: string }) {
                         defaultMessage: '终端',
                       }),
                       key: 'endpoint',
-                      render: (_, item) =>
-                        item.endpoint_hostname ||
-                        item.endpoint_id ||
-                        intl.formatMessage({
-                          id: 'pages.runtime.alerts.common.notReported',
-                          defaultMessage: '未上报',
-                        }),
+                      render: (_, item) => {
+                        const endpoint =
+                          item.endpoint_hostname || item.endpoint_id;
+                        if (!endpoint) {
+                          return intl.formatMessage({
+                            id: 'pages.runtime.alerts.common.notReported',
+                            defaultMessage: '未上报',
+                          });
+                        }
+                        return (
+                          <Flex vertical gap={0}>
+                            <span>{endpoint}</span>
+                            <Typography.Text
+                              type="secondary"
+                              style={{ fontSize: 12 }}
+                            >
+                              {endpointOwnerText(item.endpoint_owner)
+                                ? intl.formatMessage(
+                                    {
+                                      id: 'component.endpointIdentity.owner',
+                                      defaultMessage: '归属：{owner}',
+                                    },
+                                    {
+                                      owner: endpointOwnerText(
+                                        item.endpoint_owner,
+                                      ),
+                                    },
+                                  )
+                                : intl.formatMessage({
+                                    id: 'component.endpointIdentity.unregistered',
+                                    defaultMessage: '归属：未登记',
+                                  })}
+                            </Typography.Text>
+                          </Flex>
+                        );
+                      },
                     },
                     {
                       title: intl.formatMessage({

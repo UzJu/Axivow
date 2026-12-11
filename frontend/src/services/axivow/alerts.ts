@@ -1,4 +1,5 @@
 import { request } from '@umijs/max';
+import type { EndpointOwner } from '@/services/ant-design-pro/api';
 import { mutationHeaders } from '@/services/axivow/mutations';
 
 /**
@@ -114,6 +115,8 @@ export type RuntimeAlert = {
   policy_version?: string;
   model_version?: string;
   scope?: RuntimeAlertScope;
+  /** 后端按 scope.endpoint_id 装饰的终端归属人；null 表示未知或未登记。 */
+  endpoint_owner?: EndpointOwner | null;
   dedup_key?: string;
   exception_id?: string | null;
   comment?: string;

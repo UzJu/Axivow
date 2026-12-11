@@ -26,6 +26,9 @@ export default {
   'component.resourceSelect.user.placeholder': '选择用户',
   'component.resourceSelect.user.unmatched': '（未匹配到用户）',
 
+  'component.endpointIdentity.owner': '归属：{owner}',
+  'component.endpointIdentity.unregistered': '归属：未登记',
+
   'pages.endpoints.action.assignDepartment': '指派部门',
   'pages.endpoints.action.assignOwner': '指派用户名',
   'pages.endpoints.action.clearSelection': '取消选择',

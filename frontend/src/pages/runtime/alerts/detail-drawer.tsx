@@ -16,6 +16,7 @@ import {
 } from 'antd';
 import { useEffect, useState } from 'react';
 import type { RuntimeAlert } from '@/services/axivow/alerts';
+import { endpointOwnerText } from '@/components/EndpointIdentity';
 import AlertDispositionModal from './disposition-modal';
 import AlertDispositionRecord from './disposition-record';
 import AlertEventChain from './event-chain';
@@ -182,6 +183,22 @@ export default function AlertDetailDrawer({
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 {endpointText}
               </Typography.Text>
+              {endpointId ? (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {endpointOwnerText(alert?.endpoint_owner)
+                    ? intl.formatMessage(
+                        {
+                          id: 'component.endpointIdentity.owner',
+                          defaultMessage: '归属：{owner}',
+                        },
+                        { owner: endpointOwnerText(alert?.endpoint_owner) },
+                      )
+                    : intl.formatMessage({
+                        id: 'component.endpointIdentity.unregistered',
+                        defaultMessage: '归属：未登记',
+                      })}
+                </Typography.Text>
+              ) : null}
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 {user}
               </Typography.Text>

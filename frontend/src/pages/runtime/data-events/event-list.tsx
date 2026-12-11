@@ -13,6 +13,7 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
+import { endpointOwnerText } from '@/components/EndpointIdentity';
 import type { SensitiveEventListPage } from '@/services/axivow/sensitive-events';
 import {
   categoryColor,
@@ -125,6 +126,20 @@ function EndpointCell({ event }: { event: SensitiveEventView }) {
             id: 'pages.runtime.dataEvents.unnamedEndpoint',
             defaultMessage: '未命名终端',
           })}
+      </Typography.Text>
+      <Typography.Text type="secondary">
+        {endpointOwnerText(event.endpoint_owner)
+          ? intl.formatMessage(
+              {
+                id: 'component.endpointIdentity.owner',
+                defaultMessage: '归属：{owner}',
+              },
+              { owner: endpointOwnerText(event.endpoint_owner) },
+            )
+          : intl.formatMessage({
+              id: 'component.endpointIdentity.unregistered',
+              defaultMessage: '归属：未登记',
+            })}
       </Typography.Text>
       <Typography.Text type="secondary">
         ID {shortId(event.endpoint_id)} ·{' '}

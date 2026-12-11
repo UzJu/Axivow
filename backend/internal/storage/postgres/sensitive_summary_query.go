@@ -80,12 +80,14 @@ func (s *Store) SummarizeSensitiveEvents(ctx context.Context, orgID string, filt
 	// LIMIT/OFFSET 参数化，不拼接用户值或内部值。
 	endpointQuery := `SELECT e.endpoint_id::text,
 		        COALESCE(en.hostname, ''),
+		        COALESCE(en.owner_name, ''),
+		        COALESCE(en.owner_account, ''),
 		        count(*) AS event_count,
 		        COALESCE(array_agg(DISTINCT e.agent_product) FILTER (WHERE e.agent_product <> ''), '{}'::text[]),
 		        min(e.observed_at),
 		        max(e.observed_at)` + from + q.whereSQL() + `
    AND e.endpoint_id IS NOT NULL
- GROUP BY e.endpoint_id, en.hostname
+ GROUP BY e.endpoint_id, en.hostname, en.owner_name, en.owner_account
  ORDER BY event_count DESC, max(e.observed_at) DESC, e.endpoint_id
  LIMIT $` + fmt.Sprint(len(q.args)+1) + ` OFFSET $` + fmt.Sprint(len(q.args)+2)
 	endpointArgs := make([]any, 0, len(q.args)+2)
@@ -98,9 +100,12 @@ func (s *Store) SummarizeSensitiveEvents(ctx context.Context, orgID string, filt
 	defer endpointRows.Close()
 	for endpointRows.Next() {
 		group := runtime.SensitiveEndpointGroup{Categories: []runtime.SensitiveFacet{}}
+		var ownerName, ownerAccount string
 		if err := endpointRows.Scan(
 			&group.EndpointID,
 			&group.Hostname,
+			&ownerName,
+			&ownerAccount,
 			&group.EventCount,
 			&group.AgentProducts,
 			&group.FirstSeen,
@@ -108,6 +113,7 @@ func (s *Store) SummarizeSensitiveEvents(ctx context.Context, orgID string, filt
 		); err != nil {
 			return runtime.SensitiveEventSummary{}, err
 		}
+		group.EndpointOwner = runtime.NewEndpointOwner(ownerName, ownerAccount)
 		summary.Endpoints = append(summary.Endpoints, group)
 	}
 	if err := endpointRows.Err(); err != nil {
