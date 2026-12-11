@@ -139,6 +139,9 @@ func (c *ManagerClient) ListSandboxes(ctx context.Context, orgID string, f proto
 	if f.Limit > 0 {
 		q.Set("limit", fmt.Sprint(f.Limit))
 	}
+	if !f.Cursor.IsZero() {
+		q.Set("before", f.Cursor.UTC().Format(time.RFC3339Nano))
+	}
 	var body struct {
 		Items []protocol.Sandbox `json:"items"`
 	}

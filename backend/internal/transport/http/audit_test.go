@@ -220,8 +220,8 @@ func (f *fakeLedger) CreateAuditCheckpoint(_ context.Context, _ string) (audit.C
 	return f.checkpoint, f.checkpointErr
 }
 
-func (f *fakeLedger) ListAuditCheckpoints(_ context.Context, _ string, _ int) ([]audit.Checkpoint, error) {
-	return f.checkpoints, f.listCPErr
+func (f *fakeLedger) ListAuditCheckpoints(_ context.Context, _, _ string, _ int) ([]audit.Checkpoint, string, error) {
+	return f.checkpoints, "", f.listCPErr
 }
 
 func (f *fakeLedger) VerifyAuditCheckpoint(_ context.Context, _ string, seq int64) (audit.CheckpointVerification, error) {
