@@ -264,7 +264,9 @@ func runClientCase(t *testing.T, protected bool) {
 	if err != nil {
 		t.Fatalf("%s %s: %v\nstdout:\n%s\nstderr:\n%s", run.product, run.version, err, stdout, stderr)
 	}
-	if !strings.Contains(stdout, "AXIVOW_TEST_DONE") {
+	// OpenClaw 2026.4.15 把回合结果 JSON 写到 stderr，较新版本写 stdout，
+	// 两个通道都接受；模型回合必须以收尾文本完成为准。
+	if !strings.Contains(stdout, "AXIVOW_TEST_DONE") && !strings.Contains(stderr, "AXIVOW_TEST_DONE") {
 		// Cline CLI 对 tool_call 的 cancel:true 会中止整轮（run_aborted），不会
 		// 像其他客户端那样把拒绝作为工具结果回传给模型；受保护用例只要求
 		// 拒绝记录与副作用缺失，不要求模型收尾。
