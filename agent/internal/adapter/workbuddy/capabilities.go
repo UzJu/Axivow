@@ -2,11 +2,17 @@ package workbuddy
 
 import "github.com/UzJu/Axivow/agent/internal/adapter"
 
-// verifiedEvents 是社区实测或官方明确描述过 payload 的事件。其余注册事件
-// （SessionEnd、SubagentStart、SubagentStop、PostCompact）即使已写入 handler
-// 也保持 unknown，直到 WorkBuddy 桌面端实机确认触发与语义。
+// verifiedEvents 是官方明确描述过 payload 且完成真实客户端派发验证的事件。
+// 2026-12-11 在 CLI 2.191.0 上实测：SessionStart/UserPromptSubmit/PreToolUse/
+// PostToolUse/Stop 来自 print 回合；SubagentStart/SubagentStop 来自 Agent 工具
+// 子代理回合；PreCompact/PostCompact 来自 --autocompact 自动压缩；
+// PermissionRequest/Notification 来自 TUI 权限提示；SessionEnd 来自 TUI
+// Ctrl-D（reason=prompt_input_exit）。
 var verifiedEvents = map[string]bool{
 	"SessionStart":      true,
+	"SessionEnd":        true,
+	"SubagentStart":     true,
+	"SubagentStop":      true,
 	"UserPromptSubmit":  true,
 	"PreToolUse":        true,
 	"PostToolUse":       true,
@@ -14,6 +20,7 @@ var verifiedEvents = map[string]bool{
 	"Notification":      true,
 	"Stop":              true,
 	"PreCompact":        true,
+	"PostCompact":       true,
 }
 
 // unregisteredEvents 是官方 27 事件名单中不注册、不写配置的 15 个事件，
@@ -25,10 +32,10 @@ var unregisteredEvents = []string{
 	"Elicitation", "ElicitationResult", "Setup",
 }
 
-// staticOnlyReason 记录当前证据级别：真实客户端矩阵只校验了临时 HOME 中的
-// settings.json schema（WorkBuddy 5.9.3 是 Electron GUI，无无头 CLI），因此
-// 事件能力保持 pending_review，不能宣称 supported 或进入 canary。
-const staticOnlyReason = "static_only：VM WorkBuddy 5.9.3 为 Electron GUI，无无头 CLI，仅校验 settings schema，未在真实客户端验证阻断（pending_review）"
+// clientVerifiedReason 记录当前证据级别：12 个注册事件均已在 CLI 2.191.0
+// 真实回合中观测到派发（print/TUI，2026-12-11），但桌面端表面与同步阻断
+// 仍未逐一验证，因此事件能力保持 pending_review，不能宣称 supported。
+const clientVerifiedReason = "CLI 2.191.0 真实回合已观测派发（2026-12-11）；桌面端表面与阻断能力未验证（pending_review）"
 
 // Capabilities 报告 WorkBuddy adapter 在给定用户 home 下的真实能力。
 //
@@ -39,8 +46,9 @@ const staticOnlyReason = "static_only：VM WorkBuddy 5.9.3 为 Electron GUI，�
 //     被禁用为 unsupported。
 //   - hook:runtime：当前版本恒为 unknown；纯能力探测不读取 spool。
 //   - hook:<Event>：事件语义已验证且已存在 Axivow handler 时为 pending_review
-//     （static_only，阻断未在真实客户端验证）；否则为 unknown；被禁用为
-//     unsupported。任何事件都不再报告 supported，避免把 schema 校验当成执行证据。
+//     （CLI 2.191.0 真实回合已观测派发，桌面端表面与阻断未验证）；否则为
+//     unknown；被禁用为 unsupported。任何事件都不再报告 supported，避免把
+//     派发观测当成全部表面与阻断能力的执行证据。
 func Capabilities(home string) []adapter.Capability {
 	version := DetectVersion(home)
 	paths := ExistingSettingsPaths(home)
@@ -89,7 +97,7 @@ func Capabilities(home string) []adapter.Capability {
 			reason = blocked
 		case verifiedEvents[event] && installed[event]:
 			state = adapter.CapabilityPendingReview
-			reason = staticOnlyReason
+			reason = clientVerifiedReason
 		case verifiedEvents[event]:
 			state = adapter.CapabilityUnknown
 			reason = "已验证语义但尚未安装"
