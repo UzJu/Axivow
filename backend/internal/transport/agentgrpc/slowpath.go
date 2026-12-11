@@ -239,6 +239,33 @@ func (p *slowPath) enqueue(ctx context.Context, job streamJob) error {
 	}
 }
 
+// tryEnqueue 非阻塞地把任务交给 worker，供可重建的资产快照使用：
+// 队列或字节预算满时返回 false，调用方丢弃本轮负载并继续收包，
+// 绝不为快照结束控制流。
+func (p *slowPath) tryEnqueue(job streamJob) bool {
+	p.wg.Add(1)
+	if !p.reserveBytes(job.bytes) {
+		p.wg.Done()
+		return false
+	}
+	select {
+	case p.jobs <- job:
+		return true
+	case <-p.failed:
+		p.releaseBytes(job.bytes)
+		p.wg.Done()
+		return false
+	case <-p.stopCh:
+		p.releaseBytes(job.bytes)
+		p.wg.Done()
+		return false
+	default:
+		p.releaseBytes(job.bytes)
+		p.wg.Done()
+		return false
+	}
+}
+
 // wait 在流 EOF 时等待已入队任务处理完；worker 失败时立即返回该错误。
 func (p *slowPath) wait(ctx context.Context) error {
 	drained := make(chan struct{})

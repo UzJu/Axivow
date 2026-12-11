@@ -277,6 +277,21 @@ func TestConnectRejectsSlowQueueOverByteBudget(t *testing.T) {
 	close(rt.release)
 }
 
+// TestSlowPathTryEnqueueDropsWhenFull 锁定快照队列的背压语义：
+// 队列满时 tryEnqueue 立即返回 false，不阻塞收包循环、不结束控制流。
+func TestSlowPathTryEnqueueDropsWhenFull(t *testing.T) {
+	p := newSlowPath(slog.New(slog.NewTextHandler(io.Discard, nil)), &sendQueue{}, time.Second)
+	for i := 0; i < slowPathQueueDepth; i++ {
+		if !p.tryEnqueue(streamJob{kind: "asset_snapshot", run: func(context.Context) error { return nil }}) {
+			t.Fatalf("第 %d 次入队应成功", i+1)
+		}
+	}
+	if p.tryEnqueue(streamJob{kind: "asset_snapshot", run: func(context.Context) error { return nil }}) {
+		t.Fatal("队列已满时 tryEnqueue 必须返回 false")
+	}
+	p.stop()
+}
+
 // 单个任务超过字节上限但队列为空时仍应允许，避免超大快照被永久拒绝。
 func TestConnectAllowsSingleOversizedJobWhenQueueEmpty(t *testing.T) {
 	rt := &slowTestStore{started: make(chan struct{}), release: make(chan struct{})}
