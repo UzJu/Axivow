@@ -66,6 +66,10 @@ message AgentHeartbeat {
   // Number of events currently buffered in the local spool awaiting ACK.
   uint64 spool_depth = 4;
   uint64 last_acked_sequence = 5;
+  // User-visible device name reported by the endpoint. Empty when the agent
+  // cannot determine it or predates this field; the control plane keeps the
+  // last known value.
+  string hostname = 6;
 }
 
 // CapabilityReport lists, per adapter/hook/mods/os-api, exactly what the Agent
