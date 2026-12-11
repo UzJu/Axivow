@@ -326,7 +326,10 @@ const ORIGIN_COLORS: Record<string, string | undefined> = {
 
 const ORIGIN_MESSAGES: Record<
   string,
-  { label: { id: string; defaultMessage: string }; hint: { id: string; defaultMessage: string } }
+  {
+    label: { id: string; defaultMessage: string };
+    hint: { id: string; defaultMessage: string };
+  }
 > = {
   manual: {
     label: { id: 'pages.skillTasks.origin.manual', defaultMessage: '手动' },
@@ -410,7 +413,10 @@ function durationText(task: SkillTask) {
   const seconds = Math.max(0, Math.round((end - start) / 1000));
   if (seconds < 60)
     return intl.formatMessage(
-      { id: 'pages.skillTasks.duration.seconds', defaultMessage: '{seconds} 秒' },
+      {
+        id: 'pages.skillTasks.duration.seconds',
+        defaultMessage: '{seconds} 秒',
+      },
       { seconds },
     );
   const minutes = Math.floor(seconds / 60);
@@ -803,6 +809,7 @@ export default function SkillTasksPage() {
             mode,
             risk,
             days,
+            limit: PAGE_SIZE,
             offset: (page - 1) * PAGE_SIZE,
           }),
           listSkillTasks({
@@ -811,6 +818,7 @@ export default function SkillTasksPage() {
             mode,
             risk,
             days,
+            limit: PAGE_SIZE,
             offset: 0,
           }),
           listSkillTasks({
@@ -819,6 +827,7 @@ export default function SkillTasksPage() {
             mode,
             risk,
             days,
+            limit: PAGE_SIZE,
             offset: 0,
           }),
         ]);
