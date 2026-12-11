@@ -46,7 +46,7 @@ func (s *server) handleListAuditCheckpoints(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	items, err := admin.ListAuditCheckpoints(r.Context(), p.User.OrganizationID, parseLimit(r))
+	items, next, err := admin.ListAuditCheckpoints(r.Context(), p.User.OrganizationID, r.URL.Query().Get("cursor"), parseLimit(r))
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询审计 checkpoint 失败")
 		return
@@ -54,7 +54,7 @@ func (s *server) handleListAuditCheckpoints(w http.ResponseWriter, r *http.Reque
 	if items == nil {
 		items = []audit.Checkpoint{}
 	}
-	writeJSON(w, http.StatusOK, auditCheckpointsResponse{Items: items})
+	writeList(w, items, next)
 }
 
 // handleVerifyAuditCheckpoint verifies the checkpoint signature and the current

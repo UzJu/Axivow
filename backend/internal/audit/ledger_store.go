@@ -97,7 +97,7 @@ type LedgerAdminStore interface {
 	// CreateAuditCheckpoint anchors and signs the current head (seq, hash). It
 	// is idempotent for an already anchored seq.
 	CreateAuditCheckpoint(ctx context.Context, orgID string) (Checkpoint, error)
-	ListAuditCheckpoints(ctx context.Context, orgID string, limit int) ([]Checkpoint, error)
+	ListAuditCheckpoints(ctx context.Context, orgID, cursor string, limit int) ([]Checkpoint, string, error)
 	// VerifyAuditCheckpoint verifies the checkpoint signature with the pinned
 	// deployment key and recomputes the stored entry hash at its seq.
 	VerifyAuditCheckpoint(ctx context.Context, orgID string, seq int64) (CheckpointVerification, error)

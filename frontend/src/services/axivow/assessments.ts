@@ -358,7 +358,7 @@ export type AssessmentVersion = import('@/services/ant-design-pro/api').AssetVer
 export type AssessmentAsset = Omit<import('@/services/ant-design-pro/api').AssetDetail,'versions'> & {versions:AssessmentVersion[]};
 export const getSkillTask=(id:string)=>request<SkillTask>(`/api/v1/skill-assessments/${encodeURIComponent(id)}`);
 export const listSkillTasks=(params:Record<string,string|number>)=>request<{items:SkillTask[];total:number}>('/api/v1/skill-assessments',{params});
-export const getTaskDispositions=(id:string)=>request<{items:Disposition[]}>(`/api/v1/skill-assessments/${encodeURIComponent(id)}/dispositions`);
+export const getTaskDispositions=(id:string,params:{limit?:number;offset?:number}={})=>request<{items:Disposition[];total:number}>(`/api/v1/skill-assessments/${encodeURIComponent(id)}/dispositions`,{params:{limit:params.limit??200,offset:params.offset}});
 export const getAssignees=()=>request<{items:Assignee[]}>('/api/v1/assessment-assignees');
 export async function triageFinding(id:string,body:{state:string;comment:string;assignee_id?:string}){
  return request<Finding>(`/api/v1/findings/${encodeURIComponent(id)}`,{method:'PATCH',headers:await mutationHeaders(),data:body});

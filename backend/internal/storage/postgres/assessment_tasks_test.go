@@ -49,8 +49,8 @@ func TestSkillTaskCenterAndDispositionHistory(t *testing.T) {
 	if _, err := store.UpdateFinding(ctx, org, finding, assessment.FindingPatch{State: &state, Comment: &comment, ActorID: "reviewer", ActorName: "Reviewer"}); err != nil {
 		t.Fatal(err)
 	}
-	history, err := store.ListTaskDispositions(ctx, org, run.ID)
-	if err != nil || len(history) != 1 || history[0].Comment != comment || history[0].PreviousState != "open" || history[0].ActorName != "Reviewer" {
+	history, err := store.ListTaskDispositions(ctx, org, run.ID, 200, 0)
+	if err != nil || history.Total != 1 || len(history.Items) != 1 || history.Items[0].Comment != comment || history.Items[0].PreviousState != "open" || history.Items[0].ActorName != "Reviewer" {
 		t.Fatalf("history missing: %+v %v", history, err)
 	}
 	task, err = store.GetSkillTask(ctx, org, run.ID)

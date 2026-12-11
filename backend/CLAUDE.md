@@ -31,6 +31,7 @@
 - 代码分析优先使用 codegraph：先通过 `codegraph_explore` 获取相关符号源码与调用关系，再决定是否需要直接读取文件。
 - 禁止在单个 Go 文件中堆叠超长内容。新文件保持单一职责、规模可控（通常不超过约 500 行）；当文件因承担多个职责而明显超长时必须拆分到独立文件（类型/配置、领域逻辑、传输与存储适配、测试各自成文件），不得机械按行切割。已超长的现有文件不得继续在其中追加新职责或大段逻辑，新增内容放入新的聚焦文件。
 - REST 路由使用 Go 标准库 `net/http` handler；OpenAPI 3.1 是浏览器 API 契约来源。只有在真实路由规模需要时再引入路由依赖。
+- 集合型列表接口必须分页：默认使用 keyset 游标（`limit` + `cursor`，响应 `{items, next_cursor}`）；只有确需跳页的用户管理类接口使用 `page/page_size`，`limit/offset` 仅限已有实现兼容。分页参数默认 50、上限 200，并同时写入 `api/openapi/axivow.yaml`。确有固定上限的集合必须在响应中给出 `total`（或截断标记），不得静默丢弃超出部分。
 - Agent 协议使用 `api/proto/axivow/agent/v1/` 中的 Protobuf 定义，并通过 Buf 校验/生成；`api/gen/` 生成物不得手工编辑。
 - 依赖边界建议为 `transport → app/use cases → domain → ports`; PostgreSQL、Skill 内容存取、模型 Provider 由外层适配。
 - PostgreSQL 访问使用 pgx + 手写参数化查询 + goose 迁移（全仓未使用 sqlc）；Schema 变更使用审查过的 SQL migration；Skill 原文使用 PostgreSQL `BYTEA`/TOAST 存于独立内容表。Session/Trace 领域数据与 Backend 服务自身遥测（日志/指标）不混为一套业务数据。

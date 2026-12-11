@@ -322,11 +322,25 @@ export async function listFindings(assetId?: string) {
     method: 'GET',
   });
 }
+/** GET /api/v1/findings：游标分页列表（按 id 升序）。 */
+export async function listFindingsPage(params: { cursor?: string | null; limit?: number } = {}) {
+  return request<List<Finding>>('/api/v1/findings', {
+    method: 'GET',
+    params: { cursor: params.cursor ?? undefined, limit: params.limit },
+  });
+}
 export async function listSessions() {
   return request<List<Session>>('/api/v1/sessions', { method: 'GET' });
 }
 export async function listPolicies() {
   return request<List<Policy>>('/api/v1/policies', { method: 'GET' });
+}
+/** GET /api/v1/policies：游标分页列表（按 id 升序）。 */
+export async function listPoliciesPage(params: { cursor?: string | null; limit?: number } = {}) {
+  return request<List<Policy>>('/api/v1/policies', {
+    method: 'GET',
+    params: { cursor: params.cursor ?? undefined, limit: params.limit },
+  });
 }
 export async function createPolicy(name: string) {
   await ensureCsrf();
@@ -434,6 +448,13 @@ export type AssessmentRun = {
 
 export async function listAssessments() {
   return request<List<AssessmentRun>>('/api/v1/assessments', { method: 'GET' });
+}
+/** GET /api/v1/assessments：游标分页列表（按创建时间倒序）。 */
+export async function listAssessmentsPage(params: { cursor?: string | null; limit?: number } = {}) {
+  return request<List<AssessmentRun>>('/api/v1/assessments', {
+    method: 'GET',
+    params: { cursor: params.cursor ?? undefined, limit: params.limit },
+  });
 }
 
 export type AssetVersion = {
