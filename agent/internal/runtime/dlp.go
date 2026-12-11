@@ -68,7 +68,8 @@ type DLPResult struct {
 var KnownFieldNames = []string{
 	"prompt", "prompt_id", "tool_name", "tool_input", "tool_response",
 	"tool_use_id", "cwd", "scratchpad_dir", "permission_mode", "effort",
-	"effort_level", "agent_id", "agent_type", "duration_ms", "mcp_server",
+	"effort_level", "agent_id", "agent_type", "teammate_name", "team_name",
+	"duration_ms", "mcp_server",
 	"error", "is_interrupt", "last_assistant_message", "reason",
 	"from_model", "to_model", "task_id", "task_subject", "task_description",
 	"permission_suggestions", "action", "content",

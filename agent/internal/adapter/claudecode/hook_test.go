@@ -350,13 +350,36 @@ func TestNormalizeOmitsMissingFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	normalized := normalize(event)
-	for _, key := range []string{"prompt_id", "tool_use_id", "agent_id", "agent_type", "duration_ms", "source", "text_delta", "message_id", "message_index", "final"} {
+	for _, key := range []string{"prompt_id", "tool_use_id", "agent_id", "agent_type", "teammate_name", "team_name", "duration_ms", "source", "text_delta", "message_id", "message_index", "final"} {
 		if _, ok := normalized.Fields[key]; ok {
 			t.Errorf("缺失字段 %s 不应写入 Fields", key)
 		}
 	}
 	if normalized.NativeAgentID != "" || normalized.NativeToolID != "" {
 		t.Fatalf("缺失原生 ID 时不应填充: agent=%q tool=%q", normalized.NativeAgentID, normalized.NativeToolID)
+	}
+}
+
+// TeammateIdle 载荷携带 teammate_name/team_name；两者必须进入 Fields，
+// 且 agent_id 继续作为 NativeAgentID（2026-12-11 VM TUI 实测形状）。
+func TestNormalizeTeammateIdle(t *testing.T) {
+	var event HookEvent
+	payload := `{"hook_event_name":"TeammateIdle","session_id":"s1","agent_id":"aresearcher-1","agent_type":"researcher","teammate_name":"researcher","team_name":"session-abc"}`
+	if err := json.Unmarshal([]byte(payload), &event); err != nil {
+		t.Fatal(err)
+	}
+	normalized := normalize(event)
+	if normalized.NativeEventName != "TeammateIdle" {
+		t.Fatalf("NativeEventName = %q，期望 TeammateIdle", normalized.NativeEventName)
+	}
+	if normalized.NativeAgentID != "aresearcher-1" {
+		t.Fatalf("NativeAgentID = %q，期望 aresearcher-1", normalized.NativeAgentID)
+	}
+	if got := normalized.Fields["teammate_name"]; got != "researcher" {
+		t.Fatalf("Fields[teammate_name] = %#v，期望 researcher", got)
+	}
+	if got := normalized.Fields["team_name"]; got != "session-abc" {
+		t.Fatalf("Fields[team_name] = %#v，期望 session-abc", got)
 	}
 }
 
@@ -367,7 +390,7 @@ func TestKnownFieldNamesCoverNormalizedFields(t *testing.T) {
 	}
 	for _, name := range []string{
 		"prompt_id", "scratchpad_dir", "permission_mode", "effort", "effort_level",
-		"agent_id", "agent_type", "tool_use_id", "duration_ms", "mcp_server",
+		"agent_id", "agent_type", "teammate_name", "team_name", "tool_use_id", "duration_ms", "mcp_server",
 		"error", "is_interrupt", "last_assistant_message", "reason", "from_model",
 		"to_model", "task_id", "task_subject", "task_description",
 		"permission_suggestions", "action", "content",
