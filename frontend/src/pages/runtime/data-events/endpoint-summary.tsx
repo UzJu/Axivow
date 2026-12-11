@@ -13,11 +13,11 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
+import { endpointOwnerText } from '@/components/EndpointIdentity';
 import type {
   SensitiveEndpointGroup,
   SensitiveEventSummary,
 } from '@/services/axivow/sensitive-events';
-import { endpointOwnerText } from '@/components/EndpointIdentity';
 import { categoryColor, categoryLabel, shortId } from './shared';
 
 function EndpointCell({ group }: { group: SensitiveEndpointGroup }) {
@@ -179,7 +179,14 @@ export default function EndpointSummary({
       key: 'action',
       width: 96,
       render: (_, group) => (
-        <Button type="link" size="small" onClick={() => onViewEvents(group)}>
+        <Button
+          type="link"
+          size="small"
+          onClick={(event) => {
+            event.currentTarget.blur();
+            onViewEvents(group);
+          }}
+        >
           {intl.formatMessage({
             id: 'pages.runtime.dataEvents.endpointSummary.viewEvents',
             defaultMessage: '查看事件',
