@@ -168,8 +168,18 @@ ORDER BY o.agent_product`, orgID)
 	return out
 }
 
+// projectRollups 在读取汇总前排空脏桶：写入路径只标记脏桶，汇总由异步投影器
+// 重算，测试必须在断言读模型前显式投影一次。
+func projectRollups(t *testing.T, store *Store, ctx context.Context) {
+	t.Helper()
+	if _, err := store.ProjectInventoryRollups(ctx, 100); err != nil {
+		t.Fatalf("ProjectInventoryRollups: %v", err)
+	}
+}
+
 func assertEndpointProductsMatchOracle(t *testing.T, store *Store, ctx context.Context, orgID, endpointID string) []inventory.EndpointProduct {
 	t.Helper()
+	projectRollups(t, store, ctx)
 	got, err := store.EndpointProducts(ctx, orgID, endpointID)
 	if err != nil {
 		t.Fatalf("EndpointProducts: %v", err)
@@ -183,6 +193,7 @@ func assertEndpointProductsMatchOracle(t *testing.T, store *Store, ctx context.C
 
 func assertOrgStatsMatchOracle(t *testing.T, store *Store, ctx context.Context, orgID string) inventory.OrgInventoryStats {
 	t.Helper()
+	projectRollups(t, store, ctx)
 	stats, err := store.OrgInventoryStats(ctx, orgID)
 	if err != nil {
 		t.Fatalf("OrgInventoryStats: %v", err)
