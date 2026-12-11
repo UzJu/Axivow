@@ -22,6 +22,7 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { useEffect, useRef, useState } from 'react';
+import { endpointOwnerText } from '@/components/EndpointIdentity';
 import type { SensitiveExcerpt } from '@/services/ant-design-pro/api';
 import type { SensitiveSpan } from '@/services/axivow/sensitive-events';
 import {
@@ -210,6 +211,20 @@ function EventDetailBody({ event }: { event: SensitiveEventView }) {
                 id: 'pages.runtime.dataEvents.unnamedEndpoint',
                 defaultMessage: '未命名终端',
               })}
+          </Typography.Text>
+          <Typography.Text type="secondary">
+            {endpointOwnerText(event.endpoint_owner)
+              ? intl.formatMessage(
+                  {
+                    id: 'component.endpointIdentity.owner',
+                    defaultMessage: '归属：{owner}',
+                  },
+                  { owner: endpointOwnerText(event.endpoint_owner) },
+                )
+              : intl.formatMessage({
+                  id: 'component.endpointIdentity.unregistered',
+                  defaultMessage: '归属：未登记',
+                })}
           </Typography.Text>
           <Typography.Text type="secondary">
             ID {shortId(event.endpoint_id)}

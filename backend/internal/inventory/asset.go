@@ -101,6 +101,9 @@ type EndpointAssetObservation struct {
 	// It is empty when the endpoint row was removed; callers must fall back to
 	// EndpointID rather than treating the observation as unattributed.
 	EndpointHostname string `json:"endpoint_hostname,omitempty"`
+	// EndpointOwner is the organization-recorded device owner, joined from
+	// endpoints. Nil means the endpoint has no registered owner.
+	EndpointOwner *EndpointOwner `json:"endpoint_owner"`
 	// AddressClass is set for model_endpoint observations only.
 	AddressClass EndpointAddressClass `json:"address_class,omitempty"`
 }

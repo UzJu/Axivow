@@ -2324,6 +2324,7 @@ paths:
                       properties:
                         endpoint_id: { type: string }
                         hostname: { type: string }
+                        endpoint_owner: { $ref: '#/components/schemas/EndpointOwner' }
                         endpoint_status: { type: string }
                         agent_product: { type: string }
                         source_scope: { type: string }
@@ -7585,6 +7586,17 @@ components:
           items: { $ref: '#/components/schemas/AgentReference' }
         next_cursor: { type: [string, 'null'] }
 
+    EndpointOwner:
+      type: [object, 'null']
+      description: >
+        Organization-recorded device owner (employee name and optional account).
+        Null means no owner has been registered for the endpoint; it is
+        organization metadata, never an Axivow login.
+      required: [name, account]
+      properties:
+        name: { type: string, maxLength: 64 }
+        account: { type: string, maxLength: 64 }
+
     EndpointReference:
       type: object
       required: [id, hostname, status]
@@ -7593,6 +7605,7 @@ components:
         hostname: { type: string }
         status: { type: string }
         installation_id: { type: string }
+        owner: { $ref: '#/components/schemas/EndpointOwner' }
 
     EndpointReferenceList:
       type: object
@@ -8866,6 +8879,7 @@ components:
         endpoint_hostname:
           type: string
           description: Joined endpoint hostname for investigator views; empty when the endpoint row no longer exists.
+        endpoint_owner: { $ref: '#/components/schemas/EndpointOwner' }
         agent_product:
           type: string
           description: AI product that produced this observation; empty for legacy agents that did not report one.
@@ -9924,6 +9938,7 @@ components:
         - type: object
           properties:
             hostname: { type: string }
+            endpoint_owner: { $ref: '#/components/schemas/EndpointOwner' }
             risk_count: { type: integer, minimum: 0 }
             blocked_count: { type: integer, minimum: 0 }
             coverage_gap_count: { type: integer, minimum: 0 }
@@ -10081,6 +10096,12 @@ components:
         policy_version: { type: string }
         model_version: { type: string }
         scope: { $ref: '#/components/schemas/AlertScope' }
+        endpoint_owner:
+          allOf:
+            - $ref: '#/components/schemas/EndpointOwner'
+          description: >
+            Registered owner of scope.endpoint_id, decorated server-side from
+            the endpoint inventory. Null means unknown or unregistered.
         asset_id:
           type: string
           description: Linked asset, when the triggering event resolved to exactly one asset. Empty means unresolved, never "no asset involved".
@@ -10713,6 +10734,7 @@ components:
         session_id: { type: string, description: Backend-internal agent_sessions.id }
         endpoint_id: { type: string }
         endpoint_hostname: { type: string }
+        endpoint_owner: { $ref: '#/components/schemas/EndpointOwner' }
         agent_product: { type: string }
         native_session_id: { type: string }
         session_status: { type: string }
@@ -10753,6 +10775,7 @@ components:
         agent_product: { type: string }
         endpoint_id: { type: string }
         endpoint_hostname: { type: string }
+        endpoint_owner: { $ref: '#/components/schemas/EndpointOwner' }
         session_id: { type: string, description: Backend-internal agent_sessions.id }
         native_session_id: { type: string }
         invocation_count: { type: integer, minimum: 0 }
@@ -10775,6 +10798,7 @@ components:
         last_invoked_at: { type: string, format: date-time }
         endpoint_id: { type: string }
         endpoint_hostname: { type: string }
+        endpoint_owner: { $ref: '#/components/schemas/EndpointOwner' }
         reason: { type: string }
 
     AlertRelatedSkills:
@@ -11163,6 +11187,7 @@ components:
       properties:
         endpoint_id: { type: string }
         hostname: { type: string }
+        endpoint_owner: { $ref: '#/components/schemas/EndpointOwner' }
         status: { type: string }
         users:
           type: array
@@ -11857,6 +11882,7 @@ components:
         event_id: { type: string }
         endpoint_id: { type: string }
         hostname: { type: string }
+        endpoint_owner: { $ref: '#/components/schemas/EndpointOwner' }
         agent_product: { type: string }
         user_id:
           type: string
@@ -11942,10 +11968,11 @@ components:
 
     SensitiveEndpointGroup:
       type: object
-      required: [endpoint_id, hostname, agent_products, event_count, categories, first_seen, last_seen]
+      required: [endpoint_id, hostname, endpoint_owner, agent_products, event_count, categories, first_seen, last_seen]
       properties:
         endpoint_id: { type: string }
         hostname: { type: string }
+        endpoint_owner: { $ref: '#/components/schemas/EndpointOwner' }
         agent_products:
           type: array
           items: { type: string }

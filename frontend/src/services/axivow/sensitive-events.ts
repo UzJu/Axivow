@@ -1,5 +1,6 @@
 import { request } from '@umijs/max';
 import type {
+  EndpointOwner,
   SensitiveDetection,
   SensitiveEvent,
   SensitiveEventPage,
@@ -32,6 +33,8 @@ export type SensitiveEventRecord = Omit<SensitiveEvent, 'detections'> & {
 export type SensitiveEndpointGroup = {
   endpoint_id: string;
   hostname: string;
+  /** 组织登记的终端归属人；null 表示尚未登记。 */
+  endpoint_owner?: EndpointOwner | null;
   agent_products: string[];
   event_count: number;
   categories: SensitiveFacet[];

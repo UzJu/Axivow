@@ -102,7 +102,8 @@ func (q sensitiveEventQuery) whereSQL() string {
 // runtime_dlp_events_read_idx (organization_id, observed_at DESC, event_id DESC)
 // 的键序一致，因此带 LIMIT 的翻页可以提前结束扫描。
 func sensitiveEventListSQL(q sensitiveEventQuery, limit, offset int) (string, []any) {
-	query := `SELECT e.event_id, COALESCE(e.endpoint_id::text,''), COALESCE(en.hostname,''), e.agent_product,
+	query := `SELECT e.event_id, COALESCE(e.endpoint_id::text,''), COALESCE(en.hostname,''),
+       COALESCE(en.owner_name,''), COALESCE(en.owner_account,''), e.agent_product,
        COALESCE(s.native_session_id,''), COALESCE(s.os_user_id,''), e.native_event_name,
        e.normalized_fields, e.observed_at,
        COALESCE(e.asset_id::text, ''), COALESCE(e.asset_version_id::text, ''),

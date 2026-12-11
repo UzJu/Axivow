@@ -11,6 +11,8 @@ import {
 } from 'antd';
 import { useMemo } from 'react';
 import { ProductTag } from '@/components/AIInventory';
+import EndpointIdentity from '@/components/EndpointIdentity';
+import type { EndpointOwner } from '@/services/ant-design-pro/api';
 import {
   getSessionTree,
   listRuntimeEndpoints,
@@ -26,6 +28,7 @@ type Props = {
 type TerminalRow = {
   endpointId: string;
   hostname: string;
+  owner?: EndpointOwner | null;
   status: string;
   os: string;
   architecture: string;
@@ -81,6 +84,7 @@ function toRows(
             { id: shortId(id) },
           ),
         status: endpoint?.status || tree?.status || 'unknown',
+        owner: endpoint?.owner ?? tree?.endpoint_owner ?? null,
         os: endpoint?.os || '—',
         architecture: endpoint?.architecture || '',
         products: uniqueProducts(endpoint, tree),
@@ -177,7 +181,11 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
       key: 'endpoint',
       render: (_, record) => (
         <Space orientation="vertical" size={0}>
-          <Typography.Text strong>{record.hostname}</Typography.Text>
+          <EndpointIdentity
+            hostname={record.hostname}
+            endpointId={record.endpointId}
+            owner={record.owner}
+          />
           <Typography.Text code type="secondary">
             {shortId(record.endpointId)}
           </Typography.Text>
