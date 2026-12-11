@@ -14,7 +14,8 @@ export type TerminalStatus = 'online' | 'offline' | 'degraded';
 
 export type SessionRunStatus = 'active' | 'ended';
 
-export type SecurityLevel = 'high' | 'medium' | 'low';
+/** 未定不是低危：没有确定结论时单独使用 unknown，不计入风险等级排序。 */
+export type SecurityLevel = 'high' | 'medium' | 'low' | 'unknown';
 
 export type ReceiptState = 'confirmed' | 'pending' | 'not-required';
 

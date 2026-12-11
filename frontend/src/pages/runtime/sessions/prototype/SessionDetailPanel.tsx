@@ -273,13 +273,18 @@ export default function SessionDetailPanel({
               </Tag>
               {data.highestRisk ? (
                 <Tag color={SEVERITY_META[data.highestRisk].color}>
-                  {intl.formatMessage(
-                    {
-                      id: 'pages.runtime.sessions.detail.highestRisk',
-                      defaultMessage: '最高 {level}',
-                    },
-                    { level: severityLabel(data.highestRisk) },
-                  )}
+                  {data.highestRisk === 'unknown'
+                    ? intl.formatMessage({
+                        id: 'pages.runtime.sessions.detail.riskUndetermined',
+                        defaultMessage: '风险未定',
+                      })
+                    : intl.formatMessage(
+                        {
+                          id: 'pages.runtime.sessions.detail.highestRisk',
+                          defaultMessage: '最高 {level}',
+                        },
+                        { level: severityLabel(data.highestRisk) },
+                      )}
                 </Tag>
               ) : null}
               {data.blockedCount > 0 ? (
