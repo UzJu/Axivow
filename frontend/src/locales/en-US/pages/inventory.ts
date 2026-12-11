@@ -168,6 +168,15 @@ export default {
   'pages.endpoints.install.copyCommand': 'Copy command',
   'pages.endpoints.install.currentArtifact': 'Current artifact',
   'pages.endpoints.install.devicePlatform': 'Device platform',
+  'pages.endpoints.install.department': 'Department',
+  'pages.endpoints.install.departmentHint':
+    'Devices installed with this key are assigned to the department automatically; assignment does not change permissions or policies.',
+  'pages.endpoints.install.departmentLoadFailed': 'Failed to load departments',
+  'pages.endpoints.install.departmentPlaceholder':
+    'No department (organization-level)',
+  'pages.endpoints.install.departmentScope': 'Department: {name}',
+  'pages.endpoints.install.orgScope': 'Organization-level',
+  'pages.endpoints.install.retry': 'Retry',
   'pages.endpoints.install.installKey': 'Install key',
   'pages.endpoints.install.keyIncluded':
     'axik_{prefix}… · unlimited devices · embedded in the command',
