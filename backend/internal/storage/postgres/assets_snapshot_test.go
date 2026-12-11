@@ -16,6 +16,64 @@ func seedSnapshotOrg(t *testing.T, store *Store, ctx context.Context, name strin
 	return orgID
 }
 
+func TestProjectInventoryRollupsUpdatesRollupAndClearsDirty(t *testing.T) {
+	resetTestSchema(t)
+	store := newTestStore(t)
+	defer store.Close()
+	ctx := context.Background()
+	orgID := seedSnapshotOrg(t, store, ctx, "org-rollup-project")
+	ep := seedAggregateEndpoint(t, store, ctx, orgID, "host-proj")
+
+	// 直接种一条观测与一行脏标记，模拟写入方已提交但投影尚未运行。
+	if _, err := store.pool.Exec(ctx, `
+INSERT INTO assets (organization_id, asset_type, name, agent_product)
+VALUES ($1, 'agent', 'Claude Code', 'claude-code')`, orgID); err != nil {
+		t.Fatalf("插入资产: %v", err)
+	}
+	var assetID string
+	if err := store.pool.QueryRow(ctx,
+		`SELECT id FROM assets WHERE organization_id=$1 AND name='Claude Code'`, orgID).Scan(&assetID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `
+INSERT INTO endpoint_asset_observations
+  (organization_id, endpoint_id, agent_product, asset_id, source_scope, source_key, permission_state, state, metadata)
+VALUES ($1, $2, 'claude-code', $3, 'user', 'install:claude-code', 'observed', 'observed', '{}'::jsonb)`,
+		orgID, ep.ID, assetID); err != nil {
+		t.Fatalf("插入观测: %v", err)
+	}
+	if _, err := store.pool.Exec(ctx, `
+INSERT INTO inventory_rollup_dirty (organization_id, endpoint_id, agent_product)
+VALUES ($1, $2, 'claude-code')`, orgID, ep.ID); err != nil {
+		t.Fatalf("插入脏标记: %v", err)
+	}
+
+	n, err := store.ProjectInventoryRollups(ctx, 10)
+	if err != nil {
+		t.Fatalf("投影失败: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("投影数 = %d，期望 1", n)
+	}
+	var assetCount int
+	if err := store.pool.QueryRow(ctx,
+		`SELECT asset_count FROM endpoint_inventory_rollups WHERE endpoint_id=$1 AND agent_product='claude-code'`,
+		ep.ID).Scan(&assetCount); err != nil {
+		t.Fatalf("读取 rollup: %v", err)
+	}
+	if assetCount != 1 {
+		t.Fatalf("rollup asset_count = %d，期望 1", assetCount)
+	}
+	var dirty int
+	if err := store.pool.QueryRow(ctx,
+		`SELECT count(*) FROM inventory_rollup_dirty WHERE endpoint_id=$1`, ep.ID).Scan(&dirty); err != nil {
+		t.Fatal(err)
+	}
+	if dirty != 0 {
+		t.Fatalf("投影后脏桶应为空，得到 %d", dirty)
+	}
+}
+
 func TestInventoryRollupDirtyTableMigrates(t *testing.T) {
 	resetTestSchema(t)
 	store := newTestStore(t)
