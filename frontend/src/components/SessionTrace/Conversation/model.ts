@@ -167,14 +167,6 @@ export function coverageStateColor(state?: string): string {
   }
 }
 
-/** 部分采集或截断时结果可能不完整，必须在顶部提示。 */
-export function isCoverageIncomplete(coverage?: ConversationCoverage): boolean {
-  if (!coverage) return false;
-  return Object.values(coverage).some(
-    (state) => state === 'partial' || state === 'truncated',
-  );
-}
-
 export function coverageHasPermissionDenied(
   coverage?: ConversationCoverage,
 ): boolean {

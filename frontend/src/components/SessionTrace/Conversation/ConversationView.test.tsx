@@ -101,7 +101,6 @@ describe('ConversationView', () => {
     await expect.element(page.getByText('覆盖：')).toBeVisible();
     await expect.element(page.getByText('无权限')).toBeVisible();
     await expect.element(page.getByText('部分采集')).toBeVisible();
-    await expect.element(page.getByText('结果可能不完整')).toBeVisible();
     await expect
       .element(page.getByText('部分正文已按权限隐藏'))
       .toBeVisible();

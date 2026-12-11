@@ -1,5 +1,5 @@
 import { useIntl } from '@umijs/max';
-import { Alert, Flex, Typography } from 'antd';
+import { Empty, Flex, Typography } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import ConversationView from '@/components/SessionTrace/Conversation';
 import type { RuntimeAlert } from '@/services/axivow/alerts';
@@ -85,17 +85,11 @@ export default function AlertConversation({ alert }: { alert: RuntimeAlert }) {
 
   if (!internalSessionId) {
     return (
-      <Alert
-        type="warning"
-        showIcon
-        title={intl.formatMessage({
+      <Empty
+        image={Empty.PRESENTED_IMAGE_SIMPLE}
+        description={intl.formatMessage({
           id: 'pages.runtime.alerts.conversation.noSessionTitle',
           defaultMessage: '未关联内部会话 ID，无法加载对话',
-        })}
-        description={intl.formatMessage({
-          id: 'pages.runtime.alerts.conversation.noSessionNote',
-          defaultMessage:
-            '告警作用域只有产品原生会话 ID 时，后端无法定位会话事件。未采集到对话正文不代表没有风险，可结合证据事件与会话 trace 继续调查。',
         })}
       />
     );
@@ -103,9 +97,6 @@ export default function AlertConversation({ alert }: { alert: RuntimeAlert }) {
 
   const fragmentCount = page ? alertConversationFragmentCount(page) : 0;
   const bodyRestricted = page?.body_access === 'permission_denied';
-  const emptyState = page?.empty_state;
-  // 后端 has_more 与 next_cursor 独立：窗口截断但没有续页游标时不能静默结束。
-  const hasUnpagedMore = Boolean(page?.has_more) && !page?.next_cursor;
 
   return (
     <Flex vertical gap="middle">
@@ -131,33 +122,10 @@ export default function AlertConversation({ alert }: { alert: RuntimeAlert }) {
         </Typography.Text>
       ) : null}
 
-      {emptyState?.message ? (
-        <Alert
-          type="warning"
-          showIcon
-          title={emptyState.message}
-          description={intl.formatMessage({
-            id: 'pages.runtime.alerts.conversation.emptyNote',
-            defaultMessage:
-              '未展示对话内容不等于没有风险，可结合证据事件与会话 trace 继续调查。',
-          })}
-        />
-      ) : null}
-
-      {hasUnpagedMore ? (
-        <Alert
-          type="warning"
-          showIcon
-          title={intl.formatMessage({
-            id: 'pages.runtime.alerts.conversation.truncatedTitle',
-            defaultMessage: '当前事件窗口已截断，无法继续分页',
-          })}
-          description={intl.formatMessage({
-            id: 'pages.runtime.alerts.conversation.truncatedNote',
-            defaultMessage:
-              '后端报告仍有更多事件，但没有返回可续页游标；结果不完整，可缩小范围后重新打开。',
-          })}
-        />
+      {page?.empty_state?.message ? (
+        <Typography.Text type="secondary">
+          {page.empty_state.message}
+        </Typography.Text>
       ) : null}
 
       <ConversationView

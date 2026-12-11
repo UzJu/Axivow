@@ -415,18 +415,6 @@ export default function AssetRiskPanel({
             />
           ) : null}
 
-          {summary.limitations?.length ? (
-            <Alert
-              type="warning"
-              showIcon
-              title={intl.formatMessage({
-                id: 'component.assetRisk.panel.limitationsTitle',
-                defaultMessage: '风险结论限制',
-              })}
-              description={summary.limitations.map(limitationLabel).join('；')}
-            />
-          ) : null}
-
           {summary.sources?.length ? (
             summary.sources.map((source) => (
               <SourceBlock key={source.source} source={source} />
