@@ -15,11 +15,13 @@ const maxPacketRuleObservations = 8
 
 // fitPacket reduces the packet in priority order: oldest facts, graph edges,
 // flow signals, rule observations, state, then text. It never silently exceeds
-// the budget; if the irreducible packet is still too large it fails closed. It never silently exceeds the budget; if the
-// irreducible packet is still too large it fails closed. The fact extracted
-// from the current event is never dropped or truncated: when it alone exceeds
-// the budget the pass fails with analyzer_current_event_over_budget so the
-// caller records a real coverage gap.
+// the budget; if the irreducible packet is still too large it fails closed. The
+// fact extracted from the current event is never dropped or truncated: when it
+// alone exceeds the budget the pass fails with analyzer_current_event_over_budget
+// so the caller records a real coverage gap. Protected non-current facts are
+// shortened around their carrier marker (and, as a last resort, dropped with an
+// explicit coverage reason) instead of failing the whole pass: a long session
+// full of instruction carriers must still be analyzed.
 func fitPacket(doc *analyzerDoc, maxChars int) ([]byte, error) {
 	raw, err := json.Marshal(doc)
 	if err != nil {
@@ -60,6 +62,14 @@ func fitPacket(doc *analyzerDoc, maxChars int) ([]byte, error) {
 			doc.Coverage.TruncationReasons = appendUniqueString(doc.Coverage.TruncationReasons, "token_budget_text")
 		case len(doc.Coverage.Fields) > 0:
 			doc.Coverage.Fields = nil
+		case shrinkLargestProtectedFact(doc):
+			// 剩余事实都是当前事件或指令/外联载体：先保留载体线索做有界截断，
+			// 而不是让整轮语义检测失败。
+			doc.Coverage.TruncationReasons = appendUniqueString(doc.Coverage.TruncationReasons, "token_budget_text")
+		case dropProtectedFact(doc):
+			// 截断到下限仍放不下时才丢弃最低优先级的载体事实，并在覆盖范围
+			// 中显式记录；直接失败会让超长会话一条结论都产生不了。
+			doc.Coverage.TruncationReasons = appendUniqueString(doc.Coverage.TruncationReasons, "token_budget_protected_facts")
 		case onlyCurrentFacts(doc.Facts):
 			// 当前事件正文是判定依据：宁可不做判定，也不能截断或删除它。
 			doc.Coverage.State = CoveragePartial
@@ -81,9 +91,9 @@ func fitPacket(doc *analyzerDoc, maxChars int) ([]byte, error) {
 
 // dropFact removes one non-current fact, preferring the lowest-priority
 // unprotected fact and then a text-less non-current fact. Protected facts (the
-// current event and instruction carriers) are never removed: losing injection
-// evidence to a budget trim is worse than failing the pass closed and
-// recording the gap. It reports whether a fact was removed.
+// current event and instruction carriers) are only removed by
+// dropProtectedFact as a last resort; losing injection evidence to a budget
+// trim is worse than recording the gap. It reports whether a fact was removed.
 func dropFact(doc *analyzerDoc) bool {
 	if len(doc.Facts) <= 1 {
 		return false
