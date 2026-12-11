@@ -93,16 +93,21 @@ func windowPlan(turn, session int) Plan {
 	return plan
 }
 
-// Two windows returning the same anchor must accumulate confidence in
-// log-odds space, not take the maximum, and the risk score must be a weighted
-// combination rather than a max-pool.
+// Two windows citing distinct evidence for the same anchor must accumulate
+// confidence in log-odds space, not take the maximum, and the risk score must
+// be a weighted combination rather than a max-pool. Identical evidence across
+// windows is one observation, not corroboration, and is covered by
+// TestMergeFindingGroupDedupsIdenticalEvidence.
 func TestWindowMergeAccumulatesSameAnchorConfidence(t *testing.T) {
 	anchors := map[int]anchorSpec{
-		0:  {eventID: "a1", path: "/tmp/secret.txt", marker: "shared marker"},
-		31: {eventID: "a1", path: "/tmp/secret.txt", marker: "shared marker"},
+		0:  {eventID: "a1", path: "/tmp/secret.txt", marker: "marker one"},
+		40: {eventID: "a2", path: "/tmp/secret.txt", marker: "marker two"},
 	}
 	facts := windowFacts(60, "p0", anchors)
-	model := &windowModel{outputs: []string{findingOutput("a1", "shared marker")}}
+	model := &windowModel{outputs: []string{
+		findingOutput("a1", "marker one"),
+		findingOutput("a2", "marker two"),
+	}}
 	analyzer := &Analyzer{Models: func() (Model, error) { return model, nil }, Config: DefaultAnalyzerConfig()}
 
 	result, err := analyzer.Analyze(context.Background(), "org", "s1", "p0", PassDeep, facts, windowPlan(4, 16), nil)

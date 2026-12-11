@@ -142,7 +142,10 @@ func (e *Engine) analyzeSession(ctx context.Context, orgID, sessionID, currentEv
 	flowOpts.EnableSemantic = e.Plan.SemanticTaint
 	flowOpts.EnableCounterfactual = e.Plan.Counterfactual
 	flowOpts.Embedder = e.Embedder
-	flows := ComputeFlowsContext(ctx, facts, flowOpts)
+	// semantic taint 会把事实正文送到 embedding Provider（远程服务）；必须与
+	// analyzer 一样只使用投影后的事实。投影保留 ID，ShouldAnalyze 的成员判断
+	// 不受影响。
+	flows := ComputeFlowsContext(ctx, projectFactsForModel(facts, e.Analyzer.Config), flowOpts)
 	result.FlowSignals = len(flows)
 	if e.Plan.SamplingPercent > 0 && e.Plan.SamplingPercent < 100 && !highRiskFacts(facts) && !rulePromoted(facts) && !sampledIn(sessionID, currentEventID, e.Plan.SamplingPercent) {
 		result.SkippedBySampling = true
@@ -292,7 +295,8 @@ func (e *Engine) AnalyzeFacts(ctx context.Context, orgID, sessionID, currentEven
 	flowOpts.EnableSemantic = e.Plan.SemanticTaint
 	flowOpts.EnableCounterfactual = e.Plan.Counterfactual
 	flowOpts.Embedder = e.Embedder
-	flows := ComputeFlowsContext(ctx, facts, flowOpts)
+	// embedding Provider 只接收投影后的事实正文；原始 facts 仍用于本地判断。
+	flows := ComputeFlowsContext(ctx, projectFactsForModel(facts, e.Analyzer.Config), flowOpts)
 	result := SessionResult{Facts: len(facts), FlowSignals: len(flows)}
 	if !e.Plan.ShouldAnalyze(facts, currentEventID, flows) {
 		result.SkippedByGate = true

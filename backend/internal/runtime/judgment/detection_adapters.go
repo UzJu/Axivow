@@ -106,6 +106,11 @@ type experimentFindingStore struct {
 	arm          string
 }
 
+// The synchronous pass type-asserts its store to detection.SemanticStateReader
+// to preserve the async-owned incremental cursor. Embedding detection.Store
+// alone would hide that optional capability, so the wrapper always exposes it.
+var _ detection.SemanticStateReader = experimentFindingStore{}
+
 func (s experimentFindingStore) UpsertFinding(ctx context.Context, finding detection.Finding) (detection.Finding, error) {
 	if finding.ExperimentID == "" {
 		finding.ExperimentID = s.experimentID
@@ -131,6 +136,19 @@ func (s experimentFindingStore) UpsertCampaignForFinding(ctx context.Context, or
 		finding.Arm = s.arm
 	}
 	return recorder.UpsertCampaignForFinding(ctx, orgID, finding)
+}
+
+// SessionDetectionState forwards the optional semantic-state read through the
+// experiment wrapper. When the underlying store cannot read state it reports
+// detection.ErrStateNotFound, matching the behavior of using such a store
+// directly: the engine takes the "new state" path instead of skipping its own
+// write.
+func (s experimentFindingStore) SessionDetectionState(ctx context.Context, orgID, sessionID string) (detection.SemanticState, error) {
+	reader, ok := s.Store.(detection.SemanticStateReader)
+	if !ok {
+		return detection.SemanticState{}, detection.ErrStateNotFound
+	}
+	return reader.SessionDetectionState(ctx, orgID, sessionID)
 }
 
 // RecordDetectionPass keeps the optional pass recorder reachable through the

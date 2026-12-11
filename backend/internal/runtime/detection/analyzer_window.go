@@ -267,19 +267,21 @@ func windowMergeThreshold(windows int) float64 {
 	return threshold
 }
 
-// mergeFindingGroup fuses repeated observations of the same anchor. Confidence
-// accumulates in log-odds space (logit sum, then sigmoid) instead of taking the
-// maximum; the risk score is a confidence-weighted combination plus a bounded
-// corroboration bonus, so it is never a simple max-pool either.
+// mergeFindingGroup fuses repeated observations of the same anchor. Overlapping
+// windows and the high-risk rescan replay facts, so an identical evidence set is
+// one observation, not independent corroboration: it is collapsed before
+// accumulation. Distinct evidence still corroborates through log-odds
+// accumulation plus a bounded risk bonus, never a simple max-pool.
 func mergeFindingGroup(items []Finding, threshold float64) (Finding, bool) {
 	if len(items) == 0 {
 		return Finding{}, false
 	}
-	if len(items) == 1 {
-		return items[0], true
+	deduped := dedupFindingsByEvidence(items)
+	if len(deduped) == 1 {
+		return deduped[0], true
 	}
-	top := items[0]
-	for _, item := range items[1:] {
+	top := deduped[0]
+	for _, item := range deduped[1:] {
 		if betterFindingTop(item, top) {
 			top = item
 		}
@@ -288,7 +290,7 @@ func mergeFindingGroup(items []Finding, threshold float64) (Finding, bool) {
 	logitSum := 0.0
 	weightSum := 0.0
 	riskWeighted := 0.0
-	for _, item := range items {
+	for _, item := range deduped {
 		confidence := clampConfidence(item.Confidence)
 		logitSum += math.Log(confidence / (1 - confidence))
 		weight := confidence
@@ -299,7 +301,7 @@ func mergeFindingGroup(items []Finding, threshold float64) (Finding, bool) {
 		riskWeighted += float64(item.RiskScore) * weight
 	}
 	merged.Confidence = 1 / (1 + math.Exp(-logitSum))
-	bonus := math.Min(10, 3*float64(len(items)-1))
+	bonus := math.Min(10, 3*float64(len(deduped)-1))
 	merged.RiskScore = clampRiskScore(int(math.Round(riskWeighted/weightSum + bonus)))
 	merged.Evidence = unionGroupEvidence(items, maxMergedEvidence)
 	merged.MissingContext = unionGroupStrings(items, func(f Finding) []string { return f.MissingContext })
@@ -330,6 +332,36 @@ func betterFindingTop(candidate, current Finding) bool {
 		return candidate.Confidence > current.Confidence
 	}
 	return severityRank(candidate.Severity) > severityRank(current.Severity)
+}
+
+// evidenceSignature identifies an observation by its sorted evidence set;
+// findings with no evidence share the empty signature.
+func evidenceSignature(evidence []FindingEvidence) string {
+	parts := make([]string, 0, len(evidence))
+	for _, item := range evidence {
+		parts = append(parts, item.EventID+"\x00"+item.Quote)
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, "\x01")
+}
+
+// dedupFindingsByEvidence keeps the best-ranked observation per evidence
+// signature so a replayed observation is counted once for accumulation.
+func dedupFindingsByEvidence(items []Finding) []Finding {
+	seen := make(map[string]int, len(items))
+	out := make([]Finding, 0, len(items))
+	for _, item := range items {
+		signature := evidenceSignature(item.Evidence)
+		if at, ok := seen[signature]; ok {
+			if betterFindingTop(item, out[at]) {
+				out[at] = item
+			}
+			continue
+		}
+		seen[signature] = len(out)
+		out = append(out, item)
+	}
+	return out
 }
 
 func clampConfidence(value float64) float64 {
