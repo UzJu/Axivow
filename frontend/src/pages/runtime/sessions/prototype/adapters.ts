@@ -76,6 +76,7 @@ export function toSessionListItem(
     terminalStatus: toTerminalStatus(endpoint?.status),
     terminalLastReportAt:
       endpoint?.last_seen_at || endpoint?.last_heartbeat_at || '',
+    terminalOwner: item.endpoint_owner ?? endpoint?.owner ?? null,
     osUser: item.os_user_id,
     status: toRunStatus(item.status),
     startedAt,
@@ -110,6 +111,7 @@ export function toTerminal(
     status: toTerminalStatus(endpoint.status),
     lastReportAt: endpoint.last_seen_at || endpoint.last_heartbeat_at || '',
     products,
+    owner: endpoint.owner ?? null,
   };
 }
 
@@ -650,6 +652,7 @@ export function sessionFromTrace(
     terminalStatus: toTerminalStatus(endpoint?.status),
     terminalLastReportAt:
       endpoint?.last_seen_at || endpoint?.last_heartbeat_at || '',
+    terminalOwner: endpoint?.owner ?? null,
     osUser: trace.session.os_user_id,
     status: toRunStatus(trace.session.status),
     startedAt: trace.session.started_at,

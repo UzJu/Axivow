@@ -15,6 +15,7 @@ import {
   Typography,
 } from 'antd';
 import { ProductTag } from '@/components/AIInventory';
+import { endpointOwnerText } from '@/components/EndpointIdentity';
 import type {
   GraphNode,
   SessionTrace,
@@ -133,6 +134,7 @@ export default function SessionDetailPanel({
   const { styles } = useWorkbenchStyles();
   const data = detail?.session ?? session;
   const trace = detail?.trace;
+  const ownerText = endpointOwnerText(data.terminalOwner);
 
   const replaySelection = (item: ReplayItem, turnIndex: number) => {
     onSelectEvidence({ type: 'item', item, turnIndex, event: item.event });
@@ -336,6 +338,21 @@ export default function SessionDetailPanel({
                   },
                   { status: terminalStatusLabel(data.terminalStatus) },
                 )}
+              </span>
+              <span className={styles.metaSep}>|</span>
+              <span>
+                {ownerText
+                  ? intl.formatMessage(
+                      {
+                        id: 'component.endpointIdentity.owner',
+                        defaultMessage: '归属：{owner}',
+                      },
+                      { owner: ownerText },
+                    )
+                  : intl.formatMessage({
+                      id: 'component.endpointIdentity.unregistered',
+                      defaultMessage: '归属：未登记',
+                    })}
               </span>
               <span className={styles.metaSep}>|</span>
               <span>
