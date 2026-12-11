@@ -40,6 +40,8 @@ WITH instances AS (
 )
 SELECT o.id, o.endpoint_id, COALESCE(e.hostname, ''), COALESCE(e.owner_name, ''),
        COALESCE(e.owner_account, ''), COALESCE(e.status::text, 'unknown'),
+       COALESCE(e.os, ''), COALESCE(i.agent_version, ''),
+       COALESCE(e.last_seen_at, e.last_heartbeat_at),
        o.os_user_id, o.agent_instance_id, o.agent_product, COALESCE(o.native_session_id, ''),
        o.session_id_source, o.status, COALESCE(o.cwd, ''), COALESCE(o.transcript_path, ''),
        o.parent_session_id, o.started_at, o.ended_at, o.last_event_at, o.risk_score,
@@ -59,6 +61,13 @@ CROSS JOIN LATERAL (
   LIMIT $2
 ) o
 LEFT JOIN endpoints e ON e.id = o.endpoint_id
+LEFT JOIN LATERAL (
+  SELECT agent_version
+  FROM agent_installations
+  WHERE endpoint_id = o.endpoint_id
+  ORDER BY created_at DESC
+  LIMIT 1
+) i ON true
 ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id,
          COALESCE(o.last_event_at, o.started_at) DESC, o.id DESC`, orgID, perInstanceLimit)
 	if err != nil {
@@ -88,9 +97,12 @@ ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id,
 	for rows.Next() {
 		var sess runtime.Session
 		var endpointID, hostname, ownerName, ownerAccount, endpointStatus string
+		var osName, agentVersion string
+		var lastSeenAt *time.Time
 		var instanceTotal, instanceActive int64
 		if err := rows.Scan(
 			&sess.ID, &sess.EndpointID, &hostname, &ownerName, &ownerAccount, &endpointStatus,
+			&osName, &agentVersion, &lastSeenAt,
 			&sess.OSUserID, &sess.AgentInstanceID, &sess.AgentProduct, &sess.NativeSessionID,
 			&sess.SessionIDSource, &sess.Status, &sess.Cwd, &sess.TranscriptPath,
 			&sess.ParentSessionID, &sess.StartedAt, &sess.EndedAt, &sess.LastEventAt, &sess.RiskScore,
@@ -108,6 +120,9 @@ ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id,
 					Hostname:         hostname,
 					EndpointOwner:    runtime.NewEndpointOwner(ownerName, ownerAccount),
 					Status:           endpointStatus,
+					OS:               osName,
+					AgentVersion:     agentVersion,
+					LastSeenAt:       lastSeenAt,
 					CoverageGapCount: coverageGaps[endpointID],
 				},
 				users: map[string]*userNode{},
@@ -182,6 +197,7 @@ ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id,
 		tree.ActiveSessions += ep.data.ActiveCount
 		tree.RiskCount += ep.data.RiskCount
 		tree.BlockedCount += ep.data.BlockedCount
+		tree.CoverageGapCount += ep.data.CoverageGapCount
 		tree.Endpoints = append(tree.Endpoints, ep.data)
 	}
 	sort.SliceStable(tree.Endpoints, func(i, j int) bool {

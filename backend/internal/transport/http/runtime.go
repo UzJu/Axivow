@@ -57,6 +57,20 @@ func (s *server) handleSessionTree(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询会话树失败")
 		return
 	}
+	// 终端级分页：endpoint_limit/endpoint_offset 只裁切 endpoints 数组，
+	// 组织级会话/风险计数仍覆盖全部终端。未传 endpoint_limit 时保持旧行为。
+	tree.TotalEndpoints = len(tree.Endpoints)
+	if endpointLimit := queryInt(r, "endpoint_limit", 0, 200); endpointLimit > 0 {
+		offset := queryInt(r, "endpoint_offset", 0, 0)
+		if offset > len(tree.Endpoints) {
+			offset = len(tree.Endpoints)
+		}
+		end := offset + endpointLimit
+		if end > len(tree.Endpoints) {
+			end = len(tree.Endpoints)
+		}
+		tree.Endpoints = tree.Endpoints[offset:end]
+	}
 	// Same projection boundary as the session list: titles are prompt excerpts
 	// and stay behind runtime:read_sensitive.
 	if p.hasPermission(identity.PermRuntimeReadSensitive) {
