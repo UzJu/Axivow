@@ -1,4 +1,8 @@
-import { PlayCircleOutlined, ReloadOutlined, StopOutlined } from '@ant-design/icons';
+import {
+  PlayCircleOutlined,
+  ReloadOutlined,
+  StopOutlined,
+} from '@ant-design/icons';
 import { useParams } from '@umijs/max';
 import {
   Alert,
@@ -55,7 +59,10 @@ export default function SandboxDetailPage() {
   const [network, setNetwork] = useState<SandboxNetworkEvent[]>([]);
   const [files, setFiles] = useState<SandboxFile[]>([]);
   const [filePath, setFilePath] = useState('/workspace');
-  const [fileContent, setFileContent] = useState<{ path: string; content: string }>();
+  const [fileContent, setFileContent] = useState<{
+    path: string;
+    content: string;
+  }>();
   const [execOpen, setExecOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -90,7 +97,11 @@ export default function SandboxDetailPage() {
   }, [load]);
 
   const executionColumns: ColumnsType<SandboxExecution> = [
-    { title: '开始时间', dataIndex: 'started_at', render: (v: string) => new Date(v).toLocaleString() },
+    {
+      title: '开始时间',
+      dataIndex: 'started_at',
+      render: (v: string) => new Date(v).toLocaleString(),
+    },
     { title: '命令', dataIndex: 'argv_summary', ellipsis: true },
     { title: '退出码', dataIndex: 'exit_code', width: 80 },
     {
@@ -107,7 +118,11 @@ export default function SandboxDetailPage() {
     { title: '名称', dataIndex: 'name' },
     { title: '类型', dataIndex: 'type', width: 90 },
     { title: '大小', dataIndex: 'size', width: 100 },
-    { title: '修改时间', dataIndex: 'mod_time', render: (v: string) => new Date(v).toLocaleString() },
+    {
+      title: '修改时间',
+      dataIndex: 'mod_time',
+      render: (v: string) => new Date(v).toLocaleString(),
+    },
     {
       title: '操作',
       render: (_, record) =>
@@ -141,7 +156,11 @@ export default function SandboxDetailPage() {
         meta={sandbox ? <Tag>{sandbox.state}</Tag> : null}
         actions={
           <Space>
-            <Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>
+            <Button
+              icon={<ReloadOutlined />}
+              onClick={() => void load()}
+              loading={loading}
+            >
               刷新
             </Button>
             <Button
@@ -171,7 +190,11 @@ export default function SandboxDetailPage() {
             >
               启动
             </Button>
-            <Button danger onClick={() => setExecOpen(true)} disabled={sandbox?.state !== 'running'}>
+            <Button
+              danger
+              onClick={() => setExecOpen(true)}
+              disabled={sandbox?.state !== 'running'}
+            >
               执行命令
             </Button>
             <Button
@@ -203,14 +226,53 @@ export default function SandboxDetailPage() {
           column={3}
           items={[
             { key: 'state', label: '状态', children: sandbox?.state ?? '—' },
-            { key: 'runtime', label: '运行时', children: runtimeLabel[sandbox?.runtime ?? ''] ?? '—' },
-            { key: 'kernel', label: '内核', children: sandbox?.runtime === 'kata' ? sandbox?.guest_kernel || '—' : '宿主内核' },
-            { key: 'worker', label: 'Worker', children: sandbox?.worker_id || '—' },
-            { key: 'workspace', label: '工作区', children: `${sandbox?.workspace_mb ?? 0} MiB` },
-            { key: 'network', label: '网络策略', children: sandbox?.network_policy_id || '默认拒绝' },
-            { key: 'created', label: '创建时间', children: sandbox ? new Date(sandbox.created_at).toLocaleString() : '—' },
-            { key: 'expires', label: '到期时间', children: sandbox?.expires_at ? new Date(sandbox.expires_at).toLocaleString() : '—' },
-            { key: 'failure', label: '失败原因', children: sandbox?.failure_reason || '—' },
+            {
+              key: 'runtime',
+              label: '运行时',
+              children: runtimeLabel[sandbox?.runtime ?? ''] ?? '—',
+            },
+            {
+              key: 'kernel',
+              label: '内核',
+              children:
+                sandbox?.runtime === 'kata'
+                  ? sandbox?.guest_kernel || '—'
+                  : '宿主内核',
+            },
+            {
+              key: 'worker',
+              label: 'Worker',
+              children: sandbox?.worker_id || '—',
+            },
+            {
+              key: 'workspace',
+              label: '工作区',
+              children: `${sandbox?.workspace_mb ?? 0} MiB`,
+            },
+            {
+              key: 'network',
+              label: '网络策略',
+              children: sandbox?.network_policy_id || '默认拒绝',
+            },
+            {
+              key: 'created',
+              label: '创建时间',
+              children: sandbox
+                ? new Date(sandbox.created_at).toLocaleString()
+                : '—',
+            },
+            {
+              key: 'expires',
+              label: '到期时间',
+              children: sandbox?.expires_at
+                ? new Date(sandbox.expires_at).toLocaleString()
+                : '—',
+            },
+            {
+              key: 'failure',
+              label: '失败原因',
+              children: sandbox?.failure_reason || '—',
+            },
           ]}
         />
       </Card>
@@ -220,7 +282,14 @@ export default function SandboxDetailPage() {
             {
               key: 'executions',
               label: '执行记录',
-              children: <Table rowKey="id" columns={executionColumns} dataSource={executions} pagination={{ pageSize: 10 }} />,
+              children: (
+                <Table
+                  rowKey="id"
+                  columns={executionColumns}
+                  dataSource={executions}
+                  pagination={{ pageSize: 10 }}
+                />
+              ),
             },
             {
               key: 'events',
@@ -229,10 +298,22 @@ export default function SandboxDetailPage() {
                 <Table
                   rowKey={(record) => `${record.event}-${record.created_at}`}
                   columns={[
-                    { title: '时间', dataIndex: 'created_at', render: (v: string) => new Date(v).toLocaleString() },
+                    {
+                      title: '时间',
+                      dataIndex: 'created_at',
+                      render: (v: string) => new Date(v).toLocaleString(),
+                    },
                     { title: '事件', dataIndex: 'event' },
-                    { title: '发起方', dataIndex: 'actor', render: (v: string) => v || 'system' },
-                    { title: '原因', dataIndex: 'reason', render: (v: string) => v || '—' },
+                    {
+                      title: '发起方',
+                      dataIndex: 'actor',
+                      render: (v: string) => v || 'system',
+                    },
+                    {
+                      title: '原因',
+                      dataIndex: 'reason',
+                      render: (v: string) => v || '—',
+                    },
                   ]}
                   dataSource={events}
                   pagination={{ pageSize: 10 }}
@@ -246,11 +327,23 @@ export default function SandboxDetailPage() {
                 <Table
                   rowKey="id"
                   columns={[
-                    { title: '时间', dataIndex: 'observed_at', render: (v: string) => new Date(v).toLocaleString() },
+                    {
+                      title: '时间',
+                      dataIndex: 'observed_at',
+                      render: (v: string) => new Date(v).toLocaleString(),
+                    },
                     { title: '方向', dataIndex: 'direction' },
                     { title: '目标', render: (_, r) => `${r.host}:${r.port}` },
                     { title: '协议', dataIndex: 'protocol' },
-                    { title: '决策', dataIndex: 'decision', render: (v: string) => <Tag color={v === 'allow' ? 'green' : 'red'}>{v === 'allow' ? '允许' : '拒绝'}</Tag> },
+                    {
+                      title: '决策',
+                      dataIndex: 'decision',
+                      render: (v: string) => (
+                        <Tag color={v === 'allow' ? 'green' : 'red'}>
+                          {v === 'allow' ? '允许' : '拒绝'}
+                        </Tag>
+                      ),
+                    },
                   ]}
                   dataSource={network}
                   pagination={{ pageSize: 10 }}
@@ -263,10 +356,19 @@ export default function SandboxDetailPage() {
               children: (
                 <Space vertical style={{ width: '100%' }}>
                   <Space>
-                    <Input value={filePath} onChange={(e) => setFilePath(e.target.value)} style={{ width: 360 }} />
+                    <Input
+                      value={filePath}
+                      onChange={(e) => setFilePath(e.target.value)}
+                      style={{ width: 360 }}
+                    />
                     <Button onClick={() => void load()}>打开</Button>
                   </Space>
-                  <Table rowKey="path" columns={fileColumns} dataSource={files} pagination={{ pageSize: 20 }} />
+                  <Table
+                    rowKey="path"
+                    columns={fileColumns}
+                    dataSource={files}
+                    pagination={{ pageSize: 20 }}
+                  />
                 </Space>
               ),
             },
@@ -283,7 +385,11 @@ export default function SandboxDetailPage() {
         <Form
           form={form}
           layout="vertical"
-          initialValues={{ command: 'sh -lc "echo hello"', cwd: '/workspace', timeout_seconds: 60 }}
+          initialValues={{
+            command: 'sh -lc "echo hello"',
+            cwd: '/workspace',
+            timeout_seconds: 60,
+          }}
           onFinish={async (values) => {
             try {
               const argv = splitCommand(values.command);
@@ -295,7 +401,12 @@ export default function SandboxDetailPage() {
               modal.info({
                 title: `退出码 ${result.exit_code}`,
                 width: 720,
-                content: <pre style={{ whiteSpace: 'pre-wrap' }}>{result.stdout}{result.stderr}</pre>,
+                content: (
+                  <pre style={{ whiteSpace: 'pre-wrap' }}>
+                    {result.stdout}
+                    {result.stderr}
+                  </pre>
+                ),
               });
               void load();
             } catch (error) {
@@ -329,7 +440,12 @@ export default function SandboxDetailPage() {
             <Input.TextArea
               rows={14}
               value={fileContent.content}
-              onChange={(e) => setFileContent({ path: fileContent.path, content: e.target.value })}
+              onChange={(e) =>
+                setFileContent({
+                  path: fileContent.path,
+                  content: e.target.value,
+                })
+              }
             />
             <Button
               type="primary"

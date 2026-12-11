@@ -57,7 +57,9 @@ export default function SandboxWorkersPage() {
         <Space vertical size={0}>
           <span>{record.node_name || id}</span>
           {(record.kind === 'skill_runner' || record.address) && (
-            <span style={{ color: 'var(--ant-color-text-secondary)', fontSize: 12 }}>
+            <span
+              style={{ color: 'var(--ant-color-text-secondary)', fontSize: 12 }}
+            >
               {record.kind === 'skill_runner' ? '本机' : record.address}
             </span>
           )}
@@ -68,7 +70,9 @@ export default function SandboxWorkersPage() {
       title: '状态',
       dataIndex: 'state',
       render: (state: string) => (
-        <Tag color={stateColor[state] ?? 'default'}>{stateLabel[state] ?? state}</Tag>
+        <Tag color={stateColor[state] ?? 'default'}>
+          {stateLabel[state] ?? state}
+        </Tag>
       ),
     },
     {
@@ -117,7 +121,9 @@ export default function SandboxWorkersPage() {
       title: '最近心跳',
       dataIndex: 'last_heartbeat_at',
       render: (value: string) =>
-        value && !value.startsWith('0001-') ? new Date(value).toLocaleString() : '—',
+        value && !value.startsWith('0001-')
+          ? new Date(value).toLocaleString()
+          : '—',
     },
   ];
 
@@ -126,11 +132,21 @@ export default function SandboxWorkersPage() {
       <PageHeading
         icon={<CloudServerOutlined />}
         title="Sandbox Worker"
-        subtitle={hasSkillRunner ? '本机 Runner 为 Skill 评估启动临时容器。执行日志在对应的 Skill 任务详情。' : '查看执行节点的状态、运行时和并发容量。'}
+        subtitle={
+          hasSkillRunner
+            ? '本机 Runner 为 Skill 评估启动临时容器。执行日志在对应的 Skill 任务详情。'
+            : '查看执行节点的状态、运行时和并发容量。'
+        }
         actions={
           <Space>
-            {hasSkillRunner && access.canFindings && <Link to="/detection/skills">Skill 检测</Link>}
-            <Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>
+            {hasSkillRunner && access.canFindings && (
+              <Link to="/detection/skills">Skill 检测</Link>
+            )}
+            <Button
+              icon={<ReloadOutlined />}
+              onClick={() => void load()}
+              loading={loading}
+            >
               刷新
             </Button>
           </Space>

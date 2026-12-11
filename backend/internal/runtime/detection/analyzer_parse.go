@@ -98,6 +98,13 @@ func buildFindings(items []parsedFinding, facts []Fact, coverage Coverage, plan 
 				stats.Dropped++
 				continue
 			}
+			// A quote must carry information: "a" or "the" is a substring of
+			// almost any event text and cannot support a finding on its own.
+			// Short deterministic high-risk phrases are exempt.
+			if !meaningfulEvidenceQuote(candidate.Quote) {
+				stats.Dropped++
+				continue
+			}
 			event, ok := events[candidate.EventID]
 			if !ok {
 				stats.Dropped++
