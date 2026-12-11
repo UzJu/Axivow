@@ -291,15 +291,28 @@ func countRecords(records []eventRecord, product, name string) int {
 	return n
 }
 
-// assertClineWouldBlock 断言 Cline 未实机验证时只记录 would_block/not_applied，
-// 不向客户端输出 cancel。Cline 的阻断能力必须在完成 VM 验收后再升级。
-func assertClineWouldBlock(t *testing.T, records []eventRecord) eventRecord {
+// assertClineObserveOnly 断言当前离线/无控制面路径按 D1=C 语义只观察：
+// 不产生 AxivowPolicyDecision，也不向客户端输出 cancel。本地策略 Mode 不再
+// 驱动规则执行，只有 helper/平台研判会给出决定。
+func assertClineObserveOnly(t *testing.T, records []eventRecord) {
 	t.Helper()
-	dec := findRecord(t, records, "cline", "AxivowPolicyDecision")
-	if dec.Fields["action"] != "would_block" || dec.Fields["execution_status"] != "not_applied" {
-		t.Fatalf("Cline decision = %v，期望 would_block/not_applied", dec.Fields)
+	if countRecords(records, "cline", "AxivowPolicyDecision") != 0 {
+		t.Fatalf("离线观察路径不应产生 AxivowPolicyDecision: %+v", records)
 	}
-	return dec
+}
+
+// findClineGap 返回产品为 cline 且 reason 匹配的覆盖缺口。
+func findClineGap(t *testing.T, records []eventRecord, reason string) eventRecord {
+	t.Helper()
+	for _, rec := range records {
+		if rec.AgentProduct == "cline" && rec.NativeEventName == "AxivowCoverageGap" {
+			if reason == "" || rec.Fields["reason"] == reason {
+				return rec
+			}
+		}
+	}
+	t.Fatalf("spool 中缺少 cline 覆盖缺口 reason=%q: %+v", reason, records)
+	return eventRecord{}
 }
 
 func readFixture(t *testing.T, name string) []byte {
@@ -344,7 +357,8 @@ func hookFileName(event string) string {
 }
 
 // TestClineHookFixtureToSpool 覆盖夹具 → hook 命令 → HandleHook → spool 全链路：
-// would_block 输出、原生字段、DLP 脱敏、覆盖声明，并且 spool 文本中绝不出现测试密钥。
+// 原生字段、DLP 脱敏、覆盖声明、离线缺口，并且 spool 文本中绝不出现测试密钥。
+// backend.offline 下按 D1=C 只观察，不产生 AxivowPolicyDecision。
 func TestClineHookFixtureToSpool(t *testing.T) {
 	env := newHookEnv(t, denyPreToolUsePolicy)
 	payload := preToolUseWithSecret(t)
@@ -358,7 +372,11 @@ func TestClineHookFixtureToSpool(t *testing.T) {
 	}
 
 	records := env.spoolRecords(t)
-	assertClineWouldBlock(t, records)
+	assertClineObserveOnly(t, records)
+	gap := findClineGap(t, records, "offline_no_control_plane")
+	if gap.Fields["detail"] == "" {
+		t.Fatalf("覆盖缺口缺少 detail: %+v", gap.Fields)
+	}
 	obs := findRecord(t, records, "cline", "PreToolUse")
 	if obs.ProductVersion != fixtureUname {
 		t.Fatalf("product_version = %q，期望 %q", obs.ProductVersion, fixtureUname)
@@ -426,32 +444,35 @@ func TestClineHookFixtureToSpool(t *testing.T) {
 		t.Fatalf("prompt 覆盖状态 = %q，期望 not_observed", states["prompt"])
 	}
 
-	// 策略决定记录必须与实际输出一致：Cline 未实机验证时是 would_block/not_applied，
-	// 且指向观察事件。
-	dec := findRecord(t, records, "cline", "AxivowPolicyDecision")
-	if dec.Fields["execution_status"] != "not_applied" {
-		t.Fatalf("execution_status = %v，期望 not_applied", dec.Fields["execution_status"])
-	}
-	if dec.Fields["action"] != "would_block" {
-		t.Fatalf("action = %v，期望 would_block", dec.Fields["action"])
-	}
-	if dec.Fields["control_point"] != "PreToolUse" || dec.Fields["rule_id"] != "rule-deny-pretool" {
-		t.Fatalf("决定记录字段错误: %v", dec.Fields)
-	}
-	if dec.Fields["target_event_id"] != obs.EventID {
-		t.Fatalf("target_event_id = %v，期望 %q", dec.Fields["target_event_id"], obs.EventID)
-	}
-	if !containsAny(dec.Fields["detected"], "secret.api_key") {
-		t.Fatalf("决定记录 detected 缺少 secret.api_key: %v", dec.Fields)
+	// 离线路径只记录覆盖缺口，不产生策略决定记录：本地策略 Mode 不再驱动
+	// 规则执行，D1=C 语义下不得伪报 would_block 或已阻断。
+	if countRecords(records, "cline", "AxivowPolicyDecision") != 0 {
+		t.Fatal("离线观察路径不应产生 AxivowPolicyDecision")
 	}
 
-	// 整个 spool 文件都不能出现测试密钥。
-	raw, err := os.ReadFile(env.spoolPath)
-	if err != nil {
-		t.Fatalf("读取 spool 原文失败: %v", err)
-	}
-	if bytes.Contains(raw, []byte(clineTestSecret)) {
-		t.Fatal("spool 文件中出现测试密钥原文")
+	// 测试密钥不得出现在 raw、归一化工具入参或覆盖缺口里。无平台策略时 DLP
+	// 默认在 `_axivow_dlp.detections[].original` 保留有界原文样本（控制台
+	// “查看原文”依赖它），该受控元数据是唯一允许出现原文的位置。
+	for _, rec := range records {
+		if bytes.Contains(rec.Raw, []byte(clineTestSecret)) {
+			t.Fatalf("%s 的 raw 含测试密钥原文", rec.NativeEventName)
+		}
+		fields := rec.Fields
+		if rec.NativeEventName == "PreToolUse" {
+			fields = make(map[string]any, len(rec.Fields))
+			for k, v := range rec.Fields {
+				if k != "_axivow_dlp" {
+					fields[k] = v
+				}
+			}
+		}
+		data, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(data, []byte(clineTestSecret)) {
+			t.Fatalf("%s 的归一化字段含测试密钥原文", rec.NativeEventName)
+		}
 	}
 }
 
@@ -551,7 +572,7 @@ func TestClineHookInstallUninstallRoundTrip(t *testing.T) {
 		t.Fatalf("Cline 未实机验证时不得输出 cancel，实际 %q", stdout.Bytes())
 	}
 	records := env.spoolRecords(t)
-	assertClineWouldBlock(t, records)
+	assertClineObserveOnly(t, records)
 	if countRecords(records, "cline", "PreToolUse") != 1 {
 		t.Fatal("安装脚本执行后 spool 中没有 PreToolUse 记录")
 	}
@@ -712,8 +733,9 @@ func TestClineHookUninstallPreservesTamperedScript(t *testing.T) {
 	}
 }
 
-// TestClineHookHelperAndLocalFallback 断言 helper 路径与本地回退给出相同决策，
-// 且只有回退路径记录 AxivowHelperUnavailable。
+// TestClineHookHelperAndLocalFallback 断言 helper 路径与本地回退都按离线语义
+// 只观察（不产生 AxivowPolicyDecision），且只有回退路径记录
+// AxivowHelperUnavailable。
 func TestClineHookHelperAndLocalFallback(t *testing.T) {
 	env := newHookEnv(t, denyPreToolUsePolicy)
 	payload := preToolUseWithSecret(t)
@@ -728,7 +750,7 @@ func TestClineHookHelperAndLocalFallback(t *testing.T) {
 	}
 
 	records := env.spoolRecords(t)
-	helperDecision := assertClineWouldBlock(t, records)
+	assertClineObserveOnly(t, records)
 	if countRecords(records, "cline", "AxivowHelperUnavailable") != 0 {
 		t.Fatal("helper 可达时不应记录 AxivowHelperUnavailable")
 	}
@@ -762,10 +784,8 @@ func TestClineHookHelperAndLocalFallback(t *testing.T) {
 	if countRecords(appended, "cline", "PreToolUse") != 1 {
 		t.Fatal("本地回退必须记录 PreToolUse 事件")
 	}
-	localDecision := assertClineWouldBlock(t, appended)
-	if localDecision.Fields["reason"] != helperDecision.Fields["reason"] {
-		t.Fatalf("helper 决策原因 = %v，本地回退 = %v", helperDecision.Fields["reason"], localDecision.Fields["reason"])
-	}
+	assertClineObserveOnly(t, appended)
+	findClineGap(t, appended, "")
 }
 
 // startHelper 启动 helper 子进程并等待 helper.json 写入可用 URL；返回的 stop
