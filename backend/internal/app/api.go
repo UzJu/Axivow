@@ -984,6 +984,16 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 			logger.Error("会话摘要 Worker 退出", "error", err)
 		}
 	}()
+	// 会话列表 AI 标题默认启用：仅从已脱敏的首条 prompt 生成短标题，异步执行
+	// 且失败不阻塞事件摄入；模型不可用时不扫描，列表继续使用首条 prompt 投影。
+	titleWorker := jobs.NewSessionTitleWorker(logger, store,
+		func() (jobs.Model, error) { return models.Current() },
+		jobs.SessionTitleWorkerConfig{Enabled: true}, 10*time.Second)
+	go func() {
+		if err := titleWorker.Run(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("会话标题 Worker 退出", "error", err)
+		}
+	}()
 	// 跨会话行为基线是纯信号：Worker 按固定周期聚合最近会话，先写 fast/slow
 	// 基线，再由控制台/后续检测上下文读取；它不生成 finding 或告警。
 	behaviorWorker := jobs.NewBehaviorBaselineWorker(logger, store, 10*time.Minute)

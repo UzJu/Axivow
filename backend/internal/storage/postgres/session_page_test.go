@@ -173,6 +173,10 @@ func TestListSessionPageOrderFiltersSearchAndOrgBoundary(t *testing.T) {
 	seedSessionEventRow(t, store, orgID, endpointA.ID, idA, "evt-risk-a", "PreToolUse", "", lastA)
 	seedPolicyDecision(t, store, orgID, "evt-risk-a", "denied", lastA)
 	seedSessionEventRow(t, store, orgID, endpointA.ID, idC, "evt-gap-c", "AxivowCoverageGap", "", lastC)
+	if _, err := store.pool.Exec(ctx, `
+UPDATE agent_sessions SET title = '标题检索词' WHERE organization_id = $1 AND id = $2`, orgID, idA); err != nil {
+		t.Fatalf("写入 AI 标题: %v", err)
+	}
 
 	// Another organization must never leak into the page.
 	otherOrg := "00000000-0000-4000-8000-0000000000c3"
@@ -228,6 +232,8 @@ func TestListSessionPageOrderFiltersSearchAndOrgBoundary(t *testing.T) {
 		{name: "search product", query: runtime.SessionPageQuery{Q: "codex"}, want: []string{"filter-b"}},
 		{name: "prompt search requires sensitive", query: runtime.SessionPageQuery{Q: "needle"}, want: nil},
 		{name: "search title projection", query: runtime.SessionPageQuery{Q: "needle", AllowPromptSearch: true}, want: []string{"filter-b"}},
+		{name: "AI title search requires sensitive", query: runtime.SessionPageQuery{Q: "标题检索词"}, want: nil},
+		{name: "search AI title", query: runtime.SessionPageQuery{Q: "标题检索词", AllowPromptSearch: true}, want: []string{"filter-a"}},
 		{name: "risk filter", query: runtime.SessionPageQuery{Risk: "risk"}, want: []string{"filter-a"}},
 		{name: "gap filter", query: runtime.SessionPageQuery{Risk: "gap"}, want: []string{"filter-c"}},
 	}
