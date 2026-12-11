@@ -291,6 +291,7 @@ func TestDiscoverScopeOutcomesWithUsageEvidence(t *testing.T) {
 // XDG_DOCUMENTS_DIR 解析 Documents 目录，未配置或相对路径时回退 $HOME：
 // 2026-12-11 Cline 4.1.28 实测全局 Hook 目录是 $HOME/Cline/Hooks。
 func TestDocumentsDirLinuxFollowsXDG(t *testing.T) {
+	setXDGUserDir(t, true)
 	home := t.TempDir()
 	got, ok := DocumentsDir(home, "linux")
 	if !ok || got != home {
@@ -310,4 +311,24 @@ func TestDocumentsDirLinuxFollowsXDG(t *testing.T) {
 	if !ok || got != home {
 		t.Fatalf("非法 XDG_DOCUMENTS_DIR 应回退 $HOME，得到 %q/%v", got, ok)
 	}
+}
+
+// TestDocumentsDirLinuxFallsBackWithoutXdgUserDir 断言 xdg-user-dir 不可用时
+// 与 Cline getDocumentsPath() 一致回退 ~/Documents，而不是 $HOME。
+func TestDocumentsDirLinuxFallsBackWithoutXdgUserDir(t *testing.T) {
+	setXDGUserDir(t, false)
+	home := t.TempDir()
+	writeFile(t, filepath.Join(home, ".config", "user-dirs.dirs"),
+		"XDG_DOCUMENTS_DIR=\"$HOME/Documents\"\n", 0o600)
+	got, ok := DocumentsDir(home, "linux")
+	if !ok || got != filepath.Join(home, "Documents") {
+		t.Fatalf("xdg-user-dir 不可用时应回退 ~/Documents，得到 %q/%v", got, ok)
+	}
+}
+
+func setXDGUserDir(t *testing.T, available bool) {
+	t.Helper()
+	previous := xdgUserDirLookup
+	xdgUserDirLookup = func() bool { return available }
+	t.Cleanup(func() { xdgUserDirLookup = previous })
 }

@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -139,16 +140,29 @@ func discoverWith(ctx context.Context, opts Options) inventory.Snapshot {
 }
 
 // DocumentsDir 解析 Cline 全局 Hooks/Rules 所在的 Documents 目录；ok=false
-// 表示无法确定（Windows 两个候选目录都不存在）。Linux 按目标用户的
-// ~/.config/user-dirs.dirs 解析 XDG_DOCUMENTS_DIR，未配置或相对路径时回退
-// $HOME：这是 xdg-user-dir DOCUMENTS 的默认行为，2026-12-11 Cline 4.1.28 +
-// VS Code 1.150.0 实测全局 Hook 目录为 $HOME/Cline/Hooks，不是
-// $HOME/Documents/Cline/Hooks。
+// 表示无法确定（Windows 两个候选目录都不存在）。Linux 复刻 Cline 的
+// getDocumentsPath()：先 `which xdg-user-dir`，存在时执行 `xdg-user-dir
+// DOCUMENTS`——未配置 XDG_DOCUMENTS_DIR 时该命令输出 $HOME，因此全局 Hook
+// 目录是 $HOME/Cline/Hooks（2026-12-11 Cline 4.1.28 + VS Code 1.150.0
+// 实测）；xdg-user-dir 或 which 不存在时 Cline 回退 ~/Documents，Axivow 同样
+// 回退。实现直接读取目标用户的 ~/.config/user-dirs.dirs，不以服务进程的
+// XDG 环境为准，保证 root 服务为其他用户安装时仍按目标 home 解析。
 func DocumentsDir(home, goos string) (string, bool) {
 	return DocumentsDirFor(home, goos, func(path string) bool {
 		info, err := os.Stat(path)
 		return err == nil && info.IsDir()
 	})
+}
+
+// xdgUserDirLookup 报告 Cline 运行 `which xdg-user-dir` 是否会成功；测试可替换。
+var xdgUserDirLookup = func() bool {
+	if _, err := exec.LookPath("which"); err != nil {
+		return false
+	}
+	if _, err := exec.LookPath("xdg-user-dir"); err != nil {
+		return false
+	}
+	return true
 }
 
 // DocumentsDirFor 是 DocumentsDir 的可注入版本：目录探测由调用方给出，
@@ -172,16 +186,19 @@ func DocumentsDirFor(home, goos string, isDirectory func(string) bool) (string, 
 	}
 }
 
-// linuxDocumentsDir 复刻 xdg-user-dir DOCUMENTS：读取目标用户自己的
-// user-dirs.dirs（不以服务进程 XDG 环境为准），文件或键缺失、值为相对路径时
-// 返回 $HOME。
+// linuxDocumentsDir 复刻 Cline 在 Linux 上的 Documents 解析。
 func linuxDocumentsDir(home string) string {
+	if !xdgUserDirLookup() {
+		// Cline 的 getDocumentsPath() 在 xdg-user-dir 不可用时回退 ~/Documents。
+		return filepath.Join(home, "Documents")
+	}
 	data, err := os.ReadFile(filepath.Join(home, ".config", "user-dirs.dirs"))
 	if err == nil {
 		if dir, ok := parseXDGDocumentsDir(string(data), home); ok {
 			return dir
 		}
 	}
+	// xdg-user-dir DOCUMENTS 在文件或键缺失、值为相对路径时输出 $HOME。
 	return home
 }
 
