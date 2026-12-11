@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	clinediscovery "github.com/UzJu/Axivow/agent/internal/discovery/cline"
 )
 
 // clineExtensionID 是 VS Code 系 Marketplace 扩展 ID；Cursor/Windsurf/
@@ -84,8 +85,11 @@ func InstanceID(home string) string {
 	return "cline-" + hex.EncodeToString(sum[:8])
 }
 
-// Documents 解析 Cline 全局 Hooks 所在的 Documents 目录。Windows 下优先
-// ~/Documents，其次 ~/OneDrive/Documents；两者都不存在时返回明确错误，绝不猜测。
+// Documents 解析 Cline 全局 Hooks 所在的 Documents 目录。语义由
+// discovery/cline.DocumentsDir 统一实现：Windows 优先 ~/Documents，其次
+// ~/OneDrive/Documents，均不存在时返回明确错误；Linux 按目标用户的
+// XDG_DOCUMENTS_DIR 解析，未配置时回退 $HOME（2026-12-11 真实 Cline 4.1.28 +
+// VS Code 1.150.0 实测 Hook 目录为 $HOME/Cline/Hooks）。
 func Documents(home string) (string, error) {
 	return documentsFor(home, runtime.GOOS, isDir)
 }
@@ -93,18 +97,12 @@ func Documents(home string) (string, error) {
 // documentsFor 是 Documents 的可注入版本：GOOS 与目录探测由调用方给出，
 // 测试不需要真实 Windows 主机。
 func documentsFor(home, goos string, isDirectory func(string) bool) (string, error) {
-	if goos == "windows" {
-		local := filepath.Join(home, "Documents")
-		if isDirectory(local) {
-			return local, nil
-		}
-		oneDrive := filepath.Join(home, "OneDrive", "Documents")
-		if isDirectory(oneDrive) {
-			return oneDrive, nil
-		}
-		return "", fmt.Errorf("无法确定 Cline 全局 Hook 目录：%q 与 %q 均不存在", local, oneDrive)
+	dir, ok := clinediscovery.DocumentsDirFor(home, goos, isDirectory)
+	if !ok {
+		return "", fmt.Errorf("无法确定 Cline 全局 Hook 目录：%q 与 %q 均不存在",
+			filepath.Join(home, "Documents"), filepath.Join(home, "OneDrive", "Documents"))
 	}
-	return filepath.Join(home, "Documents"), nil
+	return dir, nil
 }
 
 func isDir(path string) bool {

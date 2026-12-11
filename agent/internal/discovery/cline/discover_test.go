@@ -286,3 +286,28 @@ func TestDiscoverScopeOutcomesWithUsageEvidence(t *testing.T) {
 		t.Fatalf("产品在用但定位不到 Documents 时 outcome = %q, want partial", documents.Outcome)
 	}
 }
+
+// TestDocumentsDirLinuxFollowsXDG 断言 Linux 按目标用户 user-dirs.dirs 的
+// XDG_DOCUMENTS_DIR 解析 Documents 目录，未配置或相对路径时回退 $HOME：
+// 2026-12-11 Cline 4.1.28 实测全局 Hook 目录是 $HOME/Cline/Hooks。
+func TestDocumentsDirLinuxFollowsXDG(t *testing.T) {
+	home := t.TempDir()
+	got, ok := DocumentsDir(home, "linux")
+	if !ok || got != home {
+		t.Fatalf("未配置 XDG_DOCUMENTS_DIR 时应回退 $HOME，得到 %q/%v", got, ok)
+	}
+
+	writeFile(t, filepath.Join(home, ".config", "user-dirs.dirs"),
+		"# xdg-user-dirs\nXDG_DOCUMENTS_DIR=\"$HOME/Documents\"\n", 0o600)
+	got, ok = DocumentsDir(home, "linux")
+	if !ok || got != filepath.Join(home, "Documents") {
+		t.Fatalf("配置 XDG_DOCUMENTS_DIR 后 = %q/%v", got, ok)
+	}
+
+	writeFile(t, filepath.Join(home, ".config", "user-dirs.dirs"),
+		"XDG_DOCUMENTS_DIR=\"relative/Docs\"\n", 0o600)
+	got, ok = DocumentsDir(home, "linux")
+	if !ok || got != home {
+		t.Fatalf("非法 XDG_DOCUMENTS_DIR 应回退 $HOME，得到 %q/%v", got, ok)
+	}
+}
