@@ -1,4 +1,5 @@
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
+import { Link, useAccess } from '@umijs/max';
 import {
   Alert,
   App,
@@ -26,6 +27,7 @@ import type {
 import {
   createEgressPolicy,
   deleteEgressPolicy,
+  getRuntimeOptions,
   listEgressPolicies,
   updateEgressPolicy,
 } from '@/services/axivow/sandboxes';
@@ -41,9 +43,11 @@ const defaultRule: SandboxEgressRule = {
 
 export default function SandboxEgressPage() {
   const { message } = App.useApp();
+  const access = useAccess();
   const [items, setItems] = useState<SandboxEgressPolicy[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const [standalone, setStandalone] = useState<boolean>();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<SandboxEgressPolicy | null>(null);
   const [form] = Form.useForm<PolicyForm>();
@@ -61,7 +65,15 @@ export default function SandboxEgressPage() {
   }, []);
 
   useEffect(() => {
-    void load();
+    async function loadMode() {
+      const result = await getRuntimeOptions().catch(() => null);
+      const skillOnly = Boolean(
+        result?.skill_runner_configured && !result.manager_configured,
+      );
+      setStandalone(skillOnly);
+      if (!skillOnly) void load();
+    }
+    void loadMode();
   }, [load]);
 
   const openCreate = () => {
@@ -129,7 +141,9 @@ export default function SandboxEgressPage() {
       render: (rules: SandboxEgressRule[]) => (
         <Space size={[4, 4]} wrap>
           {rules.map((rule) => (
-            <Tag key={`${rule.host}|${rule.port ?? 0}|${rule.protocol ?? 'tcp'}|${rule.action ?? 'allow'}`}>
+            <Tag
+              key={`${rule.host}|${rule.port ?? 0}|${rule.protocol ?? 'tcp'}|${rule.action ?? 'allow'}`}
+            >
               {(rule.action ?? 'allow') === 'deny' ? '拒绝 ' : ''}
               {rule.host}
               {(rule.port ?? 0) > 0 ? `:${rule.port}` : ':*'}
@@ -175,28 +189,63 @@ export default function SandboxEgressPage() {
       <PageHeading
         icon={<PlusOutlined />}
         title="沙箱出站策略"
-        subtitle="默认拒绝出站。只有匹配域名与端口的请求才允许经 Egress Gateway 转发；私网、回环和云元数据地址始终拒绝。"
+        subtitle={
+          standalone
+            ? '单机 Skill 沙箱固定禁止出站，不经过 Egress Gateway。'
+            : '默认拒绝出站。只有匹配域名与端口的请求才允许经 Egress Gateway 转发；私网、回环和云元数据地址始终拒绝。'
+        }
         actions={
-          <Space>
-            <Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>
-              刷新
-            </Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-              新建策略
-            </Button>
-          </Space>
+          standalone === false && (
+            <Space>
+              <Button
+                icon={<ReloadOutlined />}
+                onClick={() => void load()}
+                loading={loading}
+              >
+                刷新
+              </Button>
+              <Button
+                type="primary"
+                icon={<PlusOutlined />}
+                onClick={openCreate}
+              >
+                新建策略
+              </Button>
+            </Space>
+          )
         }
       />
-      {loadError ? <Alert type="error" showIcon title={loadError} /> : null}
-      <Card>
-        <Table
-          rowKey="id"
-          columns={columns}
-          dataSource={items}
-          loading={loading}
-          pagination={{ pageSize: 20 }}
-        />
-      </Card>
+      {standalone && (
+        <Card>
+          <Typography.Paragraph style={{ marginBottom: 8 }}>
+            单机 Skill 沙箱固定禁止出站：每次评估都在 --network=none
+            的临时容器中执行。当前部署未包含 Sandbox Manager 与 Egress
+            Gateway，因此这里不提供出站策略，也无需额外安装。
+          </Typography.Paragraph>
+          <Space wrap>
+            {access.canSandboxWorkers && (
+              <Link to="/detection/sandbox/workers">查看 Worker 状态</Link>
+            )}
+            {access.canFindings && (
+              <Link to="/detection/skills">打开 Skill 检测</Link>
+            )}
+          </Space>
+        </Card>
+      )}
+      {standalone === false && loadError ? (
+        <Alert type="error" showIcon title={loadError} />
+      ) : null}
+      {standalone !== true && (
+        <Card>
+          <Table
+            rowKey="id"
+            columns={columns}
+            dataSource={items}
+            loading={loading || standalone === undefined}
+            pagination={{ pageSize: 20 }}
+          />
+        </Card>
+      )}
       <Modal
         title={editing ? '编辑出站策略' : '新建出站策略'}
         open={open}
@@ -209,7 +258,9 @@ export default function SandboxEgressPage() {
           <Form.Item
             name="name"
             label="名称"
-            rules={[{ required: true, max: 100, message: '请输入 1–100 字符的名称' }]}
+            rules={[
+              { required: true, max: 100, message: '请输入 1–100 字符的名称' },
+            ]}
           >
             <Input placeholder="例如：python-package-install" />
           </Form.Item>
@@ -233,7 +284,10 @@ export default function SandboxEgressPage() {
                       name={[field.name, 'host']}
                       rules={[{ required: true, message: '填写域名或 IPv4' }]}
                     >
-                      <Input placeholder="pypi.org 或 *.example.com" style={{ width: 260 }} />
+                      <Input
+                        placeholder="pypi.org 或 *.example.com"
+                        style={{ width: 260 }}
+                      />
                     </Form.Item>
                     <Form.Item name={[field.name, 'port']} initialValue={443}>
                       <InputNumber
@@ -243,7 +297,10 @@ export default function SandboxEgressPage() {
                         style={{ width: 140 }}
                       />
                     </Form.Item>
-                    <Form.Item name={[field.name, 'protocol']} initialValue="tcp">
+                    <Form.Item
+                      name={[field.name, 'protocol']}
+                      initialValue="tcp"
+                    >
                       <Select
                         style={{ width: 100 }}
                         options={[
@@ -253,7 +310,10 @@ export default function SandboxEgressPage() {
                         ]}
                       />
                     </Form.Item>
-                    <Form.Item name={[field.name, 'action']} initialValue="allow">
+                    <Form.Item
+                      name={[field.name, 'action']}
+                      initialValue="allow"
+                    >
                       <Select
                         style={{ width: 100 }}
                         options={[
@@ -262,7 +322,11 @@ export default function SandboxEgressPage() {
                         ]}
                       />
                     </Form.Item>
-                    <Button danger type="link" onClick={() => remove(field.name)}>
+                    <Button
+                      danger
+                      type="link"
+                      onClick={() => remove(field.name)}
+                    >
                       移除
                     </Button>
                   </Space>
