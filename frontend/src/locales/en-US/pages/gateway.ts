@@ -619,7 +619,6 @@ export default {
     'Showing only the latest {limit} entries',
   'component.assetRisk.panel.lastAssessed': 'Latest scan',
   'component.assetRisk.panel.lastSeen': 'Last observed',
-  'component.assetRisk.panel.limitationsTitle': 'Risk conclusion limitations',
   'component.assetRisk.panel.linkBasis': 'Association basis',
   'component.assetRisk.panel.loadFailed': 'Failed to load risks',
   'component.assetRisk.panel.loading': 'Loading risk data…',
@@ -1841,8 +1840,6 @@ export default {
   'pages.models.providerConfigAlert':
     'This is a provider configuration not linked to any model declaration; it is shown as an endpoint configuration, not as a declared model.',
   'pages.models.refresh': 'Refresh',
-  'pages.models.relayAlert':
-    'Third-party relay refers to public internet addresses that belong neither to the model vendor（including official cloud platforms such as Azure, Bedrock, and Bailian）nor to known aggregation platforms; the classification is based only on domain ownership and does not verify service identity over the network, so verify it with approval status and endpoint source.',
   'pages.models.reportedName': 'Reported name：{name}',
   'pages.models.retry': 'Retry',
   'pages.models.searchEndpointAria': 'Search endpoints',
@@ -2150,8 +2147,6 @@ export default {
   'pages.skills.detail.astNodeWithLine': '{kind} · line {line}',
   'pages.skills.detail.astNotFound':
     'No AST data found for this file. The file may not be in the archive, may have been truncated, or AST analysis was not run in this scan.',
-  'pages.skills.detail.astSupportedLanguages':
-    'Only Python, JavaScript, TypeScript, and TSX syntax structures are supported for now.',
   'pages.skills.detail.astTreeLabel': 'Structure tree ({count} nodes)',
   'pages.skills.detail.astTrimmed':
     'Ignored {count} duplicate, invalid, or over-limit nodes/edges.',
@@ -2197,10 +2192,6 @@ export default {
   'pages.skills.detail.contentVersion': 'Content version',
   'pages.skills.detail.coverage': 'Check coverage',
   'pages.skills.detail.coverageGap': 'Coverage gap',
-  'pages.skills.detail.coverageGapAlertDescription':
-    'The detector could not fully analyze the file or location here (e.g. syntax parse failure, file over limit); this result means the check was incomplete—please review manually.',
-  'pages.skills.detail.coverageGapAlertTitle':
-    'This is a coverage gap, not a confirmed risk',
   'pages.skills.detail.coverageGapCount': '· {count} coverage gaps',
   'pages.skills.detail.coverageGapTooltip':
     'Coverage gap: the detector could not fully analyze this location; this does not indicate a confirmed risk',
@@ -2263,10 +2254,6 @@ export default {
   'pages.skills.detail.evidenceHighlightHint':
     'All risk lines in the same file will be marked',
   'pages.skills.detail.exampleContext': 'Example context',
-  'pages.skills.detail.exampleContextAlertDescription':
-    "{hint}This hit's severity was lowered one level by rule, but it will not be ignored automatically.",
-  'pages.skills.detail.exampleContextAlertTitle':
-    '{context}, manual confirmation required',
   'pages.skills.detail.exampleContextValue':
     '{context} (severity lowered one level)',
   'pages.skills.detail.exampleNeedsReview': 'Example / Needs review',
@@ -2346,10 +2333,6 @@ export default {
   'pages.skills.detail.nodes': 'Node',
   'pages.skills.detail.oneEndpoint': '1 endpoint',
   'pages.skills.detail.os': 'System',
-  'pages.skills.detail.otherEndpointsDescription':
-    'This version was observed on {count} endpoints. Confirm the path on each endpoint and remediate them separately.',
-  'pages.skills.detail.otherEndpointsTitle':
-    'The same Skill version on other endpoints will not be remediated automatically',
   'pages.skills.detail.pathMissing': 'Path not reported',
   'pages.skills.detail.pendingAssessment': 'Pending scan',
   'pages.skills.detail.previewTruncated': ' · preview truncated',

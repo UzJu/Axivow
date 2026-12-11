@@ -566,7 +566,6 @@ export default {
   'component.assetRisk.panel.findingsTruncated': '仅展示最近 {limit} 条',
   'component.assetRisk.panel.lastAssessed': '最近检测',
   'component.assetRisk.panel.lastSeen': '最近观测',
-  'component.assetRisk.panel.limitationsTitle': '风险结论限制',
   'component.assetRisk.panel.linkBasis': '关联依据',
   'component.assetRisk.panel.loadFailed': '风险加载失败',
   'component.assetRisk.panel.loading': '风险数据加载中…',
@@ -1727,8 +1726,6 @@ export default {
   'pages.models.providerConfigAlert':
     '这是一条提供方配置，没有关联到任何模型声明；它按端点配置展示，不作为已声明的模型。',
   'pages.models.refresh': '刷新',
-  'pages.models.relayAlert':
-    '第三方中转指既不属于模型官方（含 Azure、Bedrock、百炼等官方云平台），也不属于已知聚合平台的公网地址；分类只依据域名归属，未联网校验服务身份，请结合审批与终端来源核实。',
   'pages.models.reportedName': '上报名称：{name}',
   'pages.models.retry': '重试',
   'pages.models.searchEndpointAria': '搜索终端',
@@ -2011,8 +2008,6 @@ export default {
   'pages.skills.detail.astNodeWithLine': '{kind} · 第 {line} 行',
   'pages.skills.detail.astNotFound':
     '未找到该文件的 AST 数据。文件可能不在归档内、已被截断，或本次检测未执行 AST 分析。',
-  'pages.skills.detail.astSupportedLanguages':
-    '当前仅支持 Python、JavaScript、TypeScript 与 TSX 的语法结构。',
   'pages.skills.detail.astTreeLabel': '结构树（{count} 个节点）',
   'pages.skills.detail.astTrimmed':
     '已忽略 {count} 个重复、无效或超出展示上限的节点/边。',
@@ -2055,9 +2050,6 @@ export default {
   'pages.skills.detail.contentVersion': '内容版本',
   'pages.skills.detail.coverage': '检查覆盖',
   'pages.skills.detail.coverageGap': '覆盖缺口',
-  'pages.skills.detail.coverageGapAlertDescription':
-    '检测器未能完整分析这里的文件或位置（例如语法解析失败、文件超限），该结果表示检查不完整，请人工复核。',
-  'pages.skills.detail.coverageGapAlertTitle': '这是覆盖缺口，不是已确认风险',
   'pages.skills.detail.coverageGapCount': '· {count} 个覆盖缺口',
   'pages.skills.detail.coverageGapTooltip':
     '覆盖缺口：检测器未能完整分析此处，不代表已确认风险',
@@ -2110,9 +2102,6 @@ export default {
   'pages.skills.detail.evidenceHighlight': '证据高亮',
   'pages.skills.detail.evidenceHighlightHint': '同文件内的所有风险行都会标出',
   'pages.skills.detail.exampleContext': '示例上下文',
-  'pages.skills.detail.exampleContextAlertDescription':
-    '{hint}该命中严重度已按规则降一级，但不会被自动忽略。',
-  'pages.skills.detail.exampleContextAlertTitle': '{context}，需人工确认',
   'pages.skills.detail.exampleContextValue': '{context}（严重度已降一级）',
   'pages.skills.detail.exampleNeedsReview': '示例/需复核',
   'pages.skills.detail.executionError':
@@ -2180,10 +2169,6 @@ export default {
   'pages.skills.detail.nodes': '节点',
   'pages.skills.detail.oneEndpoint': '1 台',
   'pages.skills.detail.os': '系统',
-  'pages.skills.detail.otherEndpointsDescription':
-    '该版本在 {count} 台终端被观察到。需要逐台确认路径后分别处置。',
-  'pages.skills.detail.otherEndpointsTitle':
-    '其他终端上的同版本 Skill 不会自动处置',
   'pages.skills.detail.pathMissing': '路径未上报',
   'pages.skills.detail.pendingAssessment': '待检测',
   'pages.skills.detail.previewTruncated': ' · 预览已截断',

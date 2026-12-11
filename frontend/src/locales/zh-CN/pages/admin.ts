@@ -157,7 +157,6 @@ export default {
   'pages.settings.configSaved': '全局模型配置已保存，对后续 AI 请求生效。',
   'pages.settings.tabModels': 'AI 模型',
   'pages.settings.tabAssessment': '技能评估',
-  'pages.settings.readonlyAlert': '当前配置由部署文件管理，仅可查看和测试。',
   'pages.settings.defaultModelTitle': '默认模型',
   'pages.settings.defaultModelDesc':
     '各项 AI 功能未单独指定模型时，统一使用此模型。',
@@ -779,9 +778,6 @@ export default {
   'pages.audit.healthFailedOrg': '失败组织：',
   'pages.audit.healthFailureSummary':
     '最近巡检 {time}，失败组织 {count} 个。巡检失败不代表已确认外部篡改；需要结合签名锚点与 Checkpoint 验证判断。',
-  'pages.audit.healthUnknownTitle': '尚无巡检结果',
-  'pages.audit.healthUnknownDescription':
-    'API 进程重启后巡检状态为 unknown；等待下一次定时巡检，或在账本视图手动发起链校验。',
   'pages.audit.healthDisabled': '完整性巡检未启用',
   'pages.audit.healthLoadFailed': '完整性巡检状态加载失败',
   'pages.audit.healthHeadUnavailable': '链头不可用',

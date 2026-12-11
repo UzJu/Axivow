@@ -841,44 +841,6 @@ export default function FindingsPanel({
               </p>
             </div>
 
-            {isCoverageCategory(selected.category) && (
-              <Alert
-                type="warning"
-                showIcon
-                title={intl.formatMessage({
-                  id: 'pages.skills.detail.coverageGapAlertTitle',
-                  defaultMessage: '这是覆盖缺口，不是已确认风险',
-                })}
-                description={intl.formatMessage({
-                  id: 'pages.skills.detail.coverageGapAlertDescription',
-                  defaultMessage:
-                    '检测器未能完整分析这里的文件或位置（例如语法解析失败、文件超限），该结果表示检查不完整，请人工复核。',
-                })}
-              />
-            )}
-
-            {isExampleContext(selected.context) && (
-              <Alert
-                type="warning"
-                showIcon
-                title={intl.formatMessage(
-                  {
-                    id: 'pages.skills.detail.exampleContextAlertTitle',
-                    defaultMessage: '{context}，需人工确认',
-                  },
-                  { context: exampleContextLabel(selected.context) },
-                )}
-                description={intl.formatMessage(
-                  {
-                    id: 'pages.skills.detail.exampleContextAlertDescription',
-                    defaultMessage:
-                      '{hint}该命中严重度已按规则降一级，但不会被自动忽略。',
-                  },
-                  { hint: exampleContextHint() },
-                )}
-              />
-            )}
-
             <section className={styles.evidenceSection}>
               <div className={styles.sectionHead}>
                 <h3>

@@ -1,6 +1,5 @@
 import { getLocale, useIntl } from '@umijs/max';
 import {
-  Alert,
   Card,
   Collapse,
   Descriptions,
@@ -123,17 +122,11 @@ export function SessionGraphView({
   const intl = useIntl();
   if (!profiles.length) {
     return (
-      <Alert
-        type="warning"
-        showIcon
-        title={intl.formatMessage({
+      <Empty
+        image={Empty.PRESENTED_IMAGE_SIMPLE}
+        description={intl.formatMessage({
           id: 'component.sessionTrace.workspace.noProfileTitle',
           defaultMessage: '该产品尚未接入执行链路画像',
-        })}
-        description={intl.formatMessage({
-          id: 'component.sessionTrace.workspace.noProfileDescription',
-          defaultMessage:
-            'Axivow 不会为无 Profile 的产品生成执行图。请在「时间线 / 事件」页查看原始事件；没有执行图不代表没有活动。',
         })}
       />
     );

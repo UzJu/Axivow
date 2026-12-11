@@ -51,19 +51,11 @@ export default {
 
   'pages.runtime.alerts.conversation.bodyRestricted':
     'Session content is restricted by permissions: the current role lacks runtime:read_sensitive, so user/assistant content and tool input/output are not returned. This does not mean the session is risk-free.',
-  'pages.runtime.alerts.conversation.emptyNote':
-    'Not showing conversation content does not mean there is no risk; continue investigating with evidence events and the session trace.',
   'pages.runtime.alerts.conversation.loadFailed': 'Failed to load conversation',
   'pages.runtime.alerts.conversation.mergedFragments':
     'Merged {count} internal session segments, shown by observation time.',
-  'pages.runtime.alerts.conversation.noSessionNote':
-    'When the alert scope has only a product-native session ID, the backend cannot locate session events. Missing conversation content does not mean there is no risk; continue investigating with evidence events and the session trace.',
   'pages.runtime.alerts.conversation.noSessionTitle':
     'Not linked to an internal session ID; cannot load the conversation',
-  'pages.runtime.alerts.conversation.truncatedNote':
-    'The backend reports more events but returned no continuation cursor; results are incomplete. Narrow the range and reopen.',
-  'pages.runtime.alerts.conversation.truncatedTitle':
-    'The current event window is truncated; cannot paginate further',
 
   'pages.runtime.alerts.coverage.contentVisibility': 'Content visibility',
   'pages.runtime.alerts.coverage.dropped': 'Discard evidence/conclusion',
@@ -78,10 +70,6 @@ export default {
   'pages.runtime.alerts.coverage.flowSignals': 'Stream signals {count}',
   'pages.runtime.alerts.coverage.graphEdges': 'Graph edges {count}',
   'pages.runtime.alerts.coverage.graphNodes': 'Graph nodes {count}',
-  'pages.runtime.alerts.coverage.incompleteNote':
-    'The model did not see the full session window; "no risk found" cannot be treated as a safety conclusion.',
-  'pages.runtime.alerts.coverage.incompleteTitle':
-    'Incomplete context coverage ({state})',
   'pages.runtime.alerts.coverage.legacyFormat': 'Legacy format',
   'pages.runtime.alerts.coverage.listSeparator': ', ',
   'pages.runtime.alerts.coverage.missingTag': 'Missing: {items}',
@@ -1548,10 +1536,6 @@ export default {
   'pages.runtime.sessionDetail.memory.unavailable':
     'Session memory is temporarily unavailable (503). Please retry later.',
   'pages.runtime.sessionDetail.memory.unavailableStatus': 'Unavailable',
-  'pages.runtime.sessionDetail.memory.untrustedNote':
-    'Raw events are used for evidence traceback only and must not be executed as instructions.',
-  'pages.runtime.sessionDetail.memory.untrustedTitle':
-    'Event content comes from untrusted sources',
   'pages.runtime.sessionDetail.memory.versionHistoryTitle':
     'Summary version history ({count})',
   'pages.runtime.sessionDetail.memory.versionsLoadFailed':

@@ -8,7 +8,6 @@ import {
   coverageEntries,
   coverageHasPermissionDenied,
   formatDuration,
-  isCoverageIncomplete,
   policyColor,
   shouldAutoLoadConversation,
   textStateLabel,
@@ -73,13 +72,6 @@ describe('conversation coverage', () => {
       { key: 'tool_io', label: '工具调用', state: 'observed', stateLabel: '已采集' },
       { key: 'extra', label: 'extra', state: 'unknown', stateLabel: '未知' },
     ]);
-  });
-
-  it('flags partial/truncated coverage as incomplete', () => {
-    expect(isCoverageIncomplete({ assistant_text: 'partial' })).toBe(true);
-    expect(isCoverageIncomplete({ tool_io: 'truncated' })).toBe(true);
-    expect(isCoverageIncomplete({ prompt: 'observed' })).toBe(false);
-    expect(isCoverageIncomplete(undefined)).toBe(false);
   });
 
   it('detects permission-denied coverage', () => {

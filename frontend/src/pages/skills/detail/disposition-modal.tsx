@@ -249,24 +249,6 @@ export default function DispositionModal({
           />
         </Form.Item>
       </Form>
-      {task.observation_count > 1 && (
-        <Alert
-          type="warning"
-          showIcon
-          title={intl.formatMessage({
-            id: 'pages.skills.detail.otherEndpointsTitle',
-            defaultMessage: '其他终端上的同版本 Skill 不会自动处置',
-          })}
-          description={intl.formatMessage(
-            {
-              id: 'pages.skills.detail.otherEndpointsDescription',
-              defaultMessage:
-                '该版本在 {count} 台终端被观察到。需要逐台确认路径后分别处置。',
-            },
-            { count: task.observation_count },
-          )}
-        />
-      )}
     </Modal>
   );
 }
