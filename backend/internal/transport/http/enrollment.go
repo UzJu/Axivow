@@ -174,7 +174,7 @@ func (s *server) handleEnrollAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	hostname := req.Hostname
+	hostname := inventory.NormalizeHostname(req.Hostname)
 	if hostname == "" {
 		hostname = "unknown"
 	}
