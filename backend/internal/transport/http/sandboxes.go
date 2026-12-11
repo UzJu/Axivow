@@ -50,11 +50,11 @@ func (s *server) handleListSandboxes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := principalFrom(r.Context())
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	limit := parseLimit(r)
 	f := protocol.SandboxFilter{
 		Type:   protocol.SandboxType(r.URL.Query().Get("type")),
 		State:  protocol.SandboxState(r.URL.Query().Get("state")),
-		Worker: r.URL.Query().Get("worker_id"), Limit: limit,
+		Worker: r.URL.Query().Get("worker_id"), Limit: limit + 1,
 	}
 	if raw := r.URL.Query().Get("before"); raw != "" {
 		t, err := time.Parse(time.RFC3339, raw)
@@ -69,7 +69,14 @@ func (s *server) handleListSandboxes(w http.ResponseWriter, r *http.Request) {
 		s.writeSandboxError(w, r, err)
 		return
 	}
-	writeList(w, emptyIfNil(items), "")
+	// 以最后一条的创建时间作为下一页游标；列表按 created_at DESC 排序，
+	// 下一页查询使用 created_at < cursor。多取一条只用于判断是否还有更多。
+	next := ""
+	if len(items) > limit {
+		items = items[:limit]
+		next = items[len(items)-1].CreatedAt.UTC().Format(time.RFC3339Nano)
+	}
+	writeList(w, emptyIfNil(items), next)
 }
 
 func (s *server) handleGetSandbox(w http.ResponseWriter, r *http.Request) {

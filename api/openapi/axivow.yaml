@@ -2509,7 +2509,75 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /mcp-tools/definitions:
+    get:
+      operationId: listRuntimeToolDefinitions
+      summary: Runtime MCP tool definition snapshot with hash approval state
+      description: >-
+        Refreshes the derived per-tool definition snapshot, then returns one row
+        per (server, tool, scope) with its current and approved hashes. Hashes
+        prove change only; they never prove a tool is malicious.
+      tags: [assets]
+      x-permission: assets:read
+      parameters:
+        - { name: server, in: query, schema: { type: string } }
+        - { name: tool, in: query, schema: { type: string } }
+        - { name: scope, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [approved, unapproved, drift, unknown] } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        '200':
+          description: Page of runtime tool definitions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, limit, offset]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [asset_id, server, tool, scope, content_hash]
+                      properties:
+                        asset_id: { type: string }
+                        server: { type: string }
+                        tool: { type: string }
+                        scope: { type: string }
+                        content_hash: { type: string }
+                        source_hash: { type: string }
+                        description_hash: { type: string }
+                        schema_hash: { type: string }
+                        first_seen_at: { type: string, format: date-time }
+                        last_seen_at: { type: string, format: date-time }
+                        approved_hash: { type: string }
+                        approved_hash_kind: { type: string }
+                        drift_status: { type: string }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /assessments:
+    get:
+      operationId: listAssessments
+      summary: List assessment runs, newest first
+      tags: [assessments]
+      x-permission: findings:read
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Page of assessment runs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssessmentRunList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
     post:
       operationId: createAssessment
       summary: Create an idempotent assessment run for a Skill version
@@ -3134,6 +3202,55 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '503':
           description: Skill linkage read model unavailable
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /runtime/alerts/{alertID}/detections:
+    parameters:
+      - name: alertID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: listAlertDetections
+      summary: Immutable detection instances for one alert
+      description: >-
+        Returns the detection history aggregated into the alert (newest first,
+        bounded to the most recent 100). Triage state is shared by the alert;
+        detection instances are append-only and never overwritten by later
+        judgments.
+      tags: [runtime]
+      x-permission: runtime:read
+      responses:
+        '200':
+          description: Detection history
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [detection_id, alert_id, created_at]
+                      properties:
+                        detection_id: { type: string }
+                        alert_id: { type: string }
+                        judgment_id: { type: string }
+                        detection_name: { type: string }
+                        category: { type: string }
+                        category_label: { type: string }
+                        severity: { type: string }
+                        shadow: { type: boolean }
+                        reason: { type: string }
+                        created_at: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503':
+          description: Detection history service unavailable
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -5059,6 +5176,10 @@ paths:
       x-permission: audit:read
       parameters:
         - $ref: '#/components/parameters/LimitParam'
+        - name: cursor
+          in: query
+          schema: { type: string }
+          description: 上一页最后一条 checkpoint 的 seq；省略时从最新 seq 开始。
       responses:
         '200':
           description: Checkpoints ordered by seq descending
@@ -5071,6 +5192,7 @@ paths:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/AuditCheckpoint' }
+                  next_cursor: { type: [string, 'null'] }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
@@ -5601,10 +5723,11 @@ paths:
             critical/high/medium/low 表示存在该等级及以上的 finding。
             口径与任务的 risks 统计一致（包含 info 与 coverage.* 覆盖缺口条目）。
         - { in: query, name: days, schema: { type: integer, minimum: 0, maximum: 365 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
         - { in: query, name: offset, schema: { type: integer, minimum: 0 } }
       responses:
         '200':
-          description: 每页 20 条任务及总数
+          description: 每页 limit 条任务（默认 20）及总数
           content:
             application/json:
               schema:
@@ -5637,14 +5760,17 @@ paths:
       x-permission: findings:read
       parameters:
         - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 200, default: 20 } }
+        - { in: query, name: offset, schema: { type: integer, minimum: 0, default: 0 } }
       responses:
         '200':
-          description: 最近 200 条处置记录
+          description: 处置记录分页（按时间倒序）及总数
           content:
             application/json:
               schema:
                 type: object
                 properties:
+                  total: { type: integer }
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/FindingDisposition' }
@@ -6887,7 +7013,7 @@ paths:
         - { name: type, in: query, schema: { type: string, enum: [task, session, persistent] } }
         - { name: state, in: query, schema: { type: string } }
         - { name: worker_id, in: query, schema: { type: string } }
-        - { name: before, in: query, schema: { type: string, format: date-time } }
+        - { name: before, in: query, schema: { type: string, format: date-time }, description: 上一页返回的 next_cursor；只返回创建时间早于该值的记录。 }
         - { name: limit, in: query, schema: { type: integer, maximum: 200, default: 50 } }
       responses:
         '200':
@@ -9822,6 +9948,15 @@ components:
         created_at: { type: string, format: date-time }
         completed_at: { type: string, format: date-time }
 
+    AssessmentRunList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AssessmentRun' }
+        next_cursor: { type: [string, 'null'] }
+
     Finding:
       type: object
       required: [id, assessment_run_id, asset_id, content_hash, category, severity, state, created_at]
@@ -10011,9 +10146,11 @@ components:
         title:
           type: string
           description: |
-            Query-time projection of the first prompt event (80 characters,
-            whitespace collapsed, already DLP-scrubbed). Never stored; it
-            disappears with the event retention window.
+            Stored AI-generated title when available; otherwise a query-time
+            projection of the first prompt event (80 characters, whitespace
+            collapsed, already DLP-scrubbed). AI titles are generated
+            asynchronously from that same scrubbed prompt. Prompt-less
+            sessions have no title.
         first_prompt_at: { type: string, format: date-time }
 
     SessionList:
