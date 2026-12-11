@@ -527,6 +527,22 @@ paths:
             Include each endpoint's reported capability matrix. The matrix is
             large (hundreds of entries per endpoint), so list rows omit it by
             default; views that render capability state must opt in.
+        - name: include_inventory
+          in: query
+          schema: { type: boolean, default: false }
+          description: >-
+            Attach each row's inventory projection (assets, coverage, scopes)
+            so the console list renders its inventory columns from this
+            response. A failed inventory query is reported in
+            `inventory_error` without dropping the endpoint rows.
+        - name: include_risk
+          in: query
+          schema: { type: boolean, default: false }
+          description: >-
+            Attach the permission-filtered risk summaries of each row's
+            risk-bearing assets (Skill, MCP Server). Sources the caller may not
+            read stay in `unauthorized_sources`. Callers without `assets:read`
+            get `risk_denied` instead of an empty, misleading result.
       responses:
         '200':
           description: Page of endpoints with the unpaged match count
@@ -8036,11 +8052,58 @@ components:
       properties:
         items:
           type: array
-          items: { $ref: '#/components/schemas/Endpoint' }
+          items: { $ref: '#/components/schemas/EndpointListRow' }
         next_cursor: { type: [string, 'null'] }
         total:
           type: integer
           description: Endpoints matching the filters, ignoring pagination.
+        inventory_error:
+          type: string
+          description: >-
+            Inventory enrichment failed for this page. The endpoint rows are
+            still returned; the inventory columns must not be rendered as
+            "no assets".
+        risk_error:
+          type: string
+          description: >-
+            Risk enrichment failed for this page. The risk column must not be
+            rendered as "no risk".
+        risk_denied:
+          type: boolean
+          description: >-
+            The caller cannot read risk sources (`assets:read`). No risk rows
+            are returned; the column must render an unauthorized state rather
+            than "no risk".
+
+    EndpointListRow:
+      description: >-
+        Console endpoint row. Inventory and risk are opt-in enrichment of the
+        base Endpoint and are omitted unless requested.
+      allOf:
+        - $ref: '#/components/schemas/Endpoint'
+        - type: object
+          properties:
+            inventory:
+              type: object
+              description: >-
+                Present when include_inventory=true and the inventory query
+                succeeded for this endpoint.
+              properties:
+                assets:
+                  type: array
+                  items: { $ref: '#/components/schemas/EndpointAsset' }
+                coverage:
+                  type: array
+                  items: { $ref: '#/components/schemas/EndpointAsset' }
+                scopes:
+                  type: array
+                  items: { $ref: '#/components/schemas/DiscoveryScope' }
+            risk:
+              type: array
+              description: >-
+                Present when include_risk=true. Only Skill and MCP Server
+                assets carry risk sources.
+              items: { $ref: '#/components/schemas/AssetRiskSummary' }
 
     EndpointAsset:
       type: object
