@@ -1,7 +1,8 @@
 import { useIntl } from '@umijs/max';
-import { Alert, Descriptions, Space, Table, Tag, Typography } from 'antd';
+import { Descriptions, Space, Table, Tag, Tooltip, Typography } from 'antd';
 import { useWorkbenchStyles } from './styles';
 import type { CoverageRow, SessionDetail } from './types';
+import { productDisplayName } from './adapters';
 import {
   COLLECTION_META,
   collectionDescription,
@@ -13,66 +14,25 @@ import {
 
 type Props = { detail: SessionDetail };
 
-/** 采集详情：逐项区分已上报、未上报与尚未识别。 */
+/** 采集详情：逐项区分已上报、未触发与尚未识别。 */
 export default function CoverageView({ detail }: Props) {
   const intl = useIntl();
   const { styles } = useWorkbenchStyles();
   const reported = detail.coverage.filter(
     (row) => row.state === 'reported',
   ).length;
-  const missing = detail.coverage.filter(
-    (row) => row.state === 'not-reported',
-  ).length;
+  const untriggeredRows = detail.coverage.filter(
+    (row) => row.state === 'not-triggered',
+  );
+  const untriggered = untriggeredRows.length;
+  const untriggeredNames = untriggeredRows.map((row) => row.source).join('、');
+  const tableRows = detail.coverage.filter(
+    (row) => row.state !== 'not-triggered',
+  );
   const unrecognized = detail.session.unrecognizedCount;
 
   return (
     <div className={styles.detailBody}>
-      {missing > 0 || unrecognized > 0 ? (
-        <Alert
-          type="warning"
-          showIcon
-          title={intl.formatMessage({
-            id: 'pages.runtime.sessions.coverage.incompleteTitle',
-            defaultMessage: '采集不完整，无法据此判断会话安全',
-          })}
-          description={
-            <Space size={4} wrap>
-              {missing > 0 ? (
-                <span>
-                  {intl.formatMessage(
-                    {
-                      id: 'pages.runtime.sessions.coverage.missingSources',
-                      defaultMessage: '{count} 个数据源未上报。',
-                    },
-                    { count: missing },
-                  )}
-                </span>
-              ) : null}
-              {unrecognized > 0 ? (
-                <span>
-                  {intl.formatMessage(
-                    {
-                      id: 'pages.runtime.sessions.coverage.unrecognizedEvents',
-                      defaultMessage: '{count} 条原始事件尚未识别。',
-                    },
-                    { count: unrecognized },
-                  )}
-                </span>
-              ) : null}
-            </Space>
-          }
-        />
-      ) : (
-        <Alert
-          type="success"
-          showIcon
-          title={intl.formatMessage({
-            id: 'pages.runtime.sessions.coverage.complete',
-            defaultMessage: '已接入的数据源都有上报',
-          })}
-        />
-      )}
-
       <Descriptions
         size="small"
         bordered
@@ -84,7 +44,9 @@ export default function CoverageView({ detail }: Props) {
               id: 'pages.runtime.sessions.coverage.agent',
               defaultMessage: 'Agent',
             }),
-            children: `${detail.session.product} · ${detail.session.productVersion}`,
+            children: detail.session.productVersion
+              ? `${productDisplayName(detail.session.product)} · ${detail.session.productVersion}`
+              : productDisplayName(detail.session.product),
           },
           {
             key: 'terminal',
@@ -156,7 +118,7 @@ export default function CoverageView({ detail }: Props) {
                 id: 'pages.runtime.sessions.coverage.reportedRatio',
                 defaultMessage: '{reported} / {total} 已上报',
               },
-              { reported, total: detail.coverage.length },
+              { reported, total: tableRows.length },
             ),
           },
         ]}
@@ -170,9 +132,7 @@ export default function CoverageView({ detail }: Props) {
               defaultMessage: '数据源总数',
             })}
           </div>
-          <div className={styles.coverageStatValue}>
-            {detail.coverage.length}
-          </div>
+          <div className={styles.coverageStatValue}>{tableRows.length}</div>
         </div>
         <div className={styles.coverageStat}>
           <div className={styles.coverageStatLabel}>
@@ -186,11 +146,11 @@ export default function CoverageView({ detail }: Props) {
         <div className={styles.coverageStat}>
           <div className={styles.coverageStatLabel}>
             {intl.formatMessage({
-              id: 'pages.runtime.sessions.coverage.missing',
-              defaultMessage: '未上报',
+              id: 'pages.runtime.sessions.coverage.notTriggered',
+              defaultMessage: '未触发',
             })}
           </div>
-          <div className={styles.coverageStatValue}>{missing}</div>
+          <div className={styles.coverageStatValue}>{untriggered}</div>
         </div>
         <div className={styles.coverageStat}>
           <div className={styles.coverageStatLabel}>
@@ -203,10 +163,25 @@ export default function CoverageView({ detail }: Props) {
         </div>
       </div>
 
+      {untriggered > 0 ? (
+        <Tooltip title={untriggeredNames}>
+          <Typography.Text type="secondary">
+            {intl.formatMessage(
+              {
+                id: 'pages.runtime.sessions.coverage.notTriggeredNote',
+                defaultMessage:
+                  '另有 {count} 个已注册事件本会话未触发，不计入采集缺口。',
+              },
+              { count: untriggered },
+            )}
+          </Typography.Text>
+        </Tooltip>
+      ) : null}
+
       <Table<CoverageRow>
         size="small"
         rowKey="key"
-        dataSource={detail.coverage}
+        dataSource={tableRows}
         pagination={false}
         tableLayout="fixed"
         columns={[

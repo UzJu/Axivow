@@ -288,7 +288,7 @@ ON CONFLICT (installation_id, event_id) DO NOTHING`,
 			continue
 		}
 		mark = time.Now()
-		sessionID, err := ensureSession(ctx, tx, orgID, e, e.ObservedAt, e.ObservedAt)
+		sessionID, err := ensureSession(ctx, tx, orgID, e, e.ObservedAt, e.ObservedAt, normalizedCwd(e.NormalizedJSON))
 		p.EnsureSession += time.Since(mark)
 		if err != nil {
 			t.Fatalf("ensureSession: %v", err)

@@ -95,6 +95,9 @@ type Manifest struct {
 type InstallOptions struct {
 	// ManageHooksEnabled 允许 Axivow 在 hooksEnabled=false 时原子改为 true。
 	ManageHooksEnabled bool
+	// TargetDirs 直接指定安装目录（覆盖 scope 解析）。CLI 表面使用
+	// ~/.cline/hooks，与扩展使用的 Documents 目录互不相同，可同时安装。
+	TargetDirs []string
 }
 
 // HooksDir 返回 Cline 全局 Hook 目录 <Documents>/Cline/Hooks。Document 目录
@@ -260,6 +263,16 @@ func InstallHooks(home, stateDir, exePath, configPath string, events []string, s
 	dirs, err := resolveInstallDirs(home, scope, workspaces)
 	if err != nil {
 		return err
+	}
+	if len(options.TargetDirs) > 0 {
+		dirs = nil
+		for _, dir := range options.TargetDirs {
+			if dir == "" || !filepath.IsAbs(dir) {
+				return fmt.Errorf("Cline 安装目录必须是绝对路径: %q", dir)
+			}
+			dirs = append(dirs, dir)
+		}
+		dirs = dedupeStrings(dirs)
 	}
 
 	// 先读 hooksEnabled：损坏时明确失败，绝不覆盖。

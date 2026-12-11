@@ -267,7 +267,7 @@ func TestCapabilitiesRuntimeEvidenceFlips(t *testing.T) {
 // TestCapabilitiesDiscoveryFailureIsUnknown 断言发现不完整时 discovery:assets
 // 降级为 unknown，而不是当作成功。
 func TestCapabilitiesDiscoveryFailureIsUnknown(t *testing.T) {
-	caps := capabilitiesFor("4.1.26", "", hooksSwitch{enabled: true, known: true}, false, runtimeState{}, false)
+	caps := capabilitiesFor("4.1.26", "", hooksSwitch{enabled: true, known: true}, false, runtimeState{}, false, cliEvidence{})
 	byName := map[string]adapter.Capability{}
 	for _, capability := range caps {
 		byName[capability.Name] = capability

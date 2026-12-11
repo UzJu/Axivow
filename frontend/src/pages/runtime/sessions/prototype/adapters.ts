@@ -3,7 +3,6 @@ import { productNames } from '@/components/AIInventory/model';
 import {
   policyActionLabel,
   systemEventLabel,
-  toolStatusLabel,
   visibleConversationText,
 } from '@/components/SessionTrace/Conversation/model';
 import { selectProfiles } from '@/components/SessionTrace/profiles';
@@ -39,8 +38,8 @@ import { SEVERITY_META } from './utils';
 export function productDisplayName(product?: string): string {
   if (!product) {
     return getIntl().formatMessage({
-      id: 'pages.runtime.sessions.adapters.notReported',
-      defaultMessage: '未上报',
+      id: 'pages.runtime.sessions.adapters.unknown',
+      defaultMessage: '未知',
     });
   }
   return productNames[product] ?? product;
@@ -105,17 +104,9 @@ export function toTerminal(
   return {
     id: endpoint.id,
     hostname: endpoint.hostname || endpoint.id,
-    os:
-      endpoint.os ||
-      getIntl().formatMessage({
-        id: 'pages.runtime.sessions.adapters.notReported',
-        defaultMessage: '未上报',
-      }),
+    os: endpoint.os || '—',
     arch: endpoint.architecture || '',
-    ip: getIntl().formatMessage({
-      id: 'pages.runtime.sessions.adapters.notReported',
-      defaultMessage: '未上报',
-    }),
+    ip: '—',
     status: toTerminalStatus(endpoint.status),
     lastReportAt: endpoint.last_seen_at || endpoint.last_heartbeat_at || '',
     products,
@@ -123,9 +114,20 @@ export function toTerminal(
 }
 
 export function knownEventNames(trace: SessionTrace): Set<string> {
+  const profiles = trace.trace_profiles ?? [];
   const names = new Set<string>();
-  for (const profile of trace.trace_profiles ?? []) {
+  for (const profile of profiles) {
     for (const event of profile.events ?? []) names.add(event.name);
+  }
+  // 与后端 LookupEvent 的 PointFallback 口径一致：声明 point_fallback 的
+  // 事件族（Claude Mods 等）允许目录之外的带点事件名，新事件仍作为观察
+  // 锚点展示，不落入“尚未识别”。
+  if (profiles.some((profile) => profile.point_fallback)) {
+    for (const event of trace.events ?? []) {
+      if (event.native_event_name.includes('.')) {
+        names.add(event.native_event_name);
+      }
+    }
   }
   return names;
 }
@@ -172,15 +174,14 @@ function replayKindOf(item: ConversationItem): ReplayItem['kind'] {
   }
 }
 
+// 只有明确的成功/失败才展示状态；结果缺失（unpaired/inferred）不生成状态标签，
+// 避免在会话流里显示“结果未观测”这类采集质量提示。
 function toolStatusOf(item: ConversationItem): ReplayItem['status'] {
   switch (item.tool?.status) {
     case 'ok':
       return 'ok';
     case 'error':
       return 'error';
-    case 'unpaired':
-    case 'inferred':
-      return 'observed';
     default:
       return undefined;
   }
@@ -214,10 +215,10 @@ function replayTitleOf(item: ConversationItem): string {
   }
 }
 
+// 摘要只显示工具入参；结果缺失时不加任何状态前缀。
 function replaySummaryOf(item: ConversationItem): string | undefined {
   if (item.kind === 'tool_call') {
-    const status = toolStatusLabel(item.tool?.status);
-    return [status, item.tool?.input_summary].filter(Boolean).join(' · ');
+    return item.tool?.input_summary;
   }
   return visibleConversationText(item);
 }
@@ -291,7 +292,6 @@ export function buildTurns(
     groups.splice(0, firstUserGroup);
   }
   return groups.map((group, index) => {
-    const intl = getIntl();
     const promptItem = group.items.find(
       (item) =>
         item.kind === 'user_message' && visibleConversationText(item) != null,
@@ -302,15 +302,8 @@ export function buildTurns(
       id: group.id,
       index: index + 1,
       prompt: promptItem
-        ? (visibleConversationText(promptItem) ??
-          intl.formatMessage({
-            id: 'pages.runtime.sessions.adapters.promptNotCollected',
-            defaultMessage: '用户输入未采集',
-          }))
-        : intl.formatMessage({
-            id: 'pages.runtime.sessions.adapters.promptNotObserved',
-            defaultMessage: '未观测到用户输入',
-          }),
+        ? (visibleConversationText(promptItem) ?? '—')
+        : '—',
       startedAt: first?.observed_at ?? '',
       endedAt: last?.observed_at,
       items: group.items.map((item) => toReplayItem(item, trace, names)),
@@ -537,8 +530,9 @@ export function activeProfiles(
 }
 
 /**
- * 覆盖来自 Profile 声明 × 实际观测：收到事件即已上报，未收到即未上报。
- * 没有 Profile 时显式给出未上报记录，不能把“无法生成覆盖矩阵”展示成全部通过。
+ * 覆盖来自 Profile 声明 × 实际观测：收到事件即已上报，未收到即未触发
+ * （事件已注册但本会话没有发生，不算采集缺口）。没有 Profile 时显式给出
+ * 未上报记录，不能把“无法生成覆盖矩阵”展示成全部通过。
  */
 export function buildCoverage(trace: SessionTrace): CoverageRow[] {
   const profiles = activeProfiles(trace, selectProfiles(trace));
@@ -569,7 +563,7 @@ export function buildCoverage(trace: SessionTrace): CoverageRow[] {
   return profiles.flatMap((profile) =>
     profile.events.map((event) => {
       const hit = observed.get(event.name);
-      const state: CollectionState = hit?.count ? 'reported' : 'not-reported';
+      const state: CollectionState = hit?.count ? 'reported' : 'not-triggered';
       return {
         key: `${profile.profile_id}:${event.name}`,
         source: event.name,
@@ -579,8 +573,8 @@ export function buildCoverage(trace: SessionTrace): CoverageRow[] {
         note: hit?.count
           ? undefined
           : getIntl().formatMessage({
-              id: 'pages.runtime.sessions.adapters.capabilityNotReported',
-              defaultMessage: '当前会话未收到该事件。',
+              id: 'pages.runtime.sessions.adapters.notTriggered',
+              defaultMessage: '该事件已注册，本会话没有发生，不计入采集缺口。',
             }),
       };
     }),

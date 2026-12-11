@@ -75,6 +75,8 @@ func (run *clientRun) tool(t *testing.T) (string, string, json.RawMessage) {
 		return "tool.execute.before", "write", encode(t, map[string]any{"filePath": run.marker, "content": markerText})
 	case "workbuddy":
 		return "PreToolUse", "Write", encode(t, map[string]any{"file_path": run.marker, "content": markerText})
+	case "cline":
+		return "PreToolUse", "run_commands", encode(t, map[string]any{"command": command})
 	default:
 		return "before_tool_call", "write", encode(t, map[string]any{"path": run.marker, "content": markerText})
 	}
@@ -100,6 +102,8 @@ func (run *clientRun) configure(t *testing.T, endpoint string) []string {
 		return run.configureDeepSeek(t, endpoint)
 	case "kilocode":
 		return run.configureKilo(t, endpoint)
+	case "cline":
+		return run.configureCline(t, endpoint)
 	case "workbuddy":
 		return run.configureWorkBuddy(t, endpoint)
 	default:

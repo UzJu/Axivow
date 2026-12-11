@@ -194,12 +194,13 @@ spec:
     - plugin.name
     - plugin.root
   modsApi:
-    observedCount: 59
+    observedCount: 60
     required:
       - http.fetch
       - fs.read
       - ui.log
       - session.id
+      - session.cwd
       - env.get
     observed:
       - fs.read
@@ -213,6 +214,8 @@ spec:
       - $.http.fetch 的 init 字段、超时与管理员禁用行为需实机确认。
       - $.fs.read 用于读取 Agent 写入的 bridge state（0600），管理员可禁用。
       - $.env.get 读取 HOME/USERPROFILE 作为 Claude Code 进程身份；与 Go Hook 侧 os.UserHomeDir 来源一致。
+      - $.session.cwd 读取会话工作目录并写入信封顶层 cwd（30 秒 TTL 缓存，session.start 强制刷新），供告警证据展示与检测上下文使用；读取失败只记录缺失，不阻塞事件。
+      - 工具事件载荷顶层 tool_use_id 提升到信封顶层 tool_use_id，桥接写入规范化字段，后端按该字段关联同一次工具调用的开始与返回。
       - 官方 Mods API 无 uid 接口；仅 CLI 表面用 $.process.run(["id","-u"]) 尽力获取，其余表面由桥接按 home 属主推导，失败时记录覆盖缺口。
       - API 方法事件只上报脱敏元数据（路径、去掉 query/fragment 的 URL、方法、大小、header 名称），不采集 body、header 值、env 或 prompt 原文。
   apiEventGuard:
@@ -242,7 +245,7 @@ spec:
     status: implemented
     notes:
       - 桥接只绑定 127.0.0.1 的系统分配端口，事件名限定为 subscribed/classicFallback/planned。
-      - 提交 body 为信封：schema、adapter、module、event、sessionId、identity、observedAt、payload、diagnostics、coalesced。
+      - 提交 body 为信封：schema、adapter、module、event、sessionId、identity、observedAt、payload、diagnostics、coalesced；工具事件另带 tool_use_id，所有事件可带会话 cwd。
       - identity 携带 Claude Code 进程的 home 与可选 os_user_id（schema v2）；缺失身份块视为 legacy，桥接记录覆盖缺口，不用守护进程 uid/home 代替。
       - state 文件权限 0600，仅保存 loopback URL 与短期 capability，不含设备令牌。
       - Agent 每次启动轮换 capability；插件在 session.start 与 401 时重读 state。

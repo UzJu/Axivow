@@ -90,6 +90,8 @@ export type RuntimeAlertDetection = {
 
 export type RuntimeAlert = {
   alert_id: string;
+  /** 后端保护项标识；runtime.ai-context 表示会话级 AI 上下文研判。 */
+  protection_id?: string;
   /** 后端派生的检测来源、依据与解释；前端不重新推导。 */
   detection?: RuntimeAlertDetection;
   /** 有效严重度；旧数据可能为空。 */

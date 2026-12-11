@@ -35,6 +35,9 @@ const (
 	eventPostToolUse      = "PostToolUse"
 	eventTaskComplete     = "TaskComplete"
 	eventTaskCancel       = "TaskCancel"
+	// eventToolCall 是 CLI/SDK 契约的工具事件名；真实 Cline CLI 3.0.76 的
+	// tool_call hook 输出 cancel:true 会阻止工具执行（2026-12-11 VM 实测）。
+	eventToolCall = "tool_call"
 )
 
 // sdkEventMapping 把 SDK/CLI 契约事件名映射到扩展契约事件名（契约 §2）。
@@ -317,12 +320,13 @@ func orUnknown(value string) string {
 	return value
 }
 
-// writeDecision 把本地策略决定写回 stdout。只有三个同步控制点
-// （PreToolUse / UserPromptSubmit / TaskStart）的 deny 输出 cancel:true；redact、
-// allow 与所有观察事件输出为空（契约 §5.2）。
+// writeDecision 把本地策略决定写回 stdout。扩展的 PreToolUse / UserPromptSubmit
+// / TaskStart 与 CLI 的 tool_call 在 deny 时输出 cancel:true；redact、allow 与
+// 所有观察事件输出为空（契约 §5.2）。
 //
-// 判定使用原始 hookName 而不是映射后的名字：SDK/CLI 的 tool_call 虽然展示为
-// PreToolUse，但不安装、不参与决策，绝不能因此获得阻断能力。
+// 判定使用原始 hookName 而不是映射后的名字：CLI 的 tool_call 虽然展示为
+// PreToolUse，能力与版本门槛按 CLI 表面单独判定；CLI 的 prompt_submit/
+// agent_start 输出被忽略，不获得阻断能力。
 func writeDecision(w io.Writer, e HookEvent, d runtime.Decision) error {
 	if d.Action != runtime.ActionDeny {
 		return nil
@@ -376,18 +380,27 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 	return writeDecision(stdout, e, decision)
 }
 
-// decisionSupported 报告本次事件是否具备输出阻断的能力：原始 hookName 必须
-// 是已验证的同步控制点，且 Cline 扩展版本不低于逐事件源码核对基线 4.1.26。
-// 版本缺失或更旧时按未验证处理，只记录 would_block。
+// decisionSupported 报告本次事件是否具备输出阻断的能力。扩展事件的原始
+// hookName 必须是已验证的同步控制点，且扩展版本不低于逐事件源码核对基线
+// 4.1.26；版本缺失或更旧时按未验证处理，只记录 would_block。
+//
+// CLI 的文件式 hook 不携带 clineVersion（真实 3.0.76 载荷为空），但 tool_call
+// 的 cancel:true 已在真实 CLI 3.0.76 实测阻止工具执行；版本由安装器按
+// CliMinHooksVersion 把关，这里不再依赖 payload 版本。CLI 的
+// prompt_submit/agent_start 输出被同版本实测忽略，因此仍只观察。
 func decisionSupported(e HookEvent) bool {
+	if e.HookName == eventToolCall {
+		return true
+	}
 	if !emitsCancel(e.HookName) {
 		return false
 	}
 	return versionAtLeast(strings.TrimSpace(e.ClineVersion), auditedHooksVersion)
 }
 
-// emitsCancel 报告原始 hookName 是否为 Cline 已验证的同步控制点。writeDecision
-// 与事件记录共用该判定，避免“决策被判 deny 但实际未输出”被记录成已阻断。
+// emitsCancel 报告原始 hookName 是否为 Cline 扩展已验证的同步控制点。
+// writeDecision 与事件记录共用该判定，避免“决策被判 deny 但实际未输出”被
+// 记录成已阻断。CLI 的同步控制点单独由 decisionSupported 判定。
 func emitsCancel(hookName string) bool {
 	switch hookName {
 	case eventPreToolUse, eventUserPromptSubmit, eventTaskStart:

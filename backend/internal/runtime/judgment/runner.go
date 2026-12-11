@@ -2,6 +2,7 @@ package judgment
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -269,13 +270,21 @@ func (r *Runner) processClaimedWithSettings(ctx context.Context, job Job) (bool,
 			return r.saveFailure(ctx, job, judgment, "session_unavailable", err)
 		}
 		alert = alertForSession(job, session)
+		// The triggering event's native name is the only control point the
+		// Agent actually reports for ordinary events. Backfill it here so a
+		// newly created AI alert is not persisted with an empty control_point;
+		// an event that carries control_point (AxivowPolicyDecision) wins.
+		alert.ControlPoint = r.triggerEventControlPoint(ctx, job, session.ID)
 	} else {
 		alert, err = r.Store.GetAlert(ctx, job.OrganizationID, job.AlertID)
 		if err != nil {
 			return r.saveFailure(ctx, job, judgment, "alert_unavailable", err)
 		}
-		judgment.ControlPoint = alert.ControlPoint
 	}
+	// Failure and skip paths persist this judgment as-is; set the resolved
+	// control point before any branch can save it. A missing triggering event
+	// leaves it empty rather than guessing.
+	judgment.ControlPoint = alert.ControlPoint
 	judgment.EndpointID = alert.Scope.EndpointID
 	// Once the product is known, the failure and skip paths get the same
 	// plan-aware async shadow as successful judgments. Without this, a staged
@@ -367,4 +376,51 @@ func alertForSession(job Job, session runtime.Session) runtime.Alert {
 			OSUserID:         session.OSUserID,
 		},
 	}
+}
+
+// triggerEventControlPoint resolves the control point of a continuous session
+// judgment from the event that triggered it. Ordinary Agent events carry only
+// native_event_name; an Axivow decision event may also carry a normalized
+// control_point, which wins. A read failure or a missing event leaves the value
+// empty instead of inventing a control point.
+func (r *Runner) triggerEventControlPoint(ctx context.Context, job Job, sessionID string) string {
+	eventID := strings.TrimSpace(job.EventID)
+	if eventID == "" {
+		return ""
+	}
+	reader, ok := r.Store.(sessionEventReader)
+	if !ok {
+		return ""
+	}
+	event, err := reader.SessionEvent(ctx, job.OrganizationID, sessionID, eventID)
+	if err != nil {
+		if r.Logger != nil {
+			r.Logger.Debug("读取触发事件失败，控制点保持未上报",
+				"organization_id", job.OrganizationID,
+				"session_id", sessionID, "event_id", eventID, "error", err)
+		}
+		return ""
+	}
+	return controlPointForEvent(event)
+}
+
+// controlPointForEvent is bounded to 128 runes; native event names and
+// normalized values are untrusted adapter output.
+func controlPointForEvent(event runtime.StoredEvent) string {
+	controlPoint := ""
+	if len(event.Normalized) > 0 {
+		var fields struct {
+			ControlPoint string `json:"control_point"`
+		}
+		if err := json.Unmarshal(event.Normalized, &fields); err == nil {
+			controlPoint = strings.TrimSpace(fields.ControlPoint)
+		}
+	}
+	if controlPoint == "" {
+		controlPoint = strings.TrimSpace(event.NativeEventName)
+	}
+	if runes := []rune(controlPoint); len(runes) > 128 {
+		controlPoint = string(runes[:128])
+	}
+	return controlPoint
 }

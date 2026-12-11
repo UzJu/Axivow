@@ -25,11 +25,12 @@ NPM_PACKAGES = {
     "claude-code": "@anthropic-ai/claude-code", "codex": "@openai/codex", "openclaw": "openclaw",
     "kilocode": "@kilocode/cli", "deepseek-harness": "@deepseek-ai/dsh",
     "qoder": "@qoder-ai/qodercli", "qoder-cn": "@qodercn-ai/qoderclicn",
-    "workbuddy": "@tencent-ai/codebuddy-code",
+    "workbuddy": "@tencent-ai/codebuddy-code", "cline": "cline",
 }
 NPM_BIN_NAMES = {
     "claude-code": ("claude",), "kilocode": ("kilo", "kilocode"), "deepseek-harness": ("dsh",),
     "qoder": ("qoder", "qodercli"), "qoder-cn": ("qodercn", "qoderclicn"),
+    "cline": ("cline",),
     "workbuddy": ("codebuddy", "cbc"),
 }
 PRODUCTS = (*NPM_PACKAGES, "hermes")
@@ -288,6 +289,8 @@ def version_test_cases(product, version, target):
         return CLIENT_CASES + ("TestOpenClawLifecycleHooks", "TestOpenClawGatewayLifecycle"), "real_client"
     if product == "kilocode" and core >= (7, 8, 40):
         return CLIENT_CASES + ("TestKiloLifecycleHooks",), "real_client"
+    if product == "cline" and core >= (3, 0, 76):
+        return CLIENT_CASES + ("TestClineCLIHooks",), "real_client"
     return CLIENT_CASES, "real_client"
 
 

@@ -34,9 +34,9 @@ func clineToolTamperReason(e adapter.RuntimeEvent) string {
 	tool := strings.ToLower(stringField(e.Fields, "tool_name"))
 	path := resolveEventPath(firstStringField(input, "file_path", "path"), roots)
 	switch tool {
-	case "execute_command":
+	case "execute_command", "run_commands":
 		return clineShellTamperReason(stringField(input, "command"), roots)
-	case "write_to_file", "write":
+	case "write_to_file", "write", "editor":
 		if path == "" {
 			return ""
 		}
@@ -45,6 +45,36 @@ func clineToolTamperReason(e adapter.RuntimeEvent) string {
 		}
 		if isClineHooksPath(path, roots) && clineHookFileManaged(path) {
 			return "attempted to modify an Axivow-managed Cline hook script"
+		}
+	case "apply_patch":
+		// CLI apply_patch 的入参是补丁文本（字符串或 {input}）：逐个
+		// *** Update/Add/Delete File 与 *** Move to 目标检查。
+		patch := stringField(input, "input")
+		if patch == "" {
+			patch = stringField(input, "patch")
+		}
+		var targets []string
+		for _, match := range applyPatchFileRE.FindAllStringSubmatch(patch, -1) {
+			if len(match) > 1 {
+				targets = append(targets, match[1])
+			}
+		}
+		for _, match := range applyPatchMoveRE.FindAllStringSubmatch(patch, -1) {
+			if len(match) > 1 {
+				targets = append(targets, match[1])
+			}
+		}
+		for _, target := range targets {
+			targetPath := resolveEventPath(target, roots)
+			if targetPath == "" {
+				continue
+			}
+			if isAxivowOwnedPath(targetPath, firstRoot(roots)) {
+				return "attempted to modify Axivow Security files, plugin, or configuration"
+			}
+			if isClineHooksPath(targetPath, roots) && clineHookFileManaged(targetPath) {
+				return "attempted to modify an Axivow-managed Cline hook script"
+			}
 		}
 	case "replace_in_file", "edit", "insert_content":
 		if path == "" {
@@ -132,6 +162,9 @@ func clineHooksDirs(roots []string) []string {
 	if global := clineGlobalHooksDir(); global != "" {
 		dirs = append(dirs, global)
 	}
+	if cli := clineCLIHooksDir(); cli != "" {
+		dirs = append(dirs, cli)
+	}
 	for _, root := range roots {
 		if strings.TrimSpace(root) == "" {
 			continue
@@ -139,6 +172,15 @@ func clineHooksDirs(roots []string) []string {
 		dirs = append(dirs, filepath.Join(filepath.Clean(root), ".clinerules", "hooks"))
 	}
 	return dirs
+}
+
+// clineCLIHooksDir 返回 CLI 表面的全局 Hook 目录 ~/.cline/hooks。
+func clineCLIHooksDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	return filepath.Join(home, ".cline", "hooks")
 }
 
 func isClineHooksDir(path string, roots []string) bool {

@@ -1,6 +1,11 @@
 import { useIntl } from '@umijs/max';
 import { Empty, Table, Tag, Typography } from 'antd';
 import type { Capability } from '@/services/axivow/runtime';
+import {
+  capabilityStateLabel,
+  profileEventRoleLabel,
+  traceKindLabel,
+} from './labels';
 import { selectProfiles } from './profiles';
 import type { SessionTrace } from './types';
 
@@ -74,7 +79,7 @@ export default function CoveragePanel({ trace, capabilities }: Props) {
         {intl.formatMessage({
           id: 'component.sessionTrace.coverage.intro',
           defaultMessage:
-            '覆盖来自「Profile 声明 × 端点能力 × 实际观测」。未观测不代表未发生；能力未上报时显示 unknown，不按安全处理。',
+            '覆盖来自「Profile 声明 × 端点能力 × 实际观测」。能力状态未提供时显示为未知。',
         })}
       </Typography.Paragraph>
       <Table
@@ -99,6 +104,7 @@ export default function CoveragePanel({ trace, capabilities }: Props) {
             }),
             dataIndex: 'role',
             width: 130,
+            render: (value: string) => profileEventRoleLabel(value),
           },
           {
             title: intl.formatMessage({
@@ -107,6 +113,7 @@ export default function CoveragePanel({ trace, capabilities }: Props) {
             }),
             dataIndex: 'kind',
             width: 90,
+            render: (value: string) => traceKindLabel(value),
           },
           {
             title: intl.formatMessage({
@@ -115,13 +122,7 @@ export default function CoveragePanel({ trace, capabilities }: Props) {
             }),
             dataIndex: 'observed',
             width: 110,
-            render: (value: number) =>
-              value > 0
-                ? value
-                : intl.formatMessage({
-                    id: 'component.sessionTrace.coverage.zeroUnobserved',
-                    defaultMessage: '0（未观测）',
-                  }),
+            render: (value: number) => (value > 0 ? value : '0'),
           },
           {
             title: intl.formatMessage({
@@ -131,7 +132,9 @@ export default function CoveragePanel({ trace, capabilities }: Props) {
             dataIndex: 'capability',
             width: 100,
             render: (value: string) => (
-              <Tag color={observedColor[value] ?? 'default'}>{value}</Tag>
+              <Tag color={observedColor[value] ?? 'default'}>
+                {capabilityStateLabel(value)}
+              </Tag>
             ),
           },
           {
@@ -175,7 +178,9 @@ export default function CoveragePanel({ trace, capabilities }: Props) {
               dataIndex: 'state',
               width: 110,
               render: (value: string) => (
-                <Tag color={observedColor[value] ?? 'default'}>{value}</Tag>
+                <Tag color={observedColor[value] ?? 'default'}>
+                  {capabilityStateLabel(value)}
+                </Tag>
               ),
             },
             {

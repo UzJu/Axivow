@@ -14,7 +14,7 @@ import {
 import type { RuntimeAlert } from '@/services/axivow/alerts';
 import AlertConversation from './alert-conversation';
 import AlertDetections from './alert-detections';
-import { evidenceTagColor } from './execution-evidence';
+import { evidenceTagColor, isSessionLevelAlert } from './execution-evidence';
 import AlertInvestigation from './investigation';
 import AlertJudgment from './judgment';
 import { formatAlertTime } from './model';
@@ -72,6 +72,18 @@ export default function AlertEvidenceContext({
     textValue(fields.file_path);
   const tool = textValue(fields.tool_name);
   const cwd = textValue(fields.cwd);
+  const sessionLevel = isSessionLevelAlert(alert);
+  const controlPointText =
+    alert.control_point ||
+    (sessionLevel
+      ? intl.formatMessage({
+          id: 'pages.runtime.alerts.evidenceContext.sessionLevelNotApplicable',
+          defaultMessage: '不适用（会话级研判）',
+        })
+      : intl.formatMessage({
+          id: 'pages.runtime.alerts.evidenceContext.notProvided',
+          defaultMessage: '—',
+        }));
 
   return (
     <Flex vertical gap={16}>
@@ -88,10 +100,12 @@ export default function AlertEvidenceContext({
                   id: 'pages.runtime.alerts.evidenceContext.fromReference',
                   defaultMessage: '来自证据事件引用',
                 })
-              : intl.formatMessage({
-                  id: 'pages.runtime.alerts.evidenceContext.notReadYet',
-                  defaultMessage: '尚未读取',
-                })}
+              : alert.evidence_event_ids?.length
+                ? intl.formatMessage({
+                    id: 'pages.runtime.alerts.evidenceContext.notReadYet',
+                    defaultMessage: '尚未读取',
+                  })
+                : '—'}
           </Typography.Text>
         }
       >
@@ -141,8 +155,8 @@ export default function AlertEvidenceContext({
                 children:
                   tool ||
                   intl.formatMessage({
-                    id: 'pages.runtime.alerts.evidenceContext.notCollected',
-                    defaultMessage: '未采集',
+                    id: 'pages.runtime.alerts.evidenceContext.notProvided',
+                    defaultMessage: '—',
                   }),
               },
               {
@@ -151,12 +165,7 @@ export default function AlertEvidenceContext({
                   id: 'pages.runtime.alerts.evidenceContext.controlPoint',
                   defaultMessage: '控制点',
                 }),
-                children:
-                  alert.control_point ||
-                  intl.formatMessage({
-                    id: 'pages.runtime.alerts.common.notReported',
-                    defaultMessage: '未上报',
-                  }),
+                children: controlPointText,
               },
               {
                 key: 'target',
@@ -173,8 +182,8 @@ export default function AlertEvidenceContext({
                   command ||
                   path ||
                   intl.formatMessage({
-                    id: 'pages.runtime.alerts.evidenceContext.notCollected',
-                    defaultMessage: '未采集',
+                    id: 'pages.runtime.alerts.evidenceContext.notProvided',
+                    defaultMessage: '—',
                   }),
                 span: 2,
               },
@@ -187,8 +196,8 @@ export default function AlertEvidenceContext({
                 children:
                   cwd ||
                   intl.formatMessage({
-                    id: 'pages.runtime.alerts.evidenceContext.notCollected',
-                    defaultMessage: '未采集',
+                    id: 'pages.runtime.alerts.evidenceContext.notProvided',
+                    defaultMessage: '—',
                   }),
               },
               {
@@ -200,8 +209,8 @@ export default function AlertEvidenceContext({
                 children: observation
                   ? `${observation.event_id} · ${formatAlertTime(observation.observed_at)}`
                   : intl.formatMessage({
-                      id: 'pages.runtime.alerts.evidenceContext.notRead',
-                      defaultMessage: '未读取',
+                      id: 'pages.runtime.alerts.evidenceContext.notProvided',
+                      defaultMessage: '—',
                     }),
               },
               {
@@ -238,23 +247,22 @@ export default function AlertEvidenceContext({
                   </Space>
                 ),
               },
-              {
-                key: 'tool-use',
-                label: intl.formatMessage({
-                  id: 'pages.runtime.alerts.evidenceContext.relatedId',
-                  defaultMessage: '关联标识',
-                }),
-                children: toolUseId ? (
-                  <Typography.Text code copyable={{ text: toolUseId }}>
-                    tool_use_id={toolUseId}
-                  </Typography.Text>
-                ) : (
-                  intl.formatMessage({
-                    id: 'pages.runtime.alerts.evidenceContext.missingToolUseId',
-                    defaultMessage: '缺少 tool_use_id',
-                  })
-                ),
-              },
+              ...(toolUseId
+                ? [
+                    {
+                      key: 'tool-use',
+                      label: intl.formatMessage({
+                        id: 'pages.runtime.alerts.evidenceContext.relatedId',
+                        defaultMessage: '关联标识',
+                      }),
+                      children: (
+                        <Typography.Text code copyable={{ text: toolUseId }}>
+                          tool_use_id={toolUseId}
+                        </Typography.Text>
+                      ),
+                    },
+                  ]
+                : []),
             ]}
           />
           {evidence?.resultEvent ? (
@@ -291,17 +299,21 @@ export default function AlertEvidenceContext({
             <Card size="small" type="inner">
               <Flex align="center" justify="space-between" gap={12} wrap>
                 <Flex vertical gap={2}>
-                  <Typography.Text strong>{evidence.label}</Typography.Text>
+                  {evidence.label !== '—' ? (
+                    <Typography.Text strong>{evidence.label}</Typography.Text>
+                  ) : null}
                   <Typography.Text type="secondary">
                     {evidence.description}
                   </Typography.Text>
                 </Flex>
-                <Button size="small" onClick={onReview} loading={traceLoading}>
-                  {intl.formatMessage({
-                    id: 'pages.runtime.alerts.evidenceContext.reviewExecution',
-                    defaultMessage: '核查执行结果',
-                  })}
-                </Button>
+                {evidence.kind !== 'no_tool_id' ? (
+                  <Button size="small" onClick={onReview} loading={traceLoading}>
+                    {intl.formatMessage({
+                      id: 'pages.runtime.alerts.evidenceContext.reviewExecution',
+                      defaultMessage: '核查执行结果',
+                    })}
+                  </Button>
+                ) : null}
               </Flex>
             </Card>
           ) : null}
@@ -314,14 +326,7 @@ export default function AlertEvidenceContext({
                 })}
               </Button>
             </Link>
-          ) : (
-            <Typography.Text type="secondary">
-              {intl.formatMessage({
-                id: 'pages.runtime.alerts.evidenceContext.noSessionLink',
-                defaultMessage: '未关联内部会话 ID，无法打开会话回放。',
-              })}
-            </Typography.Text>
-          )}
+          ) : null}
         </Flex>
       </Card>
 
@@ -439,7 +444,7 @@ export default function AlertEvidenceContext({
           {intl.formatMessage({
             id: 'pages.runtime.alerts.evidenceContext.footerNote',
             defaultMessage:
-              '证据按后端脱敏投影展示；未采集、读取失败和未上报分别标注，不推断执行成功。',
+              '证据按后端脱敏投影展示；缺失字段以 — 表示，不推断执行成功。',
           })}
         </Typography.Text>
       </Space>
