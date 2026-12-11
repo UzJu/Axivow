@@ -16,6 +16,11 @@ import {
   Position,
 } from '@xyflow/react';
 import { Typography, theme } from 'antd';
+import {
+  pairingConfidenceLabel,
+  traceKindLabel,
+  traceStatusLabel,
+} from '../labels';
 import { traceKindColor, traceStatusColor } from '../tokens';
 import type { GraphNodeData, TraceNodeKind, TurnPromptState } from '../types';
 
@@ -58,7 +63,7 @@ function turnPromptStatusLabel(state?: TurnPromptState): string | undefined {
     case 'not_observed':
       return intl.formatMessage({
         id: 'component.sessionTrace.nodes.promptNotObserved',
-        defaultMessage: '未采集用户输入',
+        defaultMessage: '—',
       });
     case 'permission_denied':
       return intl.formatMessage({
@@ -111,7 +116,9 @@ function TraceNodeCard({ data, selected }: NodeProps<TraceFlowNode>) {
       </div>
       <div className="trace-node__meta">
         <span className="trace-node__event" title={data.nativeEventName}>
-          {clockLabel(data.startedAt) || data.nativeEventName || data.kind}
+          {clockLabel(data.startedAt) ||
+            data.nativeEventName ||
+            traceKindLabel(data.kind)}
         </span>
         {duration ? (
           <span className="trace-node__duration">{duration}</span>
@@ -119,10 +126,12 @@ function TraceNodeCard({ data, selected }: NodeProps<TraceFlowNode>) {
       </div>
       <div className="trace-node__footer">
         <span className="trace-node__status" style={{ color: statusColor }}>
-          {status}
+          {traceStatusLabel(status)}
         </span>
         {data.pairingConfidence !== 'none' ? (
-          <span className="trace-node__pairing">{data.pairingConfidence}</span>
+          <span className="trace-node__pairing">
+            {pairingConfidenceLabel(data.pairingConfidence)}
+          </span>
         ) : null}
         {data.isAggregate && data.members?.length ? (
           <span className="trace-node__pairing">×{data.members.length}</span>

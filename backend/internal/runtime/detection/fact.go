@@ -270,6 +270,12 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 		}
 	}
 	fact.Tool.CallID = firstString(fields, "tool_use_id", "tool_call_id", "call_id")
+	if fact.Tool.CallID == "" {
+		// 部分 adapter 只把原生工具 ID 写入事件信封的 native_tool_id 列，而
+		// 不重复放进 normalized_fields。检测事实必须像会话投影一样回退到该
+		// 列，否则 PreToolUse/PostToolUse 无法按调用关联。
+		fact.Tool.CallID = boundText(strings.TrimSpace(event.NativeToolID), 256)
+	}
 	fact.Tool.Server = firstNonEmpty(fact.Tool.Server, firstString(fields, "server", "server_name", "mcp_server", "mcp_server_name"))
 
 	input := toolInputMap(fields, kind)

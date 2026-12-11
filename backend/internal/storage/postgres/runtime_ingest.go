@@ -171,7 +171,7 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 	memoryEventsBySession := map[string][]runtime.Event{}
 	sessionIDByEvent := make(map[string]string, len(accepted))
 	for _, group := range groups {
-		sessionID, err := ensureSession(ctx, tx, orgID, group.sample, group.first, group.last)
+		sessionID, err := ensureSession(ctx, tx, orgID, group.sample, group.first, group.last, sessionGroupCwd(group.events))
 		if err != nil {
 			return 0, err
 		}
@@ -369,8 +369,9 @@ func eventOrderKey(e runtime.Event) string {
 
 // ensureSession 只负责取得会话行并推进时间范围，不解释生命周期；生命周期
 // 由 Harness 投影或旧产品规则决定。一个批次内同一 Session 只调用一次，
-// startedAt/lastEventAt 取该组事件的最小/最大观察时间。
-func ensureSession(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, startedAt, lastEventAt time.Time) (string, error) {
+// startedAt/lastEventAt 取该组事件的最小/最大观察时间。cwd 只做非空补齐，
+// 空值不得清掉已观测的工作目录。
+func ensureSession(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, startedAt, lastEventAt time.Time, cwd string) (string, error) {
 	now := time.Now()
 	startedAt = clampObservedAt(startedAt, now)
 	lastEventAt = clampObservedAt(lastEventAt, now)
@@ -380,16 +381,45 @@ func ensureSession(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event
 	var sessionID string
 	err := tx.QueryRow(ctx, `
 INSERT INTO agent_sessions
-  (organization_id, endpoint_id, os_user_id, agent_instance_id, agent_product, native_session_id, session_id_source, status, started_at, last_event_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $9)
+  (organization_id, endpoint_id, os_user_id, agent_instance_id, agent_product, native_session_id, session_id_source, status, started_at, last_event_at, cwd)
+VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $9, NULLIF($10, ''))
 ON CONFLICT (endpoint_id, os_user_id, agent_instance_id, agent_product, native_session_id)
 DO UPDATE SET
   last_event_at = GREATEST(COALESCE(agent_sessions.last_event_at, EXCLUDED.last_event_at), EXCLUDED.last_event_at),
-  started_at = LEAST(agent_sessions.started_at, EXCLUDED.started_at)
+  started_at = LEAST(agent_sessions.started_at, EXCLUDED.started_at),
+  cwd = COALESCE(NULLIF(agent_sessions.cwd, ''), NULLIF(EXCLUDED.cwd, ''), agent_sessions.cwd)
 RETURNING id`,
 		orgID, e.EndpointID, e.OSUserID, e.AgentInstanceID, e.AgentProduct,
-		e.NativeSessionID, sessionSource(e.SessionIDSource), startedAt, lastEventAt).Scan(&sessionID)
+		e.NativeSessionID, sessionSource(e.SessionIDSource), startedAt, lastEventAt, cwd).Scan(&sessionID)
 	return sessionID, err
+}
+
+// sessionGroupCwd 取该批次会话事件中第一个非空 cwd。字段来自 Agent 已脱敏
+// 的 normalized_fields，与事件正文同源；只用于补齐会话工作目录。
+func sessionGroupCwd(events []runtime.Event) string {
+	for _, e := range events {
+		if cwd := normalizedCwd(e.NormalizedJSON); cwd != "" {
+			return cwd
+		}
+	}
+	return ""
+}
+
+func normalizedCwd(normalized []byte) string {
+	if len(normalized) == 0 {
+		return ""
+	}
+	var fields struct {
+		Cwd string `json:"cwd"`
+	}
+	if err := json.Unmarshal(normalized, &fields); err != nil {
+		return ""
+	}
+	cwd := strings.TrimSpace(fields.Cwd)
+	if runes := []rune(cwd); len(runes) > 512 {
+		cwd = string(runes[:512])
+	}
+	return cwd
 }
 
 // applyLegacyLifecycle 保留非 Harness 产品的既有语义：SessionEnd 结束会话，

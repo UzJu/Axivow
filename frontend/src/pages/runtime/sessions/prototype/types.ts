@@ -18,8 +18,12 @@ export type SecurityLevel = 'high' | 'medium' | 'low';
 
 export type ReceiptState = 'confirmed' | 'pending' | 'not-required';
 
-/** 采集状态只反映实际观测：收到事件即已上报，否则为未上报。 */
-export type CollectionState = 'reported' | 'not-reported' | 'unrecognized';
+/** 采集状态只反映实际观测：收到事件即已上报，未收到即未触发。 */
+export type CollectionState =
+  | 'reported'
+  | 'not-reported'
+  | 'not-triggered'
+  | 'unrecognized';
 
 export type ReplayItemKind =
   | 'user'

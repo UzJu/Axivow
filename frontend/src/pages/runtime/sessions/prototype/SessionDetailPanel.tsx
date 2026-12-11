@@ -22,6 +22,7 @@ import type {
   TraceSpan,
 } from '@/components/SessionTrace/types';
 import CoverageView from './CoverageView';
+import { productDisplayName } from './adapters';
 import JudgmentView from './JudgmentView';
 import ReplayView from './ReplayView';
 import { useWorkbenchStyles } from './styles';
@@ -410,7 +411,9 @@ export default function SessionDetailPanel({
                 id: 'pages.runtime.sessions.detail.source',
                 defaultMessage: '来源',
               }),
-              children: `${data.product} · ${data.productVersion}`,
+              children: data.productVersion
+                ? `${productDisplayName(data.product)} · ${data.productVersion}`
+                : productDisplayName(data.product),
             },
             {
               key: 'risk',
@@ -443,7 +446,7 @@ export default function SessionDetailPanel({
                 id: 'pages.runtime.sessions.detail.summary',
                 defaultMessage: '会话摘要',
               }),
-              children: data.summary,
+              children: data.summary || '—',
               span: 'filled',
             },
           ]}

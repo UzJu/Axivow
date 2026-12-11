@@ -92,18 +92,7 @@ function MissingText({ state }: { state?: string }) {
   if (state === 'not_observed') {
     return (
       <div className="conversation-placeholder">
-        <Typography.Text strong>
-          {intl.formatMessage({
-            id: 'component.sessionTrace.conversationItem.notObserved',
-            defaultMessage: '未采集',
-          })}
-        </Typography.Text>
-        <div>
-          {intl.formatMessage({
-            id: 'component.sessionTrace.conversationItem.notObservedDescription',
-            defaultMessage: '该条目没有可展示的正文；未采集不代表没有发生。',
-          })}
-        </div>
+        <Typography.Text type="secondary">—</Typography.Text>
       </div>
     );
   }
@@ -112,16 +101,10 @@ function MissingText({ state }: { state?: string }) {
       <Typography.Text strong>
         {textStateLabel(state) ??
           intl.formatMessage({
-            id: 'component.sessionTrace.conversationItem.notObserved',
-            defaultMessage: '未采集',
+            id: 'component.sessionTrace.conversationItem.emptyText',
+            defaultMessage: '没有可展示的正文。',
           })}
       </Typography.Text>
-      <div>
-        {intl.formatMessage({
-          id: 'component.sessionTrace.conversationItem.emptyText',
-          defaultMessage: '没有可展示的正文。',
-        })}
-      </div>
     </div>
   );
 }
@@ -265,7 +248,9 @@ function ToolCallCard({ item, sessionId }: Props) {
           {tool.input_summary}
         </Typography.Text>
       ) : null}
-      <Tag color={toolStatusColor(status)}>{toolStatusLabel(status)}</Tag>
+      {status === 'ok' || status === 'error' ? (
+        <Tag color={toolStatusColor(status)}>{toolStatusLabel(status)}</Tag>
+      ) : null}
       <StateTag state={item.text_state} />
       {duration ? (
         <Typography.Text type="secondary">{duration}</Typography.Text>
@@ -296,36 +281,32 @@ function ToolCallCard({ item, sessionId }: Props) {
                 </div>
               ) : (
                 <>
-                  <section>
-                    <Typography.Text type="secondary">
-                      {intl.formatMessage({
-                        id: 'component.sessionTrace.conversationItem.inputSummary',
-                        defaultMessage: '输入摘要',
-                      })}
-                    </Typography.Text>
-                    <pre className="conversation-pre">
-                      {tool?.input_summary ||
-                        intl.formatMessage({
-                          id: 'component.sessionTrace.conversationItem.inputNotCollected',
-                          defaultMessage: '未采集输入摘要',
+                  {tool?.input_summary ? (
+                    <section>
+                      <Typography.Text type="secondary">
+                        {intl.formatMessage({
+                          id: 'component.sessionTrace.conversationItem.inputSummary',
+                          defaultMessage: '输入摘要',
                         })}
-                    </pre>
-                  </section>
-                  <section>
-                    <Typography.Text type="secondary">
-                      {intl.formatMessage({
-                        id: 'component.sessionTrace.conversationItem.outputSummary',
-                        defaultMessage: '输出摘要',
-                      })}
-                    </Typography.Text>
-                    <pre className="conversation-pre">
-                      {tool?.output_summary ||
-                        intl.formatMessage({
-                          id: 'component.sessionTrace.conversationItem.outputNotObserved',
-                          defaultMessage: '结果未观测',
+                      </Typography.Text>
+                      <pre className="conversation-pre">
+                        {tool.input_summary}
+                      </pre>
+                    </section>
+                  ) : null}
+                  {tool?.output_summary ? (
+                    <section>
+                      <Typography.Text type="secondary">
+                        {intl.formatMessage({
+                          id: 'component.sessionTrace.conversationItem.outputSummary',
+                          defaultMessage: '输出摘要',
                         })}
-                    </pre>
-                  </section>
+                      </Typography.Text>
+                      <pre className="conversation-pre">
+                        {tool.output_summary}
+                      </pre>
+                    </section>
+                  ) : null}
                   <section>
                     <Typography.Text type="secondary">
                       {intl.formatMessage({

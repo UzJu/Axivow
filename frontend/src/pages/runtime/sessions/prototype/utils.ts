@@ -9,14 +9,9 @@ import type {
 
 export function formatRelative(iso?: string, now = new Date()): string {
   const intl = getIntl();
-  const notReported = () =>
-    intl.formatMessage({
-      id: 'pages.runtime.sessions.utils.notReported',
-      defaultMessage: '未上报',
-    });
-  if (!iso) return notReported();
+  if (!iso) return '—';
   const value = Date.parse(iso);
-  if (!Number.isFinite(value)) return notReported();
+  if (!Number.isFinite(value)) return '—';
   const diff = now.getTime() - value;
   if (diff < 60_000) {
     return intl.formatMessage({
@@ -67,12 +62,7 @@ export function formatRelative(iso?: string, now = new Date()): string {
 }
 
 export function formatDateTime(iso?: string): string {
-  if (!iso) {
-    return getIntl().formatMessage({
-      id: 'pages.runtime.sessions.utils.notReported',
-      defaultMessage: '未上报',
-    });
-  }
+  if (!iso) return '—';
   return dayjs(iso).format('YYYY-MM-DD HH:mm:ss');
 }
 
@@ -82,20 +72,9 @@ export function formatTime(iso?: string): string {
 }
 
 export function formatDuration(from?: string, to?: string): string {
-  const intl = getIntl();
-  if (!from || !to) {
-    return intl.formatMessage({
-      id: 'pages.runtime.sessions.utils.noObservedEnd',
-      defaultMessage: '未观测到结束',
-    });
-  }
+  if (!from || !to) return '—';
   const duration = Date.parse(to) - Date.parse(from);
-  if (!Number.isFinite(duration) || duration < 0) {
-    return intl.formatMessage({
-      id: 'pages.runtime.sessions.utils.notReported',
-      defaultMessage: '未上报',
-    });
-  }
+  if (!Number.isFinite(duration) || duration < 0) return '—';
   const minutes = Math.floor(duration / 60_000);
   const seconds = Math.round((duration % 60_000) / 1000);
   if (minutes < 1) return `${seconds}s`;
@@ -139,6 +118,7 @@ export function severityLabel(level: SecurityLevel): string {
 export const COLLECTION_META: Record<CollectionState, { color: string }> = {
   reported: { color: 'green' },
   'not-reported': { color: 'orange' },
+  'not-triggered': { color: 'default' },
   unrecognized: { color: 'gold' },
 };
 
@@ -154,6 +134,11 @@ export function collectionLabel(state: CollectionState): string {
       return intl.formatMessage({
         id: 'pages.runtime.sessions.utils.collection.notReported',
         defaultMessage: '未上报',
+      });
+    case 'not-triggered':
+      return intl.formatMessage({
+        id: 'pages.runtime.sessions.utils.collection.notTriggered',
+        defaultMessage: '未触发',
       });
     case 'unrecognized':
       return intl.formatMessage({
@@ -177,6 +162,11 @@ export function collectionDescription(state: CollectionState): string {
       return intl.formatMessage({
         id: 'pages.runtime.sessions.utils.collection.notReported.description',
         defaultMessage: '当前会话没有收到该事件。',
+      });
+    case 'not-triggered':
+      return intl.formatMessage({
+        id: 'pages.runtime.sessions.utils.collection.notTriggered.description',
+        defaultMessage: '该事件已注册，本会话没有发生，不计入采集缺口。',
       });
     case 'unrecognized':
       return intl.formatMessage({
@@ -259,8 +249,8 @@ export function statusLabel(status: 'active' | 'ended'): string {
         defaultMessage: '已结束',
       })
     : intl.formatMessage({
-        id: 'pages.runtime.sessions.utils.status.noObservedEnd',
-        defaultMessage: '未观测到结束',
+        id: 'pages.runtime.sessions.utils.status.active',
+        defaultMessage: '进行中',
       });
 }
 

@@ -11,6 +11,7 @@ import {
   Typography,
 } from 'antd';
 import { useEffect, useState } from 'react';
+import { surfaceLabel } from '@/components/SessionTrace/labels';
 import type { RuntimeAlert } from '@/services/axivow/alerts';
 import { listRuntimeAlerts } from '@/services/axivow/alerts';
 import type { SessionTrace, TraceEvent } from '@/services/axivow/runtime';
@@ -249,12 +250,12 @@ export default function AlertInvestigation({ alert }: { alert: RuntimeAlert }) {
                   id: 'pages.runtime.alerts.investigation.surface',
                   defaultMessage: '接入方式',
                 }),
-                children:
-                  sourceEvent?.surface ||
-                  intl.formatMessage({
-                    id: 'pages.runtime.alerts.investigation.evidenceNotProvided',
-                    defaultMessage: '关联证据未提供',
-                  }),
+                children: sourceEvent?.surface
+                  ? surfaceLabel(sourceEvent.surface)
+                  : intl.formatMessage({
+                      id: 'pages.runtime.alerts.investigation.evidenceNotProvided',
+                      defaultMessage: '关联证据未提供',
+                    }),
               },
               {
                 key: 'user',
@@ -394,12 +395,7 @@ export default function AlertInvestigation({ alert }: { alert: RuntimeAlert }) {
                   defaultMessage: '工具调用 ID',
                 }),
                 dataIndex: 'native_tool_id',
-                render: (value) =>
-                  value ||
-                  intl.formatMessage({
-                    id: 'pages.runtime.alerts.common.notReported',
-                    defaultMessage: '未上报',
-                  }),
+                render: (value) => value || '—',
               },
             ]}
             locale={{

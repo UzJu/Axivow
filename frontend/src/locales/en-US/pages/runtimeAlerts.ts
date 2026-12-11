@@ -23,11 +23,15 @@ export default {
 
   'pages.runtime.alerts.conclusion.denied.noPoint':
     'Axivow blocked the operation; control point not reported.',
+  'pages.runtime.alerts.conclusion.denied.sessionLevel':
+    'Axivow blocked the operation in a session-level judgment.',
   'pages.runtime.alerts.conclusion.denied.title': 'Blocked',
   'pages.runtime.alerts.conclusion.denied.withPoint':
     'Axivow blocked the operation at {point}.',
   'pages.runtime.alerts.conclusion.redacted.noPoint':
     'Axivow rewrote the matched content; control point not reported.',
+  'pages.runtime.alerts.conclusion.redacted.sessionLevel':
+    'Axivow rewrote the matched content in a session-level judgment.',
   'pages.runtime.alerts.conclusion.redacted.title': 'Rewritten',
   'pages.runtime.alerts.conclusion.redacted.withPoint':
     'Axivow rewrote the matched content at {point}.',
@@ -268,8 +272,7 @@ export default {
   'pages.runtime.alerts.eventChain.triggerAction': 'Trigger action (observed)',
   'pages.runtime.alerts.eventChain.userInput': 'User input',
 
-  'pages.runtime.alerts.evidence.ambiguousResult.label':
-    'Multiple runs share the same tool ID; cannot confirm',
+  'pages.runtime.alerts.evidence.ambiguousResult.label': '—',
   'pages.runtime.alerts.evidence.ambiguousResult.note':
     'The same native tool ID appears in multiple runs, but the current observation lacks a determinable run identity; cannot arbitrarily choose one result, nor does it mean the tool was not executed.',
   'pages.runtime.alerts.evidence.ambiguousResult.preNote':
@@ -277,34 +280,33 @@ export default {
   'pages.runtime.alerts.evidence.loading.label': 'Loading session result',
   'pages.runtime.alerts.evidence.loading.note':
     'Loading session events; tool receipt not yet confirmed.',
-  'pages.runtime.alerts.evidence.noToolId.label':
-    'Missing tool_use_id; cannot link',
+  'pages.runtime.alerts.evidence.noToolId.label': '—',
   'pages.runtime.alerts.evidence.noToolId.note':
-    'This alert has no usable tool_use_id, so result events cannot be linked by tool call; this does not mean the tool did not execute, nor that it succeeded.',
+    'The evidence events carry neither tool_use_id nor native_tool_id.',
+  'pages.runtime.alerts.evidence.sessionLevel.label':
+    'Not applicable (session-level judgment)',
+  'pages.runtime.alerts.evidence.sessionLevel.note':
+    'This alert comes from a session-level AI judgment; there is no single control point, tool call or tool result.',
   'pages.runtime.alerts.evidence.notApplicable.label':
     'This control point has no tool calls',
   'pages.runtime.alerts.evidence.notApplicable.note':
-    "The alert comes from {controlPoint}, which is not a tool call and has no tool_use_id or tool result; interpret the execution result within that control point's semantics.",
+    'The alert comes from {controlPoint}, which is not a tool call, and the evidence event carries no tool identifier; tool evidence is determined by the evidence events below, not by this control point.',
   'pages.runtime.alerts.evidence.notApplicable.promptNote':
     'The alert comes from UserPromptSubmit: Axivow returns a policy decision during the user-input submission stage, where tool calls, tool_use_id and tool results do not exist. No tool result needs to be associated here, and this cannot be used to judge whether a tool executed.',
-  'pages.runtime.alerts.evidence.notReported.label':
-    'No Post event received (no receipt)',
+  'pages.runtime.alerts.evidence.notReported.label': '—',
   'pages.runtime.alerts.evidence.notReported.note':
     'No tool-end event was found for this tool_use_id. The call may still be executing, denied by permissions, not reported by the client, or outside the event window; no receipt ≠ not executed, nor does it mean execution succeeded.',
   'pages.runtime.alerts.evidence.notRequested.label':
     'Execution result not read',
   'pages.runtime.alerts.evidence.notRequested.note':
     'The alert is linked to a specific tool_use_id. Whether it was acknowledged can only be confirmed after reading session events; not reading does not mean it was not executed.',
-  'pages.runtime.alerts.evidence.preWithoutPost.label':
-    'PreToolUse seen, no receipt',
+  'pages.runtime.alerts.evidence.preWithoutPost.label': '—',
   'pages.runtime.alerts.evidence.preWithoutPost.note':
     'PreToolUse was seen, but there is no corresponding PostToolUse / PostToolUseFailure event. The call may still be executing, rejected at the permission stage (such rejections do not trigger failure events), not reported by the client, or outside the event window; no receipt ≠ not executed, nor does it mean execution succeeded.',
-  'pages.runtime.alerts.evidence.productUnsupported.label':
-    'Product does not return tool results',
+  'pages.runtime.alerts.evidence.productUnsupported.label': '—',
   'pages.runtime.alerts.evidence.productUnsupported.note':
     "This Agent product's Trace Profile does not declare tool-end events, so tool execution results are unavailable; this does not mean the tool did not execute, nor that it succeeded.",
-  'pages.runtime.alerts.evidence.profileUnknown.label':
-    'Product capability not declared',
+  'pages.runtime.alerts.evidence.profileUnknown.label': '—',
   'pages.runtime.alerts.evidence.profileUnknown.note':
     'This product does not declare a Trace Profile; whether it returns tool results cannot be confirmed. No receipt ≠ not executed, nor does it mean execution succeeded.',
   'pages.runtime.alerts.evidence.reported.label': 'Tool result collected',
@@ -342,8 +344,7 @@ export default {
     'Failed to read session result',
   'pages.runtime.alerts.evidence.traceFailed.note':
     'Failed to read session events; cannot confirm whether the tool returned a receipt. This does not mean the tool did not execute, nor that it succeeded.',
-  'pages.runtime.alerts.evidence.truncated.label':
-    'Event window truncated; cannot confirm',
+  'pages.runtime.alerts.evidence.truncated.label': '—',
   'pages.runtime.alerts.evidence.truncated.note':
     'Session events were truncated to the recent window; cannot confirm whether another Post event exists for this tool_use_id. No receipt ≠ not executed, nor does it mean execution succeeded.',
 
@@ -371,7 +372,7 @@ export default {
   'pages.runtime.alerts.evidenceContext.expandJudgment':
     'Expand AI judgment details',
   'pages.runtime.alerts.evidenceContext.footerNote':
-    "Evidence is shown via the backend's redacted projection; not collected, failed reads and unreported are labeled separately, without inferring successful execution.",
+    "Evidence is shown via the backend's redacted projection; missing fields show as — without inferring successful execution.",
   'pages.runtime.alerts.evidenceContext.fromReference':
     'From evidence event reference',
   'pages.runtime.alerts.evidenceContext.judgmentRecordNote':
@@ -387,6 +388,7 @@ export default {
   'pages.runtime.alerts.evidenceContext.noSessionLink':
     'Not linked to an internal session ID; cannot open the session replay.',
   'pages.runtime.alerts.evidenceContext.notCollected': 'Not collected',
+  'pages.runtime.alerts.evidenceContext.notProvided': '—',
   'pages.runtime.alerts.evidenceContext.notRead': 'Not read',
   'pages.runtime.alerts.evidenceContext.notReadYet': 'Not yet read',
   'pages.runtime.alerts.evidenceContext.observedEvent': 'Observed events',
@@ -395,6 +397,8 @@ export default {
   'pages.runtime.alerts.evidenceContext.readFailed': 'Failed to read',
   'pages.runtime.alerts.evidenceContext.reading': 'Loading',
   'pages.runtime.alerts.evidenceContext.relatedId': 'Related identifier',
+  'pages.runtime.alerts.evidenceContext.sessionLevelNotApplicable':
+    'Not applicable (session-level judgment)',
   'pages.runtime.alerts.evidenceContext.resultRestricted':
     'A tool-end event was collected, but the current account is not allowed to view the result content.',
   'pages.runtime.alerts.evidenceContext.resultTitle': 'Tool result · {eventId}',
@@ -413,6 +417,8 @@ export default {
     'Execution result pending review',
   'pages.runtime.alerts.executionReview.noControlPoint.note':
     'The alert did not report a control point, so tool calls cannot be determined; not reading tool results does not mean the tool was not executed.',
+  'pages.runtime.alerts.executionReview.sessionLevel.note':
+    'This alert comes from a session-level judgment and has no single control point or tool call; not reading tool results does not mean the tool was not executed.',
   'pages.runtime.alerts.executionReview.noTool.label':
     'No tool calls at this control point',
   'pages.runtime.alerts.executionReview.noTool.note':
@@ -686,8 +692,7 @@ export default {
   'pages.runtime.alerts.overview.aiJudgment': 'AI judgment',
   'pages.runtime.alerts.overview.callTool': 'Call {tool}',
   'pages.runtime.alerts.overview.clipped': '(truncated)',
-  'pages.runtime.alerts.overview.controlPointNotReported':
-    'Control point not reported',
+  'pages.runtime.alerts.overview.controlPointNotReported': '—',
   'pages.runtime.alerts.overview.endpointReceiptNoVersion':
     'Endpoint receipt: {receipt} · policy version not reported',
   'pages.runtime.alerts.overview.endpointReceiptWithVersion':

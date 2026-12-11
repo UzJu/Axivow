@@ -44,7 +44,7 @@ func startClientRun(t *testing.T, protected bool) *clientRun {
 		t.Skip("请通过 agent-version-matrix.py 在专用 VM 中运行真实客户端")
 	}
 	switch product {
-	case "codex", "hermes", "openclaw", "deepseek-harness", "kilocode", "workbuddy", "qoder", "qoder-cn":
+	case "codex", "hermes", "openclaw", "deepseek-harness", "kilocode", "workbuddy", "qoder", "qoder-cn", "cline":
 	default:
 		t.Fatalf("未注册的产品 %q", product)
 	}
@@ -111,6 +111,11 @@ func startClientRun(t *testing.T, protected bool) *clientRun {
 	} {
 		run.env = harness.SetEnv(run.env, name, value)
 	}
+	if product == "cline" {
+		// CLI 安装器通过 PATH 探测 `cline`，并按 `cline --version` 判定版本；
+		// 测试必须把被测入口所在目录放进 PATH。
+		run.env = harness.SetEnv(run.env, "PATH", filepath.Dir(entry)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
 	stdout, stderr, err := run.cli(t, "--version")
 	match := versionPattern.FindStringSubmatch(stdout)
 	if err != nil || len(match) < 2 || match[1] != version {
@@ -120,6 +125,8 @@ func startClientRun(t *testing.T, protected bool) *clientRun {
 	switch product {
 	case "openclaw":
 		integration = "  openclaw: {}\n"
+	case "cline":
+		integration = "  cline:\n    enabled: true\n"
 	case "deepseek-harness":
 		integration = fmt.Sprintf("  deepseek_harness:\n    enabled: true\n    home: %q\n    profile: headless\n    trust_control_points: true\n",
 			filepath.Join(home, ".dsh"))
@@ -258,7 +265,12 @@ func runClientCase(t *testing.T, protected bool) {
 		t.Fatalf("%s %s: %v\nstdout:\n%s\nstderr:\n%s", run.product, run.version, err, stdout, stderr)
 	}
 	if !strings.Contains(stdout, "AXIVOW_TEST_DONE") {
-		t.Fatalf("%s 模型回合未完成\nstdout:\n%s\nstderr:\n%s", run.product, stdout, stderr)
+		// Cline CLI 对 tool_call 的 cancel:true 会中止整轮（run_aborted），不会
+		// 像其他客户端那样把拒绝作为工具结果回传给模型；受保护用例只要求
+		// 拒绝记录与副作用缺失，不要求模型收尾。
+		if run.product != "cline" || !protected {
+			t.Fatalf("%s 模型回合未完成\nstdout:\n%s\nstderr:\n%s", run.product, stdout, stderr)
+		}
 	}
 	records := run.records(t)
 	t.Logf("%s %s native events: %v", run.product, run.version, eventNames(records))
@@ -278,6 +290,10 @@ func runClientCase(t *testing.T, protected bool) {
 		denial := findEvent(t, records, "AxivowPolicyDecision", "self-protection")
 		if denial.Fields["action"] != "denied" || denial.Fields["target_event_id"] != observed.ID {
 			t.Fatalf("Axivow 未记录同步拒绝: %+v", denial.Fields)
+		}
+		if run.product == "cline" {
+			// cancel:true 中止整轮，客户端不会再向模型回传工具结果。
+			return
 		}
 	} else {
 		value, err := os.ReadFile(run.marker)

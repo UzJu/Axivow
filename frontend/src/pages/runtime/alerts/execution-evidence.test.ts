@@ -4,7 +4,11 @@ import type {
   TraceEvent,
   TraceProfile,
 } from '@/services/axivow/runtime';
-import { resolveExecutionEvidence, toolResultText } from './execution-evidence';
+import {
+  isSessionLevelAlert,
+  resolveExecutionEvidence,
+  toolResultText,
+} from './execution-evidence';
 
 function event(
   name: string,
@@ -36,8 +40,18 @@ const claudeProfile: TraceProfile = {
   },
   events: [
     { name: 'PreToolUse', role: 'tool_start', node_kind: 'tool' },
-    { name: 'PostToolUse', role: 'tool_end', node_kind: 'tool' },
-    { name: 'PostToolUseFailure', role: 'tool_end', node_kind: 'tool' },
+    {
+      name: 'PostToolUse',
+      role: 'tool_end',
+      node_kind: 'tool',
+      end_status: 'ok',
+    },
+    {
+      name: 'PostToolUseFailure',
+      role: 'tool_end',
+      node_kind: 'tool',
+      end_status: 'error',
+    },
   ],
 };
 
@@ -105,7 +119,27 @@ describe('resolveExecutionEvidence', () => {
       observation: event('PreToolUse', { tool_name: 'Bash' }),
     });
     expect(evidence.kind).toBe('no_tool_id');
-    expect(evidence.description).toContain('不代表工具未执行');
+    expect(evidence.label).toBe('—');
+    expect(evidence.description).toContain('未携带');
+  });
+
+  it('treats session-level judgments as having no tool call', () => {
+    const evidence = resolve({
+      observation: event('PreToolUse', { tool_name: 'Bash' }),
+      sessionLevel: true,
+    });
+    expect(evidence.kind).toBe('not_applicable');
+    expect(evidence.label).toContain('会话级研判');
+  });
+
+  it('detects session-level alerts from protection_id or hit object', () => {
+    expect(isSessionLevelAlert({ protection_id: 'runtime.ai-context' })).toBe(
+      true,
+    );
+    expect(
+      isSessionLevelAlert({ detection: { hit_object: '会话上下文' } }),
+    ).toBe(true);
+    expect(isSessionLevelAlert({ protection_id: 'runtime.tool' })).toBe(false);
   });
 
   it('does not ask for tool_use_id on non-tool control points', () => {
@@ -269,6 +303,63 @@ describe('resolveExecutionEvidence', () => {
       },
     });
     expect(evidence.kind).toBe('reported');
+  });
+
+  it('prefers fields.tool_use_id over native_tool_id when both are present', () => {
+    const evidence = resolve({
+      observation: event(
+        'PreToolUse',
+        { tool_name: 'Bash', tool_use_id: 'toolu_field' },
+        { native_tool_id: 'native_other' },
+      ),
+      trace: trace([
+        event(
+          'PostToolUse',
+          {
+            tool_name: 'Bash',
+            tool_use_id: 'toolu_field',
+            tool_response: { stdout: 'matched by field id' },
+          },
+          { native_tool_id: 'native_other' },
+        ),
+      ]),
+    });
+    expect(evidence.kind).toBe('reported');
+    expect(evidence.matchedVia).toBe('tool_use_id');
+    expect(evidence.resultText).toBe('matched by field id');
+  });
+
+  it('uses the trace profile end_status when the event carries no status field', () => {
+    const evidence = resolve({
+      trace: trace([
+        event('PreToolUse', { tool_name: 'Bash', tool_use_id: 'toolu_1' }),
+        event('PostToolUse', {
+          tool_name: 'Bash',
+          tool_use_id: 'toolu_1',
+          tool_response: { stdout: 'ok' },
+        }),
+      ]),
+    });
+    expect(evidence.kind).toBe('reported');
+    expect(evidence.tone).toBe('success');
+    expect(evidence.label).toContain('已采集工具返回');
+  });
+
+  it('resolves tool evidence for a session-level alert when the evidence carries tool_use_id', () => {
+    const evidence = resolve({
+      sessionLevel: true,
+      controlPoint: 'SessionEnd',
+      trace: trace([
+        event('PreToolUse', { tool_name: 'Bash', tool_use_id: 'toolu_1' }),
+        event('PostToolUse', {
+          tool_name: 'Bash',
+          tool_use_id: 'toolu_1',
+          tool_response: { stdout: 'ok' },
+        }),
+      ]),
+    });
+    expect(evidence.kind).toBe('reported');
+    expect(evidence.toolUseId).toBe('toolu_1');
   });
 });
 

@@ -593,6 +593,7 @@ func runHelperCommand(args []string) {
 		fmt.Fprintln(os.Stderr, "Axivow Helper：同步 bridge 状态失败：", err)
 	})
 	startUserSpoolReclaim(ctx, cfg)
+	startUserSessionRecordsCleanup(ctx, cfg)
 	fmt.Printf("Axivow Helper 已启动：%s\n", srv.URL())
 	if *ensure {
 		// Integration repair runs after the server is ready: a slow or
