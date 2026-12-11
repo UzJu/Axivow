@@ -2,6 +2,7 @@ package judgment
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -52,6 +53,12 @@ func (a detectionModelAdapter) Generate(ctx context.Context, profileID, system, 
 	}
 	result, err := model.Generate(ctx, profileID, system, input)
 	if err != nil {
+		// Keep both error identities: the async analyzer refits on
+		// detection.ErrContextOverflow, while the synchronous failure mapping
+		// classifies modelprovider.ErrContextOverflow.
+		if errors.Is(err, modelprovider.ErrContextOverflow) {
+			return detection.ModelResult{}, fmt.Errorf("%w: %w", detection.ErrContextOverflow, err)
+		}
 		return detection.ModelResult{}, err
 	}
 	return detection.ModelResult{
@@ -79,6 +86,9 @@ func (a detectionModelAdapter) GenerateLimited(ctx context.Context, profileID, s
 	}
 	result, err := limited.GenerateLimited(ctx, profileID, system, input, maxOutputTokens)
 	if err != nil {
+		if errors.Is(err, modelprovider.ErrContextOverflow) {
+			return detection.ModelResult{}, fmt.Errorf("%w: %w", detection.ErrContextOverflow, err)
+		}
 		return detection.ModelResult{}, err
 	}
 	return detection.ModelResult{
