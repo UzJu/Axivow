@@ -992,6 +992,9 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 			logger.Error("行为基线 Worker 退出", "error", err)
 		}
 	}()
+	// 端点资产汇总由脏桶异步投影：写入路径只标记 (endpoint, product)，此处
+	// 每秒领取并重算一批，一批满则立即继续排空。
+	go runInventoryRollupProjector(ctx, logger, store)
 	// 评估 Worker、沙箱 Worker 和 Sweeper 都已在后台运行；收到关闭信号后等待
 	// 在途执行完成（各自会以脱离取消的短上下文回写终态）再退出进程。
 	<-ctx.Done()

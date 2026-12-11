@@ -322,105 +322,18 @@ func (s *Store) UpsertAssetObservation(ctx context.Context, orgID string, asset 
 	}
 	defer tx.Rollback(ctx)
 
-	var assetID string
-	if asset.ID == "" {
-		if err := tx.QueryRow(ctx, `
-INSERT INTO assets (organization_id, asset_type, name, agent_product, observed, approved, owner_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id`, orgID, string(asset.AssetType), asset.Name, asset.AgentProduct, asset.Observed, asset.Approved, asset.OwnerID).Scan(&assetID); err != nil {
-			return err
-		}
-	} else {
-		// 资产 ID 由内容/来源派生，不同组织可能相同；冲突时只允许同组织更新，
-		// 否则视为跨租户冲突并拒绝（不得改写他组织的资产行）。
-		//
-		// 同一资产 ID 被不同产品观测时，保留已有产品的名称与归属，避免一个
-		// 产品的观测把另一个产品的资产行改名/改归属；各产品的观测仍分别记录。
-		if err := tx.QueryRow(ctx, `
-INSERT INTO assets (id, organization_id, asset_type, name, agent_product, observed, approved, owner_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-ON CONFLICT (id) DO UPDATE SET
-  asset_type = CASE
-    WHEN assets.asset_type = 'unknown' AND EXCLUDED.asset_type <> 'unknown'
-    THEN EXCLUDED.asset_type ELSE assets.asset_type END,
-  name = CASE
-    WHEN assets.agent_product <> '' AND assets.agent_product <> EXCLUDED.agent_product
-    THEN assets.name ELSE EXCLUDED.name END,
-  agent_product = CASE
-    WHEN assets.agent_product = '' THEN EXCLUDED.agent_product
-    ELSE assets.agent_product END,
-  observed = EXCLUDED.observed,
-  updated_at = now()
-WHERE assets.organization_id = EXCLUDED.organization_id
-RETURNING id`, asset.ID, orgID, string(asset.AssetType), asset.Name, asset.AgentProduct, asset.Observed, asset.Approved, asset.OwnerID).Scan(&assetID); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return inventory.ErrNotFound
-			}
-			return err
-		}
-	}
-
-	// Assets without any version identity (plain installs) must not create an
-	// empty version row: that produced blank "version" tables in the console.
-	var versionID string
-	if version.Version != "" || version.ContentHash != "" || version.SourceHash != "" {
-		if err := tx.QueryRow(ctx, `
-INSERT INTO asset_versions (organization_id, asset_id, version, content_hash, source_hash, content_state, byte_size)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (organization_id, asset_id, content_hash, source_hash) DO UPDATE
-  SET version = EXCLUDED.version,
-      content_state = EXCLUDED.content_state,
-      byte_size = EXCLUDED.byte_size
-RETURNING id`, orgID, assetID, version.Version, version.ContentHash, version.SourceHash, version.ContentState, version.ByteSize).Scan(&versionID); err != nil {
-			return err
-		}
-	}
-
-	// 内容可能先于快照上传：快照入库后把同哈希的 Skill 内容回填到资产版本。
-	if versionID != "" {
-		if _, err := tx.Exec(ctx, `
-UPDATE skill_contents SET asset_version_id = $1
-WHERE organization_id = $2 AND sha256 = $3 AND asset_version_id IS NULL`,
-			versionID, orgID, version.ContentHash); err != nil {
-			return err
-		}
-		// The archive size lives with the uploaded content; keep the version row
-		// in step instead of reporting 0 bytes.
-		if _, err := tx.Exec(ctx, `
-UPDATE asset_versions v SET byte_size = sc.byte_size
-FROM skill_contents sc
-WHERE v.id = $1 AND sc.organization_id = $2 AND sc.sha256 = $3`,
-			versionID, orgID, version.ContentHash); err != nil {
-			return err
-		}
-	}
-
-	var versionArg *string
-	if versionID != "" {
-		versionArg = &versionID
-	}
-	metadata, err := json.Marshal(obs.Metadata)
+	assetID, err := upsertAssetTx(ctx, tx, orgID, asset)
 	if err != nil {
 		return err
 	}
-	if len(metadata) == 0 {
-		metadata = []byte("{}")
-	}
-	_, err = tx.Exec(ctx, `
-INSERT INTO endpoint_asset_observations
-  (organization_id, endpoint_id, agent_product, asset_id, asset_version_id, source_scope, source_key, source_path, permission_state, state, metadata, first_seen_at, last_seen_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'observed', $10::jsonb, now(), now())
-ON CONFLICT (endpoint_id, agent_product, source_scope, source_key) DO UPDATE
-  SET asset_id = EXCLUDED.asset_id, asset_version_id = EXCLUDED.asset_version_id,
-      source_path = EXCLUDED.source_path, permission_state = EXCLUDED.permission_state,
-      metadata = EXCLUDED.metadata, state = 'observed', last_seen_at = now()`,
-		orgID, obs.EndpointID, obs.AgentProduct, assetID, versionArg, obs.SourceScope, obs.SourceKey, obs.SourcePath, obs.PermissionState, metadata)
+	versionID, err := upsertAssetVersionTx(ctx, tx, orgID, assetID, version)
 	if err != nil {
 		return err
 	}
-	// 同一事务内重算被触达的 (endpoint, product) 汇总桶，保证汇总与明细
-	// 一起提交或一起回滚。
-	if err := syncInventoryRollup(ctx, tx, orgID, obs.EndpointID, obs.AgentProduct); err != nil {
+	if err := upsertObservationTx(ctx, tx, orgID, obs.EndpointID, obs, assetID, versionID); err != nil {
+		return err
+	}
+	if err := markInventoryRollupDirty(ctx, tx, orgID, obs.EndpointID, obs.AgentProduct); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -438,19 +351,12 @@ func (s *Store) TombstoneAbsentObservations(ctx context.Context, orgID, endpoint
 	}
 	defer tx.Rollback(ctx)
 
-	q := `
-UPDATE endpoint_asset_observations
-SET state = 'removed'
-WHERE organization_id = $1 AND endpoint_id = $2 AND source_scope = $3
-  AND NOT (source_key = ANY($4::text[]))
-  AND agent_product = $5`
-	args := []any{orgID, endpointID, sourceScope, presentSourceKeys, agentProduct}
-	if _, err := tx.Exec(ctx, q, args...); err != nil {
+	if err := tombstoneAbsentTx(ctx, tx, orgID, endpointID, agentProduct, sourceScope, presentSourceKeys); err != nil {
 		return err
 	}
-	// 墓碑改变的是同一个 (endpoint, product) 桶的覆盖/识别计数；在同一事务内
-	// 重算汇总，页面读取不会看到明细已删除而汇总未更新的中间状态。
-	if err := syncInventoryRollup(ctx, tx, orgID, endpointID, agentProduct); err != nil {
+	// 墓碑改变的是同一个 (endpoint, product) 桶的覆盖/识别计数；只标记脏桶，
+	// 由 Worker 异步重算汇总。读取方可能短暂看到旧汇总，由投影追平。
+	if err := markInventoryRollupDirty(ctx, tx, orgID, endpointID, agentProduct); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
