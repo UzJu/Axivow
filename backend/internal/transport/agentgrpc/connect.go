@@ -134,21 +134,34 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 		}
 	}()
 
-	slow := newSlowPath(s.logger, out, s.slowEnqueueWait)
+	// 事件与资产快照分两条慢路径：快照可重建、下轮发现会重发，不能被
+	// 事件队列拥堵拖成断流；两条路径各自有独立的条数与字节预算。
+	slowEvents := newSlowPath(s.logger, out, s.slowEnqueueWait)
 	if s.slowJobTimeout > 0 {
-		slow.jobTimeout = s.slowJobTimeout
+		slowEvents.jobTimeout = s.slowJobTimeout
 	}
 	if s.slowQueueBytes > 0 {
-		slow.byteLimit = s.slowQueueBytes
+		slowEvents.byteLimit = s.slowQueueBytes
 	}
-	slow.start(stream.Context())
-	defer slow.stop()
+	slowEvents.start(stream.Context())
+	defer slowEvents.stop()
+	slowAssets := newSlowPath(s.logger, out, s.slowEnqueueWait)
+	if s.slowJobTimeout > 0 {
+		slowAssets.jobTimeout = s.slowJobTimeout
+	}
+	if s.slowQueueBytes > 0 {
+		slowAssets.byteLimit = s.slowQueueBytes
+	}
+	slowAssets.start(stream.Context())
+	defer slowAssets.stop()
 
 	lastRevocationCheck := time.Now()
 	for {
 		select {
-		case <-slow.failedCh():
-			return slow.err()
+		case <-slowEvents.failedCh():
+			return slowEvents.err()
+		case <-slowAssets.failedCh():
+			return slowAssets.err()
 		case res := <-recvCh:
 			if res.err != nil {
 				if sendErr := out.Err(); sendErr != nil {
@@ -157,7 +170,11 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 				if errors.Is(res.err, io.EOF) {
 					// EOF 前等待已入队事件处理完，保持“同一连接内事件先落库
 					// 再结束”的原有语义；worker 失败会通过 wait 立即返回。
-					return slow.wait(stream.Context())
+					// 资产快照随后排空，失败同样结束流。
+					if err := slowEvents.wait(stream.Context()); err != nil {
+						return err
+					}
+					return slowAssets.wait(stream.Context())
 				}
 				return res.err
 			}
@@ -187,7 +204,7 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 					return err
 				}
 			case *agentv1.AgentMessage_Events:
-				if err := slow.enqueue(stream.Context(), streamJob{
+				if err := slowEvents.enqueue(stream.Context(), streamJob{
 					kind:  "events",
 					bytes: int64(proto.Size(body.Events)),
 					run: func(ctx context.Context) error {
@@ -201,14 +218,16 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 					return err
 				}
 			case *agentv1.AgentMessage_AssetSnapshot:
-				if err := slow.enqueue(stream.Context(), streamJob{
+				if !slowAssets.tryEnqueue(streamJob{
 					kind:  "asset_snapshot",
 					bytes: int64(proto.Size(body.AssetSnapshot)),
 					run: func(ctx context.Context) error {
 						return s.handleAssetSnapshot(ctx, inst, body.AssetSnapshot)
 					},
-				}); err != nil {
-					return err
+				}) {
+					s.logger.Warn("资产快照队列已满，已丢弃本轮快照（下轮发现会重发）",
+						"endpoint_id", inst.EndpointID,
+						"agent_product", body.AssetSnapshot.GetAgentProduct())
 				}
 			case *agentv1.AgentMessage_ActionResult:
 				if err := s.handleActionResult(stream.Context(), inst, body.ActionResult); err != nil {
