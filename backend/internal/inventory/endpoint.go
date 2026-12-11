@@ -254,6 +254,9 @@ type Store interface {
 	// MarkStaleEndpointsOffline 把指定组织内超过 threshold 未心跳的 online
 	// 端点置为 offline，保留 last_seen_at，并返回受影响的行数。
 	MarkStaleEndpointsOffline(ctx context.Context, orgID string, threshold time.Duration) (int64, error)
+	// SetEndpointStatus 更新端点生命周期状态。撤销（revoked）或卸载
+	// （uninstalled）会同时把该端点的非终态升级 target 收敛为 skipped，
+	// 端点不可能再回报结果，计划不能被它永久阻塞。
 	SetEndpointStatus(ctx context.Context, orgID, endpointID string, status EndpointStatus) error
 	// DeleteEndpoint 永久删除已撤销或已卸载的端点；其他状态返回
 	// ErrEndpointNotDeletable。外键关联的安装实例、资产、会话、运行时
