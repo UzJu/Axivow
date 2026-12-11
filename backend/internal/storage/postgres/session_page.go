@@ -151,10 +151,11 @@ func sessionPageScope(orgID, endpointID, osUserID, agentProduct, agentInstanceID
 		args = append(args, search)
 		n := len(args)
 		// Search is literal (strpos), not LIKE, so caller input cannot become a
-		// wildcard. Prompt text is only searched when the caller holds
-		// runtime:read_sensitive; otherwise it would leak through q hits.
-		// Identity columns and prompts are matched across the whole native
-		// conversation, not just the representative row.
+		// wildcard. Prompt text and stored AI titles are only searched when the
+		// caller holds runtime:read_sensitive; otherwise they would leak
+		// through q hits. Identity columns, prompts and titles are matched
+		// across the whole native conversation, not just the representative
+		// row.
 		clause += fmt.Sprintf(` AND (
 			strpos(lower(s.id::text), lower($%d)) > 0
 			OR strpos(lower(COALESCE(e.hostname, '')), lower($%d)) > 0
@@ -165,14 +166,22 @@ func sessionPageScope(orgID, endpointID, osUserID, agentProduct, agentInstanceID
 				  AND strpos(lower(usib.os_user_id), lower($%d)) > 0
 			)`, n, n, n, sessionSiblingScopeSQL("usib", "s"), n)
 		if allowPromptSearch {
+			// AI titles are model paraphrases of the prompt, so searching only
+			// runtime_events would miss the text the console actually shows.
 			clause += fmt.Sprintf(`
+			OR strpos(lower(COALESCE(s.title, '')), lower($%d)) > 0
+			OR EXISTS (
+				SELECT 1 FROM agent_sessions tsib
+				WHERE %s
+				  AND strpos(lower(tsib.title), lower($%d)) > 0
+			)
 			OR EXISTS (
 				SELECT 1 FROM agent_sessions qsib
 				JOIN runtime_events qe
 				  ON qe.organization_id = qsib.organization_id AND qe.session_id = qsib.id
 				WHERE %s
 				  AND strpos(lower(COALESCE(qe.normalized_fields->>'prompt', '')), lower($%d)) > 0
-			)`, sessionSiblingScopeSQL("qsib", "s"), n)
+			)`, n, sessionSiblingScopeSQL("tsib", "s"), n, sessionSiblingScopeSQL("qsib", "s"), n)
 		}
 		clause += "\n\t\t)"
 	}
