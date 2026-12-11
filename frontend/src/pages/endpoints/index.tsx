@@ -112,6 +112,7 @@ const osNames: Record<string, string> = {
 
 const statusColor: Record<string, string> = {
   online: 'green',
+  registered: 'cyan',
   degraded: 'orange',
   offline: 'default',
   revoked: 'red',
@@ -131,6 +132,10 @@ const statusLabels: Record<string, StatusDescriptor> = {
   online: {
     id: 'pages.endpoints.status.online',
     defaultMessage: '在线',
+  },
+  registered: {
+    id: 'pages.endpoints.status.registered',
+    defaultMessage: '已注册·未上线',
   },
   degraded: {
     id: 'pages.endpoints.status.degraded',
