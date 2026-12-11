@@ -37,6 +37,7 @@
 - API Server 与 Worker 共用 Backend 领域逻辑；可因故障隔离单独扩容，不重复实现授权规则。
 - Backend 不得导入 `agent/internal/`；Agent 事件、身份、策略版本及响应动作通过版本化共享协议交换。
 - 共享 Agent 协议定义通用外层信封与可版本化扩展字段；产品 adapter 保留原生事件语义，Backend 的通用处理不能因 Claude Code 专属字段缺失而失败。
+- 资产快照写入与读模型分离：`ApplyAssetSnapshot` 在单事务内写观测并只标记 `inventory_rollup_dirty`，禁止在写入路径同步调用 `endpoint_inventory_rollup_sync`；汇总由 `axivow-worker` 的投影循环异步重算（秒级延迟）。gRPC 慢路径中事件队列满断流重放（不可丢），资产快照队列满直接丢弃（可重建），不得为此调整离线阈值或任务超时。
 
 ## 安全与运维约定
 
