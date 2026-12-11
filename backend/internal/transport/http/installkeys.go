@@ -3,36 +3,49 @@ package httptransport
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
 
-// InstallKeyStore is the persistence port for the organization's reusable
-// install key. The PostgreSQL store implements it.
+// InstallKeyStore is the persistence port for install keys. Keys are scoped to
+// the organization or to one department; nil departmentID means organization
+// scope. The PostgreSQL store implements it.
 type InstallKeyStore interface {
-	GetActiveInstallKey(ctx context.Context, orgID string) (inventory.InstallKey, error)
-	EnsureInstallKey(ctx context.Context, orgID, name, prefix, tokenHash, ciphertext, createdBy string) (inventory.InstallKey, error)
-	RotateInstallKey(ctx context.Context, orgID, name, prefix, tokenHash, ciphertext, createdBy string) (inventory.InstallKey, error)
-	RevokeInstallKey(ctx context.Context, orgID string) error
+	GetActiveInstallKey(ctx context.Context, orgID string, departmentID *string) (inventory.InstallKey, error)
+	EnsureInstallKey(ctx context.Context, orgID string, departmentID *string, name, prefix, tokenHash, ciphertext, createdBy string) (inventory.InstallKey, error)
+	RotateInstallKey(ctx context.Context, orgID string, departmentID *string, name, prefix, tokenHash, ciphertext, createdBy string) (inventory.InstallKey, error)
+	RevokeInstallKey(ctx context.Context, orgID string, departmentID *string) error
 }
 
 type installSettingsResponse struct {
-	Key        string  `json:"key"`
-	Prefix     string  `json:"prefix"`
-	Name       string  `json:"name"`
-	CreatedAt  string  `json:"created_at"`
-	LastUsedAt *string `json:"last_used_at,omitempty"`
+	Key            string  `json:"key"`
+	Prefix         string  `json:"prefix"`
+	Name           string  `json:"name"`
+	DepartmentID   *string `json:"department_id,omitempty"`
+	DepartmentName string  `json:"department_name,omitempty"`
+	CreatedAt      string  `json:"created_at"`
+	LastUsedAt     *string `json:"last_used_at,omitempty"`
 }
 
-func installSettingsFromKey(key inventory.InstallKey, plaintext string) installSettingsResponse {
+// installKeyScopeRequest is the optional body of rotate/revoke. Omitting
+// department_id targets the organization-level key.
+type installKeyScopeRequest struct {
+	DepartmentID *string `json:"department_id"`
+}
+
+func installSettingsFromKey(key inventory.InstallKey, plaintext, departmentName string) installSettingsResponse {
 	resp := installSettingsResponse{
-		Key:       plaintext,
-		Prefix:    key.Prefix,
-		Name:      key.Name,
-		CreatedAt: key.CreatedAt.Format(time.RFC3339),
+		Key:            plaintext,
+		Prefix:         key.Prefix,
+		Name:           key.Name,
+		DepartmentID:   key.DepartmentID,
+		DepartmentName: departmentName,
+		CreatedAt:      key.CreatedAt.Format(time.RFC3339),
 	}
 	if key.LastUsedAt != nil {
 		v := key.LastUsedAt.Format(time.RFC3339)
@@ -41,11 +54,31 @@ func installSettingsFromKey(key inventory.InstallKey, plaintext string) installS
 	return resp
 }
 
-// ensureInstallKey returns the active install key, creating the default one on
-// first use. Creation is idempotent under concurrent reads via the partial
-// unique index in the store.
-func (s *server) ensureInstallKey(ctx context.Context, orgID, createdBy string) (inventory.InstallKey, string, error) {
-	existing, err := s.installKeys.GetActiveInstallKey(ctx, orgID)
+// resolveInstallKeyScope validates a requested department. An empty value means
+// organization scope. A department outside the organization is reported as
+// not found, so callers can return invalid_department without leaking other
+// organizations' identifiers.
+func (s *server) resolveInstallKeyScope(ctx context.Context, orgID, raw string) (*string, string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, "", nil
+	}
+	if s.inventory == nil {
+		return nil, "", inventory.ErrNotFound
+	}
+	group, err := s.inventory.GetEndpointGroup(ctx, orgID, raw)
+	if err != nil {
+		return nil, "", err
+	}
+	id := group.ID
+	return &id, group.Name, nil
+}
+
+// ensureInstallKey returns the active key for the scope, creating the default
+// one on first use. Creation is idempotent under concurrent reads via the
+// partial unique index in the store.
+func (s *server) ensureInstallKey(ctx context.Context, orgID, createdBy string, departmentID *string) (inventory.InstallKey, string, error) {
+	existing, err := s.installKeys.GetActiveInstallKey(ctx, orgID, departmentID)
 	if err == nil {
 		plain, decErr := identity.DecryptInstallKey(s.installKeySecret, existing.SecretCiphertext)
 		return existing, plain, decErr
@@ -61,7 +94,7 @@ func (s *server) ensureInstallKey(ctx context.Context, orgID, createdBy string) 
 	if err != nil {
 		return inventory.InstallKey{}, "", err
 	}
-	key, err := s.installKeys.EnsureInstallKey(ctx, orgID, "默认安装密钥", prefix, hash, ciphertext, createdBy)
+	key, err := s.installKeys.EnsureInstallKey(ctx, orgID, departmentID, "默认安装密钥", prefix, hash, ciphertext, createdBy)
 	if err != nil {
 		return inventory.InstallKey{}, "", err
 	}
@@ -69,30 +102,82 @@ func (s *server) ensureInstallKey(ctx context.Context, orgID, createdBy string) 
 	return key, plain, err
 }
 
-// handleGetInstallSettings returns the reusable install key and metadata. Any
-// caller allowed to enroll endpoints may read it; the key is the credential
-// embedded in the generated deployment command.
+// handleGetInstallSettings returns the reusable install key and metadata for
+// the organization or for the requested department. Any caller allowed to
+// enroll endpoints may read it; the key is the credential embedded in the
+// generated deployment command.
 func (s *server) handleGetInstallSettings(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	if s.installKeys == nil || len(s.installKeySecret) == 0 {
 		writeError(w, r, http.StatusServiceUnavailable, "install_keys_unavailable", "安装密钥封装密钥不可用")
 		return
 	}
-	key, plain, err := s.ensureInstallKey(r.Context(), p.User.OrganizationID, p.User.ID)
+	departmentID, departmentName, err := s.resolveInstallKeyScope(r.Context(), p.User.OrganizationID, r.URL.Query().Get("department_id"))
+	if err != nil {
+		if errors.Is(err, inventory.ErrNotFound) {
+			writeError(w, r, http.StatusBadRequest, "invalid_department", "department_id 不存在或不属于当前组织")
+			return
+		}
+		s.logger.Error("校验安装密钥部门失败", "error", err)
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "校验部门失败")
+		return
+	}
+	key, plain, err := s.ensureInstallKey(r.Context(), p.User.OrganizationID, p.User.ID, departmentID)
 	if err != nil {
 		s.logger.Error("读取安装密钥失败", "error", err)
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "读取安装密钥失败")
 		return
 	}
-	writeJSON(w, http.StatusOK, installSettingsFromKey(key, plain))
+	writeJSON(w, http.StatusOK, installSettingsFromKey(key, plain, departmentName))
 }
 
-// handleRotateInstallKey replaces the active key. Existing device tokens keep
-// working; only future installs and re-enrollments use the new key.
+// decodeInstallKeyScope reads the optional body of rotate/revoke. An empty body
+// means organization scope.
+func decodeInstallKeyScope(w http.ResponseWriter, r *http.Request) (*string, bool) {
+	var req installKeyScopeRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, true
+		}
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
+		return nil, false
+	}
+	return req.DepartmentID, true
+}
+
+func (s *server) resolveRequestedInstallKeyScope(w http.ResponseWriter, r *http.Request, orgID string) (*string, string, bool) {
+	requested, ok := decodeInstallKeyScope(w, r)
+	if !ok {
+		return nil, "", false
+	}
+	raw := ""
+	if requested != nil {
+		raw = *requested
+	}
+	departmentID, departmentName, err := s.resolveInstallKeyScope(r.Context(), orgID, raw)
+	if err != nil {
+		if errors.Is(err, inventory.ErrNotFound) {
+			writeError(w, r, http.StatusBadRequest, "invalid_department", "department_id 不存在或不属于当前组织")
+			return nil, "", false
+		}
+		s.logger.Error("校验安装密钥部门失败", "error", err)
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "校验部门失败")
+		return nil, "", false
+	}
+	return departmentID, departmentName, true
+}
+
+// handleRotateInstallKey replaces the active key for the requested scope.
+// Existing device tokens keep working; only future installs and
+// re-enrollments use the new key.
 func (s *server) handleRotateInstallKey(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	if s.installKeys == nil || len(s.installKeySecret) == 0 {
 		writeError(w, r, http.StatusServiceUnavailable, "install_keys_unavailable", "安装密钥封装密钥不可用")
+		return
+	}
+	departmentID, departmentName, ok := s.resolveRequestedInstallKeyScope(w, r, p.User.OrganizationID)
+	if !ok {
 		return
 	}
 	full, prefix, hash, err := identity.GenerateInstallKey()
@@ -105,26 +190,32 @@ func (s *server) handleRotateInstallKey(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "加密安装密钥失败")
 		return
 	}
-	key, err := s.installKeys.RotateInstallKey(r.Context(), p.User.OrganizationID, "默认安装密钥", prefix, hash, ciphertext, p.User.ID)
+	key, err := s.installKeys.RotateInstallKey(r.Context(), p.User.OrganizationID, departmentID, "默认安装密钥", prefix, hash, ciphertext, p.User.ID)
 	if err != nil {
 		s.logger.Error("轮换安装密钥失败", "error", err)
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "轮换安装密钥失败")
 		return
 	}
 	s.recordAudit(r, "agent.install_key.rotate", "install_key", key.ID, "success", map[string]any{
-		"prefix": prefix,
+		"prefix":        prefix,
+		"department_id": departmentID,
 	})
-	writeJSON(w, http.StatusOK, installSettingsFromKey(key, full))
+	writeJSON(w, http.StatusOK, installSettingsFromKey(key, full, departmentName))
 }
 
-// handleRevokeInstallKey disables installation until an administrator rotates.
+// handleRevokeInstallKey disables installation for the requested scope until an
+// administrator rotates a replacement.
 func (s *server) handleRevokeInstallKey(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	if s.installKeys == nil {
 		writeError(w, r, http.StatusServiceUnavailable, "install_keys_unavailable", "安装密钥不可用")
 		return
 	}
-	if err := s.installKeys.RevokeInstallKey(r.Context(), p.User.OrganizationID); err != nil {
+	departmentID, _, ok := s.resolveRequestedInstallKeyScope(w, r, p.User.OrganizationID)
+	if !ok {
+		return
+	}
+	if err := s.installKeys.RevokeInstallKey(r.Context(), p.User.OrganizationID, departmentID); err != nil {
 		if errors.Is(err, inventory.ErrNotFound) {
 			writeError(w, r, http.StatusNotFound, "not_found", "没有可吊销的安装密钥")
 			return
@@ -133,6 +224,8 @@ func (s *server) handleRevokeInstallKey(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "吊销安装密钥失败")
 		return
 	}
-	s.recordAudit(r, "agent.install_key.revoke", "install_key", "", "success", nil)
+	s.recordAudit(r, "agent.install_key.revoke", "install_key", "", "success", map[string]any{
+		"department_id": departmentID,
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
