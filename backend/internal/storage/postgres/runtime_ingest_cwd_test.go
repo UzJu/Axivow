@@ -49,4 +49,22 @@ SELECT cwd FROM agent_sessions WHERE organization_id = $1 AND native_session_id 
 	if cwd := readCwd(); cwd != "/tmp/work-one" {
 		t.Fatalf("空 cwd 覆盖了已有值: %q", cwd)
 	}
+
+	// 会话首个事件就没有 cwd 时也必须成功入库：agent_sessions.cwd 是
+	// NOT NULL，显式写入 NULL 会违反约束并让整批事件回滚。
+	bareStart := batchEvent(endpointID, "cwd-4", "sess-cwd-none", 4, t0.Add(3*time.Minute))
+	bareStart.NativeEventName = "SessionStart"
+	bareStart.NormalizedJSON = []byte(`{}`)
+	if _, err := store.IngestEvents(ctx, orgID, []runtime.Event{bareStart}); err != nil {
+		t.Fatalf("IngestEvents 无 cwd 会话: %v", err)
+	}
+	var bareCwd string
+	if err := store.pool.QueryRow(ctx, `
+SELECT cwd FROM agent_sessions WHERE organization_id = $1 AND native_session_id = $2`,
+		orgID, "sess-cwd-none").Scan(&bareCwd); err != nil {
+		t.Fatalf("读取无 cwd 会话: %v", err)
+	}
+	if bareCwd != "" {
+		t.Fatalf("无 cwd 会话落库 cwd = %q，期望空串", bareCwd)
+	}
 }
