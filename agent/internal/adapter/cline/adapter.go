@@ -87,9 +87,11 @@ func InstanceID(home string) string {
 
 // Documents 解析 Cline 全局 Hooks 所在的 Documents 目录。语义由
 // discovery/cline.DocumentsDir 统一实现：Windows 优先 ~/Documents，其次
-// ~/OneDrive/Documents，均不存在时返回明确错误；Linux 按目标用户的
-// XDG_DOCUMENTS_DIR 解析，未配置时回退 $HOME（2026-12-11 真实 Cline 4.1.28 +
-// VS Code 1.150.0 实测 Hook 目录为 $HOME/Cline/Hooks）。
+// ~/OneDrive/Documents，均不存在时返回明确错误；Linux 复刻 Cline
+// getDocumentsPath()——xdg-user-dir 可用时按目标用户 XDG_DOCUMENTS_DIR 解析，
+// 未配置时 xdg-user-dir 输出 $HOME（2026-12-11 真实 Cline 4.1.28 + VS Code
+// 1.150.0 实测 Hook 目录为 $HOME/Cline/Hooks）；xdg-user-dir 不可用时回退
+// ~/Documents。
 func Documents(home string) (string, error) {
 	return documentsFor(home, runtime.GOOS, isDir)
 }
