@@ -2,75 +2,12 @@ package agentgrpc
 
 import (
 	"context"
-	"sort"
 	"testing"
 	"time"
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
-	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"google.golang.org/protobuf/types/known/structpb"
 )
-
-// fakeAssetStore records asset observations so the snapshot mapping can be
-// asserted without a database.
-type fakeAssetStore struct {
-	inventory.AssetStore
-	upserts                 []assetUpsert
-	tombstones              []tombstoneCall
-	observedScopes          []string
-	observedScopesByProduct map[string][]string
-	observedProducts        []string
-}
-
-type assetUpsert struct {
-	asset   inventory.Asset
-	version inventory.AssetVersion
-	obs     inventory.EndpointAssetObservation
-}
-
-type tombstoneCall struct {
-	product string
-	scope   string
-	keys    []string
-}
-
-func (f *fakeAssetStore) UpsertAssetObservation(_ context.Context, _ string, a inventory.Asset, v inventory.AssetVersion, o inventory.EndpointAssetObservation) error {
-	f.upserts = append(f.upserts, assetUpsert{asset: a, version: v, obs: o})
-	return nil
-}
-
-func (f *fakeAssetStore) TombstoneAbsentObservations(_ context.Context, _, _, product, scope string, keys []string) error {
-	f.tombstones = append(f.tombstones, tombstoneCall{product: product, scope: scope, keys: keys})
-	return nil
-}
-
-func (f *fakeAssetStore) ObservedScopes(_ context.Context, _, _, product string) ([]string, error) {
-	f.observedProducts = append(f.observedProducts, product)
-	if f.observedScopesByProduct != nil {
-		if product == "" {
-			// The real store drops the product predicate for an empty product,
-			// so it returns the scopes of every product.
-			all := make([]string, 0)
-			for _, scopes := range f.observedScopesByProduct {
-				all = append(all, scopes...)
-			}
-			sort.Strings(all)
-			return all, nil
-		}
-		return append([]string(nil), f.observedScopesByProduct[product]...), nil
-	}
-	return append([]string(nil), f.observedScopes...), nil
-}
-
-// tombstonesByScope indexes the recorded tombstone calls by scope. It assumes
-// a single product, which is true for the legacy-compatibility tests.
-func (f *fakeAssetStore) tombstonesByScope() map[string]tombstoneCall {
-	out := make(map[string]tombstoneCall, len(f.tombstones))
-	for _, call := range f.tombstones {
-		out[call.scope] = call
-	}
-	return out
-}
 
 // TestAssetSnapshotSkipsCandidatesForAbsentProduct 证明仅含 candidate/loaded=false
 // 的静态文件不能把未安装的产品变成产品；同一候选在安装资产存在时照常入库。
@@ -185,6 +122,30 @@ func TestAssetSnapshotStoresMetadataAndFriendlyNames(t *testing.T) {
 	}
 }
 
+// TestAssetSnapshotWritesOneBatch 锁定一次快照只调用一次批量写入：
+// 观测、墓碑与脏桶都在同一个事务里提交，不再逐个 item 往返。
+func TestAssetSnapshotWritesOneBatch(t *testing.T) {
+	store := &fakeAssetStore{}
+	srv := NewServer(nil, &fakeStatusStore{}, store, nil, nil, nil)
+	snap := &agentv1.AssetSnapshot{
+		AgentProduct: "claude-code",
+		Complete:     true,
+		Items: []*agentv1.AssetItem{
+			{AssetId: "a1", SourceKey: "user:skill:one", SourceScope: "user", AssetType: agentv1.AssetType_ASSET_TYPE_SKILL},
+			{AssetId: "a2", SourceKey: "user:skill:two", SourceScope: "user", AssetType: agentv1.AssetType_ASSET_TYPE_SKILL},
+		},
+	}
+	if err := srv.handleAssetSnapshot(context.Background(), endpointInst(), snap); err != nil {
+		t.Fatalf("handleAssetSnapshot: %v", err)
+	}
+	if len(store.batchCalls) != 1 {
+		t.Fatalf("批量写入次数 = %d，期望 1", len(store.batchCalls))
+	}
+	if got := len(store.batchCalls[0].Observations); got != 2 {
+		t.Fatalf("批量观测数 = %d，期望 2", got)
+	}
+}
+
 func TestCompleteAssetSnapshotTombstonesVanishedScopes(t *testing.T) {
 	store := &fakeAssetStore{observedScopes: []string{
 		"install:/Users/alice",
@@ -228,6 +189,13 @@ func TestCompleteAssetSnapshotTombstonesVanishedScopes(t *testing.T) {
 	}
 	if len(store.tombstones) != 3 {
 		t.Fatalf("tombstone 调用数 = %d，期望 3", len(store.tombstones))
+	}
+	// 观测与墓碑必须落在同一次批量写入里，而不是逐项往返。
+	if len(store.batchCalls) != 1 {
+		t.Fatalf("批量写入次数 = %d，期望 1", len(store.batchCalls))
+	}
+	if got := len(store.batchCalls[0].Tombstones); got != 3 {
+		t.Fatalf("批量墓碑数 = %d，期望 3", got)
 	}
 }
 
