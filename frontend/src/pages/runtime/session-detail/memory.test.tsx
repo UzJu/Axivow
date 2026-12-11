@@ -470,9 +470,7 @@ describe('SessionMemoryCard', () => {
       .poll(() => runtimeApi.getSessionEvent.mock.calls.length)
       .toBe(1);
     expect(runtimeApi.getSessionEvent).toHaveBeenCalledWith('s-1', 'evt-deny');
-    await expect
-      .element(page.getByText(/事件内容来自不可信来源/))
-      .toBeVisible();
+    await expect.element(page.getByText('事件 ID')).toBeVisible();
   });
 
   it('缺少 runtime:judgment_read 时页面不渲染记忆区域也不发起请求', async () => {

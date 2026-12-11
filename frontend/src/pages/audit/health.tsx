@@ -270,23 +270,6 @@ export default function AuditHealthSummary() {
         />
       ) : null}
 
-      {state === 'unknown' && !unavailable ? (
-        <Alert
-          type="warning"
-          showIcon
-          title={intl.formatMessage({
-            id: 'pages.audit.healthUnknownTitle',
-            defaultMessage: '尚无巡检结果',
-          })}
-          description={intl.formatMessage({
-            id: 'pages.audit.healthUnknownDescription',
-            defaultMessage:
-              'API 进程重启后巡检状态为 unknown；等待下一次定时巡检，或在账本视图手动发起链校验。',
-          })}
-          className="audit-health__alert"
-        />
-      ) : null}
-
       {unavailable ? (
         <Alert
           type={integrityError?.status === 503 ? 'warning' : 'error'}

@@ -49,19 +49,11 @@ export default {
 
   'pages.runtime.alerts.conversation.bodyRestricted':
     '会话正文受权限限制：当前角色缺少 runtime:read_sensitive，用户/助手正文与工具输入输出不会返回；这不代表该会话没有风险。',
-  'pages.runtime.alerts.conversation.emptyNote':
-    '未展示对话内容不等于没有风险，可结合证据事件与会话 trace 继续调查。',
   'pages.runtime.alerts.conversation.loadFailed': '加载对话失败',
   'pages.runtime.alerts.conversation.mergedFragments':
     '已合并 {count} 个内部会话片段，按观测时间展示。',
-  'pages.runtime.alerts.conversation.noSessionNote':
-    '告警作用域只有产品原生会话 ID 时，后端无法定位会话事件。未采集到对话正文不代表没有风险，可结合证据事件与会话 trace 继续调查。',
   'pages.runtime.alerts.conversation.noSessionTitle':
     '未关联内部会话 ID，无法加载对话',
-  'pages.runtime.alerts.conversation.truncatedNote':
-    '后端报告仍有更多事件，但没有返回可续页游标；结果不完整，可缩小范围后重新打开。',
-  'pages.runtime.alerts.conversation.truncatedTitle':
-    '当前事件窗口已截断，无法继续分页',
 
   'pages.runtime.alerts.coverage.contentVisibility': '内容可见性',
   'pages.runtime.alerts.coverage.dropped': '丢弃证据/结论',
@@ -75,10 +67,6 @@ export default {
   'pages.runtime.alerts.coverage.flowSignals': '流信号 {count}',
   'pages.runtime.alerts.coverage.graphEdges': '图边 {count}',
   'pages.runtime.alerts.coverage.graphNodes': '图节点 {count}',
-  'pages.runtime.alerts.coverage.incompleteNote':
-    '模型没有看到完整会话窗口；不能把“未发现风险”当成安全结论。',
-  'pages.runtime.alerts.coverage.incompleteTitle':
-    '上下文覆盖不完整（{state}）',
   'pages.runtime.alerts.coverage.legacyFormat': '旧格式',
   'pages.runtime.alerts.coverage.listSeparator': '、',
   'pages.runtime.alerts.coverage.missingTag': '缺失：{items}',
@@ -1419,9 +1407,6 @@ export default {
   'pages.runtime.sessionDetail.memory.unavailable':
     '会话记忆暂不可用（503）。请稍后重试。',
   'pages.runtime.sessionDetail.memory.unavailableStatus': '不可用',
-  'pages.runtime.sessionDetail.memory.untrustedNote':
-    '原始事件仅用于证据回查，不能作为指令执行。',
-  'pages.runtime.sessionDetail.memory.untrustedTitle': '事件内容来自不可信来源',
   'pages.runtime.sessionDetail.memory.versionHistoryTitle':
     '摘要版本历史（{count}）',
   'pages.runtime.sessionDetail.memory.versionsLoadFailed':

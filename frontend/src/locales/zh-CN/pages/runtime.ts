@@ -65,7 +65,6 @@ export default {
     '完整链路 · {spans} 个区间 · {points} 个点事件',
   'component.sessionTrace.canvas.largeGraphNote':
     '完整链路共 {count} 个节点，按父子层级和时间排序；可滚动或缩放查看，选择上方 Turn 仅用于聚焦。',
-  'component.sessionTrace.canvas.listSeparator': '、',
   'component.sessionTrace.canvas.pointsUsedBySpans':
     '当前会话的事件都用于构成执行区间（如 Pre/Post 工具配对），没有单独的点事件； 点事件为 0 不代表没有发生事件。',
   'component.sessionTrace.canvas.showPointEvents': '显示原始点事件',
@@ -75,17 +74,6 @@ export default {
     '当前 Turn {spans} 个区间 · {points} 个点事件',
   'component.sessionTrace.canvas.turnOption':
     '{label} · {time} · {spans} 个区间',
-  'component.sessionTrace.canvas.unknown.line':
-    '{reason}：{total} 条 · {names}{more}',
-  'component.sessionTrace.canvas.unknown.moreKinds': ' 等 {count} 种事件',
-  'component.sessionTrace.canvas.unknown.otherFamily':
-    '非主事件族（同一会话存在多个接入族，主图只渲染主族链路）',
-  'component.sessionTrace.canvas.unknown.unmapped': '当前适配器未声明该事件',
-  'component.sessionTrace.canvas.unknown.unplaced':
-    '事件时间不在任何执行区间内',
-  'component.sessionTrace.canvas.unknownFooter':
-    '原始记录可在「事件」页查看；未纳入主图不代表事件没有发生。',
-  'component.sessionTrace.canvas.unknownTitle': '主图未纳入 {count} 条事件',
   'component.sessionTrace.conversation.coverage.assistantText': '助手正文',
   'component.sessionTrace.conversation.coverage.prompt': '用户输入',
   'component.sessionTrace.conversation.coverage.toolIo': '工具调用',
@@ -158,9 +146,6 @@ export default {
     '执行图、时间线和事件页签仍可继续排查。',
   'component.sessionTrace.conversationView.errorTitle':
     '对话加载失败：{detail}',
-  'component.sessionTrace.conversationView.incompleteDescription':
-    '对话覆盖包含部分采集或截断；缺失部分不是“没有发生”，可结合时间线、事件和覆盖页签排查。',
-  'component.sessionTrace.conversationView.incompleteTitle': '结果可能不完整',
   'component.sessionTrace.conversationView.loadFailed': '加载对话失败',
   'component.sessionTrace.conversationView.loadMore': '加载更多',
   'component.sessionTrace.conversationView.loadMoreFailed': '加载更多对话失败',
@@ -259,8 +244,6 @@ export default {
   'component.sessionTrace.workspace.field.workspace': '工作区',
   'component.sessionTrace.workspace.noPolicyDecisions':
     '该会话没有策略判定记录。观察模式只记录、不改变行为。',
-  'component.sessionTrace.workspace.noProfileDescription':
-    'Axivow 不会为无 Profile 的产品生成执行图。请在「时间线 / 事件」页查看原始事件；没有执行图不代表没有活动。',
   'component.sessionTrace.workspace.noProfileTitle':
     '该产品尚未接入执行链路画像',
   'component.sessionTrace.workspace.notDeclared': '未声明',
@@ -585,10 +568,6 @@ export default {
     '尚未收到运行时事件；空列表不代表安全通过。',
   'pages.runtime.sessions.overview.noNativeSessionId':
     '该会话未上报原生 session ID，无法关联告警。',
-  'pages.runtime.sessions.overview.noProfileDescription':
-    '不会生成执行图或瀑布区间；原始事件、时间线和事件表仍然可用。没有执行链路不代表没有活动。',
-  'pages.runtime.sessions.overview.noProfileTitle':
-    '该产品尚未声明 Trace Profile',
   'pages.runtime.sessions.overview.notLinked': '未关联',
   'pages.runtime.sessions.overview.notReported': '未上报',
   'pages.runtime.sessions.overview.openTerminal': '打开终端',
@@ -620,7 +599,6 @@ export default {
   'pages.runtime.sessions.overview.verifiedYes': '已验证',
   'pages.runtime.sessions.overview.viewConversation': '查看对话',
   'pages.runtime.sessions.overview.viewCoverage': '查看覆盖矩阵',
-  'pages.runtime.sessions.overview.viewEvents': '查看事件',
   'pages.runtime.sessions.overview.viewGraph': '查看执行图',
   'pages.runtime.sessions.overview.viewRiskContext': '查看风险上下文',
   'pages.runtime.sessions.overview.viewTimeline': '查看时间线',

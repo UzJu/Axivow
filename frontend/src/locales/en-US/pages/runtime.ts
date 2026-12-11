@@ -68,7 +68,6 @@ export default {
     'Full chain · {spans} intervals · {points} point events',
   'component.sessionTrace.canvas.largeGraphNote':
     'The full chain has {count} nodes, ordered by parent-child hierarchy and time. Scroll or zoom to inspect; selecting a Turn above only focuses the view.',
-  'component.sessionTrace.canvas.listSeparator': ', ',
   'component.sessionTrace.canvas.pointsUsedBySpans':
     'All events in this session form execution intervals (such as Pre/Post tool pairing); there are no separate point events. Zero point events does not mean no events occurred.',
   'component.sessionTrace.canvas.showPointEvents': 'Show raw point events',
@@ -78,20 +77,6 @@ export default {
     'Current Turn: {spans} intervals · {points} point events',
   'component.sessionTrace.canvas.turnOption':
     '{label} · {time} · {spans} intervals',
-  'component.sessionTrace.canvas.unknown.line':
-    '{reason}: {total} events · {names}{more}',
-  'component.sessionTrace.canvas.unknown.moreKinds':
-    ' and {count} more event kinds',
-  'component.sessionTrace.canvas.unknown.otherFamily':
-    'Non-primary event family (the session has multiple integration families; the main graph renders only the primary family chain)',
-  'component.sessionTrace.canvas.unknown.unmapped':
-    'The current adapter does not declare this event',
-  'component.sessionTrace.canvas.unknown.unplaced':
-    'The event time falls outside all execution intervals',
-  'component.sessionTrace.canvas.unknownFooter':
-    'Raw records are available on the Events tab; exclusion from the main graph does not mean the event did not occur.',
-  'component.sessionTrace.canvas.unknownTitle':
-    '{count} events not included in the main graph',
   'component.sessionTrace.conversation.coverage.assistantText':
     'Assistant response',
   'component.sessionTrace.conversation.coverage.prompt': 'User input',
@@ -174,10 +159,6 @@ export default {
     'The execution graph, timeline, and events tabs remain available for investigation.',
   'component.sessionTrace.conversationView.errorTitle':
     'Conversation failed to load: {detail}',
-  'component.sessionTrace.conversationView.incompleteDescription':
-    'Conversation coverage includes partial collection or truncation; missing parts do not mean "did not occur". Check the timeline, events, and coverage tabs.',
-  'component.sessionTrace.conversationView.incompleteTitle':
-    'Results may be incomplete',
   'component.sessionTrace.conversationView.loadFailed':
     'Failed to load conversation',
   'component.sessionTrace.conversationView.loadMore': 'Load more',
@@ -289,8 +270,6 @@ export default {
   'component.sessionTrace.workspace.field.workspace': 'Workspace',
   'component.sessionTrace.workspace.noPolicyDecisions':
     'This session has no policy judgments. Observe mode only records and does not change behavior.',
-  'component.sessionTrace.workspace.noProfileDescription':
-    'Axivow does not generate an execution graph for products without a Profile. View raw events on the Timeline / Events tabs; no execution graph does not mean no activity.',
   'component.sessionTrace.workspace.noProfileTitle':
     'This product has no session trace profile yet',
   'component.sessionTrace.workspace.notDeclared': 'Not declared',
@@ -633,10 +612,6 @@ export default {
     'No runtime events received yet; an empty list does not mean it passed security checks.',
   'pages.runtime.sessions.overview.noNativeSessionId':
     'This session did not report a native session ID, so alerts cannot be linked.',
-  'pages.runtime.sessions.overview.noProfileDescription':
-    'No execution graph or waterfall intervals will be generated; raw events, timeline, and event table remain available. No session trace does not mean no activity.',
-  'pages.runtime.sessions.overview.noProfileTitle':
-    'This product does not declare a Trace Profile',
   'pages.runtime.sessions.overview.notLinked': 'Not linked',
   'pages.runtime.sessions.overview.notReported': 'Not reported',
   'pages.runtime.sessions.overview.openTerminal': 'Open endpoint',
@@ -669,7 +644,6 @@ export default {
   'pages.runtime.sessions.overview.verifiedYes': 'Verified',
   'pages.runtime.sessions.overview.viewConversation': 'View conversation',
   'pages.runtime.sessions.overview.viewCoverage': 'View coverage matrix',
-  'pages.runtime.sessions.overview.viewEvents': 'View events',
   'pages.runtime.sessions.overview.viewGraph': 'View execution graph',
   'pages.runtime.sessions.overview.viewRiskContext': 'View risk context',
   'pages.runtime.sessions.overview.viewTimeline': 'View timeline',

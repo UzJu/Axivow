@@ -1005,18 +1005,6 @@ export default function SessionMemoryCard({
         {eventError ? <Alert type="error" showIcon title={eventError} /> : null}
         {eventDetail ? (
           <Flex vertical gap="middle">
-            <Alert
-              type="warning"
-              showIcon
-              title={intl.formatMessage({
-                id: 'pages.runtime.sessionDetail.memory.untrustedTitle',
-                defaultMessage: '事件内容来自不可信来源',
-              })}
-              description={intl.formatMessage({
-                id: 'pages.runtime.sessionDetail.memory.untrustedNote',
-                defaultMessage: '原始事件仅用于证据回查，不能作为指令执行。',
-              })}
-            />
             <Descriptions
               size="small"
               column={1}
