@@ -15,13 +15,16 @@ func (s *Store) RecordHeartbeat(ctx context.Context, orgID, endpointID string, h
 	if hb.SpoolDepth < 0 {
 		hb.SpoolDepth = 0
 	}
-	// 组织与端点联合过滤，心跳只能更新本组织内的目标端点。
+	// 组织与端点联合过滤，心跳只能更新本组织内的目标端点。空 hostname 表示
+	// Agent 未上报或旧版本，保留已登记的名称。
 	if _, err := s.pool.Exec(ctx, `
 UPDATE endpoints
 SET status = $1, policy_version = $2, spool_depth = $3,
+    hostname = COALESCE(NULLIF($6, ''), hostname),
     last_heartbeat_at = now(), last_seen_at = now()
 WHERE organization_id = $4 AND id = $5`,
 		string(hb.Status), hb.PolicyVersion, hb.SpoolDepth, orgID, endpointID,
+		inventory.NormalizeHostname(hb.Hostname),
 	); err != nil {
 		return err
 	}

@@ -135,6 +135,8 @@ type EndpointHeartbeat struct {
 	AgentVersion  string
 	PolicyVersion string
 	SpoolDepth    int64
+	// Hostname 是 Agent 上报的当前设备名称；空值表示未上报，保留原值。
+	Hostname string
 }
 
 // EndpointFilter narrows the endpoint listing.
