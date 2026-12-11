@@ -2,6 +2,7 @@ package agentgrpc
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -143,6 +144,10 @@ func TestAssetSnapshotWritesOneBatch(t *testing.T) {
 	}
 	if got := len(store.batchCalls[0].Observations); got != 2 {
 		t.Fatalf("批量观测数 = %d，期望 2", got)
+	}
+	// in.Products 是脏桶标记的唯一驱动：漏填或未排序去重会让汇总静默停止刷新。
+	if got, want := store.batchCalls[0].Products, []string{"claude-code"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("批量产品 = %v，期望 %v", got, want)
 	}
 }
 
@@ -376,6 +381,13 @@ func TestMixedSnapshotWithoutSnapshotProductKeepsOtherProducts(t *testing.T) {
 		if call.product == "" {
 			t.Fatalf("不应以空产品墓碑，调用 = %+v", call)
 		}
+	}
+	// 多产品快照的产品集合必须排序去重，脏桶才会按产品正确刷新。
+	if got := len(store.batchCalls); got != 1 {
+		t.Fatalf("批量写入次数 = %d，期望 1", got)
+	}
+	if got, want := store.batchCalls[0].Products, []string{"claude-code", "codex"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("批量产品 = %v，期望 %v", got, want)
 	}
 }
 
