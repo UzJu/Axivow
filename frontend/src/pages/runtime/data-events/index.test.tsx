@@ -7,6 +7,8 @@ import SensitiveEventsPage from './index';
 const api = vi.hoisted(() => ({
   getSensitiveEventSummary: vi.fn(),
   listSensitiveEvents: vi.fn(),
+  getCsrfToken: vi.fn(() => ''),
+  setCsrfToken: vi.fn(),
 }));
 
 vi.mock('@/services/axivow/sensitive-events', () => api);

@@ -1,7 +1,6 @@
 import { getIntl, useIntl } from '@umijs/max';
-import { Flex, Tag, Typography } from 'antd';
+import { Typography } from 'antd';
 import dayjs from 'dayjs';
-import type { SensitiveExcerpt } from '@/services/ant-design-pro/api';
 import type {
   SensitiveEventRecord,
   SensitiveSpan,
@@ -343,53 +342,6 @@ export function RedactedText({
     <Typography.Paragraph className="ev-excerpt">
       {content}
     </Typography.Paragraph>
-  );
-}
-
-function clip(text: string, limit: number) {
-  if (text.length <= limit) return text;
-  const hit = text.indexOf('[已脱敏:');
-  const start = hit > limit - 70 ? Math.max(0, hit - 65) : 0;
-  return `${start ? '…' : ''}${text.slice(start, start + limit)}${
-    start + limit < text.length ? '…' : ''
-  }`;
-}
-
-export function InlineExcerpt({
-  excerpt,
-  product,
-}: {
-  excerpt?: SensitiveExcerpt;
-  product?: string;
-}) {
-  const intl = useIntl();
-  if (!excerpt?.text) {
-    return (
-      <Typography.Text type="secondary">
-        {intl.formatMessage({
-          id: 'pages.runtime.dataEvents.legacyNoExcerpt',
-          defaultMessage: '仅上报分类，旧版 Agent 没有提供字段级片段',
-        })}
-      </Typography.Text>
-    );
-  }
-  return (
-    <Flex gap={6} align="flex-start" className="ev-excerpt-line">
-      <Tag style={{ marginInlineEnd: 0 }}>
-        {excerpt.field ||
-          intl.formatMessage({
-            id: 'pages.runtime.dataEvents.eventContent',
-            defaultMessage: '事件内容',
-          })}
-      </Tag>
-      <span className="ev-excerpt--clamp">
-        <RedactedText
-          text={clip(excerpt.text.replace(/\s+/g, ' ').trim(), 220)}
-          product={product}
-          inline
-        />
-      </span>
-    </Flex>
   );
 }
 

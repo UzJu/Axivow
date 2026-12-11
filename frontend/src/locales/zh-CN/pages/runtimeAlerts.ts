@@ -910,7 +910,8 @@ export default {
   'pages.runtime.dataEvents.column.action': '操作',
   'pages.runtime.dataEvents.column.categories': '敏感分类',
   'pages.runtime.dataEvents.column.endpoint': '终端 / Agent',
-  'pages.runtime.dataEvents.column.event': '事件与命中位置',
+  'pages.runtime.dataEvents.column.event': '事件',
+  'pages.runtime.dataEvents.column.hit': '命中位置与脱敏摘要',
   'pages.runtime.dataEvents.column.risk': '风险',
   'pages.runtime.dataEvents.column.time': '时间',
 
@@ -1043,8 +1044,10 @@ export default {
   'pages.runtime.dataEvents.facets.categoriesTooltip':
     '计数为不含分类筛选时的当前范围；同一事件可命中多个分类，分类合计可能大于事件数。',
   'pages.runtime.dataEvents.facets.categoryTag': '分类：{value}',
+  'pages.runtime.dataEvents.facets.collapse': '收起分类',
   'pages.runtime.dataEvents.facets.endpointTag': '终端：{value}',
   'pages.runtime.dataEvents.facets.eventTag': '事件类型：{value}',
+  'pages.runtime.dataEvents.facets.expandMore': '展开全部分类 +{count}',
   'pages.runtime.dataEvents.facets.keywordTag': '关键词：{value}',
   'pages.runtime.dataEvents.facets.selected': '已选条件',
   'pages.runtime.dataEvents.facets.timeTag': '时间：{value}',
@@ -1070,6 +1073,8 @@ export default {
 
   'pages.runtime.dataEvents.footer': '按最近命中排序，共 {total} 条事件。',
 
+  'pages.runtime.dataEvents.hit.kicker': '命中位置',
+  'pages.runtime.dataEvents.hit.noField': '未上报字段',
   'pages.runtime.dataEvents.hitFields': '：{fields}',
 
   'pages.runtime.dataEvents.hitPositionOnly': '仅上报命中位置',
@@ -1117,6 +1122,7 @@ export default {
   'pages.runtime.dataEvents.stats.events': '事件数',
   'pages.runtime.dataEvents.stats.eventsTooltip':
     '当前筛选范围内的命中事件条数；与事件列表总数一致。',
+  'pages.runtime.dataEvents.stats.unassignedNote': '{count} 条事件无终端归属',
 
   'pages.runtime.dataEvents.summaryErrorDescription':
     '{error}。统计与终端汇总暂不可用，事件列表仍可独立查询。',

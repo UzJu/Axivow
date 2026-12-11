@@ -998,7 +998,8 @@ export default {
   'pages.runtime.dataEvents.column.action': 'Actions',
   'pages.runtime.dataEvents.column.categories': 'Sensitive categories',
   'pages.runtime.dataEvents.column.endpoint': 'Endpoint / Agent',
-  'pages.runtime.dataEvents.column.event': 'Event and hit location',
+  'pages.runtime.dataEvents.column.event': 'Event',
+  'pages.runtime.dataEvents.column.hit': 'Hit location and redacted excerpt',
   'pages.runtime.dataEvents.column.risk': 'Risk',
   'pages.runtime.dataEvents.column.time': 'Time',
 
@@ -1147,8 +1148,10 @@ export default {
   'pages.runtime.dataEvents.facets.categoriesTooltip':
     'Counts reflect the current range without the category filter; a single event can hit multiple categories, so category totals may exceed the event count.',
   'pages.runtime.dataEvents.facets.categoryTag': 'Category: {value}',
+  'pages.runtime.dataEvents.facets.collapse': 'Collapse categories',
   'pages.runtime.dataEvents.facets.endpointTag': 'Endpoint: {value}',
   'pages.runtime.dataEvents.facets.eventTag': 'Event type: {value}',
+  'pages.runtime.dataEvents.facets.expandMore': 'Show all categories +{count}',
   'pages.runtime.dataEvents.facets.keywordTag': 'Keyword: {value}',
   'pages.runtime.dataEvents.facets.selected': 'Selected filters',
   'pages.runtime.dataEvents.facets.timeTag': 'Time: {value}',
@@ -1175,6 +1178,8 @@ export default {
   'pages.runtime.dataEvents.footer':
     'Sorted by most recent hit; {total} events in total.',
 
+  'pages.runtime.dataEvents.hit.kicker': 'Hit location',
+  'pages.runtime.dataEvents.hit.noField': 'Field not reported',
   'pages.runtime.dataEvents.hitFields': ': {fields}',
 
   'pages.runtime.dataEvents.hitPositionOnly': 'Only hit location reported',
@@ -1225,6 +1230,8 @@ export default {
   'pages.runtime.dataEvents.stats.events': 'Events',
   'pages.runtime.dataEvents.stats.eventsTooltip':
     'Number of hit events within the current filter range; matches the event list total.',
+  'pages.runtime.dataEvents.stats.unassignedNote':
+    '{count} events have no endpoint attribution',
 
   'pages.runtime.dataEvents.summaryErrorDescription':
     '{error}. Statistics and endpoint summary are temporarily unavailable; the event list can still be queried independently.',
