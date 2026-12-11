@@ -46,18 +46,75 @@ func TestInstanceIDIsStableAndProductScoped(t *testing.T) {
 	}
 }
 
-func TestHooksDirUnderDocuments(t *testing.T) {
+func TestHooksDirFollowsDocuments(t *testing.T) {
 	home := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(home, "Documents"), 0o700); err != nil {
-		t.Fatal(err)
+	documents, err := Documents(home)
+	if err != nil {
+		t.Fatalf("Documents: %v", err)
 	}
 	dir, err := HooksDir(home)
 	if err != nil {
 		t.Fatalf("HooksDir: %v", err)
 	}
-	want := filepath.Join(home, "Documents", "Cline", "Hooks")
-	if dir != want {
+	if want := filepath.Join(documents, "Cline", "Hooks"); dir != want {
 		t.Fatalf("HooksDir = %q，期望 %q", dir, want)
+	}
+}
+
+// Cline 4.1.28 在 Linux 上通过 xdg-user-dir 语义解析 Documents：未配置时
+// 返回 $HOME，Hook 目录为 $HOME/Cline/Hooks（2026-12-11 真实客户端实测）。
+func TestDocumentsLinuxUsesXDGDocumentsDir(t *testing.T) {
+	home := t.TempDir()
+	got, err := documentsFor(home, "linux", isDir)
+	if err != nil {
+		t.Fatalf("documentsFor: %v", err)
+	}
+	if got != home {
+		t.Fatalf("未配置 user-dirs 时应使用 $HOME，得到 %q", got)
+	}
+
+	if err := os.MkdirAll(filepath.Join(home, ".config"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := "# written by xdg-user-dirs-update\nXDG_DOCUMENTS_DIR=\"$HOME/Documents\"\n"
+	if err := os.WriteFile(filepath.Join(home, ".config", "user-dirs.dirs"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = documentsFor(home, "linux", isDir)
+	if err != nil {
+		t.Fatalf("documentsFor: %v", err)
+	}
+	if want := filepath.Join(home, "Documents"); got != want {
+		t.Fatalf("配置 XDG_DOCUMENTS_DIR 后 = %q，期望 %q", got, want)
+	}
+}
+
+func TestDocumentsLinuxFallsBackWhenXDGInvalid(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".config"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := "XDG_DOCUMENTS_DIR=\"relative/Docs\"\n"
+	if err := os.WriteFile(filepath.Join(home, ".config", "user-dirs.dirs"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := documentsFor(home, "linux", isDir)
+	if err != nil {
+		t.Fatalf("documentsFor: %v", err)
+	}
+	if got != home {
+		t.Fatalf("非法 XDG_DOCUMENTS_DIR 应回退 $HOME，得到 %q", got)
+	}
+}
+
+func TestDocumentsDarwinUsesHomeDocuments(t *testing.T) {
+	home := t.TempDir()
+	got, err := documentsFor(home, "darwin", isDir)
+	if err != nil {
+		t.Fatalf("documentsFor: %v", err)
+	}
+	if want := filepath.Join(home, "Documents"); got != want {
+		t.Fatalf("macOS Documents = %q，期望 %q", got, want)
 	}
 }
 
