@@ -8,8 +8,8 @@
 // 包引用 agent/internal，黑盒二进制路径同时覆盖 CLI 装配，比包内调用更接近
 // Cline 实际调用的进程边界。
 //
-// 实机验收（真实 VS Code + Cline 4.1.26）不在自动化范围内，记录见
-// docs/architecture/cline-adapter-hooks.md 的“验收记录”。
+// 真实 VS Code + Cline 扩展的实机验收不在自动化范围内，记录见
+// docs/architecture/cline-adapter-hooks.md 的 §9 与“验收记录”。
 package integration
 
 import (
@@ -125,14 +125,26 @@ type hookEnv struct {
 func newHookEnv(t *testing.T, policy string) *hookEnv {
 	t.Helper()
 	home := t.TempDir()
+	// 安装器要求先发现真实的 Cline 安装表面；用一个最小 VS Code 扩展目录作为
+	// 证据（真实 4.1.28 扩展在 Linux 上的 Hook 目录与 Documents 解析另见
+	// docs/architecture/cline-adapter-hooks.md §7）。
+	extDir := filepath.Join(home, ".vscode", "extensions", "saoudrizwan.claude-dev-4.1.28")
+	if err := os.MkdirAll(extDir, 0o755); err != nil {
+		t.Fatalf("创建扩展证据目录失败: %v", err)
+	}
+	hooksDir := filepath.Join(home, "Documents", "Cline", "Hooks")
+	if goruntime.GOOS == "linux" {
+		// Linux 未配置 XDG_DOCUMENTS_DIR 时 xdg-user-dir 返回 $HOME。
+		hooksDir = filepath.Join(home, "Cline", "Hooks")
+	}
 	env := &hookEnv{
 		home:         home,
 		configPath:   filepath.Join(home, "agent.yaml"),
 		stateDir:     filepath.Join(home, "state"),
 		policyPath:   filepath.Join(home, "state", "policy.json"),
 		spoolPath:    filepath.Join(home, "state", "events.jsonl"),
-		hooksDir:     filepath.Join(home, "Documents", "Cline", "Hooks"),
-		manifestPath: filepath.Join(home, ".axivow", "cline-integration.json"),
+		hooksDir:     hooksDir,
+		manifestPath: filepath.Join(home, "state", "cline-integration.json"),
 	}
 	if err := os.MkdirAll(env.stateDir, 0o755); err != nil {
 		t.Fatalf("创建状态目录失败: %v", err)

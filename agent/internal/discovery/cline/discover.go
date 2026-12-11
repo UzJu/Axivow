@@ -62,7 +62,7 @@ func discoverWith(ctx context.Context, opts Options) inventory.Snapshot {
 	}
 	now := time.Now().UTC()
 	env := &environment{opts: opts, goos: opts.GOOS}
-	env.documents, env.documentsKnown = documentsDir(opts.Home, opts.GOOS)
+	env.documents, env.documentsKnown = DocumentsDir(opts.Home, opts.GOOS)
 
 	scans := []func() ([]inventory.Asset, bool){
 		func() ([]inventory.Asset, bool) { return discoverVSCodeInstalls(env) },
@@ -138,21 +138,74 @@ func discoverWith(ctx context.Context, opts Options) inventory.Snapshot {
 	}
 }
 
-// documentsDir 解析 Cline 全局 Hooks/Rules 所在的 Documents 目录。Windows 下
-// ~/Documents 不存在且 ~/OneDrive/Documents 存在时取后者；均不存在时报告 unknown。
-func documentsDir(home, goos string) (string, bool) {
-	if goos == "windows" {
+// DocumentsDir 解析 Cline 全局 Hooks/Rules 所在的 Documents 目录；ok=false
+// 表示无法确定（Windows 两个候选目录都不存在）。Linux 按目标用户的
+// ~/.config/user-dirs.dirs 解析 XDG_DOCUMENTS_DIR，未配置或相对路径时回退
+// $HOME：这是 xdg-user-dir DOCUMENTS 的默认行为，2026-12-11 Cline 4.1.28 +
+// VS Code 1.150.0 实测全局 Hook 目录为 $HOME/Cline/Hooks，不是
+// $HOME/Documents/Cline/Hooks。
+func DocumentsDir(home, goos string) (string, bool) {
+	return DocumentsDirFor(home, goos, func(path string) bool {
+		info, err := os.Stat(path)
+		return err == nil && info.IsDir()
+	})
+}
+
+// DocumentsDirFor 是 DocumentsDir 的可注入版本：目录探测由调用方给出，
+// 测试不需要真实 Windows 主机。
+func DocumentsDirFor(home, goos string, isDirectory func(string) bool) (string, bool) {
+	switch goos {
+	case "windows":
 		for _, candidate := range []string{
 			filepath.Join(home, "Documents"),
 			filepath.Join(home, "OneDrive", "Documents"),
 		} {
-			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			if isDirectory(candidate) {
 				return candidate, true
 			}
 		}
 		return "", false
+	case "darwin":
+		return filepath.Join(home, "Documents"), true
+	default:
+		return linuxDocumentsDir(home), true
 	}
-	return filepath.Join(home, "Documents"), true
+}
+
+// linuxDocumentsDir 复刻 xdg-user-dir DOCUMENTS：读取目标用户自己的
+// user-dirs.dirs（不以服务进程 XDG 环境为准），文件或键缺失、值为相对路径时
+// 返回 $HOME。
+func linuxDocumentsDir(home string) string {
+	data, err := os.ReadFile(filepath.Join(home, ".config", "user-dirs.dirs"))
+	if err == nil {
+		if dir, ok := parseXDGDocumentsDir(string(data), home); ok {
+			return dir
+		}
+	}
+	return home
+}
+
+// parseXDGDocumentsDir 提取绝对的 XDG_DOCUMENTS_DIR，展开 $HOME/${HOME}。
+func parseXDGDocumentsDir(content, home string) (string, bool) {
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		value, ok := strings.CutPrefix(line, "XDG_DOCUMENTS_DIR=")
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		value = strings.Trim(value, `"'`)
+		value = strings.ReplaceAll(value, "${HOME}", home)
+		value = strings.ReplaceAll(value, "$HOME", home)
+		if value == "" || !filepath.IsAbs(value) {
+			return "", false
+		}
+		return filepath.Clean(value), true
+	}
+	return "", false
 }
 
 func entryType(info os.FileInfo) string {
