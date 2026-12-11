@@ -58,15 +58,16 @@ WHERE organization_id = $1 AND installation_id = $2`, orgID, in.InstallationID).
 	switch {
 	case lookupErr == nil:
 		// 重装复用同一台设备：更新 endpoint 信息并换发新的设备令牌，
-		// 不新增设备记录。
+		// 不新增设备记录。凭证携带部门时覆盖归属；组织级凭证保留原部门。
 		err = tx.QueryRow(ctx, `
 UPDATE endpoints
-SET hostname = $1, os = $2, architecture = $3, status = $4, last_seen_at = now()
+SET hostname = $1, os = $2, architecture = $3, status = $4, last_seen_at = now(),
+    group_id = COALESCE($7::uuid, group_id)
 WHERE organization_id = $5 AND id = $6
 RETURNING id, organization_id, hostname, os, architecture, group_id, status,
           policy_version, spool_depth, last_heartbeat_at, last_seen_at, created_at`,
 			in.Hostname, in.OS, in.Architecture, string(inventory.EndpointRegistered),
-			orgID, existingEndpointID,
+			orgID, existingEndpointID, tok.DeviceGroupID,
 		).Scan(
 			&out.ID, &out.OrganizationID, &out.Hostname, &out.OS, &out.Architecture, &out.GroupID,
 			&out.Status, &out.PolicyVersion, &out.SpoolDepth, &out.LastHeartbeatAt, &out.LastSeenAt, &out.CreatedAt,
