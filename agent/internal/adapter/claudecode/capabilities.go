@@ -56,7 +56,9 @@ var observeVerifiedEvents = map[string]map[string]bool{
 	// 以及 gap 用例（模型切换、目录/文件/配置变更、任务、压缩、API 失败、
 	// elicitation）和 SDK register_repo_root 的 DirectoryAdded。
 	// PermissionDenied 由 REPL auto 模式真实派发（reason=Classifier unavailable，
-	// 分类器危险裁决分支未单独复现）；TeammateIdle 依赖 agent teams，未验证。
+	// 分类器危险裁决分支未单独复现）。TeammateIdle 依赖 agent teams：2026-12-11
+	// 在 VM 交互式 TUI（CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1）中由真实
+	// teammate 结束回合触发，载荷含 teammate_name/team_name/agent_id。
 	"2.1.337": {
 		"Setup":                true,
 		"InstructionsLoaded":   true,
@@ -77,6 +79,7 @@ var observeVerifiedEvents = map[string]map[string]bool{
 		"StopFailure":          true,
 		"SubagentStart":        true,
 		"SubagentStop":         true,
+		"TeammateIdle":         true,
 		"PreSkillShellCommand": true,
 		"PreModelSwitch":       true,
 		"PostModelSwitch":      true,

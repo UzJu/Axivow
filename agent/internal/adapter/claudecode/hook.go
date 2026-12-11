@@ -43,10 +43,14 @@ type HookEvent struct {
 	PermissionMode string `json:"permission_mode"`
 	// Source is the SessionStart origin (startup|resume|clear|compact); empty
 	// for events that do not carry it.
-	Source       string          `json:"source"`
-	Effort       json.RawMessage `json:"effort"`
-	AgentID      string          `json:"agent_id"`
-	AgentType    string          `json:"agent_type"`
+	Source    string          `json:"source"`
+	Effort    json.RawMessage `json:"effort"`
+	AgentID   string          `json:"agent_id"`
+	AgentType string          `json:"agent_type"`
+	// TeammateIdle 的 teammate/team 名称；teammate_name 是即将 idle 的
+	// teammate 名，team_name 在 2.1.178 起为会话派生值（已弃用但仍派发）。
+	TeammateName string          `json:"teammate_name"`
+	TeamName     string          `json:"team_name"`
 	Prompt       string          `json:"prompt"`
 	ToolName     string          `json:"tool_name"`
 	ToolUseID    string          `json:"tool_use_id"`
@@ -357,6 +361,8 @@ func normalize(e HookEvent) adapter.RuntimeEvent {
 	}
 	addStringField(fields, "agent_id", e.AgentID)
 	addStringField(fields, "agent_type", e.AgentType)
+	addStringField(fields, "teammate_name", e.TeammateName)
+	addStringField(fields, "team_name", e.TeamName)
 	addRawField(fields, "duration_ms", e.DurationMS)
 	addStringField(fields, "source", e.Source)
 	// DirectoryAdded 与 FileChanged 都携带 directory；不能只在记忆事件里读取，
