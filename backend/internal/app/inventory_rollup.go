@@ -16,6 +16,22 @@ const (
 	inventoryRollupProjectBatch = 50
 )
 
+// drainInventoryRollups 把脏桶排空：一批满则立即继续领取，直到不足一批或出错。
+func drainInventoryRollups(ctx context.Context, logger *slog.Logger, store inventory.InventoryRollupProjector) {
+	for {
+		n, err := store.ProjectInventoryRollups(ctx, inventoryRollupProjectBatch)
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Warn("资产汇总投影失败", "error", err)
+			}
+			return
+		}
+		if n < inventoryRollupProjectBatch {
+			return
+		}
+	}
+}
+
 // runInventoryRollupProjector 在 Worker 中异步重算端点资产汇总。
 // 每轮把脏桶排空（一批满即继续），ctx 取消时退出。
 func runInventoryRollupProjector(ctx context.Context, logger *slog.Logger, store inventory.InventoryRollupProjector) {
@@ -29,18 +45,7 @@ func runInventoryRollupProjector(ctx context.Context, logger *slog.Logger, store
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			for {
-				n, err := store.ProjectInventoryRollups(ctx, inventoryRollupProjectBatch)
-				if err != nil {
-					if ctx.Err() == nil {
-						logger.Warn("资产汇总投影失败", "error", err)
-					}
-					break
-				}
-				if n < inventoryRollupProjectBatch {
-					break
-				}
-			}
+			drainInventoryRollups(ctx, logger, store)
 		}
 	}
 }
