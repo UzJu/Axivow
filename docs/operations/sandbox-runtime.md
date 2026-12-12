@@ -103,7 +103,7 @@ sudo bash deployments/sandbox-node/perf.sh --runtime runc \
 
 ## 未在本仓库验证的内容
 
-- 本环境没有专用 Linux/KVM 节点，验收脚本与性能脚本未在真实节点执行；安全与性能报告保持“未执行”，见 [安全报告](../security/sandbox-runtime-security-report.md)、[性能报告](../performance/sandbox-runtime-performance-report.md)。
+- 本环境没有专用 Linux/KVM 节点，验收脚本与性能脚本未在真实节点执行；安全与性能验收保持“未执行”。
 - `runc` 逃逸、内核兼容性与 Kata 微虚拟机隔离强度需在目标发行版/内核上单独验证。
 - 出站策略查询与逐连接 allow/deny 上报已接通；上报失败不会回滚代理决策，审计缺口需通过 Gateway/Manager 日志排查。
-- 各 Phase 的逐项状态见 [Phase 1](../architecture/sandbox-runtime-phase-1-status.md)、[Phase 2](../architecture/sandbox-runtime-phase-2-status.md)、[Phase 3](../architecture/sandbox-runtime-phase-3-status.md) 状态记录。
+- 各 Phase 的逐项状态以代码、测试和部署记录为准。

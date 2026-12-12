@@ -2,7 +2,7 @@
 
 - 状态：基于 0.8.40/0.8.41 实际部署验证
 - 适用范围：单机 Docker Compose 部署 Control Plane（web/api/worker/postgres），以及 macOS/Windows/Linux 端点探针的签名、发布与升级
-- 关联文档：[自托管容器部署架构](../architecture/deployment.md)、[Docker 部署说明](../../deployments/docker/README.md)、[Agent 分发与 Hooks](../architecture/agent-distribution-and-hooks.md)
+- 关联文档：[自托管容器部署架构](../architecture/deployment.md)、[Docker 部署说明](../../deployments/docker/README.md)
 
 本手册分两部分，部署顺序不能颠倒：
 
