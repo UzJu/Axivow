@@ -374,8 +374,8 @@ describe('antigravity & multi-surface support', () => {
     if (!agy) throw new Error('expected antigravity group');
     expect(groupInstallState(agy)).toBe('installed');
     expect(groupInstallationSurfaces(agy)).toEqual([
-      { key: 'desktop', label: '桌面', count: 1 },
       { key: 'cli', label: 'CLI', count: 1 },
+      { key: 'desktop', label: '桌面', count: 1 },
     ]);
     expect(groupSurfaceVersions(agy)).toEqual([
       {

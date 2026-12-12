@@ -1109,7 +1109,7 @@ export function groupInstallationSurfaces(
       label: installationSurfaceLabel(key),
       count,
     }))
-    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
 }
 
 export type SurfaceVersion = {
