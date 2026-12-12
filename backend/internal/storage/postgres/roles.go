@@ -10,18 +10,43 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/identity"
 )
 
-func (s *Store) ListRoles(ctx context.Context, orgID string) ([]identity.Role, error) {
+// ListRolesPage returns one offset-paged slice of the organization's roles
+// plus the organization-wide total. Roles are ordered built-in first, then by
+// name; permissions are joined only for the paged ids.
+func (s *Store) ListRolesPage(ctx context.Context, orgID string, page, pageSize int) ([]identity.Role, int, error) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	if pageSize > 200 {
+		pageSize = 200
+	}
+
+	var total int
+	if err := s.pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM roles WHERE organization_id = $1`, orgID).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
 	rows, err := s.pool.Query(ctx, `
-SELECT r.id, r.name, r.display_name, r.is_builtin,
-       (SELECT COUNT(*) FROM user_roles ur WHERE ur.role_id = r.id),
-       p.code
-FROM roles r
-LEFT JOIN role_permissions rp ON rp.role_id = r.id
+WITH page AS (
+    SELECT r.id, r.name, r.display_name, r.is_builtin,
+           (SELECT COUNT(*) FROM user_roles ur WHERE ur.role_id = r.id) AS user_count
+    FROM roles r
+    WHERE r.organization_id = $1
+    ORDER BY r.is_builtin DESC, r.name, r.id
+    LIMIT $2 OFFSET $3
+)
+SELECT page.id, page.name, page.display_name, page.is_builtin, page.user_count, p.code
+FROM page
+LEFT JOIN role_permissions rp ON rp.role_id = page.id
 LEFT JOIN permissions p ON p.id = rp.permission_id
-WHERE r.organization_id = $1
-ORDER BY r.is_builtin DESC, r.name, p.code`, orgID)
+ORDER BY page.is_builtin DESC, page.name, page.id, p.code`,
+		orgID, pageSize, (page-1)*pageSize)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 
@@ -35,7 +60,7 @@ ORDER BY r.is_builtin DESC, r.name, p.code`, orgID)
 			code                  *string
 		)
 		if err := rows.Scan(&id, &name, &displayName, &isBuiltin, &userCount, &code); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		role, ok := byID[id]
 		if !ok {
@@ -54,14 +79,14 @@ ORDER BY r.is_builtin DESC, r.name, p.code`, orgID)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	roles := make([]identity.Role, 0, len(order))
 	for _, id := range order {
 		roles = append(roles, *byID[id])
 	}
-	return roles, nil
+	return roles, total, nil
 }
 
 func (s *Store) GetRole(ctx context.Context, orgID, roleID string) (identity.Role, error) {

@@ -2,7 +2,6 @@ package inventory
 
 import (
 	"encoding/json"
-	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +21,10 @@ type ModelAddressEntry struct {
 	Models     []string            `json:"models"`
 	ModelCount int                 `json:"model_count"`
 	Egress     *ModelAddressEgress `json:"egress,omitempty"`
+	// Keys is every canonical address behind this host:port, used to join
+	// endpoint egress evidence for one page. It is internal and never
+	// serialized.
+	Keys []string `json:"-"`
 }
 
 // ModelAddressEgress counts the latest egress rows behind one address. A row
@@ -51,52 +54,31 @@ type ModelAddressList struct {
 	Page          int                 `json:"page"`
 	Limit         int                 `json:"limit"`
 	ScannedModels int                 `json:"scanned_models"`
-	// Truncated reports that the identity scan hit its bound; the total is not
-	// the complete organization inventory.
+	// Truncated reports that the address inventory is incomplete. Aggregation
+	// runs over every model identity in SQL, so it is false; the field stays
+	// for response compatibility.
 	Truncated bool `json:"truncated"`
 }
 
-// FilterModelAddresses keeps rows whose host, canonical address, model sample
-// or product matches query. Matching is case-insensitive.
-func FilterModelAddresses(entries []ModelAddressEntry, query string) []ModelAddressEntry {
-	query = strings.ToLower(strings.TrimSpace(query))
-	if query == "" {
-		return entries
-	}
-	out := make([]ModelAddressEntry, 0, len(entries))
-	for _, entry := range entries {
-		if addressEntryMatches(entry, query) {
-			out = append(out, entry)
-		}
-	}
-	return out
+// ModelAddressPage is one storage page of the address inventory. The counts
+// describe the whole filtered inventory, not the page.
+type ModelAddressPage struct {
+	Items []ModelAddressEntry
+	// Total is the exact number of addresses matching the query.
+	Total int
+	// ScannedModels is how many model identities were aggregated to build the
+	// inventory.
+	ScannedModels int
 }
 
-func addressEntryMatches(entry ModelAddressEntry, query string) bool {
-	if strings.Contains(strings.ToLower(entry.Host), query) ||
-		strings.Contains(strings.ToLower(entry.Address), query) {
-		return true
-	}
-	for _, model := range entry.Models {
-		if strings.Contains(strings.ToLower(model), query) {
-			return true
-		}
-	}
-	for _, product := range entry.Products {
-		if strings.Contains(strings.ToLower(product), query) {
-			return true
-		}
-	}
-	return false
-}
-
-// AddressKeysFor returns the canonical address keys of the given rows, for
-// joining egress state without querying addresses outside the page.
-func AddressKeysFor(keysByAuthority map[string][]string, entries []ModelAddressEntry) []string {
+// AddressKeysOf returns the de-duplicated canonical address keys behind the
+// given rows, for joining egress state without querying addresses outside the
+// page.
+func AddressKeysOf(entries []ModelAddressEntry) []string {
 	seen := make(map[string]struct{})
 	keys := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		for _, key := range keysByAuthority[addressAuthorityKey(entry.Host, entry.Port)] {
+		for _, key := range entry.Keys {
 			if _, exists := seen[key]; exists {
 				continue
 			}
@@ -117,82 +99,6 @@ type egressLayerState struct {
 
 type egressObservedState struct {
 	State string `json:"state"`
-}
-
-type addressAggregate struct {
-	entry    ModelAddressEntry
-	products map[string]struct{}
-	models   map[string]struct{}
-	keys     map[string]struct{}
-}
-
-// AggregateModelAddresses folds model identities and their reported address
-// evidence into one row per host:port. It also returns the canonical address
-// keys per group so the caller can join egress state.
-func AggregateModelAddresses(items []ModelEndpointUsage) ([]ModelAddressEntry, map[string][]string) {
-	groups := make(map[string]*addressAggregate)
-	for _, item := range items {
-		seenAuthority := make(map[string]struct{})
-		for _, raw := range item.Addresses {
-			canonical := NormalizeModelAddress(raw)
-			if canonical == "" {
-				continue
-			}
-			host, port, ok := splitCanonicalModelAddress(canonical)
-			if !ok {
-				continue
-			}
-			key := addressAuthorityKey(host, port)
-			group, exists := groups[key]
-			if !exists {
-				group = &addressAggregate{
-					entry: ModelAddressEntry{
-						Address:      canonical,
-						Host:         host,
-						Port:         port,
-						AddressClass: ClassifyEndpoint(canonical),
-					},
-					products: make(map[string]struct{}),
-					models:   make(map[string]struct{}),
-					keys:     make(map[string]struct{}),
-				}
-				groups[key] = group
-			}
-			group.keys[canonical] = struct{}{}
-			if _, duplicate := seenAuthority[key]; !duplicate {
-				seenAuthority[key] = struct{}{}
-				group.entry.ModelCount++
-				if name := strings.TrimSpace(item.Name); name != "" {
-					group.models[name] = struct{}{}
-				}
-			}
-			for _, product := range item.Products {
-				if product.AgentProduct != "" {
-					group.products[product.AgentProduct] = struct{}{}
-				}
-			}
-		}
-	}
-
-	entries := make([]ModelAddressEntry, 0, len(groups))
-	keysByAuthority := make(map[string][]string, len(groups))
-	for key, group := range groups {
-		group.entry.Products = sortedStrings(group.products)
-		models := sortedStrings(group.models)
-		if len(models) > 5 {
-			models = models[:5]
-		}
-		group.entry.Models = models
-		entries = append(entries, group.entry)
-		keysByAuthority[key] = sortedStrings(group.keys)
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].Host == entries[j].Host {
-			return entries[i].Port < entries[j].Port
-		}
-		return entries[i].Host < entries[j].Host
-	})
-	return entries, keysByAuthority
 }
 
 // ApplyModelAddressEgress attaches latest egress evidence grouped by
@@ -276,28 +182,6 @@ func ApplyModelAddressEgress(entries []ModelAddressEntry, records []ModelEgressR
 		entries[i].Egress = &summary
 	}
 	return entries
-}
-
-func splitCanonicalModelAddress(canonical string) (string, int, bool) {
-	parsed, err := url.Parse(canonical)
-	if err != nil || parsed.Hostname() == "" {
-		return "", 0, false
-	}
-	port := 0
-	if raw := parsed.Port(); raw != "" {
-		port, err = strconv.Atoi(raw)
-		if err != nil {
-			return "", 0, false
-		}
-	}
-	if port == 0 {
-		if parsed.Scheme == "https" {
-			port = 443
-		} else {
-			port = 80
-		}
-	}
-	return parsed.Hostname(), port, true
 }
 
 // addressAuthorityKey groups http/https addresses by host:port. Scheme is not

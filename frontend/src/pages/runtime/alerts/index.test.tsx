@@ -294,16 +294,22 @@ async function expectTooltipAnchoredTo(
   // Tooltip 锚定在触发元素上（可能比文本所在节点更外层，如带图标的 Tag）。
   const trigger = (element.closest('.ant-tooltip-open') ??
     element) as HTMLElement;
-  // 用 Range 测量内容实际渲染区域：触发元素可能被容器拉伸到整格宽。
-  const range = document.createRange();
-  range.selectNodeContents(trigger);
-  const contentRect = range.getBoundingClientRect();
-  const arrowRect = (
-    tooltip.querySelector('.ant-tooltip-arrow') as HTMLElement
-  ).getBoundingClientRect();
-  const arrowCenter = arrowRect.x + arrowRect.width / 2;
-  const contentCenter = contentRect.x + contentRect.width / 2;
-  expect(Math.abs(arrowCenter - contentCenter)).toBeLessThanOrEqual(8);
+  // 弹层入场动画会短暂停留在初始位置；等定位稳定后再判定。
+  let delta = Number.POSITIVE_INFINITY;
+  await vi.waitFor(() => {
+    const arrow = tooltip.querySelector('.ant-tooltip-arrow');
+    if (!arrow) throw new Error(`Tooltip「${tooltipText}」箭头未渲染`);
+    // 用 Range 测量内容实际渲染区域：触发元素可能被容器拉伸到整格宽。
+    const range = document.createRange();
+    range.selectNodeContents(trigger);
+    const contentRect = range.getBoundingClientRect();
+    const arrowRect = arrow.getBoundingClientRect();
+    const arrowCenter = arrowRect.x + arrowRect.width / 2;
+    const contentCenter = contentRect.x + contentRect.width / 2;
+    delta = Math.abs(arrowCenter - contentCenter);
+    if (delta > 8) throw new Error(`Tooltip 定位尚未稳定: ${delta}px`);
+  });
+  expect(delta).toBeLessThanOrEqual(8);
 }
 
 beforeEach(async () => {
@@ -521,45 +527,69 @@ describe('告警队列', () => {
     expect(params.get('q')).toBe('credential');
   });
 
-  it('快捷筛选只过滤本页并保留服务端分页总数', async () => {
+  it('快捷筛选下推到服务端，并回到第 1 页', async () => {
+    searchState.params = new URLSearchParams('page=3');
     const base = alert();
-    api.listRuntimeAlerts.mockResolvedValue({
-      items: [
-        alert({
-          alert_id: 'a-malicious',
-          judgment: judgment(),
-        }),
-        alert({
-          alert_id: 'a-benign',
-          detection: base.detection
-            ? {
-                ...base.detection,
-                display_title: '读取普通配置文件',
-                basis_title: '读取普通配置文件',
-              }
-            : undefined,
-          judgment: judgment({
-            judgment_id: 'j-benign',
-            verdict: 'benign',
-            risk_score: 4,
-            stale: false,
-          }),
-        }),
-      ],
-      total: 42,
-      limit: 20,
-      offset: 0,
-    });
+    api.listRuntimeAlerts.mockImplementation(
+      async (params?: { quick?: string[]; offset?: number }) => {
+        if (params?.quick?.includes('malicious')) {
+          return {
+            items: [alert({ alert_id: 'a-malicious', judgment: judgment() })],
+            total: 1,
+            limit: 20,
+            offset: 0,
+          };
+        }
+        return {
+          items: [
+            alert({ alert_id: 'a-malicious', judgment: judgment() }),
+            alert({
+              alert_id: 'a-benign',
+              detection: base.detection
+                ? {
+                    ...base.detection,
+                    display_title: '读取普通配置文件',
+                    basis_title: '读取普通配置文件',
+                  }
+                : undefined,
+              judgment: judgment({
+                judgment_id: 'j-benign',
+                verdict: 'benign',
+                risk_score: 4,
+                stale: false,
+              }),
+            }),
+          ],
+          total: 42,
+          limit: 20,
+          offset: 0,
+        };
+      },
+    );
 
     await renderPage();
     await expect.element(page.getByText('读取普通配置文件')).toBeVisible();
+    expect(api.listRuntimeAlerts).toHaveBeenLastCalledWith(
+      expect.objectContaining({ offset: 40 }),
+    );
 
     await page.getByText('AI 判定恶意', { exact: true }).click();
 
     await expect
+      .poll(() => api.listRuntimeAlerts.mock.calls.at(-1)?.[0]?.quick)
+      .toEqual(['malicious']);
+    expect(api.listRuntimeAlerts).toHaveBeenLastCalledWith(
+      expect.objectContaining({ quick: ['malicious'], offset: 0 }),
+    );
+    await expect
       .poll(() => page.getByText('读取普通配置文件').elements().length)
       .toBe(0);
-    await expect.element(page.getByText(/共 42 条/)).toBeVisible();
+    await expect
+      .element(page.getByText('本页显示 1 条 · 共 1 条'))
+      .toBeVisible();
+    const params = searchState.set.mock.calls.at(-1)?.[0] as URLSearchParams;
+    expect(params.get('quick')).toBe('malicious');
+    expect(params.get('page')).toBeNull();
   });
 
   it('无 runtime:judgment_read 时隐藏 AI 研判列与内容', async () => {

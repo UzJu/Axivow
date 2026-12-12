@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 
@@ -42,14 +43,49 @@ func (s *fakeActionRuntimeStore) GetAction(_ context.Context, orgID, actionID st
 	return action, nil
 }
 
-func (s *fakeActionRuntimeStore) ListActions(_ context.Context, orgID, _ string, _ int) ([]runtime.Action, string, error) {
+func (s *fakeActionRuntimeStore) ListActions(_ context.Context, orgID string, filter runtime.ActionListFilter) ([]runtime.Action, string, error) {
+	statuses := make(map[runtime.ActionStatus]struct{}, len(filter.Statuses))
+	for _, status := range filter.Statuses {
+		statuses[runtime.CanonicalActionStatus(status)] = struct{}{}
+	}
 	out := make([]runtime.Action, 0, len(s.actions))
 	for _, action := range s.actions {
-		if action.OrganizationID == orgID {
-			out = append(out, action)
+		if action.OrganizationID != orgID {
+			continue
 		}
+		if len(statuses) > 0 {
+			if _, ok := statuses[runtime.CanonicalActionStatus(action.Status)]; !ok {
+				continue
+			}
+		}
+		if filter.Type != "" && action.Type != filter.Type {
+			continue
+		}
+		if filter.TargetType != "" && action.TargetType != filter.TargetType {
+			continue
+		}
+		if filter.TargetID != "" && action.TargetID != filter.TargetID {
+			continue
+		}
+		if filter.CommandID != "" && action.ID != filter.CommandID {
+			continue
+		}
+		if filter.Cursor != "" && action.ID <= filter.Cursor {
+			continue
+		}
+		out = append(out, action)
 	}
-	return out, "", nil
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	next := ""
+	if len(out) > limit {
+		next = out[limit-1].ID
+		out = out[:limit]
+	}
+	return out, next, nil
 }
 
 func (s *fakeActionRuntimeStore) ListActionEvents(_ context.Context, orgID, actionID string) ([]runtime.ActionEvent, error) {
@@ -293,5 +329,54 @@ func TestGetActionIncludesEvents(t *testing.T) {
 	}
 	if resp.ID != "act-1" || len(resp.Events) != 1 || resp.Events[0].State != "approved" {
 		t.Fatalf("响应 = %+v", resp)
+	}
+}
+
+// 列表筛选必须在分页前生效：带 status/type 条件时每页仍返回 limit 条，
+// next_cursor 指向 keyset 边界。
+func TestListActionsAppliesFiltersBeforePaging(t *testing.T) {
+	s, store := newActionHTTPServer(map[string]string{})
+	for _, id := range []string{"act-01", "act-02", "act-03"} {
+		store.actions[id] = runtime.Action{
+			ID: id, OrganizationID: "org-1", Type: "scan", TargetType: "endpoint",
+			TargetID: "ep-1", Status: runtime.ActionFailed,
+		}
+	}
+	// 不匹配筛选条件的行不能占用页内名额。
+	store.actions["act-04"] = runtime.Action{
+		ID: "act-04", OrganizationID: "org-1", Type: "scan", TargetType: "endpoint",
+		TargetID: "ep-1", Status: runtime.ActionSucceeded,
+	}
+	store.actions["act-05"] = runtime.Action{
+		ID: "act-05", OrganizationID: "org-1", Type: "kill_switch", TargetType: "endpoint",
+		TargetID: "ep-1", Status: runtime.ActionFailed,
+	}
+
+	rec := httptest.NewRecorder()
+	s.handleActionList(rec, actionHTTPRequest(http.MethodGet, "/api/v1/actions?status=failed&type=scan&limit=2", "", identity.RoleViewer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Items []struct {
+			ID    string `json:"id"`
+			State string `json:"state"`
+		} `json:"items"`
+		NextCursor *string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("响应不是 JSON: %v", err)
+	}
+	if len(resp.Items) != 2 {
+		t.Fatalf("条目数 = %d，期望 2: %s", len(resp.Items), rec.Body.String())
+	}
+	if resp.Items[0].ID != "act-01" || resp.Items[1].ID != "act-02" {
+		t.Fatalf("条目 = %+v，期望 act-01, act-02", resp.Items)
+	}
+	if resp.Items[0].State != "failed" {
+		t.Fatalf("state = %q，期望 failed", resp.Items[0].State)
+	}
+	if resp.NextCursor == nil || *resp.NextCursor != "act-02" {
+		t.Fatalf("next_cursor = %v，期望 act-02", resp.NextCursor)
 	}
 }

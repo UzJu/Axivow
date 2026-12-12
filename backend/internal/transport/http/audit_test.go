@@ -189,12 +189,17 @@ type fakeLedger struct {
 	getErr     error
 	gotJobID   string
 
-	holds      []audit.LegalHold
-	hold       audit.LegalHold
-	holdErr    error
-	released   audit.LegalHold
-	releaseErr error
-	releaseID  string
+	holds         []audit.LegalHold
+	holdsNext     string
+	holdsTotal    int
+	holdsActive   int
+	gotHoldCursor string
+	gotHoldLimit  int
+	hold          audit.LegalHold
+	holdErr       error
+	released      audit.LegalHold
+	releaseErr    error
+	releaseID     string
 }
 
 func (f *fakeLedger) ListAuditEvents(_ context.Context, _ string, filter audit.ListFilter) ([]audit.Entry, string, error) {
@@ -246,8 +251,13 @@ func (f *fakeLedger) CreateAuditLegalHold(_ context.Context, _ string, hold audi
 	return f.hold, f.holdErr
 }
 
-func (f *fakeLedger) ListAuditLegalHolds(_ context.Context, _ string) ([]audit.LegalHold, error) {
-	return f.holds, nil
+func (f *fakeLedger) ListAuditLegalHolds(_ context.Context, _, cursor string, limit int) ([]audit.LegalHold, string, error) {
+	f.gotHoldCursor, f.gotHoldLimit = cursor, limit
+	return f.holds, f.holdsNext, nil
+}
+
+func (f *fakeLedger) CountAuditLegalHolds(_ context.Context, _ string) (int, int, error) {
+	return f.holdsTotal, f.holdsActive, nil
 }
 
 func (f *fakeLedger) ReleaseAuditLegalHold(_ context.Context, _, holdID, _ string) (audit.LegalHold, error) {
@@ -693,7 +703,14 @@ func TestAuditLegalHoldHandlers(t *testing.T) {
 		ID: "hold-1", Scope: audit.LegalHoldScopeAction, Action: "endpoint.held",
 		Reason: "litigation", CreatedBy: "u1", Active: true,
 	}
-	ledger := &fakeLedger{hold: hold, holds: []audit.LegalHold{hold}, released: audit.LegalHold{ID: "hold-1"}}
+	ledger := &fakeLedger{
+		hold:        hold,
+		holds:       []audit.LegalHold{hold},
+		holdsNext:   "cursor-2",
+		holdsTotal:  2,
+		holdsActive: 1,
+		released:    audit.LegalHold{ID: "hold-1"},
+	}
 	s := &server{ledger: ledger}
 
 	rec := httptest.NewRecorder()
@@ -705,9 +722,26 @@ func TestAuditLegalHoldHandlers(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	s.handleListAuditLegalHolds(rec, ledgerRequest(http.MethodGet, "/api/v1/audit/legal-holds", nil, identity.RoleSecurityAdmin))
+	s.handleListAuditLegalHolds(rec, ledgerRequest(http.MethodGet,
+		"/api/v1/audit/legal-holds?cursor=cursor-1&limit=10", nil, identity.RoleSecurityAdmin))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("列表 status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if ledger.gotHoldCursor != "cursor-1" || ledger.gotHoldLimit != 10 {
+		t.Fatalf("法律保留分页参数 cursor=%q limit=%d", ledger.gotHoldCursor, ledger.gotHoldLimit)
+	}
+	var holdsBody struct {
+		Items       []audit.LegalHold `json:"items"`
+		NextCursor  string            `json:"next_cursor"`
+		Total       int               `json:"total"`
+		ActiveTotal int               `json:"active_total"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &holdsBody); err != nil {
+		t.Fatalf("decode holds: %v", err)
+	}
+	if len(holdsBody.Items) != 1 || holdsBody.NextCursor != "cursor-2" ||
+		holdsBody.Total != 2 || holdsBody.ActiveTotal != 1 {
+		t.Fatalf("法律保留列表响应 = %+v", holdsBody)
 	}
 
 	req := ledgerRequest(http.MethodPost, "/api/v1/audit/legal-holds/hold-1/release", nil, identity.RoleSecurityAdmin)

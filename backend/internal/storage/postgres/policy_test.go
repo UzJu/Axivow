@@ -110,7 +110,7 @@ func TestControlActionIdempotency(t *testing.T) {
 		t.Fatal("重复幂等键应被拒绝")
 	}
 
-	actions, _, err := store.ListActions(ctx, orgID, "", 100)
+	actions, _, err := store.ListActions(ctx, orgID, runtime.ActionListFilter{Limit: 100})
 	if err != nil {
 		t.Fatalf("ListActions: %v", err)
 	}

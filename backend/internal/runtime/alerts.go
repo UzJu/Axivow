@@ -167,10 +167,10 @@ type Alert struct {
 	// the HTTP layer from the endpoint inventory. Nil means the endpoint is
 	// unknown or has no registered owner.
 	EndpointOwner *EndpointOwner `json:"endpoint_owner"`
-	ExceptionID      *string         `json:"exception_id"`
-	Comment          string          `json:"comment"`
-	CreatedAt        time.Time       `json:"created_at"`
-	UpdatedAt        time.Time       `json:"updated_at"`
+	ExceptionID   *string        `json:"exception_id"`
+	Comment       string         `json:"comment"`
+	CreatedAt     time.Time      `json:"created_at"`
+	UpdatedAt     time.Time      `json:"updated_at"`
 	// Asset linkage inherited from the triggering event. Empty values are
 	// unknown, not evidence that no asset was involved.
 	AssetID         string `json:"asset_id"`
@@ -197,6 +197,32 @@ type AlertDetectionEvent struct {
 	CreatedAt     time.Time `json:"created_at"`
 }
 
+// AlertQuickFilter is a named console shortcut that narrows the alert list.
+// Every selected shortcut must match (AND), mirroring the console's quick
+// filter tags.
+type AlertQuickFilter string
+
+const (
+	// AlertQuickOpen keeps alerts still waiting for a triage decision.
+	AlertQuickOpen AlertQuickFilter = "open"
+	// AlertQuickMalicious keeps alerts whose latest AI judgment succeeded with
+	// the malicious verdict.
+	AlertQuickMalicious AlertQuickFilter = "malicious"
+	// AlertQuickExecutionPending keeps alerts from tool control points whose
+	// tool result still needs review: the action was not blocked before the
+	// tool call, so a tool return may exist but has not been read.
+	AlertQuickExecutionPending AlertQuickFilter = "execution_pending"
+)
+
+// ValidAlertQuickFilter reports whether value names a supported shortcut.
+func ValidAlertQuickFilter(value string) bool {
+	switch AlertQuickFilter(value) {
+	case AlertQuickOpen, AlertQuickMalicious, AlertQuickExecutionPending:
+		return true
+	}
+	return false
+}
+
 // AlertFilter narrows the alert listing. Limit/Offset are page controls, not
 // filters; the store applies defaults and upper bounds.
 type AlertFilter struct {
@@ -209,8 +235,15 @@ type AlertFilter struct {
 	// values mean "all" and include non-experiment alerts.
 	ExperimentID string
 	Arm          string
-	// AgentProduct matches the alert scope's agent product.
-	AgentProduct string
+	// AgentProduct and AgentInstanceID match the alert scope's agent identity.
+	AgentProduct    string
+	AgentInstanceID string
+	// From and To bound LastSeen inclusively; zero values mean unbounded. The
+	// console's "hit time" filter maps to these bounds.
+	From time.Time
+	To   time.Time
+	// Quick holds console shortcuts that must all match.
+	Quick []AlertQuickFilter
 	// Query is a case-insensitive substring search across alert identity,
 	// detection names, reason and the scope's endpoint/session/product fields.
 	// Empty means no text filter.

@@ -362,9 +362,20 @@ export type AuditLegalHold = AuditLegalHoldRequest & {
   active: boolean;
 };
 
-export async function listAuditLegalHolds() {
-  return request<{ items: AuditLegalHold[] }>('/api/v1/audit/legal-holds', {
+export type AuditLegalHoldPage = {
+  items: AuditLegalHold[];
+  next_cursor: string | null;
+  /** 组织内保留总数与生效数，覆盖全部保留，不随分页变化。 */
+  total?: number;
+  active_total?: number;
+};
+
+export async function listAuditLegalHolds(
+  params: { cursor?: string | null; limit?: number } = {},
+) {
+  return request<AuditLegalHoldPage>('/api/v1/audit/legal-holds', {
     method: 'GET',
+    params: { cursor: params.cursor ?? undefined, limit: params.limit },
   });
 }
 

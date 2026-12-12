@@ -19,14 +19,14 @@ type SandboxAPI interface {
 	GetSandbox(context.Context, string, string) (protocol.Sandbox, error)
 	DeleteSandbox(context.Context, string, string, string) error
 	ListWorkers(context.Context) ([]protocol.WorkerStatus, error)
-	ListExecutions(context.Context, string, string, int) ([]protocol.Execution, error)
-	ListEvents(context.Context, string, string, int) ([]protocol.LifecycleEvent, error)
+	ListExecutions(context.Context, string, string, string, int) (protocol.Page[protocol.Execution], error)
+	ListEvents(context.Context, string, string, string, int) (protocol.Page[protocol.LifecycleEvent], error)
 	GetExecutionLogs(context.Context, string, string, string) (protocol.Execution, error)
-	ListNetworkEvents(context.Context, string, string, int) ([]protocol.NetworkEvent, error)
+	ListNetworkEvents(context.Context, string, string, string, int) (protocol.Page[protocol.NetworkEvent], error)
 	Exec(context.Context, string, string, protocol.ExecRequest) (protocol.ExecResult, error)
 	StopSandbox(context.Context, string, string, string) error
 	StartSandbox(context.Context, string, string, string) (protocol.Sandbox, error)
-	ListFiles(context.Context, string, string, string) ([]protocol.FileEntry, error)
+	ListFiles(context.Context, string, string, string, int, int) (protocol.FilePage, error)
 	ReadFile(context.Context, string, string, string) (protocol.FileContent, error)
 	WriteFile(context.Context, string, string, string, []byte) (protocol.FileContent, error)
 	ListEgressPolicies(context.Context, string) ([]protocol.EgressPolicy, error)
@@ -166,13 +166,13 @@ func (s *server) handleSandboxExecutions(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	p, _ := principalFrom(r.Context())
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	items, err := s.sandboxes.ListExecutions(r.Context(), p.User.OrganizationID, r.PathValue("id"), limit)
+	page, err := s.sandboxes.ListExecutions(r.Context(), p.User.OrganizationID, r.PathValue("id"),
+		r.URL.Query().Get("cursor"), parseLimit(r))
 	if err != nil {
 		s.writeSandboxError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, emptyIfNil(items))
+	writeList(w, emptyIfNil(page.Items), page.NextCursor)
 }
 
 func (s *server) handleSandboxEvents(w http.ResponseWriter, r *http.Request) {
@@ -180,13 +180,13 @@ func (s *server) handleSandboxEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := principalFrom(r.Context())
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	items, err := s.sandboxes.ListEvents(r.Context(), p.User.OrganizationID, r.PathValue("id"), limit)
+	page, err := s.sandboxes.ListEvents(r.Context(), p.User.OrganizationID, r.PathValue("id"),
+		r.URL.Query().Get("cursor"), parseLimit(r))
 	if err != nil {
 		s.writeSandboxError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, emptyIfNil(items))
+	writeList(w, emptyIfNil(page.Items), page.NextCursor)
 }
 
 func (s *server) handleSandboxLogs(w http.ResponseWriter, r *http.Request) {
@@ -212,13 +212,13 @@ func (s *server) handleSandboxNetworkEvents(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	p, _ := principalFrom(r.Context())
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	items, err := s.sandboxes.ListNetworkEvents(r.Context(), p.User.OrganizationID, r.PathValue("id"), limit)
+	page, err := s.sandboxes.ListNetworkEvents(r.Context(), p.User.OrganizationID, r.PathValue("id"),
+		r.URL.Query().Get("cursor"), parseLimit(r))
 	if err != nil {
 		s.writeSandboxError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, emptyIfNil(items))
+	writeList(w, emptyIfNil(page.Items), page.NextCursor)
 }
 
 func (s *server) handleSandboxExec(w http.ResponseWriter, r *http.Request) {
@@ -271,12 +271,17 @@ func (s *server) handleSandboxFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := principalFrom(r.Context())
-	items, err := s.sandboxes.ListFiles(r.Context(), p.User.OrganizationID, r.PathValue("id"), r.URL.Query().Get("path"))
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	if offset < 0 {
+		offset = 0
+	}
+	page, err := s.sandboxes.ListFiles(r.Context(), p.User.OrganizationID, r.PathValue("id"),
+		r.URL.Query().Get("path"), offset, parseLimit(r))
 	if err != nil {
 		s.writeSandboxError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, emptyIfNil(items))
+	writeJSON(w, http.StatusOK, map[string]any{"items": emptyIfNil(page.Items), "total": page.Total})
 }
 
 func (s *server) handleReadSandboxFile(w http.ResponseWriter, r *http.Request) {
@@ -349,6 +354,8 @@ func (s *server) handleSandboxRuntimeOptions(w http.ResponseWriter, r *http.Requ
 
 func (s *server) writeSandboxError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, protocol.ErrInvalidCursor):
+		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "分页游标无效")
 	case errors.Is(err, protocol.ErrSandboxNotFound):
 		writeError(w, r, http.StatusNotFound, "sandbox_not_found", "沙箱不存在")
 	case errors.Is(err, protocol.ErrExecutionNotFound):
