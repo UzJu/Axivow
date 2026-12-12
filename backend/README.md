@@ -10,6 +10,6 @@ Backend 治理通用 AI Agent 资产与运行时数据。首批客户端接入 C
 - `internal/`：身份、资产、策略、Assessment、Runtime、Gateway、审计、存储和配置等 Backend 私有领域实现。
 - `CLAUDE.md`：Backend 专属开发、安全和数据约定。
 
-浏览器使用 OpenAPI 定义的 REST/JSON API；Agent 使用版本化 Protobuf/gRPC 通道。数据库、身份授权、策略决定和敏感数据访问均由 Backend 最终校验。整体技术栈见 [Backend 与 Agent 技术栈](../docs/architecture/backend-stack.md)。
+浏览器使用 OpenAPI 定义的 REST/JSON API；Agent 使用版本化 Protobuf/gRPC 通道。数据库、身份授权、策略决定和敏感数据访问均由 Backend 最终校验。
 
 当前可运行的 HTTP 脚手架只提供 `GET /healthz` 和 `GET /api/v1/health`，响应标记为 `scaffold`；它没有连接数据库或启动 Agent gRPC。运行 Backend API 时通过 `--config configs/backend.yaml` 加载严格校验的 YAML 配置，禁止环境变量注入。Worker 入口用于验证独立生命周期，尚未执行任务。Compose 文件、镜像 Dockerfile、Migrator、Gateway 进程和沙箱 Runner 都未实现，不能按此 README 直接部署。
