@@ -457,7 +457,6 @@ bash scripts/restore-control-plane.sh --project axivow --file <dump> --yes
 ## 相关文档
 
 - [产品功能展示](axivow-product-guide.md)：逐页截图与功能说明
-- [产品规划](product-roadmap.md)：阶段目标和范围
 - [部署架构](../architecture/deployment.md)：拓扑、网络、TLS、备份与升级
 - [Docker 部署操作](../../deployments/docker/README.md)：一键部署、Agent 制品、Gateway
 - [Agent 人工验收](../operations/agent-manual-test.md)：三平台安装、升级、卸载验收
