@@ -93,4 +93,4 @@ Observe：pass/fail     Block 对照：allow 标记 / deny 标记
 未执行项与原因：
 ```
 
-全部入口跑完后，把结果汇总回 `docs/superpowers/reports/`，再决定是否提升能力等级。任何 `not_run` 都不算通过。
+全部入口跑完后，把结果汇总到团队验收记录中，再决定是否提升能力等级。任何 `not_run` 都不算通过。

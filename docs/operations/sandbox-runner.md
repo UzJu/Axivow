@@ -3,7 +3,7 @@
 - 状态：已实现队列与 Runner 接入；gVisor 专用 VM 验收待执行
 - 日期：2026-11-06
 - 相关代码：`backend/cmd/axivow-sandbox-runner`、`backend/internal/sandbox`、`backend/internal/jobs/sandbox_worker.go`
-- 相关架构：[部署架构](../architecture/deployment.md)、[首阶段实现细节](../architecture/phase-1-implementation-details.md)
+- 相关架构：[部署架构](../architecture/deployment.md)
 
 本文描述 Axivow Skill 沙箱 Runner 的构建、容量、健康检查、队列操作、故障恢复、证据保留与升级/停机流程。Runner 只运行在专用 Linux 节点；不得与 Backend、Worker 或一般业务容器共用 Docker Engine。
 
