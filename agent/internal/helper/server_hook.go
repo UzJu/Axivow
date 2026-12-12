@@ -3,6 +3,8 @@ package helper
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -29,10 +31,13 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 		return
 	}
 	// Kilo 双路径会把同一请求重投两次；带 request-id 的请求命中缓存时直接
-	// 返回上次的决策，绝不重复调用授权/研判。
+	// 返回上次的决策，绝不重复调用授权/研判。缓存键必须绑定载荷内容：
+	// request-id 由客户端生成，复用同一 id 发送不同 body 时不得沿用旧决策。
 	requestID := strings.TrimSpace(r.Header.Get("x-axivow-request-id"))
+	requestKey := ""
 	if requestID != "" {
-		if cached, ok := hookRequestCache.get(requestID); ok {
+		requestKey = hookRequestCacheKey(requestID, body)
+		if cached, ok := hookRequestCache.get(requestKey); ok {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(cached)
@@ -167,8 +172,8 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(decision)
-	if requestID != "" {
-		hookRequestCache.put(requestID, append([]byte(nil), decision...))
+	if requestKey != "" {
+		hookRequestCache.put(requestKey, append([]byte(nil), decision...))
 	}
 	if envelope.SessionID != "" && opts.SpoolPath != "" && opts.defersPIDResolution() {
 		resolveSessionPIDInBackground(opts.SpoolPath, envelope.SessionID, string(product), hookPID)
@@ -226,4 +231,11 @@ func policyStatusGap(policy runtime.PolicyBundle) string {
 	default:
 		return ""
 	}
+}
+
+// hookRequestCacheKey binds a client request id to the exact payload bytes so a
+// replayed id with different content never reuses an older decision.
+func hookRequestCacheKey(requestID string, body []byte) string {
+	sum := sha256.Sum256(body)
+	return requestID + ":" + hex.EncodeToString(sum[:])
 }

@@ -41,7 +41,15 @@ func discoverMCP(opts Options) ([]inventory.Asset, bool) {
 	complete := true
 	var assets []inventory.Asset
 	for _, s := range sources {
-		got, ok := parseMCP(s.path, s.scope)
+		var got []inventory.Asset
+		var ok bool
+		if s.path == claudecode.ConfigJSONPath(opts.Home) {
+			// ~/.claude.json holds both user-scope servers (top-level
+			// mcpServers) and local-scope servers under projects[*].
+			got, ok = parseClaudeConfig(s.path, s.scope)
+		} else {
+			got, ok = parseMCP(s.path, s.scope)
+		}
 		if s.source != "" {
 			for i := range got {
 				if got[i].Metadata == nil {
@@ -76,10 +84,85 @@ func parseMCP(path, scope string) ([]inventory.Asset, bool) {
 			brokenMCPAsset(path, scope, inventory.PermissionUnsupported, "MCP 配置解析失败，可能不是合法 JSON"),
 		}, false
 	}
+	return mcpAssets(path, scope, root.MCPServers, hashBytes(data))
+}
+
+// Claude Code 把 `claude mcp add` 默认创建的 local scope 写在
+// ~/.claude.json 的 projects["<绝对路径>"].mcpServers 下；只读顶层
+// mcpServers 会漏掉这类 server。以下上限避免一个记录了很多项目的大文件
+// 主导整轮资产发现。
+const (
+	maxLocalMCPProjects = 200
+	maxLocalMCPServers  = 1000
+)
+
+// parseClaudeConfig 只读取一次 ~/.claude.json，同时产出 user scope（顶层
+// mcpServers）和 local scope（projects[*].mcpServers）的 server 资产。
+func parseClaudeConfig(path, userScope string) ([]inventory.Asset, bool) {
+	data, err := fsread.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, true
+		}
+		return []inventory.Asset{
+			brokenMCPAsset(path, userScope, inventory.PermissionDenied, "读取 MCP 配置失败："+err.Error()),
+		}, false
+	}
+	var root struct {
+		MCPServers map[string]json.RawMessage `json:"mcpServers"`
+		Projects   map[string]struct {
+			MCPServers map[string]json.RawMessage `json:"mcpServers"`
+		} `json:"projects"`
+	}
+	if err := json.Unmarshal(data, &root); err != nil {
+		return []inventory.Asset{
+			brokenMCPAsset(path, userScope, inventory.PermissionUnsupported, "MCP 配置解析失败，可能不是合法 JSON"),
+		}, false
+	}
 	sourceHash := hashBytes(data)
+	assets, complete := mcpAssets(path, userScope, root.MCPServers, sourceHash)
+
+	projects := make([]string, 0, len(root.Projects))
+	for project, entry := range root.Projects {
+		if len(entry.MCPServers) > 0 {
+			projects = append(projects, project)
+		}
+	}
+	sort.Strings(projects)
+	if len(projects) > maxLocalMCPProjects {
+		projects = projects[:maxLocalMCPProjects]
+		complete = false
+	}
+	total := 0
+	for _, project := range projects {
+		servers := root.Projects[project].MCPServers
+		if total+len(servers) > maxLocalMCPServers {
+			complete = false
+			break
+		}
+		total += len(servers)
+		local, ok := mcpAssets(path, scopedScope("local-mcp", project), servers, sourceHash)
+		if !ok {
+			complete = false
+		}
+		for i := range local {
+			if local[i].Metadata == nil {
+				local[i].Metadata = make(map[string]any)
+			}
+			// 原始 key：连接探测按同一 key 回查 projects 定义。
+			local[i].Metadata["project_root"] = project
+		}
+		assets = append(assets, local...)
+	}
+	return assets, complete
+}
+
+// mcpAssets 把一份 server 名称→定义映射转换为 MCP server 资产。单个 server
+// 定义损坏只降级该资产并把 complete 置 false，不丢弃其他 server。
+func mcpAssets(path, scope string, servers map[string]json.RawMessage, sourceHash string) ([]inventory.Asset, bool) {
 	complete := true
-	names := make([]string, 0, len(root.MCPServers))
-	for name := range root.MCPServers {
+	names := make([]string, 0, len(servers))
+	for name := range servers {
 		names = append(names, name)
 	}
 	sort.Strings(names)
@@ -93,7 +176,7 @@ func parseMCP(path, scope string) ([]inventory.Asset, bool) {
 			Env     map[string]string `json:"env"`
 			Headers map[string]string `json:"headers"`
 		}
-		if json.Unmarshal(root.MCPServers[name], &server) != nil {
+		if json.Unmarshal(servers[name], &server) != nil {
 			a := newAsset(inventory.AssetMCPServer, scope, MCPServerSourceKey(name))
 			a.AssetID = assetID(inventory.AssetMCPServer, scope+":"+MCPServerSourceKey(name))
 			a.SourcePath = path

@@ -110,14 +110,15 @@ func buildFindings(items []parsedFinding, facts []Fact, coverage Coverage, plan 
 				stats.Dropped++
 				continue
 			}
-			matched, crossChunk := matchEventQuote(event, candidate.Quote)
+			matched, crossReason := matchEventQuote(event, candidate.Quote)
 			if !matched {
 				stats.Dropped++
-				if crossChunk {
-					// A quote stitched together from two chunks of the same long
-					// field is never a verbatim observation; keep the reason so the
-					// degradation is observable, not just a silent drop.
-					stats.Downgraded = appendUniqueString(stats.Downgraded, "cross_chunk_quote")
+				if crossReason != "" {
+					// A quote stitched from two chunks of one long field or from
+					// two separate facts of one event is never a verbatim
+					// observation; keep the reason so the degradation is
+					// observable, not just a silent drop.
+					stats.Downgraded = appendUniqueString(stats.Downgraded, crossReason)
 				}
 				continue
 			}
@@ -221,11 +222,11 @@ func buildFindings(items []parsedFinding, facts []Fact, coverage Coverage, plan 
 	return findings, stats
 }
 
-// eventTextSet is the evidence view of one raw event. Non-chunked events keep
-// the historical concatenation semantics so existing sessions validate exactly
-// as before. A chunked event validates a quote against one fact/chunk text at a
-// time: text stitched across two chunks was never observed as one contiguous
-// string and must not be treated as evidence.
+// eventTextSet is the evidence view of one raw event. A quote must match the
+// text of a single fact: text stitched across two chunks of one long field or
+// across two separate facts of the same event was never observed as one
+// contiguous string. The joined form is kept only to classify that failure so
+// the degradation is visible.
 type eventTextSet struct {
 	texts      []string
 	joined     string
@@ -267,21 +268,25 @@ func eventTexts(facts []Fact) map[string]eventTextSet {
 	return events
 }
 
-// matchEventQuote reports whether quote appears in the event's visible text and,
-// when it does not, whether it can only be assembled across chunk boundaries.
-func matchEventQuote(set eventTextSet, quote string) (matched, crossChunk bool) {
-	if !set.chunked {
-		return strings.Contains(set.joined, quote), false
-	}
+// matchEventQuote reports whether quote appears verbatim in one fact's text.
+// crossReason names why a non-matching quote could only be assembled (across
+// chunk boundaries or across separate facts), so the caller can record it.
+func matchEventQuote(set eventTextSet, quote string) (matched bool, crossReason string) {
 	for _, text := range set.texts {
 		if strings.Contains(text, quote) {
-			return true, false
+			return true, ""
 		}
 	}
-	if len(set.chunkTexts) > 1 && strings.Contains(strings.Join(set.chunkTexts, ""), quote) {
-		return false, true
+	if set.chunked {
+		if len(set.chunkTexts) > 1 && strings.Contains(strings.Join(set.chunkTexts, ""), quote) {
+			return false, "cross_chunk_quote"
+		}
+		return false, ""
 	}
-	return false, false
+	if len(set.texts) > 1 && strings.Contains(set.joined, quote) {
+		return false, "cross_fact_quote"
+	}
+	return false, ""
 }
 
 // FamilyLabel is the backend-owned Chinese fallback label. The frontend never

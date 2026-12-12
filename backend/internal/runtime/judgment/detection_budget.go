@@ -111,6 +111,14 @@ func (r *Runner) fullPassPriorState(ctx context.Context, job Job) *detection.Sem
 	return &prior
 }
 
+// incrementalOverlapWindow rewinds the incremental read cursor. Events can be
+// ingested out of observed_at order (a delayed flush, a replayed spool), and a
+// pure (observed_at, sequence, id) cursor would skip such an event forever.
+// Re-reading a bounded overlap re-admits late events; findings merge
+// idempotently, and the persisted cursor still only moves forward. The overlap
+// is a safety window, not a full pass.
+const incrementalOverlapWindow = 2 * time.Minute
+
 // incrementalContext returns prior state and delta events when a delta pass is
 // safe. A nil prior means the caller must run the full window pass.
 func (r *Runner) incrementalContext(ctx context.Context, job Job, plan detection.Plan) (*detection.SemanticState, []runtime.StoredEvent) {
@@ -129,10 +137,23 @@ func (r *Runner) incrementalContext(ctx context.Context, job Job, plan detection
 	if !ok {
 		return nil, nil
 	}
+	// Read from a rewound cursor so an event that arrived late with an earlier
+	// observed_at still enters a bounded number of incremental passes. The
+	// sequence floor of -1 keeps events at the rewound instant inclusive.
+	readObservedAt := prior.LastJudgedObservedAt
+	readSequence := prior.LastJudgedSequence
+	if !readObservedAt.IsZero() {
+		readObservedAt = readObservedAt.Add(-incrementalOverlapWindow)
+		readSequence = -1
+	}
 	delta, err := eventReader.SessionEventsAfterCursor(
 		ctx, job.OrganizationID, job.SessionID,
-		prior.LastJudgedObservedAt, prior.LastJudgedSequence, prior.LastJudgedEventID, 200)
-	if err != nil || len(delta) == 0 || !containsEventID(delta, job.EventID) {
+		readObservedAt, readSequence, "", 200)
+	if err != nil || len(delta) == 0 {
+		return nil, nil
+	}
+	delta = dedupeStoredEvents(delta)
+	if !containsEventID(delta, job.EventID) {
 		return nil, nil
 	}
 	if anchor, ok := r.Store.(sessionCursorAnchorReader); ok && prior.LastJudgedEventID != "" {
@@ -147,6 +168,25 @@ func (r *Runner) incrementalContext(ctx context.Context, job Job, plan detection
 		return nil, nil
 	}
 	return &prior, delta
+}
+
+// dedupeStoredEvents keeps the first occurrence of each storage event id so an
+// overlapping read can never present the same event twice in one delta.
+func dedupeStoredEvents(events []runtime.StoredEvent) []runtime.StoredEvent {
+	seen := make(map[string]struct{}, len(events))
+	out := events[:0]
+	for _, event := range events {
+		key := event.StorageID
+		if key == "" {
+			key = event.EventID
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, event)
+	}
+	return out
 }
 
 func fullPassTrigger(trigger string) bool {

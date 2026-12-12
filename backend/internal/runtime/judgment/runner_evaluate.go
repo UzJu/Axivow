@@ -2,6 +2,8 @@ package judgment
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -100,11 +102,12 @@ func (r *Runner) evaluateBundle(ctx context.Context, judgment Judgment, bundle C
 	parsed, err := ParseOutput(result.Text, bundle)
 	if err != nil {
 		if r.Logger != nil {
-			prefix := result.Text
-			if len(prefix) > 300 {
-				prefix = prefix[:300]
-			}
-			r.Logger.Warn("研判模型输出不可解析", "error", err, "length", len(result.Text), "prefix", prefix)
+			// Never log model output text: it can quote prompts, tool results or
+			// credentials. Length and a digest are enough to correlate a repeat
+			// with the upstream response.
+			sum := sha256.Sum256([]byte(result.Text))
+			r.Logger.Warn("研判模型输出不可解析", "error", err, "length", len(result.Text),
+				"sha256_prefix", hex.EncodeToString(sum[:8]))
 		}
 		return failJudgment(judgment, "invalid_model_output")
 	}

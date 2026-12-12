@@ -195,6 +195,18 @@ LIMIT 1`, j.OrganizationID, j.EventID, j.RuleID, j.ModelProfile, j.PromptVersion
 		}
 		id = existing.ID
 		err = nil
+		// The judgment identity already exists (for example a second trigger
+		// kind judged the same event). Derived projections must follow the
+		// persisted conclusion, not this run's possibly different one: an
+		// existing alert id also means the detection row was already
+		// aggregated, so upsertAIAlert must not increment it again.
+		j.Verdict = existing.Verdict
+		j.RiskScore = existing.RiskScore
+		j.Status = existing.Status
+		j.Shadow = existing.Shadow
+		j.Categories = existing.Categories
+		j.Evidence = existing.Evidence
+		j.AlertID = existing.AlertID
 	}
 	if err != nil {
 		return err

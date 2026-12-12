@@ -368,27 +368,28 @@ func (c *Cursor) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Po
 // failing silently.
 func (c *Cursor) HookAllowed(in HookGateInput) (bool, string) {
 	settings := c.Settings()
-	reason := ""
+	code, reason := "", ""
 	switch {
 	case !settings.Enabled:
-		reason = "integrations.cursor.enabled=false"
+		code, reason = "cursor_integration_disabled", "integrations.cursor.enabled=false"
 	default:
 		state, err := cursor.ReadIntegrationState(settings.StatePath)
 		switch {
 		case err != nil:
-			reason = "无法读取 Cursor 安装状态：" + err.Error()
+			code, reason = "cursor_state_unreadable", "无法读取 Cursor 安装状态："+err.Error()
 		case state == nil:
-			reason = "Cursor 集成未安装或状态缺失"
+			code, reason = "cursor_not_installed", "Cursor 集成未安装或状态缺失"
 		case !state.Enabled:
-			reason = "Cursor 集成为禁用状态"
+			code, reason = "cursor_disabled", "Cursor 集成为禁用状态"
 		case !cursor.VersionAtLeast(state.ProductVersion, cursor.MinHooksVersion):
+			code = "cursor_version_unsupported"
 			reason = fmt.Sprintf("Cursor 安装状态版本 %q 低于 %s", state.ProductVersion, cursor.MinHooksVersion)
 		}
 	}
-	if reason == "" {
+	if code == "" {
 		return true, ""
 	}
-	cursor.RecordGateCoverageGap(in.SpoolPath, in.EventName, reason, in.InstanceID)
+	cursor.RecordGateCoverageGap(in.SpoolPath, in.EventName, code, reason, in.InstanceID)
 	return false, reason
 }
 

@@ -286,9 +286,26 @@ func runHookCommand(args []string) int {
 		return hookFailure(os.Stderr, *agentID, failClosed, &integration.FailClosedError{Reason: "读取 Hook 输入失败"})
 	}
 	if len(data) > maxHookInput {
+		productID := agentAdapter.Descriptor().ID
+		oversizeEvent := hookEventName(*eventNamePtr, data)
+		// Claude Code 的非同步（观察）事件不能整条丢弃：读完整载荷、截断超大
+		// 字符串叶子后仍走观察路径，并记录覆盖缺口说明内容不完整。同步控制点
+		// 维持 1 MiB + fail_closed 矩阵。
+		if productID == productClaudeCode && observeOnlyEvent(string(productID), oversizeEvent) {
+			if full, ok := readObservationRemainder(os.Stdin, data, maxObserveHookInput); ok {
+				if truncated, ok := truncateOversizeObservation(full); ok {
+					helper.RecordGapAudit(helper.Options{SpoolPath: spoolPath},
+						productID, oversizeEvent, hookSessionID(full), instanceID,
+						"hook_input_oversize_truncated",
+						"hook stdin 超过 1 MiB，观察事件已截断超大字符串后上报，内容覆盖不完整")
+					budget := hookBudget(cfg, productID, policy)
+					return runObserveEvent(agentAdapter, truncated, spoolPath, instanceID, *noHelper, policy, budget.ObserveMS)
+				}
+			}
+		}
 		// Hermes 会把整个载荷写入 stdin；继续读完剩余字节，避免写入端 BrokenPipe。
 		_, _ = io.Copy(io.Discard, os.Stdin)
-		out, code := oversizeDecision(agentAdapter.Descriptor().ID, *eventNamePtr, failClosedFor(cfg, agentAdapter.Descriptor().ID),
+		out, code := oversizeDecision(agentAdapter.Descriptor().ID, oversizeEvent, failClosedFor(cfg, agentAdapter.Descriptor().ID),
 			policy, offline, spoolPath, instanceID, oversizeSessionID(data), int64(len(data)))
 		_, _ = os.Stdout.Write(out)
 		return code
@@ -354,6 +371,17 @@ func runHookCommand(args []string) int {
 		return 1
 	}
 	if err := handler.HandleHook(bytes.NewReader(data), os.Stdout, policy, spoolPath, instanceID); err != nil {
+		// Claude Code 把非零退出码视为非阻断；已验证同步控制点在 block +
+		// fail_closed 下解析失败时必须输出产品原生 deny 并以 exit 0 返回，
+		// 否则策略意图会静默降级为放行。
+		if deny := failClosedParseDeny(agentAdapter.Descriptor().ID, eventName,
+			failClosedFor(cfg, agentAdapter.Descriptor().ID), policy); len(deny) > 0 {
+			helper.RecordGapAudit(helper.Options{SpoolPath: spoolPath},
+				agentAdapter.Descriptor().ID, eventName, hookSessionID(data), instanceID,
+				"hook_input_parse_failed", "Hook 输入无法解析，按 fail_closed 拒绝")
+			_, _ = os.Stdout.Write(deny)
+			return 0
+		}
 		return hookFailure(os.Stderr, *agentID, failClosed, err)
 	}
 	return 0

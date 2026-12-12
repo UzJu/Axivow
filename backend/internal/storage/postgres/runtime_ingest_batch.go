@@ -44,27 +44,27 @@ func insertRuntimeEventsBatch(ctx context.Context, tx pgx.Tx, orgID string, even
 			end = len(events)
 		}
 		chunk := events[start:end]
-		args := make([]any, 0, len(chunk)*21)
+		args := make([]any, 0, len(chunk)*22)
 		values := make([]string, 0, len(chunk))
 		for i, e := range chunk {
-			base := i*21 + 1
+			base := i*22 + 1
 			values = append(values, fmt.Sprintf(
-				"($%d,$%d,$%d,NULL,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d)",
+				"($%d,$%d,$%d,NULL,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d)",
 				base, base+1, base+2, base+3, base+4, base+5, base+6, base+7,
 				base+8, base+9, base+10, base+11, base+12, base+13, base+14,
-				base+15, base+16, base+17, base+18, base+19, base+20))
+				base+15, base+16, base+17, base+18, base+19, base+20, base+21))
 			args = append(args, orgID, e.InstallationID, e.EndpointID, e.EventID, e.Sequence,
 				e.AgentProduct, e.ProductVersion, e.AdapterVersion, e.Surface, e.NativeEventName,
 				e.NativeSchemaVersion, e.NativeAgentID, e.NativeToolID, e.SessionRunID,
 				e.FieldCoverage, e.NormalizedJSON, e.NativePayload, clampObservedAt(e.ObservedAt, now),
-				nullableID(e.AssetID), nullableID(e.AssetVersionID), e.AssetLinkSource)
+				nullableID(e.AssetID), nullableID(e.AssetVersionID), e.AssetLinkSource, e.OSUserID)
 		}
 		query := `INSERT INTO runtime_events
   (organization_id, installation_id, endpoint_id, session_id, event_id, sequence,
    agent_product, product_version, adapter_version, surface, native_event_name,
    native_schema_version, native_agent_id, native_tool_id, session_run_id,
    field_coverage, normalized_fields, native_payload_json, observed_at,
-   asset_id, asset_version_id, asset_link_source)
+   asset_id, asset_version_id, asset_link_source, os_user_id)
 VALUES ` + strings.Join(values, ",") + `
 ON CONFLICT (installation_id, event_id) DO NOTHING
 RETURNING installation_id, event_id`

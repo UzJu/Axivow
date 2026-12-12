@@ -131,8 +131,12 @@ func ParseOutput(raw string, bundle ContextBundle) (Judgment, error) {
 		evidence = append(evidence, item)
 	}
 	verdict := output.Verdict
-	if verdict == VerdictMalicious && len(evidence) == 0 {
+	if (verdict == VerdictMalicious || verdict == VerdictSuspicious) && len(evidence) == 0 {
+		// The detection path downgrades any non-benign verdict without exact
+		// evidence to undetermined. The legacy/memory path must not publish a
+		// zero-evidence suspicious alert that the detection path would suppress.
 		verdict = VerdictUndetermined
+		missing = appendUnique(missing, "evidence_missing")
 	}
 	if len(output.Evidence) > 0 && len(evidence) == 0 {
 		verdict = VerdictUndetermined

@@ -171,9 +171,14 @@ func normalizeLoadedPolicy(p Policy) Policy {
 	}
 
 	if policyExpired(p, time.Now()) {
+		// 过期只降级执行模式/状态；敏感规则与 scope 属于采集口径，不能因
+		// 过期静默丢失，否则 DLP 会在策略过期的瞬间退回“无规则”语义。
 		return Policy{
 			Version:           p.Version,
 			Mode:              ModeObserve,
+			Products:          append([]string(nil), p.Products...),
+			Detectors:         append([]DetectorSpec(nil), p.Detectors...),
+			CaptureOriginal:   p.CaptureOriginal,
 			ExpiresAtUnixNano: p.ExpiresAtUnixNano,
 			FailureMode:       p.FailureMode,
 			Status:            PolicyStatusExpiredFailOpen,

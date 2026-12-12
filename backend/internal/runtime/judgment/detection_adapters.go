@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
+	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
 )
 
@@ -149,6 +150,17 @@ func (s experimentFindingStore) SessionDetectionState(ctx context.Context, orgID
 		return detection.SemanticState{}, detection.ErrStateNotFound
 	}
 	return reader.SessionDetectionState(ctx, orgID, sessionID)
+}
+
+// SessionCoverageGaps forwards the optional related-gap read through the
+// experiment wrapper; embedding detection.Store alone would hide it from the
+// engine's type assertion.
+func (s experimentFindingStore) SessionCoverageGaps(ctx context.Context, orgID, sessionID string, until time.Time) ([]runtime.StoredEvent, error) {
+	reader, ok := s.Store.(detection.RelatedCoverageGapReader)
+	if !ok {
+		return nil, nil
+	}
+	return reader.SessionCoverageGaps(ctx, orgID, sessionID, until)
 }
 
 // RecordDetectionPass keeps the optional pass recorder reachable through the

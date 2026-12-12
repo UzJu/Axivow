@@ -17,7 +17,7 @@ import (
 const spoolGapWindow = 5 * time.Minute
 
 // reportSpoolGap 对同一路径限频记录日志并上报一次覆盖缺口，然后跳过该文件。
-func (a *App) reportSpoolGap(client *transport.Client, seen map[string]time.Time, path, reason string, cause error) {
+func (a *App) reportSpoolGap(client *transport.Client, seen map[string]time.Time, path, reason string, attributeOwner bool, cause error) {
 	now := time.Now()
 	if last, ok := seen[path]; ok && now.Sub(last) < spoolGapWindow {
 		return
@@ -25,7 +25,7 @@ func (a *App) reportSpoolGap(client *transport.Client, seen map[string]time.Time
 	seen[path] = now
 	a.logger.Warn("事件缓冲被拒绝或不可回收，已跳过并上报覆盖缺口",
 		"path", path, "reason", reason, "error", cause)
-	if ev := spoolGapEvent(path, reason); ev != nil {
+	if ev := spoolGapEvent(path, reason, attributeOwner); ev != nil {
 		if err := client.Enqueue(ev); err != nil {
 			a.logger.Warn("覆盖缺口入队失败", "reason", reason, "error", err)
 		}
@@ -33,7 +33,7 @@ func (a *App) reportSpoolGap(client *transport.Client, seen map[string]time.Time
 }
 
 // spoolGapEvent 构造读取拒绝/回收阻塞的覆盖缺口事件（只带路径哈希）。
-func spoolGapEvent(path, reason string) *agentv1.RuntimeEvent {
+func spoolGapEvent(path, reason string, attributeOwner bool) *agentv1.RuntimeEvent {
 	normalized, err := structpb.NewStruct(map[string]any{
 		"reason":    reason,
 		"path_hash": platform.HashPath(path),
@@ -41,18 +41,25 @@ func spoolGapEvent(path, reason string) *agentv1.RuntimeEvent {
 	if err != nil {
 		return nil
 	}
-	return &agentv1.RuntimeEvent{
+	event := &agentv1.RuntimeEvent{
 		EventId:            newCoverageEventID(),
 		Surface:            "cli",
 		NativeEventName:    "AxivowCoverageGap",
 		NormalizedFields:   normalized,
 		ObservedAtUnixNano: time.Now().UTC().UnixNano(),
 	}
+	// 用户 spool 的缺口归属到该用户；读不到属主时保持空值，按机器级处理。
+	if attributeOwner {
+		if owner, ok := pathOwnerOSUserID(path); ok {
+			event.OsUserId = owner
+		}
+	}
+	return event
 }
 
 // eventReadGapEvent 上报一次读取阶段未产出记录的数据：窗口跳过、超长行、
 // 坏 JSON 行和过期残行都必须可见，不能静默丢弃。
-func eventReadGapEvent(path string, stats agentruntime.EventReadStats) *agentv1.RuntimeEvent {
+func eventReadGapEvent(path string, stats agentruntime.EventReadStats, attributeOwner bool) *agentv1.RuntimeEvent {
 	if stats.Empty() {
 		return nil
 	}
@@ -70,13 +77,19 @@ func eventReadGapEvent(path string, stats agentruntime.EventReadStats) *agentv1.
 	if err != nil {
 		return nil
 	}
-	return &agentv1.RuntimeEvent{
+	event := &agentv1.RuntimeEvent{
 		EventId:            newCoverageEventID(),
 		Surface:            "cli",
 		NativeEventName:    "AxivowCoverageGap",
 		NormalizedFields:   normalized,
 		ObservedAtUnixNano: time.Now().UTC().UnixNano(),
 	}
+	if attributeOwner {
+		if owner, ok := pathOwnerOSUserID(path); ok {
+			event.OsUserId = owner
+		}
+	}
+	return event
 }
 
 // eventReadGapReason 取首个非零类别，保证 reason 与计数一致。
