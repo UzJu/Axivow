@@ -207,8 +207,6 @@ export default {
   'pages.runtime.alerts.effect.unrecognized': '{status}（未识别）',
 
   'pages.runtime.alerts.empty.error': '告警加载失败。',
-  'pages.runtime.alerts.empty.filtered':
-    '本页没有符合快捷筛选的告警；可翻页、扩大时间范围或清除筛选。',
   'pages.runtime.alerts.empty.loading': '正在加载告警…',
   'pages.runtime.alerts.empty.none': '没有符合条件的告警。',
 
@@ -384,7 +382,7 @@ export default {
     '尚未读取工具返回；无法确认后续风险动作是否执行，也不能把未回执当作未执行。',
 
   'pages.runtime.alerts.filterHint':
-    'Agent 与时间范围仅筛选本页；终端、处置状态、原始等级与关键词由服务端查询。',
+    '终端、Agent、命中时间、快捷筛选、处置状态、原始等级与关键词均由服务端查询。',
 
   'pages.runtime.alerts.findingsView.activeFilters': '{count} 个筛选条件',
   'pages.runtime.alerts.findingsView.allCoverage': '全部覆盖',
@@ -675,9 +673,7 @@ export default {
   'pages.runtime.alerts.page.tabFindings': '检测结论',
   'pages.runtime.alerts.page.title': '运行时告警',
 
-  'pages.runtime.alerts.pageRange': '本页显示 {visible} / {total} 条',
-
-  'pages.runtime.alerts.pageRangeFiltered': ' · 含本页快捷筛选',
+  'pages.runtime.alerts.pageRange': '本页显示 {visible} 条 · 共 {total} 条',
 
   'pages.runtime.alerts.policy.denied.action': '已阻断',
   'pages.runtime.alerts.policy.denied.mode': '拦截模式',
@@ -749,13 +745,13 @@ export default {
 
   'pages.runtime.alerts.retry': '重试',
 
-  'pages.runtime.alerts.search.agent': 'Agent（本页）',
+  'pages.runtime.alerts.search.agent': 'Agent',
   'pages.runtime.alerts.search.allAgents': '全部 Agent',
   'pages.runtime.alerts.search.allEndpoints': '全部终端',
   'pages.runtime.alerts.search.allSeverities': '全部原始等级',
   'pages.runtime.alerts.search.allTriageStatuses': '全部处置状态',
   'pages.runtime.alerts.search.endpoint': '终端',
-  'pages.runtime.alerts.search.hitTime': '命中时间（本页）',
+  'pages.runtime.alerts.search.hitTime': '命中时间',
   'pages.runtime.alerts.search.keyword': '关键词',
   'pages.runtime.alerts.search.keywordPlaceholder': '搜索告警标题或 ID',
   'pages.runtime.alerts.search.rawSeverity': '原始等级',
@@ -1415,6 +1411,7 @@ export default {
   'pages.runtime.sessionDetail.memory.unavailableStatus': '不可用',
   'pages.runtime.sessionDetail.memory.versionHistoryTitle':
     '摘要版本历史（{count}）',
+  'pages.runtime.sessionDetail.memory.loadEarlierVersions': '加载更早版本',
   'pages.runtime.sessionDetail.memory.versionsLoadFailed':
     '读取摘要版本历史失败',
   'pages.runtime.sessionDetail.memory.viewEvent': '查看事件',

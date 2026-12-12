@@ -24,16 +24,16 @@ type API interface {
 	Assessment(context.Context, protocol.AssessmentTask) (sandbox.Observation, error)
 	Workers(context.Context) ([]protocol.WorkerStatus, error)
 	RegisterWorker(context.Context, protocol.WorkerStatus) error
-	Executions(context.Context, string, string, int) ([]protocol.Execution, error)
-	Events(context.Context, string, string, int) ([]protocol.LifecycleEvent, error)
+	Executions(context.Context, string, string, string, int) (protocol.Page[protocol.Execution], error)
+	Events(context.Context, string, string, string, int) (protocol.Page[protocol.LifecycleEvent], error)
 	Logs(context.Context, string, string, string) (protocol.Execution, error)
 	Exec(context.Context, string, string, protocol.ExecRequest) (protocol.ExecResult, error)
 	Stop(context.Context, string, string, string) error
 	Start(context.Context, string, string, string) (protocol.Sandbox, error)
-	Files(context.Context, string, string, string) ([]protocol.FileEntry, error)
+	Files(context.Context, string, string, string, int, int) (protocol.FilePage, error)
 	ReadFile(context.Context, string, string, string) (protocol.FileContent, error)
 	WriteFile(context.Context, string, string, string, []byte) (protocol.FileContent, error)
-	NetworkEvents(context.Context, string, string, int) ([]protocol.NetworkEvent, error)
+	NetworkEvents(context.Context, string, string, string, int) (protocol.Page[protocol.NetworkEvent], error)
 	CreateEgressPolicy(context.Context, string, string, []protocol.EgressRule) (protocol.EgressPolicy, error)
 	UpdateEgressPolicy(context.Context, string, string, string, []protocol.EgressRule) (protocol.EgressPolicy, error)
 	DeleteEgressPolicy(context.Context, string, string) error
@@ -138,165 +138,7 @@ func NewHandler(api API, logger *slog.Logger) http.Handler {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/exec", func(w http.ResponseWriter, r *http.Request) {
-		org, err := requiredOrg(r)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		var req protocol.ExecRequest
-		if err := decodeManagerJSON(w, r, 1<<20, &req); err != nil {
-			http.Error(w, "invalid request", http.StatusBadRequest)
-			return
-		}
-		result, err := api.Exec(r.Context(), org, r.PathValue("id"), req)
-		if err != nil {
-			writeManagerError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, result)
-	})
-	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/stop", func(w http.ResponseWriter, r *http.Request) {
-		org, err := requiredOrg(r)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		if err := api.Stop(r.Context(), org, r.PathValue("id"), r.Header.Get("X-Axivow-Actor")); err != nil {
-			writeManagerError(w, err)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	})
-	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/start", func(w http.ResponseWriter, r *http.Request) {
-		org, err := requiredOrg(r)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		sb, err := api.Start(r.Context(), org, r.PathValue("id"), r.Header.Get("X-Axivow-Actor"))
-		if err != nil {
-			writeManagerError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, sb)
-	})
-	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/files", func(w http.ResponseWriter, r *http.Request) {
-		org, err := requiredOrg(r)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		files, err := api.Files(r.Context(), org, r.PathValue("id"), r.URL.Query().Get("path"))
-		if err != nil {
-			writeManagerError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, files)
-	})
-	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/files/content", func(w http.ResponseWriter, r *http.Request) {
-		org, err := requiredOrg(r)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		content, err := api.ReadFile(r.Context(), org, r.PathValue("id"), r.URL.Query().Get("path"))
-		if err != nil {
-			writeManagerError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, content)
-	})
-	mux.HandleFunc("PUT /internal/v1/sandboxes/{id}/files/content", func(w http.ResponseWriter, r *http.Request) {
-		org, err := requiredOrg(r)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		var body struct {
-			Path    string `json:"path"`
-			Content []byte `json:"content"`
-		}
-		if err := decodeManagerJSON(w, r, 8<<20, &body); err != nil {
-			http.Error(w, "invalid request", http.StatusBadRequest)
-			return
-		}
-		content, err := api.WriteFile(r.Context(), org, r.PathValue("id"), body.Path, body.Content)
-		if err != nil {
-			writeManagerError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, content)
-	})
-	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/executions", func(w http.ResponseWriter, r *http.Request) {
-		org, err := requiredOrg(r)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		items, err := api.Executions(r.Context(), org, r.PathValue("id"), queryLimit(r))
-		if err != nil {
-			writeManagerError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, items)
-	})
-	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/events", func(w http.ResponseWriter, r *http.Request) {
-		org, err := requiredOrg(r)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		items, err := api.Events(r.Context(), org, r.PathValue("id"), queryLimit(r))
-		if err != nil {
-			writeManagerError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, items)
-	})
-	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
-		org, err := requiredOrg(r)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		execID := r.URL.Query().Get("execution_id")
-		if execID == "" {
-			http.Error(w, "execution_id required", http.StatusBadRequest)
-			return
-		}
-		item, err := api.Logs(r.Context(), org, r.PathValue("id"), execID)
-		if err != nil {
-			writeManagerError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, item)
-	})
-	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/network-events", func(w http.ResponseWriter, r *http.Request) {
-		org, err := requiredOrg(r)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		items, err := api.NetworkEvents(r.Context(), org, r.PathValue("id"), queryLimit(r))
-		if err != nil {
-			writeManagerError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, items)
-	})
-	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/network-events", func(w http.ResponseWriter, r *http.Request) {
-		var ev protocol.NetworkEvent
-		if err := decodeManagerJSON(w, r, 1<<20, &ev); err != nil {
-			http.Error(w, "invalid event", http.StatusBadRequest)
-			return
-		}
-		if err := api.RecordNetworkEventBySandbox(r.Context(), r.PathValue("id"), ev); err != nil {
-			writeManagerError(w, err)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	})
+	registerSandboxSubresourceRoutes(mux, api)
 	mux.HandleFunc("POST /internal/v1/assessment-tasks", func(w http.ResponseWriter, r *http.Request) {
 		var task protocol.AssessmentTask
 		if err := decodeManagerJSON(w, r, 72<<20, &task); err != nil {
@@ -456,6 +298,14 @@ func queryLimit(r *http.Request) int {
 	return limit
 }
 
+func queryOffset(r *http.Request) int {
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	if offset < 0 {
+		return 0
+	}
+	return offset
+}
+
 func decodeManagerJSON(w http.ResponseWriter, r *http.Request, limit int64, dst any) error {
 	defer r.Body.Close()
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
@@ -471,6 +321,8 @@ func decodeManagerJSON(w http.ResponseWriter, r *http.Request, limit int64, dst 
 
 func writeManagerError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, protocol.ErrInvalidCursor):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_cursor"})
 	case errors.Is(err, ErrNoWorker), errors.Is(err, ErrNoCapacity), errors.Is(err, ErrWorkerUnavailable):
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 	case errors.Is(err, ErrAssessmentConflict):

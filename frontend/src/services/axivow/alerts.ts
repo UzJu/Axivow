@@ -141,11 +141,31 @@ export type RuntimeAlertQuery = {
   severity?: string;
   endpoint_id?: string;
   session_id?: string;
-  /** 关键词搜索；后端尚未支持时会被忽略，不改变列表语义。 */
+  /** 端点上报的 Agent 产品标识，按告警 scope.agent_product 精确匹配。 */
+  agent_product?: string;
+  /** 端点实例标识，按告警 scope.agent_instance_id 精确匹配。 */
+  agent_instance_id?: string;
+  /** 服务端快捷筛选；可多选，全部满足才算命中。 */
+  quick?: RuntimeAlertQuickFilter[];
+  /** 命中时间下界（包含 last_seen），RFC3339。 */
+  from?: string;
+  /** 命中时间上界（包含 last_seen），RFC3339。 */
+  to?: string;
+  /** 关键词搜索；后端在标识、检测名、理由与 scope 字段中做子串匹配。 */
   q?: string;
   limit?: number;
   offset?: number;
 };
+
+/** 与后端 AlertQuickFilter 保持一致。 */
+export const RUNTIME_ALERT_QUICK_FILTERS = [
+  'open',
+  'malicious',
+  'execution_pending',
+] as const;
+
+export type RuntimeAlertQuickFilter =
+  (typeof RUNTIME_ALERT_QUICK_FILTERS)[number];
 
 export type RuntimeAlertTriage = {
   status: RuntimeAlertStatus;
@@ -160,11 +180,16 @@ function buildQuery(params?: RuntimeAlertQuery) {
     'severity',
     'endpoint_id',
     'session_id',
+    'agent_product',
+    'agent_instance_id',
+    'from',
+    'to',
     'q',
   ] as const) {
     const value = params?.[key];
     if (value) query.set(key, String(value));
   }
+  if (params?.quick?.length) query.set('quick', params.quick.join(','));
   if (params?.limit !== undefined) query.set('limit', String(params.limit));
   if (params?.offset !== undefined) query.set('offset', String(params.offset));
   return query.toString();

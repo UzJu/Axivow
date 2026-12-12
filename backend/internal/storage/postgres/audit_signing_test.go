@@ -374,9 +374,9 @@ func TestAuditLegalHoldCRUD(t *testing.T) {
 		t.Fatal("action 范围缺少 action 必须被拒绝")
 	}
 
-	list, err := store.ListAuditLegalHolds(ctx, orgID)
-	if err != nil || len(list) != 1 || list[0].ID != hold.ID {
-		t.Fatalf("ListAuditLegalHolds = %+v err=%v", list, err)
+	list, next, err := store.ListAuditLegalHolds(ctx, orgID, "", 50)
+	if err != nil || len(list) != 1 || list[0].ID != hold.ID || next != "" {
+		t.Fatalf("ListAuditLegalHolds = %+v next=%q err=%v", list, next, err)
 	}
 	released, err := store.ReleaseAuditLegalHold(ctx, orgID, hold.ID, "admin")
 	if err != nil || released.Active || released.ReleasedAt == nil || released.ReleasedBy != "admin" {

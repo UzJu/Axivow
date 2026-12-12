@@ -115,15 +115,48 @@ FROM control_actions WHERE organization_id = $1 AND idempotency_key = $2`, orgID
 	return a, err
 }
 
-func (s *Store) ListActions(ctx context.Context, orgID, cursor string, limit int) ([]runtime.Action, string, error) {
+// ListActions 按 id 升序返回一页动作，全部过滤条件在 SQL 中参数化应用，
+// 因此筛选后仍按 limit 分页；cursor 是上一页最后一条的 id（keyset）。
+func (s *Store) ListActions(ctx context.Context, orgID string, filter runtime.ActionListFilter) ([]runtime.Action, string, error) {
+	limit := filter.Limit
 	if limit <= 0 {
 		limit = 50
 	}
 	q := `SELECT ` + actionColumns + `
 FROM control_actions WHERE organization_id = $1`
 	args := []any{orgID}
-	if cursor != "" {
-		args = append(args, cursor)
+	if len(filter.Statuses) > 0 {
+		statuses := make([]string, 0, len(filter.Statuses))
+		for _, status := range filter.Statuses {
+			statuses = append(statuses, string(runtime.CanonicalActionStatus(status)))
+		}
+		args = append(args, statuses)
+		q += fmt.Sprintf(` AND status = ANY($%d)`, len(args))
+	}
+	if filter.Type != "" {
+		args = append(args, filter.Type)
+		q += fmt.Sprintf(` AND type = $%d`, len(args))
+	}
+	if filter.TargetType != "" {
+		args = append(args, filter.TargetType)
+		q += fmt.Sprintf(` AND target_type = $%d`, len(args))
+	}
+	if filter.TargetID != "" {
+		args = append(args, filter.TargetID)
+		q += fmt.Sprintf(` AND target_id = $%d`, len(args))
+	}
+	if filter.CommandID != "" {
+		// command_id 在当前模型中就是 action id（delivery 用 action.ID 作为
+		// ControlCommand.command_id）。id 列是 uuid，非法 ID 不可能匹配任何
+		// 行，直接返回空页，避免把 22P02 变成 500。
+		if !isUUIDText(filter.CommandID) {
+			return nil, "", nil
+		}
+		args = append(args, filter.CommandID)
+		q += fmt.Sprintf(` AND id = $%d`, len(args))
+	}
+	if filter.Cursor != "" {
+		args = append(args, filter.Cursor)
 		q += fmt.Sprintf(` AND id > $%d`, len(args))
 	}
 	args = append(args, limit+1)

@@ -228,6 +228,18 @@ type NetworkEvent struct {
 	ObservedAt     time.Time `json:"observed_at"`
 }
 
+// Page 是 keyset 游标分页结果；NextCursor 为空表示没有后续页。
+type Page[T any] struct {
+	Items      []T    `json:"items"`
+	NextCursor string `json:"next_cursor,omitempty"`
+}
+
+// FilePage 是目录列表的 offset 分页结果；Total 为该目录全部条目数。
+type FilePage struct {
+	Items []FileEntry `json:"items"`
+	Total int         `json:"total"`
+}
+
 type EgressPolicy struct {
 	ID             string       `json:"id"`
 	OrganizationID string       `json:"organization_id"`

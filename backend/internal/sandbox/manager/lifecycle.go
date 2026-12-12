@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/sandbox/protocol"
@@ -90,15 +91,33 @@ func (s *Service) Start(ctx context.Context, orgID, id, actor string) (protocol.
 	return s.store.GetSandbox(ctx, orgID, id)
 }
 
-func (s *Service) Files(ctx context.Context, orgID, id, dir string) ([]protocol.FileEntry, error) {
+// Files 返回目录条目。offset/limit 按目录快照切片（limit<=0 表示不截断），
+// Total 为该目录全部条目数，供控制台显示全量分页。
+func (s *Service) Files(ctx context.Context, orgID, id, dir string, offset, limit int) (protocol.FilePage, error) {
 	sb, err := s.store.GetSandbox(ctx, orgID, id)
 	if err != nil {
-		return nil, err
+		return protocol.FilePage{}, err
 	}
 	if sb.State != protocol.StateRunning && sb.State != protocol.StateStopped {
-		return nil, ErrSandboxNotRunning
+		return protocol.FilePage{}, ErrSandboxNotRunning
 	}
-	return s.workers.ListFiles(ctx, sb.WorkerID, id, dir)
+	entries, err := s.workers.ListFiles(ctx, sb.WorkerID, id, dir)
+	if err != nil {
+		return protocol.FilePage{}, err
+	}
+	total := len(entries)
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= total {
+		entries = nil
+	} else {
+		entries = entries[offset:]
+	}
+	if limit > 0 && len(entries) > limit {
+		entries = entries[:limit]
+	}
+	return protocol.FilePage{Items: entries, Total: total}, nil
 }
 
 func (s *Service) ReadFile(ctx context.Context, orgID, id, filePath string) (protocol.FileContent, error) {
@@ -131,11 +150,23 @@ func (s *Service) WriteFile(ctx context.Context, orgID, id, filePath string, con
 	return result, err
 }
 
-func (s *Service) NetworkEvents(ctx context.Context, orgID, id string, limit int) ([]protocol.NetworkEvent, error) {
+func (s *Service) NetworkEvents(ctx context.Context, orgID, id, rawCursor string, limit int) (protocol.Page[protocol.NetworkEvent], error) {
 	if _, err := s.store.GetSandbox(ctx, orgID, id); err != nil {
-		return nil, err
+		return protocol.Page[protocol.NetworkEvent]{}, err
 	}
-	return s.store.ListNetworkEvents(ctx, orgID, id, limit)
+	cursor, err := protocol.DecodePageCursor(rawCursor)
+	if err != nil {
+		return protocol.Page[protocol.NetworkEvent]{}, err
+	}
+	limit = normalizePageLimit(limit)
+	items, err := s.store.ListNetworkEvents(ctx, orgID, id, cursor, limit)
+	if err != nil {
+		return protocol.Page[protocol.NetworkEvent]{}, err
+	}
+	items, next := protocol.TrimPage(items, limit, func(ev protocol.NetworkEvent) protocol.PageCursor {
+		return protocol.PageCursor{At: ev.ObservedAt, ID: strconv.FormatInt(ev.ID, 10)}
+	})
+	return protocol.Page[protocol.NetworkEvent]{Items: items, NextCursor: next}, nil
 }
 
 func (s *Service) RecordNetworkEvent(ctx context.Context, ev protocol.NetworkEvent) error {
@@ -145,18 +176,53 @@ func (s *Service) RecordNetworkEvent(ctx context.Context, ev protocol.NetworkEve
 	return s.store.AddNetworkEvent(ctx, ev)
 }
 
-func (s *Service) Executions(ctx context.Context, orgID, sandboxID string, limit int) ([]protocol.Execution, error) {
+func (s *Service) Executions(ctx context.Context, orgID, sandboxID, rawCursor string, limit int) (protocol.Page[protocol.Execution], error) {
 	if _, err := s.store.GetSandbox(ctx, orgID, sandboxID); err != nil {
-		return nil, err
+		return protocol.Page[protocol.Execution]{}, err
 	}
-	return s.store.ListExecutions(ctx, orgID, sandboxID, limit)
+	cursor, err := protocol.DecodePageCursor(rawCursor)
+	if err != nil {
+		return protocol.Page[protocol.Execution]{}, err
+	}
+	limit = normalizePageLimit(limit)
+	items, err := s.store.ListExecutions(ctx, orgID, sandboxID, cursor, limit)
+	if err != nil {
+		return protocol.Page[protocol.Execution]{}, err
+	}
+	items, next := protocol.TrimPage(items, limit, func(e protocol.Execution) protocol.PageCursor {
+		return protocol.PageCursor{At: e.StartedAt, ID: e.ID}
+	})
+	return protocol.Page[protocol.Execution]{Items: items, NextCursor: next}, nil
 }
 
-func (s *Service) Events(ctx context.Context, orgID, sandboxID string, limit int) ([]protocol.LifecycleEvent, error) {
+func (s *Service) Events(ctx context.Context, orgID, sandboxID, rawCursor string, limit int) (protocol.Page[protocol.LifecycleEvent], error) {
 	if _, err := s.store.GetSandbox(ctx, orgID, sandboxID); err != nil {
-		return nil, err
+		return protocol.Page[protocol.LifecycleEvent]{}, err
 	}
-	return s.store.ListLifecycleEvents(ctx, orgID, sandboxID, limit)
+	cursor, err := protocol.DecodePageCursor(rawCursor)
+	if err != nil {
+		return protocol.Page[protocol.LifecycleEvent]{}, err
+	}
+	limit = normalizePageLimit(limit)
+	items, err := s.store.ListLifecycleEvents(ctx, orgID, sandboxID, cursor, limit)
+	if err != nil {
+		return protocol.Page[protocol.LifecycleEvent]{}, err
+	}
+	items, next := protocol.TrimPage(items, limit, func(ev protocol.LifecycleEvent) protocol.PageCursor {
+		return protocol.PageCursor{At: ev.CreatedAt, ID: strconv.FormatInt(ev.ID, 10)}
+	})
+	return protocol.Page[protocol.LifecycleEvent]{Items: items, NextCursor: next}, nil
+}
+
+// normalizePageLimit 与 HTTP 层一致：默认 50、上限 200。
+func normalizePageLimit(limit int) int {
+	if limit <= 0 {
+		return 50
+	}
+	if limit > 200 {
+		return 200
+	}
+	return limit
 }
 
 func (s *Service) Logs(ctx context.Context, orgID, sandboxID, executionID string) (protocol.Execution, error) {

@@ -292,8 +292,9 @@ export default function SkillTaskDetail() {
                 ),
                 children: (
                   <FindingsPanel
-                    findings={data.findings}
-                    loading={data.loading}
+                    assetId={task.asset_id}
+                    runId={task.id}
+                    refreshKey={data.revision}
                     hasRun
                     complete={task.state === 'completed'}
                     canTriage={access.canTriageFindings}
@@ -327,7 +328,7 @@ export default function SkillTaskDetail() {
                 }),
                 children: (
                   <section className={styles.panel}>
-                    <Dispositions items={data.dispositions} />
+                    <Dispositions taskId={task.id} refreshKey={data.revision} />
                   </section>
                 ),
               },

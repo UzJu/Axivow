@@ -235,8 +235,16 @@ export async function createUser(body: { username: string; display_name?: string
   await ensureCsrf();
   return request<{ user: User; initial_password: string }>('/api/v1/users', { method: 'POST', data: body, headers: csrfHeaders() });
 }
-export async function listRoles() {
-  return request<RoleList>('/api/v1/roles', { method: 'GET' });
+export async function listRoles(
+  params: { page?: number; page_size?: number } = { page: 1, page_size: 200 },
+) {
+  return request<{
+    items: Role[];
+    total: number;
+    page: number;
+    page_size: number;
+    available_permissions?: string[];
+  }>('/api/v1/roles', { method: 'GET', params });
 }
 export async function createRole(body: {
   name: string;

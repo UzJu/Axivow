@@ -889,6 +889,7 @@ export default {
   'pages.gateway.apps.form.ttlDaysRequired': '请填写有效天数',
   'pages.gateway.apps.goToRoutes': '前往模型与路由',
   'pages.gateway.apps.keyCount': '共 {count} 个 Key',
+  'pages.gateway.apps.keyCountFilteredCount': '筛选后 {count} 个 Key',
   'pages.gateway.apps.keyCountFiltered':
     '筛选后 {filtered} / 共 {total} 个 Key',
   'pages.gateway.apps.keyCreatedNotObserved':
@@ -1457,6 +1458,7 @@ export default {
     '接口失败不代表没有数据；请重试或检查 Gateway 服务状态。',
   'pages.gateway.usage.loadFailedTitle': '用量数据加载失败',
   'pages.gateway.usage.modelTable.model': '模型',
+  'pages.gateway.usage.modelTable.limitHint': '仅显示 Token 用量前 12 的模型。',
   'pages.gateway.usage.modelTable.requests': '请求数',
   'pages.gateway.usage.modelTable.share': 'Token 占比',
   'pages.gateway.usage.modelTable.tokens': 'Token 用量',
@@ -1819,6 +1821,7 @@ export default {
   'pages.skillTasks.dispositions.actor': '操作人',
   'pages.skillTasks.dispositions.assignee': '负责人',
   'pages.skillTasks.dispositions.comment': '处理说明',
+  'pages.skillTasks.dispositions.loadFailed': '处置记录加载失败',
   'pages.skillTasks.dispositions.empty': '尚无处置记录',
   'pages.skillTasks.dispositions.result': '处理结果',
   'pages.skillTasks.dispositions.risk': '风险',
@@ -1973,6 +1976,8 @@ export default {
   'pages.skills.detail.affectedEndpoints': '受影响终端',
   'pages.skills.detail.aiAnalysis': 'AI 分析',
   'pages.skills.detail.aiCoverageDetail': '结合上下文理解指令与代码风险',
+  'pages.skills.detail.searchCurrentPage':
+    '搜索仅作用于当前页已加载的风险；翻页后需要重新确认结果。',
   'pages.skills.detail.aiJudgementBasis': 'AI 判定依据',
   'pages.skills.detail.aiJudgementHint':
     '模型给出的触发条件与影响，需结合原文复核',

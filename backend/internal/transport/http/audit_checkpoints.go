@@ -141,12 +141,24 @@ func (s *server) handleListAuditLegalHolds(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	items, err := admin.ListAuditLegalHolds(r.Context(), p.User.OrganizationID)
+	items, next, err := admin.ListAuditLegalHolds(r.Context(), p.User.OrganizationID,
+		r.URL.Query().Get("cursor"), parseLimit(r))
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询法律保留失败")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	// 计数覆盖组织内全部保留，不随分页变化；页面用它展示生效中的条数。
+	total, active, err := admin.CountAuditLegalHolds(r.Context(), p.User.OrganizationID)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询法律保留失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":        items,
+		"next_cursor":  next,
+		"total":        total,
+		"active_total": active,
+	})
 }
 
 func (s *server) handleReleaseAuditLegalHold(w http.ResponseWriter, r *http.Request) {

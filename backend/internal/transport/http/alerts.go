@@ -40,17 +40,45 @@ func (s *server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_arm", "arm 必须是 control_no_alert、shadow、canary 或 primary")
 		return
 	}
+	quick, err := parseAlertQuickFilters(query.Get("quick"))
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "快捷筛选无效")
+		return
+	}
+	from, err := parseOptionalTime(query.Get("from"))
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_time", "from 必须是 RFC3339 时间")
+		return
+	}
+	to, err := parseOptionalTime(query.Get("to"))
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_time", "to 必须是 RFC3339 时间")
+		return
+	}
+	if from != nil && to != nil && from.After(*to) {
+		writeError(w, r, http.StatusBadRequest, "invalid_time", "from 不能晚于 to")
+		return
+	}
 	filter := runtime.AlertFilter{
-		Status:       runtime.AlertStatus(query.Get("status")),
-		Severity:     query.Get("severity"),
-		EndpointID:   query.Get("endpoint_id"),
-		SessionID:    query.Get("session_id"),
-		ProtectionID: query.Get("protection_id"),
-		Query:        strings.TrimSpace(query.Get("q")),
-		ExperimentID: experimentID,
-		Arm:          arm,
-		Limit:        parseLimit(r),
-		Offset:       parseOffset(r),
+		Status:          runtime.AlertStatus(query.Get("status")),
+		Severity:        query.Get("severity"),
+		EndpointID:      query.Get("endpoint_id"),
+		SessionID:       query.Get("session_id"),
+		ProtectionID:    query.Get("protection_id"),
+		AgentProduct:    strings.TrimSpace(query.Get("agent_product")),
+		AgentInstanceID: strings.TrimSpace(query.Get("agent_instance_id")),
+		Query:           strings.TrimSpace(query.Get("q")),
+		ExperimentID:    experimentID,
+		Arm:             arm,
+		Quick:           quick,
+		Limit:           parseLimit(r),
+		Offset:          parseOffset(r),
+	}
+	if from != nil {
+		filter.From = *from
+	}
+	if to != nil {
+		filter.To = *to
 	}
 	if filter.Status != "" && !runtime.ValidAlertStatus(filter.Status) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "告警状态无效")
@@ -214,6 +242,33 @@ func parseOffset(r *http.Request) int {
 		return 0
 	}
 	return n
+}
+
+// parseAlertQuickFilters splits and validates the comma-separated quick filter
+// list. Blank entries are ignored and duplicates collapse; any unknown value
+// rejects the whole request instead of being silently dropped.
+func parseAlertQuickFilters(raw string) ([]runtime.AlertQuickFilter, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	seen := make(map[runtime.AlertQuickFilter]bool)
+	quick := make([]runtime.AlertQuickFilter, 0, 2)
+	for _, part := range strings.Split(raw, ",") {
+		value := strings.TrimSpace(part)
+		if value == "" {
+			continue
+		}
+		if !runtime.ValidAlertQuickFilter(value) {
+			return nil, errors.New("unsupported alert quick filter")
+		}
+		filter := runtime.AlertQuickFilter(value)
+		if seen[filter] {
+			continue
+		}
+		seen[filter] = true
+		quick = append(quick, filter)
+	}
+	return quick, nil
 }
 
 type alertDetectionStore interface {

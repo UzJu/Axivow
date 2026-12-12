@@ -21,8 +21,12 @@ import {
   Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
+import type { ReactNode } from 'react';
 import { useCallback, useEffect, useState } from 'react';
+import { PagedFooter } from '@/components/PagedFooter';
 import { PageHeading } from '@/components/SecurityPage';
+import type { PagedListState } from '@/hooks/usePagedList';
+import { usePagedList } from '@/hooks/usePagedList';
 import { buildErrorMessage } from '@/requestErrorConfig';
 import type {
   Sandbox,
@@ -45,20 +49,73 @@ import {
   writeFile,
 } from '@/services/axivow/sandboxes';
 
+const PAGE_SIZE = 20;
+
 const runtimeLabel: Record<string, string> = {
   runc: 'Docker 容器（共享宿主内核）',
   kata: 'Kata 微虚拟机（独立 Guest 内核）',
 };
 
+const eventColumns: ColumnsType<SandboxEvent> = [
+  {
+    title: '时间',
+    dataIndex: 'created_at',
+    render: (v: string) => new Date(v).toLocaleString(),
+  },
+  { title: '事件', dataIndex: 'event' },
+  { title: '发起方', dataIndex: 'actor', render: (v: string) => v || 'system' },
+  { title: '原因', dataIndex: 'reason', render: (v: string) => v || '—' },
+];
+
+const networkColumns: ColumnsType<SandboxNetworkEvent> = [
+  {
+    title: '时间',
+    dataIndex: 'observed_at',
+    render: (v: string) => new Date(v).toLocaleString(),
+  },
+  { title: '方向', dataIndex: 'direction' },
+  { title: '目标', render: (_, r) => `${r.host}:${r.port}` },
+  { title: '协议', dataIndex: 'protocol' },
+  {
+    title: '决策',
+    dataIndex: 'decision',
+    render: (v: string) => (
+      <Tag color={v === 'allow' ? 'green' : 'red'}>
+        {v === 'allow' ? '允许' : '拒绝'}
+      </Tag>
+    ),
+  },
+];
+
+function PagedTable<T extends object>({
+  list,
+  columns,
+}: {
+  list: PagedListState<T>;
+  columns: ColumnsType<T>;
+}) {
+  return (
+    <>
+      <Table
+        rowKey="id"
+        columns={columns}
+        dataSource={list.items}
+        pagination={false}
+      />
+      <PagedFooter list={list} pageSize={PAGE_SIZE} style={{ marginTop: 12 }} />
+    </>
+  );
+}
+
 export default function SandboxDetailPage() {
   const { message, modal } = App.useApp();
   const { id = '' } = useParams<{ id: string }>();
   const [sandbox, setSandbox] = useState<Sandbox>();
-  const [executions, setExecutions] = useState<SandboxExecution[]>([]);
-  const [events, setEvents] = useState<SandboxEvent[]>([]);
-  const [network, setNetwork] = useState<SandboxNetworkEvent[]>([]);
   const [files, setFiles] = useState<SandboxFile[]>([]);
+  const [fileTotal, setFileTotal] = useState(0);
   const [filePath, setFilePath] = useState('/workspace');
+  const [fileDir, setFileDir] = useState('/workspace');
+  const [filePage, setFilePage] = useState(1);
   const [fileContent, setFileContent] = useState<{
     path: string;
     content: string;
@@ -67,35 +124,76 @@ export default function SandboxDetailPage() {
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [form] = Form.useForm();
-
+  const executions = usePagedList<SandboxExecution>({
+    key: id,
+    fetcher: (cursor) => listExecutions(id, { cursor, limit: PAGE_SIZE }),
+  });
+  const events = usePagedList<SandboxEvent>({
+    key: id,
+    fetcher: (cursor) => listEvents(id, { cursor, limit: PAGE_SIZE }),
+  });
+  const network = usePagedList<SandboxNetworkEvent>({
+    key: id,
+    fetcher: (cursor) => listNetworkEvents(id, { cursor, limit: PAGE_SIZE }),
+  });
   const load = useCallback(async () => {
     if (!id) return;
     setLoading(true);
     setLoadError('');
     try {
-      const [detail, execs, lifecycle, nets, entries] = await Promise.all([
-        getSandbox(id),
-        listExecutions(id),
-        listEvents(id),
-        listNetworkEvents(id),
-        listFiles(id, filePath),
-      ]);
-      setSandbox(detail);
-      setExecutions(execs ?? []);
-      setEvents(lifecycle ?? []);
-      setNetwork(nets ?? []);
-      setFiles(entries ?? []);
+      setSandbox(await getSandbox(id));
     } catch (error) {
       setLoadError(buildErrorMessage(error));
     } finally {
       setLoading(false);
     }
-  }, [filePath, id]);
+  }, [id]);
+  const fileOffset = (filePage - 1) * PAGE_SIZE;
+  const loadFiles = useCallback(async () => {
+    if (!id) return;
+    setLoadError('');
+    try {
+      const page = await listFiles(id, {
+        path: fileDir,
+        offset: fileOffset,
+        limit: PAGE_SIZE,
+      });
+      setFiles(page.items ?? []);
+      setFileTotal(page.total ?? 0);
+    } catch (error) {
+      setLoadError(buildErrorMessage(error));
+    }
+  }, [fileDir, fileOffset, id]);
 
-  useEffect(() => {
+  useEffect(() => void load(), [load]);
+  useEffect(() => void loadFiles(), [loadFiles]);
+
+  const refreshAll = () => {
     void load();
-  }, [load]);
+    executions.reload();
+    events.reload();
+    network.reload();
+    void loadFiles();
+  };
 
+  const err = loadError || executions.error || events.error || network.error;
+  const summary: Array<[string, ReactNode]> = [
+    ['状态', sandbox?.state ?? '—'],
+    ['运行时', runtimeLabel[sandbox?.runtime ?? ''] ?? '—'],
+    [
+      '内核',
+      sandbox?.runtime === 'kata' ? sandbox?.guest_kernel || '—' : '宿主内核',
+    ],
+    ['Worker', sandbox?.worker_id || '—'],
+    ['工作区', `${sandbox?.workspace_mb ?? 0} MiB`],
+    ['网络策略', sandbox?.network_policy_id || '默认拒绝'],
+    ['创建时间', sandbox ? new Date(sandbox.created_at).toLocaleString() : '—'],
+    [
+      '到期时间',
+      sandbox?.expires_at ? new Date(sandbox.expires_at).toLocaleString() : '—',
+    ],
+    ['失败原因', sandbox?.failure_reason || '—'],
+  ];
   const executionColumns: ColumnsType<SandboxExecution> = [
     {
       title: '开始时间',
@@ -113,7 +211,6 @@ export default function SandboxDetailPage() {
       ),
     },
   ];
-
   const fileColumns: ColumnsType<SandboxFile> = [
     { title: '名称', dataIndex: 'name' },
     { title: '类型', dataIndex: 'type', width: 90 },
@@ -142,7 +239,6 @@ export default function SandboxDetailPage() {
         ) : null,
     },
   ];
-
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <PageHeading
@@ -158,7 +254,7 @@ export default function SandboxDetailPage() {
           <Space>
             <Button
               icon={<ReloadOutlined />}
-              onClick={() => void load()}
+              onClick={refreshAll}
               loading={loading}
             >
               刷新
@@ -168,7 +264,7 @@ export default function SandboxDetailPage() {
                 try {
                   await stopSandbox(id);
                   message.success('已停止，工作区文件保留');
-                  void load();
+                  refreshAll();
                 } catch (error) {
                   message.error(buildErrorMessage(error));
                 }
@@ -182,7 +278,7 @@ export default function SandboxDetailPage() {
                 try {
                   setSandbox(await startSandbox(id));
                   message.success('已启动');
-                  void load();
+                  refreshAll();
                 } catch (error) {
                   message.error(buildErrorMessage(error));
                 }
@@ -207,7 +303,7 @@ export default function SandboxDetailPage() {
                     try {
                       await deleteSandbox(id, 'console_delete');
                       message.success('已删除');
-                      void load();
+                      refreshAll();
                     } catch (error) {
                       message.error(buildErrorMessage(error));
                     }
@@ -220,60 +316,15 @@ export default function SandboxDetailPage() {
           </Space>
         }
       />
-      {loadError ? <Alert type="error" showIcon title={loadError} /> : null}
+      {err ? <Alert type="error" showIcon title={err} /> : null}
       <Card>
         <Descriptions
           column={3}
-          items={[
-            { key: 'state', label: '状态', children: sandbox?.state ?? '—' },
-            {
-              key: 'runtime',
-              label: '运行时',
-              children: runtimeLabel[sandbox?.runtime ?? ''] ?? '—',
-            },
-            {
-              key: 'kernel',
-              label: '内核',
-              children:
-                sandbox?.runtime === 'kata'
-                  ? sandbox?.guest_kernel || '—'
-                  : '宿主内核',
-            },
-            {
-              key: 'worker',
-              label: 'Worker',
-              children: sandbox?.worker_id || '—',
-            },
-            {
-              key: 'workspace',
-              label: '工作区',
-              children: `${sandbox?.workspace_mb ?? 0} MiB`,
-            },
-            {
-              key: 'network',
-              label: '网络策略',
-              children: sandbox?.network_policy_id || '默认拒绝',
-            },
-            {
-              key: 'created',
-              label: '创建时间',
-              children: sandbox
-                ? new Date(sandbox.created_at).toLocaleString()
-                : '—',
-            },
-            {
-              key: 'expires',
-              label: '到期时间',
-              children: sandbox?.expires_at
-                ? new Date(sandbox.expires_at).toLocaleString()
-                : '—',
-            },
-            {
-              key: 'failure',
-              label: '失败原因',
-              children: sandbox?.failure_reason || '—',
-            },
-          ]}
+          items={summary.map(([label, children]) => ({
+            key: label,
+            label,
+            children,
+          }))}
         />
       </Card>
       <Card>
@@ -283,72 +334,18 @@ export default function SandboxDetailPage() {
               key: 'executions',
               label: '执行记录',
               children: (
-                <Table
-                  rowKey="id"
-                  columns={executionColumns}
-                  dataSource={executions}
-                  pagination={{ pageSize: 10 }}
-                />
+                <PagedTable list={executions} columns={executionColumns} />
               ),
             },
             {
               key: 'events',
               label: '生命周期',
-              children: (
-                <Table
-                  rowKey={(record) => `${record.event}-${record.created_at}`}
-                  columns={[
-                    {
-                      title: '时间',
-                      dataIndex: 'created_at',
-                      render: (v: string) => new Date(v).toLocaleString(),
-                    },
-                    { title: '事件', dataIndex: 'event' },
-                    {
-                      title: '发起方',
-                      dataIndex: 'actor',
-                      render: (v: string) => v || 'system',
-                    },
-                    {
-                      title: '原因',
-                      dataIndex: 'reason',
-                      render: (v: string) => v || '—',
-                    },
-                  ]}
-                  dataSource={events}
-                  pagination={{ pageSize: 10 }}
-                />
-              ),
+              children: <PagedTable list={events} columns={eventColumns} />,
             },
             {
               key: 'network',
               label: '网络访问',
-              children: (
-                <Table
-                  rowKey="id"
-                  columns={[
-                    {
-                      title: '时间',
-                      dataIndex: 'observed_at',
-                      render: (v: string) => new Date(v).toLocaleString(),
-                    },
-                    { title: '方向', dataIndex: 'direction' },
-                    { title: '目标', render: (_, r) => `${r.host}:${r.port}` },
-                    { title: '协议', dataIndex: 'protocol' },
-                    {
-                      title: '决策',
-                      dataIndex: 'decision',
-                      render: (v: string) => (
-                        <Tag color={v === 'allow' ? 'green' : 'red'}>
-                          {v === 'allow' ? '允许' : '拒绝'}
-                        </Tag>
-                      ),
-                    },
-                  ]}
-                  dataSource={network}
-                  pagination={{ pageSize: 10 }}
-                />
-              ),
+              children: <PagedTable list={network} columns={networkColumns} />,
             },
             {
               key: 'files',
@@ -361,13 +358,27 @@ export default function SandboxDetailPage() {
                       onChange={(e) => setFilePath(e.target.value)}
                       style={{ width: 360 }}
                     />
-                    <Button onClick={() => void load()}>打开</Button>
+                    <Button
+                      onClick={() => {
+                        setFileDir(filePath);
+                        setFilePage(1);
+                      }}
+                    >
+                      打开
+                    </Button>
                   </Space>
                   <Table
                     rowKey="path"
                     columns={fileColumns}
                     dataSource={files}
-                    pagination={{ pageSize: 20 }}
+                    pagination={{
+                      current: filePage,
+                      pageSize: PAGE_SIZE,
+                      total: fileTotal,
+                      showSizeChanger: false,
+                      size: 'small',
+                      onChange: (page) => setFilePage(page),
+                    }}
                   />
                 </Space>
               ),
@@ -409,6 +420,7 @@ export default function SandboxDetailPage() {
                 ),
               });
               void load();
+              executions.reload();
             } catch (error) {
               message.error(buildErrorMessage(error));
             }
@@ -453,7 +465,7 @@ export default function SandboxDetailPage() {
                 await writeFile(id, fileContent.path, fileContent.content);
                 message.success('已保存');
                 setFileContent(undefined);
-                void load();
+                void loadFiles();
               }}
             >
               保存

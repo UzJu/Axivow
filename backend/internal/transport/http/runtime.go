@@ -331,7 +331,8 @@ func isDigits(value string) bool {
 
 func (s *server) handleListActions(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
-	actions, next, err := s.runtime.ListActions(r.Context(), p.User.OrganizationID, r.URL.Query().Get("cursor"), parseLimit(r))
+	filter := runtime.ActionListFilter{Cursor: r.URL.Query().Get("cursor"), Limit: parseLimit(r)}
+	actions, next, err := s.runtime.ListActions(r.Context(), p.User.OrganizationID, filter)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询操作失败")
 		return

@@ -36,10 +36,11 @@ import {
   Typography,
   theme,
 } from 'antd';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   disableKey,
   type GatewayKey,
+  type GatewayKeyListParams,
   type GatewayProvider,
   type GatewayRoute,
   listKeys,
@@ -54,6 +55,10 @@ import { errorText, mutationErrorText } from './errors';
 import { type KeyStatus, keyStatus } from './status';
 
 type RouteItem = GatewayRoute;
+
+/** 与服务端默认页大小一致；页码/筛选均由后端执行。 */
+const KEY_PAGE_SIZE = 20;
+const KEY_SEARCH_DEBOUNCE_MS = 300;
 
 function formatExpiry(value?: string) {
   if (!value)
@@ -70,25 +75,6 @@ function formatExpiry(value?: string) {
   return d.toLocaleString(getLocale(), { hour12: false });
 }
 
-export function filterKeys(
-  items: GatewayKey[],
-  query: string,
-  groupFilter: string,
-  statusFilter: KeyStatus | '' = '',
-): GatewayKey[] {
-  const q = query.trim().toLowerCase();
-  return items.filter((item) => {
-    if (groupFilter && item.group !== groupFilter) return false;
-    if (statusFilter && keyStatus(item) !== statusFilter) return false;
-    if (!q) return true;
-    return (
-      item.key_id.toLowerCase().includes(q) ||
-      (item.app_id ?? '').toLowerCase().includes(q) ||
-      (item.name ?? '').toLowerCase().includes(q)
-    );
-  });
-}
-
 export default function GatewayAppsPage() {
   const intl = useIntl();
   const { message, modal } = App.useApp();
@@ -101,7 +87,9 @@ export default function GatewayAppsPage() {
   const navigate = useNavigate();
 
   const [items, setItems] = useState<GatewayKey[]>([]);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [refsLoading, setRefsLoading] = useState(true);
   const [error, setError] = useState('');
   const [routes, setRoutes] = useState<RouteItem[]>([]);
   const [routesLoaded, setRoutesLoaded] = useState(false);
@@ -109,39 +97,27 @@ export default function GatewayAppsPage() {
   const [providers, setProviders] = useState<GatewayProvider[]>([]);
   const [providersLoaded, setProvidersLoaded] = useState(false);
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [groupFilter, setGroupFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<KeyStatus | ''>('');
+  const [page, setPage] = useState(1);
+  // 分组选项来自已加载页；跨页累加，避免服务端筛选后已选项消失。
+  const [knownGroups, setKnownGroups] = useState<string[]>([]);
   const [activeMode, setActiveMode] = useState<'virtual' | 'passthrough'>(
     'virtual',
   );
   const [createOpen, setCreateOpen] = useState(false);
   const [accessTarget, setAccessTarget] = useState<AccessTarget | null>(null);
+  const keysRequestSeq = useRef(0);
 
-  const load = useCallback(async () => {
+  const loadRefs = useCallback(async () => {
     const t = getIntl();
-    setLoading(true);
+    setRefsLoading(true);
     try {
-      const [keysResult, routesResult, providersResult] =
-        await Promise.allSettled([
-          listKeys(),
-          request<{ items: RouteItem[] }>('/api/v1/gateway/routes'),
-          request<{ items: GatewayProvider[] }>('/api/v1/gateway/providers'),
-        ]);
-
-      if (keysResult.status === 'fulfilled') {
-        setItems(keysResult.value.items ?? []);
-        setError('');
-      } else {
-        setError(
-          errorText(
-            keysResult.reason,
-            t.formatMessage({
-              id: 'pages.gateway.apps.loadKeysFailed',
-              defaultMessage: '加载虚拟 Key 失败',
-            }),
-          ),
-        );
-      }
+      const [routesResult, providersResult] = await Promise.allSettled([
+        request<{ items: RouteItem[] }>('/api/v1/gateway/routes'),
+        request<{ items: GatewayProvider[] }>('/api/v1/gateway/providers'),
+      ]);
 
       if (routesResult.status === 'fulfilled') {
         setRoutes(routesResult.value.items ?? []);
@@ -169,22 +145,78 @@ export default function GatewayAppsPage() {
         setProvidersLoaded(false);
       }
     } finally {
-      setLoading(false);
+      setRefsLoading(false);
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const loadKeys = useCallback(async () => {
+    const t = getIntl();
+    // 快速切换筛选时只有最后一次请求可以写回状态。
+    const seq = ++keysRequestSeq.current;
+    setLoading(true);
+    try {
+      const params: GatewayKeyListParams = {
+        page,
+        page_size: KEY_PAGE_SIZE,
+      };
+      if (debouncedQuery) params.q = debouncedQuery;
+      if (groupFilter) params.group = groupFilter;
+      if (statusFilter) params.status = statusFilter;
+      const result = await listKeys(params);
+      if (seq !== keysRequestSeq.current) return;
+      const nextItems = result.items ?? [];
+      const nextTotal = result.total ?? nextItems.length;
+      setItems(nextItems);
+      setTotal(nextTotal);
+      setKnownGroups((prev) => {
+        const merged = new Set(prev);
+        for (const item of nextItems) {
+          if (item.group) merged.add(item.group);
+        }
+        return merged.size === prev.length ? prev : [...merged];
+      });
+      setError('');
+      const maxPage = Math.max(1, Math.ceil(nextTotal / KEY_PAGE_SIZE));
+      if (page > maxPage) setPage(maxPage);
+    } catch (err) {
+      if (seq !== keysRequestSeq.current) return;
+      setError(
+        errorText(
+          err,
+          t.formatMessage({
+            id: 'pages.gateway.apps.loadKeysFailed',
+            defaultMessage: '加载虚拟 Key 失败',
+          }),
+        ),
+      );
+    } finally {
+      if (seq === keysRequestSeq.current) setLoading(false);
+    }
+  }, [page, debouncedQuery, groupFilter, statusFilter]);
 
-  const filtered = useMemo(
-    () => filterKeys(items, query, groupFilter, statusFilter),
-    [items, query, groupFilter, statusFilter],
-  );
-  const groups = useMemo(
-    () => [...new Set(items.map((item) => item.group).filter(Boolean))],
-    [items],
-  );
+  useEffect(() => {
+    void loadRefs();
+  }, [loadRefs]);
+
+  useEffect(() => {
+    void loadKeys();
+  }, [loadKeys]);
+
+  // 搜索防抖：输入稳定后回到第 1 页再请求。
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(query.trim());
+      setPage(1);
+    }, KEY_SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  const reload = () => {
+    void loadRefs();
+    void loadKeys();
+  };
+
+  const groups = knownGroups;
   const providerByID = useMemo(
     () => new Map(providers.map((provider) => [provider.id, provider])),
     [providers],
@@ -195,21 +227,21 @@ export default function GatewayAppsPage() {
   );
 
   const hasFilters =
-    query.trim() !== '' || groupFilter !== '' || statusFilter !== '';
+    debouncedQuery !== '' || groupFilter !== '' || statusFilter !== '';
   const countLabel = hasFilters
     ? intl.formatMessage(
         {
-          id: 'pages.gateway.apps.keyCountFiltered',
-          defaultMessage: '筛选后 {filtered} / 共 {total} 个 Key',
+          id: 'pages.gateway.apps.keyCountFilteredCount',
+          defaultMessage: '筛选后 {count} 个 Key',
         },
-        { filtered: filtered.length, total: items.length },
+        { count: total },
       )
     : intl.formatMessage(
         {
           id: 'pages.gateway.apps.keyCount',
           defaultMessage: '共 {count} 个 Key',
         },
-        { count: items.length },
+        { count: total },
       );
 
   const disable = async (keyID: string) => {
@@ -226,7 +258,7 @@ export default function GatewayAppsPage() {
               defaultMessage: '已禁用并发布',
             }),
       );
-      await load();
+      await loadKeys();
     } catch (err) {
       message.error(
         mutationErrorText(
@@ -775,7 +807,10 @@ export default function GatewayAppsPage() {
                 defaultMessage: '全部分组',
               })}
               value={groupFilter || undefined}
-              onChange={(value) => setGroupFilter(value ?? '')}
+              onChange={(value) => {
+                setGroupFilter(value ?? '');
+                setPage(1);
+              }}
               style={{ width: 160 }}
               options={groups.map((group) => ({ value: group, label: group }))}
             />
@@ -786,7 +821,10 @@ export default function GatewayAppsPage() {
                 defaultMessage: '全部状态',
               })}
               value={statusFilter || undefined}
-              onChange={(value) => setStatusFilter(value ?? '')}
+              onChange={(value) => {
+                setStatusFilter((value as KeyStatus | undefined) ?? '');
+                setPage(1);
+              }}
               style={{ width: 140 }}
               options={[
                 {
@@ -828,7 +866,7 @@ export default function GatewayAppsPage() {
             </Button>
           </Flex>
 
-          {!loading && routesLoaded && routes.length === 0 ? (
+          {!refsLoading && routesLoaded && routes.length === 0 ? (
             <Flex align="center" gap="small" wrap>
               <WarningOutlined style={{ color: token.colorWarning }} />
               <Typography.Text strong>
@@ -868,11 +906,7 @@ export default function GatewayAppsPage() {
               })}
               description={error}
               action={
-                <Button
-                  size="small"
-                  loading={loading}
-                  onClick={() => void load()}
-                >
+                <Button size="small" loading={loading} onClick={reload}>
                   {intl.formatMessage({
                     id: 'pages.gateway.apps.retry',
                     defaultMessage: '重试',
@@ -885,22 +919,25 @@ export default function GatewayAppsPage() {
               rowKey="key_id"
               loading={loading}
               size="medium"
-              dataSource={filtered}
+              dataSource={items}
               pagination={{
-                pageSize: 20,
+                current: page,
+                pageSize: KEY_PAGE_SIZE,
+                total,
                 showSizeChanger: false,
-                showTotal: (total) =>
+                onChange: (next) => setPage(next),
+                showTotal: (count) =>
                   intl.formatMessage(
                     {
                       id: 'pages.gateway.apps.totalItems',
                       defaultMessage: '共 {total} 条',
                     },
-                    { total },
+                    { total: count },
                   ),
               }}
               locale={{
                 emptyText:
-                  items.length === 0 ? (
+                  total === 0 && !hasFilters ? (
                     <Empty
                       image={Empty.PRESENTED_IMAGE_SIMPLE}
                       description={intl.formatMessage({
@@ -940,7 +977,7 @@ export default function GatewayAppsPage() {
         <>
           <Flex className={styles.toolbar} wrap gap="small" align="center">
             <Typography.Text type="secondary">
-              {loading
+              {refsLoading
                 ? '—'
                 : intl.formatMessage(
                     {
@@ -962,11 +999,7 @@ export default function GatewayAppsPage() {
               })}
               description={routesError}
               action={
-                <Button
-                  size="small"
-                  loading={loading}
-                  onClick={() => void load()}
-                >
+                <Button size="small" loading={refsLoading} onClick={reload}>
                   {intl.formatMessage({
                     id: 'pages.gateway.apps.retry',
                     defaultMessage: '重试',
@@ -974,7 +1007,7 @@ export default function GatewayAppsPage() {
                 </Button>
               }
             />
-          ) : passthroughRoutes.length === 0 && !loading ? (
+          ) : passthroughRoutes.length === 0 && !refsLoading ? (
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
               description={
@@ -1031,7 +1064,7 @@ export default function GatewayAppsPage() {
       <CreateKeyModal
         open={createOpen}
         onCancel={() => setCreateOpen(false)}
-        onCreated={() => void load()}
+        onCreated={() => void loadKeys()}
       />
 
       <AccessExampleDrawer

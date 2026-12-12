@@ -12,17 +12,21 @@ import {
   Button,
   DatePicker,
   Descriptions,
+  Flex,
   Input,
   Select,
   Table,
   Tabs,
   Tag,
   Tooltip,
+  Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
+import { PagedFooter } from '@/components/PagedFooter';
+import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
 import type {
   AuditChainHead,
   AuditExportRequest,
@@ -157,13 +161,6 @@ export default function AuditLedgerView() {
   const canVerify = permissions.includes('audit:verify');
   const canExport = permissions.includes('audit:export');
 
-  const [rows, setRows] = useState<AuditLedgerEntry[]>([]);
-  const [head, setHead] = useState<AuditChainHead>();
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState('');
-
   const [actionDraft, setActionDraft] = useState('');
   const [action, setAction] = useState('');
   const [targetTypeDraft, setTargetTypeDraft] = useState('');
@@ -174,83 +171,52 @@ export default function AuditLedgerView() {
   const [verifying, setVerifying] = useState(false);
   const [verification, setVerification] = useState<AuditVerifyResult>();
   const [exporting, setExporting] = useState(false);
-  const requestSeq = useRef(0);
 
   const since = range?.[0]?.toISOString();
   const until = range?.[1]?.toISOString();
 
-  const load = useCallback(async () => {
-    const seq = ++requestSeq.current;
-    setLoading(true);
-    setError('');
-    try {
-      const data = await listAuditEvents({
-        action: action || undefined,
-        target_type: targetType || undefined,
-        outcome,
-        since,
-        until,
-        limit: PAGE_SIZE,
-      });
-      if (seq !== requestSeq.current) return;
-      setRows(data.items);
-      setHead(data.chain_head);
-      setNextCursor(data.next_cursor ?? null);
-    } catch (err) {
-      if (seq !== requestSeq.current) return;
-      setRows([]);
-      setHead(undefined);
-      setNextCursor(null);
-      setError(
-        messageOf(
-          err,
-          intl.formatMessage({
-            id: 'pages.audit.ledgerLoadFailedRetry',
-            defaultMessage: '审计账本加载失败，请稍后重试',
-          }),
-        ),
-      );
-    } finally {
-      if (seq === requestSeq.current) setLoading(false);
-    }
-  }, [action, targetType, outcome, since, until, intl]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const loadMore = async () => {
-    if (!nextCursor || loadingMore) return;
-    setLoadingMore(true);
-    const seq = requestSeq.current;
-    try {
-      const data = await listAuditEvents({
-        action: action || undefined,
-        target_type: targetType || undefined,
-        outcome,
-        since,
-        until,
-        cursor: nextCursor,
-        limit: PAGE_SIZE,
-      });
-      if (seq !== requestSeq.current) return;
-      setRows((prev) => [...prev, ...data.items]);
-      setHead(data.chain_head);
-      setNextCursor(data.next_cursor ?? null);
-    } catch (err) {
-      message.error(
-        messageOf(
-          err,
-          intl.formatMessage({
-            id: 'pages.audit.ledgerLoadFailedRetry',
-            defaultMessage: '审计账本加载失败，请稍后重试',
-          }),
-        ),
-      );
-    } finally {
-      setLoadingMore(false);
-    }
-  };
+  // 账本按 seq 升序必须走服务端游标分页：第 1 页是最早的事件，翻页向
+  // 更新的事件前进，不再把多页结果手工拼成一个数组。
+  const filterKey = [
+    action,
+    targetType,
+    outcome ?? '',
+    since ?? '',
+    until ?? '',
+  ].join('|');
+  const paged = usePagedList<AuditLedgerEntry, AuditChainHead | undefined>({
+    key: filterKey,
+    fetcher: async (cursor) => {
+      try {
+        const data = await listAuditEvents({
+          action: action || undefined,
+          target_type: targetType || undefined,
+          outcome,
+          since,
+          until,
+          cursor: cursor ?? undefined,
+          limit: PAGE_SIZE,
+        });
+        return {
+          items: data.items ?? [],
+          next_cursor: data.next_cursor ?? null,
+          meta: data.chain_head,
+        };
+      } catch (err) {
+        throw new Error(
+          messageOf(
+            err,
+            intl.formatMessage({
+              id: 'pages.audit.ledgerLoadFailedRetry',
+              defaultMessage: '审计账本加载失败，请稍后重试',
+            }),
+          ),
+        );
+      }
+    },
+  });
+  const rows = paged.items;
+  const head = paged.meta;
 
   const runVerify = async () => {
     setVerifying(true);
@@ -516,8 +482,8 @@ export default function AuditLedgerView() {
           size="small"
           type="text"
           icon={<ReloadOutlined />}
-          loading={loading}
-          onClick={() => void load()}
+          loading={paged.loading}
+          onClick={paged.reload}
         >
           {intl.formatMessage({
             id: 'pages.audit.refresh',
@@ -645,7 +611,7 @@ export default function AuditLedgerView() {
 
       {verification ? <ChainVerificationResult result={verification} /> : null}
 
-      {error ? (
+      {paged.error ? (
         <Alert
           type="error"
           showIcon
@@ -653,10 +619,10 @@ export default function AuditLedgerView() {
             id: 'pages.audit.ledgerLoadFailed',
             defaultMessage: '审计账本加载失败',
           })}
-          description={error}
+          description={pagedFailureNote(paged.error, paged.lastSuccessAt)}
           style={{ marginBottom: 16 }}
           action={
-            <Button size="small" onClick={() => void load()}>
+            <Button size="small" onClick={paged.reload}>
               {intl.formatMessage({
                 id: 'pages.audit.retry',
                 defaultMessage: '重试',
@@ -673,7 +639,7 @@ export default function AuditLedgerView() {
           size="medium"
           columns={columns}
           dataSource={rows}
-          loading={loading}
+          loading={paged.loading}
           pagination={false}
           locale={{ emptyText }}
           scroll={{ x: 980 }}
@@ -748,33 +714,22 @@ export default function AuditLedgerView() {
         />
       </div>
 
-      <div className="audit-foot">
-        <span>
-          {nextCursor
-            ? intl.formatMessage(
-                {
-                  id: 'pages.audit.ledgerFootMore',
-                  defaultMessage: '已加载 {count} 条，还有更新的记录',
-                },
-                { count: rows.length },
-              )
-            : intl.formatMessage(
-                {
-                  id: 'pages.audit.ledgerFootEnd',
-                  defaultMessage: '已加载 {count} 条，已到最新记录',
-                },
-                { count: rows.length },
-              )}
-        </span>
-        {nextCursor ? (
-          <Button loading={loadingMore} onClick={() => void loadMore()}>
-            {intl.formatMessage({
-              id: 'pages.audit.loadNewer',
-              defaultMessage: '加载更新记录',
-            })}
-          </Button>
-        ) : null}
-      </div>
+      <Flex
+        align="center"
+        justify="space-between"
+        gap={12}
+        wrap
+        style={{ marginTop: 12 }}
+      >
+        <Typography.Text type="secondary">
+          {intl.formatMessage({
+            id: 'pages.audit.ledgerOrderHint',
+            defaultMessage:
+              '按 seq 升序分页：第 1 页是最早的事件，向后翻页查看更新记录。',
+          })}
+        </Typography.Text>
+        <PagedFooter list={paged} pageSize={PAGE_SIZE} />
+      </Flex>
 
       <Tabs
         className="audit-tabs"

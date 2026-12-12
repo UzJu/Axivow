@@ -19,8 +19,10 @@ import {
   Tooltip,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import { EndpointSelect, UserSelect } from '@/components/ResourceSelect';
+import { PagedFooter } from '@/components/PagedFooter';
+import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
 import type {
   AuditLegalHold,
   AuditLegalHoldRequest,
@@ -33,15 +35,15 @@ import {
 } from '@/services/axivow/audit';
 import {
   formatDateTime,
-  messageOf,
   StatusTag,
   shortHash,
   TimeText,
 } from './shared';
 import './style.less';
 
-const scopeMeta: Record<
-  AuditLegalHoldScope,
+const HOLDS_PAGE_SIZE = 20;
+
+const scopeMeta: Record<  AuditLegalHoldScope,
   { id: string; defaultMessage: string; hintId: string; hintDefault: string }
 > = {
   global: {
@@ -155,9 +157,6 @@ export default function AuditLegalHoldsPanel({
     AuditLegalHoldRequest & { from_seq?: number; to_seq?: number }
   >();
   const [releaseForm] = Form.useForm<{ reason: string }>();
-  const [holds, setHolds] = useState<AuditLegalHold[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [releaseTarget, setReleaseTarget] = useState<AuditLegalHold>();
@@ -189,32 +188,24 @@ export default function AuditLegalHoldsPanel({
     ),
   }));
 
-  const load = useCallback(async () => {
-    if (!canManage) return;
-    setLoading(true);
-    setError('');
-    try {
-      const data = await listAuditLegalHolds();
-      setHolds(data.items ?? []);
-    } catch (err) {
-      setHolds([]);
-      setError(
-        messageOf(
-          err,
-          intl.formatMessage({
-            id: 'pages.audit.holdsLoadFailedRetry',
-            defaultMessage: '法律保留加载失败，请稍后重试',
-          }),
-        ),
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [canManage, intl]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const paged = usePagedList<AuditLegalHold, { active_total?: number }>({
+    key: 'legal-holds',
+    enabled: canManage,
+    fetcher: async (cursor) => {
+      const data = await listAuditLegalHolds({
+        cursor,
+        limit: HOLDS_PAGE_SIZE,
+      });
+      return {
+        items: data.items ?? [],
+        next_cursor: data.next_cursor ?? null,
+        total: data.total,
+        meta: { active_total: data.active_total },
+      };
+    },
+  });
+  const holds = paged.items;
+  const activeTotal = paged.meta?.active_total;
 
   const submitCreate = async (
     values: AuditLegalHoldRequest & {
@@ -249,7 +240,7 @@ export default function AuditLegalHoldsPanel({
       );
       setCreateOpen(false);
       createForm.resetFields();
-      await load();
+      paged.reload();
     } catch {
       // 全局请求错误已提示。
     } finally {
@@ -277,7 +268,7 @@ export default function AuditLegalHoldsPanel({
       );
       setReleaseTarget(undefined);
       releaseForm.resetFields();
-      await load();
+      paged.reload();
     } catch {
       // 全局请求错误已提示。
     } finally {
@@ -437,7 +428,7 @@ export default function AuditLegalHoldsPanel({
     );
   }
 
-  const activeCount = holds.filter((hold) => hold.active).length;
+  const activeCount = activeTotal ?? '—';
 
   return (
     <section
@@ -471,8 +462,8 @@ export default function AuditLegalHoldsPanel({
           <Button
             size="small"
             icon={<ReloadOutlined />}
-            loading={loading}
-            onClick={() => void load()}
+            loading={paged.loading}
+            onClick={() => paged.reload()}
           >
             {intl.formatMessage({
               id: 'pages.audit.refresh',
@@ -493,7 +484,7 @@ export default function AuditLegalHoldsPanel({
         </div>
       </div>
 
-      {error ? (
+      {paged.error ? (
         <Alert
           type="error"
           showIcon
@@ -501,9 +492,9 @@ export default function AuditLegalHoldsPanel({
             id: 'pages.audit.holdsLoadFailed',
             defaultMessage: '法律保留加载失败',
           })}
-          description={error}
+          description={pagedFailureNote(paged.error, paged.lastSuccessAt)}
           action={
-            <Button size="small" onClick={() => void load()}>
+            <Button size="small" onClick={() => paged.reload()}>
               {intl.formatMessage({
                 id: 'pages.audit.retry',
                 defaultMessage: '重试',
@@ -520,7 +511,7 @@ export default function AuditLegalHoldsPanel({
         size="medium"
         columns={columns}
         dataSource={holds}
-        loading={loading}
+        loading={paged.loading}
         pagination={false}
         scroll={{ x: 1040 }}
         locale={{
@@ -536,6 +527,7 @@ export default function AuditLegalHoldsPanel({
           ),
         }}
       />
+      <PagedFooter list={paged} pageSize={HOLDS_PAGE_SIZE} totalUnit="条" />
 
       <Modal
         open={createOpen}

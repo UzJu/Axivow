@@ -1,33 +1,32 @@
 import { getIntl } from '@umijs/max';
 import { useCallback, useEffect, useState } from 'react';
 import type { Finding } from '@/services/ant-design-pro/api';
-import type { Disposition, SkillTask } from '@/services/axivow/assessments';
+import type { SkillTask } from '@/services/axivow/assessments';
 import {
   cancelAssessment,
   getRunFindings,
   getSkillTask,
-  getTaskDispositions,
 } from '@/services/axivow/assessments';
 import { isTerminal } from '../skills/detail/presentation';
 export default function useTask(id?: string) {
   const [task, setTask] = useState<SkillTask>();
   const [findings, setFindings] = useState<Finding[]>([]);
-  const [dispositions, setDispositions] = useState<Disposition[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // 每次成功重新加载后递增，供自行分页的子面板（处置记录）跟随刷新。
+  const [revision, setRevision] = useState(0);
   const load = useCallback(async () => {
     if (!id) return;
     setError('');
     try {
       const current = await getSkillTask(id);
       setTask(current);
-      const [results, records] = await Promise.all([
-        getRunFindings(current.asset_id, id),
-        getTaskDispositions(id),
-      ]);
+      // 检测报告、沙箱证据与结构图仍需要完整 findings；风险发现页签由
+      // FindingsPanel 按游标自行分页，不再复用这份全量数据。
+      const results = await getRunFindings(current.asset_id, id);
       setFindings(results);
-      setDispositions(records.items);
+      setRevision((value) => value + 1);
     } catch {
       setError(
         getIntl().formatMessage({
@@ -42,7 +41,6 @@ export default function useTask(id?: string) {
   useEffect(() => {
     setTask(undefined);
     setFindings([]);
-    setDispositions([]);
     setLoading(true);
     void load();
   }, [load]);
@@ -97,10 +95,10 @@ export default function useTask(id?: string) {
   return {
     task,
     findings,
-    dispositions,
     loading,
     busy,
     error,
+    revision,
     load,
     cancel,
     active,

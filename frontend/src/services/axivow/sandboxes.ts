@@ -150,22 +150,38 @@ export async function deleteSandbox(id: string, reason: string) {
   });
 }
 
-export const listExecutions = (id: string, limit = 50) =>
-  sandboxRequest<SandboxExecution[]>(
+export type SandboxPagedList<T> = {
+  items: T[];
+  next_cursor: string | null;
+};
+
+export type SandboxCursorParams = {
+  cursor?: string | null;
+  limit?: number;
+};
+
+export const listExecutions = (
+  id: string,
+  params: SandboxCursorParams = {},
+) =>
+  sandboxRequest<SandboxPagedList<SandboxExecution>>(
     `/api/v1/sandboxes/${encodeURIComponent(id)}/executions`,
-    { params: { limit } },
+    { params: { cursor: params.cursor ?? undefined, limit: params.limit } },
   );
 
-export const listEvents = (id: string, limit = 100) =>
-  sandboxRequest<SandboxEvent[]>(
+export const listEvents = (id: string, params: SandboxCursorParams = {}) =>
+  sandboxRequest<SandboxPagedList<SandboxEvent>>(
     `/api/v1/sandboxes/${encodeURIComponent(id)}/events`,
-    { params: { limit } },
+    { params: { cursor: params.cursor ?? undefined, limit: params.limit } },
   );
 
-export const listNetworkEvents = (id: string, limit = 100) =>
-  sandboxRequest<SandboxNetworkEvent[]>(
+export const listNetworkEvents = (
+  id: string,
+  params: SandboxCursorParams = {},
+) =>
+  sandboxRequest<SandboxPagedList<SandboxNetworkEvent>>(
     `/api/v1/sandboxes/${encodeURIComponent(id)}/network-events`,
-    { params: { limit } },
+    { params: { cursor: params.cursor ?? undefined, limit: params.limit } },
   );
 
 export async function execInSandbox(
@@ -199,10 +215,19 @@ export async function startSandbox(id: string) {
   );
 }
 
-export const listFiles = (id: string, path = '/workspace') =>
-  sandboxRequest<SandboxFile[]>(
+export const listFiles = (
+  id: string,
+  params: { path?: string; offset?: number; limit?: number } = {},
+) =>
+  sandboxRequest<{ items: SandboxFile[]; total: number }>(
     `/api/v1/sandboxes/${encodeURIComponent(id)}/files`,
-    { params: { path } },
+    {
+      params: {
+        path: params.path,
+        offset: params.offset,
+        limit: params.limit,
+      },
+    },
   );
 
 export const readFile = (id: string, path: string) =>

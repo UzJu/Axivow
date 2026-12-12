@@ -28,12 +28,16 @@ type roleTestStore struct {
 	updateCalled  bool
 	deleteCalled  bool
 	userUpdateHit bool
+	rolesPage     int
+	rolesPageSize int
 }
 
 func (f *roleTestStore) AppendAudit(context.Context, string, audit.Record) error { return nil }
 
-func (f *roleTestStore) ListRoles(_ context.Context, _ string) ([]identity.Role, error) {
-	return f.roles, nil
+func (f *roleTestStore) ListRolesPage(_ context.Context, _ string, page, pageSize int) ([]identity.Role, int, error) {
+	f.rolesPage = page
+	f.rolesPageSize = pageSize
+	return f.roles, len(f.roles), nil
 }
 
 func (f *roleTestStore) RoleExists(_ context.Context, _, name string) (bool, error) {
@@ -107,17 +111,20 @@ func roleTestRequest(t *testing.T, method, target, body string, permissions []st
 	return req
 }
 
-func TestListRolesReturnsCatalogAndCounts(t *testing.T) {
+func TestListRolesReturnsPagedCatalogAndCounts(t *testing.T) {
 	store := &roleTestStore{roles: []identity.Role{{
 		ID: "r1", Name: "platform_admin", DisplayName: "平台管理员",
 		IsBuiltin: true, UserCount: 2, Permissions: []string{identity.PermRolesWrite},
 	}}}
 	s := &server{identity: store}
 	rec := httptest.NewRecorder()
-	s.handleListRoles(rec, roleTestRequest(t, http.MethodGet, "/api/v1/roles", "", nil))
+	s.handleListRoles(rec, roleTestRequest(t, http.MethodGet, "/api/v1/roles?page=2&page_size=50", "", nil))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if store.rolesPage != 2 || store.rolesPageSize != 50 {
+		t.Fatalf("分页参数 = page %d / page_size %d", store.rolesPage, store.rolesPageSize)
 	}
 	var body struct {
 		Items []struct {
@@ -125,6 +132,9 @@ func TestListRolesReturnsCatalogAndCounts(t *testing.T) {
 			IsBuiltin bool   `json:"is_builtin"`
 			UserCount int    `json:"user_count"`
 		} `json:"items"`
+		Total     int      `json:"total"`
+		Page      int      `json:"page"`
+		PageSize  int      `json:"page_size"`
 		Available []string `json:"available_permissions"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
@@ -133,8 +143,32 @@ func TestListRolesReturnsCatalogAndCounts(t *testing.T) {
 	if len(body.Items) != 1 || !body.Items[0].IsBuiltin || body.Items[0].UserCount != 2 {
 		t.Fatalf("角色条目错误: %+v", body.Items)
 	}
+	if body.Total != 1 || body.Page != 2 || body.PageSize != 50 {
+		t.Fatalf("分页响应错误: total=%d page=%d page_size=%d", body.Total, body.Page, body.PageSize)
+	}
 	if !hasCode(body.Available, identity.PermRolesWrite) {
 		t.Fatal("available_permissions 缺少 roles:write")
+	}
+	// 旧契约的 next_cursor 字段不再返回。
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("解析原始响应: %v", err)
+	}
+	if _, ok := raw["next_cursor"]; ok {
+		t.Fatal("角色列表不应再返回 next_cursor")
+	}
+}
+
+func TestListRolesPageSizeBounds(t *testing.T) {
+	store := &roleTestStore{}
+	s := &server{identity: store}
+	rec := httptest.NewRecorder()
+	s.handleListRoles(rec, roleTestRequest(t, http.MethodGet, "/api/v1/roles?page_size=999", "", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if store.rolesPage != 1 || store.rolesPageSize != 200 {
+		t.Fatalf("越界 page_size 应回退 200，实际 %d（page %d）", store.rolesPageSize, store.rolesPage)
 	}
 }
 

@@ -30,10 +30,13 @@ import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SecurityPage } from '@/components/SecurityPage';
 import { endpointOwnerText } from '@/components/EndpointIdentity';
+import { SecurityPage } from '@/components/SecurityPage';
 import { listEndpoints } from '@/services/ant-design-pro/api';
-import type { RuntimeAlert } from '@/services/axivow/alerts';
+import type {
+  RuntimeAlert,
+  RuntimeAlertQuickFilter,
+} from '@/services/axivow/alerts';
 import { listRuntimeAlerts } from '@/services/axivow/alerts';
 import AlertDetailDrawer from './detail-drawer';
 import RuntimeDetectionFindingsView from './findings-view';
@@ -113,7 +116,7 @@ function severityIcon(severity?: string): ReactNode {
   );
 }
 
-type QuickFilter = 'open' | 'malicious' | 'execution_pending';
+type QuickFilter = RuntimeAlertQuickFilter;
 
 const QUICK_FILTERS: Array<{
   value: QuickFilter;
@@ -257,6 +260,10 @@ export default function RuntimeAlertsPage() {
         severity,
         endpoint_id: endpointId,
         session_id: sessionId,
+        agent_product: agent,
+        quick,
+        from: range?.[0].toISOString(),
+        to: range?.[1].toISOString(),
         q,
         limit: pageSize,
         offset: (page - 1) * pageSize,
@@ -278,7 +285,19 @@ export default function RuntimeAlertsPage() {
     } finally {
       if (id === requestId.current) setLoading(false);
     }
-  }, [intl, status, severity, endpointId, sessionId, q, page, pageSize]);
+  }, [
+    intl,
+    status,
+    severity,
+    endpointId,
+    sessionId,
+    agent,
+    quick,
+    range,
+    q,
+    page,
+    pageSize,
+  ]);
 
   // 端点主机名只用于可读映射；加载失败保持空映射，列回退原始 ID。
   const loadEndpoints = useCallback(async () => {
@@ -384,7 +403,12 @@ export default function RuntimeAlertsPage() {
       ? quick.filter((item) => item !== value)
       : [...quick, value];
     setQuick(next);
-    syncQuery({ quick: next.length ? next.join(',') : undefined });
+    // 快捷筛选由服务端执行，条件变化必须回到第 1 页，否则总数与页内结果不一致。
+    setPage(1);
+    syncQuery({
+      quick: next.length ? next.join(',') : undefined,
+      page: undefined,
+    });
   };
 
   const clearSession = () => {
@@ -462,54 +486,17 @@ export default function RuntimeAlertsPage() {
       .map((value) => ({ value, label: agentProductLabel(value) }));
   }, [items]);
 
-  const visibleItems = useMemo(() => {
-    return items.filter((item) => {
-      if (agent) {
-        if (scopeValue(item.scope, 'agent_product') !== agent) return false;
-      }
-      if (range) {
-        const hitAt = dayjs(item.last_seen);
-        if (
-          !hitAt.isValid() ||
-          hitAt.isBefore(range[0]) ||
-          hitAt.isAfter(range[1])
-        ) {
-          return false;
-        }
-      }
-      for (const filter of quick) {
-        if (filter === 'open' && item.status !== 'open') return false;
-        if (filter === 'malicious' && !isMaliciousJudgment(item.judgment)) {
-          return false;
-        }
-        if (
-          filter === 'execution_pending' &&
-          !executionReviewMeta(item).reviewable
-        ) {
-          return false;
-        }
-      }
-      return true;
-    });
-  }, [items, agent, range, quick]);
-
-  const pageFiltered =
-    visibleItems.length !== items.length ||
-    Boolean(agent) ||
-    Boolean(range) ||
-    quick.length > 0;
-
+  // Agent、命中时间与快捷筛选均由服务端执行；列表和总数来自同一次查询，
+  // 不再对当前页做二次过滤，避免总数与分页上下文不一致。
   const stats = useMemo(
     () => ({
-      open: visibleItems.filter((item) => item.status === 'open').length,
-      malicious: visibleItems.filter((item) =>
-        isMaliciousJudgment(item.judgment),
-      ).length,
-      pending: visibleItems.filter(
-        (item) => executionReviewMeta(item).reviewable,
-      ).length,
+      open: items.filter((item) => item.status === 'open').length,
+      malicious: items.filter((item) => isMaliciousJudgment(item.judgment))
+        .length,
+      pending: items.filter((item) => executionReviewMeta(item).reviewable)
+        .length,
     }),
-    [visibleItems],
+    [items],
   );
 
   const handleUpdated = (updated: RuntimeAlert) => {
@@ -598,7 +585,7 @@ export default function RuntimeAlertsPage() {
     {
       title: intl.formatMessage({
         id: 'pages.runtime.alerts.search.hitTime',
-        defaultMessage: '命中时间（本页）',
+        defaultMessage: '命中时间',
       }),
       dataIndex: 'hit_time',
       key: 'hit_time',
@@ -626,7 +613,7 @@ export default function RuntimeAlertsPage() {
     {
       title: intl.formatMessage({
         id: 'pages.runtime.alerts.search.agent',
-        defaultMessage: 'Agent（本页）',
+        defaultMessage: 'Agent',
       }),
       dataIndex: 'agent',
       key: 'agent',
@@ -979,16 +966,10 @@ export default function RuntimeAlertsPage() {
           id: 'pages.runtime.alerts.empty.loading',
           defaultMessage: '正在加载告警…',
         })
-      : pageFiltered && items.length > 0
-        ? intl.formatMessage({
-            id: 'pages.runtime.alerts.empty.filtered',
-            defaultMessage:
-              '本页没有符合快捷筛选的告警；可翻页、扩大时间范围或清除筛选。',
-          })
-        : intl.formatMessage({
-            id: 'pages.runtime.alerts.empty.none',
-            defaultMessage: '没有符合条件的告警。',
-          });
+      : intl.formatMessage({
+          id: 'pages.runtime.alerts.empty.none',
+          defaultMessage: '没有符合条件的告警。',
+        });
 
   return (
     <SecurityPage
@@ -1094,26 +1075,21 @@ export default function RuntimeAlertsPage() {
                         {intl.formatMessage(
                           {
                             id: 'pages.runtime.alerts.pageRange',
-                            defaultMessage: '本页显示 {visible} / {total} 条',
+                            defaultMessage:
+                              '本页显示 {visible} 条 · 共 {total} 条',
                           },
                           {
-                            visible: visibleItems.length,
-                            total: items.length,
+                            visible: items.length,
+                            total,
                           },
                         )}
-                        {pageFiltered
-                          ? intl.formatMessage({
-                              id: 'pages.runtime.alerts.pageRangeFiltered',
-                              defaultMessage: ' · 含本页快捷筛选',
-                            })
-                          : ''}
                       </Typography.Text>
                     </Space>
                   }
                   size="small"
                   rowKey="alert_id"
                   loading={loading}
-                  dataSource={visibleItems}
+                  dataSource={items}
                   columns={columns}
                   search={{
                     labelWidth: 'auto',
@@ -1163,7 +1139,7 @@ export default function RuntimeAlertsPage() {
                       title={intl.formatMessage({
                         id: 'pages.runtime.alerts.filterHint',
                         defaultMessage:
-                          'Agent 与时间范围仅筛选本页；终端、处置状态、原始等级与关键词由服务端查询。',
+                          '终端、Agent、命中时间、快捷筛选、处置状态、原始等级与关键词均由服务端查询。',
                       })}
                     >
                       <InfoCircleOutlined

@@ -91,6 +91,7 @@ export default {
     '启用：允许登录。停用：立即拒绝该账号的后续请求。',
 
   'pages.roles.title': '角色管理',
+  'pages.roles.summaryTotal': '角色总数',
   'pages.roles.subtitle': '管理内置与自定义角色；选择角色可高亮其权限列。',
   'pages.roles.manageUsers': '管理用户',
   'pages.roles.newRole': '新建角色',
@@ -525,6 +526,8 @@ export default {
   'pages.audit.subtitle':
     '平台用户在控制台内的账号、模型、评估、处置与响应操作台账，按时间倒序记录。',
   'pages.audit.refresh': '刷新',
+  'pages.audit.ledgerOrderHint':
+    '按 seq 升序分页：第 1 页是最早的事件，向后翻页查看更新记录。',
   'pages.audit.retry': '重试',
   'pages.audit.cancel': '取消',
   'pages.audit.viewRecords': '操作台账',

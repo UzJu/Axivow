@@ -223,8 +223,6 @@ export default {
   'pages.runtime.alerts.effect.unrecognized': '{status} (unrecognized)',
 
   'pages.runtime.alerts.empty.error': 'Failed to load alerts.',
-  'pages.runtime.alerts.empty.filtered':
-    'No alerts on this page match the quick filters; change pages, widen the time range or clear filters.',
   'pages.runtime.alerts.empty.loading': 'Loading alerts…',
   'pages.runtime.alerts.empty.none': 'No alerts match the filters.',
 
@@ -421,7 +419,7 @@ export default {
     'Tool result not yet read; cannot confirm whether subsequent risky actions executed, and missing receipt cannot be treated as not executed.',
 
   'pages.runtime.alerts.filterHint':
-    'Agent and time range filter only this page; endpoint, disposition status, raw severity and keyword are queried server-side.',
+    'Endpoint, agent, hit time, quick filters, disposition status, raw severity and keyword are all queried server-side.',
 
   'pages.runtime.alerts.findingsView.activeFilters': '{count} filters',
   'pages.runtime.alerts.findingsView.allCoverage': 'All coverage',
@@ -741,9 +739,7 @@ export default {
   'pages.runtime.alerts.page.title': 'Runtime alerts',
 
   'pages.runtime.alerts.pageRange':
-    'Showing {visible} / {total} items on this page',
-
-  'pages.runtime.alerts.pageRangeFiltered': ' · includes page quick filters',
+    'Showing {visible} of {total} items',
 
   'pages.runtime.alerts.policy.denied.action': 'Blocked',
   'pages.runtime.alerts.policy.denied.mode': 'Block mode',
@@ -821,13 +817,13 @@ export default {
 
   'pages.runtime.alerts.retry': 'Retry',
 
-  'pages.runtime.alerts.search.agent': 'Agent (this page)',
+  'pages.runtime.alerts.search.agent': 'Agent',
   'pages.runtime.alerts.search.allAgents': 'All Agents',
   'pages.runtime.alerts.search.allEndpoints': 'All endpoints',
   'pages.runtime.alerts.search.allSeverities': 'All raw severities',
   'pages.runtime.alerts.search.allTriageStatuses': 'All disposition statuses',
   'pages.runtime.alerts.search.endpoint': 'Endpoint',
-  'pages.runtime.alerts.search.hitTime': 'Hit time (this page)',
+  'pages.runtime.alerts.search.hitTime': 'Hit time',
   'pages.runtime.alerts.search.keyword': 'Keyword',
   'pages.runtime.alerts.search.keywordPlaceholder': 'Search alert title or ID',
   'pages.runtime.alerts.search.rawSeverity': 'Raw severity',
@@ -1545,6 +1541,8 @@ export default {
   'pages.runtime.sessionDetail.memory.unavailableStatus': 'Unavailable',
   'pages.runtime.sessionDetail.memory.versionHistoryTitle':
     'Summary version history ({count})',
+  'pages.runtime.sessionDetail.memory.loadEarlierVersions':
+    'Load earlier versions',
   'pages.runtime.sessionDetail.memory.versionsLoadFailed':
     'Failed to read summary version history',
   'pages.runtime.sessionDetail.memory.viewEvent': 'View event',

@@ -961,6 +961,7 @@ export default {
   'pages.gateway.apps.form.ttlDaysRequired': 'Please enter the number of days',
   'pages.gateway.apps.goToRoutes': 'Go to Models & Routes',
   'pages.gateway.apps.keyCount': '{count} Keys',
+  'pages.gateway.apps.keyCountFilteredCount': '{count} Keys match the filter',
   'pages.gateway.apps.keyCountFiltered': '{filtered} of {total} Keys match',
   'pages.gateway.apps.keyCreatedNotObserved':
     '"Key created" only means the credential was generated; it does not mean the Gateway has received a request. Confirm the first request in request records.',
@@ -1563,6 +1564,8 @@ export default {
     'An API failure does not mean there is no data; retry or check the Gateway service status.',
   'pages.gateway.usage.loadFailedTitle': 'Failed to load usage data',
   'pages.gateway.usage.modelTable.model': 'Model',
+  'pages.gateway.usage.modelTable.limitHint':
+    'Only the top 12 models by token usage are shown.',
   'pages.gateway.usage.modelTable.requests': 'Requests',
   'pages.gateway.usage.modelTable.share': 'Token share',
   'pages.gateway.usage.modelTable.tokens': 'Tokens',
@@ -1944,6 +1947,7 @@ export default {
   'pages.skillTasks.dispositions.actor': 'Operator',
   'pages.skillTasks.dispositions.assignee': 'Owner',
   'pages.skillTasks.dispositions.comment': 'Disposition notes',
+  'pages.skillTasks.dispositions.loadFailed': 'Failed to load dispositions',
   'pages.skillTasks.dispositions.empty': 'No disposition records yet',
   'pages.skillTasks.dispositions.result': 'Result',
   'pages.skillTasks.dispositions.risk': 'Risk',
@@ -2112,6 +2116,8 @@ export default {
   'pages.skills.detail.aiAnalysis': 'AI analysis',
   'pages.skills.detail.aiCoverageDetail':
     'Understand instruction and code risks in context',
+  'pages.skills.detail.searchCurrentPage':
+    'Search only covers the risks already loaded on this page; re-check after paging.',
   'pages.skills.detail.aiJudgementBasis': 'AI judgment basis',
   'pages.skills.detail.aiJudgementHint':
     'Trigger conditions and impact provided by the model; verify against the original text',

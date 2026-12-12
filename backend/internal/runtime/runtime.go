@@ -338,7 +338,9 @@ type Store interface {
 	// in the organization, or ErrNotFound. Callers use it to distinguish a
 	// duplicate submission from a retry after a terminal attempt.
 	ActionByIdempotencyKey(ctx context.Context, orgID, key string) (Action, error)
-	ListActions(ctx context.Context, orgID, cursor string, limit int) ([]Action, string, error)
+	// ListActions 返回按 id 升序、应用 filter 条件后的 keyset 页；条件在
+	// SQL 中生效，筛选后同样每页 limit 条（末页除外）。
+	ListActions(ctx context.Context, orgID string, filter ActionListFilter) ([]Action, string, error)
 	// UpdateActionStatus records an Agent/operator-reported status. It loads the
 	// current state and only applies whitelisted transitions; it never performs
 	// an unconditional UPDATE. Invalid transitions return
