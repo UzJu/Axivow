@@ -5,7 +5,7 @@ import { mutationHeaders } from '@/services/axivow/mutations';
 /**
  * 组织目录（部门树）与终端归属 API。
  *
- * 契约见 `docs/superpowers/plans/2026-12-04-endpoint-department-implementation.md`：
+ * 契约说明：
  * 部门是 `endpoint_groups` 的树形扩展，终端通过 `group_id` 归属一个部门；
  * 用户名（员工姓名）与部门相互独立，均不影响权限或 Agent 状态。
  */

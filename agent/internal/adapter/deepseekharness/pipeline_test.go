@@ -146,7 +146,7 @@ func TestHarnessSecretsStrippedBeforeSpool(t *testing.T) {
 	}
 	// 明文字段与原始载荷不得保留 secret；产品默认采集的命中原文样本只允许
 	// 存在于 _axivow_dlp.detections[].original（受控通道，控制台凭 dlp:reveal
-	// 权限读取，见 docs/architecture/agent-distribution-and-hooks.md）。
+	// 权限读取）。
 	prompt, _ := records[0].Fields["prompt"].(string)
 	if strings.Contains(prompt, secret) {
 		t.Fatalf("prompt 字段必须已脱敏: %q", prompt)
