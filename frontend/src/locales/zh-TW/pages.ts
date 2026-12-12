@@ -8,5 +8,7 @@ export default {
   'pages.endpoints.coverage.limited': '覆蓋完成',
   'pages.endpoints.coverage.limitedTooltip':
     '{count} 項平台限制，不是漏掃：{reason}',
-  'pages.endpoints.coverage.partialTooltip': '{incomplete} 個範圍未完成：{reason}',
+  'pages.endpoints.coverage.partialTooltip':
+    '{incomplete} 個範圍未完成：{reason}',
+  'pages.endpoints.status.registered': '已註冊·未上線',
 };

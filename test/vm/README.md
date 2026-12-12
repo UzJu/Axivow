@@ -259,3 +259,14 @@ gofmt -w test/vm
 go test ./test/vm/...
 go vet ./test/vm/...
 ```
+
+## 运行时案件管线真实验收
+
+[`runtime-case/`](runtime-case/README.md) 提供异步案件管线的最小 VM 入口：
+真实 `axivow-agent` + Claude Code Hook 信封 → spool → gRPC → Backend 入库 →
+Worker 消费 → 案件修订 → 影子/正式发布。它验证三种开关组合、乱序结果先到、
+证据事件 ID、复核状态与发布幂等，并记录 2026-12-08 在三台专用 VM 上的实机结果。
+
+该入口与 `vm-runtime-matrix.sh`（adapter 边界）和
+`vm-real-client-block.sh`（真实 Claude 阻断）互补；报告必须区分
+“直接调用 Hook 信封”与“真实 Claude 进程执行 Hook”两种证据。

@@ -1,26 +1,19 @@
 import { AuditOutlined, ReloadOutlined } from '@ant-design/icons';
 import { getIntl, useIntl } from '@umijs/max';
-import {
-  Alert,
-  App as AntApp,
-  Button,
-  DatePicker,
-  Segmented,
-  Select,
-  Table,
-  Tag,
-} from 'antd';
+import { Alert, Button, DatePicker, Segmented, Select, Table, Tag } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { UserGlyph } from '@/components/AccessControl';
 import '@/components/AccessControl/style.less';
+import { PagedFooter } from '@/components/PagedFooter';
 import {
   SectionCard,
   SecurityPage,
   StatStrip,
 } from '@/components/SecurityPage';
+import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
 import type {
   AuditOutcome,
   AuditRecord,
@@ -100,7 +93,6 @@ const rangePresets = [
 
 export default function AuditPage() {
   const intl = useIntl();
-  const { message } = AntApp.useApp();
   const outcomeOptionList = outcomeOptions.map(
     ({ id, defaultMessage, value }) => ({
       label: intl.formatMessage({ id, defaultMessage }),
@@ -113,13 +105,7 @@ export default function AuditPage() {
   }));
   const actionOptionList = actionOptions(intl);
 
-  const [rows, setRows] = useState<AuditRecord[]>([]);
   const [view, setView] = useState<'records' | 'ledger'>('records');
-  const [summary, setSummary] = useState<AuditSummary>();
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState('');
 
   const [actorId, setActorId] = useState<string>();
   const [action, setAction] = useState<string>();
@@ -129,63 +115,53 @@ export default function AuditPage() {
 
   const since = range?.[0]?.toISOString();
   const until = range?.[1]?.toISOString();
-  const requestSeq = useRef(0);
 
-  const load = useCallback(async () => {
-    const seq = ++requestSeq.current;
-    setLoading(true);
-    setError('');
-    try {
-      const data = await listAudit({
-        actor_id: actorId,
-        action,
-        outcome,
-        since,
-        until,
-        limit: PAGE_SIZE,
-      });
-      if (seq !== requestSeq.current) return;
-      setRows(data.items);
-      setSummary(data.summary ?? undefined);
-      setNextCursor(data.next_cursor ?? null);
-    } catch (err) {
-      if (seq !== requestSeq.current) return;
-      setRows([]);
-      setSummary(undefined);
-      setNextCursor(null);
-      setError(messageOf(err));
-    } finally {
-      if (seq === requestSeq.current) setLoading(false);
-    }
-  }, [actorId, action, outcome, since, until]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const loadMore = async () => {
-    if (!nextCursor || loadingMore) return;
-    setLoadingMore(true);
-    const seq = requestSeq.current;
-    try {
-      const data = await listAudit({
-        actor_id: actorId,
-        action,
-        outcome,
-        since,
-        until,
-        cursor: nextCursor,
-        limit: PAGE_SIZE,
-      });
-      if (seq !== requestSeq.current) return;
-      setRows((prev) => [...prev, ...data.items]);
-      setNextCursor(data.next_cursor ?? null);
-    } catch (err) {
-      message.error(messageOf(err));
-    } finally {
-      setLoadingMore(false);
-    }
-  };
+  // listAudit 只在首屏（无 cursor）返回 summary；缓存最近一次快照，
+  // 翻页时继续展示，筛选变化后由新的首屏结果替换。
+  const summaryRef = useRef<AuditSummary | undefined>(undefined);
+  const filterKey = [
+    actorId ?? '',
+    action ?? '',
+    outcome ?? '',
+    since ?? '',
+    until ?? '',
+  ].join('|');
+  // 迟到的旧筛选响应不得覆盖新筛选的 summary 缓存。
+  const filterKeyRef = useRef(filterKey);
+  filterKeyRef.current = filterKey;
+  const paged = usePagedList<AuditRecord, AuditSummary | undefined>({
+    key: filterKey,
+    fetcher: async (cursor) => {
+      try {
+        const data = await listAudit({
+          actor_id: actorId,
+          action,
+          outcome,
+          since,
+          until,
+          cursor: cursor ?? undefined,
+          limit: PAGE_SIZE,
+        });
+        const current = filterKeyRef.current === filterKey;
+        if (current) {
+          if (cursor === null) {
+            summaryRef.current = data.summary ?? undefined;
+          } else if (data.summary) {
+            summaryRef.current = data.summary;
+          }
+        }
+        return {
+          items: data.items ?? [],
+          next_cursor: data.next_cursor ?? null,
+          meta: current ? summaryRef.current : undefined,
+        };
+      } catch (err) {
+        throw new Error(messageOf(err));
+      }
+    },
+  });
+  const summary = paged.meta;
+  const rows = paged.items;
 
   const hasFilters = Boolean(actorId || action || outcome || range);
   const resetFilters = () => {
@@ -406,8 +382,8 @@ export default function AuditPage() {
           {view === 'records' ? (
             <Button
               icon={<ReloadOutlined />}
-              loading={loading}
-              onClick={() => void load()}
+              loading={paged.loading}
+              onClick={paged.reload}
             >
               {intl.formatMessage({
                 id: 'pages.audit.refresh',
@@ -514,7 +490,7 @@ export default function AuditPage() {
                     <em>{actor.count}</em>
                   </button>
                 ))}
-                {!summary && loading ? (
+                {!summary && paged.loading ? (
                   <span className="audit-actors__hint">
                     {intl.formatMessage({
                       id: 'pages.audit.actorsSummarizing',
@@ -525,7 +501,7 @@ export default function AuditPage() {
               </div>
             </section>
 
-            {error ? (
+            {paged.error ? (
               <Alert
                 type="error"
                 showIcon
@@ -533,10 +509,10 @@ export default function AuditPage() {
                   id: 'pages.audit.recordsLoadFailed',
                   defaultMessage: '审计记录加载失败',
                 })}
-                description={error}
+                description={pagedFailureNote(paged.error, paged.lastSuccessAt)}
                 style={{ marginBottom: 16 }}
                 action={
-                  <Button size="small" onClick={() => void load()}>
+                  <Button size="small" onClick={paged.reload}>
                     {intl.formatMessage({
                       id: 'pages.audit.retry',
                       defaultMessage: '重试',
@@ -634,7 +610,7 @@ export default function AuditPage() {
                 size="small"
                 columns={columns}
                 dataSource={rows}
-                loading={loading}
+                loading={paged.loading}
                 pagination={false}
                 locale={{ emptyText }}
                 scroll={{ x: 980 }}
@@ -644,33 +620,11 @@ export default function AuditPage() {
                 })}
               />
 
-              <div className="audit-foot">
-                <span>
-                  {nextCursor
-                    ? intl.formatMessage(
-                        {
-                          id: 'pages.audit.footMore',
-                          defaultMessage: '已加载 {count} 条，还有更早的记录',
-                        },
-                        { count: rows.length },
-                      )
-                    : intl.formatMessage(
-                        {
-                          id: 'pages.audit.footEnd',
-                          defaultMessage: '已加载 {count} 条，已到最早记录',
-                        },
-                        { count: rows.length },
-                      )}
-                </span>
-                {nextCursor ? (
-                  <Button loading={loadingMore} onClick={() => void loadMore()}>
-                    {intl.formatMessage({
-                      id: 'pages.audit.loadEarlier',
-                      defaultMessage: '加载更早记录',
-                    })}
-                  </Button>
-                ) : null}
-              </div>
+              <PagedFooter
+                list={paged}
+                pageSize={PAGE_SIZE}
+                style={{ marginTop: 12 }}
+              />
             </SectionCard>
 
             <AuditDetail record={active} onClose={() => setActive(undefined)} />

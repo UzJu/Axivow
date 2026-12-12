@@ -1,6 +1,5 @@
 import { getLocale, useIntl } from '@umijs/max';
 import {
-  Alert,
   Card,
   Collapse,
   Descriptions,
@@ -25,6 +24,13 @@ import ConversationView from './Conversation';
 import CoveragePanel from './CoveragePanel';
 import { buildGraph } from './graph/buildGraph';
 import TraceCanvas from './graph/TraceCanvas';
+import {
+  agentProductLabel,
+  capabilityStateLabel,
+  surfaceLabel,
+  tracePolicyActionLabel,
+  traceStatusLabel,
+} from './labels';
 import { primaryProfile, selectProfiles } from './profiles';
 import TimelineView from './TimelineView';
 import TraceDetailDrawer from './TraceDetailDrawer';
@@ -116,17 +122,11 @@ export function SessionGraphView({
   const intl = useIntl();
   if (!profiles.length) {
     return (
-      <Alert
-        type="warning"
-        showIcon
-        title={intl.formatMessage({
+      <Empty
+        image={Empty.PRESENTED_IMAGE_SIMPLE}
+        description={intl.formatMessage({
           id: 'component.sessionTrace.workspace.noProfileTitle',
           defaultMessage: '该产品尚未接入执行链路画像',
-        })}
-        description={intl.formatMessage({
-          id: 'component.sessionTrace.workspace.noProfileDescription',
-          defaultMessage:
-            'Axivow 不会为无 Profile 的产品生成执行图。请在「时间线 / 事件」页查看原始事件；没有执行图不代表没有活动。',
         })}
       />
     );
@@ -185,6 +185,7 @@ export function SessionEventsView({ trace }: { trace: SessionTrace }) {
           }),
           dataIndex: 'agent_product',
           width: 110,
+          render: (value?: string) => agentProductLabel(value),
         },
         {
           title: intl.formatMessage({
@@ -193,6 +194,7 @@ export function SessionEventsView({ trace }: { trace: SessionTrace }) {
           }),
           dataIndex: 'surface',
           width: 80,
+          render: (value?: string) => surfaceLabel(value),
         },
         {
           title: intl.formatMessage({
@@ -264,7 +266,9 @@ export function SessionPolicyView({ trace }: { trace: SessionTrace }) {
           }),
           dataIndex: 'action',
           width: 100,
-          render: (value: string) => <Tag>{value}</Tag>,
+          render: (value: string) => (
+            <Tag>{tracePolicyActionLabel(value)}</Tag>
+          ),
         },
         {
           title: intl.formatMessage({
@@ -289,6 +293,7 @@ export function SessionPolicyView({ trace }: { trace: SessionTrace }) {
           }),
           dataIndex: 'execution_status',
           width: 110,
+          render: (value?: string) => traceStatusLabel(value),
         },
         {
           title: intl.formatMessage({
@@ -444,22 +449,7 @@ export default function SessionTraceWorkspace({
                       : 'default'
                   }
                 >
-                  {session.status === 'active'
-                    ? intl.formatMessage({
-                        id: 'component.sessionTrace.workspace.status.active',
-                        defaultMessage: '进行中 · 未观测到结束',
-                      })
-                    : session.status === 'resumed'
-                      ? intl.formatMessage({
-                          id: 'component.sessionTrace.workspace.status.resumed',
-                          defaultMessage: '已恢复 · 未观测到结束',
-                        })
-                      : session.status === 'ended'
-                        ? intl.formatMessage({
-                            id: 'component.sessionTrace.workspace.status.ended',
-                            defaultMessage: '已结束',
-                          })
-                        : session.status}
+                  {traceStatusLabel(session.status)}
                 </Tag>
                 {profile && !profile.verified ? (
                   <Tag color="gold">
@@ -511,9 +501,15 @@ export default function SessionTraceWorkspace({
                         defaultMessage: '运行入口',
                       }),
                       children:
-                        versionCap?.surface ??
-                        (session as { surface?: string }).surface ??
-                        '—',
+                        (versionCap?.surface ??
+                          (session as { surface?: string }).surface) ? (
+                          surfaceLabel(
+                            versionCap?.surface ??
+                              (session as { surface?: string }).surface,
+                          )
+                        ) : (
+                          '—'
+                        ),
                     },
                     {
                       key: 'user',
@@ -537,7 +533,9 @@ export default function SessionTraceWorkspace({
                         id: 'component.sessionTrace.workspace.field.status',
                         defaultMessage: '状态',
                       }),
-                      children: <Tag>{session.status}</Tag>,
+                      children: (
+                        <Tag>{traceStatusLabel(session.status)}</Tag>
+                      ),
                     },
                     {
                       key: 'started',
@@ -584,7 +582,7 @@ export default function SessionTraceWorkspace({
                               trust.state === 'supported' ? 'green' : 'orange'
                             }
                           >
-                            {trust.state}
+                            {capabilityStateLabel(trust.state)}
                           </Tag>
                           {trust.reason ? (
                             <Typography.Text type="secondary">
@@ -605,12 +603,9 @@ export default function SessionTraceWorkspace({
                         id: 'component.sessionTrace.workspace.field.hookInstall',
                         defaultMessage: 'Hook 安装',
                       }),
-                      children:
-                        install?.state ??
-                        intl.formatMessage({
-                          id: 'component.sessionTrace.workspace.notReported',
-                          defaultMessage: '未上报',
-                        }),
+                      children: install?.state
+                        ? capabilityStateLabel(install.state)
+                        : '—',
                     },
                     {
                       key: 'runs',

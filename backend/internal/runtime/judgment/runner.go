@@ -2,6 +2,7 @@ package judgment
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -32,6 +33,11 @@ type Config struct {
 	// synchronous judgment. The worker keeps them at their zero values.
 	SyncEnabled   bool
 	MinConfidence float64
+	// FailureMode is the organization's synchronous failure policy: "closed"
+	// turns a failed sync judgment at a verified control point into an
+	// enforceable deny (see ApplyFailureClosed). The Agent's local failure
+	// matrix covers the unreachable-backend case independently.
+	FailureMode string
 	// SessionMemoryEnabled routes both continuous and alert jobs through the
 	// bounded session memory snapshot instead of loading the full SessionEvents
 	// window. The snapshot still includes the triggering event and alert scope.
@@ -59,6 +65,11 @@ type Config struct {
 	// IncrementalDisabled is the deployment rollback switch. It is wired from
 	// runtime_judgment.incremental_disabled in Task 6.
 	IncrementalDisabled bool
+	// AsyncEnabled and ShadowEnabled are the two customer-facing runtime
+	// protection switches. The case pipeline reads them per batch; the legacy
+	// judgment worker keeps using AsyncEnabled only for enqueueing.
+	AsyncEnabled  bool
+	ShadowEnabled bool
 }
 
 // withSettings overlays organization-owned values on a deployment default.
@@ -79,8 +90,13 @@ func (c Config) withSettings(s Settings) Config {
 	}
 	c.MaxInputTokens = s.MaxInputTokens
 	c.Shadow = s.Shadow
+	// The case pipeline derives its own shadow route from ShadowEnabled. A
+	// disabled async pipeline keeps the preference for a later enable.
+	c.AsyncEnabled = s.AsyncEnabled
+	c.ShadowEnabled = s.ShadowEnabled
 	c.SyncEnabled = s.Enabled
 	c.MinConfidence = s.MinConfidence
+	c.FailureMode = s.FailureMode
 	c.SessionMemoryEnabled = s.SessionMemory.Enabled
 	if s.SessionMemory.RecentWindowEvents > 0 {
 		c.RecentWindowEvents = s.SessionMemory.RecentWindowEvents
@@ -118,6 +134,11 @@ type Runner struct {
 	Config          Config
 	Logger          *slog.Logger
 	Now             func() time.Time
+	// orgSettingsLoaded reports that Config was overlaid from the
+	// organization's saved settings. Only then is AsyncEnabled authoritative;
+	// a runner on deployment defaults (settings read failed or no settings
+	// store) must not skip jobs just because the flag's zero value is false.
+	orgSettingsLoaded bool
 }
 
 // sessionReader is the optional session lookup used by continuous
@@ -189,6 +210,7 @@ func (r *Runner) ForOrganization(ctx context.Context, orgID string) *Runner {
 	}
 	clone := *r
 	clone.Config = r.Config.withSettings(settings)
+	clone.orgSettingsLoaded = true
 	return &clone
 }
 
@@ -201,6 +223,11 @@ func (r *Runner) processClaimed(ctx context.Context, job Job) (bool, error) {
 }
 
 func (r *Runner) processClaimedWithSettings(ctx context.Context, job Job) (bool, error) {
+	// This is the asynchronous outbox path: judgments, including semantic
+	// detection calls made on their behalf, wait for profile capacity instead
+	// of failing fast. The synchronous gRPC judge calls Evaluate directly and
+	// keeps its fail-fast contract.
+	ctx = modelprovider.WithWorkload(ctx, modelprovider.WorkloadJudgment)
 	now := r.now()
 	judgment := Judgment{
 		OrganizationID: job.OrganizationID,
@@ -209,7 +236,10 @@ func (r *Runner) processClaimedWithSettings(ctx context.Context, job Job) (bool,
 		SessionID:      job.SessionID,
 		TriggerKind:    job.TriggerKind,
 		PolicyVersion:  job.PolicyVersion,
-		Shadow:         job.Shadow,
+		// Failures and budget skips persist before any plan is resolved, so the
+		// judgment must at least carry the channel's async shadow switch. The
+		// success paths derive the plan-aware shadow separately.
+		Shadow:         job.Shadow || r.Config.ShadowEnabled,
 		Status:         StatusUndetermined,
 		Verdict:        VerdictUndetermined,
 		PromptVersion:  PromptVersion,
@@ -217,6 +247,13 @@ func (r *Runner) processClaimedWithSettings(ctx context.Context, job Job) (bool,
 		ModelProfile:   r.Config.ProfileID,
 		CreatedAt:      now,
 		UpdatedAt:      now,
+	}
+	// Disabling the asynchronous pipeline must stop automatic detection
+	// immediately, including jobs enqueued before the switch was turned off.
+	// An explicit manual re-judge (policy_decision) is an administrator action
+	// and still runs.
+	if r.orgSettingsLoaded && !r.Config.AsyncEnabled && job.TriggerKind != TriggerPolicyDecision {
+		return r.saveSkipped(ctx, job, judgment, "async_disabled", errors.New("async detection disabled"))
 	}
 	if strings.TrimSpace(job.SessionID) == "" {
 		return r.saveFailure(ctx, job, judgment, "session_unavailable", nil)
@@ -233,14 +270,26 @@ func (r *Runner) processClaimedWithSettings(ctx context.Context, job Job) (bool,
 			return r.saveFailure(ctx, job, judgment, "session_unavailable", err)
 		}
 		alert = alertForSession(job, session)
+		// The triggering event's native name is the only control point the
+		// Agent actually reports for ordinary events. Backfill it here so a
+		// newly created AI alert is not persisted with an empty control_point;
+		// an event that carries control_point (AxivowPolicyDecision) wins.
+		alert.ControlPoint = r.triggerEventControlPoint(ctx, job, session.ID)
 	} else {
 		alert, err = r.Store.GetAlert(ctx, job.OrganizationID, job.AlertID)
 		if err != nil {
 			return r.saveFailure(ctx, job, judgment, "alert_unavailable", err)
 		}
-		judgment.ControlPoint = alert.ControlPoint
 	}
+	// Failure and skip paths persist this judgment as-is; set the resolved
+	// control point before any branch can save it. A missing triggering event
+	// leaves it empty rather than guessing.
+	judgment.ControlPoint = alert.ControlPoint
 	judgment.EndpointID = alert.Scope.EndpointID
+	// Once the product is known, the failure and skip paths get the same
+	// plan-aware async shadow as successful judgments. Without this, a staged
+	// shadow plan would still persist non-shadow failure rows.
+	judgment.Shadow = detectionShadow(r.Config.ShadowEnabled, job, r.EffectiveAsyncPolicyForProduct(alert.Scope.AgentProduct).Plan())
 	nativeSessionID := strings.TrimSpace(alert.Scope.SessionID)
 	if nativeSessionID == "" {
 		// Fall back to the internal id only when the native session is absent;
@@ -279,9 +328,12 @@ func (r *Runner) processClaimedWithSettings(ctx context.Context, job Job) (bool,
 		if err != nil {
 			return r.saveFailure(ctx, job, judgment, "context_unavailable", err)
 		}
-		judgment = r.Evaluate(ctx, alert, events, job.EventID, job.TriggerKind, job.PolicyVersion, job.Shadow || r.Config.Shadow)
+		judgment = r.Evaluate(ctx, alert, events, job.EventID, job.TriggerKind, job.PolicyVersion, job.Shadow || r.Config.ShadowEnabled)
 		ApplyRolloutDecision(&judgment, rollout)
 	}
+	// The asynchronous worker never answers the Agent: strip enforcement here so
+	// the persisted execution view cannot claim a block that no endpoint applied.
+	judgment = AsyncJudgmentNeverEnforces(judgment)
 	if err := r.Store.SaveJudgment(ctx, job, judgment); err != nil {
 		// Do not leave the claimed job in running forever after a persistence
 		// failure; mark it failed so it is visible and can be requeued manually.
@@ -324,4 +376,51 @@ func alertForSession(job Job, session runtime.Session) runtime.Alert {
 			OSUserID:         session.OSUserID,
 		},
 	}
+}
+
+// triggerEventControlPoint resolves the control point of a continuous session
+// judgment from the event that triggered it. Ordinary Agent events carry only
+// native_event_name; an Axivow decision event may also carry a normalized
+// control_point, which wins. A read failure or a missing event leaves the value
+// empty instead of inventing a control point.
+func (r *Runner) triggerEventControlPoint(ctx context.Context, job Job, sessionID string) string {
+	eventID := strings.TrimSpace(job.EventID)
+	if eventID == "" {
+		return ""
+	}
+	reader, ok := r.Store.(sessionEventReader)
+	if !ok {
+		return ""
+	}
+	event, err := reader.SessionEvent(ctx, job.OrganizationID, sessionID, eventID)
+	if err != nil {
+		if r.Logger != nil {
+			r.Logger.Debug("读取触发事件失败，控制点保持未上报",
+				"organization_id", job.OrganizationID,
+				"session_id", sessionID, "event_id", eventID, "error", err)
+		}
+		return ""
+	}
+	return controlPointForEvent(event)
+}
+
+// controlPointForEvent is bounded to 128 runes; native event names and
+// normalized values are untrusted adapter output.
+func controlPointForEvent(event runtime.StoredEvent) string {
+	controlPoint := ""
+	if len(event.Normalized) > 0 {
+		var fields struct {
+			ControlPoint string `json:"control_point"`
+		}
+		if err := json.Unmarshal(event.Normalized, &fields); err == nil {
+			controlPoint = strings.TrimSpace(fields.ControlPoint)
+		}
+	}
+	if controlPoint == "" {
+		controlPoint = strings.TrimSpace(event.NativeEventName)
+	}
+	if runes := []rune(controlPoint); len(runes) > 128 {
+		controlPoint = string(runes[:128])
+	}
+	return controlPoint
 }

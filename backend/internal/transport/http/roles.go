@@ -39,9 +39,20 @@ func toRoleJSON(role identity.Role) roleJSON {
 // built-in seeds. Names are immutable after creation.
 var roleNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{1,63}$`)
 
+// parseRolePageSize bounds the roles page size: default 20, hard cap 200.
+func parseRolePageSize(raw string) int {
+	size := parsePositiveInt(raw, 20)
+	if size > 200 {
+		size = 200
+	}
+	return size
+}
+
 func (s *server) handleListRoles(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
-	roles, err := s.identity.ListRoles(r.Context(), p.User.OrganizationID)
+	page := parsePage(r)
+	pageSize := parseRolePageSize(r.URL.Query().Get("page_size"))
+	roles, total, err := s.identity.ListRolesPage(r.Context(), p.User.OrganizationID, page, pageSize)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询角色失败")
 		return
@@ -54,7 +65,9 @@ func (s *server) handleListRoles(w http.ResponseWriter, r *http.Request) {
 	// 自身权限约束。
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items":                 out,
-		"next_cursor":           nil,
+		"total":                 total,
+		"page":                  page,
+		"page_size":             pageSize,
 		"available_permissions": identity.AllPermissions(),
 	})
 }

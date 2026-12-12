@@ -13,18 +13,21 @@ import (
 func (s *Server) handleHeartbeat(ctx context.Context, inst inventory.AgentInstallation, hello *agentv1.AgentHello, hb *agentv1.AgentHeartbeat) error {
 	var policyVersion string
 	var spoolDepth int64
+	var hostname string
 	if hb != nil {
 		policyVersion = hb.PolicyVersion
 		spoolDepth = int64(hb.SpoolDepth)
 		if hb.SpoolDepth > math.MaxInt64 {
 			spoolDepth = math.MaxInt64
 		}
+		hostname = inventory.NormalizeHostname(hb.Hostname)
 	}
 	if err := s.inventory.RecordHeartbeat(ctx, inst.OrganizationID, inst.EndpointID, inventory.EndpointHeartbeat{
 		Status:        inventory.EndpointOnline,
 		AgentVersion:  hello.AgentVersion,
 		PolicyVersion: policyVersion,
 		SpoolDepth:    spoolDepth,
+		Hostname:      hostname,
 	}); err != nil {
 		return err
 	}

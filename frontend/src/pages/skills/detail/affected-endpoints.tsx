@@ -2,6 +2,7 @@ import { DesktopOutlined, LinkOutlined } from '@ant-design/icons';
 import { Link, useIntl } from '@umijs/max';
 import { Alert, Button, Skeleton, Tag, Typography } from 'antd';
 import { productName } from '@/components/AIInventory/model';
+import { endpointOwnerText } from '@/components/EndpointIdentity';
 import { PagedFooter } from '@/components/PagedFooter';
 import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
 import type { SkillTask } from '@/services/axivow/assessments';
@@ -102,6 +103,24 @@ export default function AffectedEndpoints({ task }: { task: SkillTask }) {
                     >
                       {hostname}
                     </Link>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      {endpointOwnerText(observation.endpoint_owner)
+                        ? intl.formatMessage(
+                            {
+                              id: 'component.endpointIdentity.owner',
+                              defaultMessage: '归属：{owner}',
+                            },
+                            {
+                              owner: endpointOwnerText(
+                                observation.endpoint_owner,
+                              ),
+                            },
+                          )
+                        : intl.formatMessage({
+                            id: 'component.endpointIdentity.unregistered',
+                            defaultMessage: '归属：未登记',
+                          })}
+                    </Typography.Text>
                     {product ? (
                       <Tag>{productName(product)}</Tag>
                     ) : (

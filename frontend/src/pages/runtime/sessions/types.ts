@@ -1,4 +1,5 @@
 import { getIntl } from '@umijs/max';
+import type { EndpointOwner } from '@/services/ant-design-pro/api';
 import type { RuntimeSession } from '@/services/axivow/runtime';
 
 /**
@@ -33,6 +34,8 @@ export type SessionPageSize = (typeof SESSION_PAGE_SIZES)[number];
 /** 列表行。后端页码接口在 Session 之上附加终端、风险与画像字段。 */
 export type SessionPageItem = RuntimeSession & {
   hostname?: string;
+  /** 组织登记的终端归属人；null 表示尚未登记。 */
+  endpoint_owner?: EndpointOwner | null;
   risk_count?: number;
   blocked_count?: number;
   coverage_gap_count?: number;

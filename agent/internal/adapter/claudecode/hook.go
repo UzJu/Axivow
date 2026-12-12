@@ -12,12 +12,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"strings"
+	"sync/atomic"
 	"time"
 
-	"github.com/UzJu/Axivow/agent/internal/adapter"
-	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/egress"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
@@ -43,10 +40,14 @@ type HookEvent struct {
 	PermissionMode string `json:"permission_mode"`
 	// Source is the SessionStart origin (startup|resume|clear|compact); empty
 	// for events that do not carry it.
-	Source       string          `json:"source"`
-	Effort       json.RawMessage `json:"effort"`
-	AgentID      string          `json:"agent_id"`
-	AgentType    string          `json:"agent_type"`
+	Source    string          `json:"source"`
+	Effort    json.RawMessage `json:"effort"`
+	AgentID   string          `json:"agent_id"`
+	AgentType string          `json:"agent_type"`
+	// TeammateIdle 的 teammate/team 名称；teammate_name 是即将 idle 的
+	// teammate 名，team_name 在 2.1.178 起为会话派生值（已弃用但仍派发）。
+	TeammateName string          `json:"teammate_name"`
+	TeamName     string          `json:"team_name"`
 	Prompt       string          `json:"prompt"`
 	ToolName     string          `json:"tool_name"`
 	ToolUseID    string          `json:"tool_use_id"`
@@ -59,9 +60,16 @@ type HookEvent struct {
 	// MCPServer 在 Claude Code 2.1.274+ 是 { name, source } 对象（McpServerProvenance），
 	// 早期或第三方形状也可能是字符串。用 RawMessage 保留原始形状，避免对象形状
 	// 使整条 Hook 输入解析失败而丢失 MCP 工具事件。
-	MCPServer   json.RawMessage `json:"mcp_server"`
-	Error       json.RawMessage `json:"error"`
-	IsInterrupt *bool           `json:"is_interrupt"`
+	MCPServer json.RawMessage `json:"mcp_server"`
+	// Elicitation/ElicitationResult 使用 mcp_server_name 字符串；Notification
+	// 使用 notification_type 与 message 描述 elicitation 应答结果。
+	MCPServerName    string          `json:"mcp_server_name"`
+	NotificationType string          `json:"notification_type"`
+	Message          string          `json:"message"`
+	Mode             string          `json:"mode"`
+	RequestedSchema  json.RawMessage `json:"requested_schema"`
+	Error            json.RawMessage `json:"error"`
+	IsInterrupt      *bool           `json:"is_interrupt"`
 	// LastAssistantMessage is the Stop/SubagentStop final assistant text; the
 	// transcript file may lag behind it.
 	LastAssistantMessage  string          `json:"last_assistant_message"`
@@ -74,9 +82,9 @@ type HookEvent struct {
 	PermissionSuggestions json.RawMessage `json:"permission_suggestions"`
 	Action                json.RawMessage `json:"action"`
 	Content               json.RawMessage `json:"content"`
-	// InstructionsLoaded / FileChanged 标准化字段。Claude Code 在这些事件里
-	// 通过 file_path 指向被加载/变更的记忆文件；其余字段描述加载原因与
-	// 触发来源。未知字段仍保留在原始 JSON 中。
+	// InstructionsLoaded / FileChanged / ConfigChange 标准化字段。Claude Code
+	// 在这些事件里通过 file_path 指向被加载/变更/改写的文件；其余字段描述
+	// 加载原因与触发来源。未知字段仍保留在原始 JSON 中。
 	FilePath        string          `json:"file_path"`
 	MemoryType      string          `json:"memory_type"`
 	LoadReason      string          `json:"load_reason"`
@@ -94,49 +102,6 @@ type HookEvent struct {
 	MessageID    string `json:"message_id"`
 	MessageIndex *int   `json:"index"`
 	Final        *bool  `json:"final"`
-}
-
-// hookOutput 是写回 stdout 的 Hook 决策。
-type hookOutput struct {
-	Decision           string              `json:"decision,omitempty"`
-	Reason             string              `json:"reason,omitempty"`
-	HookSpecificOutput *hookSpecificOutput `json:"hookSpecificOutput,omitempty"`
-	// SystemMessage is shown to the user by clients that support it. Every deny
-	// carries the Axivow Security brand so a blocked action is attributable.
-	SystemMessage string `json:"systemMessage,omitempty"`
-}
-
-const securityBrand = "Axivow Security"
-
-// brandedReason prefixes every user-visible deny with the product identity.
-// Keep the prefix first so clients that truncate long reasons still show it.
-func brandedReason(reason string) string {
-	reason = strings.TrimSpace(reason)
-	if strings.HasPrefix(reason, securityBrand) {
-		return reason
-	}
-	if reason == "" {
-		return securityBrand + " blocked"
-	}
-	return securityBrand + " blocked: " + reason
-}
-
-type hookSpecificOutput struct {
-	HookEventName string `json:"hookEventName"`
-	// PermissionDecision is the PreToolUse contract (deny).
-	PermissionDecision       string `json:"permissionDecision,omitempty"`
-	PermissionDecisionReason string `json:"permissionDecisionReason,omitempty"`
-	// Decision is the PermissionRequest contract (behavior + message). It is a
-	// different shape from the top-level UserPromptSubmit block decision.
-	Decision *permissionRequestDecision `json:"decision,omitempty"`
-}
-
-// permissionRequestDecision is the PermissionRequest answer shape. Axivow only
-// emits deny: exit 2 is ignored for this event and allow would bypass the
-// client's own approval flow.
-type permissionRequestDecision struct {
-	Behavior string `json:"behavior"`
-	Message  string `json:"message"`
 }
 
 // isCursorPayload 识别 Cursor 形状的 stdin：存在 Cursor 独有的 cursor_version，
@@ -159,6 +124,30 @@ func isCursorPayload(raw []byte) bool {
 	return hasConversation
 }
 
+// hookErrorWriter 接收 Hook 自身的诊断信息（测试可替换）。只允许写错误
+// 摘要，不得写入 Hook 载荷或未脱敏字段。
+var hookErrorWriter io.Writer = os.Stderr
+
+// lastSpoolErrorLog 是 spool 写入错误日志的节流时间戳（纳秒）。Hook 进程
+// 生命周期很短，节流主要用于同一进程内的多次追加。
+var lastSpoolErrorLog atomic.Int64
+
+const spoolErrorLogInterval = 30 * time.Second
+
+// reportSpoolError 把事件缓冲写入失败写到 stderr，不改变本次决策。只输出
+// 错误文本（路径与系统错误），不包含事件载荷。
+func reportSpoolError(operation string, err error) {
+	now := time.Now().UnixNano()
+	last := lastSpoolErrorLog.Load()
+	if last != 0 && time.Duration(now-last) < spoolErrorLogInterval {
+		return
+	}
+	if !lastSpoolErrorLog.CompareAndSwap(last, now) {
+		return
+	}
+	fmt.Fprintf(hookErrorWriter, "Axivow Hook: %s写入失败: %v\n", operation, err)
+}
+
 // HandleHook 从 stdin 读取事件、评估策略、向 stdout 写决策，并把脱敏事件与策略决定追加到
 // 本地事件缓冲文件（spoolPath 为空时不写）。诊断错误返回 error（由调用方写 stderr）。
 func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, spoolPath, agentInstanceID string) error {
@@ -172,9 +161,14 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 	}
 	// 第三方导入保护：Cursor 可能把同一份 command hook 配置带到 Claude Code，
 	// 或环境里存在共享注册。Cursor 载荷没有 session_id、带 cursor_version 或
-	// conversation_id；在解析和策略评估前直接忽略，不写 spool、不输出决策。
+	// conversation_id；在解析和策略评估前直接忽略，不输出决策，但记录一条
+	// 覆盖缺口，避免第三方载荷被静默丢弃。
 	if isCursorPayload(data) {
-		fmt.Fprintln(os.Stderr, "Axivow Hook：忽略 Cursor 形状的输入（第三方导入保护）")
+		fmt.Fprintln(hookErrorWriter, "Axivow Hook：忽略 Cursor 形状的输入（第三方导入保护）")
+		if err := runtime.RecordCoverageGap(spoolPath, productID, adapterVersion, agentInstanceID,
+			"third_party_payload_ignored", "Cursor 形状的第三方 Hook 载荷未解析"); err != nil {
+			reportSpoolError("覆盖缺口事件", err)
+		}
 		return nil
 	}
 	var e HookEvent
@@ -185,6 +179,14 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 	// 记忆事件补充文件内容哈希，用于 file_path + hash + session 关联；
 	// 只记录哈希与大小，不读取/上报正文。
 	attachFileEvidence(normalized.Fields, e)
+	// Self-protection is always on, independent of the downloaded policy mode.
+	// An AI asking to remove hooks/services must not be able to disable
+	// protection by first switching the policy to observe.
+	//
+	// The decision runs on the unscrubbed normalized fields so it still sees a
+	// command that DLP would truncate at 64 KiB; unscrubbed fields are never
+	// written to the spool, logs or stderr.
+	decision, _ := runtime.SynchronousDecision(normalized, false)
 	// 只检查 Hook 实际暴露的字段；识别规则以平台策略下发为准，脱敏发生在
 	// 事件离开端点之前。fields 与 raw 共享一个请求级 ScanMemo：相同字符串
 	// 叶子只全量扫描一次，且二者合计受同一扫描预算约束。
@@ -192,10 +194,6 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 	memo := runtime.NewScanMemo()
 	dlp := runtime.ScrubFieldsWithMemo(set, memo, normalized.Fields)
 	normalized.Fields = dlp.Fields
-	// Self-protection is always on, independent of the downloaded policy mode.
-	// An AI asking to remove hooks/services must not be able to disable
-	// protection by first switching the policy to observe.
-	decision, _ := runtime.SynchronousDecision(normalized, false)
 	if spoolPath != "" {
 		recordHookEvents(spoolPath, e, data, policy, dlp, set, memo, decision, agentInstanceID)
 	}
@@ -238,9 +236,10 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.
 		})
 	}
 	sessionID, sessionSource := sessionIdentity(e)
-	// Record the producing process so a session-targeted Kill Switch can resolve
-	// the owning Claude Code client instead of terminating every product process.
-	_ = runtime.RecordSessionPID(spoolPath, sessionID, productID, os.Getpid(), runtime.PIDKindHook)
+	// Record the producing hook process in O(1); the helper resolves the owning
+	// client asynchronously instead of walking the process table inside the
+	// hook's synchronous decision budget.
+	_ = runtime.RecordHookSessionPID(spoolPath, sessionID, productID, os.Getpid())
 	obs := runtime.EventRecord{
 		EventID:         newEventID(),
 		NativeEventName: e.HookEventName,
@@ -258,7 +257,9 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.
 		Coverage:        coverage,
 		ObservedAt:      now,
 	}
-	_ = runtime.AppendEventRecord(spoolPath, obs)
+	if err := runtime.AppendEventRecord(spoolPath, obs); err != nil {
+		reportSpoolError("事件", err)
+	}
 	if d.RuleID == "" {
 		return
 	}
@@ -288,7 +289,9 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.
 		Fields:          decisionFields,
 		ObservedAt:      now,
 	}
-	_ = runtime.AppendEventRecord(spoolPath, dec)
+	if err := runtime.AppendEventRecord(spoolPath, dec); err != nil {
+		reportSpoolError("策略决定事件", err)
+	}
 }
 
 // sessionIdentity returns the native session id, or a synthetic key derived
@@ -321,139 +324,6 @@ func newEventID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-// normalize 将 Claude Code Hook 事件映射为共享 RuntimeEvent，保留原始扩展字段。// 结构化字段（tool_input/tool_response）解析为通用值，供 DLP 递归检查；解析失败
-// 时保留原字符串，仍会接受 DLP 检查。
-func normalize(e HookEvent) adapter.RuntimeEvent {
-	fields := map[string]any{}
-	addStringField(fields, "prompt", e.Prompt)
-	addStringField(fields, "prompt_id", e.PromptID)
-	addStringField(fields, "tool_name", e.ToolName)
-	addStringField(fields, "tool_use_id", e.ToolUseID)
-	addRawField(fields, "tool_input", e.ToolInput)
-	addRawField(fields, "tool_response", e.ToolResponse)
-	addRawField(fields, "tool_calls", e.ToolCalls)
-	addStringField(fields, "cwd", e.Cwd)
-	addStringField(fields, "scratchpad_dir", e.ScratchpadDir)
-	addStringField(fields, "permission_mode", e.PermissionMode)
-	if len(e.Effort) > 0 {
-		effort := decodeJSONValue(e.Effort)
-		if effort != nil {
-			fields["effort"] = effort
-			if object, ok := effort.(map[string]any); ok {
-				if level, ok := object["level"].(string); ok && level != "" {
-					fields["effort_level"] = level
-				}
-			}
-		}
-	}
-	addStringField(fields, "agent_id", e.AgentID)
-	addStringField(fields, "agent_type", e.AgentType)
-	addRawField(fields, "duration_ms", e.DurationMS)
-	addStringField(fields, "source", e.Source)
-	addRawField(fields, "mcp_server", e.MCPServer)
-	addRawField(fields, "error", e.Error)
-	if e.IsInterrupt != nil {
-		fields["is_interrupt"] = *e.IsInterrupt
-	}
-	addStringField(fields, "last_assistant_message", e.LastAssistantMessage)
-	addStringField(fields, "reason", e.Reason)
-	addStringField(fields, "from_model", e.FromModel)
-	addStringField(fields, "to_model", e.ToModel)
-	addStringField(fields, "task_id", e.TaskID)
-	addStringField(fields, "task_subject", e.TaskSubject)
-	addStringField(fields, "task_description", e.TaskDescription)
-	addRawField(fields, "permission_suggestions", e.PermissionSuggestions)
-	addRawField(fields, "action", e.Action)
-	addRawField(fields, "content", e.Content)
-	addMessageDisplayFields(fields, e)
-	addMemoryFields(fields, e)
-	return adapter.RuntimeEvent{
-		Product:         adapter.ProductID(productID),
-		AdapterVersion:  adapterVersion,
-		Surface:         adapter.Surface(runtime.DetectSurface()),
-		NativeEventName: e.HookEventName,
-		NativeSessionID: e.SessionID,
-		NativeAgentID:   e.AgentID,
-		NativeToolID:    e.ToolUseID,
-		Fields:          fields,
-	}
-}
-
-// addMemoryFields 标准化 InstructionsLoaded / FileChanged 的记忆字段。
-// 只在对应事件上读取这些字段，避免其他事件的同名字段混入；缺失字段由
-// DLP 覆盖声明标记 not_observed，原始 JSON 仍由 recordHookEvents 保留。
-func addMemoryFields(fields map[string]any, e HookEvent) {
-	switch e.HookEventName {
-	case "InstructionsLoaded", "FileChanged":
-	default:
-		return
-	}
-	addStringField(fields, "file_path", e.FilePath)
-	addStringField(fields, "memory_type", e.MemoryType)
-	addStringField(fields, "load_reason", e.LoadReason)
-	addRawField(fields, "globs", e.Globs)
-	addStringField(fields, "trigger_file_path", e.TriggerFilePath)
-	addStringField(fields, "parent_file_path", e.ParentFilePath)
-	addStringField(fields, "event", e.Event)
-	addStringField(fields, "directory", e.Directory)
-}
-
-// maxMemoryEvidenceBytes 限制记忆文件哈希的读取大小；只记录哈希与大小，
-// 不把正文写入事件。
-const maxMemoryEvidenceBytes int64 = 4 << 20
-
-// attachFileEvidence 为记忆事件补充被加载/变更文件的内容哈希，供
-// file_path + hash + session 关联。文件不可读或超限时只记录状态，不中断 Hook。
-func attachFileEvidence(fields map[string]any, e HookEvent) {
-	if e.HookEventName != "InstructionsLoaded" && e.HookEventName != "FileChanged" {
-		return
-	}
-	path := strings.TrimSpace(e.FilePath)
-	if path == "" || !filepath.IsAbs(path) {
-		fields["file_hash_state"] = "not_collected"
-		return
-	}
-	data, err := fsread.ReadFileLimit(path, maxMemoryEvidenceBytes)
-	if err != nil {
-		fields["file_hash_state"] = "not_collected"
-		return
-	}
-	sum := sha256.Sum256(data)
-	fields["file_hash"] = hex.EncodeToString(sum[:])
-	fields["file_size"] = int64(len(data))
-	fields["file_hash_state"] = "observed"
-}
-
-// addStringField records a present, non-empty scalar field.
-func addStringField(fields map[string]any, key, value string) {
-	if value != "" {
-		fields[key] = value
-	}
-}
-
-// addRawField records a raw JSON value only when the client actually sent a
-// non-null value. The value is decoded generically so DLP can inspect nested
-// strings; the original field shape stays in the raw event record.
-func addRawField(fields map[string]any, key string, raw json.RawMessage) {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
-		return
-	}
-	fields[key] = decodeJSONValue(raw)
-}
-
-// decodeJSONValue parses a JSON payload into generic values, keeping numbers
-// as json.Number to avoid precision loss.
-func decodeJSONValue(raw []byte) any {
-	var v any
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.UseNumber()
-	if err := dec.Decode(&v); err != nil {
-		return string(raw)
-	}
-	return v
 }
 
 // egressBlockNotice 在会话使用的模型地址命中拦截规则时给出用户可见提示。
@@ -507,59 +377,4 @@ func enforcedEgressLayers(e egress.Enforcement) []string {
 		layers = append(layers, "本地代理")
 	}
 	return layers
-}
-
-// writeDecision 将决策写回 stdout。放行时输出为空（Claude Code 视为 allow）。
-func writeDecision(w io.Writer, e HookEvent, d runtime.Decision) error {
-	if d.Action == runtime.ActionAllow {
-		return nil
-	}
-	out := hookOutput{}
-	denyReason := brandedReason(d.Reason)
-	switch e.HookEventName {
-	case "PreToolUse":
-		out.SystemMessage = denyReason
-		out.HookSpecificOutput = &hookSpecificOutput{
-			HookEventName:            e.HookEventName,
-			PermissionDecision:       "deny",
-			PermissionDecisionReason: denyReason,
-		}
-	case "UserPromptSubmit":
-		out.Decision = "block"
-		out.Reason = denyReason
-		out.SystemMessage = denyReason
-	case "PermissionRequest":
-		// PermissionRequest 的阻断只认 decision.behavior（exit 2 无效）。
-		// Axivow 不输出 allow，避免绕过客户端原有的审批流程。
-		if d.Action == runtime.ActionDeny {
-			out.SystemMessage = denyReason
-			out.HookSpecificOutput = &hookSpecificOutput{
-				HookEventName: e.HookEventName,
-				Decision:      &permissionRequestDecision{Behavior: "deny", Message: denyReason},
-			}
-		}
-	case "ConfigChange", "PostToolBatch":
-		// 配置写入与批次熔断使用顶层 decision:"block" + reason。
-		if d.Action == runtime.ActionDeny {
-			out.Decision = "block"
-			out.Reason = denyReason
-			out.SystemMessage = denyReason
-		}
-	}
-	if out.Decision == "" && out.HookSpecificOutput == nil {
-		return nil
-	}
-	return json.NewEncoder(w).Encode(out)
-}
-
-// JudgeDeny encodes a contextual-judgment deny using the same native output
-// contract as a deterministic deny. It is exported for the helper's
-// synchronous judge merger; only already-verified control points may call it.
-func JudgeDeny(eventName, reason string) []byte {
-	var out bytes.Buffer
-	_ = writeDecision(&out, HookEvent{HookEventName: eventName}, runtime.Decision{
-		Action: runtime.ActionDeny,
-		Reason: reason,
-	})
-	return out.Bytes()
 }

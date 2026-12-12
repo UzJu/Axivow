@@ -8,7 +8,6 @@ import {
   coverageEntries,
   coverageHasPermissionDenied,
   formatDuration,
-  isCoverageIncomplete,
   policyColor,
   shouldAutoLoadConversation,
   textStateLabel,
@@ -29,7 +28,7 @@ describe('conversation text state mapping', () => {
     expect(textStateLabel('observed')).toBeUndefined();
     expect(textStateLabel('redacted')).toBe('已脱敏');
     expect(textStateLabel('permission_denied')).toBe('已按权限隐藏');
-    expect(textStateLabel('not_observed')).toBe('未采集');
+    expect(textStateLabel('not_observed')).toBeUndefined();
     expect(textStateLabel('truncated')).toBe('已截断');
   });
 
@@ -71,15 +70,8 @@ describe('conversation coverage', () => {
       { key: 'prompt', label: '用户输入', state: 'permission_denied', stateLabel: '无权限' },
       { key: 'assistant_text', label: '助手正文', state: 'partial', stateLabel: '部分采集' },
       { key: 'tool_io', label: '工具调用', state: 'observed', stateLabel: '已采集' },
-      { key: 'extra', label: 'extra', state: 'unknown', stateLabel: 'unknown' },
+      { key: 'extra', label: 'extra', state: 'unknown', stateLabel: '未知' },
     ]);
-  });
-
-  it('flags partial/truncated coverage as incomplete', () => {
-    expect(isCoverageIncomplete({ assistant_text: 'partial' })).toBe(true);
-    expect(isCoverageIncomplete({ tool_io: 'truncated' })).toBe(true);
-    expect(isCoverageIncomplete({ prompt: 'observed' })).toBe(false);
-    expect(isCoverageIncomplete(undefined)).toBe(false);
   });
 
   it('detects permission-denied coverage', () => {

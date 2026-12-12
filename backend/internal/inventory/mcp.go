@@ -64,6 +64,9 @@ type MCPSummaryTotals struct {
 type MCPUsageRow struct {
 	EndpointID      string    `json:"endpoint_id"`
 	Hostname        string    `json:"hostname"`
+	// EndpointOwner is the organization-recorded device owner. Nil means no
+	// owner has been registered.
+	EndpointOwner   *EndpointOwner `json:"endpoint_owner"`
 	EndpointStatus  string    `json:"endpoint_status"`
 	AgentProduct    string    `json:"agent_product"`
 	SourceScope     string    `json:"source_scope"`

@@ -141,6 +141,11 @@ type ModelUsageStore interface {
 	// The caller passes the already validated offset and limit.
 	ListModelUsage(ctx context.Context, orgID string, filter ModelUsageFilter, offset, limit int) ([]ModelEndpointUsage, error)
 	ModelUsageSummary(ctx context.Context, orgID string, filter ModelUsageFilter) (ModelUsageSummary, error)
+	// ListModelAddresses returns one page of collected model addresses grouped
+	// by host:port, the exact number of addresses matching query, and how many
+	// model identities were aggregated. query matches the host, a reported
+	// address, a model identity name or a reporting Agent product.
+	ListModelAddresses(ctx context.Context, orgID, query string, offset, limit int) (ModelAddressPage, error)
 	// ListModelUsageObservations pages one model identity's terminal
 	// observations, newest first, and returns the filtered total. query
 	// matches the endpoint hostname.

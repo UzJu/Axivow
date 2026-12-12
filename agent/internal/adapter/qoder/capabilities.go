@@ -102,6 +102,7 @@ func capabilitiesFor(version, versionReason string, bypass BypassState, integrit
 			Actions: []string{"observe"}, Reason: qoderPendingReviewReason, ProductVersion: version, Surface: "cli",
 		})
 	}
+	caps = append(caps, unregisteredEventCapabilities(version)...)
 	// 运行表面
 	caps = append(caps,
 		adapter.Capability{Name: "hook:surface:gui", State: adapter.CapabilityUnsupported, Reason: "P0 只覆盖 CLI；GUI/IDE 声称兼容但未验证", ProductVersion: version},
@@ -112,6 +113,60 @@ func capabilitiesFor(version, versionReason string, bypass BypassState, integrit
 		caps = append(caps, adapter.Capability{Name: "hook:surface:headless", State: adapter.CapabilityUnknown, Reason: "版本低于 " + headlessHookVersion + " 或 headless fast hook 已启用", ProductVersion: version, Surface: "cli"})
 	}
 	return caps
+}
+
+// unregisteredEventCapabilities 显式列出 Qoder 1.1.110 客户端已实现、但 Axivow
+// P0 事件目录未注册的事件。契约要求这些事件在能力表标 unknown/unsupported，
+// 不能让用户把“未注册”误当成“已覆盖”。
+//
+// 2026-12-11 对 1.1.110 bundle 的静态审计：事件枚举 31 项，hook 输出 schema
+// 30 项；其中 18 项已注册，下列 13 项未注册。
+func unregisteredEventCapabilities(version string) []adapter.Capability {
+	type entry struct {
+		event  string
+		state  adapter.CapabilityState
+		reason string
+	}
+	entries := []entry{
+		{"InstructionsLoaded", adapter.CapabilityUnknown, "P1 未接入：" + implementedNote(version) + "，Axivow P0 未注册（安全价值低、噪声高）"},
+		{"CwdChanged", adapter.CapabilityUnknown, "P1 未接入：" + implementedNote(version) + "，Axivow P0 未注册（安全价值低、噪声高）"},
+		{"FileChanged", adapter.CapabilityUnknown, "P1 未接入：" + implementedNote(version) + "，Axivow P0 未注册（安全价值低、噪声高）"},
+		{"WorktreeCreate", adapter.CapabilityUnsupported, "WorktreeCreate 必须返回 worktree 绝对路径，与观察型 adapter 语义冲突，Axivow 不注册"},
+		{"WorktreeRemove", adapter.CapabilityUnknown, "P1 候选：" + implementedNote(version) + "，Axivow 未注册"},
+		{"TaskCreated", adapter.CapabilityUnknown, "P0 未注册：" + schemaNote(version) + "，但当前事件目录未纳入"},
+		{"TaskCompleted", adapter.CapabilityUnknown, "P0 未注册：" + schemaNote(version) + "，但当前事件目录未纳入"},
+		{"TeammateIdle", adapter.CapabilityUnknown, "P0 未注册：" + schemaNote(version) + "，但当前事件目录未纳入"},
+		{"Setup", adapter.CapabilityUnknown, "P0 未注册：" + schemaNote(version) + "，但当前事件目录未纳入"},
+		{"PreModelSwitch", adapter.CapabilityUnknown, implementedNote(version) + "，未纳入 Axivow 事件目录"},
+		{"PostModelSwitch", adapter.CapabilityUnknown, implementedNote(version) + "，未纳入 Axivow 事件目录"},
+		{"QueryEnd", adapter.CapabilityUnknown, implementedNote(version) + "，未纳入 Axivow 事件目录"},
+		{"ImagePrepare", adapter.CapabilityUnknown, "客户端内部事件，无 hook 输出 schema，未纳入 Axivow 事件目录"},
+	}
+	caps := make([]adapter.Capability, 0, len(entries))
+	for _, e := range entries {
+		caps = append(caps, adapter.Capability{
+			Name: "hook:observe:" + e.event, State: e.state,
+			Reason: e.reason, ProductVersion: version, Surface: "cli",
+		})
+	}
+	return caps
+}
+
+// implementedNote 按版本描述客户端是否已确认实现未注册事件；低于静态审计
+// 基线时只声明未验证，不把 1.1.110 的结论套到旧版本。
+func implementedNote(version string) string {
+	if versionAtLeast(version, "1.1.110") {
+		return "Qoder 1.1.110 客户端已实现"
+	}
+	return "客户端是否实现未验证"
+}
+
+// schemaNote 按版本描述未注册事件的逐事件 schema 证据。
+func schemaNote(version string) string {
+	if versionAtLeast(version, "1.1.110") {
+		return "Qoder 1.1.110 已提供逐事件 schema"
+	}
+	return "逐事件 schema 未验证"
 }
 
 func stateForVersion(version string) adapter.CapabilityState {

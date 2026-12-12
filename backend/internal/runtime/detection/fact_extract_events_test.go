@@ -200,3 +200,42 @@ func TestExtractModsPromptContextEvents(t *testing.T) {
 		})
 	}
 }
+
+// 只把工具 ID 写进事件信封 native_tool_id、normalized_fields 中没有
+// tool_use_id 时，检测事实仍必须保留调用身份；否则 PreToolUse 与
+// PostToolUse 无法按调用关联，批量事件也无法去重。
+func TestExtractFactFallsBackToNativeToolID(t *testing.T) {
+	pre := productEvent("e1", "claude-code", "hook", "PreToolUse",
+		`{"tool_name":"Bash","cwd":"/work","tool_input":{"command":"ls"}}`)
+	pre.NativeToolID = "toolu_native_1"
+	facts, reason := singleFact(t, pre)
+	if reason != "" {
+		t.Fatalf("reason = %q", reason)
+	}
+	if facts[0].Kind != FactToolCall || facts[0].Tool.CallID != "toolu_native_1" {
+		t.Fatalf("pre fact = %+v，期望 CallID=toolu_native_1", facts[0])
+	}
+
+	post := productEvent("e2", "claude-code", "hook", "PostToolUse",
+		`{"tool_name":"Bash","cwd":"/work","tool_response":"ok"}`)
+	post.NativeToolID = "toolu_native_1"
+	facts, reason = singleFact(t, post)
+	if reason != "" {
+		t.Fatalf("reason = %q", reason)
+	}
+	if facts[0].Kind != FactToolResult || facts[0].Tool.CallID != "toolu_native_1" {
+		t.Fatalf("post fact = %+v，期望同一 CallID", facts[0])
+	}
+}
+
+// normalized_fields 显式给出 tool_use_id 时优先使用它，native_tool_id 只在
+// 该字段缺失时兜底。
+func TestExtractFactPrefersNormalizedToolID(t *testing.T) {
+	ev := productEvent("e1", "claude-code", "hook", "PreToolUse",
+		`{"tool_name":"Bash","tool_use_id":"toolu_normalized","tool_input":{"command":"ls"}}`)
+	ev.NativeToolID = "toolu_envelope"
+	facts, _ := singleFact(t, ev)
+	if facts[0].Tool.CallID != "toolu_normalized" {
+		t.Fatalf("CallID = %q，期望 normalized_fields 优先", facts[0].Tool.CallID)
+	}
+}

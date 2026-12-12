@@ -24,6 +24,8 @@ type SessionSnapshot = {
 
 export type SessionPageState = {
   data?: SessionPage;
+  /** `data` 仍是上一页/上一次查询的占位数据，尚未对应当前页码。 */
+  isPlaceholder: boolean;
   /** 当前查询还没有任何数据（首屏骨架）。 */
   loading: boolean;
   /** 任意请求进行中，包括翻页和刷新；用于保留旧页时显示进度条。 */
@@ -399,6 +401,7 @@ export function useSessionPage(params: SessionQuery): SessionPageState {
 
   return {
     data,
+    isPlaceholder,
     loading: query.isPending,
     fetching: query.isFetching,
     error: query.error ? describeSessionQueryError(query.error) : null,

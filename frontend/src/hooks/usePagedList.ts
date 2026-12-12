@@ -1,15 +1,20 @@
 import { getIntl } from '@umijs/max';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-export type PagedPage<T> = {
+export type PagedPage<T, M = unknown> = {
   items: T[];
   next_cursor: string | null;
   total?: number;
+  /** Response-level state that belongs to this page (for example enrichment
+   * failures) and must not be confused with an empty result. */
+  meta?: M;
 };
 
-export type PagedListState<T> = {
+export type PagedListState<T, M = unknown> = {
   items: T[];
   total: number | undefined;
+  /** Response-level state of the page currently shown. */
+  meta: M | undefined;
   /** 1-based index of the page currently shown. */
   page: number;
   loading: boolean;
@@ -52,16 +57,16 @@ export function pagedFailureNote(error: string, lastSuccessAt: number | null) {
  * so "上一页" never refetches. Changing `key` (search text, filters) or calling
  * `reload` resets to the first page.
  */
-export function usePagedList<T>(options: {
+export function usePagedList<T, M = unknown>(options: {
   key: string;
-  fetcher: (cursor: string | null) => Promise<PagedPage<T>>;
+  fetcher: (cursor: string | null) => Promise<PagedPage<T, M>>;
   enabled?: boolean;
-}): PagedListState<T> {
+}): PagedListState<T, M> {
   const { key, fetcher, enabled = true } = options;
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher;
 
-  const [pages, setPages] = useState<PagedPage<T>[]>([]);
+  const [pages, setPages] = useState<PagedPage<T, M>[]>([]);
   const [index, setIndex] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -78,10 +83,11 @@ export function usePagedList<T>(options: {
     try {
       const result = await fetcherRef.current(cursor);
       if (request !== requestRef.current) return null;
-      const page: PagedPage<T> = {
+      const page: PagedPage<T, M> = {
         items: result.items ?? [],
         next_cursor: result.next_cursor ?? null,
         total: result.total,
+        meta: result.meta,
       };
       setPages((previous) => {
         const next = previous.slice(0, target);
@@ -174,6 +180,7 @@ export function usePagedList<T>(options: {
   return {
     items: current?.items ?? [],
     total: current?.total,
+    meta: current?.meta,
     page: index + 1,
     loading,
     error,

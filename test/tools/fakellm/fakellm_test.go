@@ -4,6 +4,7 @@ package fakellm
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -823,5 +824,35 @@ func TestConcurrentRequests(t *testing.T) {
 
 	if got := len(srv.Requests()); got != n {
 		t.Fatalf("记录请求数 = %d，期望 %d", got, n)
+	}
+}
+
+// SelectTurn 按请求内容选回合：客户端插入辅助请求时，脚本不能因序号漂移
+// 反复返回工具回合（子代理场景会因此无限派生）。
+func TestSelectTurnUsesRequestShape(t *testing.T) {
+	srv := startServer(t, Script{SelectTurn: func(request []byte, seq int) (Turn, bool) {
+		if bytes.Contains(request, []byte("spawn-subagent")) {
+			return Turn{Tool: &ToolCall{ID: "toolu_shape", Name: "Bash", Input: json.RawMessage(`{"command":"true"}`)}}, true
+		}
+		return Turn{Text: "done"}, true
+	}})
+	call := func(marker string) string {
+		t.Helper()
+		resp := postJSON(t, srv.URL()+"/v1/messages",
+			`{"model":"claude-sonnet-5","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"`+marker+`"}]}`)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("状态码 = %d，期望 200", resp.StatusCode)
+		}
+		return anthropicStopReason(t, parseSSE(t, resp.Body))
+	}
+	if got := call("spawn-subagent"); got != "tool_use" {
+		t.Fatalf("首次请求 stop_reason = %q，期望 tool_use", got)
+	}
+	if got := call("continue"); got != "end_turn" {
+		t.Fatalf("后续文本请求 stop_reason = %q，期望 end_turn", got)
+	}
+	// seq 已推进到 2；Turns 轮转此时会返回文本，SelectTurn 必须仍按内容选工具回合。
+	if got := call("spawn-subagent again"); got != "tool_use" {
+		t.Fatalf("再次工具请求 stop_reason = %q，期望 tool_use", got)
 	}
 }

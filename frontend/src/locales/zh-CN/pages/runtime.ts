@@ -1,4 +1,57 @@
 export default {
+  'component.sessionTrace.labels.action.alert': '告警',
+  'component.sessionTrace.labels.action.allow': '放行',
+  'component.sessionTrace.labels.action.block': '阻断',
+  'component.sessionTrace.labels.action.detected': '仅检测',
+  'component.sessionTrace.labels.action.notApplied': '未应用',
+  'component.sessionTrace.labels.action.observe': '观察',
+  'component.sessionTrace.labels.action.redact': '改写',
+  'component.sessionTrace.labels.action.wouldBlock': '建议阻断',
+  'component.sessionTrace.labels.action.wouldRedact': '建议改写',
+  'component.sessionTrace.labels.capability.disabled': '未启用',
+  'component.sessionTrace.labels.capability.enabled': '已启用',
+  'component.sessionTrace.labels.capability.failed': '失败',
+  'component.sessionTrace.labels.capability.pendingReview': '待审核',
+  'component.sessionTrace.labels.capability.permissionDenied': '无权限',
+  'component.sessionTrace.labels.capability.staticOnly': '仅静态检查',
+  'component.sessionTrace.labels.capability.supported': '已支持',
+  'component.sessionTrace.labels.capability.unknown': '未知',
+  'component.sessionTrace.labels.capability.unsupported': '不支持',
+  'component.sessionTrace.labels.kind.event': '事件',
+  'component.sessionTrace.labels.kind.policy': '策略',
+  'component.sessionTrace.labels.kind.session': '会话',
+  'component.sessionTrace.labels.kind.subagent': '子 Agent',
+  'component.sessionTrace.labels.kind.tool': '工具',
+  'component.sessionTrace.labels.kind.turn': '轮次',
+  'component.sessionTrace.labels.kind.unknown': '未知',
+  'component.sessionTrace.labels.pairing.exact': '精确配对',
+  'component.sessionTrace.labels.pairing.inferred': '推断配对',
+  'component.sessionTrace.labels.pairing.none': '未配对',
+  'component.sessionTrace.labels.role.decision': '策略决定',
+  'component.sessionTrace.labels.role.point': '观测点',
+  'component.sessionTrace.labels.role.sessionEnd': '会话结束',
+  'component.sessionTrace.labels.role.sessionStart': '会话开始',
+  'component.sessionTrace.labels.role.subagentEnd': '子 Agent 结束',
+  'component.sessionTrace.labels.role.subagentStart': '子 Agent 开始',
+  'component.sessionTrace.labels.role.toolEnd': '工具结束',
+  'component.sessionTrace.labels.role.toolStart': '工具开始',
+  'component.sessionTrace.labels.role.turnEnd': '轮次结束',
+  'component.sessionTrace.labels.role.turnStart': '轮次开始',
+  'component.sessionTrace.labels.status.blocked': '已阻断',
+  'component.sessionTrace.labels.status.ended': '已结束',
+  'component.sessionTrace.labels.status.error': '失败',
+  'component.sessionTrace.labels.status.incomplete': '不完整',
+  'component.sessionTrace.labels.status.interrupted': '已中断',
+  'component.sessionTrace.labels.status.ok': '完成',
+  'component.sessionTrace.labels.status.observed': '已观测',
+  'component.sessionTrace.labels.status.pending': '待回执',
+  'component.sessionTrace.labels.status.running': '进行中',
+  'component.sessionTrace.labels.surface.cli': '命令行',
+  'component.sessionTrace.labels.surface.desktop': '桌面端',
+  'component.sessionTrace.labels.surface.hook': 'Hook',
+  'component.sessionTrace.labels.surface.ide': 'IDE',
+  'component.sessionTrace.labels.surface.plugin': '插件',
+  'component.sessionTrace.labels.unknown': '未知',
   'component.sessionTrace.buildGraph.unnamedEvent': '(未命名事件)',
   'component.sessionTrace.canvas.aggregateTools': '聚合同名工具调用',
   'component.sessionTrace.canvas.collapsedTools':
@@ -12,7 +65,6 @@ export default {
     '完整链路 · {spans} 个区间 · {points} 个点事件',
   'component.sessionTrace.canvas.largeGraphNote':
     '完整链路共 {count} 个节点，按父子层级和时间排序；可滚动或缩放查看，选择上方 Turn 仅用于聚焦。',
-  'component.sessionTrace.canvas.listSeparator': '、',
   'component.sessionTrace.canvas.pointsUsedBySpans':
     '当前会话的事件都用于构成执行区间（如 Pre/Post 工具配对），没有单独的点事件； 点事件为 0 不代表没有发生事件。',
   'component.sessionTrace.canvas.showPointEvents': '显示原始点事件',
@@ -22,17 +74,6 @@ export default {
     '当前 Turn {spans} 个区间 · {points} 个点事件',
   'component.sessionTrace.canvas.turnOption':
     '{label} · {time} · {spans} 个区间',
-  'component.sessionTrace.canvas.unknown.line':
-    '{reason}：{total} 条 · {names}{more}',
-  'component.sessionTrace.canvas.unknown.moreKinds': ' 等 {count} 种事件',
-  'component.sessionTrace.canvas.unknown.otherFamily':
-    '非主事件族（同一会话存在多个接入族，主图只渲染主族链路）',
-  'component.sessionTrace.canvas.unknown.unmapped': '当前适配器未声明该事件',
-  'component.sessionTrace.canvas.unknown.unplaced':
-    '事件时间不在任何执行区间内',
-  'component.sessionTrace.canvas.unknownFooter':
-    '原始记录可在「事件」页查看；未纳入主图不代表事件没有发生。',
-  'component.sessionTrace.canvas.unknownTitle': '主图未纳入 {count} 条事件',
   'component.sessionTrace.conversation.coverage.assistantText': '助手正文',
   'component.sessionTrace.conversation.coverage.prompt': '用户输入',
   'component.sessionTrace.conversation.coverage.toolIo': '工具调用',
@@ -54,7 +95,6 @@ export default {
   'component.sessionTrace.conversation.toolStatus.error': '失败',
   'component.sessionTrace.conversation.toolStatus.inferred': '推断配对',
   'component.sessionTrace.conversation.toolStatus.ok': '成功',
-  'component.sessionTrace.conversation.toolStatus.unpaired': '结果未观测',
   'component.sessionTrace.conversationItem.assistant': '助手',
   'component.sessionTrace.conversationItem.collapse': '收起',
   'component.sessionTrace.conversationItem.copied': '已复制',
@@ -62,7 +102,6 @@ export default {
   'component.sessionTrace.conversationItem.duration': '耗时',
   'component.sessionTrace.conversationItem.emptyText': '没有可展示的正文。',
   'component.sessionTrace.conversationItem.expand': '展开全文',
-  'component.sessionTrace.conversationItem.inputNotCollected': '未采集输入摘要',
   'component.sessionTrace.conversationItem.inputSummary': '输入摘要',
   'component.sessionTrace.conversationItem.jumpToGraph': '跳到执行图',
   'component.sessionTrace.conversationItem.loadRawFailed': '加载原始事件失败',
@@ -72,7 +111,6 @@ export default {
   'component.sessionTrace.conversationItem.notObservedDescription':
     '该条目没有可展示的正文；未采集不代表没有发生。',
   'component.sessionTrace.conversationItem.notReported': '未上报',
-  'component.sessionTrace.conversationItem.outputNotObserved': '结果未观测',
   'component.sessionTrace.conversationItem.outputSummary': '输出摘要',
   'component.sessionTrace.conversationItem.permissionDenied': '已按权限隐藏',
   'component.sessionTrace.conversationItem.permissionHintMiddle': '申请 ',
@@ -108,9 +146,6 @@ export default {
     '执行图、时间线和事件页签仍可继续排查。',
   'component.sessionTrace.conversationView.errorTitle':
     '对话加载失败：{detail}',
-  'component.sessionTrace.conversationView.incompleteDescription':
-    '对话覆盖包含部分采集或截断；缺失部分不是“没有发生”，可结合时间线、事件和覆盖页签排查。',
-  'component.sessionTrace.conversationView.incompleteTitle': '结果可能不完整',
   'component.sessionTrace.conversationView.loadFailed': '加载对话失败',
   'component.sessionTrace.conversationView.loadMore': '加载更多',
   'component.sessionTrace.conversationView.loadMoreFailed': '加载更多对话失败',
@@ -135,7 +170,7 @@ export default {
   'component.sessionTrace.coverage.column.state': '状态',
   'component.sessionTrace.coverage.column.version': '版本',
   'component.sessionTrace.coverage.intro':
-    '覆盖来自「Profile 声明 × 端点能力 × 实际观测」。未观测不代表未发生；能力未上报时显示 unknown，不按安全处理。',
+    '覆盖来自「Profile 声明 × 端点能力 × 实际观测」。能力状态未提供时显示为未知。',
   'component.sessionTrace.coverage.noCapabilities':
     '端点未上报该产品的能力快照。',
   'component.sessionTrace.coverage.noProfiles':
@@ -156,10 +191,11 @@ export default {
   'component.sessionTrace.detailDrawer.rawEventBody': '原始事件正文',
   'component.sessionTrace.detailDrawer.start': '开始',
   'component.sessionTrace.detailDrawer.status': '状态',
+  'component.sessionTrace.detailDrawer.statusObserved': '已观测',
   'component.sessionTrace.detailDrawer.structuredAttributes': '结构化属性',
   'component.sessionTrace.nodes.eventCount': '{count} 条事件',
   'component.sessionTrace.nodes.promptNotLoaded': '未加载用户输入',
-  'component.sessionTrace.nodes.promptNotObserved': '未采集用户输入',
+  'component.sessionTrace.nodes.promptNotObserved': '—',
   'component.sessionTrace.nodes.promptPermissionDenied': '无权限查看',
   'component.sessionTrace.nodes.spanCount': '{count} 个区间',
   'component.sessionTrace.observability.backToTerminal': '返回终端会话',
@@ -208,8 +244,6 @@ export default {
   'component.sessionTrace.workspace.field.workspace': '工作区',
   'component.sessionTrace.workspace.noPolicyDecisions':
     '该会话没有策略判定记录。观察模式只记录、不改变行为。',
-  'component.sessionTrace.workspace.noProfileDescription':
-    'Axivow 不会为无 Profile 的产品生成执行图。请在「时间线 / 事件」页查看原始事件；没有执行图不代表没有活动。',
   'component.sessionTrace.workspace.noProfileTitle':
     '该产品尚未接入执行链路画像',
   'component.sessionTrace.workspace.notDeclared': '未声明',
@@ -222,9 +256,9 @@ export default {
   'component.sessionTrace.workspace.policy.rule': '规则',
   'component.sessionTrace.workspace.rawEventCount': '{count} 条原始事件',
   'component.sessionTrace.workspace.sessionInfo': '会话信息',
-  'component.sessionTrace.workspace.status.active': '进行中 · 未观测到结束',
+  'component.sessionTrace.workspace.status.active': '进行中',
   'component.sessionTrace.workspace.status.ended': '已结束',
-  'component.sessionTrace.workspace.status.resumed': '已恢复 · 未观测到结束',
+  'component.sessionTrace.workspace.status.resumed': '已恢复',
   'component.sessionTrace.workspace.tab.conversation': '对话',
   'component.sessionTrace.workspace.tab.coverage': '覆盖',
   'component.sessionTrace.workspace.tab.events': '事件',
@@ -239,13 +273,16 @@ export default {
   'pages.runtime.sessions.adapters.judgmentConclusion':
     'AI 研判结论：{verdict}（风险分 {score}）',
   'pages.runtime.sessions.adapters.judgmentRule': 'AI 研判',
-  'pages.runtime.sessions.adapters.shadowAdvice': '影子模式：仅记录建议，不执行。',
+  'pages.runtime.sessions.adapters.shadowAdvice':
+    '影子模式：仅记录建议，不执行。',
   'pages.runtime.sessions.adapters.judgmentTitle': 'AI 研判 · {verdict}',
-  'pages.runtime.sessions.adapters.notReported': '未上报',
+  'pages.runtime.sessions.adapters.judgmentTitleFailed': 'AI 研判 · 失败',
+  'pages.runtime.sessions.adapters.judgmentTitleRiskGate':
+    'AI 研判 · 低风险跳过',
+  'pages.runtime.sessions.adapters.judgmentTitleBudget': 'AI 研判 · 预算跳过',
+  'pages.runtime.sessions.adapters.unknown': '未知',
   'pages.runtime.sessions.adapters.profileMissing':
     '该产品尚未声明 Trace Profile，无法生成覆盖矩阵。',
-  'pages.runtime.sessions.adapters.promptNotCollected': '用户输入未采集',
-  'pages.runtime.sessions.adapters.promptNotObserved': '未观测到用户输入',
   'pages.runtime.sessions.adapters.title.agentReply': 'Agent 回复',
   'pages.runtime.sessions.adapters.title.toolCall': '工具调用',
   'pages.runtime.sessions.adapters.title.userInput': '用户输入',
@@ -309,14 +346,11 @@ export default {
   'pages.runtime.sessions.coverage.column.source': '数据源',
   'pages.runtime.sessions.coverage.column.state': '采集状态',
   'pages.runtime.sessions.coverage.column.unrecognized': '未识别',
-  'pages.runtime.sessions.coverage.complete': '已接入的数据源都有上报',
   'pages.runtime.sessions.coverage.eventCount': '{count} 条',
-  'pages.runtime.sessions.coverage.incompleteTitle':
-    '采集不完整，无法据此判断会话安全',
   'pages.runtime.sessions.coverage.lastReport': '最后上报',
-  'pages.runtime.sessions.coverage.missingOrUnsupported': '未上报 / 不支持',
-  'pages.runtime.sessions.coverage.missingSources':
-    '{count} 个数据源未上报或接入不支持。',
+  'pages.runtime.sessions.coverage.notTriggered': '未触发',
+  'pages.runtime.sessions.coverage.notTriggeredNote':
+    '另有 {count} 个已注册事件本会话未触发，不计入采集缺口。',
   'pages.runtime.sessions.coverage.rawEvents': '原始事件',
   'pages.runtime.sessions.coverage.reported': '已上报',
   'pages.runtime.sessions.coverage.reportedRatio':
@@ -325,8 +359,6 @@ export default {
   'pages.runtime.sessions.coverage.terminal': '终端',
   'pages.runtime.sessions.coverage.totalSources': '数据源总数',
   'pages.runtime.sessions.coverage.unrecognized': '未识别事件',
-  'pages.runtime.sessions.coverage.unrecognizedEvents':
-    '{count} 条原始事件尚未识别。',
   'pages.runtime.sessions.coverage.unrecognizedStat': '尚未识别',
   'pages.runtime.sessions.detail.blockedTimes': '{count} 次阻断',
   'pages.runtime.sessions.detail.collectionAnomaly': '采集异常',
@@ -369,6 +401,7 @@ export default {
   'pages.runtime.sessions.evidence.noObservedEnd': '未观测到结束',
   'pages.runtime.sessions.evidence.nodeAttributes': '节点属性',
   'pages.runtime.sessions.evidence.nodeStatus': '节点状态',
+  'pages.runtime.sessions.evidence.nodeStatus.observed': '已观测',
   'pages.runtime.sessions.evidence.observedAt': '观测时间',
   'pages.runtime.sessions.evidence.pairing': '配对置信度',
   'pages.runtime.sessions.evidence.raw': '原文',
@@ -535,10 +568,6 @@ export default {
     '尚未收到运行时事件；空列表不代表安全通过。',
   'pages.runtime.sessions.overview.noNativeSessionId':
     '该会话未上报原生 session ID，无法关联告警。',
-  'pages.runtime.sessions.overview.noProfileDescription':
-    '不会生成执行图或瀑布区间；原始事件、时间线和事件表仍然可用。没有执行链路不代表没有活动。',
-  'pages.runtime.sessions.overview.noProfileTitle':
-    '该产品尚未声明 Trace Profile',
   'pages.runtime.sessions.overview.notLinked': '未关联',
   'pages.runtime.sessions.overview.notReported': '未上报',
   'pages.runtime.sessions.overview.openTerminal': '打开终端',
@@ -570,7 +599,6 @@ export default {
   'pages.runtime.sessions.overview.verifiedYes': '已验证',
   'pages.runtime.sessions.overview.viewConversation': '查看对话',
   'pages.runtime.sessions.overview.viewCoverage': '查看覆盖矩阵',
-  'pages.runtime.sessions.overview.viewEvents': '查看事件',
   'pages.runtime.sessions.overview.viewGraph': '查看执行图',
   'pages.runtime.sessions.overview.viewRiskContext': '查看风险上下文',
   'pages.runtime.sessions.overview.viewTimeline': '查看时间线',
@@ -603,6 +631,7 @@ export default {
   'pages.runtime.sessions.replay.noTurns': '没有可回放的轮次',
   'pages.runtime.sessions.replay.referencedEvidence': '引用证据',
   'pages.runtime.sessions.replay.status.blocked': '已阻断',
+  'pages.runtime.sessions.replay.status.error': '失败',
   'pages.runtime.sessions.replay.status.ok': '完成',
   'pages.runtime.sessions.replay.status.pending': '待回执',
   'pages.runtime.sessions.replay.systemAction': '系统{action}',
@@ -738,19 +767,16 @@ export default {
   'pages.runtime.sessions.utils.action.redact': '脱敏',
   'pages.runtime.sessions.utils.collection.notReported': '未上报',
   'pages.runtime.sessions.utils.collection.notReported.description':
-    '预期会采集，但当前没有收到数据。',
-  'pages.runtime.sessions.utils.collection.observedZero': '已采集，观察到 0 条',
-  'pages.runtime.sessions.utils.collection.observedZero.description':
-    '数据源已接入，但本会话没有观测到记录。',
+    '当前会话没有收到该事件。',
+  'pages.runtime.sessions.utils.collection.notTriggered': '未触发',
+  'pages.runtime.sessions.utils.collection.notTriggered.description':
+    '该事件已注册，本会话没有发生，不计入采集缺口。',
   'pages.runtime.sessions.utils.collection.reported': '已上报',
   'pages.runtime.sessions.utils.collection.reported.description':
     '已收到该数据源的事件。',
   'pages.runtime.sessions.utils.collection.unrecognized': '已收到，尚未识别',
   'pages.runtime.sessions.utils.collection.unrecognized.description':
     '收到原始事件，但事件目录尚未识别其语义。',
-  'pages.runtime.sessions.utils.collection.unsupported': '接入不支持',
-  'pages.runtime.sessions.utils.collection.unsupported.description':
-    '当前 Agent 接入方式无法提供该数据源。',
   'pages.runtime.sessions.utils.daysAgo': '{days} 天前',
   'pages.runtime.sessions.utils.hoursAgo': '{hours} 小时前',
   'pages.runtime.sessions.utils.justNow': '刚刚',
@@ -768,6 +794,7 @@ export default {
   'pages.runtime.sessions.utils.severity.high': '高危',
   'pages.runtime.sessions.utils.severity.low': '低危',
   'pages.runtime.sessions.utils.severity.medium': '中危',
+  'pages.runtime.sessions.utils.status.active': '进行中',
   'pages.runtime.sessions.utils.status.ended': '已结束',
   'pages.runtime.sessions.utils.status.noObservedEnd': '未观测到结束',
   'pages.runtime.sessions.utils.terminalStatus.degraded': '异常',

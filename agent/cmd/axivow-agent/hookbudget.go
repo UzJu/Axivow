@@ -137,6 +137,8 @@ func failClosedFor(cfg *config.Config, id adapter.ProductID) bool {
 		return cfg.Integrations.Hermes.FailClosed
 	case "cursor":
 		return cfg.Integrations.Cursor.FailClosed
+	case "kilocode":
+		return cfg.Integrations.Kilocode.FailClosed
 	case "deepseek-harness":
 		return cfg.Integrations.DeepSeekHarness.FailClosed
 	default:

@@ -145,3 +145,40 @@ func TestCapabilitiesDenyObservedIsNotVerifiedBlock(t *testing.T) {
 		}
 	}
 }
+
+// DenyVerifiedVersion 在真实客户端完成了 sentinel deny 对照：同步点与阻断
+// 能力都应为 supported，且理由记录 deny_verified，而不是沿用 deny_observed。
+func TestCapabilitiesDenyVerifiedVersion(t *testing.T) {
+	gate := GateReport{State: "ok", ConversationAccess: true, PluginsEnabled: true,
+		PluginAllowed: true, EntryEnabled: true}
+	caps := capabilitiesWithGate(DenyVerifiedVersion, "", gate)
+
+	if got := capabilityByName(t, caps, "openclaw.version"); got.State != adapter.CapabilitySupported {
+		t.Fatalf("openclaw.version = %q，期望 supported", got.State)
+	}
+	cases := []struct {
+		name        string
+		wantState   adapter.CapabilityState
+		wantActions []string
+	}{
+		{"hook:sync:before_tool_call", adapter.CapabilitySupported, []string{"observe", "block"}},
+		{"hook:block:before_tool_call", adapter.CapabilitySupported, []string{"block"}},
+	}
+	for _, tc := range cases {
+		got := capabilityByName(t, caps, tc.name)
+		if got.State != tc.wantState {
+			t.Fatalf("%s = %q，期望 %q（reason=%q）", tc.name, got.State, tc.wantState, got.Reason)
+		}
+		if strings.Join(got.Actions, ",") != strings.Join(tc.wantActions, ",") {
+			t.Fatalf("%s actions = %v，期望 %v", tc.name, got.Actions, tc.wantActions)
+		}
+		if !strings.Contains(got.Reason, "deny_verified") {
+			t.Fatalf("%s reason 未记录 deny_verified：%q", tc.name, got.Reason)
+		}
+	}
+	// 无 gate 或无 conversationAccess 时仍不得声明阻断已生效。
+	unknown := capabilityByName(t, capabilitiesForVersion(DenyVerifiedVersion, ""), "hook:block:before_tool_call")
+	if unknown.State == adapter.CapabilitySupported {
+		t.Fatalf("缺少插件 gate 时阻断能力不应 supported：%+v", unknown)
+	}
+}

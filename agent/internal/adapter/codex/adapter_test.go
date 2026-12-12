@@ -23,7 +23,7 @@ func TestCapabilitiesReportsPerEventHookStates(t *testing.T) {
 		"codex.version", "hook:runtime", "hook:install", "hook:trust", "hook:integrity",
 		"hook:sync:PreToolUse", "hook:sync:PermissionRequest", "hook:sync:UserPromptSubmit",
 		"hook:observe:SessionStart", "hook:observe:Interrupt",
-		"hook:experimental:PreModelRequest", "hook:experimental:PostModelRequest",
+		"hook:observe:PreModelRequest", "hook:observe:PostModelRequest",
 		"hook:surface:cli", "hook:surface:exec", "hook:surface:cloud",
 	}
 	for _, name := range required {
@@ -32,7 +32,8 @@ func TestCapabilitiesReportsPerEventHookStates(t *testing.T) {
 			t.Fatalf("能力表缺少 %q", name)
 		}
 		switch capability.State {
-		case adapter.CapabilitySupported, adapter.CapabilityUnsupported, adapter.CapabilityUnknown:
+		case adapter.CapabilitySupported, adapter.CapabilityUnsupported, adapter.CapabilityUnknown,
+			adapter.CapabilityPendingReview:
 		default:
 			t.Fatalf("%s 使用了非法状态 %q", name, capability.State)
 		}

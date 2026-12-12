@@ -2,12 +2,14 @@ package judgment
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
+	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
 )
 
@@ -52,6 +54,12 @@ func (a detectionModelAdapter) Generate(ctx context.Context, profileID, system, 
 	}
 	result, err := model.Generate(ctx, profileID, system, input)
 	if err != nil {
+		// Keep both error identities: the async analyzer refits on
+		// detection.ErrContextOverflow, while the synchronous failure mapping
+		// classifies modelprovider.ErrContextOverflow.
+		if errors.Is(err, modelprovider.ErrContextOverflow) {
+			return detection.ModelResult{}, fmt.Errorf("%w: %w", detection.ErrContextOverflow, err)
+		}
 		return detection.ModelResult{}, err
 	}
 	return detection.ModelResult{
@@ -79,6 +87,9 @@ func (a detectionModelAdapter) GenerateLimited(ctx context.Context, profileID, s
 	}
 	result, err := limited.GenerateLimited(ctx, profileID, system, input, maxOutputTokens)
 	if err != nil {
+		if errors.Is(err, modelprovider.ErrContextOverflow) {
+			return detection.ModelResult{}, fmt.Errorf("%w: %w", detection.ErrContextOverflow, err)
+		}
 		return detection.ModelResult{}, err
 	}
 	return detection.ModelResult{
@@ -95,6 +106,11 @@ type experimentFindingStore struct {
 	experimentID string
 	arm          string
 }
+
+// The synchronous pass type-asserts its store to detection.SemanticStateReader
+// to preserve the async-owned incremental cursor. Embedding detection.Store
+// alone would hide that optional capability, so the wrapper always exposes it.
+var _ detection.SemanticStateReader = experimentFindingStore{}
 
 func (s experimentFindingStore) UpsertFinding(ctx context.Context, finding detection.Finding) (detection.Finding, error) {
 	if finding.ExperimentID == "" {
@@ -121,6 +137,42 @@ func (s experimentFindingStore) UpsertCampaignForFinding(ctx context.Context, or
 		finding.Arm = s.arm
 	}
 	return recorder.UpsertCampaignForFinding(ctx, orgID, finding)
+}
+
+// SessionDetectionState forwards the optional semantic-state read through the
+// experiment wrapper. When the underlying store cannot read state it reports
+// detection.ErrStateNotFound, matching the behavior of using such a store
+// directly: the engine takes the "new state" path instead of skipping its own
+// write.
+func (s experimentFindingStore) SessionDetectionState(ctx context.Context, orgID, sessionID string) (detection.SemanticState, error) {
+	reader, ok := s.Store.(detection.SemanticStateReader)
+	if !ok {
+		return detection.SemanticState{}, detection.ErrStateNotFound
+	}
+	return reader.SessionDetectionState(ctx, orgID, sessionID)
+}
+
+// SessionCoverageGaps forwards the optional related-gap read through the
+// experiment wrapper; embedding detection.Store alone would hide it from the
+// engine's type assertion.
+func (s experimentFindingStore) SessionCoverageGaps(ctx context.Context, orgID, sessionID string, until time.Time) ([]runtime.StoredEvent, error) {
+	reader, ok := s.Store.(detection.RelatedCoverageGapReader)
+	if !ok {
+		return nil, nil
+	}
+	return reader.SessionCoverageGaps(ctx, orgID, sessionID, until)
+}
+
+// RecordDetectionPass keeps the optional pass recorder reachable through the
+// experiment wrapper. Embedding detection.Store would hide the capability from
+// the engine's type assertion, so experiment/shadow passes would silently stop
+// producing observability rows.
+func (s experimentFindingStore) RecordDetectionPass(ctx context.Context, record detection.PassRecord) error {
+	recorder, ok := s.Store.(detection.PassRecorder)
+	if !ok {
+		return nil
+	}
+	return recorder.RecordDetectionPass(ctx, record)
 }
 
 // rolloutStore is the optional storage capability used to select the active

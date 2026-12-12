@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { getIntl, useIntl } from '@umijs/max';
 import {
   Alert,
@@ -9,15 +9,18 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { ProductTag } from '@/components/AIInventory';
+import EndpointIdentity from '@/components/EndpointIdentity';
+import type { EndpointOwner } from '@/services/ant-design-pro/api';
 import {
-  getSessionTree,
-  listRuntimeEndpoints,
-  type RuntimeEndpoint,
+  getSessionTreePage,
   type SessionTreeEndpoint,
 } from '@/services/axivow/runtime';
 import { formatRelativeTime, shortId } from './browser-model';
+
+const PAGE_SIZE_OPTIONS = [10, 20, 50];
+const DEFAULT_PAGE_SIZE = 20;
 
 type Props = {
   onSelectEndpoint: (endpointId: string) => void;
@@ -26,77 +29,58 @@ type Props = {
 type TerminalRow = {
   endpointId: string;
   hostname: string;
+  owner?: EndpointOwner | null;
   status: string;
   os: string;
-  architecture: string;
+  agentVersion?: string;
   products: string[];
-  sessionCount: number | null;
-  activeCount: number | null;
-  riskCount: number | null;
-  gapCount: number | null;
+  sessionCount: number;
+  activeCount: number;
+  riskCount: number;
+  gapCount: number;
   lastSeenAt?: string;
 };
 
-function uniqueProducts(
-  endpoint?: RuntimeEndpoint,
-  tree?: SessionTreeEndpoint,
-) {
+function uniqueProducts(tree?: SessionTreeEndpoint) {
   const products = new Set<string>();
   for (const user of tree?.users ?? []) {
     for (const agent of user.agents) {
       if (agent.agent_product) products.add(agent.agent_product);
     }
   }
-  for (const capability of endpoint?.capabilities ?? []) {
-    if (capability.agent_product) products.add(capability.agent_product);
-  }
   return [...products];
 }
 
-function toRows(
-  endpoints: RuntimeEndpoint[],
-  treeEndpoints: SessionTreeEndpoint[],
-  aggregateAvailable: boolean,
-): TerminalRow[] {
-  const endpointById = new Map(endpoints.map((item) => [item.id, item]));
-  const treeById = new Map(
-    treeEndpoints.map((item) => [item.endpoint_id, item]),
-  );
-  const ids = new Set([...endpointById.keys(), ...treeById.keys()]);
-
-  return [...ids]
-    .map((id) => {
-      const endpoint = endpointById.get(id);
-      const tree = treeById.get(id);
-      return {
-        endpointId: id,
-        hostname:
-          endpoint?.hostname ||
-          tree?.hostname ||
-          getIntl().formatMessage(
-            {
-              id: 'pages.runtime.sessions.terminals.fallbackName',
-              defaultMessage: '终端 {id}',
-            },
-            { id: shortId(id) },
-          ),
-        status: endpoint?.status || tree?.status || 'unknown',
-        os: endpoint?.os || '—',
-        architecture: endpoint?.architecture || '',
-        products: uniqueProducts(endpoint, tree),
-        sessionCount: aggregateAvailable ? (tree?.session_count ?? 0) : null,
-        activeCount: aggregateAvailable ? (tree?.active_count ?? 0) : null,
-        riskCount: aggregateAvailable ? (tree?.risk_count ?? 0) : null,
-        gapCount: aggregateAvailable ? (tree?.coverage_gap_count ?? 0) : null,
-        lastSeenAt: endpoint?.last_seen_at ?? endpoint?.last_heartbeat_at,
-      } satisfies TerminalRow;
-    })
+function toRows(treeEndpoints: SessionTreeEndpoint[]): TerminalRow[] {
+  return treeEndpoints
+    .map((tree) => ({
+      endpointId: tree.endpoint_id,
+      hostname:
+        tree.hostname ||
+        getIntl().formatMessage(
+          {
+            id: 'pages.runtime.sessions.terminals.fallbackName',
+            defaultMessage: '终端 {id}',
+          },
+          { id: shortId(tree.endpoint_id) },
+        ),
+      status: tree.status || 'unknown',
+      owner: tree.endpoint_owner ?? null,
+      os: tree.os || '—',
+      agentVersion: tree.agent_version,
+      products: uniqueProducts(tree),
+      sessionCount: tree.session_count,
+      activeCount: tree.active_count,
+      riskCount: tree.risk_count ?? 0,
+      gapCount: tree.coverage_gap_count ?? 0,
+      lastSeenAt: tree.last_seen_at ?? undefined,
+    }))
     .sort((left, right) => {
       const leftOnline = left.status === 'online' ? 0 : 1;
       const rightOnline = right.status === 'online' ? 0 : 1;
       return (
         leftOnline - rightOnline ||
-        (right.sessionCount ?? -1) - (left.sessionCount ?? -1) ||
+        right.sessionCount - left.sessionCount ||
         left.hostname.localeCompare(right.hostname)
       );
     });
@@ -145,27 +129,28 @@ function statusTag(status: string) {
   );
 }
 
-/** 终端视图：按终端聚合会话与风险，点击行下钻到该终端的会话列表。 */
+/**
+ * 终端视图：按终端聚合会话与风险，点击行下钻到该终端的会话列表。
+ * 终端行由 Session Tree 的终端级分页返回，翻页请求服务端，不在本地截断。
+ */
 export default function TerminalView({ onSelectEndpoint }: Props) {
   const intl = useIntl();
-  const endpointsQuery = useQuery({
-    queryKey: ['runtime', 'session-browser', 'endpoints'],
-    queryFn: () => listRuntimeEndpoints(),
-  });
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const treeQuery = useQuery({
-    queryKey: ['runtime', 'session-browser', 'tree'],
-    queryFn: () => getSessionTree(200),
+    queryKey: ['runtime', 'session-browser', 'tree', page, pageSize],
+    queryFn: () =>
+      getSessionTreePage({
+        limit: 100,
+        endpoint_limit: pageSize,
+        endpoint_offset: (page - 1) * pageSize,
+      }),
+    placeholderData: keepPreviousData,
   });
 
-  const aggregateAvailable = treeQuery.isSuccess;
   const rows = useMemo(
-    () =>
-      toRows(
-        endpointsQuery.data?.items ?? [],
-        treeQuery.data?.endpoints ?? [],
-        aggregateAvailable,
-      ),
-    [aggregateAvailable, endpointsQuery.data, treeQuery.data],
+    () => toRows(treeQuery.data?.endpoints ?? []),
+    [treeQuery.data],
   );
 
   const columns: TableProps<TerminalRow>['columns'] = [
@@ -177,7 +162,11 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
       key: 'endpoint',
       render: (_, record) => (
         <Space orientation="vertical" size={0}>
-          <Typography.Text strong>{record.hostname}</Typography.Text>
+          <EndpointIdentity
+            hostname={record.hostname}
+            endpointId={record.endpointId}
+            owner={record.owner}
+          />
           <Typography.Text code type="secondary">
             {shortId(record.endpointId)}
           </Typography.Text>
@@ -199,10 +188,16 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
         defaultMessage: '系统',
       }),
       key: 'os',
-      render: (_, record) =>
-        record.architecture
-          ? `${record.os} · ${record.architecture}`
-          : record.os,
+      render: (_, record) => (
+        <Space orientation="vertical" size={0}>
+          <span>{record.os}</span>
+          {record.agentVersion ? (
+            <Typography.Text type="secondary">
+              Agent {record.agentVersion}
+            </Typography.Text>
+          ) : null}
+        </Space>
+      ),
     },
     {
       title: intl.formatMessage({
@@ -219,12 +214,10 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
           </Space>
         ) : (
           <Typography.Text type="secondary">
-            {aggregateAvailable
-              ? intl.formatMessage({
-                  id: 'pages.runtime.sessions.terminals.noSessions',
-                  defaultMessage: '无会话',
-                })
-              : '—'}
+            {intl.formatMessage({
+              id: 'pages.runtime.sessions.terminals.noSessions',
+              defaultMessage: '无会话',
+            })}
           </Typography.Text>
         ),
     },
@@ -235,19 +228,15 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
       }),
       key: 'sessions',
       render: (_, record) =>
-        record.sessionCount == null ? (
-          <Typography.Text type="secondary">—</Typography.Text>
-        ) : (
-          intl.formatMessage(
-            {
-              id: 'pages.runtime.sessions.terminals.sessionCount',
-              defaultMessage: '{active} 进行中 / {total} 总计',
-            },
-            {
-              active: record.activeCount ?? 0,
-              total: record.sessionCount,
-            },
-          )
+        intl.formatMessage(
+          {
+            id: 'pages.runtime.sessions.terminals.sessionCount',
+            defaultMessage: '{active} 进行中 / {total} 总计',
+          },
+          {
+            active: record.activeCount,
+            total: record.sessionCount,
+          },
         ),
     },
     {
@@ -257,9 +246,6 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
       }),
       key: 'risk',
       render: (_, record) => {
-        if (record.riskCount == null || record.gapCount == null) {
-          return <Typography.Text type="secondary">—</Typography.Text>;
-        }
         const tags = [
           record.riskCount > 0 ? (
             <Tag key="risk" color="orange">
@@ -309,8 +295,6 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
     },
   ];
 
-  const failed = endpointsQuery.error && treeQuery.error;
-
   return (
     <section
       aria-label={intl.formatMessage({
@@ -319,35 +303,7 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
       })}
       className="session-browser-terminals"
     >
-      {failed ? (
-        <Alert
-          action={
-            <Button
-              size="small"
-              onClick={() => {
-                void endpointsQuery.refetch();
-                void treeQuery.refetch();
-              }}
-            >
-              {intl.formatMessage({
-                id: 'pages.runtime.sessions.terminals.retry',
-                defaultMessage: '重试',
-              })}
-            </Button>
-          }
-          description={intl.formatMessage({
-            id: 'pages.runtime.sessions.terminals.loadFailedDescription',
-            defaultMessage: '无法读取终端元信息或会话聚合，请稍后重试。',
-          })}
-          showIcon
-          title={intl.formatMessage({
-            id: 'pages.runtime.sessions.terminals.loadFailed',
-            defaultMessage: '终端数据加载失败',
-          })}
-          type="error"
-        />
-      ) : null}
-      {treeQuery.isError && !endpointsQuery.isError ? (
+      {treeQuery.isError ? (
         <Alert
           action={
             <Button size="small" onClick={() => void treeQuery.refetch()}>
@@ -358,25 +314,26 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
             </Button>
           }
           description={intl.formatMessage({
-            id: 'pages.runtime.sessions.terminals.aggregateUnavailableDescription',
-            defaultMessage:
-              '终端元信息仍可浏览；会话数与风险/缺口显示为“—”，不代表 0。',
+            id: 'pages.runtime.sessions.terminals.loadFailedDescription',
+            defaultMessage: '无法读取终端会话聚合，请稍后重试。',
           })}
           showIcon
           title={intl.formatMessage({
-            id: 'pages.runtime.sessions.terminals.aggregateUnavailable',
-            defaultMessage: '会话聚合暂不可用',
+            id: 'pages.runtime.sessions.terminals.loadFailed',
+            defaultMessage: '终端数据加载失败',
           })}
-          type="warning"
+          type="error"
         />
       ) : null}
       <Table<TerminalRow>
         columns={columns}
         dataSource={rows}
-        loading={endpointsQuery.isPending || treeQuery.isPending}
+        loading={treeQuery.isFetching}
         pagination={{
-          pageSize: 15,
-          pageSizeOptions: [20, 50, 100],
+          current: page,
+          pageSize,
+          total: treeQuery.data?.total_endpoints ?? rows.length,
+          pageSizeOptions: PAGE_SIZE_OPTIONS,
           showSizeChanger: true,
           showTotal: (total) =>
             intl.formatMessage(
@@ -386,6 +343,14 @@ export default function TerminalView({ onSelectEndpoint }: Props) {
               },
               { total },
             ),
+          onChange: (nextPage, nextSize) => {
+            if (nextSize !== pageSize) {
+              setPageSize(nextSize);
+              setPage(1);
+              return;
+            }
+            setPage(nextPage);
+          },
         }}
         rowKey="endpointId"
         scroll={{ x: 960 }}

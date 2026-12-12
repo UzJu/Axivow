@@ -142,3 +142,43 @@ func TestLoadPolicyExpiredDowngradesToObserve(t *testing.T) {
 		t.Fatalf("应记录过期状态与原因，得到 %+v", got)
 	}
 }
+
+// 过期只改变 Mode/Status：自定义识别规则、captureOriginal 与 scope products
+// 必须保留，否则策略一过期 DLP 就静默丢失规则并改变原文采集行为。
+func TestLoadPolicyExpiredPreservesDetectorsAndCapture(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy.json")
+	expired := Policy{
+		Version:           "rev-old",
+		Mode:              ModeBlock,
+		Products:          []string{"claude-code"},
+		Detectors:         []DetectorSpec{{Category: "custom.employee_id", Pattern: `EMP-[0-9]{6}`}},
+		CaptureOriginal:   false,
+		ExpiresAtUnixNano: time.Now().Add(-time.Minute).UnixNano(),
+		FailureMode:       FailureModeOpen,
+	}
+	if err := SavePolicy(path, expired); err != nil {
+		t.Fatal(err)
+	}
+	got := LoadPolicy(path)
+	if got.Mode != ModeObserve || got.Status != PolicyStatusExpiredFailOpen {
+		t.Fatalf("过期策略应降级 Observe: %+v", got)
+	}
+	if len(got.Products) != 1 || got.Products[0] != "claude-code" {
+		t.Fatalf("过期策略丢失 scope products: %+v", got.Products)
+	}
+	if len(got.Detectors) != 1 || got.Detectors[0].Category != "custom.employee_id" {
+		t.Fatalf("过期策略丢失自定义 detector: %+v", got.Detectors)
+	}
+	if got.CaptureOriginal {
+		t.Fatalf("过期策略不应改变 captureOriginal: %+v", got)
+	}
+	result := ScrubFieldsWith(got.DetectorSet(), map[string]any{"prompt": "EMP-000123"})
+	if !detected(result, "custom.employee_id") {
+		t.Fatalf("过期后自定义规则仍应生效: %+v", result.Detections)
+	}
+	for _, detection := range result.Detections {
+		if detection.Original != "" {
+			t.Fatalf("captureOriginal=false 时过期策略不得采集原文: %+v", detection)
+		}
+	}
+}

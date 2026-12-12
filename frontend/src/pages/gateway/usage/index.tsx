@@ -76,7 +76,11 @@ export default function GatewayUsagePage() {
 
   useEffect(() => {
     let alive = true;
-    Promise.allSettled([listKeys(), listProviders()])
+    Promise.allSettled([
+      // 筛选下拉需要尽量完整的 Key 列表；接口已分页，取允许的最大页。
+      listKeys({ page: 1, page_size: 200 }),
+      listProviders(),
+    ])
       .then(([keys, providers]) => {
         if (!alive) return;
         if (keys.status === 'fulfilled') {

@@ -122,6 +122,8 @@ func TestIncrementalPassStartsFromPriorState(t *testing.T) {
 type incrementalGraphStore struct {
 	graphSaves int
 	stateSaves int
+	prior      SemanticState
+	savedState SemanticState
 }
 
 func (s *incrementalGraphStore) SaveSessionGraph(context.Context, string, string, []Fact, Graph) error {
@@ -129,8 +131,13 @@ func (s *incrementalGraphStore) SaveSessionGraph(context.Context, string, string
 	return nil
 }
 
-func (s *incrementalGraphStore) SaveSemanticState(context.Context, string, string, SemanticState) error {
+func (s *incrementalGraphStore) SessionDetectionState(context.Context, string, string) (SemanticState, error) {
+	return s.prior, nil
+}
+
+func (s *incrementalGraphStore) SaveSemanticState(_ context.Context, _ string, _ string, state SemanticState) error {
 	s.stateSaves++
+	s.savedState = state
 	return nil
 }
 
@@ -182,6 +189,41 @@ func TestIncrementalPassDoesNotOverwriteSessionGraph(t *testing.T) {
 	}
 	if store.graphSaves != 1 {
 		t.Fatalf("全量 pass 必须写入会话图，实际 %d 次", store.graphSaves)
+	}
+}
+
+// 同步 pass 更新 goals/constraints，但必须保留异步拥有的增量游标。
+func TestSyncPassPreservesAsyncBookkeeping(t *testing.T) {
+	capture := &incrementalCaptureModel{}
+	fullPassAt := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	store := &incrementalGraphStore{prior: SemanticState{
+		SessionID: "s1", Version: "state-1", LastJudgedSequence: 4,
+		LastJudgedEventID: "e4", LastFullPassAt: fullPassAt, EventsSinceFullPass: 2,
+	}}
+	plan := DefaultPlan()
+	plan.RiskGating = false
+	engine := &Engine{
+		Analyzer: &Analyzer{
+			Models: func() (Model, error) { return capture, nil },
+			Config: DefaultAnalyzerConfig(),
+		},
+		Plan:  plan,
+		Store: store,
+		Now:   func() time.Time { return time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC) },
+	}
+	events := []runtime.StoredEvent{
+		storedEvent("e5", "PreToolUse", `{"tool_name":"Bash","tool_input":{"command":"echo 5"}}`),
+	}
+	events[0].Sequence = 5
+	if _, err := engine.AnalyzeSessionSync(context.Background(), "org-1", "s1", "e5", events, "policy_decision"); err != nil {
+		t.Fatalf("AnalyzeSessionSync: %v", err)
+	}
+	if store.stateSaves != 1 {
+		t.Fatalf("同步 pass 必须持久化状态，实际 %d 次", store.stateSaves)
+	}
+	got := store.savedState
+	if got.LastJudgedSequence != 4 || got.EventsSinceFullPass != 2 || !got.LastFullPassAt.Equal(fullPassAt) {
+		t.Fatalf("同步 pass 必须保留异步簿记: %+v", got)
 	}
 }
 

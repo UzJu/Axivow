@@ -69,6 +69,106 @@ func TestHTTPKeysEndpointPG(t *testing.T) {
 	}
 }
 
+func TestHTTPKeysPageFilters(t *testing.T) {
+	s, _, _ := newGatewayTestStore(t)
+	h := s.Handler(testEdSigner(t))
+
+	for _, body := range []string{
+		`{"tenant_id":"org","app_id":"app-a","name":"Alpha","group":"g1","models":[]}`,
+		`{"tenant_id":"org","app_id":"app-b","name":"Beta","group":"g1","models":[]}`,
+		`{"tenant_id":"org","app_id":"app-c","name":"Gamma","group":"g2","models":[],"ttl_seconds":60}`,
+	} {
+		rec := gatewayRequest(t, h, http.MethodPost, "/api/v1/gateway/keys", body, "")
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("POST keys = %d %s", rec.Code, rec.Body.String())
+		}
+	}
+
+	list := func(t *testing.T, path string) keyPageJSON {
+		t.Helper()
+		rec := gatewayRequest(t, h, http.MethodGet, path, "", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d %s", path, rec.Code, rec.Body.String())
+		}
+		var page keyPageJSON
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+			t.Fatalf("解析 %s: %v", path, err)
+		}
+		return page
+	}
+
+	defaultPage := list(t, "/api/v1/gateway/keys")
+	if defaultPage.Total != 3 || defaultPage.Page != 1 || defaultPage.PageSize != defaultKeyPageSize || len(defaultPage.Items) != 3 {
+		t.Fatalf("默认分页 = %+v", defaultPage)
+	}
+
+	secondPage := list(t, "/api/v1/gateway/keys?page=2&page_size=2")
+	if secondPage.Total != 3 || secondPage.Page != 2 || secondPage.PageSize != 2 || len(secondPage.Items) != 1 {
+		t.Fatalf("第 2 页 = %+v", secondPage)
+	}
+	if !sort.SliceIsSorted(secondPage.Items, func(i, j int) bool { return secondPage.Items[i].KeyID < secondPage.Items[j].KeyID }) {
+		t.Fatalf("第 2 页未按 key_id 排序: %+v", secondPage.Items)
+	}
+
+	search := list(t, "/api/v1/gateway/keys?q=BETA")
+	if search.Total != 1 || len(search.Items) != 1 || search.Items[0].AppID != "app-b" {
+		t.Fatalf("q=BETA = %+v", search)
+	}
+
+	grouped := list(t, "/api/v1/gateway/keys?group=g1")
+	if grouped.Total != 2 || len(grouped.Items) != 2 {
+		t.Fatalf("group=g1 = %+v", grouped)
+	}
+
+	enabled := list(t, "/api/v1/gateway/keys?status=enabled")
+	if enabled.Total != 3 || len(enabled.Items) != 3 {
+		t.Fatalf("status=enabled = %+v", enabled)
+	}
+
+	capped := list(t, "/api/v1/gateway/keys?page_size=500")
+	if capped.PageSize != maxKeyPageSize {
+		t.Fatalf("page_size 上限 = %d，期望 %d", capped.PageSize, maxKeyPageSize)
+	}
+
+	for _, path := range []string{
+		"/api/v1/gateway/keys?status=gone",
+		"/api/v1/gateway/keys?page=0",
+		"/api/v1/gateway/keys?page_size=abc",
+	} {
+		rec := gatewayRequest(t, h, http.MethodGet, path, "", "")
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("GET %s = %d，期望 400", path, rec.Code)
+		}
+	}
+
+	// The paginated response must keep the redacted shape.
+	raw := gatewayRequest(t, h, http.MethodGet, "/api/v1/gateway/keys", "", "")
+	if strings.Contains(raw.Body.String(), "secret_hash") || strings.Contains(raw.Body.String(), "axg_") {
+		t.Fatal("分页响应泄露敏感字段")
+	}
+}
+
+func TestFilterKeyPage(t *testing.T) {
+	now := time.Now()
+	keys := []policy.Key{
+		{KeyID: "k1", AppID: "app-a", Name: "Alpha", Group: "g1"},
+		{KeyID: "k2", AppID: "app-b", Name: "Beta", Group: "g2", ExpiresAt: now.Add(-time.Minute)},
+		{KeyID: "k3", AppID: "app-c", Name: "Gamma", Group: "g2", Disabled: true},
+	}
+	got, total := filterKeyPage(keys, KeyListFilter{Status: "expired"}, 1, defaultKeyPageSize)
+	if total != 1 || len(got) != 1 || got[0].KeyID != "k2" {
+		t.Fatalf("过期筛选 = %+v（total %d）", got, total)
+	}
+	got, total = filterKeyPage(keys, KeyListFilter{Group: "g2", Query: "beta"}, 1, 20)
+	if total != 1 || len(got) != 1 || got[0].KeyID != "k2" {
+		t.Fatalf("分组+搜索 = %+v（total %d）", got, total)
+	}
+	got, total = filterKeyPage(keys, KeyListFilter{}, 2, 2)
+	if total != 3 || len(got) != 1 || got[0].KeyID != "k3" {
+		t.Fatalf("内存分页 = %+v（total %d）", got, total)
+	}
+}
+
 func TestHTTPAuditEndpointPG(t *testing.T) {
 	ctx := context.Background()
 	s, pg, _ := newGatewayTestStore(t)

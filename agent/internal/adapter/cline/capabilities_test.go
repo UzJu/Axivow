@@ -77,8 +77,8 @@ func requireActions(t *testing.T, capability adapter.Capability, want ...string)
 	}
 }
 
-// TestCapabilitiesFullMatrix 覆盖 4.1.26 已接线版本：6 个事件的 observe/block
-// 差异、3 个未接线事件、运行表面与 kill:session。
+// TestCapabilitiesFullMatrix 覆盖 4.1.26 已接线版本：6 个事件只声明 observe
+// （扩展表面未做真实阻断对照）、3 个未接线事件、运行表面与 kill:session。
 func TestCapabilitiesFullMatrix(t *testing.T) {
 	home := fakeClineHome(t, "4.1.26", nil)
 	byName := capabilityByName(t, home)
@@ -99,12 +99,9 @@ func TestCapabilitiesFullMatrix(t *testing.T) {
 		t.Fatalf("hook:runtime reason = %q", runtimeCap.Reason)
 	}
 
-	for _, event := range []string{"PreToolUse", "UserPromptSubmit", "TaskStart"} {
-		capability := requireCapability(t, byName, "hook:"+event)
-		requireState(t, capability, adapter.CapabilityPendingReview)
-		requireActions(t, capability, "observe", "block")
-	}
-	for _, event := range []string{"PostToolUse", "TaskComplete", "TaskCancel"} {
+	// 4.1.26 只有源码核对证据，未做真实客户端派发验证，保持 pending_review；
+	// 阻断能力只在 CLI tool_call 上有真实对照，扩展事件只声明 observe。
+	for _, event := range ManagedHookEvents() {
 		capability := requireCapability(t, byName, "hook:"+event)
 		requireState(t, capability, adapter.CapabilityPendingReview)
 		requireActions(t, capability, "observe")
@@ -129,8 +126,9 @@ func TestCapabilitiesFullMatrix(t *testing.T) {
 
 	requireState(t, requireCapability(t, byName, "kill:session"), adapter.CapabilityUnsupported)
 
-	// 实机验收前不得宣称 vs-code 表面已支持；其余表面一律 unknown。
-	for _, surface := range []string{"vs-code", "cli", "jetbrains", "desktop"} {
+	// 未验证的版本不得宣称 vs-code 表面已支持；其他表面一律 unknown。
+	requireState(t, requireCapability(t, byName, "hook:surface:vs-code"), adapter.CapabilityPendingReview)
+	for _, surface := range []string{"cli", "jetbrains", "desktop"} {
 		capability := requireCapability(t, byName, "hook:surface:"+surface)
 		requireState(t, capability, adapter.CapabilityUnknown)
 	}
@@ -141,6 +139,26 @@ func TestCapabilitiesFullMatrix(t *testing.T) {
 			t.Fatalf("%s 非 supported 但缺少 Reason", capability.Name)
 		}
 	}
+}
+
+// TestCapabilitiesVerifiedExtensionVersion 断言 4.1.28 在真实 VS Code 1.150.0
+// 客户端验证过 6 个事件派发后，事件与 vs-code 表面标 supported，但只声明
+// observe：扩展表面的 cancel:true 没有真实阻断对照。
+func TestCapabilitiesVerifiedExtensionVersion(t *testing.T) {
+	home := fakeClineHome(t, vsCodeVerifiedVersion, nil)
+	byName := capabilityByName(t, home)
+
+	for _, event := range ManagedHookEvents() {
+		capability := requireCapability(t, byName, "hook:"+event)
+		requireState(t, capability, adapter.CapabilitySupported)
+		requireActions(t, capability, "observe")
+		if capability.ProductVersion != vsCodeVerifiedVersion {
+			t.Fatalf("%s ProductVersion = %q", capability.Name, capability.ProductVersion)
+		}
+	}
+	surface := requireCapability(t, byName, "hook:surface:vs-code")
+	requireState(t, surface, adapter.CapabilitySupported)
+	requireActions(t, surface, "observe")
 }
 
 // TestCapabilitiesBelowMinimumVersion 断言 3.36.0 以下既不安装也不宣称运行时。
@@ -267,7 +285,7 @@ func TestCapabilitiesRuntimeEvidenceFlips(t *testing.T) {
 // TestCapabilitiesDiscoveryFailureIsUnknown 断言发现不完整时 discovery:assets
 // 降级为 unknown，而不是当作成功。
 func TestCapabilitiesDiscoveryFailureIsUnknown(t *testing.T) {
-	caps := capabilitiesFor("4.1.26", "", hooksSwitch{enabled: true, known: true}, false, runtimeState{}, false)
+	caps := capabilitiesFor("4.1.26", "", hooksSwitch{enabled: true, known: true}, false, runtimeState{}, false, cliEvidence{})
 	byName := map[string]adapter.Capability{}
 	for _, capability := range caps {
 		byName[capability.Name] = capability

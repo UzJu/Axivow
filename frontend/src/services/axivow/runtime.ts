@@ -1,4 +1,5 @@
 import { request } from '@umijs/max';
+import type { EndpointOwner } from '@/services/ant-design-pro/api';
 import type {
   NewSessionCount,
   SessionPage,
@@ -16,6 +17,8 @@ export type RuntimeEndpoint = {
   os: string;
   architecture: string;
   status: string;
+  /** 组织登记的终端归属人；null 表示尚未登记。 */
+  owner?: EndpointOwner | null;
   /** Agent 安装标识。 */
   installation_id?: string;
   agent_version?: string;
@@ -287,7 +290,12 @@ export type SessionTreeUser = {
 export type SessionTreeEndpoint = {
   endpoint_id: string;
   hostname: string;
+  /** 组织登记的终端归属人；null 表示尚未登记。 */
+  endpoint_owner?: EndpointOwner | null;
   status: string;
+  os?: string;
+  agent_version?: string;
+  last_seen_at?: string | null;
   users: SessionTreeUser[];
   session_count: number;
   active_count: number;
@@ -298,10 +306,13 @@ export type SessionTreeEndpoint = {
 
 export type SessionTreeResponse = {
   endpoints: SessionTreeEndpoint[];
+  total_endpoints?: number;
   total_sessions: number;
   active_sessions: number;
   risk_count?: number;
   blocked_count?: number;
+  /** 组织内终端覆盖缺口之和，不受终端分页影响。 */
+  coverage_gap_count?: number;
   generated_at: string;
 };
 
@@ -406,6 +417,18 @@ export async function getSessionTree(limit = 20) {
   return request<SessionTreeResponse>('/api/v1/sessions/tree', {
     method: 'GET',
     params: { limit },
+  });
+}
+
+/** 终端级分页的会话树；limit 仍是每个 Agent 实例的会话条数。 */
+export async function getSessionTreePage(params: {
+  limit?: number;
+  endpoint_limit: number;
+  endpoint_offset: number;
+}) {
+  return request<SessionTreeResponse>('/api/v1/sessions/tree', {
+    method: 'GET',
+    params,
   });
 }
 

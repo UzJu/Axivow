@@ -18,6 +18,9 @@ const (
 	// 锁等待上限：40 次 × 50ms = 2s。
 	lockAttempts = 40
 	lockInterval = 50 * time.Millisecond
+	// 锁文件超过该时长未释放视为持有者已死亡。安装/卸载写入本身是秒级操作，
+	// 60s 远大于正常持锁时间，同时避免永久等待遗留锁。
+	lockStaleAfter = 60 * time.Second
 	// tempPattern 是原子写入临时文件的前缀模式。
 	tempPattern = ".axivow-settings-*"
 	// backupTimeFormat 生成 path+".axivow.<UTC时间戳>.bak" 中的时间戳。
@@ -75,8 +78,10 @@ func UpdateIfExists(path string, mutate func(original []byte) ([]byte, error)) e
 	return Update(path, mutate)
 }
 
-// RemoveOwnedBackups 只删除本安装器创建的 path+".axivow.*.bak" 备份。
+// RemoveOwnedBackups 只删除本安装器创建的 path+".axivow.*.bak" 备份。写入可能
+// 跟随符号链接落到目标文件，备份也在目标路径旁，因此清理同样先解析链接。
 func RemoveOwnedBackups(path string) {
+	path = resolveWriteTarget(path)
 	matches, _ := filepath.Glob(path + ".axivow.*.bak")
 	for _, match := range matches {
 		_ = os.Remove(match)
@@ -97,13 +102,40 @@ func acquireLock(path string) (func(), error) {
 		if !errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
+		// 持有者被杀死时不会执行 unlock；遗留锁会让后续安装/卸载永久超时。
+		// 只在锁文件超过安全阈值时删除，并按 mtime 二次确认，避免误删刚被
+		// 其他进程重建的活跃锁。
+		if removeStaleLock(path) {
+			continue
+		}
 		time.Sleep(lockInterval)
 	}
 	return nil, errors.New("等待设置文件锁超时")
 }
 
+// removeStaleLock 删除超过 lockStaleAfter 未更新的锁文件。返回 true 表示已
+// 删除，调用方应立即重试获取锁。
+func removeStaleLock(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	if time.Since(info.ModTime()) < lockStaleAfter {
+		return false
+	}
+	// 二次确认：如果删除前锁文件已被其他进程替换，保留新的锁。
+	again, err := os.Stat(path)
+	if err != nil || !again.ModTime().Equal(info.ModTime()) {
+		return false
+	}
+	return os.Remove(path) == nil
+}
+
 // writeAtomic 写前备份，通过同目录临时文件 + rename 原子替换目标文件。
+// 目标可能是 dotfiles 的符号链接：直接 rename 会把链接本身替换成普通文件，
+// 因此写入、备份和 owner 恢复都作用在解析后的最终目标上，保留链接。
 func writeAtomic(path string, original []byte, exists bool, updated []byte) error {
+	path = resolveWriteTarget(path)
 	mode := os.FileMode(0o600)
 	var previous os.FileInfo
 	if exists {
@@ -149,4 +181,21 @@ func writeAtomic(path string, original []byte, exists bool, updated []byte) erro
 		restoreCreated(path)
 	}
 	return nil
+}
+
+// resolveWriteTarget 返回真正应被写入的路径。常规文件或不存在的新文件返回
+// 原路径；符号链接（包括悬空链接）返回其最终目标，使 rename 不会替换链接。
+func resolveWriteTarget(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	// EvalSymlinks 要求最终目标存在；悬空链接仍应保留链接本身并创建目标。
+	target, err := os.Readlink(path)
+	if err != nil {
+		return path
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(path), target)
+	}
+	return filepath.Clean(target)
 }

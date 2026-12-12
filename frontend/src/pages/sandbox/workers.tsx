@@ -1,4 +1,5 @@
 import { CloudServerOutlined, ReloadOutlined } from '@ant-design/icons';
+import { Link, useAccess } from '@umijs/max';
 import { Alert, Button, Card, Space, Table, Tag } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { useCallback, useEffect, useState } from 'react';
@@ -11,13 +12,26 @@ const stateColor: Record<string, string> = {
   ready: 'green',
   degraded: 'orange',
   unavailable: 'red',
+  online: 'green',
+  offline: 'red',
   unknown: 'default',
 };
 
+const stateLabel: Record<string, string> = {
+  ready: '就绪',
+  online: '在线',
+  degraded: '降级',
+  unavailable: '不可用',
+  offline: '离线',
+  unknown: '未知',
+};
+
 export default function SandboxWorkersPage() {
+  const access = useAccess();
   const [items, setItems] = useState<SandboxWorker[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const hasSkillRunner = items.some((worker) => worker.kind === 'skill_runner');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -42,16 +56,24 @@ export default function SandboxWorkersPage() {
       render: (id: string, record) => (
         <Space vertical size={0}>
           <span>{record.node_name || id}</span>
-          <span style={{ color: 'var(--ant-color-text-secondary)', fontSize: 12 }}>
-            {record.address}
-          </span>
+          {(record.kind === 'skill_runner' || record.address) && (
+            <span
+              style={{ color: 'var(--ant-color-text-secondary)', fontSize: 12 }}
+            >
+              {record.kind === 'skill_runner' ? '本机' : record.address}
+            </span>
+          )}
         </Space>
       ),
     },
     {
       title: '状态',
       dataIndex: 'state',
-      render: (state: string) => <Tag color={stateColor[state] ?? 'default'}>{state}</Tag>,
+      render: (state: string) => (
+        <Tag color={stateColor[state] ?? 'default'}>
+          {stateLabel[state] ?? state}
+        </Tag>
+      ),
     },
     {
       title: '运行时',
@@ -62,6 +84,7 @@ export default function SandboxWorkersPage() {
         if (names.length === 0 && record.runtime?.name) {
           names.push(record.runtime.name);
         }
+        if (names.length === 0) return '—';
         return (
           <Space size={[4, 4]} wrap>
             {names.map((name) => (
@@ -79,20 +102,28 @@ export default function SandboxWorkersPage() {
       render: (capabilities: string[] = []) => (
         <Space size={[4, 4]} wrap>
           {capabilities.map((capability) => (
-            <Tag key={capability}>{capability}</Tag>
+            <Tag key={capability}>
+              {capability === 'skill_assessment' ? 'Skill 评估' : capability}
+            </Tag>
           ))}
         </Space>
       ),
     },
     {
-      title: '容量',
+      title: '运行中 / 并发上限',
       key: 'capacity',
-      render: (_, record) => `${record.active_sandboxes} / ${record.max_sandboxes}`,
+      render: (_, record) =>
+        record.max_sandboxes > 0
+          ? `${record.active_sandboxes} / ${record.max_sandboxes}`
+          : '—',
     },
     {
       title: '最近心跳',
       dataIndex: 'last_heartbeat_at',
-      render: (value: string) => (value ? new Date(value).toLocaleString() : '—'),
+      render: (value: string) =>
+        value && !value.startsWith('0001-')
+          ? new Date(value).toLocaleString()
+          : '—',
     },
   ];
 
@@ -101,11 +132,24 @@ export default function SandboxWorkersPage() {
       <PageHeading
         icon={<CloudServerOutlined />}
         title="Sandbox Worker"
-        subtitle="Worker 由各节点自行注册并心跳，Manager 不维护静态节点清单。"
+        subtitle={
+          hasSkillRunner
+            ? '本机 Runner 为 Skill 评估启动临时容器。执行日志在对应的 Skill 任务详情。'
+            : '查看执行节点的状态、运行时和并发容量。'
+        }
         actions={
-          <Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>
-            刷新
-          </Button>
+          <Space>
+            {hasSkillRunner && access.canFindings && (
+              <Link to="/detection/skills">Skill 检测</Link>
+            )}
+            <Button
+              icon={<ReloadOutlined />}
+              onClick={() => void load()}
+              loading={loading}
+            >
+              刷新
+            </Button>
+          </Space>
         }
       />
       {loadError ? <Alert type="error" showIcon title={loadError} /> : null}

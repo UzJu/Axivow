@@ -83,8 +83,8 @@ func persistentBlockDecision(opts Options, product adapter.ProductID, envelope E
 		}
 		recordPersistentBlockGap(opts, product, instanceID, persistentBlockGapState,
 			"持久阻断状态不可读，未确认是否有阻断")
-		if persistentStateFailureDenies(opts, product, policy) {
-			return persistentBlockDeny(product, envelope, "state unavailable (fail closed)")
+		if persistentStateFailureDenies(opts, product, envelope, policy) {
+			return persistentBlockDeny(opts, product, envelope, instanceID, "state unavailable (fail closed)")
 		}
 		return nil
 	}
@@ -92,8 +92,8 @@ func persistentBlockDecision(opts Options, product adapter.ProductID, envelope E
 	if err := json.Unmarshal(data, &file); err != nil {
 		recordPersistentBlockGap(opts, product, instanceID, persistentBlockGapState,
 			"持久阻断状态损坏，未确认是否有阻断")
-		if persistentStateFailureDenies(opts, product, policy) {
-			return persistentBlockDeny(product, envelope, "state corrupt (fail closed)")
+		if persistentStateFailureDenies(opts, product, envelope, policy) {
+			return persistentBlockDeny(opts, product, envelope, instanceID, "state corrupt (fail closed)")
 		}
 		return nil
 	}
@@ -105,6 +105,13 @@ func persistentBlockDecision(opts Options, product adapter.ProductID, envelope E
 		if !persistentBlockMatches(rec, product, envelope, instanceID) {
 			continue
 		}
+		if !runtime.IsSynchronousEvent(string(product), envelope.EventName) {
+			// Observe events have no action to stop. Returning a deny here would
+			// claim a block the client cannot execute; record the gap instead.
+			recordPersistentBlockGap(opts, product, instanceID, persistentBlockGapShape,
+				"持久阻断命中观察事件，该事件不支持同步阻断，未输出决策")
+			return nil
+		}
 		reason := strings.TrimSpace(rec.Reason)
 		if !strings.Contains(reason, persistentBlockMarker) {
 			reason = persistentBlockMarker + ": " + reason
@@ -112,18 +119,22 @@ func persistentBlockDecision(opts Options, product adapter.ProductID, envelope E
 		if reason == persistentBlockMarker+": " {
 			reason = persistentBlockMarker
 		}
-		return persistentBlockDeny(product, envelope, reason)
+		return persistentBlockDeny(opts, product, envelope, instanceID, reason)
 	}
 	return nil
 }
 
 // persistentStateFailureDenies applies the D1=C matrix to an unreadable or
-// corrupt block projection: only enforce + explicit fail_closed may deny.
-func persistentStateFailureDenies(opts Options, product adapter.ProductID, policy runtime.PolicyBundle) bool {
+// corrupt block projection: only enforce + explicit fail_closed on a verified
+// synchronous control point may deny.
+func persistentStateFailureDenies(opts Options, product adapter.ProductID, envelope Envelope, policy runtime.PolicyBundle) bool {
+	if !runtime.IsSynchronousEvent(string(product), envelope.EventName) {
+		return false
+	}
 	if PolicyObserve(policy) || opts.Offline {
 		return false
 	}
-	return opts.FailClosed != nil && opts.FailClosed[product]
+	return explicitFailClosed(opts, product)
 }
 
 // persistentBlockMatches reports whether one record applies to this request.
@@ -148,9 +159,8 @@ func persistentBlockMatches(rec helperBlockRecord, product adapter.ProductID, en
 
 // persistentBlockDeny builds the product-native deny. The reason always carries
 // the persistent_block marker. When the product cannot express the current
-// event (for example a non-sync DeepSeek Harness event), a generic deny JSON is
-// returned and a shape gap is recorded.
-func persistentBlockDeny(product adapter.ProductID, envelope Envelope, reason string) []byte {
+// event, a shape gap is recorded and no generic deny is invented.
+func persistentBlockDeny(opts Options, product adapter.ProductID, envelope Envelope, instanceID, reason string) []byte {
 	reason = strings.TrimSpace(reason)
 	if !strings.Contains(reason, persistentBlockMarker) {
 		reason = persistentBlockMarker + ": " + reason
@@ -158,7 +168,9 @@ func persistentBlockDeny(product adapter.ProductID, envelope Envelope, reason st
 	if deny := judgeDenyFor(product, envelope.EventName, reason); len(deny) > 0 {
 		return deny
 	}
-	return []byte(`{"decision":"deny","reason":"` + persistentBlockMarker + `"}` + "\n")
+	recordPersistentBlockGap(opts, product, instanceID, persistentBlockGapShape,
+		"持久阻断命中，但该事件没有可用的原生拒绝形状，未输出决策")
+	return nil
 }
 
 // recordPersistentBlockGap records a coverage gap without event content. It is

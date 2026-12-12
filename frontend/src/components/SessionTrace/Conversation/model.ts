@@ -6,8 +6,12 @@ import type {
   ConversationTextState,
   ConversationToolStatus,
 } from '@/services/axivow/runtime';
+import { tracePolicyActionLabel } from '../labels';
 
-/** 正文状态到界面文案的映射；`observed` 不额外提示。 */
+/**
+ * 正文状态到界面文案的映射；`observed` 与 `not_observed` 不额外提示，
+ * 缺失正文由调用方用中性占位表达，不在会话流中给出采集结论。
+ */
 const TEXT_STATE_MESSAGES: Partial<
   Record<ConversationTextState, { id: string; defaultMessage: string }>
 > = {
@@ -18,10 +22,6 @@ const TEXT_STATE_MESSAGES: Partial<
   permission_denied: {
     id: 'component.sessionTrace.conversation.textState.permissionDenied',
     defaultMessage: '已按权限隐藏',
-  },
-  not_observed: {
-    id: 'component.sessionTrace.conversation.textState.notObserved',
-    defaultMessage: '未采集',
   },
   truncated: {
     id: 'component.sessionTrace.conversation.textState.truncated',
@@ -141,7 +141,12 @@ export function coverageEntries(
       key,
       label: fieldMessage ? intl.formatMessage(fieldMessage) : key,
       state,
-      stateLabel: stateMessage ? intl.formatMessage(stateMessage) : state,
+      stateLabel: stateMessage
+        ? intl.formatMessage(stateMessage)
+        : intl.formatMessage({
+            id: 'component.sessionTrace.labels.unknown',
+            defaultMessage: '未知',
+          }),
     };
   });
 }
@@ -160,14 +165,6 @@ export function coverageStateColor(state?: string): string {
     default:
       return 'default';
   }
-}
-
-/** 部分采集或截断时结果可能不完整，必须在顶部提示。 */
-export function isCoverageIncomplete(coverage?: ConversationCoverage): boolean {
-  if (!coverage) return false;
-  return Object.values(coverage).some(
-    (state) => state === 'partial' || state === 'truncated',
-  );
 }
 
 export function coverageHasPermissionDenied(
@@ -220,9 +217,8 @@ export function conversationToolDuration(
   return typeof fromAttrs === 'number' ? fromAttrs : undefined;
 }
 
-const TOOL_STATUS_MESSAGES: Record<
-  ConversationToolStatus,
-  { id: string; defaultMessage: string }
+const TOOL_STATUS_MESSAGES: Partial<
+  Record<ConversationToolStatus, { id: string; defaultMessage: string }>
 > = {
   ok: {
     id: 'component.sessionTrace.conversation.toolStatus.ok',
@@ -232,25 +228,15 @@ const TOOL_STATUS_MESSAGES: Record<
     id: 'component.sessionTrace.conversation.toolStatus.error',
     defaultMessage: '失败',
   },
-  unpaired: {
-    id: 'component.sessionTrace.conversation.toolStatus.unpaired',
-    defaultMessage: '结果未观测',
-  },
-  inferred: {
-    id: 'component.sessionTrace.conversation.toolStatus.inferred',
-    defaultMessage: '推断配对',
-  },
 };
 
+// 只给明确的成功/失败返回文案；未配对或缺失返回空串，由调用方不展示，
+// 不在会话流里渲染“结果未观测”。
 export function toolStatusLabel(status?: string): string {
-  if (!status) {
-    return getIntl().formatMessage({
-      id: 'component.sessionTrace.conversation.toolStatus.unpaired',
-      defaultMessage: '结果未观测',
-    });
-  }
-  const message = TOOL_STATUS_MESSAGES[status as ConversationToolStatus];
-  return message ? getIntl().formatMessage(message) : status;
+  const message = status
+    ? TOOL_STATUS_MESSAGES[status as ConversationToolStatus]
+    : undefined;
+  return message ? getIntl().formatMessage(message) : '';
 }
 
 export function toolStatusColor(status?: string): string {
@@ -268,7 +254,10 @@ export function toolStatusColor(status?: string): string {
 
 export function policyActionLabel(item: ConversationItem): string {
   const action = item.attrs?.action;
-  if (typeof action === 'string' && action.trim()) return action.trim();
+  if (typeof action === 'string' && action.trim()) {
+    const label = tracePolicyActionLabel(action);
+    if (label !== '—') return label;
+  }
   const text = item.text?.trim();
   return (
     text ||

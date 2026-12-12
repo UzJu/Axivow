@@ -54,7 +54,8 @@ var nonEvidenceEventKinds = map[string]struct{}{
 	"axivowtooloutcome": {},
 	// Axivow 自产的控制/回执事件：策略决定、覆盖缺口、helper 不可用、控制
 	// 结果与 spool 统计。它们不是产品运行事件，计入未知来源会让每条命中
-	// 自保护的会话反向失去判定资格。
+	// 自保护的会话反向失去判定资格。真正表示丢失事件的缺口由
+	// lostEventCoverageReason 在进入本清单前单独识别。
 	"axivowpolicydecision": {}, "axivowcoveragegap": {},
 	"axivowhelperunavailable": {}, "axivowcontrolresult": {},
 	"spool.event": {}, "spool.skipped": {},
@@ -108,6 +109,61 @@ var nonEvidenceEventKinds = map[string]struct{}{
 	"fs.exists": {}, "fs.stat": {}, "fs.list": {}, "fs.ancestors": {},
 }
 
+// lostEventCoverageReasons are AxivowCoverageGap reason codes that mean the
+// session is actually missing evidence: the local spool dropped, corrupted or
+// failed to persist events, or a hook payload was never read/parsed. They are
+// converted to coverage_gap:<reason>, which SessionCoverage marks partial and
+// the coverage gate treats as decisive, so a window with lost events can never
+// conclude benign/allow. Reasons that only describe an endpoint integration
+// state (user_hook_missing, helper_unavailable, spool_migrated, maintenance
+// cleanup, egress enforcement) keep their historical "informational" semantics.
+var lostEventCoverageReasons = map[string]struct{}{
+	"event_segment_dropped":          {},
+	"event_file_rotation_truncated":  {},
+	"event_file_read_window_skipped": {},
+	"event_file_oversize_line":       {},
+	"event_file_malformed_line":      {},
+	"event_file_stale_partial":       {},
+	"spool_capacity":                 {},
+	"spool_corrupt":                  {},
+	"spool_lost_tail":                {},
+	"spool_write_failed":             {},
+	"spool_ack_rejected":             {},
+	"spool_unclean_shutdown":         {},
+	"spool.event":                    {},
+	"spool.skipped":                  {},
+	"hook_input_unchecked":           {},
+	"hook_input_truncated":           {},
+	"oversize_hook_input":            {},
+	"unparseable_hook_input":         {},
+	"read_hook_input_failed":         {},
+	"event_spool_rejected":           {},
+	"spool_reclaim_blocked":          {},
+	"bridge_payload_rejected":        {},
+	"plugin_reported_gap":            {},
+	"observe_queue_overflow":         {},
+}
+
+// lostEventCoverageReason reports the bounded reason token when one event means
+// real evidence loss. Non-loss gap events (or an unknown free-text reason) return
+// "" so they stay ignored and never suppress a verdict.
+func lostEventCoverageReason(lower string, fields map[string]any) string {
+	switch lower {
+	case "spool.skipped", "spool.event":
+		// The spool skip receipt itself means events were recycled before
+		// delivery; it carries no normalized "reason" field.
+		return lower
+	}
+	if lower != "axivowcoveragegap" {
+		return ""
+	}
+	reason := strings.ToLower(strings.TrimSpace(firstString(fields, "reason")))
+	if _, ok := lostEventCoverageReasons[reason]; ok {
+		return reason
+	}
+	return ""
+}
+
 // classifyEvent maps one event to a fact kind. Source authority comes from the
 // shared eventsemantics rules: only product-confirmed user input becomes
 // FactPrompt/ActorUser. Aggregated model input (agent/pre-step, llm_input,
@@ -115,6 +171,9 @@ var nonEvidenceEventKinds = map[string]struct{}{
 // even if the payload contains a user role marker.
 func classifyEvent(product, name string, fields map[string]any) (FactKind, Actor, string) {
 	lower := strings.ToLower(strings.TrimSpace(name))
+	if reason := lostEventCoverageReason(lower, fields); reason != "" {
+		return "", "", "coverage_gap:" + reason
+	}
 	if _, ok := nonEvidenceEventKinds[lower]; ok {
 		return "", "", ""
 	}

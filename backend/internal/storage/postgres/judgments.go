@@ -43,8 +43,10 @@ FROM runtime_judgments`
 // that receive a continuous session judgment. Lifecycle, notification,
 // compaction and policy-decision events are deliberately excluded: they add
 // context but not a new action to adjudicate.
-// deepJudgmentEvents trigger a deep pass at session end. Stop/SessionEnd carry
-// no new action but are the right point to analyze the full chain.
+// deepJudgmentEvents trigger a deep full-chain pass at session end.
+// SessionEnd carries no new action but is the right point to analyze the whole
+// conversation once. Per-turn Stop is deliberately not a trigger: it fires on
+// every turn and would multiply deep model calls.
 var deepJudgmentEvents = map[string]bool{
 	"SessionEnd": true, "session_end": true,
 }
@@ -193,6 +195,18 @@ LIMIT 1`, j.OrganizationID, j.EventID, j.RuleID, j.ModelProfile, j.PromptVersion
 		}
 		id = existing.ID
 		err = nil
+		// The judgment identity already exists (for example a second trigger
+		// kind judged the same event). Derived projections must follow the
+		// persisted conclusion, not this run's possibly different one: an
+		// existing alert id also means the detection row was already
+		// aggregated, so upsertAIAlert must not increment it again.
+		j.Verdict = existing.Verdict
+		j.RiskScore = existing.RiskScore
+		j.Status = existing.Status
+		j.Shadow = existing.Shadow
+		j.Categories = existing.Categories
+		j.Evidence = existing.Evidence
+		j.AlertID = existing.AlertID
 	}
 	if err != nil {
 		return err

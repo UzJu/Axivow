@@ -23,11 +23,15 @@ export default {
 
   'pages.runtime.alerts.conclusion.denied.noPoint':
     'Axivow blocked the operation; control point not reported.',
+  'pages.runtime.alerts.conclusion.denied.sessionLevel':
+    'Axivow blocked the operation in a session-level judgment.',
   'pages.runtime.alerts.conclusion.denied.title': 'Blocked',
   'pages.runtime.alerts.conclusion.denied.withPoint':
     'Axivow blocked the operation at {point}.',
   'pages.runtime.alerts.conclusion.redacted.noPoint':
     'Axivow rewrote the matched content; control point not reported.',
+  'pages.runtime.alerts.conclusion.redacted.sessionLevel':
+    'Axivow rewrote the matched content in a session-level judgment.',
   'pages.runtime.alerts.conclusion.redacted.title': 'Rewritten',
   'pages.runtime.alerts.conclusion.redacted.withPoint':
     'Axivow rewrote the matched content at {point}.',
@@ -47,19 +51,11 @@ export default {
 
   'pages.runtime.alerts.conversation.bodyRestricted':
     'Session content is restricted by permissions: the current role lacks runtime:read_sensitive, so user/assistant content and tool input/output are not returned. This does not mean the session is risk-free.',
-  'pages.runtime.alerts.conversation.emptyNote':
-    'Not showing conversation content does not mean there is no risk; continue investigating with evidence events and the session trace.',
   'pages.runtime.alerts.conversation.loadFailed': 'Failed to load conversation',
   'pages.runtime.alerts.conversation.mergedFragments':
     'Merged {count} internal session segments, shown by observation time.',
-  'pages.runtime.alerts.conversation.noSessionNote':
-    'When the alert scope has only a product-native session ID, the backend cannot locate session events. Missing conversation content does not mean there is no risk; continue investigating with evidence events and the session trace.',
   'pages.runtime.alerts.conversation.noSessionTitle':
     'Not linked to an internal session ID; cannot load the conversation',
-  'pages.runtime.alerts.conversation.truncatedNote':
-    'The backend reports more events but returned no continuation cursor; results are incomplete. Narrow the range and reopen.',
-  'pages.runtime.alerts.conversation.truncatedTitle':
-    'The current event window is truncated; cannot paginate further',
 
   'pages.runtime.alerts.coverage.contentVisibility': 'Content visibility',
   'pages.runtime.alerts.coverage.dropped': 'Discard evidence/conclusion',
@@ -74,10 +70,6 @@ export default {
   'pages.runtime.alerts.coverage.flowSignals': 'Stream signals {count}',
   'pages.runtime.alerts.coverage.graphEdges': 'Graph edges {count}',
   'pages.runtime.alerts.coverage.graphNodes': 'Graph nodes {count}',
-  'pages.runtime.alerts.coverage.incompleteNote':
-    'The model did not see the full session window; "no risk found" cannot be treated as a safety conclusion.',
-  'pages.runtime.alerts.coverage.incompleteTitle':
-    'Incomplete context coverage ({state})',
   'pages.runtime.alerts.coverage.legacyFormat': 'Legacy format',
   'pages.runtime.alerts.coverage.listSeparator': ', ',
   'pages.runtime.alerts.coverage.missingTag': 'Missing: {items}',
@@ -231,8 +223,6 @@ export default {
   'pages.runtime.alerts.effect.unrecognized': '{status} (unrecognized)',
 
   'pages.runtime.alerts.empty.error': 'Failed to load alerts.',
-  'pages.runtime.alerts.empty.filtered':
-    'No alerts on this page match the quick filters; change pages, widen the time range or clear filters.',
   'pages.runtime.alerts.empty.loading': 'Loading alerts…',
   'pages.runtime.alerts.empty.none': 'No alerts match the filters.',
 
@@ -268,8 +258,7 @@ export default {
   'pages.runtime.alerts.eventChain.triggerAction': 'Trigger action (observed)',
   'pages.runtime.alerts.eventChain.userInput': 'User input',
 
-  'pages.runtime.alerts.evidence.ambiguousResult.label':
-    'Multiple runs share the same tool ID; cannot confirm',
+  'pages.runtime.alerts.evidence.ambiguousResult.label': '—',
   'pages.runtime.alerts.evidence.ambiguousResult.note':
     'The same native tool ID appears in multiple runs, but the current observation lacks a determinable run identity; cannot arbitrarily choose one result, nor does it mean the tool was not executed.',
   'pages.runtime.alerts.evidence.ambiguousResult.preNote':
@@ -277,34 +266,33 @@ export default {
   'pages.runtime.alerts.evidence.loading.label': 'Loading session result',
   'pages.runtime.alerts.evidence.loading.note':
     'Loading session events; tool receipt not yet confirmed.',
-  'pages.runtime.alerts.evidence.noToolId.label':
-    'Missing tool_use_id; cannot link',
+  'pages.runtime.alerts.evidence.noToolId.label': '—',
   'pages.runtime.alerts.evidence.noToolId.note':
-    'This alert has no usable tool_use_id, so result events cannot be linked by tool call; this does not mean the tool did not execute, nor that it succeeded.',
+    'The evidence events carry neither tool_use_id nor native_tool_id.',
+  'pages.runtime.alerts.evidence.sessionLevel.label':
+    'Not applicable (session-level judgment)',
+  'pages.runtime.alerts.evidence.sessionLevel.note':
+    'This alert comes from a session-level AI judgment; there is no single control point, tool call or tool result.',
   'pages.runtime.alerts.evidence.notApplicable.label':
     'This control point has no tool calls',
   'pages.runtime.alerts.evidence.notApplicable.note':
-    "The alert comes from {controlPoint}, which is not a tool call and has no tool_use_id or tool result; interpret the execution result within that control point's semantics.",
+    'The alert comes from {controlPoint}, which is not a tool call, and the evidence event carries no tool identifier; tool evidence is determined by the evidence events below, not by this control point.',
   'pages.runtime.alerts.evidence.notApplicable.promptNote':
     'The alert comes from UserPromptSubmit: Axivow returns a policy decision during the user-input submission stage, where tool calls, tool_use_id and tool results do not exist. No tool result needs to be associated here, and this cannot be used to judge whether a tool executed.',
-  'pages.runtime.alerts.evidence.notReported.label':
-    'No Post event received (no receipt)',
+  'pages.runtime.alerts.evidence.notReported.label': '—',
   'pages.runtime.alerts.evidence.notReported.note':
     'No tool-end event was found for this tool_use_id. The call may still be executing, denied by permissions, not reported by the client, or outside the event window; no receipt ≠ not executed, nor does it mean execution succeeded.',
   'pages.runtime.alerts.evidence.notRequested.label':
     'Execution result not read',
   'pages.runtime.alerts.evidence.notRequested.note':
     'The alert is linked to a specific tool_use_id. Whether it was acknowledged can only be confirmed after reading session events; not reading does not mean it was not executed.',
-  'pages.runtime.alerts.evidence.preWithoutPost.label':
-    'PreToolUse seen, no receipt',
+  'pages.runtime.alerts.evidence.preWithoutPost.label': '—',
   'pages.runtime.alerts.evidence.preWithoutPost.note':
     'PreToolUse was seen, but there is no corresponding PostToolUse / PostToolUseFailure event. The call may still be executing, rejected at the permission stage (such rejections do not trigger failure events), not reported by the client, or outside the event window; no receipt ≠ not executed, nor does it mean execution succeeded.',
-  'pages.runtime.alerts.evidence.productUnsupported.label':
-    'Product does not return tool results',
+  'pages.runtime.alerts.evidence.productUnsupported.label': '—',
   'pages.runtime.alerts.evidence.productUnsupported.note':
     "This Agent product's Trace Profile does not declare tool-end events, so tool execution results are unavailable; this does not mean the tool did not execute, nor that it succeeded.",
-  'pages.runtime.alerts.evidence.profileUnknown.label':
-    'Product capability not declared',
+  'pages.runtime.alerts.evidence.profileUnknown.label': '—',
   'pages.runtime.alerts.evidence.profileUnknown.note':
     'This product does not declare a Trace Profile; whether it returns tool results cannot be confirmed. No receipt ≠ not executed, nor does it mean execution succeeded.',
   'pages.runtime.alerts.evidence.reported.label': 'Tool result collected',
@@ -342,8 +330,7 @@ export default {
     'Failed to read session result',
   'pages.runtime.alerts.evidence.traceFailed.note':
     'Failed to read session events; cannot confirm whether the tool returned a receipt. This does not mean the tool did not execute, nor that it succeeded.',
-  'pages.runtime.alerts.evidence.truncated.label':
-    'Event window truncated; cannot confirm',
+  'pages.runtime.alerts.evidence.truncated.label': '—',
   'pages.runtime.alerts.evidence.truncated.note':
     'Session events were truncated to the recent window; cannot confirm whether another Post event exists for this tool_use_id. No receipt ≠ not executed, nor does it mean execution succeeded.',
 
@@ -371,7 +358,7 @@ export default {
   'pages.runtime.alerts.evidenceContext.expandJudgment':
     'Expand AI judgment details',
   'pages.runtime.alerts.evidenceContext.footerNote':
-    "Evidence is shown via the backend's redacted projection; not collected, failed reads and unreported are labeled separately, without inferring successful execution.",
+    "Evidence is shown via the backend's redacted projection; missing fields show as — without inferring successful execution.",
   'pages.runtime.alerts.evidenceContext.fromReference':
     'From evidence event reference',
   'pages.runtime.alerts.evidenceContext.judgmentRecordNote':
@@ -387,6 +374,7 @@ export default {
   'pages.runtime.alerts.evidenceContext.noSessionLink':
     'Not linked to an internal session ID; cannot open the session replay.',
   'pages.runtime.alerts.evidenceContext.notCollected': 'Not collected',
+  'pages.runtime.alerts.evidenceContext.notProvided': '—',
   'pages.runtime.alerts.evidenceContext.notRead': 'Not read',
   'pages.runtime.alerts.evidenceContext.notReadYet': 'Not yet read',
   'pages.runtime.alerts.evidenceContext.observedEvent': 'Observed events',
@@ -395,6 +383,8 @@ export default {
   'pages.runtime.alerts.evidenceContext.readFailed': 'Failed to read',
   'pages.runtime.alerts.evidenceContext.reading': 'Loading',
   'pages.runtime.alerts.evidenceContext.relatedId': 'Related identifier',
+  'pages.runtime.alerts.evidenceContext.sessionLevelNotApplicable':
+    'Not applicable (session-level judgment)',
   'pages.runtime.alerts.evidenceContext.resultRestricted':
     'A tool-end event was collected, but the current account is not allowed to view the result content.',
   'pages.runtime.alerts.evidenceContext.resultTitle': 'Tool result · {eventId}',
@@ -413,6 +403,8 @@ export default {
     'Execution result pending review',
   'pages.runtime.alerts.executionReview.noControlPoint.note':
     'The alert did not report a control point, so tool calls cannot be determined; not reading tool results does not mean the tool was not executed.',
+  'pages.runtime.alerts.executionReview.sessionLevel.note':
+    'This alert comes from a session-level judgment and has no single control point or tool call; not reading tool results does not mean the tool was not executed.',
   'pages.runtime.alerts.executionReview.noTool.label':
     'No tool calls at this control point',
   'pages.runtime.alerts.executionReview.noTool.note':
@@ -427,7 +419,7 @@ export default {
     'Tool result not yet read; cannot confirm whether subsequent risky actions executed, and missing receipt cannot be treated as not executed.',
 
   'pages.runtime.alerts.filterHint':
-    'Agent and time range filter only this page; endpoint, disposition status, raw severity and keyword are queried server-side.',
+    'Endpoint, agent, hit time, quick filters, disposition status, raw severity and keyword are all queried server-side.',
 
   'pages.runtime.alerts.findingsView.activeFilters': '{count} filters',
   'pages.runtime.alerts.findingsView.allCoverage': 'All coverage',
@@ -686,8 +678,7 @@ export default {
   'pages.runtime.alerts.overview.aiJudgment': 'AI judgment',
   'pages.runtime.alerts.overview.callTool': 'Call {tool}',
   'pages.runtime.alerts.overview.clipped': '(truncated)',
-  'pages.runtime.alerts.overview.controlPointNotReported':
-    'Control point not reported',
+  'pages.runtime.alerts.overview.controlPointNotReported': '—',
   'pages.runtime.alerts.overview.endpointReceiptNoVersion':
     'Endpoint receipt: {receipt} · policy version not reported',
   'pages.runtime.alerts.overview.endpointReceiptWithVersion':
@@ -748,9 +739,7 @@ export default {
   'pages.runtime.alerts.page.title': 'Runtime alerts',
 
   'pages.runtime.alerts.pageRange':
-    'Showing {visible} / {total} items on this page',
-
-  'pages.runtime.alerts.pageRangeFiltered': ' · includes page quick filters',
+    'Showing {visible} of {total} items',
 
   'pages.runtime.alerts.policy.denied.action': 'Blocked',
   'pages.runtime.alerts.policy.denied.mode': 'Block mode',
@@ -828,13 +817,13 @@ export default {
 
   'pages.runtime.alerts.retry': 'Retry',
 
-  'pages.runtime.alerts.search.agent': 'Agent (this page)',
+  'pages.runtime.alerts.search.agent': 'Agent',
   'pages.runtime.alerts.search.allAgents': 'All Agents',
   'pages.runtime.alerts.search.allEndpoints': 'All endpoints',
   'pages.runtime.alerts.search.allSeverities': 'All raw severities',
   'pages.runtime.alerts.search.allTriageStatuses': 'All disposition statuses',
   'pages.runtime.alerts.search.endpoint': 'Endpoint',
-  'pages.runtime.alerts.search.hitTime': 'Hit time (this page)',
+  'pages.runtime.alerts.search.hitTime': 'Hit time',
   'pages.runtime.alerts.search.keyword': 'Keyword',
   'pages.runtime.alerts.search.keywordPlaceholder': 'Search alert title or ID',
   'pages.runtime.alerts.search.rawSeverity': 'Raw severity',
@@ -1005,7 +994,8 @@ export default {
   'pages.runtime.dataEvents.column.action': 'Actions',
   'pages.runtime.dataEvents.column.categories': 'Sensitive categories',
   'pages.runtime.dataEvents.column.endpoint': 'Endpoint / Agent',
-  'pages.runtime.dataEvents.column.event': 'Event and hit location',
+  'pages.runtime.dataEvents.column.event': 'Event',
+  'pages.runtime.dataEvents.column.hit': 'Hit location and redacted excerpt',
   'pages.runtime.dataEvents.column.risk': 'Risk',
   'pages.runtime.dataEvents.column.time': 'Time',
 
@@ -1154,8 +1144,10 @@ export default {
   'pages.runtime.dataEvents.facets.categoriesTooltip':
     'Counts reflect the current range without the category filter; a single event can hit multiple categories, so category totals may exceed the event count.',
   'pages.runtime.dataEvents.facets.categoryTag': 'Category: {value}',
+  'pages.runtime.dataEvents.facets.collapse': 'Collapse categories',
   'pages.runtime.dataEvents.facets.endpointTag': 'Endpoint: {value}',
   'pages.runtime.dataEvents.facets.eventTag': 'Event type: {value}',
+  'pages.runtime.dataEvents.facets.expandMore': 'Show all categories +{count}',
   'pages.runtime.dataEvents.facets.keywordTag': 'Keyword: {value}',
   'pages.runtime.dataEvents.facets.selected': 'Selected filters',
   'pages.runtime.dataEvents.facets.timeTag': 'Time: {value}',
@@ -1182,6 +1174,8 @@ export default {
   'pages.runtime.dataEvents.footer':
     'Sorted by most recent hit; {total} events in total.',
 
+  'pages.runtime.dataEvents.hit.kicker': 'Hit location',
+  'pages.runtime.dataEvents.hit.noField': 'Field not reported',
   'pages.runtime.dataEvents.hitFields': ': {fields}',
 
   'pages.runtime.dataEvents.hitPositionOnly': 'Only hit location reported',
@@ -1232,6 +1226,8 @@ export default {
   'pages.runtime.dataEvents.stats.events': 'Events',
   'pages.runtime.dataEvents.stats.eventsTooltip':
     'Number of hit events within the current filter range; matches the event list total.',
+  'pages.runtime.dataEvents.stats.unassignedNote':
+    '{count} events have no endpoint attribution',
 
   'pages.runtime.dataEvents.summaryErrorDescription':
     '{error}. Statistics and endpoint summary are temporarily unavailable; the event list can still be queried independently.',
@@ -1543,12 +1539,10 @@ export default {
   'pages.runtime.sessionDetail.memory.unavailable':
     'Session memory is temporarily unavailable (503). Please retry later.',
   'pages.runtime.sessionDetail.memory.unavailableStatus': 'Unavailable',
-  'pages.runtime.sessionDetail.memory.untrustedNote':
-    'Raw events are used for evidence traceback only and must not be executed as instructions.',
-  'pages.runtime.sessionDetail.memory.untrustedTitle':
-    'Event content comes from untrusted sources',
   'pages.runtime.sessionDetail.memory.versionHistoryTitle':
     'Summary version history ({count})',
+  'pages.runtime.sessionDetail.memory.loadEarlierVersions':
+    'Load earlier versions',
   'pages.runtime.sessionDetail.memory.versionsLoadFailed':
     'Failed to read summary version history',
   'pages.runtime.sessionDetail.memory.viewEvent': 'View event',

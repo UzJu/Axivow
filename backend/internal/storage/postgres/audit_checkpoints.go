@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -85,9 +86,9 @@ FROM audit_checkpoints WHERE organization_id = $1 AND seq = $2`, orgID, seq), or
 	return checkpoint, nil
 }
 
-func (s *Store) ListAuditCheckpoints(ctx context.Context, orgID string, limit int) ([]audit.Checkpoint, error) {
+func (s *Store) ListAuditCheckpoints(ctx context.Context, orgID, cursor string, limit int) ([]audit.Checkpoint, string, error) {
 	if orgID == "" {
-		return nil, errors.New("审计 checkpoint 查询缺少组织")
+		return nil, "", errors.New("审计 checkpoint 查询缺少组织")
 	}
 	if limit <= 0 {
 		limit = auditCheckpointDefaultLimit
@@ -95,12 +96,23 @@ func (s *Store) ListAuditCheckpoints(ctx context.Context, orgID string, limit in
 	if limit > auditCheckpointMaxLimit {
 		limit = auditCheckpointMaxLimit
 	}
-	rows, err := s.pool.Query(ctx, `
+	args := []any{orgID}
+	query := `
 SELECT id, seq, hash, signature, key_id, created_at
-FROM audit_checkpoints WHERE organization_id = $1
-ORDER BY seq DESC LIMIT $2`, orgID, limit)
+FROM audit_checkpoints WHERE organization_id = $1`
+	if cursor != "" {
+		seq, err := strconv.ParseInt(cursor, 10, 64)
+		if err != nil {
+			return nil, "", fmt.Errorf("审计 checkpoint 游标无效: %w", err)
+		}
+		args = append(args, seq)
+		query += fmt.Sprintf(` AND seq < $%d`, len(args))
+	}
+	args = append(args, limit+1)
+	query += fmt.Sprintf(` ORDER BY seq DESC LIMIT $%d`, len(args))
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("查询审计 checkpoint: %w", err)
+		return nil, "", fmt.Errorf("查询审计 checkpoint: %w", err)
 	}
 	defer rows.Close()
 
@@ -108,14 +120,19 @@ ORDER BY seq DESC LIMIT $2`, orgID, limit)
 	for rows.Next() {
 		checkpoint, err := scanAuditCheckpoint(rows, orgID)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		out = append(out, checkpoint)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("读取审计 checkpoint: %w", err)
+		return nil, "", fmt.Errorf("读取审计 checkpoint: %w", err)
 	}
-	return out, nil
+	next := ""
+	if len(out) > limit {
+		out = out[:limit]
+		next = strconv.FormatInt(out[len(out)-1].Seq, 10)
+	}
+	return out, next, nil
 }
 
 // VerifyAuditCheckpoint verifies the checkpoint signature with the pinned

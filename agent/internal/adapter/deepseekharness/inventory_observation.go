@@ -53,18 +53,18 @@ type InventoryItem struct {
 // inventoryObservation 是一个分片。只有全部分片到齐、complete=true 且来源
 // 完整时才替换上一代；半份快照不删除旧资产。
 type inventoryObservation struct {
-	Schema      string                   `json:"schema"`
-	SnapshotID  string                   `json:"snapshot_id"`
-	RuntimeID   string                   `json:"runtime_id"`
-	Profile     string                   `json:"profile"`
-	HarnessHome string                   `json:"harness_home"`
-	Scope       string                   `json:"scope"`
-	Generation  int64                    `json:"generation"`
-	PartIndex   int                      `json:"part_index"`
-	PartCount   int                      `json:"part_count"`
-	Complete    bool                     `json:"complete"`
-	Items       []InventoryItem          `json:"items"`
-	Coverage    []runtime.FieldCoverage  `json:"coverage,omitempty"`
+	Schema      string                  `json:"schema"`
+	SnapshotID  string                  `json:"snapshot_id"`
+	RuntimeID   string                  `json:"runtime_id"`
+	Profile     string                  `json:"profile"`
+	HarnessHome string                  `json:"harness_home"`
+	Scope       string                  `json:"scope"`
+	Generation  int64                   `json:"generation"`
+	PartIndex   int                     `json:"part_index"`
+	PartCount   int                     `json:"part_count"`
+	Complete    bool                    `json:"complete"`
+	Items       []InventoryItem         `json:"items"`
+	Coverage    []runtime.FieldCoverage `json:"coverage,omitempty"`
 }
 
 // InventoryRecord is the exported view of one scope's last complete runtime
@@ -85,7 +85,7 @@ type inventoryRecord struct {
 }
 
 type inventoryCacheFile struct {
-	SchemaVersion int                        `json:"schema_version"`
+	SchemaVersion int                         `json:"schema_version"`
 	Instances     map[string]*inventoryRecord `json:"instances"`
 }
 

@@ -1,6 +1,6 @@
 # Axivow 自托管部署
 
-本目录提供 Control Plane 的本地 Compose 部署定义：`web`（静态控制台 + NGINX）、`api`（Backend API 与 Agent gRPC）、`worker`（异步评估/审计/保留期等任务，与 api 共用镜像、切换入口）、`postgres`（PostgreSQL 18）。Gateway 是可选能力，通过独立的 `compose.gateway.yaml` 叠加启动；Sandbox Manager/Worker/Egress Gateway 是独立隔离主机上的进程，不在本 Compose 中。
+本目录提供 Control Plane 的本地 Compose 部署定义：`web`（静态控制台 + NGINX）、`api`（Backend API 与 Agent gRPC）、`worker`（异步评估/审计/保留期等任务，与 api 共用镜像、切换入口）、`postgres`（PostgreSQL 18）。AI Security Gateway 和单机 Skill 沙箱可按需叠加。通用 Sandbox Manager、Worker 与 Egress Gateway 的部署另见[沙箱节点手册](../sandbox-node/README.md)。
 
 生产部署的完整步骤（含 `--secure-cookies`、探针签名与 macOS 完全磁盘访问授权）见 [生产部署手册](../../docs/operations/production-deployment.md)。
 
@@ -62,6 +62,26 @@ bash scripts/package-agent-bundle.sh <version>
 # 部署时导入并校验
 bash scripts/deploy-local.sh --agent-bundle configs/agent-releases/axivow-agent-releases-<version>.tar.gz
 ```
+
+### 单机 Skill 沙箱
+
+在装有 Docker Engine 的 Linux ECS 上启动控制面和 Skill 沙箱：
+
+```bash
+bash scripts/deploy-local.sh --with-sandbox
+```
+
+脚本构建评估镜像并固定本次使用的镜像 ID，生成 Runner 配置，等待 Runner 与控制面健康检查通过。首次构建需要访问镜像、系统软件包、Go module 和 npm 源。已有部署重新执行同一命令会复用 PostgreSQL 和模型配置卷。
+
+在控制台设置可用的 **Anthropic 协议默认模型**，然后在「检测 → Skill」创建任务时选择沙箱验证。在任务详情的「沙箱验证」查看检测结果和各次执行日志。需要让后续任务自动排队时，在 Skill 评估设置中启用自动沙箱检测。
+
+当控制面默认使用其他模型协议时，可以在 `models_config` 卷中为 Runner 单独配置一个使用 Anthropic 协议的默认模型，并用 `--with-sandbox --sandbox-models-file /var/lib/axivow/models/skill-models.yaml` 部署。
+
+Runner 通过 Compose 共享卷上的 Unix Socket 接收任务，并独占 Docker Socket。每次评估启动一个只读、断网的临时 `runc` 容器。评估容器与控制面共享宿主内核。生产环境需要宿主级隔离时，将执行面按[沙箱节点手册](../sandbox-node/README.md)部署到专用节点。
+
+在「检测 → Sandbox Worker」可以查看本机 Runner 的心跳、Docker 运行时和并发槽位。控制台从独立的只读状态卷读取该信息。
+
+使用 `bash scripts/deploy-local.sh --down` 停止服务并保留数据卷。脚本支持与 `--grpc-tls`、`--secure-cookies` 和 `--with-gateway` 一起使用。
 
 ### 前置代理终止 TLS（CLB / NGINX）
 

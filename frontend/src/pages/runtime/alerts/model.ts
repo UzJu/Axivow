@@ -186,9 +186,10 @@ export function conclusionMeta(
   alert: Pick<
     RuntimeAlert,
     'decision_action' | 'control_point' | 'effect_status'
-  >,
+  > & { protection_id?: string },
 ): AlertConclusion {
   const point = alert.control_point?.trim();
+  const sessionLevel = alert.protection_id === 'runtime.ai-context';
   switch (alert.decision_action) {
     case 'denied':
       return {
@@ -201,10 +202,15 @@ export function conclusionMeta(
                 point,
               },
             )
-          : msg(
-              'conclusion.denied.noPoint',
-              'Axivow 已阻止该操作，控制点未上报。',
-            ),
+          : sessionLevel
+            ? msg(
+                'conclusion.denied.sessionLevel',
+                'Axivow 在会话级研判中阻止了该操作。',
+              )
+            : msg(
+                'conclusion.denied.noPoint',
+                'Axivow 已阻止该操作，控制点未上报。',
+              ),
         tone: 'success',
       };
     case 'would_block':
@@ -225,10 +231,15 @@ export function conclusionMeta(
               'Axivow 在 {point} 改写了命中内容。',
               { point },
             )
-          : msg(
-              'conclusion.redacted.noPoint',
-              'Axivow 已改写命中内容，控制点未上报。',
-            ),
+          : sessionLevel
+            ? msg(
+                'conclusion.redacted.sessionLevel',
+                'Axivow 在会话级研判中改写了命中内容。',
+              )
+            : msg(
+                'conclusion.redacted.noPoint',
+                'Axivow 已改写命中内容，控制点未上报。',
+              ),
         tone: 'success',
       };
     case 'would_redact':
@@ -496,17 +507,23 @@ export function executionReviewMeta(
   alert: Pick<
     RuntimeAlert,
     'control_point' | 'decision_action' | 'effect_status'
-  >,
+  > & { protection_id?: string },
 ): ExecutionReviewMeta {
   const controlPoint = alert.control_point?.trim();
   if (!controlPoint) {
     return {
       label: msg('executionReview.noControlPoint.label', '执行结果待核查'),
       tone: 'warning',
-      note: msg(
-        'executionReview.noControlPoint.note',
-        '告警未上报控制点，无法判断是否存在工具调用；未读取工具返回不代表未执行。',
-      ),
+      note:
+        alert.protection_id === 'runtime.ai-context'
+          ? msg(
+              'executionReview.sessionLevel.note',
+              '该告警来自会话级研判，没有单一控制点或工具调用；未读取工具返回不代表未执行。',
+            )
+          : msg(
+              'executionReview.noControlPoint.note',
+              '告警未上报控制点，无法判断是否存在工具调用；未读取工具返回不代表未执行。',
+            ),
       reviewable: false,
     };
   }

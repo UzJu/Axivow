@@ -144,9 +144,9 @@ func TestHarnessSecretsStrippedBeforeSpool(t *testing.T) {
 	if len(records) != 1 {
 		t.Fatalf("records = %d", len(records))
 	}
-	// 明文字段与原始载荷不得保留 secret；产品默认采集的命中原文样本只允许
-	// 存在于 _axivow_dlp.detections[].original（受控通道，控制台凭 dlp:reveal
-	// 权限读取）。
+	// 明文字段与原始载荷不得保留 secret。产品默认策略 captureOriginal=false
+	// （与 backend DefaultSensitiveSection 一致），不得采集命中原文样本；仅在
+	// 显式 captureOriginal=true 时才写入 _axivow_dlp.detections[].original。
 	prompt, _ := records[0].Fields["prompt"].(string)
 	if strings.Contains(prompt, secret) {
 		t.Fatalf("prompt 字段必须已脱敏: %q", prompt)
@@ -164,8 +164,44 @@ func TestHarnessSecretsStrippedBeforeSpool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if strings.Contains(string(dlpMeta), secret) {
+		t.Fatal("默认 captureOriginal=false 时不得采集命中原文样本")
+	}
+}
+
+// 显式 captureOriginal=true 时命中原文样本进入受控的 _axivow_dlp 通道，
+// 其余字段与原始载荷仍保持脱敏。
+func TestHarnessCaptureOriginalWhenPolicyEnables(t *testing.T) {
+	spool := filepath.Join(t.TempDir(), "events.jsonl")
+	const secret = "sk-abcdefghijklmnopqrstuvwxyz123456"
+	payload := `{
+	  "schema":"axivow.deepseek-harness.bridge/v2",
+	  "event_id":"secret-capture-1",
+	  "event_name":"user/message",
+	  "profile":"web",
+	  "received_at_ms":1761912345000,
+	  "event":{"id":"m1","content":[{"type":"text","text":"token ` + secret + `"}]},
+	  "ctx":{"session_id":"sess-capture","agent_id":"a","run_id":"run-s","source_seq":1,
+	         "harness_home":"/h","profile":"web","native_time":1761912345000}
+	}`
+	var out bytes.Buffer
+	if err := deepseekharness.HandleHook(bytes.NewReader([]byte(payload)), &out,
+		runtime.Policy{CaptureOriginal: true}, spool, "instance-it"); err != nil {
+		t.Fatalf("HandleHook: %v", err)
+	}
+	records := readSpool(t, spool)
+	if len(records) != 1 {
+		t.Fatalf("records = %d", len(records))
+	}
+	if strings.Contains(string(records[0].Raw), secret) {
+		t.Fatal("原始载荷必须已脱敏")
+	}
+	dlpMeta, err := json.Marshal(records[0].Fields["_axivow_dlp"])
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(string(dlpMeta), secret) {
-		t.Fatal("产品默认应采集命中原文样本，样本缺失")
+		t.Fatal("captureOriginal=true 时应采集命中原文样本")
 	}
 }
 

@@ -72,11 +72,13 @@ func (s *Store) ListSensitiveEvents(ctx context.Context, orgID string, filter ru
 	for rows.Next() {
 		var e runtime.SensitiveEvent
 		var fields []byte
-		if err := rows.Scan(&e.EventID, &e.EndpointID, &e.Hostname, &e.AgentProduct,
+		var ownerName, ownerAccount string
+		if err := rows.Scan(&e.EventID, &e.EndpointID, &e.Hostname, &ownerName, &ownerAccount, &e.AgentProduct,
 			&e.SessionID, &e.UserID, &e.NativeEventName, &fields, &e.ObservedAt,
 			&e.AssetID, &e.AssetVersionID, &e.ToolName, &e.ToolInputSkill); err != nil {
 			return runtime.SensitiveEventPage{}, err
 		}
+		e.EndpointOwner = runtime.NewEndpointOwner(ownerName, ownerAccount)
 		parseSensitiveEvent(fields, &e)
 		page.Items = append(page.Items, e)
 	}
@@ -91,8 +93,10 @@ func (s *Store) ListSensitiveEvents(ctx context.Context, orgID string, filter ru
 func (s *Store) GetSensitiveEvent(ctx context.Context, orgID, eventID string) (runtime.SensitiveEvent, error) {
 	var e runtime.SensitiveEvent
 	var fields []byte
+	var ownerName, ownerAccount string
 	err := s.pool.QueryRow(ctx, `
-SELECT e.event_id, COALESCE(e.endpoint_id::text,''), COALESCE(en.hostname,''), e.agent_product,
+SELECT e.event_id, COALESCE(e.endpoint_id::text,''), COALESCE(en.hostname,''),
+       COALESCE(en.owner_name,''), COALESCE(en.owner_account,''), e.agent_product,
        COALESCE(s.native_session_id,''), COALESCE(s.os_user_id,''), e.native_event_name,
        e.normalized_fields, e.observed_at,
        COALESCE(e.asset_id::text, ''), COALESCE(e.asset_version_id::text, ''),
@@ -102,7 +106,7 @@ FROM runtime_dlp_events e
 LEFT JOIN endpoints en ON en.id = e.endpoint_id
 LEFT JOIN agent_sessions s ON s.id = e.session_id
 WHERE e.organization_id = $1 AND e.event_id = $2`, orgID, eventID).Scan(
-		&e.EventID, &e.EndpointID, &e.Hostname, &e.AgentProduct,
+		&e.EventID, &e.EndpointID, &e.Hostname, &ownerName, &ownerAccount, &e.AgentProduct,
 		&e.SessionID, &e.UserID, &e.NativeEventName, &fields, &e.ObservedAt,
 		&e.AssetID, &e.AssetVersionID, &e.ToolName, &e.ToolInputSkill)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -111,6 +115,7 @@ WHERE e.organization_id = $1 AND e.event_id = $2`, orgID, eventID).Scan(
 	if err != nil {
 		return runtime.SensitiveEvent{}, err
 	}
+	e.EndpointOwner = runtime.NewEndpointOwner(ownerName, ownerAccount)
 	parseSensitiveEvent(fields, &e)
 	return e, nil
 }

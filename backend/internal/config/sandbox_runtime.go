@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -23,10 +24,9 @@ func (c ManagerClientConfig) Timeout() time.Duration {
 	return time.Duration(c.TimeoutSeconds) * time.Second
 }
 
-// SandboxRuntimeConfig configures the single Sandbox Manager execution backend.
-// There is no legacy runner fallback. Runtime defaults to runc; kata remains an
-// explicitly requested capability when a node verifies /dev/kvm and Kata.
+// SandboxRuntimeConfig configures Skill evaluation and the optional general Sandbox Manager.
 type SandboxRuntimeConfig struct {
+	SkillRunnerSocket  string              `yaml:"skill_runner_socket"`
 	Manager            ManagerClientConfig `yaml:"manager"`
 	EvalRevision       string              `yaml:"eval_revision"`
 	EvalImageRef       string              `yaml:"eval_image_ref"`
@@ -37,6 +37,23 @@ type SandboxRuntimeConfig struct {
 	// to true because ordinary Docker is the product default; operators can
 	// disable it to force kata where every node provides KVM.
 	RuncEnabled *bool `yaml:"runc_enabled,omitempty"`
+}
+
+func (c SandboxRuntimeConfig) SkillConfigured() bool {
+	return c.SkillRunnerSocket != "" || c.Manager.URL != ""
+}
+
+func (c SandboxRuntimeConfig) ValidateSkill() error {
+	if c.SkillRunnerSocket == "" {
+		return c.Validate()
+	}
+	if !filepath.IsAbs(c.SkillRunnerSocket) || len(c.SkillRunnerSocket) > 100 {
+		return fmt.Errorf("sandbox.skill_runner_socket 必须是长度不超过 100 字节的绝对路径")
+	}
+	if !c.RuncAllowed() {
+		return fmt.Errorf("本地 Skill Runner 需要启用 runc")
+	}
+	return nil
 }
 
 // RuncAllowed reports whether runc may be requested. A missing value means true.

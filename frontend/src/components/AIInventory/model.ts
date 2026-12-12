@@ -316,6 +316,11 @@ export function scopeLabel(scope?: string): string {
       id: 'component.aiInventory.scope.qoder',
       defaultMessage: 'Qoder CLI',
     });
+  if (prefix === 'local-mcp')
+    return formatMessageEntry({
+      id: 'component.aiInventory.scope.localMcp',
+      defaultMessage: '本地 MCP',
+    });
   if (prefix.startsWith('project-'))
     return formatMessageEntry({
       id: 'component.aiInventory.scope.project',

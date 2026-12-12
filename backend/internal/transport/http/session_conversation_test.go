@@ -263,6 +263,40 @@ func TestSessionTreeIncludesProjectedTitle(t *testing.T) {
 	}
 }
 
+// endpoint_limit/endpoint_offset 只裁切终端行；组织级计数仍覆盖全部终端。
+func TestSessionTreePagesEndpoints(t *testing.T) {
+	fake := &fakeConversationRuntime{
+		tree: runtime.SessionTree{
+			Endpoints: []runtime.SessionTreeEndpoint{
+				{EndpointID: "e1", SessionCount: 3},
+				{EndpointID: "e2", SessionCount: 2},
+				{EndpointID: "e3", SessionCount: 1},
+			},
+			TotalSessions:    6,
+			CoverageGapCount: 4,
+		},
+	}
+	s := &server{runtime: fake, logger: slog.Default()}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/tree?endpoint_limit=1&endpoint_offset=1", nil)
+	req = req.WithContext(withPrincipal(req.Context(), principal{User: identity.User{OrganizationID: "org-1", Role: identity.RoleViewer}}))
+	rec := httptest.NewRecorder()
+	s.handleSessionTree(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var tree runtime.SessionTree
+	if err := json.Unmarshal(rec.Body.Bytes(), &tree); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if tree.TotalEndpoints != 3 || tree.TotalSessions != 6 || tree.CoverageGapCount != 4 {
+		t.Fatalf("组织级计数 = %+v", tree)
+	}
+	if len(tree.Endpoints) != 1 || tree.Endpoints[0].EndpointID != "e2" {
+		t.Fatalf("分页后的终端 = %+v", tree.Endpoints)
+	}
+}
+
 // Titles are prompt excerpts, so callers without runtime:read_sensitive must
 // not receive them even though the listing itself is readable.
 func TestSessionTitlesHiddenForViewer(t *testing.T) {

@@ -1,5 +1,5 @@
 import { getIntl, useIntl } from '@umijs/max';
-import { Alert, Descriptions, Flex, Space, Tag, Typography } from 'antd';
+import { Descriptions, Flex, Space, Tag, Typography } from 'antd';
 import type { ReactNode } from 'react';
 import type { RuntimeJudgment } from '@/services/axivow/judgments';
 import { judgmentTriggerKindLabel } from '@/services/axivow/judgments';
@@ -247,23 +247,6 @@ function detectionScale(view: CoverageView): string {
     : msg('coverage.notReported', '未上报');
 }
 
-function incompletenessAlert(state?: string) {
-  if (!state || state === 'complete') return null;
-  return (
-    <Alert
-      type="warning"
-      showIcon
-      title={msg('coverage.incompleteTitle', '上下文覆盖不完整（{state}）', {
-        state: coverageStateLabel(state),
-      })}
-      description={msg(
-        'coverage.incompleteNote',
-        '模型没有看到完整会话窗口；不能把“未发现风险”当成安全结论。',
-      )}
-    />
-  );
-}
-
 /** 概览用紧凑摘要：覆盖状态、缺失、截断、dropped、检测 path/pass/trigger。 */
 export function CoverageSummary({
   judgment,
@@ -294,7 +277,6 @@ export function CoverageSummary({
   }
   return (
     <Space orientation="vertical" size="small" style={{ width: '100%' }}>
-      {incompletenessAlert(view.state)}
       <Space wrap>
         <Tag color={coverageStateColor(view.state)}>
           {intl.formatMessage(
@@ -497,7 +479,6 @@ export default function CoveragePanel({
 
   return (
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-      {incompletenessAlert(view.state)}
       <Descriptions
         size="small"
         bordered

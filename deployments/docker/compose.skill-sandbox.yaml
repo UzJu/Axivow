@@ -1,0 +1,41 @@
+services:
+  skill-sandbox:
+    build:
+      context: ../..
+      dockerfile: deployments/skill-sandbox/Dockerfile.runner
+    restart: unless-stopped
+    stop_grace_period: 90s
+    depends_on:
+      api:
+        condition: service_started
+    volumes:
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false
+      - ./skill-sandbox.runtime.yaml:/etc/axivow/skill-sandbox.yaml:ro
+      - models_config:/var/lib/axivow/models:ro
+      - skill_sandbox_socket:/run/axivow-skill-sandbox
+      - skill_sandbox_status:/run/axivow-skill-sandbox/status
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--unix-socket", "/run/axivow-skill-sandbox/runner.sock", "http://localhost/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+
+  worker:
+    depends_on:
+      skill-sandbox:
+        condition: service_healthy
+    volumes:
+      - skill_sandbox_socket:/run/axivow-skill-sandbox:ro
+
+  api:
+    volumes:
+      - skill_sandbox_status:/run/axivow-skill-sandbox/status:ro
+
+volumes:
+  skill_sandbox_socket:
+  skill_sandbox_status:

@@ -28,7 +28,6 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/rollout"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
-	"github.com/UzJu/Axivow/backend/internal/sandbox"
 	"github.com/UzJu/Axivow/backend/internal/storage/postgres"
 	"github.com/UzJu/Axivow/backend/internal/transport/agentgrpc"
 	"os"
@@ -430,10 +429,11 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	}
 	handler := httptransport.NewRouter(httptransport.Options{
 		Sandboxes:                  sandboxes,
+		SkillRunnerStatus:          newSkillRunnerStatus(&cfg),
 		SandboxRuncEnabled:         cfg.Sandbox.RuncAllowed(),
 		GatewayAdmin:               gatewayAdmin,
 		GatewayPolicySync:          gwStore.SyncPolicy,
-		SandboxConfigured:          cfg.Sandbox.Manager.URL != "",
+		SandboxConfigured:          cfg.Sandbox.SkillConfigured(),
 		ModelManager:               modelManager,
 		ModelTests:                 store,
 		Logger:                     logger,
@@ -854,13 +854,11 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		WithAudit(store)
 	// runner 同时供快速阶段的沙箱任务入队与队列 Worker 使用；Runner 未配置时
 	// 沙箱 Worker 不启动，手动/自动沙箱任务保持排队。
-	var runner sandbox.Evaluator
-	sandboxClient, err := newSandboxManagerClient(&cfg)
+	runner, err := newSkillEvaluator(&cfg)
 	if err != nil {
 		return err
 	}
-	if sandboxClient != nil {
-		runner = sandboxClient
+	if runner != nil {
 		worker.WithSandbox(runner)
 	}
 	var workers sync.WaitGroup
@@ -986,6 +984,27 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 			logger.Error("会话摘要 Worker 退出", "error", err)
 		}
 	}()
+	// 会话列表 AI 标题默认启用：仅从已脱敏的首条 prompt 生成短标题，异步执行
+	// 且失败不阻塞事件摄入；模型不可用时不扫描，列表继续使用首条 prompt 投影。
+	titleWorker := jobs.NewSessionTitleWorker(logger, store,
+		func() (jobs.Model, error) { return models.Current() },
+		jobs.SessionTitleWorkerConfig{Enabled: true}, 10*time.Second)
+	go func() {
+		if err := titleWorker.Run(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("会话标题 Worker 退出", "error", err)
+		}
+	}()
+	// 跨会话行为基线是纯信号：Worker 按固定周期聚合最近会话，先写 fast/slow
+	// 基线，再由控制台/后续检测上下文读取；它不生成 finding 或告警。
+	behaviorWorker := jobs.NewBehaviorBaselineWorker(logger, store, 10*time.Minute)
+	go func() {
+		if err := behaviorWorker.Run(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("行为基线 Worker 退出", "error", err)
+		}
+	}()
+	// 端点资产汇总由脏桶异步投影：写入路径只标记 (endpoint, product)，此处
+	// 每秒领取并重算一批，一批满则立即继续排空。
+	go runInventoryRollupProjector(ctx, logger, store)
 	// 评估 Worker、沙箱 Worker 和 Sweeper 都已在后台运行；收到关闭信号后等待
 	// 在途执行完成（各自会以脱离取消的短上下文回写终态）再退出进程。
 	<-ctx.Done()

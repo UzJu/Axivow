@@ -36,8 +36,9 @@ type CreateResult struct {
 	Action Action
 }
 
-// ActionListFilter 是控制动作列表过滤条件。store 当前只支持 org + cursor +
-// limit，其余条件在返回页内过滤；cursor 仍指向 store 的原始页边界。
+// ActionListFilter 是控制动作列表过滤条件。store 在 SQL 中应用全部条件
+// （Statuses 多值之间是 OR），cursor 是 `ORDER BY id` 的 keyset 边界，
+// 因此筛选后仍按 limit 分页，不会出现“有筛选时一页远少于 limit”。
 type ActionListFilter struct {
 	Statuses   []ActionStatus
 	Type       string
@@ -352,170 +353,6 @@ func (s *ActionService) Cancel(ctx context.Context, principal authorization.Prin
 	return updated, nil
 }
 
-// recoverableActionStatuses are the original-action outcomes that may be
-// recovered. A verified action is deliberately excluded until its recovery
-// semantics are defined separately; it is stronger evidence, not a request.
-var recoverableActionStatuses = map[ActionStatus]struct{}{
-	ActionSucceeded:   {},
-	ActionPartial:     {},
-	ActionFailed:      {},
-	ActionUnsupported: {},
-	ActionExpired:     {},
-}
-
-func isRecoverableActionStatus(status ActionStatus) bool {
-	_, ok := recoverableActionStatuses[CanonicalActionStatus(status)]
-	return ok
-}
-
-// Recover 为原动作创建一条新的 endpoint 级恢复命令，而不是把数据库状态
-// 直接改成 recovered。它复用 Create 的授权门禁：
-//   - 只允许终态 succeeded/partial/failed/unsupported/expired 作为原动作；
-//   - 授权判定为 action:recover，资源是原动作（Evaluator 校验组织归属）；
-//   - 新动作 target 是原动作解析出的端点，parameters 记录原动作标识；
-//   - 原动作在恢复命令创建后进入 recovery_requested；只有 Agent 回执才能
-//     把它推进到 recovering/recovered。
-func (s *ActionService) Recover(ctx context.Context, principal authorization.Principal, actionID, reason, idempotencyKey string) (CreateResult, error) {
-	actionID = strings.TrimSpace(actionID)
-	reason = strings.TrimSpace(reason)
-	idempotencyKey = strings.TrimSpace(idempotencyKey)
-	if actionID == "" {
-		return CreateResult{}, fmt.Errorf("%w: action id 不能为空", ErrInvalidIntent)
-	}
-	if reason == "" {
-		return CreateResult{}, fmt.Errorf("%w: reason 必填", ErrInvalidIntent)
-	}
-	if len(reason) > MaxActionIntentReasonLength {
-		return CreateResult{}, fmt.Errorf("%w: reason 超过 %d 字符", ErrInvalidIntent, MaxActionIntentReasonLength)
-	}
-	if idempotencyKey == "" {
-		return CreateResult{}, fmt.Errorf("%w: idempotency_key 必填", ErrInvalidIntent)
-	}
-	if len(idempotencyKey) > MaxActionIntentIdempotencyKey {
-		return CreateResult{}, fmt.Errorf("%w: idempotency_key 超过 %d 字符", ErrInvalidIntent, MaxActionIntentIdempotencyKey)
-	}
-	if principal.OrgID == "" {
-		return CreateResult{}, &ActionDeniedError{ReasonCode: authorization.ReasonOrgMissing}
-	}
-	if s.store == nil {
-		return CreateResult{}, errors.New("runtime: action store unavailable")
-	}
-	if s.evaluator == nil {
-		return CreateResult{}, &ActionDeniedError{ReasonCode: "authorization_unavailable"}
-	}
-
-	original, err := s.store.GetAction(ctx, principal.OrgID, actionID)
-	if err != nil {
-		return CreateResult{}, err
-	}
-	if !isRecoverableActionStatus(original.Status) {
-		return CreateResult{}, fmt.Errorf("%w: 原动作状态 %s 不可恢复", ErrActionTerminal, original.Status)
-	}
-
-	endpointID, err := s.recoverEndpoint(ctx, principal.OrgID, original)
-	if err != nil {
-		return CreateResult{}, err
-	}
-
-	decision := s.evaluator.Evaluate(ctx, principal, authorization.ActionRecover, authorization.Resource{
-		Type:       authorization.ResourceControlAction,
-		ID:         original.ID,
-		OwnerOrgID: principal.OrgID,
-	})
-	switch decision.Effect {
-	case authorization.EffectDeny:
-		return CreateResult{}, &ActionDeniedError{ReasonCode: decision.ReasonCode}
-	case authorization.EffectAllow:
-		// Supported below; unknown effects fail closed.
-	default:
-		return CreateResult{}, &ActionDeniedError{ReasonCode: "unknown_effect"}
-	}
-
-	principalID := actorIDFor(principal)
-	if principalID == "" {
-		principalID = strings.TrimSpace(original.CreatedByActorID)
-	}
-	if principalID == "" {
-		return CreateResult{}, &ActionDeniedError{ReasonCode: authorization.ReasonPrincipalKindUnknown}
-	}
-
-	now := s.now().UTC()
-	expires := now.Add(DefaultActionIntentTTL)
-	intent := ActionIntent{
-		Type:       "recover",
-		TargetType: TargetTypeEndpoint,
-		TargetID:   endpointID,
-		Parameters: map[string]string{
-			"original_action_id":   original.ID,
-			"original_target_type": original.TargetType,
-			"original_target_id":   original.TargetID,
-		},
-		Reason:         reason,
-		IdempotencyKey: idempotencyKey,
-		RequestedBy:    principalID,
-	}
-	mapping := intentActionMapping{action: authorization.ActionRecover, resource: authorization.ResourceControlAction}
-
-	var result CreateResult
-	switch decision.Effect {
-	case authorization.EffectAllow:
-		result, err = s.createApproved(ctx, principal, principalID, intent, mapping, decision, expires)
-	}
-	if err != nil {
-		return CreateResult{}, err
-	}
-
-	// The original action moves to recovery_requested only after the recovery
-	// command exists; it must never be presented as recovered before the Agent
-	// confirms.
-	actorType, actorID := s.actor(principal)
-	if actorID == "" {
-		actorID = principalID
-	}
-	if _, err := s.store.TransitionAction(ctx, principal.OrgID, original.ID, original.Status, ActionRecoveryRequested,
-		actorType, actorID, reason, map[string]any{"recover_action_id": result.Action.ID}); err != nil {
-		return CreateResult{}, err
-	}
-	return result, nil
-}
-
-// recoverEndpoint resolves the original action's target to the owning endpoint
-// so the recovery command is delivered to a concrete endpoint.
-func (s *ActionService) recoverEndpoint(ctx context.Context, orgID string, original Action) (string, error) {
-	switch strings.TrimSpace(original.TargetType) {
-	case TargetTypeEndpoint:
-		endpointID := strings.TrimSpace(original.TargetID)
-		if endpointID == "" {
-			return "", fmt.Errorf("%w: 原动作缺少端点目标", ErrInvalidIntent)
-		}
-		return endpointID, nil
-	case TargetTypeSession:
-		session, err := s.store.GetAgentSession(ctx, orgID, strings.TrimSpace(original.TargetID))
-		if err != nil {
-			return "", invalidTargetError(err)
-		}
-		if strings.TrimSpace(session.EndpointID) == "" {
-			return "", fmt.Errorf("%w: 原会话没有所属端点", ErrInvalidIntent)
-		}
-		return session.EndpointID, nil
-	case TargetTypeAgent:
-		resolver, ok := s.store.(ActionTargetResolver)
-		if !ok {
-			return "", fmt.Errorf("%w: %w: 存储层不支持 agent 目标解析", ErrInvalidIntent, ErrInvalidActionTarget)
-		}
-		target, err := resolver.ResolveActionTarget(ctx, orgID, TargetTypeAgent, strings.TrimSpace(original.TargetID))
-		if err != nil {
-			return "", invalidTargetError(err)
-		}
-		if strings.TrimSpace(target.EndpointID) == "" {
-			return "", fmt.Errorf("%w: %w: 原 Agent 目标没有所属端点", ErrInvalidIntent, ErrInvalidActionTarget)
-		}
-		return target.EndpointID, nil
-	default:
-		return "", fmt.Errorf("%w: 原动作目标类型 %q 无法解析到端点", ErrInvalidIntent, original.TargetType)
-	}
-}
-
 // Get 返回单个动作及其不可变事件时间线，全部按组织作用域读取。
 func (s *ActionService) Get(ctx context.Context, orgID, actionID string) (Action, []ActionEvent, error) {
 	if s.store == nil {
@@ -532,8 +369,9 @@ func (s *ActionService) Get(ctx context.Context, orgID, actionID string) (Action
 	return action, events, nil
 }
 
-// List 透传 store 分页，再在页内应用额外过滤条件。过滤后的条目数可能少于
-// limit，next_cursor 仍指向 store 页边界，调用方应继续翻页而不是补查。
+// List 返回满足过滤条件的分页动作。所有条件都在 store 的 SQL 中生效
+// （status 多值为 OR），cursor 是 `ORDER BY id` 的 keyset 边界，因此除末页
+// 外每页都返回 limit 条；调用方用 next_cursor 继续翻页。
 func (s *ActionService) List(ctx context.Context, orgID string, filter ActionListFilter) ([]Action, string, error) {
 	if s.store == nil {
 		return nil, "", errors.New("runtime: action store unavailable")
@@ -545,41 +383,22 @@ func (s *ActionService) List(ctx context.Context, orgID string, filter ActionLis
 	if limit > 200 {
 		limit = 200
 	}
-	actions, next, err := s.store.ListActions(ctx, orgID, filter.Cursor, limit)
-	if err != nil {
-		return nil, "", err
-	}
-	statuses := make(map[ActionStatus]bool, len(filter.Statuses))
-	for _, status := range filter.Statuses {
-		statuses[CanonicalActionStatus(status)] = true
-	}
-	out := make([]Action, 0, len(actions))
-	for _, action := range actions {
-		if !matchActionFilter(action, filter, statuses) {
-			continue
+	filter.Limit = limit
+	if len(filter.Statuses) > 0 {
+		statuses := make([]ActionStatus, 0, len(filter.Statuses))
+		seen := make(map[ActionStatus]struct{}, len(filter.Statuses))
+		for _, status := range filter.Statuses {
+			canonical := CanonicalActionStatus(status)
+			if canonical == "" {
+				continue
+			}
+			if _, ok := seen[canonical]; ok {
+				continue
+			}
+			seen[canonical] = struct{}{}
+			statuses = append(statuses, canonical)
 		}
-		out = append(out, action)
+		filter.Statuses = statuses
 	}
-	return out, next, nil
-}
-
-func matchActionFilter(action Action, filter ActionListFilter, statuses map[ActionStatus]bool) bool {
-	if len(statuses) > 0 && !statuses[CanonicalActionStatus(action.Status)] {
-		return false
-	}
-	if filter.Type != "" && action.Type != filter.Type {
-		return false
-	}
-	if filter.TargetType != "" && action.TargetType != filter.TargetType {
-		return false
-	}
-	if filter.TargetID != "" && action.TargetID != filter.TargetID {
-		return false
-	}
-	// command_id 在当前模型中就是 action id（delivery 用 action.ID 作为
-	// ControlCommand.command_id）。
-	if filter.CommandID != "" && action.ID != filter.CommandID {
-		return false
-	}
-	return true
+	return s.store.ListActions(ctx, orgID, filter)
 }

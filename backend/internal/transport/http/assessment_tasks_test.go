@@ -37,8 +37,8 @@ func (r *recordingTaskFilterStore) GetSkillTask(_ context.Context, _, _ string) 
 	return assessment.Task{}, assessment.ErrNotFound
 }
 
-func (r *recordingTaskFilterStore) ListTaskDispositions(_ context.Context, _, _ string) ([]assessment.Disposition, error) {
-	return nil, assessment.ErrNotFound
+func (r *recordingTaskFilterStore) ListTaskDispositions(_ context.Context, _, _ string, _, _ int) (assessment.DispositionPage, error) {
+	return assessment.DispositionPage{}, assessment.ErrNotFound
 }
 
 func TestSkillTasksStateFilterIncludesSandboxPending(t *testing.T) {

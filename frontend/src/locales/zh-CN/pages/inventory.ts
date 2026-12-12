@@ -26,6 +26,9 @@ export default {
   'component.resourceSelect.user.placeholder': '选择用户',
   'component.resourceSelect.user.unmatched': '（未匹配到用户）',
 
+  'component.endpointIdentity.owner': '归属：{owner}',
+  'component.endpointIdentity.unregistered': '归属：未登记',
+
   'pages.endpoints.action.assignDepartment': '指派部门',
   'pages.endpoints.action.assignOwner': '指派用户名',
   'pages.endpoints.action.clearSelection': '取消选择',
@@ -149,6 +152,14 @@ export default {
   'pages.endpoints.install.copyCommand': '复制命令',
   'pages.endpoints.install.currentArtifact': '当前制品',
   'pages.endpoints.install.devicePlatform': '设备平台',
+  'pages.endpoints.install.department': '部门',
+  'pages.endpoints.install.departmentHint':
+    '安装后设备自动归入该部门；归属不改变权限与策略。',
+  'pages.endpoints.install.departmentLoadFailed': '加载部门失败',
+  'pages.endpoints.install.departmentPlaceholder': '不指定部门（组织级）',
+  'pages.endpoints.install.departmentScope': '部门：{name}',
+  'pages.endpoints.install.orgScope': '组织级',
+  'pages.endpoints.install.retry': '重试',
   'pages.endpoints.install.installKey': '安装密钥',
   'pages.endpoints.install.keyIncluded':
     'axik_{prefix}… · 不限台数 · 已内嵌到命令',
@@ -319,6 +330,7 @@ export default {
   'pages.endpoints.status.degraded': '异常',
   'pages.endpoints.status.offline': '离线',
   'pages.endpoints.status.online': '在线',
+  'pages.endpoints.status.registered': '已注册·未上线',
   'pages.endpoints.status.revoked': '已撤销',
   'pages.endpoints.status.rollback': '回滚中',
   'pages.endpoints.status.uninstalling': '卸载中',

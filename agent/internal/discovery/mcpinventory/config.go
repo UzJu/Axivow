@@ -118,10 +118,7 @@ func readServers(home, path, product string) (map[string]json.RawMessage, error)
 				}
 			}
 			if err == nil && len(raw) != 0 {
-				servers, err = jsonc.TopLevel(raw)
-				for name, value := range servers {
-					servers[name] = jsonc.StripComments(value)
-				}
+				servers, err = decodeJSONCServers(raw)
 			}
 		}
 	default:
@@ -129,6 +126,58 @@ func readServers(home, path, product string) (map[string]json.RawMessage, error)
 	}
 	if err != nil {
 		return nil, errors.New("无法解析 MCP 服务定义")
+	}
+	return servers, nil
+}
+
+// readLocalServers 读取 Claude Code local scope 的全部定义：
+// ~/.claude.json 的 projects["<原始项目路径>"].mcpServers。调用方按文件缓存
+// 一次结果，避免每个项目重复解析同一个文件；key 与发现层写入资产 metadata
+// 的 project_root 完全一致（JSON 里的原始 key）。
+func readLocalServers(home, path string) (map[string]map[string]json.RawMessage, error) {
+	data, err := readOwnedConfig(home, path)
+	if err != nil {
+		return nil, errors.New("无法读取 MCP 配置")
+	}
+	root, err := jsonc.TopLevel(data)
+	if err != nil {
+		return nil, errors.New("无法解析 MCP 配置")
+	}
+	if len(root["projects"]) == 0 {
+		return nil, nil
+	}
+	projects, err := jsonc.TopLevel(root["projects"])
+	if err != nil {
+		return nil, errors.New("无法解析 MCP 配置")
+	}
+	out := make(map[string]map[string]json.RawMessage, len(projects))
+	for project, entry := range projects {
+		fields, err := jsonc.TopLevel(entry)
+		if err != nil {
+			continue
+		}
+		raw := fields["mcpServers"]
+		if len(raw) == 0 {
+			continue
+		}
+		servers, err := decodeJSONCServers(raw)
+		if err != nil {
+			continue
+		}
+		out[project] = servers
+	}
+	return out, nil
+}
+
+// decodeJSONCServers 解析注释容忍的 JSON server 映射，并去掉每个定义的注释
+// 片段，供后续按普通 JSON 解码。
+func decodeJSONCServers(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	servers, err := jsonc.TopLevel(raw)
+	if err != nil {
+		return nil, err
+	}
+	for name, value := range servers {
+		servers[name] = jsonc.StripComments(value)
 	}
 	return servers, nil
 }

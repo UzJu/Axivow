@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -69,7 +70,62 @@ func (p *PG) ListKeys(ctx context.Context) ([]policy.Key, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []policy.Key
+	return scanKeys(rows, 0)
+}
+
+// keyListWhere applies the console key filters. $1 is the organization, $2 the
+// case-insensitive query over key_id/app_id/name, $3 the exact group and $4 the
+// status label. Status mirrors the console: disabled takes precedence over
+// expiry.
+const keyListWhere = `WHERE organization_id = $1
+  AND ($2 = '' OR position(lower($2) in lower(key_id)) > 0
+       OR position(lower($2) in lower(app_id)) > 0
+       OR position(lower($2) in lower(key_name)) > 0)
+  AND ($3 = '' OR key_group = $3)
+  AND ($4 = '' OR
+       ($4 = 'enabled' AND NOT disabled AND (expires_at IS NULL OR expires_at > now())) OR
+       ($4 = 'disabled' AND disabled) OR
+       ($4 = 'expired' AND NOT disabled AND expires_at IS NOT NULL AND expires_at <= now()))`
+
+// ListKeysPage returns one page of filtered keys and the total number of
+// matches. pageSize defaulting and the upper bound are owned by the HTTP layer
+// (see parseKeyPageSize); values outside the accepted range are normalized here
+// as a defensive fallback.
+func (p *PG) ListKeysPage(ctx context.Context, f KeyListFilter, page, pageSize int) ([]policy.Key, int, error) {
+	org, err := p.orgID()
+	if err != nil {
+		return nil, 0, err
+	}
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = defaultKeyPageSize
+	}
+	if pageSize > maxKeyPageSize {
+		pageSize = maxKeyPageSize
+	}
+	args := []any{org, strings.TrimSpace(f.Query), strings.TrimSpace(f.Group), strings.TrimSpace(f.Status)}
+	var total int
+	if err := p.pool.QueryRow(ctx, `SELECT count(*) FROM gateway_keys `+keyListWhere, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	q := `SELECT key_id, tenant_id, app_id, key_name, key_group, secret_hash, allowed_models, disabled, expires_at
+FROM gateway_keys ` + keyListWhere + fmt.Sprintf(` ORDER BY key_id LIMIT $%d OFFSET $%d`, len(args)+1, len(args)+2)
+	rows, err := p.pool.Query(ctx, q, append(args, pageSize, (page-1)*pageSize)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	keys, err := scanKeys(rows, pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	return keys, total, nil
+}
+
+func scanKeys(rows pgx.Rows, capacity int) ([]policy.Key, error) {
+	out := make([]policy.Key, 0, capacity)
 	for rows.Next() {
 		var k policy.Key
 		var models []byte

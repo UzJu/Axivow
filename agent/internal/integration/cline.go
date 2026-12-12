@@ -85,12 +85,50 @@ func (c *Cline) Install(opts InstallOptions) error {
 		opts.WorkspaceRoots,
 		cline.InstallOptions{
 			ManageHooksEnabled: opts.ManageHooksEnabled,
+			TargetDirs:         clineHookTargetDirs(opts.Home, opts.InstallScope, surfaces),
 		},
 	); err != nil {
 		return err
 	}
-	c.setOutcome(InstallOutcome{Status: InstallStatusInstalled, Paths: []string{opts.SettingsPath}})
+	outcomePaths := clineHookTargetDirs(opts.Home, opts.InstallScope, surfaces)
+	if len(outcomePaths) == 0 {
+		outcomePaths = []string{opts.SettingsPath}
+	}
+	c.setOutcome(InstallOutcome{Status: InstallStatusInstalled, Paths: outcomePaths})
 	return nil
+}
+
+// clineHookTargetDirs 决定本次实际写入的 Hook 目录。
+//   - VS Code 系扩展（以及其他未验证的 JetBrains/Desktop 表面）使用
+//     Documents/Cline/Hooks；
+//   - CLI 表面在版本 ≥ cline.CliMinHooksVersion 时写入 ~/.cline/hooks：
+//     CLI 始终加载该默认目录，--hooks-dir 只是额外目录，扩展目录不会被执行；
+//   - 只有 CLI 时不再为扩展创建 Documents 目录。
+//
+// workspace scope 保持原有 .clinerules/hooks 行为，不由本函数接管。
+func clineHookTargetDirs(home, scope string, surfaces []string) []string {
+	if scope == "workspace" {
+		return nil
+	}
+	hasVSCode := false
+	for _, surface := range surfaces {
+		if surface == "vs-code" {
+			hasVSCode = true
+			break
+		}
+	}
+	cliVersion, _ := cline.DetectCliVersion()
+	cliOK := cliVersion != "" && cline.VersionAtLeast(cliVersion, cline.CliMinHooksVersion)
+	var dirs []string
+	if hasVSCode || !cliOK {
+		if dir, err := cline.HooksDir(home); err == nil {
+			dirs = append(dirs, dir)
+		}
+	}
+	if cliOK {
+		dirs = append(dirs, cline.CliHooksDir(home))
+	}
+	return dirs
 }
 
 // LastInstallOutcome reports what the most recent Install actually wrote.

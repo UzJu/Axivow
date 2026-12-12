@@ -855,6 +855,13 @@ func TestHermesPathsUsePerUserState(t *testing.T) {
 func TestHermesInstallWritesManagedHooks(t *testing.T) {
 	home := t.TempDir()
 	a, opts := hermesInstallOptions(home, true)
+	repo := filepath.Join(hermesadapter.HermesHome(home), "hermes-agent")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "VERSION"), []byte("0.23.6\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := a.Install(opts); err != nil {
 		t.Fatalf("Hermes Install: %v", err)
 	}
@@ -862,8 +869,10 @@ func TestHermesInstallWritesManagedHooks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取 Hermes 配置: %v", err)
 	}
-	if got := strings.Count(string(data), "--managed-by axivow"); got != len(hermesadapter.ManagedEvents()) {
-		t.Fatalf("自有条目数量 = %d，期望 %d", got, len(hermesadapter.ManagedEvents()))
+	// VERSION=0.23.6：on_tool_start 是 1.0.0 新增事件，旧版本安装器不写入。
+	expectedManaged := len(hermesadapter.ManagedEvents()) - 1
+	if got := strings.Count(string(data), "--managed-by axivow"); got != expectedManaged {
+		t.Fatalf("自有条目数量 = %d，期望 %d", got, expectedManaged)
 	}
 	if got := strings.Count(string(data), "fail_closed: true"); got != 1 {
 		t.Fatalf("fail_closed 条目数量 = %d，期望 1（仅 pre_tool_call）", got)

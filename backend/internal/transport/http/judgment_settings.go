@@ -52,13 +52,81 @@ func (s *server) handleGetJudgmentSettings(w http.ResponseWriter, r *http.Reques
 type settingsResponseBody struct {
 	judgment.Settings
 	EffectiveContentSources judgment.ContentSources `json:"effective_content_sources"`
+	// Route is the server-derived behavior of the two customer switches. It
+	// is read-only and cannot be used to widen publication or egress.
+	Route judgment.ProtectionRoute `json:"route"`
 }
 
 func settingsResponse(item judgment.Settings) settingsResponseBody {
 	return settingsResponseBody{
 		Settings:                item,
 		EffectiveContentSources: judgment.EffectiveContentSources(judgment.DataPolicy(item.DataPolicy), item.ContentSources),
+		Route:                   item.Route(item.ProfileID != ""),
 	}
+}
+
+// protectionSettingsBody is the only writable surface of the simplified
+// runtime protection page. Pointers distinguish an omitted field from false;
+// blocking_enabled is optional so older clients keep working unchanged.
+type protectionSettingsBody struct {
+	AsyncEnabled    *bool `json:"async_enabled"`
+	ShadowEnabled   *bool `json:"shadow_enabled"`
+	BlockingEnabled *bool `json:"blocking_enabled"`
+	SettingsVersion int64 `json:"settings_version,omitempty"`
+}
+
+func (s *server) handleGetProtectionSettings(w http.ResponseWriter, r *http.Request) {
+	s.handleGetJudgmentSettings(w, r)
+}
+
+func (s *server) handleSaveProtectionSettings(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	store := s.judgmentSettings()
+	if store == nil {
+		writeError(w, r, http.StatusServiceUnavailable, "judgment_unavailable", "研判配置不可用")
+		return
+	}
+	var body protectionSettingsBody
+	if err := decodeJSON(w, r, &body); err != nil || body.AsyncEnabled == nil || body.ShadowEnabled == nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体必须包含 async_enabled 与 shadow_enabled")
+		return
+	}
+	current, err := store.GetJudgmentSettings(r.Context(), p.User.OrganizationID)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "读取研判配置失败")
+		return
+	}
+	// A disabled async pipeline keeps the shadow preference for the next
+	// enable; the caller may still write it, but it has no effect while off.
+	saver, ok := any(store).(interface {
+		SaveProtectionSettings(context.Context, string, bool, bool, *bool, int64) (judgment.Settings, error)
+	})
+	if !ok {
+		writeError(w, r, http.StatusServiceUnavailable, "judgment_unavailable", "简化防护配置不可用")
+		return
+	}
+	saved, err := saver.SaveProtectionSettings(r.Context(), p.User.OrganizationID, *body.AsyncEnabled, *body.ShadowEnabled, body.BlockingEnabled, body.SettingsVersion)
+	if errors.Is(err, judgment.ErrSettingsVersionConflict) {
+		writeError(w, r, http.StatusConflict, "settings_version_conflict", "配置已被其他操作修改，请刷新后重试")
+		return
+	}
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "保存防护配置失败")
+		return
+	}
+	route := saved.Route(saved.ProfileID != "")
+	diff := map[string]any{
+		"async_enabled": saved.AsyncEnabled, "shadow_enabled": saved.ShadowEnabled,
+		"settings_version": saved.SettingsVersion,
+		"previous_async":   current.AsyncEnabled, "previous_shadow": current.ShadowEnabled,
+		"previous_sync_enabled": current.Enabled, "blocking_state": route.BlockingState,
+		"route": route.Mode,
+	}
+	if body.BlockingEnabled != nil {
+		diff["blocking_requested"] = *body.BlockingEnabled
+	}
+	s.recordAudit(r, "runtime.protection.settings.save", "runtime_judgment_settings", p.User.OrganizationID, "success", diff)
+	writeJSON(w, http.StatusOK, settingsResponse(saved))
 }
 
 func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Request) {
@@ -69,6 +137,9 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	item := judgment.DefaultSettings()
+	// 0 disables the optimistic check so legacy clients that omit the field
+	// keep working; clients that read GET settings_version send it back.
+	item.SettingsVersion = 0
 	if err := decodeJSON(w, r, &item); err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
 		return
@@ -175,6 +246,10 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	saved, err := store.SaveJudgmentSettings(r.Context(), p.User.OrganizationID, item)
+	if errors.Is(err, judgment.ErrSettingsVersionConflict) {
+		writeError(w, r, http.StatusConflict, "settings_version_conflict", "配置已被其他操作修改，请刷新后重试")
+		return
+	}
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "保存研判配置失败")
 		return

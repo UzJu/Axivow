@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/UzJu/Axivow/backend/internal/identity"
+	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
 )
@@ -39,17 +40,45 @@ func (s *server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_arm", "arm 必须是 control_no_alert、shadow、canary 或 primary")
 		return
 	}
+	quick, err := parseAlertQuickFilters(query.Get("quick"))
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "快捷筛选无效")
+		return
+	}
+	from, err := parseOptionalTime(query.Get("from"))
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_time", "from 必须是 RFC3339 时间")
+		return
+	}
+	to, err := parseOptionalTime(query.Get("to"))
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_time", "to 必须是 RFC3339 时间")
+		return
+	}
+	if from != nil && to != nil && from.After(*to) {
+		writeError(w, r, http.StatusBadRequest, "invalid_time", "from 不能晚于 to")
+		return
+	}
 	filter := runtime.AlertFilter{
-		Status:       runtime.AlertStatus(query.Get("status")),
-		Severity:     query.Get("severity"),
-		EndpointID:   query.Get("endpoint_id"),
-		SessionID:    query.Get("session_id"),
-		ProtectionID: query.Get("protection_id"),
-		Query:        strings.TrimSpace(query.Get("q")),
-		ExperimentID: experimentID,
-		Arm:          arm,
-		Limit:        parseLimit(r),
-		Offset:       parseOffset(r),
+		Status:          runtime.AlertStatus(query.Get("status")),
+		Severity:        query.Get("severity"),
+		EndpointID:      query.Get("endpoint_id"),
+		SessionID:       query.Get("session_id"),
+		ProtectionID:    query.Get("protection_id"),
+		AgentProduct:    strings.TrimSpace(query.Get("agent_product")),
+		AgentInstanceID: strings.TrimSpace(query.Get("agent_instance_id")),
+		Query:           strings.TrimSpace(query.Get("q")),
+		ExperimentID:    experimentID,
+		Arm:             arm,
+		Quick:           quick,
+		Limit:           parseLimit(r),
+		Offset:          parseOffset(r),
+	}
+	if from != nil {
+		filter.From = *from
+	}
+	if to != nil {
+		filter.To = *to
 	}
 	if filter.Status != "" && !runtime.ValidAlertStatus(filter.Status) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "告警状态无效")
@@ -72,7 +101,38 @@ func (s *server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 	for i := range page.Items {
 		attachAlertDetection(&page.Items[i], canRead)
 	}
+	s.decorateAlertEndpointOwners(r.Context(), p.User.OrganizationID, page.Items)
 	writeJSON(w, http.StatusOK, page)
+}
+
+// decorateAlertEndpointOwners fills EndpointOwner from the endpoint inventory.
+// Alerts only store the endpoint id in their scope, so the console would
+// otherwise show a hostname without the registered device owner. Decoration is
+// best-effort: a missing store or failed lookup leaves owners null instead of
+// failing the alert list.
+func (s *server) decorateAlertEndpointOwners(ctx context.Context, orgID string, alerts []runtime.Alert) {
+	lookup, ok := s.inventory.(inventory.EndpointOwnerLookup)
+	if !ok {
+		return
+	}
+	ids := make([]string, 0, len(alerts))
+	for i := range alerts {
+		if alerts[i].Scope.EndpointID != "" {
+			ids = append(ids, alerts[i].Scope.EndpointID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	owners, err := lookup.EndpointOwners(ctx, orgID, ids)
+	if err != nil {
+		return
+	}
+	for i := range alerts {
+		if owner, found := owners[alerts[i].Scope.EndpointID]; found {
+			alerts[i].EndpointOwner = runtime.NewEndpointOwner(owner.Name, owner.Account)
+		}
+	}
 }
 
 type alertTriageRequest struct {
@@ -123,6 +183,9 @@ func (s *server) handleTriageAlert(w http.ResponseWriter, r *http.Request) {
 		alert.Judgment = nil
 	}
 	attachAlertDetection(&alert, canRead)
+	triaged := []runtime.Alert{alert}
+	s.decorateAlertEndpointOwners(r.Context(), p.User.OrganizationID, triaged)
+	alert = triaged[0]
 	// The alert mutation is committed; mirroring it onto detection findings is
 	// best-effort and never turns the request into an error.
 	s.syncFindingTriageFromAlert(r, p, alert)
@@ -179,6 +242,33 @@ func parseOffset(r *http.Request) int {
 		return 0
 	}
 	return n
+}
+
+// parseAlertQuickFilters splits and validates the comma-separated quick filter
+// list. Blank entries are ignored and duplicates collapse; any unknown value
+// rejects the whole request instead of being silently dropped.
+func parseAlertQuickFilters(raw string) ([]runtime.AlertQuickFilter, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	seen := make(map[runtime.AlertQuickFilter]bool)
+	quick := make([]runtime.AlertQuickFilter, 0, 2)
+	for _, part := range strings.Split(raw, ",") {
+		value := strings.TrimSpace(part)
+		if value == "" {
+			continue
+		}
+		if !runtime.ValidAlertQuickFilter(value) {
+			return nil, errors.New("unsupported alert quick filter")
+		}
+		filter := runtime.AlertQuickFilter(value)
+		if seen[filter] {
+			continue
+		}
+		seen[filter] = true
+		quick = append(quick, filter)
+	}
+	return quick, nil
 }
 
 type alertDetectionStore interface {

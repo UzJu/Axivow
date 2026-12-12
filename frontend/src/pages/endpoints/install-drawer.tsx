@@ -21,12 +21,15 @@ import {
   Space,
   Tag,
   Tooltip,
+  TreeSelect,
   Typography,
   Upload,
 } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentRelease } from '@/services/ant-design-pro/api';
 import { listAgentReleases } from '@/services/ant-design-pro/api';
+import type { Department } from '@/services/axivow/departments';
+import { listDepartments } from '@/services/axivow/departments';
 import {
   getInstallSettings,
   publishAgentReleaseBundle,
@@ -98,14 +101,19 @@ export default function InstallAgentDrawer({ open, onClose }: Props) {
   const [keyError, setKeyError] = useState('');
   const [rotating, setRotating] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const [departmentId, setDepartmentId] = useState<string | undefined>();
+  const [departmentName, setDepartmentName] = useState('');
+  const [departments, setDepartments] = useState<Department[]>([]);
+  const [departmentError, setDepartmentError] = useState('');
 
-  const loadInstallSettings = useCallback(async () => {
+  const loadInstallSettings = useCallback(async (deptId?: string) => {
     setKeyLoading(true);
     setKeyError('');
     try {
-      const settings = await getInstallSettings();
+      const settings = await getInstallSettings(deptId);
       setInstallKey(settings.key);
       setKeyPrefix(settings.prefix);
+      setDepartmentName(settings.department_name ?? '');
     } catch (err) {
       setKeyError(
         err instanceof Error
@@ -118,14 +126,49 @@ export default function InstallAgentDrawer({ open, onClose }: Props) {
     } finally {
       setKeyLoading(false);
     }
-  }, []);
+  }, [intl]);
+
+  const loadDepartments = useCallback(async () => {
+    setDepartmentError('');
+    try {
+      const response = await listDepartments();
+      setDepartments(response.items);
+    } catch (err) {
+      setDepartmentError(
+        err instanceof Error
+          ? err.message
+          : intl.formatMessage({
+              id: 'pages.endpoints.install.departmentLoadFailed',
+              defaultMessage: '加载部门失败',
+            }),
+      );
+    }
+  }, [intl]);
+
+  const departmentTree = useMemo(() => {
+    const byParent = new Map<string | null, Department[]>();
+    for (const department of departments) {
+      const siblings = byParent.get(department.parent_id) ?? [];
+      siblings.push(department);
+      byParent.set(department.parent_id, siblings);
+    }
+    type TreeNode = { value: string; title: string; children: TreeNode[] };
+    const build = (parent: string | null): TreeNode[] =>
+      (byParent.get(parent) ?? []).map((department) => ({
+        value: department.id,
+        title: department.name,
+        children: build(department.id),
+      }));
+    return build(null);
+  }, [departments]);
 
   const rotateKey = async () => {
     setRotating(true);
     try {
-      const settings = await rotateInstallKey();
+      const settings = await rotateInstallKey(departmentId);
       setInstallKey(settings.key);
       setKeyPrefix(settings.prefix);
+      setDepartmentName(settings.department_name ?? '');
       message.success(
         intl.formatMessage({
           id: 'pages.endpoints.install.keyRotated',
@@ -204,14 +247,21 @@ export default function InstallAgentDrawer({ open, onClose }: Props) {
     if (fallback) setArch(fallback.arch);
   }, [releases, osName, arch]);
 
-  // 打开抽屉即加载发布信息和安装密钥；用户不需要点击生成。
+  // 打开抽屉即加载发布信息、部门树和当前范围的安装密钥；用户不需要点击生成。
   useEffect(() => {
     if (!open) return;
     refresh();
-    void loadInstallSettings();
+    void loadDepartments();
     // refresh 每次渲染重新创建，只应随 open 触发一次。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, loadInstallSettings]);
+  }, [open, loadDepartments]);
+
+  // 切换部门后重新获取该部门专属的安装密钥并重建命令。
+  useEffect(() => {
+    if (!open) return;
+    void loadInstallSettings(departmentId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, departmentId]);
 
   const downloadUrl = release
     ? `/api/v1/agent-releases/${release.version}/${release.os}/${release.arch}`
@@ -394,7 +444,57 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
                 />
               </div>
             )}
+            <div className="install-field">
+              <span>
+                {intl.formatMessage({
+                  id: 'pages.endpoints.install.department',
+                  defaultMessage: '部门',
+                })}
+              </span>
+              <TreeSelect
+                allowClear
+                treeDefaultExpandAll
+                value={departmentId}
+                onChange={(value?: string) =>
+                  setDepartmentId(value || undefined)
+                }
+                treeData={departmentTree}
+                placeholder={intl.formatMessage({
+                  id: 'pages.endpoints.install.departmentPlaceholder',
+                  defaultMessage: '不指定部门（组织级）',
+                })}
+                style={{ minWidth: 240 }}
+              />
+              <span className="install-enroll-hint">
+                {intl.formatMessage({
+                  id: 'pages.endpoints.install.departmentHint',
+                  defaultMessage:
+                    '安装后设备自动归入该部门；归属不改变权限与策略。',
+                })}
+              </span>
+            </div>
           </div>
+
+          {departmentError ? (
+            <Alert
+              type="error"
+              showIcon
+              style={{ marginTop: 12 }}
+              title={intl.formatMessage({
+                id: 'pages.endpoints.install.departmentLoadFailed',
+                defaultMessage: '加载部门失败',
+              })}
+              description={departmentError}
+              action={
+                <Button size="small" onClick={() => void loadDepartments()}>
+                  {intl.formatMessage({
+                    id: 'pages.endpoints.install.retry',
+                    defaultMessage: '重试',
+                  })}
+                </Button>
+              }
+            />
+          ) : null}
 
           <div className="install-releasebar">
             <div className="install-release-state">
@@ -595,6 +695,20 @@ powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
                               id: 'pages.endpoints.install.keyUnavailable',
                               defaultMessage: '安装密钥不可用',
                             })}
+                  </span>
+                  <span className="install-enroll-hint">
+                    {departmentId
+                      ? intl.formatMessage(
+                          {
+                            id: 'pages.endpoints.install.departmentScope',
+                            defaultMessage: '部门：{name}',
+                          },
+                          { name: departmentName || departmentId },
+                        )
+                      : intl.formatMessage({
+                          id: 'pages.endpoints.install.orgScope',
+                          defaultMessage: '组织级',
+                        })}
                   </span>
                 </div>
                 {canRotateKey ? (

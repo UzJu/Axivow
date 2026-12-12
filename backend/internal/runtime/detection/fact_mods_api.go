@@ -99,12 +99,11 @@ func modsSkillPromptFact(sessionID string, event runtime.StoredEvent) ([]Fact, b
 		Integrity:     IntegrityToolUntrusted,
 		ObservedAt:    event.ObservedAt,
 		RawEventID:    event.EventID,
-		Data:          DataFact{Excerpt: boundText(text, 2000)},
 		Coverage: Coverage{State: CoverageComplete, Fields: map[string]string{
 			"context_content": "excerpt_included",
 		}},
 	}
-	return []Fact{fact}, true
+	return chunkFactText(fact, text, "data.excerpt"), true
 }
 
 // modsMCPCallFact records an MCP invocation from the Mods API surface. The

@@ -2,6 +2,7 @@ import { useIntl } from '@umijs/max';
 import { Empty, Skeleton, Tag } from 'antd';
 import type { ReactNode } from 'react';
 import { ProductTag } from '@/components/AIInventory';
+import EndpointIdentity from '@/components/EndpointIdentity';
 import {
   formatDuration,
   formatRelativeTime,
@@ -9,7 +10,6 @@ import {
   type SessionGroup,
   sessionStatusLabel,
   sessionTitle,
-  shortId,
 } from './browser-model';
 import type { SessionPageItem } from './types';
 
@@ -70,7 +70,12 @@ function SessionRow({
         {item.fidelity ? (
           <span className="session-browser-row-fidelity">{item.fidelity}</span>
         ) : null}
-        <span>{item.hostname || shortId(item.endpoint_id)}</span>
+        <EndpointIdentity
+          layout="inline"
+          hostname={item.hostname}
+          endpointId={item.endpoint_id}
+          owner={item.endpoint_owner}
+        />
         <span>
           {item.os_user_id ||
             intl.formatMessage({

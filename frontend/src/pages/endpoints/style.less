@@ -58,6 +58,11 @@
     background: var(--ant-color-text-quaternary, #c0c6cf);
   }
 
+  // 已注册但从未上线：比离线略深的中性色，表示“等待首次心跳”。
+  &.is-registered i {
+    background: var(--ant-color-text-tertiary, #8a919f);
+  }
+
   &.is-revoked i {
     background: @danger;
   }

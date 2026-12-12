@@ -15,10 +15,13 @@ import {
   Typography,
 } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PagedFooter } from '@/components/PagedFooter';
+import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
 import type { Finding } from '@/services/ant-design-pro/api';
 import {
   type FindingTrace,
   getFindingTrace,
+  getRunFindingsPage,
   getSkillContentPreview,
   isHttpNotFound,
   type SkillPreview,
@@ -28,9 +31,9 @@ import FindingTraceCanvas from './finding-trace';
 import {
   categoryName,
   detectorName,
+  type EvidenceView,
   exampleContextHint,
   exampleContextLabel,
-  type EvidenceView,
   findingStateLabels,
   isCoverageCategory,
   isExampleContext,
@@ -57,6 +60,8 @@ const SEVERITY_EDGE: Record<string, string> = {
   info: 'var(--ant-color-text-tertiary, #98a2b3)',
 };
 const MAX_RENDERED_LINES = 1200;
+/** 风险发现每页条数；后端按 id 游标分页且不返回 total。 */
+const PAGE_SIZE = 10;
 
 type TraceStatus = 'idle' | 'loading' | 'ready' | 'empty' | 'error';
 function traceEmptyHint() {
@@ -81,10 +86,7 @@ function locateFile(preview: SkillPreview | null, path: string) {
 }
 
 /** 按 rune 列区间渲染一行；列号来自服务端（1 起始、包含 end）。 */
-function renderLineText(
-  text: string,
-  span?: { start: number; end: number },
-) {
+function renderLineText(text: string, span?: { start: number; end: number }) {
   const runes = Array.from(text);
   if (!span || runes.length === 0) return text || ' ';
   const start = Math.max(0, Math.min(runes.length, span.start - 1));
@@ -92,7 +94,9 @@ function renderLineText(
   return (
     <>
       {runes.slice(0, start).join('')}
-      <mark className={styles.columnMark}>{runes.slice(start, end).join('')}</mark>
+      <mark className={styles.columnMark}>
+        {runes.slice(start, end).join('')}
+      </mark>
       {runes.slice(end).join('')}
     </>
   );
@@ -232,8 +236,7 @@ function EvidenceViewer({
                   defaultMessage: ' · 最高{level}',
                 },
                 {
-                  level:
-                    severityLabels[highest.severity] ?? highest.severity,
+                  level: severityLabels[highest.severity] ?? highest.severity,
                 },
               )
             : ''}
@@ -385,8 +388,9 @@ function EvidenceViewer({
 }
 
 export default function FindingsPanel({
-  findings,
-  loading,
+  assetId,
+  runId,
+  refreshKey = 0,
   hasRun,
   complete,
   canTriage = false,
@@ -394,8 +398,10 @@ export default function FindingsPanel({
   focusFinding,
   onFocusHandled,
 }: {
-  findings: Finding[];
-  loading: boolean;
+  assetId?: string;
+  runId?: string;
+  /** 父页面重新加载任务后递增，用于刷新当前页的风险发现。 */
+  refreshKey?: number;
   hasRun: boolean;
   complete: boolean;
   canTriage?: boolean;
@@ -407,6 +413,28 @@ export default function FindingsPanel({
   const [severity, setSeverity] = useState('all');
   const [stateFilter, setStateFilter] = useState('all');
   const [query, setQuery] = useState('');
+  // 按 run 的 findings 游标分页；severity/state 由服务端过滤，key 变化时回到
+  // 第一页。后端不返回 total，页头计数按已加载页展示并标注是否还有下一页。
+  const paged = usePagedList<Finding>({
+    key: `${assetId ?? ''}|${runId ?? ''}|${severity}|${stateFilter}`,
+    enabled: Boolean(assetId && runId),
+    fetcher: (cursor) =>
+      getRunFindingsPage(assetId ?? '', runId ?? '', {
+        cursor,
+        limit: PAGE_SIZE,
+        severity: severity === 'all' ? undefined : severity,
+        state: stateFilter === 'all' ? undefined : stateFilter,
+      }),
+  });
+  const findings = paged.items;
+  // 父页面刷新（按钮重载、处置成功）后递增 refreshKey，重新拉取当前页；
+  // 首次挂载不算一次外部刷新。
+  const refreshKeyRef = useRef(refreshKey);
+  useEffect(() => {
+    if (refreshKeyRef.current === refreshKey) return;
+    refreshKeyRef.current = refreshKey;
+    paged.reload();
+  }, [refreshKey, paged.reload]);
   const [selected, setSelected] = useState<Finding>();
   const [preview, setPreview] = useState<SkillPreview | null>(null);
   const [previewError, setPreviewError] = useState('');
@@ -424,14 +452,14 @@ export default function FindingsPanel({
     setSelected(focusFinding);
   }, [focusFinding]);
 
-  const assetId = selected?.asset_id;
+  const selectedAssetId = selected?.asset_id;
   const contentHash = selected?.content_hash;
   const loadPreview = useCallback(async () => {
-    if (!assetId) return;
+    if (!selectedAssetId) return;
     setPreviewLoading(true);
     setPreviewError('');
     try {
-      const data = await getSkillContentPreview(assetId, contentHash);
+      const data = await getSkillContentPreview(selectedAssetId, contentHash);
       if (contentHash && data.sha256 !== contentHash) {
         throw new Error(
           getIntl().formatMessage({
@@ -453,7 +481,7 @@ export default function FindingsPanel({
     } finally {
       setPreviewLoading(false);
     }
-  }, [assetId, contentHash]);
+  }, [selectedAssetId, contentHash]);
 
   useEffect(() => {
     setPreview(null);
@@ -461,8 +489,8 @@ export default function FindingsPanel({
   }, [contentHash]);
 
   useEffect(() => {
-    if (assetId && !preview) void loadPreview();
-  }, [assetId, preview, loadPreview]);
+    if (selectedAssetId && !preview) void loadPreview();
+  }, [selectedAssetId, preview, loadPreview]);
 
   // 数据流独立加载：失败或 404 只影响本区块，不阻塞证据与处置。
   useEffect(() => {
@@ -520,24 +548,19 @@ export default function FindingsPanel({
   const filtered = useMemo(
     () =>
       findings
-        .filter(
-          (f) =>
-            (severity === 'all' || f.severity === severity) &&
-            (stateFilter === 'all' || f.state === stateFilter) &&
-            `${categoryName(f.category)} ${f.file} ${f.trigger}`
-              .toLowerCase()
-              .includes(query.toLowerCase()),
+        .filter((f) =>
+          `${categoryName(f.category)} ${f.file} ${f.trigger}`
+            .toLowerCase()
+            .includes(query.toLowerCase()),
         )
         .sort((a, b) => findingSeverity(a) - findingSeverity(b)),
-    [findings, severity, query, stateFilter],
+    [findings, query],
   );
 
   const file = selected ? locateFile(preview, selected.file) : undefined;
   const fileFindings = useMemo(
     () =>
-      selected
-        ? findings.filter((item) => item.file === selected.file)
-        : [],
+      selected ? findings.filter((item) => item.file === selected.file) : [],
     [findings, selected],
   );
 
@@ -555,7 +578,17 @@ export default function FindingsPanel({
               id: 'pages.skills.detail.findingsTitle',
               defaultMessage: '风险发现',
             })}{' '}
-            <span style={{ fontWeight: 400 }}>· {riskCount}</span>
+            <span style={{ fontWeight: 400 }}>
+              ·{' '}
+              {intl.formatMessage(
+                {
+                  id: 'pages.skills.detail.loadedCount',
+                  defaultMessage: '已加载 {count}',
+                },
+                { count: riskCount },
+              )}
+              {paged.hasNext ? '+' : ''}
+            </span>
             {coverageCount > 0 && (
               <span style={{ fontWeight: 400, marginLeft: 8 }}>
                 {intl.formatMessage(
@@ -563,7 +596,9 @@ export default function FindingsPanel({
                     id: 'pages.skills.detail.coverageGapCount',
                     defaultMessage: '· {count} 个覆盖缺口',
                   },
-                  { count: coverageCount },
+                  {
+                    count: paged.hasNext ? `${coverageCount}+` : coverageCount,
+                  },
                 )}
               </span>
             )}
@@ -629,16 +664,41 @@ export default function FindingsPanel({
             ]}
           />
         </div>
+        {query ? (
+          <Typography.Text type="secondary">
+            {intl.formatMessage({
+              id: 'pages.skills.detail.searchCurrentPage',
+              defaultMessage:
+                '搜索仅作用于当前页已加载的风险；翻页后需要重新确认结果。',
+            })}
+          </Typography.Text>
+        ) : null}
+        {paged.error ? (
+          <Alert
+            type="warning"
+            showIcon
+            title={intl.formatMessage({
+              id: 'component.assetRisk.panel.findingsLoadFailed',
+              defaultMessage: '检测发现加载失败',
+            })}
+            description={pagedFailureNote(paged.error, paged.lastSuccessAt)}
+            action={
+              <Button size="small" onClick={paged.reload}>
+                {intl.formatMessage({
+                  id: 'pages.skills.detail.retry',
+                  defaultMessage: '重试',
+                })}
+              </Button>
+            }
+            style={{ marginBottom: 12 }}
+          />
+        ) : null}
         <Table<Finding>
           rowKey="id"
-          loading={loading}
+          loading={paged.loading}
           dataSource={filtered}
           size="middle"
-          pagination={
-            filtered.length > 10
-              ? { pageSize: 10, showSizeChanger: false }
-              : false
-          }
+          pagination={false}
           scroll={{ x: 760 }}
           locale={{
             emptyText: (
@@ -655,7 +715,7 @@ export default function FindingsPanel({
                           id: 'pages.skills.detail.emptyIncomplete',
                           defaultMessage: '已完成检查暂无风险发现',
                         })
-                      : query || severity !== 'all'
+                      : query || severity !== 'all' || stateFilter !== 'all'
                         ? intl.formatMessage({
                             id: 'pages.skills.detail.emptyFiltered',
                             defaultMessage: '没有符合筛选条件的风险',
@@ -764,6 +824,13 @@ export default function FindingsPanel({
             },
           ]}
         />
+        {findings.length > 0 ? (
+          <PagedFooter
+            list={paged}
+            pageSize={PAGE_SIZE}
+            style={{ marginTop: 12, textAlign: 'right' }}
+          />
+        ) : null}
       </section>
       <Drawer
         open={Boolean(selected)}
@@ -841,44 +908,6 @@ export default function FindingsPanel({
               </p>
             </div>
 
-            {isCoverageCategory(selected.category) && (
-              <Alert
-                type="warning"
-                showIcon
-                title={intl.formatMessage({
-                  id: 'pages.skills.detail.coverageGapAlertTitle',
-                  defaultMessage: '这是覆盖缺口，不是已确认风险',
-                })}
-                description={intl.formatMessage({
-                  id: 'pages.skills.detail.coverageGapAlertDescription',
-                  defaultMessage:
-                    '检测器未能完整分析这里的文件或位置（例如语法解析失败、文件超限），该结果表示检查不完整，请人工复核。',
-                })}
-              />
-            )}
-
-            {isExampleContext(selected.context) && (
-              <Alert
-                type="warning"
-                showIcon
-                title={intl.formatMessage(
-                  {
-                    id: 'pages.skills.detail.exampleContextAlertTitle',
-                    defaultMessage: '{context}，需人工确认',
-                  },
-                  { context: exampleContextLabel(selected.context) },
-                )}
-                description={intl.formatMessage(
-                  {
-                    id: 'pages.skills.detail.exampleContextAlertDescription',
-                    defaultMessage:
-                      '{hint}该命中严重度已按规则降一级，但不会被自动忽略。',
-                  },
-                  { hint: exampleContextHint() },
-                )}
-              />
-            )}
-
             <section className={styles.evidenceSection}>
               <div className={styles.sectionHead}>
                 <h3>
@@ -913,7 +942,9 @@ export default function FindingsPanel({
                       defaultMessage: '触发条件',
                     })}
                   </dt>
-                  <dd className={styles.reasonText}>{selected.trigger || '—'}</dd>
+                  <dd className={styles.reasonText}>
+                    {selected.trigger || '—'}
+                  </dd>
                 </div>
                 <div>
                   <dt>
@@ -922,7 +953,9 @@ export default function FindingsPanel({
                       defaultMessage: '可能影响',
                     })}
                   </dt>
-                  <dd className={styles.reasonText}>{selected.impact || '—'}</dd>
+                  <dd className={styles.reasonText}>
+                    {selected.impact || '—'}
+                  </dd>
                 </div>
                 <div>
                   <dt>
@@ -943,11 +976,7 @@ export default function FindingsPanel({
                     })}
                   </dt>
                   <dd>
-                    {selected.rule_id ? (
-                      <code>{selected.rule_id}</code>
-                    ) : (
-                      '—'
-                    )}
+                    {selected.rule_id ? <code>{selected.rule_id}</code> : '—'}
                   </dd>
                 </div>
                 <div>
@@ -1111,9 +1140,7 @@ export default function FindingsPanel({
                           }
                         />
                       ) : traceStatus === 'empty' ? (
-                        <p className={styles.traceEmpty}>
-                          {traceEmptyHint()}
-                        </p>
+                        <p className={styles.traceEmpty}>{traceEmptyHint()}</p>
                       ) : trace ? (
                         <FindingTraceCanvas
                           trace={trace}
@@ -1124,9 +1151,7 @@ export default function FindingsPanel({
                           onFocusLine={setFocusLine}
                         />
                       ) : (
-                        <p className={styles.traceEmpty}>
-                          {traceEmptyHint()}
-                        </p>
+                        <p className={styles.traceEmpty}>{traceEmptyHint()}</p>
                       ),
                   },
                 ]}
@@ -1221,6 +1246,7 @@ export default function FindingsPanel({
                 finding={selected}
                 onChanged={(finding) => {
                   setSelected(finding);
+                  paged.reload();
                   onChanged?.();
                 }}
               />

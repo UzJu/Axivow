@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sort"
 	"strings"
 	"time"
 
@@ -21,6 +20,35 @@ type Store interface {
 	SaveSemanticState(ctx context.Context, orgID, sessionID string, state SemanticState) error
 }
 
+// SemanticStateReader is an optional store capability. The synchronous pass
+// persists state, but the incremental cursor it carries is async-owned.
+type SemanticStateReader interface {
+	SessionDetectionState(ctx context.Context, orgID, sessionID string) (SemanticState, error)
+}
+
+// RelatedCoverageGapReader is an optional store capability: spool-level gap
+// events that were never bound to a session but observed on the same endpoint
+// and OS user inside the session window. They are re-classified here, so only
+// real evidence loss becomes a decisive coverage gap.
+type RelatedCoverageGapReader interface {
+	SessionCoverageGaps(ctx context.Context, orgID, sessionID string, until time.Time) ([]runtime.StoredEvent, error)
+}
+
+// ErrStateNotFound marks a session without persisted semantic state; a sync
+// pass may then write a fresh state instead of preserving a cursor.
+var ErrStateNotFound = errors.New("detection state not found")
+
+// carrySemanticBookkeeping keeps the async-owned cursor when a synchronous
+// pass replaces the semantic state.
+func carrySemanticBookkeeping(next *SemanticState, prior SemanticState) {
+	next.LastJudgedObservedAt = prior.LastJudgedObservedAt
+	next.LastJudgedSequence = prior.LastJudgedSequence
+	next.LastJudgedEventID = prior.LastJudgedEventID
+	next.LastFullPassAt = prior.LastFullPassAt
+	next.EventsSinceFullPass = prior.EventsSinceFullPass
+	next.WindowsAnalyzed = prior.WindowsAnalyzed
+}
+
 // Engine orchestrates one session analysis: fact extraction, graph/state,
 // risk gate, semantic pass, coverage gate and finding fusion.
 type Engine struct {
@@ -30,6 +58,10 @@ type Engine struct {
 	Embedder Embedder
 	Logger   *slog.Logger
 	Now      func() time.Time
+	// WindowReasons records caller-owned input gaps, such as a recent-event
+	// window that returned exactly its full bound. They are reported as
+	// coverage gaps and never fabricate an event.
+	WindowReasons []string
 }
 
 // SessionResult is the outcome of one detection pass.
@@ -83,66 +115,57 @@ func extractionFactLimit(events []runtime.StoredEvent, plan Plan) int {
 	return limit
 }
 
-// AnalyzeSession runs detection over the supplied stored events. The caller
-// owns event loading and authorization.
-func (e *Engine) AnalyzeSession(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string) (SessionResult, error) {
-	return e.analyzeSession(ctx, orgID, sessionID, currentEventID, events, trigger, false, nil, false)
-}
-
-// AnalyzeSessionIncremental runs one delta pass: only events after the cursor
-// are extracted into facts, and the persisted state is the starting point for
-// goals/constraints/hypotheses. Prior state is never treated as evidence.
-func (e *Engine) AnalyzeSessionIncremental(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string, prior SemanticState) (SessionResult, error) {
-	return e.analyzeSession(ctx, orgID, sessionID, currentEventID, events, trigger, false, &prior, false)
-}
-
-// AnalyzeSessionCarry runs a full-window pass while carrying the persisted
-// goal/constraint claims forward. A full pass rewinds the event window; on a
-// long session the prompt has long left it, and without the carried intent the
-// coverage gate reports a false user_prompt gap. Carried claims are an index,
-// never evidence.
-func (e *Engine) AnalyzeSessionCarry(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string, prior SemanticState) (SessionResult, error) {
-	return e.analyzeSession(ctx, orgID, sessionID, currentEventID, events, trigger, false, &prior, true)
-}
-
-// AnalyzeSessionSync runs the compact synchronous pass: the same fact, graph,
-// flow and risk-gate path, but one bounded model call with no findings, graph
-// or state persistence. State and full evidence remain owned by the
-// asynchronous deep pass.
-func (e *Engine) AnalyzeSessionSync(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string) (SessionResult, error) {
-	return e.analyzeSession(ctx, orgID, sessionID, currentEventID, events, trigger, true, nil, false)
-}
-
-func (e *Engine) analyzeSession(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string, sync bool, prior *SemanticState, carryPrior bool) (SessionResult, error) {
-	if e.Analyzer == nil {
-		return SessionResult{}, errors.New("analyzer_missing")
-	}
+// analyzeSession is the single pass implementation shared by the public
+// AnalyzeSession* entry points. It records exactly one pass on every return
+// path.
+func (e *Engine) analyzeSession(ctx context.Context, orgID, sessionID, currentEventID string, events []runtime.StoredEvent, trigger string, sync bool, prior *SemanticState, carryPrior bool) (result SessionResult, err error) {
 	mode := "full"
 	if sync {
 		mode = "sync"
 	} else if prior != nil && !carryPrior {
 		mode = "incremental"
 	}
+	// Every return path records exactly one pass so skipped, failed and
+	// budget-stopped passes are as observable as successful ones. A store
+	// without PassRecorder keeps the previous behavior; the write is best
+	// effort and never changes the detection result.
+	recorder := e.passRecorder()
+	record := PassRecord{
+		OrganizationID: orgID, SessionID: sessionID, EventID: currentEventID,
+		Mode: mode, CreatedAt: e.now(),
+	}
+	defer func() { e.recordPass(ctx, recorder, record, result, err) }()
+
+	if e.Analyzer == nil {
+		return SessionResult{}, errors.New("analyzer_missing")
+	}
 	facts, reasons := ExtractFacts(sessionID, events, extractionFactLimit(events, e.Plan))
-	result := SessionResult{Facts: len(facts)}
+	reasons = appendUniqueStrings(reasons, e.relatedCoverageGapReasons(ctx, orgID, sessionID, events)...)
+	result = SessionResult{Facts: len(facts)}
 	if len(facts) == 0 {
-		result.Coverage = SessionCoverage(nil, append(reasons, "no_supported_events"), nil)
+		result.Coverage = SessionCoverage(nil, append(reasons, "no_supported_events"), e.WindowReasons)
 		return result, nil
 	}
 	flowOpts := DefaultFlowOptions()
 	flowOpts.EnableSemantic = e.Plan.SemanticTaint
 	flowOpts.EnableCounterfactual = e.Plan.Counterfactual
 	flowOpts.Embedder = e.Embedder
-	flows := ComputeFlowsContext(ctx, facts, flowOpts)
+	// semantic taint 会把事实正文送到 embedding Provider（远程服务）；必须与
+	// analyzer 一样只使用投影后的事实。投影保留 ID，ShouldAnalyze 的成员判断
+	// 不受影响。
+	flows := ComputeFlowsContext(ctx, projectFactsForModel(facts, e.Analyzer.Config), flowOpts)
 	result.FlowSignals = len(flows)
-	if e.Plan.SamplingPercent > 0 && e.Plan.SamplingPercent < 100 && !highRiskFacts(facts) && !sampledIn(sessionID, currentEventID, e.Plan.SamplingPercent) {
+	// Sampling is an asynchronous cost control. The synchronous judge is a
+	// single bounded call that already passed the risk gate for the current
+	// event; skipping it would make the inline verdict depend on a hash bucket.
+	if !sync && e.Plan.SamplingPercent > 0 && e.Plan.SamplingPercent < 100 && !highRiskFacts(facts) && !rulePromoted(facts) && !sampledIn(sessionID, currentEventID, e.Plan.SamplingPercent) {
 		result.SkippedBySampling = true
-		result.Coverage = SessionCoverage(facts, append(reasons, "sampling_skipped"), nil)
+		result.Coverage = SessionCoverage(facts, append(reasons, "sampling_skipped"), e.WindowReasons)
 		return result, nil
 	}
 	if !e.Plan.ShouldAnalyze(facts, currentEventID, flows) {
 		result.SkippedByGate = true
-		result.Coverage = SessionCoverage(facts, append(reasons, "risk_gate_skipped"), nil)
+		result.Coverage = SessionCoverage(facts, append(reasons, "risk_gate_skipped"), e.WindowReasons)
 		return result, nil
 	}
 	factsForPass, _ := selectFacts(facts, currentEventID, e.Plan.MaxFactsFor(e.Plan.SelectPass(trigger)))
@@ -168,6 +191,7 @@ func (e *Engine) analyzeSession(ctx context.Context, orgID, sessionID, currentEv
 	analyzer := *e.Analyzer
 	analyzer.Sync = sync
 	analyzer.Embedder = e.Embedder
+	analyzer.WindowReasons = e.WindowReasons
 	if prior != nil {
 		analyzer.PriorState = prior
 		analyzer.Incremental = mode == "incremental"
@@ -191,6 +215,7 @@ func (e *Engine) analyzeSession(ctx context.Context, orgID, sessionID, currentEv
 		analysis.Coverage.TruncationReasons = appendUniqueString(analysis.Coverage.TruncationReasons, "incremental_delta")
 		result.Coverage = analysis.Coverage
 	}
+	skipStateSave := false
 	if !sync {
 		advanceStateCursor(&analysis.State, events)
 		if mode == "incremental" && prior != nil {
@@ -199,12 +224,25 @@ func (e *Engine) analyzeSession(ctx context.Context, orgID, sessionID, currentEv
 			analysis.State.LastFullPassAt = e.now()
 			analysis.State.EventsSinceFullPass = 0
 		}
+	} else if reader, ok := e.Store.(SemanticStateReader); ok {
+		// A sync pass updates goals/constraints but must keep the async-owned
+		// incremental cursor; without the prior cursor it must not write at all.
+		if priorState, err := reader.SessionDetectionState(ctx, orgID, sessionID); err == nil {
+			carrySemanticBookkeeping(&analysis.State, priorState)
+		} else if !errors.Is(err, ErrStateNotFound) {
+			skipStateSave = true
+			if e.Logger != nil {
+				e.Logger.Warn("读取既有语义状态失败，跳过同步状态写入", "session", sessionID, "error", err)
+			}
+		}
 	}
 	result.State = analysis.State
 	result.PassMode = mode
 	result.DeltaEvents = len(events)
 	result.PriorStateUsed = mode == "incremental"
-	if e.Store != nil && analysis.State.Version != "" {
+	// Semantic state (cursor, goals, full-pass bookkeeping) is async-owned. The
+	// synchronous pass accepts it as read-only input and must never overwrite it.
+	if !skipStateSave && e.Store != nil && analysis.State.Version != "" {
 		if err := e.Store.SaveSemanticState(ctx, orgID, sessionID, analysis.State); err != nil && e.Logger != nil {
 			e.Logger.Warn("保存语义状态失败", "session", sessionID, "error", err)
 		}
@@ -268,7 +306,8 @@ func (e *Engine) AnalyzeFacts(ctx context.Context, orgID, sessionID, currentEven
 	flowOpts.EnableSemantic = e.Plan.SemanticTaint
 	flowOpts.EnableCounterfactual = e.Plan.Counterfactual
 	flowOpts.Embedder = e.Embedder
-	flows := ComputeFlowsContext(ctx, facts, flowOpts)
+	// embedding Provider 只接收投影后的事实正文；原始 facts 仍用于本地判断。
+	flows := ComputeFlowsContext(ctx, projectFactsForModel(facts, e.Analyzer.Config), flowOpts)
 	result := SessionResult{Facts: len(facts), FlowSignals: len(flows)}
 	if !e.Plan.ShouldAnalyze(facts, currentEventID, flows) {
 		result.SkippedByGate = true
@@ -416,57 +455,4 @@ func (e *Engine) verifySignals(ctx context.Context, sessionID string, facts []Fa
 	}
 }
 
-func highRiskFacts(facts []Fact) bool {
-	for _, fact := range facts {
-		if isInstructionCarrier(fact) || isSensitiveSource(fact) || isRiskySink(fact) {
-			return true
-		}
-	}
-	return false
-}
-
-func sampledIn(sessionID, eventID string, percent int) bool {
-	h := uint32(2166136261)
-	for _, value := range sessionID + "\x00" + eventID {
-		h ^= uint32(value)
-		h *= 16777619
-	}
-	return int(h%100) < percent
-}
-
-// TopFinding returns the highest-risk positive finding. Benign and
-// undetermined findings never drive an alert projection.
-func TopFinding(findings []Finding) (Finding, bool) {
-	var top Finding
-	found := false
-	for _, finding := range findings {
-		if finding.Verdict != VerdictMalicious && finding.Verdict != VerdictSuspicious {
-			continue
-		}
-		if !found || finding.RiskScore > top.RiskScore ||
-			(finding.RiskScore == top.RiskScore && severityRank(finding.Severity) > severityRank(top.Severity)) {
-			top, found = finding, true
-		}
-	}
-	return top, found
-}
-
-// SortFindings orders risk first for stable list rendering.
-func SortFindings(findings []Finding) {
-	sort.Slice(findings, func(i, j int) bool {
-		if findings[i].RiskScore != findings[j].RiskScore {
-			return findings[i].RiskScore > findings[j].RiskScore
-		}
-		if findings[i].LastSeen != findings[j].LastSeen {
-			return findings[i].LastSeen.After(findings[j].LastSeen)
-		}
-		return findings[i].DetectionID < findings[j].DetectionID
-	})
-}
-
-func (e *Engine) now() time.Time {
-	if e.Now != nil {
-		return e.Now().UTC()
-	}
-	return time.Now().UTC()
-}
+// Finding ranking, sampling and clock helpers live in engine_findings.go.

@@ -31,12 +31,11 @@ func modsPromptFact(sessionID string, event runtime.StoredEvent) ([]Fact, bool) 
 		Integrity:     IntegrityUserInput,
 		ObservedAt:    event.ObservedAt,
 		RawEventID:    event.EventID,
-		Data:          DataFact{Excerpt: boundText(text, 2000)},
 		Coverage: Coverage{State: CoverageComplete, Fields: map[string]string{
 			"prompt_text": "excerpt_included",
 		}},
 	}
-	return []Fact{fact}, true
+	return chunkFactText(fact, text, "data.excerpt"), true
 }
 
 // modsPromptText reads the prompt body from a stored Mods envelope. Text is
@@ -118,7 +117,6 @@ func modsAppendFact(sessionID string, event runtime.StoredEvent) ([]Fact, bool) 
 		Integrity:     integrityFor(kind, nil),
 		ObservedAt:    event.ObservedAt,
 		RawEventID:    event.EventID,
-		Data:          DataFact{Excerpt: boundText(text, 2000)},
 		Coverage:      Coverage{State: CoverageComplete, Fields: map[string]string{}},
 	}
 	switch {
@@ -129,7 +127,7 @@ func modsAppendFact(sessionID string, event runtime.StoredEvent) ([]Fact, bool) 
 	default:
 		fact.Coverage.Fields["context_content"] = "excerpt_included"
 	}
-	return []Fact{fact}, true
+	return chunkFactText(fact, text, "data.excerpt"), true
 }
 
 // modsAppendMessage reads the message role, text blocks and tool-result blocks

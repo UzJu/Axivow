@@ -1,5 +1,5 @@
 import '@xyflow/react/dist/style.css';
-import { getIntl, getLocale, useIntl } from '@umijs/max';
+import { getLocale, useIntl } from '@umijs/max';
 import {
   Background,
   Controls,
@@ -13,7 +13,7 @@ import {
   useReactFlow,
   useStore,
 } from '@xyflow/react';
-import { Alert, Empty, Select, Space, Switch, Typography, theme } from 'antd';
+import { Empty, Select, Space, Switch, Typography, theme } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useThemeMode } from '@/theme';
 import type {
@@ -21,7 +21,6 @@ import type {
   GraphNodeData,
   SessionTrace,
   TraceNodeKind,
-  UnknownEventGroup,
 } from '../types';
 import { buildGraph, turnOptions } from './buildGraph';
 import { layoutGraph, type NodeSize } from './layout';
@@ -69,77 +68,6 @@ const EDGE_TYPES = {
   derived: TraceEdge,
   aggregate: TraceEdge,
 } satisfies EdgeTypes;
-
-const UNKNOWN_REASON_MESSAGES: Record<
-  UnknownEventGroup['reason'],
-  { id: string; defaultMessage: string }
-> = {
-  other_family: {
-    id: 'component.sessionTrace.canvas.unknown.otherFamily',
-    defaultMessage: '非主事件族（同一会话存在多个接入族，主图只渲染主族链路）',
-  },
-  unmapped: {
-    id: 'component.sessionTrace.canvas.unknown.unmapped',
-    defaultMessage: '当前适配器未声明该事件',
-  },
-  unplaced: {
-    id: 'component.sessionTrace.canvas.unknown.unplaced',
-    defaultMessage: '事件时间不在任何执行区间内',
-  },
-};
-
-const UNKNOWN_REASON_ORDER: UnknownEventGroup['reason'][] = [
-  'other_family',
-  'unmapped',
-  'unplaced',
-];
-
-/** 把未纳入主图的事件按原因和原生事件名展开成可核对的说明。 */
-function describeUnknownGroups(groups: UnknownEventGroup[]) {
-  const intl = getIntl();
-  const separator = intl.formatMessage({
-    id: 'component.sessionTrace.canvas.listSeparator',
-    defaultMessage: '、',
-  });
-  return UNKNOWN_REASON_ORDER.flatMap((reason) => {
-    const items = groups.filter((group) => group.reason === reason);
-    if (items.length === 0) {
-      return [];
-    }
-    const total = items.reduce((sum, group) => sum + group.count, 0);
-    const names = items
-      .slice(0, 4)
-      .map((group) => `${group.name} ×${group.count}`)
-      .join(separator);
-    const more =
-      items.length > 4
-        ? intl.formatMessage(
-            {
-              id: 'component.sessionTrace.canvas.unknown.moreKinds',
-              defaultMessage: ' 等 {count} 种事件',
-            },
-            { count: items.length },
-          )
-        : '';
-    return [
-      {
-        key: reason,
-        text: intl.formatMessage(
-          {
-            id: 'component.sessionTrace.canvas.unknown.line',
-            defaultMessage: '{reason}：{total} 条 · {names}{more}',
-          },
-          {
-            reason: intl.formatMessage(UNKNOWN_REASON_MESSAGES[reason]),
-            total,
-            names,
-            more,
-          },
-        ),
-      },
-    ];
-  });
-}
 
 function FitOnLayout({
   viewKey,
@@ -460,36 +388,6 @@ export default function TraceCanvas({ trace, onSelect, focusRequest }: Props) {
             { count: built.nodes.length },
           )}
         </Typography.Text>
-      ) : null}
-      {built.unknownEvents.length ? (
-        <Alert
-          type="warning"
-          showIcon
-          className="trace-canvas__alert"
-          title={intl.formatMessage(
-            {
-              id: 'component.sessionTrace.canvas.unknownTitle',
-              defaultMessage: '主图未纳入 {count} 条事件',
-            },
-            { count: built.unknownEvents.length },
-          )}
-          description={
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              {describeUnknownGroups(built.unknownGroups).map((line) => (
-                <Typography.Text key={line.key} type="secondary">
-                  {line.text}
-                </Typography.Text>
-              ))}
-              <Typography.Text type="secondary">
-                {intl.formatMessage({
-                  id: 'component.sessionTrace.canvas.unknownFooter',
-                  defaultMessage:
-                    '原始记录可在「事件」页查看；未纳入主图不代表事件没有发生。',
-                })}
-              </Typography.Text>
-            </div>
-          }
-        />
       ) : null}
       {built.nodes.length === 0 ? (
         <div

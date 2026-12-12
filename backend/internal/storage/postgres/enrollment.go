@@ -58,15 +58,16 @@ WHERE organization_id = $1 AND installation_id = $2`, orgID, in.InstallationID).
 	switch {
 	case lookupErr == nil:
 		// 重装复用同一台设备：更新 endpoint 信息并换发新的设备令牌，
-		// 不新增设备记录。
+		// 不新增设备记录。凭证携带部门时覆盖归属；组织级凭证保留原部门。
 		err = tx.QueryRow(ctx, `
 UPDATE endpoints
-SET hostname = $1, os = $2, architecture = $3, status = $4, last_seen_at = now()
+SET hostname = $1, os = $2, architecture = $3, status = $4, last_seen_at = now(),
+    group_id = COALESCE($7::uuid, group_id)
 WHERE organization_id = $5 AND id = $6
 RETURNING id, organization_id, hostname, os, architecture, group_id, status,
           policy_version, spool_depth, last_heartbeat_at, last_seen_at, created_at`,
 			in.Hostname, in.OS, in.Architecture, string(inventory.EndpointRegistered),
-			orgID, existingEndpointID,
+			orgID, existingEndpointID, tok.DeviceGroupID,
 		).Scan(
 			&out.ID, &out.OrganizationID, &out.Hostname, &out.OS, &out.Architecture, &out.GroupID,
 			&out.Status, &out.PolicyVersion, &out.SpoolDepth, &out.LastHeartbeatAt, &out.LastSeenAt, &out.CreatedAt,
@@ -140,8 +141,29 @@ WHERE organization_id = $1 AND endpoint_id = $2`,
 			orgID, endpointID); err != nil {
 			return err
 		}
+		if err := skipRolloutTargetsOfLostEndpoint(ctx, tx, endpointID, status); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
+}
+
+// skipRolloutTargetsOfLostEndpoint 在端点撤销/卸载的同一事务里收敛它的非终态
+// 升级 target。端点此后无法认证、不会再回报结果，留任 pending/offered 或已开始
+// 执行的状态会让当前波永远无法结束（Promote 报 unfinished targets），并在部分
+// 唯一索引上长期占用端点。error_code 保留终止原因，终态 target 不动。
+func skipRolloutTargetsOfLostEndpoint(ctx context.Context, tx pgx.Tx, endpointID string, status inventory.EndpointStatus) error {
+	code, detail := "endpoint_revoked", "端点已撤销，未完成的升级目标不再执行"
+	if status == inventory.EndpointUninstalled {
+		code, detail = "endpoint_uninstalled", "端点已卸载，未完成的升级目标不再执行"
+	}
+	_, err := tx.Exec(ctx, `
+UPDATE agent_rollout_targets
+SET status = 'skipped', error_code = $2, error_detail = $3, updated_at = now()
+WHERE endpoint_id = $1
+  AND status NOT IN ('verified', 'failed', 'rolled_back', 'skipped')`,
+		endpointID, code, detail)
+	return err
 }
 
 func (s *Store) GetAgentInstallation(ctx context.Context, installationID string) (inventory.AgentInstallation, error) {

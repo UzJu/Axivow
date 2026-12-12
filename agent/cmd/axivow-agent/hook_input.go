@@ -50,6 +50,24 @@ func oversizeDecision(product adapter.ProductID, eventName string, failClosed bo
 	return []byte("{}\n"), 1
 }
 
+// failClosedParseDeny returns the product-native deny for a synchronous control
+// point whose payload could not be parsed while the policy is enforcing and the
+// product explicitly enabled fail_closed. Claude Code treats a non-zero hook
+// exit as non-blocking, so the CLI must emit a deny and exit 0 instead. Every
+// other failure keeps the existing exit-code behavior.
+func failClosedParseDeny(product adapter.ProductID, eventName string, failClosed bool, policy runtime.PolicyBundle) []byte {
+	if product != productClaudeCode || !failClosed || eventName == "" {
+		return nil
+	}
+	if helper.PolicyObserve(policy) {
+		return nil
+	}
+	if !runtime.IsSynchronousEvent(string(product), eventName) {
+		return nil
+	}
+	return helper.NativeDeny(product, eventName, "hook input could not be parsed; blocked because fail_closed is enabled")
+}
+
 // oversizeSessionID extracts a native session id from the readable prefix of an
 // oversize payload. It never parses the full payload and never returns a value
 // longer than the prefix scan.

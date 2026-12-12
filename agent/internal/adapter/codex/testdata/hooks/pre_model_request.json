@@ -1,0 +1,7 @@
+{
+  "hook_event_name": "PreModelRequest",
+  "session_id": "fixture-model-session",
+  "turn_id": "fixture-model-turn",
+  "cwd": "/tmp/fixture",
+  "model": "gpt-5"
+}
