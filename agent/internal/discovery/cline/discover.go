@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -62,7 +63,7 @@ func discoverWith(ctx context.Context, opts Options) inventory.Snapshot {
 	}
 	now := time.Now().UTC()
 	env := &environment{opts: opts, goos: opts.GOOS}
-	env.documents, env.documentsKnown = documentsDir(opts.Home, opts.GOOS)
+	env.documents, env.documentsKnown = DocumentsDir(opts.Home, opts.GOOS)
 
 	scans := []func() ([]inventory.Asset, bool){
 		func() ([]inventory.Asset, bool) { return discoverVSCodeInstalls(env) },
@@ -138,21 +139,90 @@ func discoverWith(ctx context.Context, opts Options) inventory.Snapshot {
 	}
 }
 
-// documentsDir 解析 Cline 全局 Hooks/Rules 所在的 Documents 目录。Windows 下
-// ~/Documents 不存在且 ~/OneDrive/Documents 存在时取后者；均不存在时报告 unknown。
-func documentsDir(home, goos string) (string, bool) {
-	if goos == "windows" {
+// DocumentsDir 解析 Cline 全局 Hooks/Rules 所在的 Documents 目录；ok=false
+// 表示无法确定（Windows 两个候选目录都不存在）。Linux 复刻 Cline 的
+// getDocumentsPath()：先 `which xdg-user-dir`，存在时执行 `xdg-user-dir
+// DOCUMENTS`——未配置 XDG_DOCUMENTS_DIR 时该命令输出 $HOME，因此全局 Hook
+// 目录是 $HOME/Cline/Hooks（2026-12-11 Cline 4.1.28 + VS Code 1.150.0
+// 实测）；xdg-user-dir 或 which 不存在时 Cline 回退 ~/Documents，Axivow 同样
+// 回退。实现直接读取目标用户的 ~/.config/user-dirs.dirs，不以服务进程的
+// XDG 环境为准，保证 root 服务为其他用户安装时仍按目标 home 解析。
+func DocumentsDir(home, goos string) (string, bool) {
+	return DocumentsDirFor(home, goos, func(path string) bool {
+		info, err := os.Stat(path)
+		return err == nil && info.IsDir()
+	})
+}
+
+// xdgUserDirLookup 报告 Cline 运行 `which xdg-user-dir` 是否会成功；测试可替换。
+var xdgUserDirLookup = func() bool {
+	if _, err := exec.LookPath("which"); err != nil {
+		return false
+	}
+	if _, err := exec.LookPath("xdg-user-dir"); err != nil {
+		return false
+	}
+	return true
+}
+
+// DocumentsDirFor 是 DocumentsDir 的可注入版本：目录探测由调用方给出，
+// 测试不需要真实 Windows 主机。
+func DocumentsDirFor(home, goos string, isDirectory func(string) bool) (string, bool) {
+	switch goos {
+	case "windows":
 		for _, candidate := range []string{
 			filepath.Join(home, "Documents"),
 			filepath.Join(home, "OneDrive", "Documents"),
 		} {
-			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			if isDirectory(candidate) {
 				return candidate, true
 			}
 		}
 		return "", false
+	case "darwin":
+		return filepath.Join(home, "Documents"), true
+	default:
+		return linuxDocumentsDir(home), true
 	}
-	return filepath.Join(home, "Documents"), true
+}
+
+// linuxDocumentsDir 复刻 Cline 在 Linux 上的 Documents 解析。
+func linuxDocumentsDir(home string) string {
+	if !xdgUserDirLookup() {
+		// Cline 的 getDocumentsPath() 在 xdg-user-dir 不可用时回退 ~/Documents。
+		return filepath.Join(home, "Documents")
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".config", "user-dirs.dirs"))
+	if err == nil {
+		if dir, ok := parseXDGDocumentsDir(string(data), home); ok {
+			return dir
+		}
+	}
+	// xdg-user-dir DOCUMENTS 在文件或键缺失、值为相对路径时输出 $HOME。
+	return home
+}
+
+// parseXDGDocumentsDir 提取绝对的 XDG_DOCUMENTS_DIR，展开 $HOME/${HOME}。
+func parseXDGDocumentsDir(content, home string) (string, bool) {
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		value, ok := strings.CutPrefix(line, "XDG_DOCUMENTS_DIR=")
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		value = strings.Trim(value, `"'`)
+		value = strings.ReplaceAll(value, "${HOME}", home)
+		value = strings.ReplaceAll(value, "$HOME", home)
+		if value == "" || !filepath.IsAbs(value) {
+			return "", false
+		}
+		return filepath.Clean(value), true
+	}
+	return "", false
 }
 
 func entryType(info os.FileInfo) string {

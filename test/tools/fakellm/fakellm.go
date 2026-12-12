@@ -39,6 +39,9 @@ type ToolCall struct {
 	ID    string
 	Name  string
 	Input json.RawMessage
+	// Namespace 非空时以 OpenAI Responses 命名空间工具的形式调用，
+	// 例如 Codex 的 multi_agent_v1.spawn_agent。
+	Namespace string
 }
 
 // Turn 描述脚本中的一个模型回合。
@@ -63,6 +66,14 @@ type Script struct {
 	Model string
 	// Turns 按该协议收到的请求序号取模选取；为空则返回空文本回合。
 	Turns []Turn
+	// SelectTool optionally adapts the scripted tool call to the tools in an
+	// OpenAI Responses request. It must return a tool without mutating input.
+	SelectTool func(request []byte, tool ToolCall) ToolCall
+	// SelectTurn optionally chooses a turn from the request body instead of
+	// the protocol sequence. Return ok=false to fall back to Turns. Clients may
+	// issue auxiliary requests (titles, permission explanations) that would
+	// otherwise shift sequence-based scripts and spin a tool turn forever.
+	SelectTurn func(request []byte, seq int) (turn Turn, ok bool)
 }
 
 // Request 记录一次收到的请求。
@@ -79,6 +90,8 @@ type Server struct {
 	url        string
 	model      string
 	turns      []Turn
+	selectTool func(request []byte, tool ToolCall) ToolCall
+	selectTurn func(request []byte, seq int) (Turn, bool)
 
 	mu           sync.Mutex
 	requests     []Request
@@ -97,7 +110,9 @@ func Start(s Script) (*Server, error) {
 	srv := &Server{
 		model: model,
 		// 复制回合切片，避免调用方后续修改影响服务行为。
-		turns: append([]Turn(nil), s.Turns...),
+		turns:      append([]Turn(nil), s.Turns...),
+		selectTool: s.SelectTool,
+		selectTurn: s.SelectTurn,
 	}
 
 	mux := http.NewServeMux()
@@ -197,9 +212,8 @@ const (
 )
 
 // nextTurn 取得本协议的下一个脚本回合并推进该协议独立的请求计数。
-func (s *Server) nextTurn(p protocol) (Turn, int) {
+func (s *Server) nextTurn(p protocol, request []byte) (Turn, int) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	var seq int
 	if p == protocolOpenAI {
 		seq = s.openAISeq
@@ -207,6 +221,12 @@ func (s *Server) nextTurn(p protocol) (Turn, int) {
 	} else {
 		seq = s.anthropicSeq
 		s.anthropicSeq++
+	}
+	s.mu.Unlock()
+	if s.selectTurn != nil {
+		if turn, ok := s.selectTurn(request, seq); ok {
+			return turn, seq
+		}
 	}
 	if len(s.turns) == 0 {
 		return Turn{}, seq
@@ -267,7 +287,7 @@ func (s *sseWriter) wait() {
 
 // anthropicMessages 输出 Anthropic Messages 的 SSE 流。
 func (s *Server) anthropicMessages(w http.ResponseWriter, body []byte) {
-	turn, seq := s.nextTurn(protocolAnthropic)
+	turn, seq := s.nextTurn(protocolAnthropic, body)
 	if turn.StatusCode >= 400 {
 		writeAnthropicError(w, turn.StatusCode)
 		return
@@ -394,10 +414,14 @@ func (s *Server) anthropicCountTokens(w http.ResponseWriter, body []byte) {
 
 // openAIResponses 输出 OpenAI Responses 的 SSE 流。
 func (s *Server) openAIResponses(w http.ResponseWriter, body []byte) {
-	turn, seq := s.nextTurn(protocolOpenAI)
+	turn, seq := s.nextTurn(protocolOpenAI, body)
 	if turn.StatusCode >= 400 {
 		writeOpenAIError(w, turn.StatusCode)
 		return
+	}
+	if turn.Tool != nil && s.selectTool != nil {
+		tool := s.selectTool(body, *turn.Tool)
+		turn.Tool = &tool
 	}
 
 	sw := newSSEWriter(w, turn.Delay)
@@ -555,19 +579,23 @@ func writeResponsesMessage(sw *sseWriter, nextSeq func() int, outputIndex int, i
 func writeResponsesFunctionCall(sw *sseWriter, nextSeq func() int, outputIndex int, itemID string, tool *ToolCall, seq int) (any, error) {
 	callID := openAIToolID(tool, seq)
 	args := string(toolInput(tool))
+	addedItem := map[string]any{
+		"id":        itemID,
+		"type":      "function_call",
+		"status":    "in_progress",
+		"arguments": "",
+		"call_id":   callID,
+		"name":      tool.Name,
+	}
+	if tool.Namespace != "" {
+		addedItem["namespace"] = tool.Namespace
+	}
 
 	if err := sw.event("response.output_item.added", map[string]any{
 		"type":            "response.output_item.added",
 		"sequence_number": nextSeq(),
 		"output_index":    outputIndex,
-		"item": map[string]any{
-			"id":        itemID,
-			"type":      "function_call",
-			"status":    "in_progress",
-			"arguments": "",
-			"call_id":   callID,
-			"name":      tool.Name,
-		},
+		"item":            addedItem,
 	}); err != nil {
 		return nil, err
 	}
@@ -597,6 +625,9 @@ func writeResponsesFunctionCall(sw *sseWriter, nextSeq func() int, outputIndex i
 		"call_id":   callID,
 		"name":      tool.Name,
 	}
+	if tool.Namespace != "" {
+		item["namespace"] = tool.Namespace
+	}
 	if err := sw.event("response.output_item.done", map[string]any{
 		"type":            "response.output_item.done",
 		"sequence_number": nextSeq(),
@@ -610,7 +641,7 @@ func writeResponsesFunctionCall(sw *sseWriter, nextSeq func() int, outputIndex i
 
 // openAIChatCompletions 输出 OpenAI Chat Completions 响应（流式或非流式）。
 func (s *Server) openAIChatCompletions(w http.ResponseWriter, body []byte) {
-	turn, seq := s.nextTurn(protocolOpenAI)
+	turn, seq := s.nextTurn(protocolOpenAI, body)
 	if turn.StatusCode >= 400 {
 		writeOpenAIError(w, turn.StatusCode)
 		return

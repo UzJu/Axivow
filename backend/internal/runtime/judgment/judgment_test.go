@@ -323,6 +323,8 @@ func TestRunnerProcessOneContinuousSessionEvent(t *testing.T) {
 	if got.SessionID != "session-1" || got.EndpointID != "endpoint-1" {
 		t.Fatalf("会话作用域错误: %+v", got)
 	}
+	// The queue no longer hardcodes shadow; this organization keeps the default
+	// async shadow switch on, so the derived judgment is still shadow.
 	if got.TriggerKind != TriggerSessionEvent || !got.Shadow {
 		t.Fatalf("trigger/shadow 错误: %+v", got)
 	}

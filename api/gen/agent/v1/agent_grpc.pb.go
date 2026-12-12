@@ -2,7 +2,7 @@
 // versions:
 // - protoc-gen-go-grpc v1.6.2
 // - protoc             (unknown)
-// source: axivow/agent/v1/agent.proto
+// source: api/proto/axivow/agent/v1/agent.proto
 
 package agentv1
 
@@ -172,5 +172,5 @@ var AgentControlService_ServiceDesc = grpc.ServiceDesc{
 			ClientStreams: true,
 		},
 	},
-	Metadata: "axivow/agent/v1/agent.proto",
+	Metadata: "api/proto/axivow/agent/v1/agent.proto",
 }

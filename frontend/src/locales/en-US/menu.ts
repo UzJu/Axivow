@@ -82,6 +82,7 @@ export default {
   'menu.protection': 'Security Protection',
   'menu.protection.sensitiveData': 'Sensitive Data Protection',
   'menu.protection.runtime': 'Runtime Policies',
+  'menu.protection.runtimeLegacy': 'Runtime Policies (Legacy)',
   'menu.protection.modelAccess': 'Model Access Control',
   'menu.gateway': 'AI Gateway',
   'menu.gateway.apps': 'Apps & Integrations',

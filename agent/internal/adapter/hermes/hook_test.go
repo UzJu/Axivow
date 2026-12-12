@@ -122,7 +122,7 @@ func TestHandleHookRejectsUnmanagedEvent(t *testing.T) {
 		name    string
 		payload string
 	}{
-		{"未知事件", `{"hook_event_name":"pre_api_request","tool_input":{"command":"` + testSecret + `"}}`},
+		{"未知事件", `{"hook_event_name":"transform_api_error_classification","tool_input":{"command":"` + testSecret + `"}}`},
 		{"空事件名", `{"hook_event_name":"","tool_input":{"command":"` + testSecret + `"}}`},
 	}
 	for _, tc := range cases {
@@ -145,7 +145,7 @@ func TestHandleHookRejectsUnmanagedEvent(t *testing.T) {
 			if data := string(spoolBytes(t, spool)); strings.Contains(data, testSecret) {
 				t.Fatalf("覆盖缺口泄漏原始载荷: %s", data)
 			}
-			if strings.Contains(string(spoolBytes(t, spool)), "pre_api_request") {
+			if strings.Contains(string(spoolBytes(t, spool)), "transform_api_error_classification") {
 				t.Fatal("不受管的事件名不应写入记录")
 			}
 		})

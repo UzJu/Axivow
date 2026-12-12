@@ -104,16 +104,40 @@ function sortedSpans(spans: TraceSpan[]): TraceSpan[] {
     .map((entry) => entry.span);
 }
 
+const POLICY_ACTION_LABELS: Record<string, string> = {
+  block: '阻断',
+  deny: '阻断',
+  denied: '阻断',
+  would_block: '建议阻断',
+  redact: '改写',
+  redacted: '改写',
+  rewrite: '改写',
+  would_redact: '建议改写',
+  allow: '放行',
+  observe: '观察',
+  observed: '观察',
+  alert: '告警',
+  detected: '仅检测',
+  not_applied: '未应用',
+};
+
+function policySuffix(value: string): string {
+  const separator = value.lastIndexOf(':');
+  return separator >= 0 && separator < value.length - 1
+    ? value.slice(separator + 1)
+    : value;
+}
+
+function policyActionLabel(value: string): string {
+  return POLICY_ACTION_LABELS[value.trim().toLowerCase()] ?? value;
+}
+
 function policyLabel(span: TraceSpan): string {
   const action = span.attributes?.action;
   if (typeof action === 'string' && action.length > 0) {
-    return `policy:${action}`;
+    return `策略 · ${policyActionLabel(action)}`;
   }
-  const separator = span.name.lastIndexOf(':');
-  if (separator >= 0 && separator < span.name.length - 1) {
-    return `policy:${span.name.slice(separator + 1)}`;
-  }
-  return `policy:${span.name}`;
+  return `策略 · ${policyActionLabel(policySuffix(span.name))}`;
 }
 
 const TURN_PROMPT_LIMIT = 40;
@@ -209,16 +233,16 @@ function spanLabel(span: TraceSpan): string {
   switch (span.kind) {
     case 'session':
       // Harness v2 把每个 run 画成 kind=session 的子节点，用 scope 区分；
-      // 它不是持久会话本身，显示为 Run。
-      if (span.attributes?.scope === 'run') return 'Run';
-      if (span.attributes?.scope === 'legacy') return 'Legacy';
-      return 'Session';
+      // 它不是持久会话本身，显示为“运行”。
+      if (span.attributes?.scope === 'run') return '运行';
+      if (span.attributes?.scope === 'legacy') return '历史会话';
+      return '会话';
     case 'turn':
-      return 'Turn';
+      return '轮次';
     case 'tool':
       return span.name;
     case 'subagent':
-      return 'Subagent';
+      return '子 Agent';
     case 'policy':
       return policyLabel(span);
     default:
@@ -424,7 +448,7 @@ export function turnOptions(trace: SessionTrace) {
     .filter((span) => span.kind === 'turn')
     .map((span, position) => ({
       id: span.span_id,
-      label: `Turn ${position + 1}`,
+      label: `轮次 ${position + 1}`,
       startedAt: span.started_at,
       spanCount: (index.descendantCount.get(span.span_id) ?? 0) + 1,
     }));

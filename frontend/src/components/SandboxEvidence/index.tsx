@@ -1,6 +1,15 @@
 import { ReloadOutlined } from '@ant-design/icons';
 import { getIntl, useIntl } from '@umijs/max';
-import { Alert, Button, Card, Descriptions, Empty, Skeleton, Tag } from 'antd';
+import {
+  Alert,
+  Button,
+  Card,
+  Descriptions,
+  Empty,
+  Select,
+  Skeleton,
+  Tag,
+} from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import type { Finding } from '@/services/ant-design-pro/api';
 import type {
@@ -174,28 +183,31 @@ export default function SandboxEvidencePanel({
   const [notRun, setNotRun] = useState(false);
   const [error, setError] = useState('');
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    setNotRun(false);
-    try {
-      setEvidence(await getSandboxEvidence(assessmentId));
-    } catch (loadError) {
-      if (isHttpNotFound(loadError)) {
-        setEvidence(undefined);
-        setNotRun(true);
-      } else {
-        setError(
-          getIntl().formatMessage({
-            id: 'component.sandboxEvidence.loadFailed',
-            defaultMessage: '沙箱证据加载失败，请重试',
-          }),
-        );
+  const load = useCallback(
+    async (attempt?: number) => {
+      setLoading(true);
+      setError('');
+      setNotRun(false);
+      try {
+        setEvidence(await getSandboxEvidence(assessmentId, attempt));
+      } catch (loadError) {
+        if (isHttpNotFound(loadError)) {
+          setEvidence(undefined);
+          setNotRun(true);
+        } else {
+          setError(
+            getIntl().formatMessage({
+              id: 'component.sandboxEvidence.loadFailed',
+              defaultMessage: '沙箱证据加载失败，请重试',
+            }),
+          );
+        }
+      } finally {
+        setLoading(false);
       }
-    } finally {
-      setLoading(false);
-    }
-  }, [assessmentId]);
+    },
+    [assessmentId],
+  );
 
   useEffect(() => {
     setEvidence(undefined);
@@ -205,6 +217,9 @@ export default function SandboxEvidencePanel({
   const sandboxFindings = findings.filter(
     (finding) => finding.detector === 'sandbox',
   );
+  const showFindings =
+    !evidence?.available_attempts?.length ||
+    evidence.available_attempts[0] === evidence.attempt;
   const state = evidence ? stateMeta(evidence.state) : undefined;
   const calls = toolCallSummary(evidence?.evidence);
   const targets = networkSummary(evidence?.evidence);
@@ -264,7 +279,7 @@ export default function SandboxEvidencePanel({
         <div style={{ display: 'grid', gap: 12 }}>
           <Descriptions
             size="small"
-            column={2}
+            column={{ xs: 1, sm: 1, md: 2 }}
             items={[
               {
                 key: 'state',
@@ -335,7 +350,24 @@ export default function SandboxEvidencePanel({
                   id: 'component.sandboxEvidence.attempt',
                   defaultMessage: '尝试次数',
                 }),
-                children: evidence.attempt,
+                children:
+                  (evidence.available_attempts?.length ?? 0) > 1 ? (
+                    <Select<number>
+                      aria-label={intl.formatMessage({
+                        id: 'component.sandboxEvidence.attempt',
+                        defaultMessage: '尝试次数',
+                      })}
+                      size="small"
+                      value={evidence.attempt}
+                      options={evidence.available_attempts?.map((attempt) => ({
+                        label: String(attempt),
+                        value: attempt,
+                      }))}
+                      onChange={(attempt) => void load(attempt)}
+                    />
+                  ) : (
+                    evidence.attempt
+                  ),
               },
               {
                 key: 'model',
@@ -392,12 +424,55 @@ export default function SandboxEvidencePanel({
                 }),
                 children: evidence.termination_reason || '—',
               },
+              {
+                key: 'exit-code',
+                label: intl.formatMessage({
+                  id: 'component.sandboxEvidence.exitCode',
+                  defaultMessage: '退出码',
+                }),
+                children:
+                  evidence.exit_code !== undefined && evidence.exit_code >= 0
+                    ? evidence.exit_code
+                    : '—',
+              },
+              {
+                key: 'cleanup',
+                label: intl.formatMessage({
+                  id: 'component.sandboxEvidence.cleanup',
+                  defaultMessage: '容器清理',
+                }),
+                children: evidence.evidence?.destroyed
+                  ? intl.formatMessage({
+                      id: 'component.sandboxEvidence.cleanedUp',
+                      defaultMessage: '已回收',
+                    })
+                  : '—',
+              },
             ]}
           />
 
+          {evidence.log_summary && (
+            <section
+              aria-label={intl.formatMessage({
+                id: 'component.sandboxEvidence.executionLog',
+                defaultMessage: '执行日志',
+              })}
+            >
+              <strong>
+                {intl.formatMessage({
+                  id: 'component.sandboxEvidence.executionLog',
+                  defaultMessage: '执行日志',
+                })}
+              </strong>
+              <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                {evidence.log_summary}
+              </pre>
+            </section>
+          )}
+
           <Descriptions
             size="small"
-            column={2}
+            column={{ xs: 1, sm: 1, md: 2 }}
             items={[
               {
                 key: 'activation-observed',
@@ -552,7 +627,7 @@ export default function SandboxEvidencePanel({
             />
           )}
 
-          <div>
+          <div hidden={!showFindings}>
             <strong>
               {intl.formatMessage({
                 id: 'component.sandboxEvidence.findings',

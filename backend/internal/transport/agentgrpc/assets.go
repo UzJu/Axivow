@@ -2,6 +2,8 @@ package agentgrpc
 
 import (
 	"context"
+	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -9,9 +11,10 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
 
-// handleAssetSnapshot upserts each observed asset and, for a complete scan,
-// tombstones source keys that are no longer present. A partial scan never
-// implies removal.
+// handleAssetSnapshot writes one snapshot as a single batch: every observation,
+// tombstone and dirty rollup bucket commits in one transaction. For a complete
+// scan it also collects the tombstones for source keys that are no longer
+// present; a partial scan never implies removal.
 //
 // Observations and tombstones are scoped by agent product: a complete Codex
 // snapshot must not retire Claude Code's observations, even when both products
@@ -66,7 +69,8 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 		}
 	}
 	skippedCandidates := 0
-	var upsertErr error
+	// in 收集本次快照的全部写入；收集阶段不写 store，最后一次性提交。
+	in := inventory.AssetSnapshotWrite{}
 	for _, item := range snap.Items {
 		if item.SourceKey == "" {
 			continue
@@ -158,22 +162,12 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 			State:           "observed",
 			Metadata:        metadata,
 		}
+		in.Observations = append(in.Observations, inventory.AssetSnapshotObservation{
+			Asset:       asset,
+			Version:     version,
+			Observation: obs,
+		})
 		scope := obs.SourceScope
-		if err := s.assets.UpsertAssetObservation(ctx, inst.OrganizationID, asset, version, obs); err != nil {
-			// Keep processing the remaining items so one malformed asset does
-			// not hide the whole inventory; the error is still returned after
-			// the loop so the Agent retries the snapshot.
-			s.logger.Error("资产观测写入失败",
-				"endpoint_id", inst.EndpointID,
-				"agent_product", product,
-				"source_scope", scope,
-				"source_key", item.SourceKey,
-				"error", err)
-			if upsertErr == nil {
-				upsertErr = err
-			}
-			continue
-		}
 		presentByProductScope[productScope{product, scope}] = append(presentByProductScope[productScope{product, scope}], item.SourceKey)
 	}
 	if skippedCandidates > 0 {
@@ -184,12 +178,12 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 	if len(products) == 0 {
 		products[""] = struct{}{}
 	}
-	if upsertErr != nil {
-		// A single malformed item must not erase the rest of the inventory.
-		// Skip tombstones because this snapshot is incomplete on the server
-		// side, and let the caller reconnect and resend.
-		return upsertErr
+	// 产品集合来自 map（天然去重），排序后写入，让脏桶标记顺序稳定。
+	in.Products = make([]string, 0, len(products))
+	for product := range products {
+		in.Products = append(in.Products, product)
 	}
+	sort.Strings(in.Products)
 	// A successful tools/list is complete for its own server. Even an empty
 	// list retires earlier tools from that server alone. A failed probe and
 	// passive tool.describe observations never retire a tool.
@@ -201,9 +195,11 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 			}
 			key := scope.GetScopeKey()
 			keys := append([]string{}, presentByProductScope[productScope{snapshotProduct, key}]...)
-			if err := s.assets.TombstoneAbsentObservations(ctx, inst.OrganizationID, inst.EndpointID, snapshotProduct, key, keys); err != nil {
-				return err
-			}
+			in.Tombstones = append(in.Tombstones, inventory.AssetSnapshotTombstone{
+				AgentProduct:      snapshotProduct,
+				SourceScope:       key,
+				PresentSourceKeys: keys,
+			})
 		}
 	}
 	if snap.Complete {
@@ -211,9 +207,11 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 			if !tombstoneableScope(group.scope) {
 				continue
 			}
-			if err := s.assets.TombstoneAbsentObservations(ctx, inst.OrganizationID, inst.EndpointID, group.product, group.scope, keys); err != nil {
-				return err
-			}
+			in.Tombstones = append(in.Tombstones, inventory.AssetSnapshotTombstone{
+				AgentProduct:      group.product,
+				SourceScope:       group.scope,
+				PresentSourceKeys: keys,
+			})
 		}
 		// A complete snapshot must also retire scopes that disappeared
 		// entirely. Upserts and the per-scope tombstones above only know the
@@ -240,11 +238,27 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 				// ANY('{}') matches no key and every observation in the vanished
 				// scope is marked removed. A nil slice would also match nothing in
 				// practice, but the explicit empty slice states the intent.
-				if err := s.assets.TombstoneAbsentObservations(ctx, inst.OrganizationID, inst.EndpointID, product, scope, []string{}); err != nil {
-					return err
-				}
+				in.Tombstones = append(in.Tombstones, inventory.AssetSnapshotTombstone{
+					AgentProduct:      product,
+					SourceScope:       scope,
+					PresentSourceKeys: []string{},
+				})
 			}
 		}
+	}
+	// 观测、墓碑与脏桶在同一事务内提交：任一项失败整批回滚，Connect 记录后
+	// 结束流，Agent 重连时重放整个快照。
+	if err := s.assets.ApplyAssetSnapshot(ctx, inst.OrganizationID, inst.EndpointID, in); err != nil {
+		// 整批回滚后 Agent 会重连重放；必须留下服务端证据，否则失败对运维不可见。
+		if s.logger != nil {
+			s.logger.Error("资产快照写入失败，整批回滚",
+				"endpoint_id", inst.EndpointID,
+				"agent_product", snap.GetAgentProduct(),
+				"items", len(in.Observations),
+				"tombstones", len(in.Tombstones),
+				"error", err)
+		}
+		return fmt.Errorf("写入资产快照: %w", err)
 	}
 	if store, ok := s.assets.(inventory.DiscoveryScopeStore); ok && snapshotProduct != "" {
 		scopes := make([]inventory.DiscoveryScope, 0, len(snap.Scopes))

@@ -192,3 +192,165 @@ func sessionRecordNameForTest(sessionID string) string {
 	sum := sha256.Sum256([]byte(sessionID))
 	return hex.EncodeToString(sum[:8]) + ".json"
 }
+
+// writeSessionRecordForTest 在 sessionsDir 下写入一条会话记录。
+func writeSessionRecordForTest(t *testing.T, sessionsDir, session string, at time.Time) string {
+	t.Helper()
+	if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rec := agentruntime.SessionPID{SessionID: session, Product: agentruntime.ProductClaudeCode, PID: 1, PIDKind: agentruntime.PIDKindClient, ObservedAt: at}
+	data, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(sessionsDir, sessionRecordNameForTest(session))
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// sessionCleanupDirs 只包含 daemon 自己的 spool 目录；用户 home 的会话记录
+// 由 per-user helper 清理，不能出现在 daemon 的清理范围里（Linux 主服务
+// ProtectHome=read-only，对用户目录删除必然失败）。
+func TestSessionCleanupDirsOnlyDaemonSpool(t *testing.T) {
+	base := t.TempDir()
+	spool := filepath.Join(base, "state", "events.jsonl")
+	homesRoot := filepath.Join(base, "homes")
+	for _, user := range []string{"alice", "bob"} {
+		if err := os.MkdirAll(filepath.Join(homesRoot, user, ".axivow"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{
+		logger: slog.New(slog.DiscardHandler),
+		config: config.Config{
+			State:     config.StateConfig{EventSpoolFile: spool},
+			Discovery: config.DiscoveryConfig{UserHomesGlob: filepath.Join(homesRoot, "*")},
+		},
+	}
+	dirs := a.sessionCleanupDirs()
+	if len(dirs) != 1 || dirs[0] != filepath.Join(base, "state") {
+		t.Fatalf("dirs=%v，期望只含 daemon spool 目录", dirs)
+	}
+	for _, home := range a.discoveryHomes() {
+		for _, dir := range dirs {
+			if dir == filepath.Join(home, ".axivow") {
+				t.Fatalf("用户 home 不应进入 daemon 清理目录: %s", home)
+			}
+		}
+	}
+
+	// spool 未配置时没有任何清理目录。
+	empty := &App{logger: slog.New(slog.DiscardHandler)}
+	if dirs := empty.sessionCleanupDirs(); len(dirs) != 0 {
+		t.Fatalf("未配置 spool 时 dirs=%v，期望为空", dirs)
+	}
+}
+
+// cleanupOnce 会删除 daemon spool 目录里的过期会话记录，且成功时不产生缺口事件。
+func TestCleanupOncePrunesDaemonSessionRecords(t *testing.T) {
+	base := t.TempDir()
+	spool := filepath.Join(base, "events.jsonl")
+	a := &App{
+		logger: slog.New(slog.DiscardHandler),
+		config: config.Config{State: config.StateConfig{EventSpoolFile: spool}},
+	}
+	now := time.Now().UTC()
+	sessions := filepath.Join(base, "sessions")
+	freshPath := writeSessionRecordForTest(t, sessions, "fresh", now.Add(-time.Minute))
+	expiredPath := writeSessionRecordForTest(t, sessions, "expired", now.Add(-48*time.Hour))
+
+	st := a.cleanupOnce(context.Background())
+	if st.Failed != 0 || st.Removed != 1 {
+		t.Fatalf("stats=%+v", st)
+	}
+	if _, err := os.Stat(expiredPath); !os.IsNotExist(err) {
+		t.Fatalf("过期记录未被删除: %v", err)
+	}
+	if _, err := os.Stat(freshPath); err != nil {
+		t.Fatalf("新鲜记录被误删: %v", err)
+	}
+	records, _, err := agentruntime.ReadEventRecords(spool, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 0 {
+		t.Fatalf("成功清理不应写缺口，实际 %d 条", len(records))
+	}
+}
+
+// daemon 自有目录清理失败（如不可写）仍必须上报覆盖缺口，不能静默。
+func TestCleanupOnceReportsDaemonDirFailure(t *testing.T) {
+	base := t.TempDir()
+	spool := filepath.Join(base, "events.jsonl")
+	a := &App{
+		logger: slog.New(slog.DiscardHandler),
+		config: config.Config{State: config.StateConfig{EventSpoolFile: spool}},
+	}
+	now := time.Now().UTC()
+	sessions := filepath.Join(base, "sessions")
+	writeSessionRecordForTest(t, sessions, "expired", now.Add(-48*time.Hour))
+	// 只读 sessions 目录使 os.Remove 失败（只给读+执行权限，仍可枚举和读取）。
+	if err := os.Chmod(sessions, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.Chmod(sessions, 0o700); err != nil {
+			t.Errorf("恢复目录权限失败: %v", err)
+		}
+	}()
+
+	st := a.cleanupOnce(context.Background())
+	if st.Failed == 0 || st.Removed != 0 {
+		t.Fatalf("stats=%+v，期望删除失败", st)
+	}
+	records, _, err := agentruntime.ReadEventRecords(spool, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("失败应写入 1 条缺口事件，实际 %d 条", len(records))
+	}
+	if records[0].NativeEventName != "AxivowCoverageGap" {
+		t.Fatalf("event = %q", records[0].NativeEventName)
+	}
+	if records[0].Fields["cleaner"] != "session_records" {
+		t.Fatalf("cleaner = %v", records[0].Fields["cleaner"])
+	}
+	if records[0].Fields["reason"] != "maintenance_cleanup_failed" {
+		t.Fatalf("reason = %v", records[0].Fields["reason"])
+	}
+}
+
+// 用户 ~/.axivow 的过期会话记录归 per-user helper 清理：daemon 不删除、不报缺口。
+func TestCleanupOnceLeavesUserHomesToHelper(t *testing.T) {
+	base := t.TempDir()
+	spool := filepath.Join(base, "state", "events.jsonl")
+	home := filepath.Join(base, "homes", "alice")
+	now := time.Now().UTC()
+	userRecord := writeSessionRecordForTest(t, filepath.Join(home, ".axivow", "sessions"), "expired", now.Add(-48*time.Hour))
+	a := &App{
+		logger: slog.New(slog.DiscardHandler),
+		config: config.Config{
+			State:     config.StateConfig{EventSpoolFile: spool},
+			Discovery: config.DiscoveryConfig{UserHomesGlob: filepath.Join(base, "homes", "*")},
+		},
+	}
+
+	st := a.cleanupOnce(context.Background())
+	if st.Removed != 0 || st.Failed != 0 {
+		t.Fatalf("stats=%+v，daemon 不应处理用户目录", st)
+	}
+	if _, err := os.Stat(userRecord); err != nil {
+		t.Fatalf("用户目录记录应由 helper 处理，daemon 不应删除: %v", err)
+	}
+	records, _, err := agentruntime.ReadEventRecords(spool, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 0 {
+		t.Fatalf("不应产生缺口事件，实际 %d 条", len(records))
+	}
+}

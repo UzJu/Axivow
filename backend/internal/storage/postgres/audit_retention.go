@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -293,27 +294,76 @@ RETURNING `+auditLegalHoldColumns,
 	return created, nil
 }
 
-func (s *Store) ListAuditLegalHolds(ctx context.Context, orgID string) ([]audit.LegalHold, error) {
+// ListAuditLegalHolds returns a keyset page ordered by created_at DESC.
+// The cursor is "<RFC3339Nano>|<id>" from the last row of the previous page.
+func (s *Store) ListAuditLegalHolds(ctx context.Context, orgID, cursor string, limit int) ([]audit.LegalHold, string, error) {
 	if orgID == "" {
-		return nil, errors.New("法律保留查询缺少组织")
+		return nil, "", errors.New("法律保留查询缺少组织")
 	}
-	rows, err := s.pool.Query(ctx, `
-SELECT `+auditLegalHoldColumns+` FROM audit_legal_holds
-WHERE organization_id = $1
-ORDER BY created_at DESC`, orgID)
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	query := `
+SELECT ` + auditLegalHoldColumns + ` FROM audit_legal_holds
+WHERE organization_id = $1`
+	args := []any{orgID}
+	if cursor != "" {
+		parts := strings.SplitN(cursor, "|", 2)
+		if len(parts) != 2 {
+			return nil, "", fmt.Errorf("法律保留游标无效")
+		}
+		at, err := time.Parse(time.RFC3339Nano, parts[0])
+		if err != nil {
+			return nil, "", fmt.Errorf("法律保留游标无效")
+		}
+		args = append(args, at, parts[1])
+		query += fmt.Sprintf(` AND (created_at, id) < ($%d, $%d)`, len(args)-1, len(args))
+	}
+	args = append(args, limit+1)
+	query += fmt.Sprintf(` ORDER BY created_at DESC, id DESC LIMIT $%d`, len(args))
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("查询法律保留: %w", err)
+		return nil, "", fmt.Errorf("查询法律保留: %w", err)
 	}
 	defer rows.Close()
 	out := []audit.LegalHold{}
+	var next string
 	for rows.Next() {
 		hold, err := scanAuditLegalHold(rows)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		out = append(out, hold)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, "", err
+	}
+	if len(out) > limit {
+		out = out[:limit]
+		last := out[len(out)-1]
+		next = last.CreatedAt.UTC().Format(time.RFC3339Nano) + "|" + last.ID
+	}
+	return out, next, nil
+}
+
+// CountAuditLegalHolds counts holds for the organization and how many are
+// still active. Order-independent, so it stays valid across pages.
+func (s *Store) CountAuditLegalHolds(ctx context.Context, orgID string) (int, int, error) {
+	if orgID == "" {
+		return 0, 0, errors.New("法律保留查询缺少组织")
+	}
+	var total, active int
+	err := s.pool.QueryRow(ctx, `
+SELECT count(*), count(*) FILTER (WHERE released_at IS NULL)
+FROM audit_legal_holds
+WHERE organization_id = $1`, orgID).Scan(&total, &active)
+	if err != nil {
+		return 0, 0, fmt.Errorf("统计法律保留: %w", err)
+	}
+	return total, active, nil
 }
 
 // ReleaseAuditLegalHold marks a hold released. Releasing an already released

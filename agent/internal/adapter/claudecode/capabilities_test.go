@@ -84,7 +84,7 @@ func TestCapabilitiesRequireInstalledManagedHooks(t *testing.T) {
 		}
 	}
 
-	if err := Install(settings, exePath, "/etc/axivow/agent.yaml"); err != nil {
+	if err := Install(settings, exePath, "/etc/axivow/agent.yaml", "2.1.0"); err != nil {
 		t.Fatal(err)
 	}
 	after := capabilitiesFor(settings, "2.1.0", "", "cli", "")
@@ -98,15 +98,15 @@ func TestCapabilitiesRequireInstalledManagedHooks(t *testing.T) {
 		t.Errorf("已安装后 UserPromptSubmit = %#v，期望 pending_review + block（尚无真实客户端阻断证据）", submit)
 	}
 	fileChanged, _ := capabilityByName(after, "hook:FileChanged")
-	if fileChanged.State != adapter.CapabilityUnknown {
-		t.Errorf("FileChanged 应为 unknown/observe，实际 state=%q", fileChanged.State)
+	if fileChanged.State != adapter.CapabilityPendingReview {
+		t.Errorf("FileChanged 应为 pending_review/observe（已安装未验证），实际 state=%q", fileChanged.State)
 	}
 	if len(fileChanged.Actions) != 1 || fileChanged.Actions[0] != "observe" {
 		t.Errorf("FileChanged actions = %v，期望 [observe]", fileChanged.Actions)
 	}
 	post, _ := capabilityByName(after, "hook:PostToolUse")
-	if post.State != adapter.CapabilityUnknown {
-		t.Errorf("PostToolUse 应为 unknown，实际 %q", post.State)
+	if post.State != adapter.CapabilityPendingReview {
+		t.Errorf("PostToolUse 应为 pending_review（已安装未验证），实际 %q", post.State)
 	}
 }
 
@@ -115,7 +115,7 @@ func TestCapabilitiesRequireInstalledManagedHooks(t *testing.T) {
 func TestCapabilitiesAdvertiseM1SynchronousEvents(t *testing.T) {
 	dir := t.TempDir()
 	settings := filepath.Join(dir, "settings.json")
-	if err := Install(settings, exePath, "/etc/axivow/agent.yaml"); err != nil {
+	if err := Install(settings, exePath, "/etc/axivow/agent.yaml", "2.1.0"); err != nil {
 		t.Fatal(err)
 	}
 	caps := capabilitiesFor(settings, "2.1.0", "", "cli", "")
@@ -141,6 +141,102 @@ func TestCapabilitiesAdvertiseM1SynchronousEvents(t *testing.T) {
 		if wantState != adapter.CapabilitySupported && strings.TrimSpace(capability.Reason) == "" {
 			t.Errorf("hook:%s 非 supported 时必须说明证据缺口", event)
 		}
+	}
+}
+
+// 生命周期用例已真实派发并入库的事件只按精确版本提升 observe；
+// 同步控制点仍由 PreToolUse/pending_review 规则处理，其他事件保持 unknown。
+func TestCapabilitiesObserveVerifiedVersions(t *testing.T) {
+	cases := []struct {
+		version string
+		events  []string
+	}{
+		{"2.1.316", []string{
+			"Setup", "InstructionsLoaded", "SessionStart", "SessionEnd", "PostToolUse",
+			"PostToolUseFailure", "Stop", "StopFailure", "MessageDisplay", "PreCompact", "SubagentStart", "SubagentStop",
+		}},
+		{"2.1.309", []string{
+			"Setup", "InstructionsLoaded", "SessionStart", "SessionEnd", "PostToolUse",
+			"Stop", "MessageDisplay", "PreCompact", "SubagentStart", "SubagentStop",
+		}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.version, func(t *testing.T) {
+			dir := t.TempDir()
+			settings := filepath.Join(dir, "settings.json")
+			if err := Install(settings, exePath, "/etc/axivow/agent.yaml", testCase.version); err != nil {
+				t.Fatal(err)
+			}
+			caps := capabilitiesFor(settings, testCase.version, "", "cli", "")
+			for _, event := range testCase.events {
+				capability, ok := capabilityByName(caps, "hook:"+event)
+				if !ok {
+					t.Fatalf("缺少能力 hook:%s", event)
+				}
+				if capability.State != adapter.CapabilitySupported {
+					t.Errorf("hook:%s state = %q，期望 supported（%s 已真实派发并入库）", event, capability.State, testCase.version)
+				}
+				if len(capability.Actions) != 1 || capability.Actions[0] != "observe" {
+					t.Errorf("hook:%s actions = %v，期望仅 [observe]", event, capability.Actions)
+				}
+				if capability.Reason != evidenceObserveVerified {
+					t.Errorf("hook:%s reason 未注明观察证据", event)
+				}
+			}
+		})
+	}
+
+	// 2.1.309 的用例未触发 PostToolUseFailure；该事件不得跟随提升。
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "settings.json")
+	if err := Install(settings, exePath, "/etc/axivow/agent.yaml", "2.1.309"); err != nil {
+		t.Fatal(err)
+	}
+	caps := capabilitiesFor(settings, "2.1.309", "", "cli", "")
+	failure, _ := capabilityByName(caps, "hook:PostToolUseFailure")
+	if failure.State == adapter.CapabilitySupported {
+		t.Errorf("2.1.309 的 PostToolUseFailure 不应在缺少真实触发证据时标 supported")
+	}
+	// 未在生命周期用例中触发的注册事件仍保持 unknown。
+	for _, event := range []string{"FileChanged", "ConfigChange"} {
+		capability, ok := capabilityByName(caps, "hook:"+event)
+		if !ok {
+			t.Fatalf("缺少能力 hook:%s", event)
+		}
+		if capability.State == adapter.CapabilitySupported {
+			t.Errorf("hook:%s 不应在缺少真实触发证据时标 supported", event)
+		}
+	}
+	// 观察证据不能外推到相邻版本：未验证版本只能是 pending_review，
+	// 不能报 supported。
+	other := capabilitiesFor(settings, "2.1.310", "", "cli", "")
+	post, _ := capabilityByName(other, "hook:PostToolUse")
+	if post.State != adapter.CapabilityPendingReview {
+		t.Errorf("非验证版本的 PostToolUse state = %q，期望 pending_review", post.State)
+	}
+}
+
+// 同步控制点即使已有真实观察派发证据，也必须保持 pending_review：观察成功
+// 不等于阻断已验证。理由需区分“已观察、阻断未验证”与“完全未验证”。
+func TestCapabilitiesSyncObservedEventKeepsPendingReview(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "settings.json")
+	if err := Install(settings, exePath, "/etc/axivow/agent.yaml", "2.1.316"); err != nil {
+		t.Fatal(err)
+	}
+	caps := capabilitiesFor(settings, "2.1.316", "", "cli", "")
+	submit, ok := capabilityByName(caps, "hook:UserPromptSubmit")
+	if !ok {
+		t.Fatal("缺少能力 hook:UserPromptSubmit")
+	}
+	if submit.State != adapter.CapabilityPendingReview {
+		t.Errorf("UserPromptSubmit state = %q，期望 pending_review", submit.State)
+	}
+	if !strings.Contains(strings.Join(submit.Actions, ","), "block") {
+		t.Errorf("UserPromptSubmit actions = %v，期望包含 block", submit.Actions)
+	}
+	if submit.Reason != evidenceSyncObserved {
+		t.Errorf("UserPromptSubmit reason = %q，期望注明已真实派发观察", submit.Reason)
 	}
 }
 

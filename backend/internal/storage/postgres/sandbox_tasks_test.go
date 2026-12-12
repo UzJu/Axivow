@@ -37,7 +37,7 @@ func TestSandboxTaskClaimAndRelease(t *testing.T) {
 	if err != nil || task.AssessmentRunID != run.ID {
 		t.Fatalf("task=%+v err=%v", task, err)
 	}
-	if err := store.ReleaseSandboxTask(ctx, task, 1, time.Now().Add(-time.Second), "runner unavailable"); err != nil {
+	if err := store.ReleaseSandboxTask(ctx, task, 1, time.Now().Add(-time.Second), "runner unavailable", nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := store.ClaimSandboxTask(ctx)

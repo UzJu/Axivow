@@ -23,6 +23,9 @@ type SandboxEvidence struct {
 	ModelProfile      string          `json:"model_profile"`
 	Model             string          `json:"model"`
 	TerminationReason string          `json:"termination_reason"`
+	ExitCode          *int            `json:"exit_code,omitempty"`
+	LogSummary        string          `json:"log_summary,omitempty"`
+	AvailableAttempts []int           `json:"available_attempts,omitempty"`
 	DurationMS        int64           `json:"duration_ms"`
 	Coverage          json.RawMessage `json:"coverage"`
 	Evidence          json.RawMessage `json:"evidence"`

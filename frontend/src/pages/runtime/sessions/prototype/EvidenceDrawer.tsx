@@ -6,7 +6,6 @@ import {
 } from '@ant-design/icons';
 import { getIntl, useIntl } from '@umijs/max';
 import {
-  Alert,
   Descriptions,
   Drawer,
   Flex,
@@ -17,6 +16,13 @@ import {
   theme,
 } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
+import {
+  pairingConfidenceLabel,
+  surfaceLabel,
+  traceKindLabel,
+  traceStatusLabel,
+} from '@/components/SessionTrace/labels';
+import { productDisplayName } from './adapters';
 import { useWorkbenchStyles } from './styles';
 import type { EventSource, EvidenceSelection } from './types';
 import {
@@ -123,7 +129,7 @@ function statusTag(status?: string) {
                   id: 'pages.runtime.sessions.evidence.status.running',
                   defaultMessage: '进行中',
                 })
-              : status;
+              : traceStatusLabel(status);
   return <Tag color={color}>{label}</Tag>;
 }
 
@@ -195,26 +201,30 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
                                 id: 'pages.runtime.sessions.evidence.kind.node',
                                 defaultMessage: '执行图节点 · {kind}',
                               },
-                              { kind: selection.node.data.kind },
+                              { kind: traceKindLabel(selection.node.data.kind) },
                             )
                           : intl.formatMessage(
                               {
                                 id: 'pages.runtime.sessions.evidence.kind.span',
                                 defaultMessage: '执行区间 · {kind}',
                               },
-                              { kind: selection.span.kind },
+                              { kind: traceKindLabel(selection.span.kind) },
                             ),
               },
               ...(item
                 ? [
-                    {
-                      key: 'status',
-                      label: intl.formatMessage({
-                        id: 'pages.runtime.sessions.evidence.result',
-                        defaultMessage: '执行结果',
-                      }),
-                      children: statusTag(item.status),
-                    },
+                    ...(item.status
+                      ? [
+                          {
+                            key: 'status',
+                            label: intl.formatMessage({
+                              id: 'pages.runtime.sessions.evidence.result',
+                              defaultMessage: '执行结果',
+                            }),
+                            children: statusTag(item.status),
+                          },
+                        ]
+                      : []),
                     {
                       key: 'target',
                       label: intl.formatMessage({
@@ -257,16 +267,28 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
                         id: 'pages.runtime.sessions.evidence.nodeStatus',
                         defaultMessage: '节点状态',
                       }),
-                      children: node.data.status ?? 'observed',
+                      children:
+                        node.data.status === 'observed'
+                          ? intl.formatMessage({
+                              id: 'pages.runtime.sessions.evidence.nodeStatus.observed',
+                              defaultMessage: '已观测',
+                            })
+                          : traceStatusLabel(node.data.status),
                     },
-                    {
-                      key: 'pairing',
-                      label: intl.formatMessage({
-                        id: 'pages.runtime.sessions.evidence.pairing',
-                        defaultMessage: '配对置信度',
-                      }),
-                      children: node.data.pairingConfidence,
-                    },
+                    ...(node.data.kind === 'tool'
+                      ? [
+                          {
+                            key: 'pairing',
+                            label: intl.formatMessage({
+                              id: 'pages.runtime.sessions.evidence.pairing',
+                              defaultMessage: '配对置信度',
+                            }),
+                            children: pairingConfidenceLabel(
+                              node.data.pairingConfidence,
+                            ),
+                          },
+                        ]
+                      : []),
                     {
                       key: 'duration',
                       label: intl.formatMessage({
@@ -288,7 +310,7 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
                         id: 'pages.runtime.sessions.evidence.spanStatus',
                         defaultMessage: '区间状态',
                       }),
-                      children: span.status,
+                      children: traceStatusLabel(span.status),
                     },
                     {
                       key: 'spanStart',
@@ -306,10 +328,7 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
                       }),
                       children: span.ended_at
                         ? formatDateTime(span.ended_at)
-                        : intl.formatMessage({
-                            id: 'pages.runtime.sessions.evidence.noObservedEnd',
-                            defaultMessage: '未观测到结束',
-                          }),
+                        : '—',
                     },
                   ]
                 : []),
@@ -329,7 +348,7 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
                         id: 'pages.runtime.sessions.evidence.eventSource',
                         defaultMessage: '事件来源',
                       }),
-                      children: `${event.product} · ${event.surface}`,
+                      children: `${productDisplayName(event.product)} · ${surfaceLabel(event.surface)}`,
                     },
                     {
                       key: 'native',
@@ -559,14 +578,12 @@ export default function EvidenceDrawer({ selection, onClose }: Props) {
               </Typography.Text>
             </div>
           ) : (
-            <Alert
-              type="info"
-              showIcon
-              title={intl.formatMessage({
+            <Typography.Text type="secondary">
+              {intl.formatMessage({
                 id: 'pages.runtime.sessions.evidence.noLinkedEvent',
                 defaultMessage: '该节点没有关联的原始事件',
               })}
-            />
+            </Typography.Text>
           )}
         </Flex>
       ) : null}

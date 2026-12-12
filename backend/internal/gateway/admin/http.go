@@ -139,22 +139,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			s.recordControlAudit(r.Context(), ControlAuditEvent{Event: ev, Outcome: ControlOutcomeSucceeded})
 			writeJSON(w, 201, map[string]any{"key": k, "secret": raw, "published": true})
 		case http.MethodGet:
-			if s.pg != nil {
-				keys, err := s.pg.ListKeys(r.Context())
-				if err != nil {
-					writeJSON(w, 500, map[string]string{"error": err.Error()})
-					return
-				}
-				writeJSON(w, 200, map[string]any{"items": keys})
-				return
-			}
-			s.mu.RLock()
-			out := make([]any, 0, len(s.keys))
-			for _, k := range s.keys {
-				out = append(out, k)
-			}
-			s.mu.RUnlock()
-			writeJSON(w, 200, map[string]any{"items": out})
+			s.serveKeyList(w, r)
 		default:
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}

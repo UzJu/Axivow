@@ -13,67 +13,119 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
+import { endpointOwnerText } from '@/components/EndpointIdentity';
 import type { SensitiveEventListPage } from '@/services/axivow/sensitive-events';
 import {
   categoryColor,
   categoryLabel,
+  collectionSource,
   eventName,
   eventSeverity,
-  InlineExcerpt,
+  RedactedText,
   riskColor,
   type SensitiveEventView,
   severityLabel,
   shortId,
 } from './shared';
 
-function HitSummary({ event }: { event: SensitiveEventView }) {
+function hitFields(event: SensitiveEventView) {
+  const seen = new Set<string>();
+  const fields: string[] = [];
+  for (const detection of event.detections) {
+    if (detection.field && !seen.has(detection.field)) {
+      seen.add(detection.field);
+      fields.push(detection.field);
+    }
+  }
+  for (const excerpt of event.excerpts) {
+    if (excerpt.field && !seen.has(excerpt.field)) {
+      seen.add(excerpt.field);
+      fields.push(excerpt.field);
+    }
+  }
+  return fields;
+}
+
+function clipExcerpt(text: string) {
+  const limit = 220;
+  if (text.length <= limit) return text;
+  const hit = text.indexOf('[已脱敏:');
+  const start = hit > limit - 70 ? Math.max(0, hit - 65) : 0;
+  return `${start ? '…' : ''}${text.slice(start, start + limit)}${
+    start + limit < text.length ? '…' : ''
+  }`;
+}
+
+function HitCell({ event }: { event: SensitiveEventView }) {
   const intl = useIntl();
+  const fields = hitFields(event);
   const excerpt = event.excerpts[0];
-  if (excerpt) {
-    return <InlineExcerpt excerpt={excerpt} product={event.agent_product} />;
-  }
-  if (event.detections.length) {
-    const fields = event.detections
-      .map((item) => item.field)
-      .filter(Boolean)
-      .slice(0, 2);
-    return (
-      <Typography.Text type="secondary">
-        {intl.formatMessage({
-          id: 'pages.runtime.dataEvents.hitPositionOnly',
-          defaultMessage: '仅上报命中位置',
-        })}
-        {fields.length
-          ? intl.formatMessage(
-              {
-                id: 'pages.runtime.dataEvents.hitFields',
-                defaultMessage: '：{fields}',
-              },
-              {
-                fields: fields.join(
-                  intl.formatMessage({
-                    id: 'pages.runtime.dataEvents.listSeparator',
-                    defaultMessage: '、',
-                  }),
-                ),
-              },
-            )
-          : ''}
-      </Typography.Text>
-    );
-  }
+  const emptyNote = event.categories.length
+    ? intl.formatMessage({
+        id: 'pages.runtime.dataEvents.categoriesOnly',
+        defaultMessage: '仅上报分类，无字段级片段',
+      })
+    : intl.formatMessage({
+        id: 'pages.runtime.dataEvents.noHitDetail',
+        defaultMessage: '未上报命中详情',
+      });
+
   return (
-    <Typography.Text type="secondary">
-      {event.categories.length
-        ? intl.formatMessage({
-            id: 'pages.runtime.dataEvents.categoriesOnly',
-            defaultMessage: '仅上报分类，无字段级片段',
-          })
-        : intl.formatMessage({
-            id: 'pages.runtime.dataEvents.noHitDetail',
-            defaultMessage: '未上报命中详情',
+    <Flex vertical gap={4} className="ev-hit-cell">
+      <Flex gap={6} wrap align="center">
+        <Typography.Text type="secondary" className="ev-hit-kicker">
+          {intl.formatMessage({
+            id: 'pages.runtime.dataEvents.hit.kicker',
+            defaultMessage: '命中位置',
           })}
-    </Typography.Text>
+        </Typography.Text>
+        {fields.length ? (
+          <>
+            {fields.slice(0, 3).map((field) => (
+              <Tooltip key={field} title={field}>
+                <Typography.Text code className="ev-field-chip">
+                  {field}
+                </Typography.Text>
+              </Tooltip>
+            ))}
+            {fields.length > 3 ? (
+              <Typography.Text type="secondary">
+                +{fields.length - 3}
+              </Typography.Text>
+            ) : null}
+          </>
+        ) : (
+          <Typography.Text type="secondary">
+            {intl.formatMessage({
+              id: 'pages.runtime.dataEvents.hit.noField',
+              defaultMessage: '未上报字段',
+            })}
+          </Typography.Text>
+        )}
+      </Flex>
+      {excerpt?.text ? (
+        <Typography.Paragraph
+          ellipsis={{ rows: 2 }}
+          className="ev-excerpt ev-excerpt--table"
+          style={{ marginBottom: 0 }}
+        >
+          <RedactedText
+            text={clipExcerpt(excerpt.text.replace(/\s+/g, ' ').trim())}
+            product={event.agent_product}
+            inline
+          />
+        </Typography.Paragraph>
+      ) : event.detections.length ? (
+        <Typography.Text type="secondary">
+          {intl.formatMessage({
+            id: 'pages.runtime.dataEvents.hitPositionOnly',
+            defaultMessage: '仅上报命中位置',
+          })}
+        </Typography.Text>
+      ) : (
+        <Typography.Text type="secondary">{emptyNote}</Typography.Text>
+      )}
+    </Flex>
   );
 }
 
@@ -92,7 +144,9 @@ function EventNameCell({ event }: { event: SensitiveEventView }) {
           </Typography.Text>
         ) : null}
       </Flex>
-      <HitSummary event={event} />
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+        {collectionSource(event.native_event_name, event.agent_product)}
+      </Typography.Text>
     </Flex>
   );
 }
@@ -125,6 +179,20 @@ function EndpointCell({ event }: { event: SensitiveEventView }) {
             id: 'pages.runtime.dataEvents.unnamedEndpoint',
             defaultMessage: '未命名终端',
           })}
+      </Typography.Text>
+      <Typography.Text type="secondary">
+        {endpointOwnerText(event.endpoint_owner)
+          ? intl.formatMessage(
+              {
+                id: 'component.endpointIdentity.owner',
+                defaultMessage: '归属：{owner}',
+              },
+              { owner: endpointOwnerText(event.endpoint_owner) },
+            )
+          : intl.formatMessage({
+              id: 'component.endpointIdentity.unregistered',
+              defaultMessage: '归属：未登记',
+            })}
       </Typography.Text>
       <Typography.Text type="secondary">
         ID {shortId(event.endpoint_id)} ·{' '}
@@ -163,7 +231,7 @@ export default function EventList({
         defaultMessage: '时间',
       }),
       key: 'time',
-      width: 172,
+      width: 116,
       render: (_, event) => (
         <Tooltip title={dayjs(event.observed_at).format('YYYY-MM-DD HH:mm:ss')}>
           <Typography.Text
@@ -173,50 +241,6 @@ export default function EventList({
           </Typography.Text>
         </Tooltip>
       ),
-    },
-    {
-      title: intl.formatMessage({
-        id: 'pages.runtime.dataEvents.column.categories',
-        defaultMessage: '敏感分类',
-      }),
-      key: 'categories',
-      width: 190,
-      render: (_, event) =>
-        event.categories.length ? (
-          <Space size={[4, 4]} wrap>
-            {event.categories.map((category) => (
-              <Tooltip key={category} title={category}>
-                <Tag color={categoryColor(category)}>
-                  {categoryLabel(category)}
-                </Tag>
-              </Tooltip>
-            ))}
-          </Space>
-        ) : (
-          <Typography.Text type="secondary">
-            {intl.formatMessage({
-              id: 'pages.runtime.dataEvents.uncategorized',
-              defaultMessage: '未分类',
-            })}
-          </Typography.Text>
-        ),
-    },
-    {
-      title: intl.formatMessage({
-        id: 'pages.runtime.dataEvents.column.event',
-        defaultMessage: '事件与命中位置',
-      }),
-      key: 'event',
-      render: (_, event) => <EventNameCell event={event} />,
-    },
-    {
-      title: intl.formatMessage({
-        id: 'pages.runtime.dataEvents.column.endpoint',
-        defaultMessage: '终端 / Agent',
-      }),
-      key: 'endpoint',
-      width: 230,
-      render: (_, event) => <EndpointCell event={event} />,
     },
     {
       title: (
@@ -237,7 +261,7 @@ export default function EventList({
         </Space>
       ),
       key: 'risk',
-      width: 86,
+      width: 64,
       render: (_, event) => {
         if (!event.categories.length) {
           return <Typography.Text type="secondary">—</Typography.Text>;
@@ -250,11 +274,71 @@ export default function EventList({
     },
     {
       title: intl.formatMessage({
+        id: 'pages.runtime.dataEvents.column.categories',
+        defaultMessage: '敏感分类',
+      }),
+      key: 'categories',
+      width: 160,
+      render: (_, event) =>
+        event.categories.length ? (
+          <Space size={[4, 4]} wrap>
+            {event.categories.slice(0, 3).map((category) => (
+              <Tooltip key={category} title={category}>
+                <Tag color={categoryColor(category)}>
+                  {categoryLabel(category)}
+                </Tag>
+              </Tooltip>
+            ))}
+            {event.categories.length > 3 ? (
+              <Tooltip title={event.categories.map(categoryLabel).join(' · ')}>
+                <Tag>+{event.categories.length - 3}</Tag>
+              </Tooltip>
+            ) : null}
+          </Space>
+        ) : (
+          <Typography.Text type="secondary">
+            {intl.formatMessage({
+              id: 'pages.runtime.dataEvents.uncategorized',
+              defaultMessage: '未分类',
+            })}
+          </Typography.Text>
+        ),
+    },
+    {
+      title: intl.formatMessage({
+        id: 'pages.runtime.dataEvents.column.event',
+        defaultMessage: '事件',
+      }),
+      key: 'event',
+      width: 150,
+      render: (_, event) => <EventNameCell event={event} />,
+    },
+    {
+      title: intl.formatMessage({
+        id: 'pages.runtime.dataEvents.column.hit',
+        defaultMessage: '命中位置与脱敏摘要',
+      }),
+      key: 'hit',
+      width: 240,
+      render: (_, event) => <HitCell event={event} />,
+    },
+    {
+      title: intl.formatMessage({
+        id: 'pages.runtime.dataEvents.column.endpoint',
+        defaultMessage: '终端 / Agent',
+      }),
+      key: 'endpoint',
+      width: 180,
+      render: (_, event) => <EndpointCell event={event} />,
+    },
+    {
+      title: intl.formatMessage({
         id: 'pages.runtime.dataEvents.column.action',
         defaultMessage: '操作',
       }),
       key: 'action',
-      width: 92,
+      width: 76,
+      fixed: 'right',
       render: (_, event) => (
         <Button type="link" size="small" onClick={() => onOpen(event)}>
           {intl.formatMessage({
@@ -296,7 +380,7 @@ export default function EventList({
         columns={columns}
         dataSource={page.items}
         loading={loading}
-        scroll={{ x: 1040 }}
+        scroll={{ x: 986 }}
         pagination={{
           current: pageNumber,
           pageSize: page.limit,

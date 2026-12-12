@@ -1,11 +1,14 @@
 package userconfig_test
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/UzJu/Axivow/agent/internal/config"
 	"github.com/UzJu/Axivow/agent/internal/userconfig"
@@ -18,9 +21,11 @@ func machineConfig(home string) config.Config {
 			GRPCAddr: "control.example.com:9444",
 		},
 		State: config.StateConfig{
-			IdentityDir:     filepath.Join(home, ".axivow", "machine-identity"),
-			PolicyCacheFile: filepath.Join(home, ".axivow", "machine-policy-cache.json"),
-			EventSpoolFile:  filepath.Join(home, ".axivow", "machine-events.jsonl"),
+			IdentityDir:             filepath.Join(home, ".axivow", "machine-identity"),
+			PolicyCacheFile:         filepath.Join(home, ".axivow", "machine-policy-cache.json"),
+			EventSpoolFile:          filepath.Join(home, ".axivow", "machine-events.jsonl"),
+			SessionRecordTTLHours:   48,
+			SessionRecordMaxPerUser: 4096,
 		},
 	}
 }
@@ -55,6 +60,8 @@ func TestEnsureCreatesMinimalUserConfig(t *testing.T) {
 		filepath.Join(home, ".axivow", "identity"),
 		filepath.Join(home, ".axivow", "machine-policy-cache.json"),
 		filepath.Join(home, ".axivow", "events.jsonl"),
+		"session_record_ttl_hours: 48",
+		"session_record_max_per_user: 4096",
 	} {
 		if !strings.Contains(text, needle) {
 			t.Fatalf("配置缺少 %q:\n%s", needle, text)
@@ -66,9 +73,14 @@ func TestEnsureCreatesMinimalUserConfig(t *testing.T) {
 			t.Fatalf("用户配置不应包含 %q:\n%s", forbidden, text)
 		}
 	}
-	// 生成的文件必须能被严格解析。
-	if _, err := config.Load(path); err != nil {
+	// 生成的文件必须能被严格解析，且保留参数可回读。
+	loaded, err := config.Load(path)
+	if err != nil {
 		t.Fatalf("config.Load 生成配置失败: %v", err)
+	}
+	if loaded.State.SessionRecordTTLHours != 48 || loaded.State.SessionRecordMaxPerUser != 4096 {
+		t.Fatalf("回读会话记录参数 = %d/%d, want 48/4096",
+			loaded.State.SessionRecordTTLHours, loaded.State.SessionRecordMaxPerUser)
 	}
 }
 
@@ -148,6 +160,241 @@ func TestEnsurePreservesUserSectionsAndUpdatesAddresses(t *testing.T) {
 	}
 	if !strings.Contains(string(backup), "old.example.com") {
 		t.Fatalf("备份应包含原内容:\n%s", backup)
+	}
+}
+
+func TestEnsureInsertsMissingSessionRecordLimits(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".axivow", userconfig.FileName)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := strings.Join([]string{
+		"# 用户自己维护的配置",
+		"top_unknown: keep # 未知顶层键",
+		"backend:",
+		"  endpoint: https://control.example.com",
+		"  grpc_addr: control.example.com:9444",
+		"state:",
+		"  # state 注释保留",
+		"  policy_cache_file: \"" + filepath.Join(home, ".axivow", "machine-policy-cache.json") + "\"",
+		"  custom_state: true",
+		"integrations:",
+		"  claudecode:",
+		"    decision_budget_ms: 900 # 保留注释与自定义值",
+		"",
+	}, "\n")
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := userconfig.Ensure(machineConfig(home), home); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	for _, needle := range []string{
+		"# 用户自己维护的配置",
+		"top_unknown: keep # 未知顶层键",
+		"  # state 注释保留",
+		"  custom_state: true",
+		"decision_budget_ms: 900 # 保留注释与自定义值",
+		"  session_record_ttl_hours: 48",
+		"  session_record_max_per_user: 4096",
+	} {
+		if !strings.Contains(text, needle) {
+			t.Fatalf("更新后缺少 %q:\n%s", needle, text)
+		}
+	}
+	stateAt := strings.Index(text, "state:")
+	ttlAt := strings.Index(text, "  session_record_ttl_hours: 48")
+	maxAt := strings.Index(text, "  session_record_max_per_user: 4096")
+	customAt := strings.Index(text, "  custom_state: true")
+	if stateAt < 0 || ttlAt < stateAt || maxAt < ttlAt || customAt < maxAt {
+		t.Fatalf("缺少字段应插在 state: 段已有行之前:\n%s", text)
+	}
+}
+
+func TestEnsureUpdatesAndKeepsSessionRecordLimits(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".axivow", userconfig.FileName)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	keptLine := "  session_record_max_per_user: '4096'  # 语义相同保留"
+	original := strings.Join([]string{
+		"state:",
+		"  session_record_ttl_hours: 12 # 旧值",
+		keptLine,
+		"  policy_cache_file: \"" + filepath.Join(home, ".axivow", "machine-policy-cache.json") + "\"",
+		"",
+	}, "\n")
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := userconfig.Ensure(machineConfig(home), home); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	if !strings.Contains(text, "  session_record_ttl_hours: 48") {
+		t.Fatalf("过期值未替换:\n%s", text)
+	}
+	if strings.Contains(text, "session_record_ttl_hours: 12") {
+		t.Fatalf("旧值残留:\n%s", text)
+	}
+	// 语义值相同：保留原行的引号与行尾注释，且不重复插入。
+	if strings.Count(text, "session_record_max_per_user") != 1 || !strings.Contains(text, keptLine) {
+		t.Fatalf("语义相同的行不应改写:\n%s", text)
+	}
+}
+
+func TestEnsureAppendsStateSection(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".axivow", userconfig.FileName)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := strings.Join([]string{
+		"# 用户配置，没有 state 段",
+		"backend:",
+		"  endpoint: https://control.example.com",
+		"  grpc_addr: control.example.com:9444",
+		"",
+	}, "\n")
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := userconfig.Ensure(machineConfig(home), home); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	if !strings.Contains(text, "# 用户配置，没有 state 段") {
+		t.Fatalf("用户注释丢失:\n%s", text)
+	}
+	var parsed map[string]any
+	if err := yaml.Unmarshal(data, &parsed); err != nil {
+		t.Fatalf("追加后不是合法 YAML: %v\n%s", err, text)
+	}
+	state, ok := parsed["state"].(map[string]any)
+	if !ok {
+		t.Fatalf("缺少 state 段:\n%s", text)
+	}
+	if state["session_record_ttl_hours"] != 48 || state["session_record_max_per_user"] != 4096 {
+		t.Fatalf("追加的 state 段 = %v", state)
+	}
+}
+
+func TestEnsureLeavesAmbiguousStateSectionUntouched(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".axivow", userconfig.FileName)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := strings.Join([]string{
+		"state:",
+		"  session_record_ttl_hours: 1",
+		"state:",
+		"  session_record_max_per_user: 64",
+		"",
+	}, "\n")
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := userconfig.Ensure(machineConfig(home), home); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != original {
+		t.Fatalf("异常结构应保持原样:\n%s", data)
+	}
+	backups, _ := filepath.Glob(path + ".axivow.*.bak")
+	if len(backups) != 0 {
+		t.Fatalf("未变内容不应产生备份: %v", backups)
+	}
+}
+
+func TestEnsureSessionRecordUpdateIsIdempotent(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".axivow", userconfig.FileName)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := strings.Join([]string{
+		"# 用户配置",
+		"state:",
+		"  # 注释",
+		"  session_record_ttl_hours: 12",
+		"",
+	}, "\n")
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := machineConfig(home)
+	if _, _, err := userconfig.Ensure(cfg, home); err != nil {
+		t.Fatalf("首次 Ensure: %v", err)
+	}
+	first, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := userconfig.Ensure(cfg, home); err != nil {
+		t.Fatalf("二次 Ensure: %v", err)
+	}
+	second, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first, second) {
+		t.Fatalf("重复 Ensure 内容变化:\nfirst:\n%s\nsecond:\n%s", first, second)
+	}
+	backups, _ := filepath.Glob(path + ".axivow.*.bak")
+	if len(backups) != 1 {
+		t.Fatalf("仅首次变化应产生一个备份, got %v", backups)
+	}
+}
+
+func TestEnsureFallsBackToDefaultSessionRecordLimits(t *testing.T) {
+	home := t.TempDir()
+	cfg := machineConfig(home)
+	cfg.State.SessionRecordTTLHours = 0
+	cfg.State.SessionRecordMaxPerUser = 0
+	path, _, err := userconfig.Ensure(cfg, home)
+	if err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	for _, needle := range []string{
+		"session_record_ttl_hours: 24",
+		"session_record_max_per_user: 1024",
+	} {
+		if !strings.Contains(text, needle) {
+			t.Fatalf("缺少默认值 %q:\n%s", needle, text)
+		}
+	}
+	if _, err := config.Load(path); err != nil {
+		t.Fatalf("config.Load 生成配置失败: %v", err)
 	}
 }
 

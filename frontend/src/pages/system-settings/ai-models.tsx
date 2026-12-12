@@ -572,16 +572,6 @@ export default function AiModelsTab() {
           }
         />
       )}
-      {configuration && !configuration.editable && (
-        <Alert
-          type="warning"
-          showIcon
-          title={intl.formatMessage({
-            id: 'pages.settings.readonlyAlert',
-            defaultMessage: '当前配置由部署文件管理，仅可查看和测试。',
-          })}
-        />
-      )}
       <div className={styles.toolbar}>
         <div className={styles.toolbarText}>
           <div className={styles.defaultLine}>

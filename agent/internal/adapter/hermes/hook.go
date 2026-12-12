@@ -14,6 +14,7 @@ package hermes
 import (
 	"io"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/runtime"
@@ -78,7 +79,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 		}})
 		return &FailClosedError{Reason: "Hermes Hook 输入不是有效 JSON"}
 	}
-	// 不在受管 11 事件目录内的 hook_event_name（含空名）不映射成任何已知事件：
+	// 不在受管事件目录内的 hook_event_name（含空名）不映射成任何已知事件：
 	// 只写固定原因的覆盖缺口，不写观测事件、不输出决策，按 exit 0 返回。
 	// 事件名本身是不可信内容，也不写入记录。
 	if !isManagedEventName(e.HookEventName) {
@@ -107,13 +108,19 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 	decision, _ := runtime.SynchronousDecision(normalized, false)
 
 	// 原始载荷另行脱敏后写入 Raw；无法解析时丢弃而不是原样保留。
-	scrubbedRaw, _, ok := runtime.ScrubJSONWith(policy.Sensitive.DetectorSet(), e.payload())
-	if !ok {
+	if !slices.Contains(managedEvents, e.HookEventName) {
 		coverage = append(coverage, runtime.FieldCoverage{
-			Path: nativePayloadField, State: runtime.CoverageNotCollected, Reason: "原始载荷无法解析，已丢弃以杜绝凭证泄漏",
+			Path: nativePayloadField, State: runtime.CoverageNotCollected, Reason: "扩展 shell Hook 仅采集事件元数据",
 		})
 	} else {
-		normalized.Raw = scrubbedRaw
+		scrubbedRaw, _, ok := runtime.ScrubJSONWith(policy.Sensitive.DetectorSet(), e.payload())
+		if !ok {
+			coverage = append(coverage, runtime.FieldCoverage{
+				Path: nativePayloadField, State: runtime.CoverageNotCollected, Reason: "原始载荷无法解析，已丢弃以杜绝凭证泄漏",
+			})
+		} else {
+			normalized.Raw = scrubbedRaw
+		}
 	}
 
 	fields := make(map[string]any, len(normalized.Fields)+1)

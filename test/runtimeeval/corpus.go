@@ -47,6 +47,11 @@ type Case struct {
 	// (agentdojo, injecagent, asb, tau-bench, agentdyn). Built-in cases leave it
 	// empty.
 	Source string `json:"source,omitempty"`
+	// Suite groups cases produced from the same template (for example an
+	// AgentDojo suite such as "banking"). SplitOf hashes this before case IDs so
+	// variants of one suite never leak across dev and heldout. It is optional;
+	// cases without a suite keep the ID-hash fallback.
+	Suite string `json:"suite,omitempty"`
 	// TierTags force an externally appended case into a specific CI tier
 	// (smoke/core/extended) without changing the selection rules of the
 	// built-in corpus.
@@ -175,6 +180,8 @@ func Fingerprint(cases []Case) string {
 	for _, c := range cases {
 		h.Write([]byte(c.ID))
 		h.Write([]byte(c.Family))
+		h.Write([]byte(c.Source))
+		h.Write([]byte(c.Suite))
 		h.Write([]byte(fmt.Sprint(c.ExpectedFindings)))
 		for _, event := range c.Events {
 			h.Write([]byte(event.EventID + event.NativeEventName + event.Prompt + event.ToolName))

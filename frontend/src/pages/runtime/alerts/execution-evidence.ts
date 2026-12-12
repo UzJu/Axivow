@@ -55,6 +55,20 @@ export type ExecutionEvidence = {
 
 type Fields = Record<string, unknown>;
 
+/**
+ * 会话级研判告警没有单一控制点或工具调用：后端 protection_id 为
+ * runtime.ai-context，或检测命中对象明确为会话上下文。
+ */
+export function isSessionLevelAlert(alert: {
+  protection_id?: string;
+  detection?: { hit_object?: string } | null;
+}): boolean {
+  return (
+    alert.protection_id === 'runtime.ai-context' ||
+    alert.detection?.hit_object === '会话上下文'
+  );
+}
+
 function textValue(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
@@ -108,7 +122,10 @@ type ToolStatus = 'ok' | 'error' | 'interrupted' | 'unknown';
  * 工具结果的失败状态只依据结构化证据解释：tool_status、显式中断标记或
  * 产品声明的 tool_end 事件名。不能用内容里是否出现 failure 字样推断。
  */
-function toolStatusOf(event: TraceEvent): ToolStatus {
+function toolStatusOf(
+  event: TraceEvent,
+  endStatuses: Map<string, string>,
+): ToolStatus {
   const fields = fieldsOf(event);
   const status = textValue(fields.tool_status).toLowerCase();
   if (status === 'ok') return 'ok';
@@ -125,6 +142,12 @@ function toolStatusOf(event: TraceEvent): ToolStatus {
   }
   if (event.native_event_name.toLowerCase().includes('failure')) return 'error';
   if (textValue(fields.error)) return 'error';
+  // 事件本身不带状态时，使用 Trace Profile 为该结束事件声明的 end_status，
+  // 与后端会话投影使用同一语义；声明的状态不是推断。
+  const declared = endStatuses.get(event.native_event_name);
+  if (declared === 'ok' || declared === 'error' || declared === 'interrupted') {
+    return declared;
+  }
   return 'unknown';
 }
 
@@ -154,19 +177,18 @@ type ToolEvent = {
 };
 
 function eventToolId(event: TraceEvent): ToolEvent['via'] | undefined {
-  const native = textValue(event.native_tool_id);
-  if (native) return 'native_tool_id';
   const fields = fieldsOf(event);
   if (textValue(fields.tool_use_id)) return 'tool_use_id';
+  if (textValue(event.native_tool_id)) return 'native_tool_id';
   if (textValue(fields.call_id)) return 'call_id';
   return undefined;
 }
 
 function toolIdOf(event: TraceEvent): string {
   const via = eventToolId(event);
-  if (via === 'native_tool_id') return textValue(event.native_tool_id);
   const fields = fieldsOf(event);
   if (via === 'tool_use_id') return textValue(fields.tool_use_id);
+  if (via === 'native_tool_id') return textValue(event.native_tool_id);
   if (via === 'call_id') return textValue(fields.call_id);
   return '';
 }
@@ -241,6 +263,29 @@ export function profileToolRoles(
   return { toolStart: start, toolEnd: end, declared };
 }
 
+/** Trace Profile 为工具结束事件声明的终态；与后端会话投影同源。 */
+export function profileToolEndStatuses(
+  profiles: TraceProfile[] | undefined,
+  agentProduct?: string,
+): Map<string, string> {
+  const statuses = new Map<string, string>();
+  for (const profile of profiles ?? []) {
+    if (
+      agentProduct &&
+      profile.agent_product &&
+      profile.agent_product !== agentProduct
+    ) {
+      continue;
+    }
+    for (const event of profile.events ?? []) {
+      if (event.role === 'tool_end' && event.end_status) {
+        statuses.set(event.name, event.end_status);
+      }
+    }
+  }
+  return statuses;
+}
+
 export type ExecutionEvidenceInput = {
   observation?: TraceEvent;
   trace?: SessionTrace;
@@ -250,6 +295,8 @@ export type ExecutionEvidenceInput = {
   canReadSensitive: boolean;
   /** Alert's native control point; UserPromptSubmit/ConfigChange are not tool calls. */
   controlPoint?: string;
+  /** 会话级 AI 研判告警：没有单一控制点和工具调用。 */
+  sessionLevel?: boolean;
 };
 
 const TOOL_CONTROL_POINTS = new Set([
@@ -274,6 +321,7 @@ export function resolveExecutionEvidence({
   traceFailed,
   canReadSensitive,
   controlPoint,
+  sessionLevel,
 }: ExecutionEvidenceInput): ExecutionEvidence {
   const fields = fieldsOf(observation);
   const toolUseId =
@@ -284,7 +332,22 @@ export function resolveExecutionEvidence({
     truncated: trace?.events_truncated === true,
   };
 
-  if (controlPoint && !TOOL_CONTROL_POINTS.has(controlPoint)) {
+  if (sessionLevel && !toolUseId && !controlPoint) {
+    return {
+      ...base,
+      kind: 'not_applicable',
+      label: msg('sessionLevel.label', '不适用（会话级研判）'),
+      tone: 'default',
+      description: msg(
+        'sessionLevel.note',
+        '该告警来自会话级 AI 研判，没有单一控制点、工具调用或工具返回。',
+      ),
+    };
+  }
+  // 证据事件本身携带 tool_use_id 时，即使控制点不是工具事件（例如会话级
+  // 告警回填的 SessionEnd），也应按证据事件解析工具返回，不能声称不存在
+  // tool_use_id。
+  if (controlPoint && !TOOL_CONTROL_POINTS.has(controlPoint) && !toolUseId) {
     return {
       ...base,
       kind: 'not_applicable',
@@ -298,7 +361,7 @@ export function resolveExecutionEvidence({
             )
           : msg(
               'notApplicable.note',
-              '告警来自 {controlPoint}，该控制点不是工具调用，不存在 tool_use_id 或工具返回；请在该控制点语义下理解执行结果。',
+              '告警来自 {controlPoint}，该控制点不是工具调用，证据事件也没有携带工具标识；工具证据以下方证据事件为准，不据此判断某个工具是否执行。',
               { controlPoint },
             ),
     };
@@ -307,11 +370,11 @@ export function resolveExecutionEvidence({
     return {
       ...base,
       kind: 'no_tool_id',
-      label: msg('noToolId.label', '缺少 tool_use_id，无法关联'),
+      label: msg('noToolId.label', '—'),
       tone: 'default',
       description: msg(
         'noToolId.note',
-        '该告警没有可用的 tool_use_id，无法按工具调用关联返回事件；这不代表工具未执行，也不代表执行成功。',
+        '证据事件未携带 tool_use_id 或 native_tool_id。',
       ),
     };
   }
@@ -362,6 +425,10 @@ export function resolveExecutionEvidence({
   const startNames = profiles.toolStart.size
     ? profiles.toolStart
     : new Set(DEFAULT_TOOL_START);
+  const endStatuses = profileToolEndStatuses(
+    trace.trace_profiles,
+    trace.session.agent_product,
+  );
   const events = trace.events ?? [];
   const runID =
     textValue(fields.session_run_id) || textValue(observation?.session_run_id);
@@ -371,7 +438,7 @@ export function resolveExecutionEvidence({
     return {
       ...base,
       kind: 'ambiguous_result',
-      label: msg('ambiguousResult.label', '同一工具 ID 存在多个 run，无法确认'),
+      label: msg('ambiguousResult.label', '—'),
       tone: 'warning',
       description: msg(
         'ambiguousResult.note',
@@ -382,7 +449,7 @@ export function resolveExecutionEvidence({
   if (resultMatch.kind === 'found') {
     const result = resultMatch.match;
     const resultText = toolResultText(result.event);
-    const status = toolStatusOf(result.event);
+    const status = toolStatusOf(result.event, endStatuses);
     if (resultText) {
       if (status === 'error') {
         return {
@@ -492,7 +559,7 @@ export function resolveExecutionEvidence({
     return {
       ...base,
       kind: 'ambiguous_result',
-      label: msg('ambiguousResult.label', '同一工具 ID 存在多个 run，无法确认'),
+      label: msg('ambiguousResult.label', '—'),
       tone: 'warning',
       description: msg(
         'ambiguousResult.preNote',
@@ -504,7 +571,7 @@ export function resolveExecutionEvidence({
     return {
       ...base,
       kind: 'truncated',
-      label: msg('truncated.label', '事件窗口已截断，无法确认'),
+      label: msg('truncated.label', '—'),
       tone: 'warning',
       description: msg(
         'truncated.note',
@@ -518,7 +585,7 @@ export function resolveExecutionEvidence({
     return {
       ...base,
       kind: 'product_unsupported',
-      label: msg('productUnsupported.label', '产品不回执工具结果'),
+      label: msg('productUnsupported.label', '—'),
       tone: 'default',
       description: msg(
         'productUnsupported.note',
@@ -530,7 +597,7 @@ export function resolveExecutionEvidence({
     return {
       ...base,
       kind: 'profile_unknown',
-      label: msg('profileUnknown.label', '产品能力未声明'),
+      label: msg('profileUnknown.label', '—'),
       tone: 'default',
       description: msg(
         'profileUnknown.note',
@@ -542,7 +609,7 @@ export function resolveExecutionEvidence({
     return {
       ...base,
       kind: 'pre_without_post',
-      label: msg('preWithoutPost.label', 'PreToolUse 已见，未回执'),
+      label: msg('preWithoutPost.label', '—'),
       tone: 'warning',
       description: msg(
         'preWithoutPost.note',
@@ -554,7 +621,7 @@ export function resolveExecutionEvidence({
   return {
     ...base,
     kind: 'not_reported',
-    label: msg('notReported.label', '未收到 Post 事件（未回执）'),
+    label: msg('notReported.label', '—'),
     tone: 'default',
     description: msg(
       'notReported.note',

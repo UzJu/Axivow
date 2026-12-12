@@ -1,4 +1,5 @@
 import { request } from '@umijs/max';
+import type { EndpointOwner } from '@/services/ant-design-pro/api';
 import { mutationHeaders } from '@/services/axivow/mutations';
 
 /**
@@ -90,6 +91,8 @@ export type RuntimeAlertDetection = {
 
 export type RuntimeAlert = {
   alert_id: string;
+  /** 后端保护项标识；runtime.ai-context 表示会话级 AI 上下文研判。 */
+  protection_id?: string;
   /** 后端派生的检测来源、依据与解释；前端不重新推导。 */
   detection?: RuntimeAlertDetection;
   /** 有效严重度；旧数据可能为空。 */
@@ -112,6 +115,8 @@ export type RuntimeAlert = {
   policy_version?: string;
   model_version?: string;
   scope?: RuntimeAlertScope;
+  /** 后端按 scope.endpoint_id 装饰的终端归属人；null 表示未知或未登记。 */
+  endpoint_owner?: EndpointOwner | null;
   dedup_key?: string;
   exception_id?: string | null;
   comment?: string;
@@ -136,11 +141,31 @@ export type RuntimeAlertQuery = {
   severity?: string;
   endpoint_id?: string;
   session_id?: string;
-  /** 关键词搜索；后端尚未支持时会被忽略，不改变列表语义。 */
+  /** 端点上报的 Agent 产品标识，按告警 scope.agent_product 精确匹配。 */
+  agent_product?: string;
+  /** 端点实例标识，按告警 scope.agent_instance_id 精确匹配。 */
+  agent_instance_id?: string;
+  /** 服务端快捷筛选；可多选，全部满足才算命中。 */
+  quick?: RuntimeAlertQuickFilter[];
+  /** 命中时间下界（包含 last_seen），RFC3339。 */
+  from?: string;
+  /** 命中时间上界（包含 last_seen），RFC3339。 */
+  to?: string;
+  /** 关键词搜索；后端在标识、检测名、理由与 scope 字段中做子串匹配。 */
   q?: string;
   limit?: number;
   offset?: number;
 };
+
+/** 与后端 AlertQuickFilter 保持一致。 */
+export const RUNTIME_ALERT_QUICK_FILTERS = [
+  'open',
+  'malicious',
+  'execution_pending',
+] as const;
+
+export type RuntimeAlertQuickFilter =
+  (typeof RUNTIME_ALERT_QUICK_FILTERS)[number];
 
 export type RuntimeAlertTriage = {
   status: RuntimeAlertStatus;
@@ -155,11 +180,16 @@ function buildQuery(params?: RuntimeAlertQuery) {
     'severity',
     'endpoint_id',
     'session_id',
+    'agent_product',
+    'agent_instance_id',
+    'from',
+    'to',
     'q',
   ] as const) {
     const value = params?.[key];
     if (value) query.set(key, String(value));
   }
+  if (params?.quick?.length) query.set('quick', params.quick.join(','));
   if (params?.limit !== undefined) query.set('limit', String(params.limit));
   if (params?.offset !== undefined) query.set('offset', String(params.offset));
   return query.toString();

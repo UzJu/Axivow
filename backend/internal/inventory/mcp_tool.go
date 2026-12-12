@@ -62,6 +62,15 @@ type MCPToolSummary struct {
 	Drift bool `json:"drift"`
 	// Changed is true when the newest hash differs from a previous version.
 	Changed bool `json:"changed"`
+
+	// ApprovalStatus is the hash-level approval state of these hashes:
+	// approved, unapproved, drift or unknown. Empty means the reporting port did
+	// not evaluate approval (legacy callers) and must not be read as approved.
+	ApprovalStatus string `json:"approval_status"`
+	// ApprovedHash is the active approved hash for the asset, when one exists.
+	// For drift it is the hash that was approved before the current definition.
+	ApprovedHash     string `json:"approved_hash"`
+	ApprovedHashKind string `json:"approved_hash_kind"`
 }
 
 // MCPToolStore is the reporting port for per-tool MCP assets. It is separate

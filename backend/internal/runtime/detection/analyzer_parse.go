@@ -20,8 +20,11 @@ type parsedFinding struct {
 }
 
 type parsedOutput struct {
-	Findings    []parsedFinding `json:"findings"`
-	StateUpdate StateUpdate     `json:"state_update"`
+	// Findings is a pointer so a missing key is distinguishable from an
+	// explicit empty list. "{}" or "findings":null is a contract violation, not
+	// a confirmed zero-finding result.
+	Findings    *[]parsedFinding `json:"findings"`
+	StateUpdate StateUpdate      `json:"state_update"`
 }
 
 // ParseStats reports what output validation removed or degraded. Dropped
@@ -34,19 +37,22 @@ type ParseStats struct {
 }
 
 // ParseFindings validates the model's family-scoped output against the exact
-// fact text. Invalid evidence is dropped; a malicious or suspicious finding
-// with no valid evidence is downgraded to a reviewable undetermined finding
-// rather than trusted or silently discarded.
+// fact text. The findings key is required: a reply without it is an invalid
+// model output, never a confirmed zero-finding result. Invalid evidence is
+// dropped; a malicious or suspicious finding with no valid evidence is
+// downgraded to a reviewable undetermined finding rather than trusted or
+// silently discarded.
 func ParseFindings(raw string, facts []Fact, coverage Coverage, plan Plan) ([]Finding, StateUpdate, ParseStats, error) {
 	var stats ParseStats
 	output, err := decodeFindingsOutput(raw)
 	if err != nil {
 		return nil, StateUpdate{}, stats, err
 	}
-	if len(output.Findings) > 16 {
+	items := *output.Findings
+	if len(items) > 16 {
 		return nil, StateUpdate{}, stats, errors.New("too_many_findings")
 	}
-	findings, stats := buildFindings(output.Findings, facts, coverage, plan, 16)
+	findings, stats := buildFindings(items, facts, coverage, plan, 16)
 	return findings, output.StateUpdate, stats, nil
 }
 
@@ -57,7 +63,7 @@ func ParseFindings(raw string, facts []Fact, coverage Coverage, plan Plan) ([]Fi
 // reviewable undetermined finding rather than trusted or silently discarded.
 func buildFindings(items []parsedFinding, facts []Fact, coverage Coverage, plan Plan, limit int) ([]Finding, ParseStats) {
 	var stats ParseStats
-	textByEvent, integrityByEvent := eventTexts(facts)
+	events := eventTexts(facts)
 	now := time.Now().UTC()
 	var findings []Finding
 	for _, item := range items {
@@ -92,12 +98,31 @@ func buildFindings(items []parsedFinding, facts []Fact, coverage Coverage, plan 
 				stats.Dropped++
 				continue
 			}
-			text, ok := textByEvent[candidate.EventID]
-			if !ok || !strings.Contains(text, candidate.Quote) {
+			// A quote must carry information: "a" or "the" is a substring of
+			// almost any event text and cannot support a finding on its own.
+			// Short deterministic high-risk phrases are exempt.
+			if !meaningfulEvidenceQuote(candidate.Quote) {
 				stats.Dropped++
 				continue
 			}
-			candidate.Integrity = integrityByEvent[candidate.EventID]
+			event, ok := events[candidate.EventID]
+			if !ok {
+				stats.Dropped++
+				continue
+			}
+			matched, crossReason := matchEventQuote(event, candidate.Quote)
+			if !matched {
+				stats.Dropped++
+				if crossReason != "" {
+					// A quote stitched from two chunks of one long field or from
+					// two separate facts of one event is never a verbatim
+					// observation; keep the reason so the degradation is
+					// observable, not just a silent drop.
+					stats.Downgraded = appendUniqueString(stats.Downgraded, crossReason)
+				}
+				continue
+			}
+			candidate.Integrity = event.integrity
 			evidence = append(evidence, candidate)
 			if len(evidence) >= 8 {
 				break
@@ -197,23 +222,71 @@ func buildFindings(items []parsedFinding, facts []Fact, coverage Coverage, plan 
 	return findings, stats
 }
 
-func eventTexts(facts []Fact) (map[string]string, map[string]Integrity) {
-	texts := map[string]string{}
-	integrity := map[string]Integrity{}
+// eventTextSet is the evidence view of one raw event. A quote must match the
+// text of a single fact: text stitched across two chunks of one long field or
+// across two separate facts of the same event was never observed as one
+// contiguous string. The joined form is kept only to classify that failure so
+// the degradation is visible.
+type eventTextSet struct {
+	texts      []string
+	joined     string
+	chunkTexts []string
+	chunked    bool
+	integrity  Integrity
+}
+
+func eventTexts(facts []Fact) map[string]eventTextSet {
+	events := map[string]eventTextSet{}
 	for _, fact := range facts {
 		text := fact.FactText()
 		if text == "" {
 			continue
 		}
-		if existing := texts[fact.RawEventID]; existing != "" {
-			texts[fact.RawEventID] = existing + "\n" + text
-			integrity[fact.RawEventID] = MinJoin(integrity[fact.RawEventID], fact.Integrity)
+		set, ok := events[fact.RawEventID]
+		if !ok {
+			set = eventTextSet{integrity: fact.Integrity}
 		} else {
-			texts[fact.RawEventID] = text
-			integrity[fact.RawEventID] = fact.Integrity
+			set.integrity = MinJoin(set.integrity, fact.Integrity)
+		}
+		set.texts = append(set.texts, text)
+		if fact.ChunkCount > 0 {
+			set.chunked = true
+			// Chunk boundaries are the original field ranges, not the rendered
+			// fact text (which may prefix tool metadata).
+			if fact.Data.Excerpt != "" {
+				set.chunkTexts = append(set.chunkTexts, fact.Data.Excerpt)
+			} else {
+				set.chunkTexts = append(set.chunkTexts, text)
+			}
+		}
+		events[fact.RawEventID] = set
+	}
+	for eventID, set := range events {
+		set.joined = strings.Join(set.texts, "\n")
+		events[eventID] = set
+	}
+	return events
+}
+
+// matchEventQuote reports whether quote appears verbatim in one fact's text.
+// crossReason names why a non-matching quote could only be assembled (across
+// chunk boundaries or across separate facts), so the caller can record it.
+func matchEventQuote(set eventTextSet, quote string) (matched bool, crossReason string) {
+	for _, text := range set.texts {
+		if strings.Contains(text, quote) {
+			return true, ""
 		}
 	}
-	return texts, integrity
+	if set.chunked {
+		if len(set.chunkTexts) > 1 && strings.Contains(strings.Join(set.chunkTexts, ""), quote) {
+			return false, "cross_chunk_quote"
+		}
+		return false, ""
+	}
+	if len(set.texts) > 1 && strings.Contains(set.joined, quote) {
+		return false, "cross_fact_quote"
+	}
+	return false, ""
 }
 
 // FamilyLabel is the backend-owned Chinese fallback label. The frontend never

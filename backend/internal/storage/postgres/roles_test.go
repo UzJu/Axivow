@@ -15,9 +15,12 @@ func TestRoleCRUDAndGuards(t *testing.T) {
 	orgID := "00000000-0000-4000-8000-000000000101"
 	bootstrapOrg(ctx, t, store, orgID, "roles-org", "admin")
 
-	roles, err := store.ListRoles(ctx, orgID)
+	roles, total, err := store.ListRolesPage(ctx, orgID, 1, 200)
 	if err != nil {
-		t.Fatalf("ListRoles: %v", err)
+		t.Fatalf("ListRolesPage: %v", err)
+	}
+	if total != len(identity.BuiltinRoles) {
+		t.Fatalf("角色总数 = %d，期望 %d", total, len(identity.BuiltinRoles))
 	}
 	if len(roles) != len(identity.BuiltinRoles) {
 		t.Fatalf("内置角色数量 = %d，期望 %d", len(roles), len(identity.BuiltinRoles))
@@ -156,19 +159,19 @@ func TestRoleOrganizationScopeAndSync(t *testing.T) {
 	if err := store.SyncBuiltinRoles(ctx, seedBuiltinRoles()); err != nil {
 		t.Fatalf("SyncBuiltinRoles: %v", err)
 	}
-	rolesB, err := store.ListRoles(ctx, orgB)
+	rolesB, totalB, err := store.ListRolesPage(ctx, orgB, 1, 200)
 	if err != nil {
-		t.Fatalf("ListRoles(org-b): %v", err)
+		t.Fatalf("ListRolesPage(org-b): %v", err)
 	}
-	if len(rolesB) != len(identity.BuiltinRoles) {
-		t.Fatalf("org-b 内置角色数量 = %d", len(rolesB))
+	if totalB != len(identity.BuiltinRoles) || len(rolesB) != len(identity.BuiltinRoles) {
+		t.Fatalf("org-b 内置角色数量 = %d / %d", len(rolesB), totalB)
 	}
-	rolesA, err := store.ListRoles(ctx, orgA)
+	rolesA, totalA, err := store.ListRolesPage(ctx, orgA, 1, 200)
 	if err != nil {
-		t.Fatalf("ListRoles(org-a): %v", err)
+		t.Fatalf("ListRolesPage(org-a): %v", err)
 	}
-	if len(rolesA) != len(identity.BuiltinRoles)+1 {
-		t.Fatalf("org-a 角色数量 = %d", len(rolesA))
+	if totalA != len(identity.BuiltinRoles)+1 || len(rolesA) != len(identity.BuiltinRoles)+1 {
+		t.Fatalf("org-a 角色数量 = %d / %d", len(rolesA), totalA)
 	}
 	found := false
 	for _, role := range rolesA {

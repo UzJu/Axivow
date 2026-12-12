@@ -66,7 +66,7 @@ type Recorder struct {
 	responseRulesActive bool
 	// contentTypeGap and responsesStreamGap dedupe response coverage findings
 	// to one per trace.
-	contentTypeGap   bool
+	contentTypeGap     bool
 	responsesStreamGap bool
 }
 

@@ -100,6 +100,7 @@ export default {
     'Enabled: allows sign-in. Disabled: immediately rejects subsequent requests from this account.',
 
   'pages.roles.title': 'Roles',
+  'pages.roles.summaryTotal': 'Total roles',
   'pages.roles.subtitle':
     'Manage built-in and custom roles; select a role to highlight its permission columns.',
   'pages.roles.manageUsers': 'Manage users',
@@ -173,8 +174,6 @@ export default {
     'Global model configuration saved. It applies to subsequent AI requests.',
   'pages.settings.tabModels': 'AI models',
   'pages.settings.tabAssessment': 'Skill assessment',
-  'pages.settings.readonlyAlert':
-    'This configuration is managed by deployment files and is read-only except for testing.',
   'pages.settings.defaultModelTitle': 'Default model',
   'pages.settings.defaultModelDesc':
     'Used by all AI features that do not specify a model.',
@@ -574,6 +573,8 @@ export default {
   'pages.audit.subtitle':
     'Operation ledger of console actions by platform users across accounts, models, assessments, triage, and response, ordered newest first.',
   'pages.audit.refresh': 'Refresh',
+  'pages.audit.ledgerOrderHint':
+    'Paged by seq ascending: page 1 has the earliest events; page forward for newer records.',
   'pages.audit.retry': 'Retry',
   'pages.audit.cancel': 'Cancel',
   'pages.audit.viewRecords': 'Operation ledger',
@@ -839,9 +840,6 @@ export default {
   'pages.audit.healthFailedOrg': 'Failed organization:',
   'pages.audit.healthFailureSummary':
     'Last inspection {time}; {count} failed organizations. An inspection failure does not confirm external tampering; evaluate it together with signature anchors and Checkpoint verification.',
-  'pages.audit.healthUnknownTitle': 'No inspection result yet',
-  'pages.audit.healthUnknownDescription':
-    'After an API process restart, the inspection state is unknown. Wait for the next scheduled inspection, or start chain verification manually in the ledger view.',
   'pages.audit.healthDisabled': 'Integrity inspection is not enabled',
   'pages.audit.healthLoadFailed': 'Failed to load integrity inspection status',
   'pages.audit.healthHeadUnavailable': 'Chain head unavailable',

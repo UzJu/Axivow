@@ -18,6 +18,7 @@ import {
   Flex,
   Form,
   Input,
+  Pagination,
   Popconfirm,
   Skeleton,
   Space,
@@ -55,6 +56,9 @@ type RoleFormValues = {
 type PermissionGroup = { label: string; codes: string[] };
 
 const ROLE_NAME_PATTERN = /^[a-z][a-z0-9_]{1,63}$/;
+
+// 角色是可跳页的管理类配置，统一使用服务端 page/page_size 分页。
+const PAGE_SIZE = 20;
 
 function groupPermissions(codes: string[]): PermissionGroup[] {
   const grouped = permissionDomains
@@ -130,6 +134,8 @@ export default function RolesPage() {
   const { initialState } = useModel('@@initialState');
   const [form] = Form.useForm<RoleFormValues>();
   const [roles, setRoles] = useState<Role[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
   const [availablePermissions, setAvailablePermissions] = useState<string[]>(
     [],
   );
@@ -144,10 +150,11 @@ export default function RolesPage() {
     setLoading(true);
     setError('');
     try {
-      const response = await listRoles();
-      setRoles(response.items);
+      const response = await listRoles({ page, page_size: PAGE_SIZE });
+      setRoles(response.items ?? []);
+      setTotal(response.total ?? response.items?.length ?? 0);
       const fallback = Array.from(
-        new Set(response.items.flatMap((role) => role.permissions)),
+        new Set((response.items ?? []).flatMap((role) => role.permissions)),
       );
       setAvailablePermissions(response.available_permissions ?? fallback);
     } catch (err) {
@@ -162,7 +169,7 @@ export default function RolesPage() {
     } finally {
       setLoading(false);
     }
-  }, [intl]);
+  }, [intl, page]);
 
   useEffect(() => {
     void load();
@@ -188,13 +195,6 @@ export default function RolesPage() {
   const matrixGroups = useMemo(
     () => groupPermissions(availablePermissions),
     [availablePermissions],
-  );
-
-  const builtinCount = roles.filter((role) => role.is_builtin).length;
-  const customCount = roles.length - builtinCount;
-  const memberCount = roles.reduce(
-    (sum, role) => sum + (role.user_count ?? 0),
-    0,
   );
 
   const canEditRole = useCallback(
@@ -277,7 +277,12 @@ export default function RolesPage() {
       if (selectedRole === role.name) {
         setSelectedRole(null);
       }
-      await load();
+      if (roles.length === 1 && page > 1) {
+        // 删掉当前页最后一条时回到上一页，避免停留在空页。
+        setPage(page - 1);
+      } else {
+        await load();
+      }
     } catch {
       // 统一错误处理已在 requestErrorConfig 中提示。
     }
@@ -486,17 +491,10 @@ export default function RolesPage() {
         items={[
           {
             label: intl.formatMessage({
-              id: 'pages.roles.summaryBuiltin',
-              defaultMessage: '内置角色',
+              id: 'pages.roles.summaryTotal',
+              defaultMessage: '角色总数',
             }),
-            value: builtinCount,
-          },
-          {
-            label: intl.formatMessage({
-              id: 'pages.roles.summaryCustom',
-              defaultMessage: '自定义角色',
-            }),
-            value: customCount,
+            value: total,
           },
           {
             label: intl.formatMessage({
@@ -504,13 +502,6 @@ export default function RolesPage() {
               defaultMessage: '权限代码',
             }),
             value: availablePermissions.length,
-          },
-          {
-            label: intl.formatMessage({
-              id: 'pages.roles.summaryMembers',
-              defaultMessage: '覆盖账号',
-            }),
-            value: memberCount,
           },
         ]}
       />
@@ -554,9 +545,28 @@ export default function RolesPage() {
               size="small"
               columns={columns}
               dataSource={roles}
+              loading={loading}
               pagination={false}
               scroll={{ x: 720 }}
             />
+            <Flex justify="flex-end" style={{ marginTop: 12 }}>
+              <Pagination
+                current={page}
+                pageSize={PAGE_SIZE}
+                total={total}
+                showSizeChanger={false}
+                showTotal={(count) =>
+                  intl.formatMessage(
+                    {
+                      id: 'pages.users.paginationTotal',
+                      defaultMessage: '共 {total} 条',
+                    },
+                    { total: count },
+                  )
+                }
+                onChange={(next) => setPage(next)}
+              />
+            </Flex>
           </Card>
 
           <div className="access-role-grid">

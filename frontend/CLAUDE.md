@@ -23,6 +23,14 @@ Other: `npm run openapi` (regenerate the Pro-generated files in `src/services/an
 - **`.umi` dir is auto-generated** — delete `src/.umi` and restart if dev server acts up
 - **One dev server per checkout** — utoopack holds `frontend/.turbopack/lock`; a second instance corrupts the cache, after which the server answers JS requests with `index.html` and the console shows `Unexpected token '<'` while the page stays on 正在加载资源. The same symptom can appear after long HMR sessions with a single instance; check with `curl -sI http://localhost:8000/umi.js` (must be `text/javascript`). If you see `Unable to acquire utoo pack dev persistent cache lock`, stop the listed PID; then stop every `utoopack-dev-server`, run `rm -rf .turbopack src/.umi node_modules/@utoo/pack/cjs/.turbopack`, then start exactly one `npm run dev`. The dev port is fixed at 8000 via `PORT=8000`; if 8000 is already in use, stop the existing dev server instead of letting Umi fall back to 8001.
 
+## List Pagination (mandatory)
+
+- **Collections are server-paginated.** List APIs return `{items, next_cursor}` (keyset) or `{items, total, page, page_size}`; never fetch a whole organization-level collection and paginate locally.
+- **Cursor lists**: use `usePagedList` (`src/hooks/usePagedList.ts`) plus `PagedFooter` (`src/components/PagedFooter`), which follow `next_cursor` for forward paging and keep visited pages for back navigation. Put server-side filters into the hook `key` so a filter change resets to page 1.
+- **ProTable pages** may pass `dataSource` directly; they must not rely on ProTable's built-in `request` paging unless the endpoint is `page/page_size` based.
+- **`pagination={false}`** is only for bounded detail/config tables (one resource's snapshot, fixed-size form previews). It is not acceptable for growing collections such as findings, assessments, policies, audit records, sandboxes or sessions.
+- **Hard caps must be visible.** If an endpoint can only return a bounded window, show the truncation ("仅显示最近 N 条") instead of silently dropping rows.
+
 ## Explanation Copy & Status Color (mandatory)
 
 - **Never use a colored banner, full-width notice box or large color block to carry explanatory copy.** This applies to pages, modals, drawers, forms, tables and empty states, and covers feature descriptions, field meanings, rule logic, effective timing, default behavior and static operational guidance.

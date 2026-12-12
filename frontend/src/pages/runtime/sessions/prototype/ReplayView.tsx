@@ -13,9 +13,10 @@ import {
 } from '@ant-design/icons';
 import { useIntl } from '@umijs/max';
 import {
-  Alert,
   Button,
   Collapse,
+  Empty,
+  Flex,
   Space,
   Tag,
   Timeline,
@@ -224,7 +225,10 @@ function ReplayNode({
         ) : null}
         {item.decision ? <DecisionFlow item={item} /> : null}
         <div className={styles.nodeFoot}>
-          {item.status ? (
+          {item.status === 'blocked' ||
+          item.status === 'pending' ||
+          item.status === 'ok' ||
+          item.status === 'error' ? (
             <Tag
               color={
                 item.status === 'blocked'
@@ -251,7 +255,10 @@ function ReplayNode({
                         id: 'pages.runtime.sessions.replay.status.ok',
                         defaultMessage: '完成',
                       })
-                    : item.status}
+                    : intl.formatMessage({
+                        id: 'pages.runtime.sessions.replay.status.error',
+                        defaultMessage: '失败',
+                      })}
             </Tag>
           ) : null}
           <span>
@@ -452,23 +459,17 @@ export default function ReplayView({
   return (
     <div className={styles.detailBody}>
       {detail.collectionNote ? (
-        <Alert
-          type="warning"
-          showIcon
-          title={intl.formatMessage({
-            id: 'pages.runtime.sessions.replay.collectionNoteTitle',
-            defaultMessage: '采集说明：这不是完整回放',
-          })}
-          description={detail.collectionNote}
-          action={
-            <Button size="small" onClick={onOpenCoverage}>
-              {intl.formatMessage({
-                id: 'pages.runtime.sessions.replay.viewCoverage',
-                defaultMessage: '查看采集详情',
-              })}
-            </Button>
-          }
-        />
+        <Flex align="center" gap={8} wrap>
+          <Typography.Text type="secondary">
+            {detail.collectionNote}
+          </Typography.Text>
+          <Button size="small" type="link" onClick={onOpenCoverage}>
+            {intl.formatMessage({
+              id: 'pages.runtime.sessions.replay.viewCoverage',
+              defaultMessage: '查看采集详情',
+            })}
+          </Button>
+        </Flex>
       ) : null}
 
       {collapseItems.length ? (
@@ -478,10 +479,8 @@ export default function ReplayView({
           items={collapseItems}
         />
       ) : (
-        <Alert
-          type="info"
-          showIcon
-          title={intl.formatMessage({
+        <Empty
+          description={intl.formatMessage({
             id: 'pages.runtime.sessions.replay.noTurns',
             defaultMessage: '没有可回放的轮次',
           })}

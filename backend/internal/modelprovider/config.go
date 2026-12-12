@@ -47,7 +47,11 @@ type Profile struct {
 	MaxOutputTokens int    `yaml:"max_output_tokens" json:"max_output_tokens"`
 	// ContextWindow is the model's total input+output capacity in tokens.
 	// Zero means unknown; known DeepSeek families are inferred below.
-	ContextWindow  int `yaml:"context_window,omitempty" json:"context_window,omitempty"`
+	ContextWindow int `yaml:"context_window,omitempty" json:"context_window,omitempty"`
+	// MaxInputTokens is an independent provider/catalog input cap. It is not
+	// the total context window: a model can have a smaller per-request input
+	// limit than its full window. Zero means unknown.
+	MaxInputTokens int `yaml:"max_input_tokens,omitempty" json:"max_input_tokens,omitempty"`
 	MaxConcurrency int `yaml:"max_concurrency" json:"max_concurrency"`
 }
 
@@ -146,22 +150,34 @@ func EffectiveContextWindow(p Profile) int {
 	return p.ContextWindow
 }
 
+// EffectiveInputLimit is the explicit per-request input cap when the catalog
+// or profile declares one. Zero means only the total window constrains input.
+func EffectiveInputLimit(p Profile) int {
+	return p.MaxInputTokens
+}
+
 // modelInputByteLimit bounds the request body before a provider call. Unknown
-// models keep the legacy 128 KiB guard; known context windows allow the full
-// remaining capacity at a conservative 4 bytes per token.
+// models keep the legacy 128 KiB transport guard; a known window or explicit
+// input cap narrows the bound instead of being overridden by a 128 KiB floor.
+// This is a transport bound, not a token budget: callers that need a strict
+// token guarantee must use their own budget (for example the case review
+// compiler).
 func modelInputByteLimit(p Profile, outputLimit int) int {
 	const legacy = 128 << 10
 	window := EffectiveContextWindow(p)
-	if window <= 0 {
+	inputLimit := EffectiveInputLimit(p)
+	tokens := 0
+	if window > 0 {
+		tokens = window - outputLimit
+	}
+	if inputLimit > 0 && (tokens <= 0 || inputLimit < tokens) {
+		tokens = inputLimit
+	}
+	if tokens <= 0 {
 		return legacy
 	}
-	tokens := window - outputLimit
-	if tokens < 1024 {
-		tokens = 1024
+	if tokens < 256 {
+		tokens = 256
 	}
-	limit := tokens * 4
-	if limit < legacy {
-		return legacy
-	}
-	return limit
+	return tokens * 4
 }

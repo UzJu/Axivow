@@ -60,9 +60,12 @@ func actionKeyFor(e runtime.Event, runtimeSessionID string) (string, bool) {
 	return "dsh-pre:" + hex.EncodeToString(sum[:16]), true
 }
 
-// enqueueContinuousJudgmentJob queues a shadow judgment for one ordinary
-// session event. It carries no alert id, only the internal session id, so the
-// result feeds the session risk view without creating or changing alerts.
+// enqueueContinuousJudgmentJob queues a continuous judgment for one ordinary
+// session event. It carries no alert id, only the internal session id. The
+// shadow flag is not persisted as true: the worker derives it from the current
+// async shadow switch and detection plan, so disabling shadow takes effect for
+// events already queued. Job shadow stays an explicit override for callers that
+// request a shadow pass (for example a manual re-judge).
 //
 // DeepSeek Harness pre-execution entries share one stage key per invocation:
 // tools/pre-execute enqueues immediately, tool/call enqueues two seconds later,
@@ -90,7 +93,7 @@ func enqueueContinuousJudgmentJob(ctx context.Context, tx pgx.Tx, orgID string, 
 			_, err := tx.Exec(ctx, `
 INSERT INTO runtime_judgment_jobs
   (organization_id, alert_id, event_id, session_id, trigger_kind, policy_version, shadow, action_key, available_at)
-VALUES ($1, NULL, $2, $3, $4, '', true, $5, now() + make_interval(secs => $6))
+VALUES ($1, NULL, $2, $3, $4, '', false, $5, now() + make_interval(secs => $6))
 ON CONFLICT (organization_id, action_key) WHERE action_key IS NOT NULL
 DO UPDATE SET available_at = LEAST(runtime_judgment_jobs.available_at, EXCLUDED.available_at),
               updated_at = now()`,
@@ -101,7 +104,7 @@ DO UPDATE SET available_at = LEAST(runtime_judgment_jobs.available_at, EXCLUDED.
 	_, err := tx.Exec(ctx, `
 INSERT INTO runtime_judgment_jobs
   (organization_id, alert_id, event_id, session_id, trigger_kind, policy_version, shadow)
-VALUES ($1, NULL, $2, $3, $4, '', true)
+VALUES ($1, NULL, $2, $3, $4, '', false)
 ON CONFLICT DO NOTHING`,
 		orgID, e.EventID, runtimeSessionID, string(judgment.TriggerSessionEvent))
 	return err

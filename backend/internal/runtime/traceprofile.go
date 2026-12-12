@@ -179,6 +179,7 @@ var claudeCodePointEvents = []string{
 	"Setup",
 	"InstructionsLoaded",
 	"UserPromptExpansion",
+	"PreSkillShellCommand",
 	"PermissionRequest",
 	"PostToolBatch",
 	"PermissionDenied",
@@ -262,6 +263,8 @@ func codexHookProfile() TraceProfile {
 			{Name: "SubagentStart", Role: RoleSubagentStart, NodeKind: nodeKindSubagent},
 			{Name: "SubagentStop", Role: RoleSubagentEnd, NodeKind: nodeKindSubagent},
 			{Name: "PermissionRequest", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "PreModelRequest", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "PostModelRequest", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "PreCompact", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "PostCompact", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "AxivowPolicyDecision", Role: RoleDecision, NodeKind: nodeKindPolicy},
@@ -420,7 +423,71 @@ func workbuddyHookProfile() TraceProfile {
 	}
 }
 
+// hermesExtendedPointEvents 是 Hermes 0.22.5/0.23.6/1.0.0 新增并注册的观察
+// 事件（agent/internal/adapter/hermes_events.go）。它们不构成区间，但必须进入
+// 事件目录，否则真实会话中的这些事件会被当成“尚未识别”。
+var hermesExtendedPointEvents = []string{
+	"agent_loop_stopped",
+	"api_request_error",
+	"gateway_platform_event",
+	"kanban_task_blocked",
+	"kanban_task_claimed",
+	"kanban_task_completed",
+	"on_human_input_request",
+	"on_human_input_resolved",
+	"on_interim_message",
+	"on_kanban_dispatch_tick",
+	"on_kanban_task_updated",
+	"on_kanban_worker_exited",
+	"on_kanban_worker_spawned",
+	"on_kanban_worker_stale_claim",
+	"on_room_member_activity",
+	"on_session_delete",
+	"on_session_open",
+	"on_session_prompt",
+	"on_session_prompt_settled",
+	"on_skill_lifecycle",
+	"on_stream_delta",
+	"on_stream_end",
+	"on_stream_start",
+	"on_tool_start",
+	"post_api_request",
+	"post_approval_response",
+	"post_auxiliary_call",
+	"post_curator_run",
+	"post_gateway_admission",
+	"pre_api_request",
+	"pre_approval_request",
+	"pre_auxiliary_call",
+	"pre_command",
+	"pre_gateway_dispatch",
+	"pre_transcription",
+	"transform_llm_output",
+	"transform_terminal_output",
+	"transform_tool_result",
+}
+
 func hermesHookProfile() TraceProfile {
+	events := []ProfileEvent{
+		{Name: "on_session_start", Role: RoleSessionStart, PairWith: "on_session_finalize", NodeKind: nodeKindSession},
+		{Name: "on_session_finalize", Role: RoleSessionEnd, NodeKind: nodeKindSession},
+		// pre_llm_call 的 extra.user_message 映射为 prompt；post_llm_call 的
+		// extra.assistant_response 映射为 response。pre_verify 的
+		// final_response 属于校验门，避免与 post_llm_call 重复，不声明角色。
+		{Name: "pre_llm_call", Role: RoleTurnStart, PairWith: "post_llm_call", NodeKind: nodeKindTurn, MessageRole: MessageRoleUser},
+		{Name: "post_llm_call", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok", MessageRole: MessageRoleAssistantFinal},
+		{Name: "pre_tool_call", Role: RoleToolStart, PairWith: "post_tool_call", NodeKind: nodeKindTool},
+		{Name: "post_tool_call", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
+		{Name: "subagent_start", Role: RoleSubagentStart, NodeKind: nodeKindSubagent},
+		{Name: "subagent_stop", Role: RoleSubagentEnd, NodeKind: nodeKindSubagent},
+		{Name: "pre_verify", Role: RolePoint, NodeKind: nodeKindEvent},
+		{Name: "on_session_end", Role: RolePoint, NodeKind: nodeKindEvent},
+		{Name: "on_session_reset", Role: RolePoint, NodeKind: nodeKindEvent},
+		{Name: "post_compaction", Role: RolePoint, NodeKind: nodeKindEvent},
+	}
+	for _, name := range hermesExtendedPointEvents {
+		events = append(events, ProfileEvent{Name: name, Role: RolePoint, NodeKind: nodeKindEvent})
+	}
 	return TraceProfile{
 		ID:             "hermes-hook",
 		AgentProduct:   "hermes",
@@ -434,23 +501,7 @@ func hermesHookProfile() TraceProfile {
 			ToolPairing:     "native_id",
 			SubagentPairing: "agent_id",
 		},
-		Events: []ProfileEvent{
-			{Name: "on_session_start", Role: RoleSessionStart, PairWith: "on_session_finalize", NodeKind: nodeKindSession},
-			{Name: "on_session_finalize", Role: RoleSessionEnd, NodeKind: nodeKindSession},
-			// pre_llm_call 的 extra.user_message 映射为 prompt；post_llm_call 的
-			// extra.assistant_response 映射为 response。pre_verify 的
-			// final_response 属于校验门，避免与 post_llm_call 重复，不声明角色。
-			{Name: "pre_llm_call", Role: RoleTurnStart, PairWith: "post_llm_call", NodeKind: nodeKindTurn, MessageRole: MessageRoleUser},
-			{Name: "post_llm_call", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok", MessageRole: MessageRoleAssistantFinal},
-			{Name: "pre_tool_call", Role: RoleToolStart, PairWith: "post_tool_call", NodeKind: nodeKindTool},
-			{Name: "post_tool_call", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
-			{Name: "subagent_start", Role: RoleSubagentStart, NodeKind: nodeKindSubagent},
-			{Name: "subagent_stop", Role: RoleSubagentEnd, NodeKind: nodeKindSubagent},
-			{Name: "pre_verify", Role: RolePoint, NodeKind: nodeKindEvent},
-			{Name: "on_session_end", Role: RolePoint, NodeKind: nodeKindEvent},
-			{Name: "on_session_reset", Role: RolePoint, NodeKind: nodeKindEvent},
-			{Name: "post_compaction", Role: RolePoint, NodeKind: nodeKindEvent},
-		},
+		Events: events,
 	}
 }
 
@@ -555,12 +606,16 @@ func kilocodeHookProfile() TraceProfile {
 			// Kilo 当前未注册助手消息事件，因此没有 assistant 角色。
 			{Name: "chat.message", Role: RolePoint, NodeKind: nodeKindEvent, MessageRole: MessageRoleUser},
 			{Name: "command.execute.before", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "experimental.session.compacting", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "event.session.status", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "event.session.compacted", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "event.session.error", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "event.permission.asked", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "event.permission.replied", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "plugin.loaded", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "event.file.edited", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "event.file.watcher.updated", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "event.command.executed", Role: RolePoint, NodeKind: nodeKindEvent},
 		},
 	}
 }
@@ -605,6 +660,7 @@ func deepseekHarnessProfileV2() TraceProfile {
 			{Name: "tools/post-execute", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "tools/result", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "AxivowToolOutcome", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "AxivowControlResult", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "AxivowPolicyDecision", Role: RoleDecision, NodeKind: nodeKindPolicy},
 		},
 	}
@@ -642,6 +698,7 @@ func deepseekHarnessProfileV1() TraceProfile {
 			{Name: "tools/post-execute", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "tools/result", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "AxivowToolOutcome", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "AxivowControlResult", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "AxivowPolicyDecision", Role: RoleDecision, NodeKind: nodeKindPolicy},
 		},
 	}

@@ -419,12 +419,12 @@ func TestHooksPathUsesCodexHome(t *testing.T) {
 	}
 }
 
-// 12 个官方事件用独立期望列表断言，避免用 managedEvents 自证。
+// 14 个官方事件用独立期望列表断言，避免用 managedEvents 自证。
 func TestInstallHooksCoversOfficialEventCatalog(t *testing.T) {
 	want := []string{
 		"SessionStart", "SessionEnd", "SubagentStart", "SubagentStop",
 		"PreToolUse", "PermissionRequest", "PostToolUse", "PreCompact",
-		"PostCompact", "UserPromptSubmit", "Stop", "Interrupt",
+		"PostCompact", "UserPromptSubmit", "Stop", "Interrupt", "PreModelRequest", "PostModelRequest",
 	}
 	path := filepath.Join(t.TempDir(), "hooks.json")
 	if err := InstallHooks(path, "/opt/axivow/axivow-agent", "/etc/axivow/agent.yaml", HookTimeouts{}); err != nil {

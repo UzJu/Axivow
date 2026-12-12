@@ -263,16 +263,16 @@ export default function SkillTaskDetail() {
                           setTab('findings');
                         }}
                       />
+                      <SandboxEvidencePanel
+                        assessmentId={task.id}
+                        findings={data.findings}
+                      />
                     </main>
                     <aside className={styles.aside}>
                       <SourceInfo task={task} />
                       <AffectedEndpoints task={task} />
                       <RuntimeInvocations assetId={task.asset_id} />
                       <Coverage run={task} />
-                      <SandboxEvidencePanel
-                        assessmentId={task.id}
-                        findings={data.findings}
-                      />
                     </aside>
                   </div>
                 ),
@@ -292,8 +292,9 @@ export default function SkillTaskDetail() {
                 ),
                 children: (
                   <FindingsPanel
-                    findings={data.findings}
-                    loading={data.loading}
+                    assetId={task.asset_id}
+                    runId={task.id}
+                    refreshKey={data.revision}
                     hasRun
                     complete={task.state === 'completed'}
                     canTriage={access.canTriageFindings}
@@ -327,7 +328,7 @@ export default function SkillTaskDetail() {
                 }),
                 children: (
                   <section className={styles.panel}>
-                    <Dispositions items={data.dispositions} />
+                    <Dispositions taskId={task.id} refreshKey={data.revision} />
                   </section>
                 ),
               },

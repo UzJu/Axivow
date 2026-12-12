@@ -24,6 +24,11 @@ describe('listRuntimeAlerts', () => {
       severity: 'high',
       endpoint_id: 'ep 1',
       session_id: 's-1',
+      agent_product: 'claude-code',
+      agent_instance_id: 'agent-1',
+      quick: ['open', 'execution_pending'],
+      from: '2026-12-01T00:00:00.000Z',
+      to: '2026-12-02T00:00:00.000Z',
       limit: 50,
       offset: 100,
     });
@@ -37,6 +42,11 @@ describe('listRuntimeAlerts', () => {
     expect(parsed.searchParams.get('severity')).toBe('high');
     expect(parsed.searchParams.get('endpoint_id')).toBe('ep 1');
     expect(parsed.searchParams.get('session_id')).toBe('s-1');
+    expect(parsed.searchParams.get('agent_product')).toBe('claude-code');
+    expect(parsed.searchParams.get('agent_instance_id')).toBe('agent-1');
+    expect(parsed.searchParams.get('quick')).toBe('open,execution_pending');
+    expect(parsed.searchParams.get('from')).toBe('2026-12-01T00:00:00.000Z');
+    expect(parsed.searchParams.get('to')).toBe('2026-12-02T00:00:00.000Z');
     expect(parsed.searchParams.get('limit')).toBe('50');
     expect(parsed.searchParams.get('offset')).toBe('100');
   });

@@ -110,6 +110,11 @@ type Metrics struct {
 	P50LatencyMS            int64                     `json:"p50_latency_ms"`
 	P95LatencyMS            int64                     `json:"p95_latency_ms"`
 	Errors                  int                       `json:"errors"`
+	// DeploymentMetrics adds production-facing operating metrics (TPR at a 1%
+	// FPR budget, per-1000 benign-case FP, window FP availability and nullable
+	// latency). Fields are embedded so their JSON keys stay top-level and the
+	// existing metric fields above keep their names and types.
+	DeploymentMetrics
 }
 
 type Report struct {
@@ -426,6 +431,7 @@ func ComputeMetrics(results []CaseResult) Metrics {
 		m.P50LatencyMS = latencies[len(latencies)*50/100]
 		m.P95LatencyMS = latencies[minInt(len(latencies)-1, len(latencies)*95/100)]
 	}
+	m.DeploymentMetrics = computeDeploymentMetrics(results)
 	return m
 }
 

@@ -211,3 +211,65 @@ func TestMCPInventoryStdioFixture(t *testing.T) {
 func writeReply(w interface{ Write([]byte) (int, error) }, id int, result string) {
 	fmt.Fprintf(w, "{\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":%s}\n", id, result)
 }
+
+// TestMCPInventoryListsLocalScopeServers 验证 Claude Code local scope
+// （~/.claude.json projects[<路径>].mcpServers）的 server 能按 project_root
+// 回查定义并完成 tools/list。发现层命中但探测层不会回查时，工具清单始终为空。
+func TestMCPInventoryListsLocalScopeServers(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		var req request
+		if json.NewDecoder(r.Body).Decode(&req) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch req.Method {
+		case "initialize":
+			writeReply(w, req.ID, `{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}`)
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			writeReply(w, req.ID, `{"tools":[{"name":"local_tool"}]}`)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	home := t.TempDir()
+	project := filepath.Join(home, "my-project")
+	path := filepath.Join(home, ".claude.json")
+	config := fmt.Sprintf(`{"projects":{%q:{"mcpServers":{"local":{"url":%q}}}}}`, project, server.URL)
+	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := inventory.Snapshot{AgentProduct: "claude-code", Assets: []inventory.Asset{{
+		AssetType: inventory.AssetMCPServer, AssetID: "local-1", SourcePath: path, SourceKey: "mcp:local",
+		SourceScope: "local-mcp:" + project, PermissionState: inventory.PermissionObserved,
+		Metadata: map[string]any{"name": "local", "project_root": project},
+	}}}
+	Collect(t.Context(), home, &snapshot)
+	if len(snapshot.Assets) != 2 {
+		t.Fatalf("unexpected assets: %+v", snapshot.Assets)
+	}
+	if got := snapshot.Assets[0].Metadata["mcp_tools_coverage"]; got != "listed" {
+		t.Fatalf("coverage = %v，probe_error = %v", got, snapshot.Assets[0].Metadata["mcp_tools_probe_error"])
+	}
+	tool := snapshot.Assets[1]
+	if tool.Metadata["server"] != "local" || tool.Metadata["tool"] != "local_tool" {
+		t.Fatalf("unexpected tool asset: %+v", tool)
+	}
+}
+
+// TestMayConnectAllowsLocalScope 验证 local scope 即使项目路径含 "project"
+// 也不会被项目信任检查误拦。
+func TestMayConnectAllowsLocalScope(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".claude.json")
+	if !mayConnect(home, path, "local-mcp:"+filepath.Join(home, "my-project"), "claude-code", "srv") {
+		t.Fatal("local scope 应允许连接探测")
+	}
+}

@@ -55,7 +55,9 @@ func TestCaptureOriginalSample(t *testing.T) {
 	}
 }
 
-func TestPolicyWithoutFlagCapturesByDefault(t *testing.T) {
+// 未声明 captureOriginal 的策略不得采集原文：默认行为与 backend
+// DefaultSensitiveSection capture=false 一致，不再由“没有规则”推断。
+func TestPolicyWithoutFlagDoesNotCaptureByDefault(t *testing.T) {
 	p, err := ParsePolicyYAML([]byte(`apiVersion: axivow/v1
 kind: RuntimePolicy
 metadata:
@@ -78,9 +80,8 @@ spec:
 	if found == nil {
 		t.Fatalf("应命中 pii.phone: %+v", res.Detections)
 	}
-	// 产品默认采集命中原文：未收到平台规则时不要求先发布 captureOriginal。
-	if found.Original != "+8613800138000" {
-		t.Fatalf("默认应上报原文样本，得到 %q", found.Original)
+	if found.Original != "" {
+		t.Fatalf("未声明 captureOriginal 时不应上报原文样本，得到 %q", found.Original)
 	}
 	meta := res.Metadata(false)
 	detections, _ := meta["detections"].([]any)
@@ -88,8 +89,8 @@ spec:
 		t.Fatalf("元数据缺少 detections: %+v", meta)
 	}
 	item, _ := detections[0].(map[string]any)
-	if item["original"] != "+8613800138000" {
-		t.Fatalf("元数据 original = %v", item["original"])
+	if _, exists := item["original"]; exists {
+		t.Fatalf("元数据不应包含 original: %v", item["original"])
 	}
 }
 

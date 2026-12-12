@@ -160,7 +160,7 @@ describe('AlertConversation', () => {
     await expect.element(page.getByText('已按权限隐藏').first()).toBeVisible();
   });
 
-  it('warns when has_more is set without a resumable cursor', async () => {
+  it('renders the page when has_more is set without a resumable cursor', async () => {
     vi.mocked(getAlertConversation).mockResolvedValue(
       conversationPage({
         next_cursor: '',
@@ -180,9 +180,7 @@ describe('AlertConversation', () => {
 
     await render(<AlertConversation alert={alert()} />);
 
-    await expect
-      .element(page.getByText('当前事件窗口已截断，无法继续分页'))
-      .toBeVisible();
+    await expect.element(page.getByText('窗口内首个回合')).toBeVisible();
   });
 
   it('loads the next cursor page and appends items', async () => {
@@ -242,13 +240,6 @@ describe('AlertConversation', () => {
 
     await expect
       .element(page.getByText('未关联内部会话 ID，无法加载对话'))
-      .toBeVisible();
-    await expect
-      .element(
-        page.getByText(
-          '告警作用域只有产品原生会话 ID 时，后端无法定位会话事件。未采集到对话正文不代表没有风险，可结合证据事件与会话 trace 继续调查。',
-        ),
-      )
       .toBeVisible();
     expect(getAlertConversation).not.toHaveBeenCalled();
   });

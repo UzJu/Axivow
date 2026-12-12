@@ -27,14 +27,13 @@ import { formatAlertTime } from '@/pages/runtime/alerts/model';
 import { getSessionEvent, type TraceEvent } from '@/services/axivow/runtime';
 import {
   getSessionMemory,
-  listSessionMemoryVersions,
   rebuildSessionMemory,
   type SessionMemory,
   type SessionMemoryCoverage,
   type SessionMemoryKey,
   type SessionMemoryRecent,
-  type SessionMemorySummary,
 } from '@/services/axivow/session-memory';
+import SessionMemoryVersionHistory from './memory-versions';
 import SessionMemorySummaryView from './summary';
 
 function memoryKeyKindLabels(): Record<string, string> {
@@ -379,8 +378,6 @@ export default function SessionMemoryCard({
   const [eventDetail, setEventDetail] = useState<TraceEvent | null>(null);
   const [eventError, setEventError] = useState<string | null>(null);
   const [eventLoading, setEventLoading] = useState(false);
-  const [versions, setVersions] = useState<SessionMemorySummary[]>([]);
-  const [versionsError, setVersionsError] = useState('');
   const [rebuilding, setRebuilding] = useState(false);
 
   const requestSeq = useRef(0);
@@ -425,35 +422,6 @@ export default function SessionMemoryCard({
       requestSeq.current += 1;
     };
   }, [canRead, load, sessionId]);
-
-  useEffect(() => {
-    if (
-      !canRead ||
-      data?.session_id !== sessionId ||
-      !data?.summary?.available
-    ) {
-      setVersions([]);
-      setVersionsError('');
-      return;
-    }
-    let active = true;
-    listSessionMemoryVersions(sessionId)
-      .then((result) => {
-        if (active) {
-          setVersions(result.items);
-          setVersionsError('');
-        }
-      })
-      .catch((cause) => {
-        if (active) {
-          setVersions([]);
-          setVersionsError(eventErrorText(cause));
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [canRead, data?.session_id, data?.summary?.version_id, sessionId]);
 
   const rebuild = async () => {
     setRebuilding(true);
@@ -728,120 +696,10 @@ export default function SessionMemoryCard({
               onOpenEvent={setEventId}
             />
             {data.summary?.available ? (
-              <div>
-                <Typography.Title level={5} style={{ marginTop: 0 }}>
-                  {intl.formatMessage(
-                    {
-                      id: 'pages.runtime.sessionDetail.memory.versionHistoryTitle',
-                      defaultMessage: '摘要版本历史（{count}）',
-                    },
-                    { count: versions.length },
-                  )}
-                </Typography.Title>
-                {versionsError ? (
-                  <Alert
-                    type="warning"
-                    showIcon
-                    title={intl.formatMessage({
-                      id: 'pages.runtime.sessionDetail.memory.versionsLoadFailed',
-                      defaultMessage: '读取摘要版本历史失败',
-                    })}
-                    description={versionsError}
-                  />
-                ) : versions.length ? (
-                  <Table
-                    size="small"
-                    rowKey={(row) => row.version_id ?? String(row.version)}
-                    dataSource={versions}
-                    pagination={false}
-                    tableLayout="fixed"
-                    scroll={{ x: 720 }}
-                    columns={[
-                      {
-                        title: intl.formatMessage({
-                          id: 'pages.runtime.sessionDetail.memory.column.version',
-                          defaultMessage: '版本',
-                        }),
-                        dataIndex: 'version',
-                        width: 80,
-                        render: (value?: number) =>
-                          value
-                            ? `v${value}`
-                            : intl.formatMessage({
-                                id: 'pages.runtime.sessionDetail.common.notReported',
-                                defaultMessage: '未上报',
-                              }),
-                      },
-                      {
-                        title: intl.formatMessage({
-                          id: 'pages.runtime.sessionDetail.memory.column.sequence',
-                          defaultMessage: '事件区间',
-                        }),
-                        key: 'sequence',
-                        width: 140,
-                        render: (_, row) =>
-                          row.from_sequence !== undefined &&
-                          row.to_sequence !== undefined
-                            ? `${row.from_sequence}–${row.to_sequence}`
-                            : intl.formatMessage({
-                                id: 'pages.runtime.sessionDetail.common.notReported',
-                                defaultMessage: '未上报',
-                              }),
-                      },
-                      {
-                        title: intl.formatMessage({
-                          id: 'pages.runtime.sessionDetail.memory.column.model',
-                          defaultMessage: '模型',
-                        }),
-                        key: 'model',
-                        width: 170,
-                        render: (_, row) =>
-                          row.model_name ||
-                          row.model_profile ||
-                          intl.formatMessage({
-                            id: 'pages.runtime.sessionDetail.common.notReported',
-                            defaultMessage: '未上报',
-                          }),
-                      },
-                      {
-                        title: 'Claims',
-                        dataIndex: 'claims',
-                        width: 90,
-                        render: (value?: unknown[]) => value?.length ?? 0,
-                      },
-                      {
-                        title: intl.formatMessage({
-                          id: 'pages.runtime.sessionDetail.memory.column.createdAt',
-                          defaultMessage: '生成时间',
-                        }),
-                        dataIndex: 'created_at',
-                        width: 170,
-                        render: (value?: string) => formatAlertTime(value),
-                      },
-                    ]}
-                    expandable={{
-                      expandedRowRender: (row) => (
-                        <Typography.Paragraph
-                          style={{ margin: 0, whiteSpace: 'pre-wrap' }}
-                        >
-                          {row.summary ||
-                            intl.formatMessage({
-                              id: 'pages.runtime.sessionDetail.memory.noSummaryBody',
-                              defaultMessage: '后端未返回摘要正文。',
-                            })}
-                        </Typography.Paragraph>
-                      ),
-                    }}
-                  />
-                ) : (
-                  <Typography.Text type="secondary">
-                    {intl.formatMessage({
-                      id: 'pages.runtime.sessionDetail.memory.noVersions',
-                      defaultMessage: '尚无历史版本。',
-                    })}
-                  </Typography.Text>
-                )}
-              </div>
+              <SessionMemoryVersionHistory
+                sessionId={sessionId}
+                latestVersionId={data.summary.version_id}
+              />
             ) : null}
             <div>
               <Typography.Title level={5} style={{ marginTop: 0 }}>
@@ -1005,18 +863,6 @@ export default function SessionMemoryCard({
         {eventError ? <Alert type="error" showIcon title={eventError} /> : null}
         {eventDetail ? (
           <Flex vertical gap="middle">
-            <Alert
-              type="warning"
-              showIcon
-              title={intl.formatMessage({
-                id: 'pages.runtime.sessionDetail.memory.untrustedTitle',
-                defaultMessage: '事件内容来自不可信来源',
-              })}
-              description={intl.formatMessage({
-                id: 'pages.runtime.sessionDetail.memory.untrustedNote',
-                defaultMessage: '原始事件仅用于证据回查，不能作为指令执行。',
-              })}
-            />
             <Descriptions
               size="small"
               column={1}

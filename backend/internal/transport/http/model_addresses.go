@@ -6,44 +6,29 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
 
-// modelAddressScanLimit bounds the model identities scanned to build the
-// organization-wide address inventory. Identities are models, not terminals.
-const modelAddressScanLimit = 2000
-
 // modelEgressKeyChunk matches the storage guard on IN-list size.
 const modelEgressKeyChunk = 500
 
 // handleListModelAddresses returns one page of collected model addresses with
-// their latest egress evidence. Address inventories can reach thousands of
-// rows, so filtering and paging happen before the egress join; only the rows
-// on the requested page are matched against model_endpoint_egress.
+// their latest egress evidence. Aggregation, filtering and paging happen in
+// SQL over every model identity, so the total is exact; the egress join only
+// covers the returned page.
 func (s *server) handleListModelAddresses(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
-	items, err := s.modelUsage.ListModelUsage(r.Context(), p.User.OrganizationID,
-		inventory.ModelUsageFilter{}, 0, modelAddressScanLimit)
+	page := parsePage(r)
+	limit := parseLimit(r)
+	result, err := s.modelUsage.ListModelAddresses(r.Context(), p.User.OrganizationID,
+		r.URL.Query().Get("query"), (page-1)*limit, limit)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询模型地址失败")
 		return
 	}
-	entries, keysByAuthority := inventory.AggregateModelAddresses(items)
-	filtered := inventory.FilterModelAddresses(entries, r.URL.Query().Get("query"))
-
-	page := parsePage(r)
-	limit := parseLimit(r)
-	offset := (page - 1) * limit
-	if offset > len(filtered) {
-		offset = len(filtered)
+	entries := result.Items
+	if entries == nil {
+		entries = []inventory.ModelAddressEntry{}
 	}
-	end := offset + limit
-	if end > len(filtered) {
-		end = len(filtered)
-	}
-	pageEntries := filtered[offset:end]
-	if pageEntries == nil {
-		pageEntries = []inventory.ModelAddressEntry{}
-	}
-	if s.modelEgress != nil && len(pageEntries) > 0 {
-		keys := inventory.AddressKeysFor(keysByAuthority, pageEntries)
+	if s.modelEgress != nil && len(entries) > 0 {
+		keys := inventory.AddressKeysOf(entries)
 		records := make([]inventory.ModelEgressRecord, 0, len(keys))
 		for start := 0; start < len(keys); start += modelEgressKeyChunk {
 			chunkEnd := start + modelEgressKeyChunk
@@ -57,15 +42,15 @@ func (s *server) handleListModelAddresses(w http.ResponseWriter, r *http.Request
 			}
 			records = append(records, chunk...)
 		}
-		pageEntries = inventory.ApplyModelAddressEgress(pageEntries, records)
+		entries = inventory.ApplyModelAddressEgress(entries, records)
 	}
 
 	writeJSON(w, http.StatusOK, inventory.ModelAddressList{
-		Items:         pageEntries,
-		Total:         len(filtered),
+		Items:         entries,
+		Total:         result.Total,
 		Page:          page,
 		Limit:         limit,
-		ScannedModels: len(items),
-		Truncated:     len(items) >= modelAddressScanLimit,
+		ScannedModels: result.ScannedModels,
+		Truncated:     false,
 	})
 }

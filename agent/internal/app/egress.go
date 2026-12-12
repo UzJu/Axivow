@@ -253,7 +253,10 @@ func (a *App) reportEgressFailure(client *transport.Client, plan egress.Plan, ca
 	fields := map[string]any{
 		"egress_enforcement_failed": true,
 		"os":                        runtime.GOOS,
-		"reason":                    cause.Error(),
+		// Stable reason code for backend classification; the free-text error
+		// stays in detail and never becomes the reason token.
+		"reason": "egress_enforcement_failed",
+		"detail": cause.Error(),
 	}
 	if len(plan.Rules) > 0 || plan.DefaultAction != "" {
 		fields["plan"] = plan.Summary()

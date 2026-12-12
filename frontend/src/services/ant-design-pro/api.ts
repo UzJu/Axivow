@@ -66,6 +66,15 @@ export type Role = {
 
 export type RoleList = List<Role> & { available_permissions?: string[] };
 
+/**
+ * 端点归属人：组织登记的终端使用人姓名与可选账号/工号。
+ * 属于组织元数据，不是 Axivow 登录账号；null 表示尚未登记。
+ */
+export type EndpointOwner = {
+  name: string;
+  account: string;
+};
+
 export type Endpoint = {
   id: string;
   hostname: string;
@@ -79,6 +88,7 @@ export type Endpoint = {
   last_heartbeat_at: string | null;
   last_seen_at: string | null;
   spool_depth: number;
+  owner?: EndpointOwner | null;
   // 列表接口默认不下发能力矩阵（体积大），详情接口在已上报时返回；
   // 需要能力信息的调用方显式传 include_capabilities=true。
   capabilities?: unknown[];
@@ -225,8 +235,16 @@ export async function createUser(body: { username: string; display_name?: string
   await ensureCsrf();
   return request<{ user: User; initial_password: string }>('/api/v1/users', { method: 'POST', data: body, headers: csrfHeaders() });
 }
-export async function listRoles() {
-  return request<RoleList>('/api/v1/roles', { method: 'GET' });
+export async function listRoles(
+  params: { page?: number; page_size?: number } = { page: 1, page_size: 200 },
+) {
+  return request<{
+    items: Role[];
+    total: number;
+    page: number;
+    page_size: number;
+    available_permissions?: string[];
+  }>('/api/v1/roles', { method: 'GET', params });
 }
 export async function createRole(body: {
   name: string;
@@ -312,11 +330,25 @@ export async function listFindings(assetId?: string) {
     method: 'GET',
   });
 }
+/** GET /api/v1/findings：游标分页列表（按 id 升序）。 */
+export async function listFindingsPage(params: { cursor?: string | null; limit?: number } = {}) {
+  return request<List<Finding>>('/api/v1/findings', {
+    method: 'GET',
+    params: { cursor: params.cursor ?? undefined, limit: params.limit },
+  });
+}
 export async function listSessions() {
   return request<List<Session>>('/api/v1/sessions', { method: 'GET' });
 }
 export async function listPolicies() {
   return request<List<Policy>>('/api/v1/policies', { method: 'GET' });
+}
+/** GET /api/v1/policies：游标分页列表（按 id 升序）。 */
+export async function listPoliciesPage(params: { cursor?: string | null; limit?: number } = {}) {
+  return request<List<Policy>>('/api/v1/policies', {
+    method: 'GET',
+    params: { cursor: params.cursor ?? undefined, limit: params.limit },
+  });
 }
 export async function createPolicy(name: string) {
   await ensureCsrf();
@@ -424,6 +456,13 @@ export type AssessmentRun = {
 
 export async function listAssessments() {
   return request<List<AssessmentRun>>('/api/v1/assessments', { method: 'GET' });
+}
+/** GET /api/v1/assessments：游标分页列表（按创建时间倒序）。 */
+export async function listAssessmentsPage(params: { cursor?: string | null; limit?: number } = {}) {
+  return request<List<AssessmentRun>>('/api/v1/assessments', {
+    method: 'GET',
+    params: { cursor: params.cursor ?? undefined, limit: params.limit },
+  });
 }
 
 export type AssetVersion = {
@@ -554,6 +593,7 @@ export type SensitiveEvent = {
   event_id: string;
   endpoint_id: string;
   hostname: string;
+  endpoint_owner?: EndpointOwner | null;
   agent_product: string;
   session_id: string;
   native_event_name: string;

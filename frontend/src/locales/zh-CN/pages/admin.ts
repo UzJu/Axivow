@@ -91,6 +91,7 @@ export default {
     '启用：允许登录。停用：立即拒绝该账号的后续请求。',
 
   'pages.roles.title': '角色管理',
+  'pages.roles.summaryTotal': '角色总数',
   'pages.roles.subtitle': '管理内置与自定义角色；选择角色可高亮其权限列。',
   'pages.roles.manageUsers': '管理用户',
   'pages.roles.newRole': '新建角色',
@@ -157,7 +158,6 @@ export default {
   'pages.settings.configSaved': '全局模型配置已保存，对后续 AI 请求生效。',
   'pages.settings.tabModels': 'AI 模型',
   'pages.settings.tabAssessment': '技能评估',
-  'pages.settings.readonlyAlert': '当前配置由部署文件管理，仅可查看和测试。',
   'pages.settings.defaultModelTitle': '默认模型',
   'pages.settings.defaultModelDesc':
     '各项 AI 功能未单独指定模型时，统一使用此模型。',
@@ -526,6 +526,8 @@ export default {
   'pages.audit.subtitle':
     '平台用户在控制台内的账号、模型、评估、处置与响应操作台账，按时间倒序记录。',
   'pages.audit.refresh': '刷新',
+  'pages.audit.ledgerOrderHint':
+    '按 seq 升序分页：第 1 页是最早的事件，向后翻页查看更新记录。',
   'pages.audit.retry': '重试',
   'pages.audit.cancel': '取消',
   'pages.audit.viewRecords': '操作台账',
@@ -779,9 +781,6 @@ export default {
   'pages.audit.healthFailedOrg': '失败组织：',
   'pages.audit.healthFailureSummary':
     '最近巡检 {time}，失败组织 {count} 个。巡检失败不代表已确认外部篡改；需要结合签名锚点与 Checkpoint 验证判断。',
-  'pages.audit.healthUnknownTitle': '尚无巡检结果',
-  'pages.audit.healthUnknownDescription':
-    'API 进程重启后巡检状态为 unknown；等待下一次定时巡检，或在账本视图手动发起链校验。',
   'pages.audit.healthDisabled': '完整性巡检未启用',
   'pages.audit.healthLoadFailed': '完整性巡检状态加载失败',
   'pages.audit.healthHeadUnavailable': '链头不可用',

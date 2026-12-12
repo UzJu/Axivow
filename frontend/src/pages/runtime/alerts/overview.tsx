@@ -313,12 +313,7 @@ export default function AlertOverview({
                     },
                     {
                       time: formatAlertTime(judgment.created_at),
-                      controlPoint:
-                        alert.control_point ||
-                        intl.formatMessage({
-                          id: 'pages.runtime.alerts.overview.controlPointNotReported',
-                          defaultMessage: '控制点未上报',
-                        }),
+                      controlPoint: alert.control_point || '—',
                     },
                   )}
                 </Typography.Text>

@@ -72,8 +72,28 @@ export type GatewayRequestLog = {
   truncated?: boolean;
 };
 
-export async function listKeys(): Promise<{ items: GatewayKey[] }> {
-  return request('/api/v1/gateway/keys');
+export type GatewayKeyStatus = 'enabled' | 'disabled' | 'expired';
+
+export type GatewayKeyListParams = {
+  page?: number;
+  page_size?: number;
+  q?: string;
+  group?: string;
+  status?: GatewayKeyStatus;
+};
+
+export type GatewayKeyPage = {
+  items: GatewayKey[];
+  total?: number;
+  page?: number;
+  page_size?: number;
+};
+
+/** 服务端分页与筛选（q/group/status）；page_size 默认 20、上限 200。 */
+export async function listKeys(
+  params?: GatewayKeyListParams,
+): Promise<GatewayKeyPage> {
+  return request('/api/v1/gateway/keys', { params });
 }
 
 export async function createKey(body: {

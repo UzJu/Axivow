@@ -190,12 +190,7 @@ export default function AlertEventChain({
                       id: 'pages.runtime.alerts.eventChain.controlPoint',
                       defaultMessage: '控制点',
                     }),
-                    children:
-                      alert.control_point ||
-                      intl.formatMessage({
-                        id: 'pages.runtime.alerts.common.notReported',
-                        defaultMessage: '未上报',
-                      }),
+                    children: alert.control_point || '—',
                   },
                   {
                     key: 'tool',

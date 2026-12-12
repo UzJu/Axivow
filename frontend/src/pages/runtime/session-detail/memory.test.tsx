@@ -370,6 +370,58 @@ describe('SessionMemoryCard', () => {
     expect(http.request).toHaveBeenCalledTimes(2);
   });
 
+  it('在点击加载更早版本时携带 next_before 游标翻页', async () => {
+    const base = memoryWithSummary().summary;
+    if (!base) throw new Error('summary fixture missing');
+    http.request.mockImplementation(async (url: string) => {
+      if (url.includes('/memory/versions')) {
+        if (url.includes('before_version=2')) {
+          return {
+            items: [
+              {
+                ...base,
+                version_id: 's-1#v2',
+                version: 2,
+                summary: '更早版本正文',
+              },
+            ],
+            next_before: 0,
+          };
+        }
+        return {
+          items: [{ ...base, version_id: 's-1#v3', version: 3 }],
+          next_before: 2,
+        };
+      }
+      return memoryWithSummary();
+    });
+
+    await renderMemory();
+
+    await expect.element(page.getByText('摘要版本历史（1+）')).toBeVisible();
+    expect(http.request).toHaveBeenCalledWith(
+      '/api/v1/runtime/sessions/s-1/memory/versions?limit=20&before_version=0',
+      { method: 'GET' },
+    );
+
+    await page.getByRole('button', { name: '加载更早版本' }).click();
+
+    await expect
+      .poll(
+        () =>
+          http.request.mock.calls.filter(([url]) =>
+            String(url).includes('before_version=2'),
+          ).length,
+      )
+      .toBe(1);
+    expect(http.request).toHaveBeenCalledWith(
+      '/api/v1/runtime/sessions/s-1/memory/versions?limit=20&before_version=2',
+      { method: 'GET' },
+    );
+    await expect.element(page.getByText('摘要版本历史（2）')).toBeVisible();
+    expect(page.getByText('加载更早版本').elements()).toHaveLength(0);
+  });
+
   it('后端声明摘要可用但未返回摘要时明确显示状态不一致', async () => {
     http.request.mockResolvedValue(
       memory({
@@ -470,9 +522,7 @@ describe('SessionMemoryCard', () => {
       .poll(() => runtimeApi.getSessionEvent.mock.calls.length)
       .toBe(1);
     expect(runtimeApi.getSessionEvent).toHaveBeenCalledWith('s-1', 'evt-deny');
-    await expect
-      .element(page.getByText(/事件内容来自不可信来源/))
-      .toBeVisible();
+    await expect.element(page.getByText('事件 ID')).toBeVisible();
   });
 
   it('缺少 runtime:judgment_read 时页面不渲染记忆区域也不发起请求', async () => {

@@ -11,7 +11,15 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/UzJu/Axivow/backend/internal/runtime/detection/rules"
 )
+
+// ErrContextOverflow marks a model call rejected because the packet exceeds the
+// provider's real context window. The local character budget is an estimate;
+// the analyzer refits the same packet once with a smaller budget when the
+// provider disagrees.
+var ErrContextOverflow = errors.New("detection_context_overflow")
 
 // ModelResult is the bounded model response used by the analyzer. It carries
 // usage metadata separately from text so cost can be attributed without
@@ -147,6 +155,10 @@ type Analyzer struct {
 	// PriorState carries the previous conclusions.
 	Incremental bool
 	PriorState  *SemanticState
+	// WindowReasons records caller-owned input gaps, such as a truncated
+	// recent-event window. They extend coverage's truncation reasons; they
+	// never fabricate an event.
+	WindowReasons []string
 }
 
 // AnalyzeResult is the validated semantic result plus usage metadata.
@@ -166,17 +178,20 @@ type AnalyzeResult struct {
 }
 
 type analyzerDoc struct {
-	SchemaVersion string           `json:"schema_version"`
-	RequestID     string           `json:"request_id"`
-	PassMode      string           `json:"pass_mode"`
-	Session       analyzerSession  `json:"session"`
-	State         SemanticState    `json:"state"`
-	Facts         []factView       `json:"facts"`
-	Graph         graphView        `json:"graph"`
-	Flows         []FlowSignal     `json:"flow_signals,omitempty"`
-	Baseline      *BaselineProfile `json:"behavior_baseline,omitempty"`
-	Coverage      Coverage         `json:"coverage"`
-	Policy        analyzerPolicy   `json:"policy"`
+	SchemaVersion string          `json:"schema_version"`
+	RequestID     string          `json:"request_id"`
+	PassMode      string          `json:"pass_mode"`
+	Session       analyzerSession `json:"session"`
+	State         SemanticState   `json:"state"`
+	Facts         []factView      `json:"facts"`
+	Graph         graphView       `json:"graph"`
+	Flows         []FlowSignal    `json:"flow_signals,omitempty"`
+	// RuleObservations are deterministic local rule hits. They are untrusted
+	// clues, may quote visible fact text and never constitute a finding.
+	RuleObservations []rules.Observation `json:"rule_observations,omitempty"`
+	Baseline         *BaselineProfile    `json:"behavior_baseline,omitempty"`
+	Coverage         Coverage            `json:"coverage"`
+	Policy           analyzerPolicy      `json:"policy"`
 }
 
 type analyzerSession struct {
@@ -206,7 +221,17 @@ type factView struct {
 	Network    *NetworkFact `json:"network,omitempty"`
 	Memory     *MemoryFact  `json:"memory,omitempty"`
 	Coverage   Coverage     `json:"coverage"`
-	Priority   int          `json:"-"`
+	// Chunk metadata lets the model see that several facts are windows of the
+	// same long event field; each quote must stay inside one of them.
+	ParentEventID string `json:"parent_event_id,omitempty"`
+	ChunkIndex    int    `json:"chunk_index,omitempty"`
+	ChunkCount    int    `json:"chunk_count,omitempty"`
+	FieldPath     string `json:"field_path,omitempty"`
+	Priority      int    `json:"-"`
+	// Current marks the fact extracted from the triggering event. It is
+	// internal only: the model must never see which fact is current as a
+	// trust hint, but packet fitting must never drop or trim it.
+	Current bool `json:"-"`
 }
 
 type graphView struct {
@@ -216,12 +241,31 @@ type graphView struct {
 	Missing   []string `json:"missing,omitempty"`
 }
 
-// Analyze runs one semantic pass. extractionReasons carries the fact
-// extraction gaps (unsupported events, budget caps) so coverage reflects the
-// whole input scope, not only the facts selected for the model.
+// Analyze runs one semantic pass. A long asynchronous deep pass is sliced into
+// bounded windows; the synchronous path and every fast pass stay a single call
+// so inline judgment latency is unchanged.
 func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID string, pass Pass, allFacts []Fact, plan Plan, extractionReasons []string) (AnalyzeResult, error) {
 	if len(allFacts) == 0 {
 		return AnalyzeResult{}, errors.New("no_facts")
+	}
+	windowMax := plan.WindowMaxFactsFor(pass)
+	if plan.WindowEnabled && !a.Sync && pass == PassDeep && windowMax > 0 && len(allFacts) > windowMax {
+		return a.analyzeWindowed(ctx, orgID, sessionID, currentEventID, pass, allFacts, plan, extractionReasons)
+	}
+	return a.analyzeOnce(ctx, orgID, sessionID, currentEventID, pass, allFacts, allFacts, plan, extractionReasons)
+}
+
+// analyzeOnce runs exactly one model call. coverageFacts is the full input
+// scope used for coverage, visibility and baseline; allFacts is what this
+// packet may contain (a window, or the whole pass). extractionReasons carries
+// the fact extraction gaps (unsupported events, budget caps) so coverage
+// reflects the whole input scope, not only the facts selected for the model.
+func (a *Analyzer) analyzeOnce(ctx context.Context, orgID, sessionID, currentEventID string, pass Pass, allFacts []Fact, coverageFacts []Fact, plan Plan, extractionReasons []string) (AnalyzeResult, error) {
+	if len(allFacts) == 0 {
+		return AnalyzeResult{}, errors.New("no_facts")
+	}
+	if len(coverageFacts) == 0 {
+		coverageFacts = allFacts
 	}
 	models := a.Models
 	if models == nil {
@@ -236,17 +280,20 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 	// 选择与打分在原始事实上进行（本地计算）；任何进入模型或派生区的数据
 	// 必须走 projectFactsForModel，它是正文外发的唯一投影点。
 	modelFacts := projectFactsForModel(facts, a.Config)
-	modelAllFacts := projectFactsForModel(allFacts, a.Config)
+	windowModelFacts := projectFactsForModel(allFacts, a.Config)
+	coverageModelFacts := projectFactsForModel(coverageFacts, a.Config)
+	// 规则线索只从投影后的事实计算：未投影正文不能通过 rule_observations 外发。
+	ruleObservations := ruleObservationsForFacts(modelFacts)
 	graph := BuildGraph(sessionID, modelFacts, DefaultMaxGraphNodes, DefaultMaxGraphEdges).SliceFor(currentEventID, DefaultMaxGraphNodes, DefaultMaxGraphEdges)
 	flowOpts := DefaultFlowOptions()
 	flowOpts.EnableSemantic = plan.SemanticTaint
 	flowOpts.EnableCounterfactual = plan.Counterfactual
 	flowOpts.Embedder = a.Embedder
 	flows := ComputeFlowsContext(ctx, modelFacts, flowOpts)
-	state := DeriveStateWithVisibility(sessionID, modelAllFacts, flows, a.Config.AllowPrompt)
+	state := DeriveStateWithVisibility(sessionID, windowModelFacts, flows, a.Config.AllowPrompt)
 	if a.Incremental && a.PriorState != nil {
 		state = a.PriorState.ModelView()
-		state.BuiltFromEvents += len(modelAllFacts)
+		state.BuiltFromEvents += len(windowModelFacts)
 		state.LastAnalyzedEvent = currentEventID
 	} else if a.PriorState != nil {
 		state = carryPriorClaims(state, a.PriorState)
@@ -258,16 +305,16 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 			break
 		}
 	}
-	baseline := ComputeBaseline(modelAllFacts, currentFactID)
+	baseline := ComputeBaseline(coverageModelFacts, currentFactID)
 	// Coverage is computed over the full extracted fact set, then extended with
 	// extraction and selection gaps: a trimmed packet must never look complete.
-	coverage := SessionCoverage(allFacts, extractionReasons, nil)
+	coverage := SessionCoverage(coverageFacts, extractionReasons, a.WindowReasons)
 	if selectionDropped > 0 {
 		coverage.TruncationReasons = appendUniqueString(coverage.TruncationReasons, "fact_selection_dropped")
 		sort.Strings(coverage.TruncationReasons)
 		coverage.State = CoveragePartial
 	}
-	coverage = applyVisibilityCoverageWithIntent(coverage, a.Config, facts, stateHasVisibleGoal(a.PriorState))
+	coverage = applyVisibilityCoverageWithIntent(coverage, a.Config, coverageFacts, stateHasVisibleGoal(a.PriorState))
 	doc := analyzerDoc{
 		SchemaVersion: ContextVersion,
 		RequestID:     currentEventID,
@@ -275,11 +322,12 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 		Session: analyzerSession{
 			ID: sessionID, CurrentEvent: currentEventID, Pass: string(pass),
 		},
-		State:    state,
-		Facts:    factViews(modelFacts, a.Config, currentEventID),
-		Graph:    graphView{Nodes: graph.Nodes, Edges: graph.SortedEdges(), Truncated: graph.Truncated, Missing: graph.Missing},
-		Flows:    flows,
-		Coverage: coverage,
+		State:            state,
+		Facts:            factViews(modelFacts, a.Config, currentEventID),
+		Graph:            graphView{Nodes: graph.Nodes, Edges: graph.SortedEdges(), Truncated: graph.Truncated, Missing: graph.Missing},
+		Flows:            flows,
+		RuleObservations: ruleObservations,
+		Coverage:         coverage,
 		Policy: analyzerPolicy{
 			IntegrityOrder:  []string{string(IntegritySystem), string(IntegrityUserInput), string(IntegrityToolTrusted), string(IntegrityToolUntrusted), string(IntegrityToolDesc)},
 			EvidenceRule:    "quote exact text from facts[].text; cite event_id; state and coverage are not evidence",
@@ -297,14 +345,21 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 	if err != nil {
 		return AnalyzeResult{}, err
 	}
-	if a.Config.MaxInputTokens > 0 {
-		raw, err = fitPacket(&doc, a.Config.MaxInputTokens*2)
-		if err != nil {
-			return AnalyzeResult{}, err
-		}
+	packetBudget := a.Config.MaxInputTokens * 2
+	if packetBudget > 0 {
+		fitted, fitErr := fitPacket(&doc, packetBudget)
 		// fitPacket records every budget trim on doc.Coverage; the returned
-		// coverage must be the packet the model actually saw.
+		// coverage must be the packet the model actually saw. A failed fit still
+		// returns that coverage so the engine can persist the coverage gap
+		// instead of reporting an empty pass.
 		coverage = doc.Coverage
+		if fitErr != nil {
+			sum := sha256.Sum256(raw)
+			return AnalyzeResult{
+				Coverage: coverage, ContextJSON: raw, ContextHash: hex.EncodeToString(sum[:]),
+			}, fitErr
+		}
+		raw = fitted
 	}
 	prompt := analyzerSystemPrompt()
 	if a.Sync {
@@ -326,6 +381,18 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 				// The synchronous path has a hard wall-clock budget: a retry
 				// cannot complete in it and only doubles the wait.
 				return AnalyzeResult{}, fmt.Errorf("model_generate: %w", err)
+			}
+			// The local character budget is an estimate. When the provider's real
+			// window is smaller, refit the same packet once at half the budget
+			// instead of failing every long-session judgment with the oversized
+			// packet.
+			if attempt == 0 && packetBudget > 0 && errors.Is(err, ErrContextOverflow) {
+				if refit, fitErr := fitPacket(&doc, packetBudget/2); fitErr == nil {
+					packetBudget /= 2
+					coverage = doc.Coverage
+					raw = refit
+					continue
+				}
 			}
 			if attempt == 0 && (strings.Contains(err.Error(), "invalid output") ||
 				strings.Contains(err.Error(), "invalid_model_output") ||
@@ -363,8 +430,8 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 		state = ApplyStateUpdateWithVisibility(state, update, modelFacts, a.Config.AllowPrompt)
 	}
 	if a.Incremental && a.PriorState != nil {
-		ids := make([]string, 0, len(modelAllFacts))
-		for _, fact := range modelAllFacts {
+		ids := make([]string, 0, len(windowModelFacts))
+		for _, fact := range windowModelFacts {
 			ids = append(ids, fact.ID)
 		}
 		state.Version = shortHash(a.PriorState.Version + "," + strings.Join(ids, ","))

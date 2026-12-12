@@ -33,10 +33,10 @@ type Store interface {
 	CreateExecution(context.Context, protocol.Execution) (string, error)
 	FinishExecution(context.Context, string, string, int, string, string, bool, time.Time) error
 	GetExecution(context.Context, string, string, string) (protocol.Execution, error)
-	ListExecutions(context.Context, string, string, int) ([]protocol.Execution, error)
-	ListLifecycleEvents(context.Context, string, string, int) ([]protocol.LifecycleEvent, error)
+	ListExecutions(context.Context, string, string, protocol.PageCursor, int) ([]protocol.Execution, error)
+	ListLifecycleEvents(context.Context, string, string, protocol.PageCursor, int) ([]protocol.LifecycleEvent, error)
 	AddNetworkEvent(context.Context, protocol.NetworkEvent) error
-	ListNetworkEvents(context.Context, string, string, int) ([]protocol.NetworkEvent, error)
+	ListNetworkEvents(context.Context, string, string, protocol.PageCursor, int) ([]protocol.NetworkEvent, error)
 	CountPersistent(context.Context, string) (int, error)
 	CountPersistentWorkspaceMB(context.Context, string) (int64, error)
 	ListActiveSandboxesOnWorker(context.Context, string) ([]protocol.Sandbox, error)

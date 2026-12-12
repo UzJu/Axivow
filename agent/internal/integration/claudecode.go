@@ -100,22 +100,34 @@ func (*ClaudeCode) Present(home string) bool {
 
 // NeedsInstall is the read-only repair check used by the all-users pass. It
 // verifies every registered Hook command and the Mods status file; any missing
-// or stale entry falls back to a full, idempotent Install.
+// or stale entry falls back to a full, idempotent Install. A failed Mods
+// install, an unreadable/corrupt status file, or a status recorded for a
+// different client version must retry instead of being treated as installed.
 func (*ClaudeCode) NeedsInstall(opts InstallOptions) bool {
 	settingsPath := opts.SettingsPath
 	if settingsPath == "" {
 		settingsPath = claudecode.SettingsPath(opts.Home)
 	}
-	if claudecode.HooksNeedInstall(settingsPath, opts.ExePath, opts.AxivowConfigPath) {
+	install := claudecode.InstallationSurface(opts.Home)
+	if claudecode.HooksNeedInstall(settingsPath, opts.ExePath, opts.AxivowConfigPath, install.Version) {
 		return true
 	}
 	if opts.ProductStatePath == "" {
 		return false
 	}
-	if _, err := os.Stat(claudecode.ModsStatusPath(opts.ProductStatePath)); err != nil {
+	status, err := claudecode.LoadModsStatus(claudecode.ModsStatusPath(opts.ProductStatePath))
+	if err != nil {
+		// 状态文件缺失或损坏：无法确认 Mods 已正确安装，必须重试。
 		return true
 	}
-	return false
+	switch status.State {
+	case claudecode.ModsStateFailed:
+		return true
+	case claudecode.ModsStateInstalled, claudecode.ModsStateUnsupported:
+		return status.ProductVersion != install.Version
+	default:
+		return false
+	}
 }
 
 // Install installs Settings Hooks first, then attempts the Mods plugin. A Mods
@@ -127,7 +139,8 @@ func (*ClaudeCode) Install(opts InstallOptions) error {
 	if settingsPath == "" {
 		settingsPath = claudecode.SettingsPath(opts.Home)
 	}
-	if err := claudecode.Install(settingsPath, opts.ExePath, opts.AxivowConfigPath); err != nil {
+	install := claudecode.InstallationSurface(opts.Home)
+	if err := claudecode.Install(settingsPath, opts.ExePath, opts.AxivowConfigPath, install.Version); err != nil {
 		return err
 	}
 	if opts.ProductStatePath == "" {
@@ -135,7 +148,6 @@ func (*ClaudeCode) Install(opts InstallOptions) error {
 	}
 
 	statusPath := claudecode.ModsStatusPath(opts.ProductStatePath)
-	install := claudecode.InstallationSurface(opts.Home)
 	version, versionReason, surface := install.Version, install.VersionReason, install.Surface
 	support := claudecode.ModsSupport(version, surface)
 	status := claudecode.ModsInstallStatus{

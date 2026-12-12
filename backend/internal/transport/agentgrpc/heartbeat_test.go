@@ -53,3 +53,15 @@ func TestHeartbeatPersistsReportedPolicyVersionAndSpoolDepth(t *testing.T) {
 		t.Fatalf("policy_version/spool_depth = (%q, %d), want (v7, 42)", inv.got.PolicyVersion, inv.got.SpoolDepth)
 	}
 }
+
+func TestHeartbeatAppliesNormalizedHostname(t *testing.T) {
+	inv := &fakeHeartbeatStore{}
+	srv := NewServer(nil, inv, nil, nil, nil, nil)
+	hb := &agentv1.AgentHeartbeat{Hostname: "  mac\x00-1  ", Status: "ok"}
+	if err := srv.handleHeartbeat(context.Background(), endpointInst(), &agentv1.AgentHello{AgentVersion: "0.6.0"}, hb); err != nil {
+		t.Fatalf("handleHeartbeat: %v", err)
+	}
+	if inv.got.Hostname != "mac-1" {
+		t.Fatalf("hostname = %q", inv.got.Hostname)
+	}
+}
