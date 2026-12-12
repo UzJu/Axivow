@@ -6,7 +6,7 @@ import (
 )
 
 // 升级计划（rollout）领域对象。状态集合与
-// docs/superpowers/specs/2026-11-22-agent-update-rollout-design.md 第 5、8 节
+// 内部设计文档第 5、8 节
 // 一致；传输层不得另起别名或做语义不同的映射。
 var (
 	// ErrRolloutConflict 表示目标端点已属于另一个非终态 target。
