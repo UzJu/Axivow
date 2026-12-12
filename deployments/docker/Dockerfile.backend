@@ -17,6 +17,7 @@ RUN go mod download
 COPY agent/ ./agent/
 COPY backend/ ./backend/
 COPY api/ ./api/
+COPY internal/ ./internal/
 # Backend/Worker use tree-sitter (CGO); the gateway is pure Go and stays static.
 RUN CGO_ENABLED=1 go build -trimpath -o /out/axivow-backend ./backend/cmd/axivow-backend \
  && CGO_ENABLED=1 go build -trimpath -o /out/axivow-worker ./backend/cmd/axivow-worker \
