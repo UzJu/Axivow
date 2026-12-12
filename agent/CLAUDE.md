@@ -1,6 +1,6 @@
 # Endpoint Agent 开发约定
 
-本目录只实现安装在用户端点的 Agent/Probe。产品边界和通用规范继承根目录 `CLAUDE.md`；整体协议和依赖选型见 `docs/architecture/backend-stack.md`。
+本目录只实现安装在用户端点的 Agent/Probe。产品边界和通用规范继承根目录 `CLAUDE.md`；当前约定以本文档和代码为准。
 
 ## 配置与协作约束
 
@@ -57,7 +57,7 @@
 - OS 专属代码位于 `internal/platform/{darwin,windows,linux}/`，通过平台构建约束隔离；通用逻辑不得依赖系统专属包。
 - Agent 只依赖 `api/` 共享协议和 Agent 内部包；绝不导入 `backend/internal/`。
 - 不在 Agent 中实现平台身份/审批的最终权威逻辑；平台策略由 Backend 管理，Agent 执行已确认版本。
-- 安装、升级、卸载和服务管理必须可观察、幂等；Agent 支持单命令引导安装、平台远程下发升级、失败回滚和完整本机卸载。卸载移除 Agent 自有服务、程序、凭证、缓存/队列/日志和各 adapter 安装的接入组件，只保留用户及平台明确要求保留的数据，且不得删除无关用户配置。Claude Code 的分发和 Mods 细节见 [`docs/architecture/agent-distribution-and-hooks.md`](../docs/architecture/agent-distribution-and-hooks.md)。
+- 安装、升级、卸载和服务管理必须可观察、幂等；Agent 支持单命令引导安装、平台远程下发升级、失败回滚和完整本机卸载。卸载移除 Agent 自有服务、程序、凭证、缓存/队列/日志和各 adapter 安装的接入组件，只保留用户及平台明确要求保留的数据，且不得删除无关用户配置。
 
 ## 验证要求
 
