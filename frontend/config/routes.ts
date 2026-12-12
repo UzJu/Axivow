@@ -1,6 +1,6 @@
 /**
- * Axivow 控制台信息架构，对应 docs/design/interaction-and-data-contracts.md
- * NAV-01a 的全局菜单。access 仅控制菜单可见性；授权始终由 Backend 校验。
+ * Axivow 控制台信息架构，对应 NAV-01a 的全局菜单。
+ * access 仅控制菜单可见性；授权始终由 Backend 校验。
  *
  * 结构：安全概览 / AI BOM / 运行时安全 / 安全检测 / 安全防护 / AI Gateway / 系统管理。
  * 安全评估与策略中心不再作为一级菜单：检测任务与报告归入“安全检测”，
