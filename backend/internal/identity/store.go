@@ -72,7 +72,9 @@ type Store interface {
 	GetOrganization(ctx context.Context) (Organization, error)
 
 	// Roles
-	ListRoles(ctx context.Context, orgID string) ([]Role, error)
+	// ListRolesPage returns one offset-paged slice of roles plus the
+	// organization-wide role count.
+	ListRolesPage(ctx context.Context, orgID string, page, pageSize int) ([]Role, int, error)
 	GetRole(ctx context.Context, orgID, roleID string) (Role, error)
 	RoleExists(ctx context.Context, orgID, name string) (bool, error)
 	PermissionsForRole(ctx context.Context, orgID, name string) ([]string, error)

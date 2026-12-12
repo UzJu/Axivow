@@ -93,7 +93,7 @@ func countManaged(t *testing.T, hooks map[string][]map[string]any, event string)
 		for _, h := range handlers {
 			m, _ := h.(map[string]any)
 			cmd, _ := m["command"].(string)
-			if strings.Contains(cmd, ManagedHookMarker) {
+			if isAxivowHookCommand(cmd) {
 				n++
 			}
 		}
@@ -108,7 +108,7 @@ func managedCommand(t *testing.T, hooks map[string][]map[string]any, event strin
 		for _, h := range handlers {
 			m, _ := h.(map[string]any)
 			cmd, _ := m["command"].(string)
-			if strings.Contains(cmd, ManagedHookMarker) {
+			if isAxivowHookCommand(cmd) {
 				return cmd
 			}
 		}
@@ -123,7 +123,7 @@ func managedCommand(t *testing.T, hooks map[string][]map[string]any, event strin
 func TestInstallToolEventsMatchAllTools(t *testing.T) {
 	dir := t.TempDir()
 	settings := filepath.Join(dir, "settings.json")
-	if err := Install(settings, exePath, "/etc/axivow/agent.yaml"); err != nil {
+	if err := Install(settings, exePath, "/etc/axivow/agent.yaml", "2.1.0"); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
 	hooks := readHooks(t, settings)
@@ -134,7 +134,7 @@ func TestInstallToolEventsMatchAllTools(t *testing.T) {
 			for _, h := range handlers {
 				handler, _ := h.(map[string]any)
 				cmd, _ := handler["command"].(string)
-				if !strings.Contains(cmd, ManagedHookMarker) {
+				if !isAxivowHookCommand(cmd) {
 					continue
 				}
 				found = true
@@ -159,7 +159,7 @@ func TestInstallUninstallPreservesOtherSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := Install(settings, exePath, "/etc/axivow/agent.yaml"); err != nil {
+	if err := Install(settings, exePath, "/etc/axivow/agent.yaml", "2.1.0"); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
 	hooks := readHooks(t, settings)
@@ -178,7 +178,7 @@ func TestInstallUninstallPreservesOtherSettings(t *testing.T) {
 	}
 
 	// 幂等：再次安装不产生重复。
-	if err := Install(settings, exePath, "/etc/axivow/agent.yaml"); err != nil {
+	if err := Install(settings, exePath, "/etc/axivow/agent.yaml", "2.1.0"); err != nil {
 		t.Fatalf("重复 Install: %v", err)
 	}
 	if n := countManaged(t, readHooks(t, settings), "PreToolUse"); n != 1 {
@@ -186,7 +186,7 @@ func TestInstallUninstallPreservesOtherSettings(t *testing.T) {
 	}
 
 	// 升级场景：可执行文件与配置路径都变化，应原地更新而不是新增。
-	if err := Install(settings, "/opt/axivow/versions/0.2.0/axivow-agent", "/etc/axivow/agent-v2.yaml"); err != nil {
+	if err := Install(settings, "/opt/axivow/versions/0.2.0/axivow-agent", "/etc/axivow/agent-v2.yaml", "2.1.0"); err != nil {
 		t.Fatalf("升级后 Install: %v", err)
 	}
 	hooks = readHooks(t, settings)
@@ -235,7 +235,7 @@ func TestInstallRejectsDisabledHooks(t *testing.T) {
 	if err := os.WriteFile(settings, []byte(`{"disableAllHooks":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := Install(settings, exePath, "/etc/axivow/agent.yaml")
+	err := Install(settings, exePath, "/etc/axivow/agent.yaml", "2.1.0")
 	var disabled *HooksDisabledError
 	if !errors.As(err, &disabled) {
 		t.Fatalf("disableAllHooks 时应返回 HooksDisabledError，实际 %v", err)
@@ -252,7 +252,7 @@ func TestInstallDeduplicatesLegacyHooks(t *testing.T) {
 	if err := os.WriteFile(settings, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Install(settings, exePath, "/etc/axivow/agent.yaml"); err != nil {
+	if err := Install(settings, exePath, "/etc/axivow/agent.yaml", "2.1.0"); err != nil {
 		t.Fatal(err)
 	}
 	if n := countManaged(t, readHooks(t, settings), "PreToolUse"); n != 1 {
@@ -266,7 +266,7 @@ func TestInstallRejectsAllowManagedHooksOnly(t *testing.T) {
 	if err := os.WriteFile(settings, []byte(`{"allowManagedHooksOnly":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := Install(settings, exePath, "/etc/axivow/agent.yaml")
+	err := Install(settings, exePath, "/etc/axivow/agent.yaml", "2.1.0")
 	var disabled *HooksDisabledError
 	if !errors.As(err, &disabled) {
 		t.Fatalf("allowManagedHooksOnly 时应返回 HooksDisabledError，实际 %v", err)
@@ -276,7 +276,7 @@ func TestInstallRejectsAllowManagedHooksOnly(t *testing.T) {
 func TestInstallRegistersFileChangedLiteralMatcher(t *testing.T) {
 	dir := t.TempDir()
 	settings := filepath.Join(dir, "settings.json")
-	if err := Install(settings, exePath, "/etc/axivow/agent.yaml"); err != nil {
+	if err := Install(settings, exePath, "/etc/axivow/agent.yaml", "2.1.0"); err != nil {
 		t.Fatal(err)
 	}
 	groups := readHooks(t, settings)["FileChanged"]
@@ -300,7 +300,7 @@ func TestInstallRepairsFileChangedWithoutMatcher(t *testing.T) {
 	if err := os.WriteFile(settings, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Install(settings, exePath, "/etc/axivow/agent.yaml"); err != nil {
+	if err := Install(settings, exePath, "/etc/axivow/agent.yaml", "2.1.0"); err != nil {
 		t.Fatal(err)
 	}
 	groups := readHooks(t, settings)["FileChanged"]
@@ -341,7 +341,7 @@ func TestInstallTargetsClaudeConfigDir(t *testing.T) {
 	configDir := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
 	settings := SettingsPath("")
-	if err := Install(settings, exePath, "/etc/axivow/agent.yaml"); err != nil {
+	if err := Install(settings, exePath, "/etc/axivow/agent.yaml", "2.1.0"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(configDir, "settings.json")); err != nil {
@@ -357,13 +357,13 @@ func TestHooksNeedInstallDetectsMissingAndStaleEntries(t *testing.T) {
 	settings := filepath.Join(dir, "settings.json")
 	configPath := filepath.Join(dir, ".axivow", "agent.yaml")
 
-	if !HooksNeedInstall(settings, exePath, configPath) {
+	if !HooksNeedInstall(settings, exePath, configPath, "2.1.0") {
 		t.Fatalf("缺少 settings.json 时应判定需要安装")
 	}
-	if err := manageHooks(settings, exePath, configPath, true); err != nil {
+	if err := manageHooks(settings, exePath, configPath, "2.1.0", true); err != nil {
 		t.Fatalf("manageHooks install: %v", err)
 	}
-	if HooksNeedInstall(settings, exePath, configPath) {
+	if HooksNeedInstall(settings, exePath, configPath, "2.1.0") {
 		t.Fatalf("完整安装后不应判定需要重装")
 	}
 
@@ -385,15 +385,15 @@ func TestHooksNeedInstallDetectsMissingAndStaleEntries(t *testing.T) {
 	if err := os.WriteFile(settings, trimmed, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !HooksNeedInstall(settings, exePath, configPath) {
+	if !HooksNeedInstall(settings, exePath, configPath, "2.1.0") {
 		t.Fatalf("删除 PreToolUse 后应判定需要重装")
 	}
 
 	// 配置路径漂移（升级/迁移）同样触发重装。
-	if err := manageHooks(settings, exePath, configPath, true); err != nil {
+	if err := manageHooks(settings, exePath, configPath, "2.1.0", true); err != nil {
 		t.Fatal(err)
 	}
-	if !HooksNeedInstall(settings, exePath, configPath+".old") {
+	if !HooksNeedInstall(settings, exePath, configPath+".old", "2.1.0") {
 		t.Fatalf("Hook 指向旧配置路径时应判定需要重装")
 	}
 
@@ -401,7 +401,7 @@ func TestHooksNeedInstallDetectsMissingAndStaleEntries(t *testing.T) {
 	if err := os.WriteFile(settings, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !HooksNeedInstall(settings, exePath, configPath) {
+	if !HooksNeedInstall(settings, exePath, configPath, "2.1.0") {
 		t.Fatalf("损坏的 settings.json 应判定需要重装")
 	}
 }

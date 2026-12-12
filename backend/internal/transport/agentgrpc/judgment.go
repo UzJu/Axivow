@@ -150,6 +150,7 @@ func (s *Server) JudgeRuntimeEvent(ctx context.Context, req *agentv1.JudgeRuntim
 	}
 	// Persist after the model deadline with a short detached budget: a model
 	// that returns near its deadline must not lose the judgment row.
+	judgment.ApplyFailureClosed(&result, runner.Config)
 	saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(judgeCtx), 5*time.Second)
 	saved, saveErr := runner.Store.SaveDirect(saveCtx, result)
 	saveCancel()

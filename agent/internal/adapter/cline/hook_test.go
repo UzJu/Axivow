@@ -398,10 +398,13 @@ func TestHookNormalizeMissingOptionalFields(t *testing.T) {
 	}
 }
 
-// TestHookDecisionTable 逐行覆盖契约 §5.2：只有三个同步事件的 deny 输出 cancel。
+// TestHookDecisionTable 逐行覆盖契约 §5.2：扩展的三个同步事件与 CLI 的
+// tool_call 在 deny 时输出 cancel。
 func TestHookDecisionTable(t *testing.T) {
 	synchronous := map[string]bool{
 		"PreToolUse": true, "UserPromptSubmit": true, "TaskStart": true,
+		// CLI 文件式 hook：真实 3.0.76 的 tool_call cancel:true 会阻止工具执行。
+		"tool_call": true,
 	}
 	decisions := []runtime.Decision{
 		{},
@@ -451,6 +454,28 @@ func TestHookDecisionDenyFallback(t *testing.T) {
 		}
 		if out["cancel"] != true {
 			t.Fatalf("%s deny 缺少 cancel:true: %v", file, out)
+		}
+	}
+}
+
+// TestHookDecisionCLISurface 断言 CLI 真实载荷（clineVersion 为空）的
+// tool_call 输出 cancel:true（3.0.76 实测会阻止工具执行），而
+// prompt_submit/agent_start 的输出被同版本忽略，必须保持为空。
+func TestHookDecisionCLISurface(t *testing.T) {
+	decoded := decodeDecision(t, writeDecisionJSON(t, HookEvent{HookName: "tool_call"},
+		runtime.Decision{Action: runtime.ActionDeny, Reason: "rule"}))
+	if decoded["cancel"] != true {
+		t.Fatalf("CLI tool_call deny 缺少 cancel:true: %v", decoded)
+	}
+	if !decisionSupported(HookEvent{HookName: "tool_call"}) {
+		t.Fatal("CLI tool_call 应是已验证的同步控制点")
+	}
+	for _, name := range []string{"prompt_submit", "agent_start"} {
+		if out := writeDecisionJSON(t, HookEvent{HookName: name}, runtime.Decision{Action: runtime.ActionDeny, Reason: "rule"}); len(out) != 0 {
+			t.Fatalf("CLI 事件 %q 的决策输出会被忽略，deny 必须输出空，实际: %s", name, out)
+		}
+		if decisionSupported(HookEvent{HookName: name}) {
+			t.Fatalf("CLI 事件 %q 未验证阻断，不得声明同步能力", name)
 		}
 	}
 }

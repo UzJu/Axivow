@@ -63,6 +63,12 @@ func recordHookEvent(spoolPath string, e HookEvent, sessionID string, policy run
 	}
 	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
 	coverage = appendTruncationCoverage(coverage, fields)
+	if e.Truncated {
+		coverage = append(coverage, runtime.FieldCoverage{
+			Path: "native_payload", State: coverageTruncated,
+			Reason: "插件紧凑信封移除了载荷字段，本次分析没有完整输入",
+		})
+	}
 
 	observed := runtime.EventRecord{
 		EventID:             newEventID(),

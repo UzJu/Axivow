@@ -2,19 +2,15 @@ package postgres
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 )
 
@@ -47,8 +43,10 @@ FROM runtime_judgments`
 // that receive a continuous session judgment. Lifecycle, notification,
 // compaction and policy-decision events are deliberately excluded: they add
 // context but not a new action to adjudicate.
-// deepJudgmentEvents trigger a deep pass at session end. Stop/SessionEnd carry
-// no new action but are the right point to analyze the full chain.
+// deepJudgmentEvents trigger a deep full-chain pass at session end.
+// SessionEnd carries no new action but is the right point to analyze the whole
+// conversation once. Per-turn Stop is deliberately not a trigger: it fires on
+// every turn and would multiply deep model calls.
 var deepJudgmentEvents = map[string]bool{
 	"SessionEnd": true, "session_end": true,
 }
@@ -74,157 +72,55 @@ var continuousJudgmentEvents = map[string]bool{
 	"afterMCPExecution": true, "afterFileEdit": true, "afterTabFileEdit": true,
 }
 
-// prePhaseDelay 是 tool/call 降级入口的延迟：给迟到的 tools/pre-execute 一个
-// 关联机会，避免同一调用被判两次。
-const prePhaseDelay = 2 * time.Second
-
-// prePhaseEvent reports whether an event is a pre-execution entry for the same
-// tool invocation. tools/pre-execute is the primary entry; tool/call observes
-// the same call and only acts as a degraded trigger.
-func prePhaseEvent(name string) (primary bool, ok bool) {
-	switch name {
-	case "tools/pre-execute":
-		return true, true
-	case "tool/call":
-		return false, true
-	}
-	return false, false
-}
-
-// actionKeyFor computes the stage key shared by the pre-execute and tool/call
-// entries of one invocation. It binds organization (index column), installation,
-// product instance, session, native run id and native call id. When any of those
-// is missing the key is empty: no text- or time-based merging is attempted and
-// the caller falls back to event-id idempotency.
-func actionKeyFor(e runtime.Event, runtimeSessionID string) (string, bool) {
-	callID := strings.TrimSpace(e.NativeToolID)
-	if callID == "" {
-		callID = firstNormalizedString(e.NormalizedJSON, "tool_call_id", "tool_use_id", "call_id")
-	}
-	parts := []string{
-		strings.TrimSpace(e.InstallationID),
-		strings.TrimSpace(e.AgentProduct),
-		strings.TrimSpace(e.AgentInstanceID),
-		strings.TrimSpace(runtimeSessionID),
-		strings.TrimSpace(e.SessionRunID),
-		callID,
-	}
-	for _, part := range parts {
-		if part == "" {
-			return "", false
-		}
-	}
-	sum := sha256.Sum256([]byte(strings.Join(parts, "\x1f")))
-	return "dsh-pre:" + hex.EncodeToString(sum[:16]), true
-}
-
-// enqueueContinuousJudgmentJob queues a shadow judgment for one ordinary
-// session event. It carries no alert id, only the internal session id, so the
-// result feeds the session risk view without creating or changing alerts.
-//
-// DeepSeek Harness pre-execution entries share one stage key per invocation:
-// tools/pre-execute enqueues immediately, tool/call enqueues two seconds later,
-// and whichever arrives second only advances the existing job (never a second
-// job). The original event stays the job anchor and its facts are authoritative;
-// a later pre-execute cannot pretend the synchronous check already ran. The
-// result stage (tool/result) keeps event-id idempotency.
-func enqueueContinuousJudgmentJob(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string) error {
-	if runtimeSessionID == "" || e.NativeEventName == decisionEventName || !continuousJudgmentEvents[e.NativeEventName] {
-		return nil
-	}
-	if primary, prePhase := prePhaseEvent(e.NativeEventName); prePhase && strings.EqualFold(e.AgentProduct, "deepseek-harness") {
-		actionKey, ok := actionKeyFor(e, runtimeSessionID)
-		if !ok {
-			// 身份不足：不按文本或时间相近合并，也不承诺该情况下无重复调用。
-			if !primary {
-				slog.Warn("judgment job missing call identity; falling back to event id idempotency",
-					"organization", orgID, "event", e.EventID, "product", e.AgentProduct)
-			}
-		} else {
-			delay := 0 * time.Second
-			if !primary {
-				delay = prePhaseDelay
-			}
-			_, err := tx.Exec(ctx, `
-INSERT INTO runtime_judgment_jobs
-  (organization_id, alert_id, event_id, session_id, trigger_kind, policy_version, shadow, action_key, available_at)
-VALUES ($1, NULL, $2, $3, $4, '', true, $5, now() + make_interval(secs => $6))
-ON CONFLICT (organization_id, action_key) WHERE action_key IS NOT NULL
-DO UPDATE SET available_at = LEAST(runtime_judgment_jobs.available_at, EXCLUDED.available_at),
-              updated_at = now()`,
-				orgID, e.EventID, runtimeSessionID, string(judgment.TriggerSessionEvent), actionKey, delay.Seconds())
-			return err
-		}
-	}
-	_, err := tx.Exec(ctx, `
-INSERT INTO runtime_judgment_jobs
-  (organization_id, alert_id, event_id, session_id, trigger_kind, policy_version, shadow)
-VALUES ($1, NULL, $2, $3, $4, '', true)
-ON CONFLICT DO NOTHING`,
-		orgID, e.EventID, runtimeSessionID, string(judgment.TriggerSessionEvent))
-	return err
-}
-
-// firstNormalizedString reads one identifier from the ingested normalized
-// fields. It is used only for identity (never for content) and never causes a
-// merge when absent.
-func firstNormalizedString(raw []byte, keys ...string) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var fields map[string]any
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return ""
-	}
-	for _, key := range keys {
-		if text, ok := fields[key].(string); ok && strings.TrimSpace(text) != "" {
-			return text
-		}
-	}
-	return ""
-}
-
-// judgmentAsyncEnabled reads the organization switch inside the ingest
-// transaction. Missing settings mean async adjudication is off.
-func judgmentAsyncEnabled(ctx context.Context, tx pgx.Tx, orgID string) (bool, error) {
-	var enabled bool
-	err := tx.QueryRow(ctx, `
-SELECT async_enabled FROM runtime_judgment_settings WHERE organization_id = $1`, orgID).Scan(&enabled)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return enabled, err
-}
-
-func (s *Store) Enqueue(ctx context.Context, orgID, alertID, eventID, sessionID string, kind judgment.TriggerKind, policyVersion string, shadow bool) error {
-	_, err := s.pool.Exec(ctx, `
-INSERT INTO runtime_judgment_jobs
-  (organization_id, alert_id, event_id, session_id, trigger_kind, policy_version, shadow)
-VALUES ($1, NULLIF($2, '')::uuid, $3, NULLIF($4, ''), $5, $6, $7)
-ON CONFLICT DO NOTHING`, orgID, alertID, eventID, sessionID, string(kind), policyVersion, shadow)
-	return err
-}
-
-// SessionJudgmentTokens reports tokens already spent on one session. It is the
-// input to the per-session semantic detection budget.
-func (s *Store) SessionJudgmentTokens(ctx context.Context, orgID, sessionID string) (int, error) {
+// SessionJudgmentTokensSince reports tokens already spent on one session
+// inside the rolling budget window.
+func (s *Store) SessionJudgmentTokensSince(ctx context.Context, orgID, sessionID string, since time.Time) (int, error) {
 	var total int
 	err := s.pool.QueryRow(ctx, `
 SELECT COALESCE(SUM(input_tokens + output_tokens), 0)::int
 FROM runtime_judgments
-WHERE organization_id = $1 AND session_id::text = $2`, orgID, sessionID).Scan(&total)
+WHERE organization_id = $1 AND session_id::text = $2 AND created_at >= $3`,
+		orgID, sessionID, since).Scan(&total)
 	return total, err
+}
+
+// JudgmentStatusSummary aggregates recent judgments for one organization. Only
+// budget-related skips count as budget_paused; gate/sampling skips stay in
+// skipped_other so the console never overstates budget protection.
+func (s *Store) JudgmentStatusSummary(ctx context.Context, orgID string, since time.Time) (judgment.StatusSummary, error) {
+	var summary judgment.StatusSummary
+	err := s.pool.QueryRow(ctx, `
+SELECT COUNT(*),
+       COUNT(*) FILTER (WHERE status = 'succeeded'),
+       COUNT(*) FILTER (WHERE status = 'failed'),
+       COUNT(*) FILTER (WHERE status = 'undetermined'),
+       COUNT(*) FILTER (WHERE status = 'skipped_budget'
+                         AND error_code IN ('session_token_budget','budget_exceeded')),
+       COUNT(*) FILTER (WHERE status = 'skipped_budget'
+                         AND error_code NOT IN ('session_token_budget','budget_exceeded')),
+       MAX(created_at)
+FROM runtime_judgments
+WHERE organization_id = $1 AND created_at >= $2`, orgID, since).
+		Scan(&summary.Total, &summary.Succeeded, &summary.Failed, &summary.Undetermined,
+			&summary.BudgetPaused, &summary.SkippedOther, &summary.LatestAt)
+	return summary, err
 }
 
 func (s *Store) ClaimJob(ctx context.Context) (judgment.Job, error) {
 	var job judgment.Job
 	err := s.pool.QueryRow(ctx, `
-UPDATE runtime_judgment_jobs
+UPDATE runtime_judgment_jobs AS j
 SET status = 'running', attempt = attempt + 1, updated_at = now()
-WHERE id = (
-  SELECT id FROM runtime_judgment_jobs
-  WHERE status = 'pending' AND available_at <= now()
-  ORDER BY created_at ASC
+WHERE j.id = (
+  SELECT j2.id FROM runtime_judgment_jobs j2
+  WHERE j2.status = 'pending' AND j2.available_at <= now()
+    AND (j2.session_id IS NULL OR NOT EXISTS (
+      SELECT 1 FROM runtime_judgment_jobs r
+      WHERE r.organization_id = j2.organization_id
+        AND r.session_id = j2.session_id
+        AND r.status = 'running'
+        AND r.updated_at > now() - interval '10 minutes'))
+  ORDER BY j2.created_at ASC
   FOR UPDATE SKIP LOCKED
   LIMIT 1
 )
@@ -299,6 +195,18 @@ LIMIT 1`, j.OrganizationID, j.EventID, j.RuleID, j.ModelProfile, j.PromptVersion
 		}
 		id = existing.ID
 		err = nil
+		// The judgment identity already exists (for example a second trigger
+		// kind judged the same event). Derived projections must follow the
+		// persisted conclusion, not this run's possibly different one: an
+		// existing alert id also means the detection row was already
+		// aggregated, so upsertAIAlert must not increment it again.
+		j.Verdict = existing.Verdict
+		j.RiskScore = existing.RiskScore
+		j.Status = existing.Status
+		j.Shadow = existing.Shadow
+		j.Categories = existing.Categories
+		j.Evidence = existing.Evidence
+		j.AlertID = existing.AlertID
 	}
 	if err != nil {
 		return err
@@ -450,188 +358,15 @@ WHERE id = $1 AND attempt = $2 AND status = 'running'`, job.ID, job.Attempt)
 	return err
 }
 
-func (s *Store) ListByAlert(ctx context.Context, orgID, alertID string, limit int) ([]judgment.Judgment, error) {
-	if limit <= 0 || limit > 100 {
-		limit = 20
-	}
-	rows, err := s.pool.Query(ctx, judgmentSelect+`
-WHERE organization_id = $1 AND alert_id = $2
-ORDER BY created_at DESC
-LIMIT $3`, orgID, alertID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]judgment.Judgment, 0)
-	for rows.Next() {
-		item, err := scanJudgment(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
-}
-
-// ListBySession returns the newest judgments for one internal agent session
-// (created_at DESC) plus a session-level summary. Count and max risk cover the
-// whole session, not just the returned page; max risk mirrors the session list
-// query by counting only malicious/suspicious verdicts.
-func (s *Store) ListBySession(ctx context.Context, orgID, sessionID string, limit int) ([]judgment.Judgment, judgment.SessionJudgmentSummary, error) {
-	if limit <= 0 || limit > 100 {
-		limit = 100
-	}
-	var summary judgment.SessionJudgmentSummary
-	if err := s.pool.QueryRow(ctx, `
-SELECT COUNT(*),
-       COALESCE(MAX(risk_score) FILTER (WHERE verdict IN ('malicious','suspicious')), 0)
-FROM runtime_judgments
-WHERE organization_id = $1 AND session_id = $2`, orgID, sessionID).Scan(&summary.Count, &summary.MaxRiskScore); err != nil {
-		return nil, judgment.SessionJudgmentSummary{}, err
-	}
-	rows, err := s.pool.Query(ctx, judgmentSelect+`
-WHERE organization_id = $1 AND session_id = $2
-ORDER BY created_at DESC, id DESC
-LIMIT $3`, orgID, sessionID, limit)
-	if err != nil {
-		return nil, judgment.SessionJudgmentSummary{}, err
-	}
-	defer rows.Close()
-	out := make([]judgment.Judgment, 0)
-	for rows.Next() {
-		item, err := scanJudgment(rows)
-		if err != nil {
-			return nil, judgment.SessionJudgmentSummary{}, err
-		}
-		out = append(out, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, judgment.SessionJudgmentSummary{}, err
-	}
-	if len(out) > 0 {
-		summary.LatestVerdict = string(out[0].Verdict)
-		latest := out[0].CreatedAt
-		summary.LatestAt = &latest
-	}
-	return out, summary, nil
-}
-
-// ListForAlert returns judgments for one alert page: direct alert-linked
-// results plus synchronous judgments that carry no alert id but match the
-// alert's native session id. Alerts no longer carry rule ids.
-func (s *Store) ListForAlert(ctx context.Context, orgID, alertID, sessionID string, limit int) ([]judgment.Judgment, error) {
-	if limit <= 0 || limit > 100 {
-		limit = 20
-	}
-	rows, err := s.pool.Query(ctx, judgmentSelect+`
-WHERE organization_id = $1
-  AND (alert_id = $2
-       OR ($3 <> '' AND alert_id IS NULL AND session_id = $3))
-ORDER BY created_at DESC
-LIMIT $4`, orgID, alertID, sessionID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]judgment.Judgment, 0)
-	for rows.Next() {
-		item, err := scanJudgment(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) Get(ctx context.Context, orgID, id string) (judgment.Judgment, error) {
-	item, err := scanJudgment(s.pool.QueryRow(ctx, judgmentSelect+`
-WHERE organization_id = $1 AND id = $2`, orgID, id))
-	if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
-		return judgment.Judgment{}, runtime.ErrNotFound
-	}
-	return item, err
-}
-
-func (s *Store) AddFeedback(ctx context.Context, orgID string, f judgment.Feedback) (judgment.Feedback, error) {
-	err := s.pool.QueryRow(ctx, `
-INSERT INTO runtime_judgment_feedback (organization_id, judgment_id, actor_id, verdict, note)
-SELECT $1, j.id, $3, $4, $5
-FROM runtime_judgments j
-WHERE j.organization_id = $1 AND j.id = $2
-RETURNING id, organization_id, judgment_id, actor_id, verdict, note, created_at`,
-		orgID, f.JudgmentID, f.ActorID, f.Verdict, f.Note,
-	).Scan(&f.ID, &f.OrganizationID, &f.JudgmentID, &f.ActorID, &f.Verdict, &f.Note, &f.CreatedAt)
-	if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
-		return judgment.Feedback{}, runtime.ErrNotFound
-	}
-	return f, err
-}
-
-type judgmentScanner interface {
-	Scan(...any) error
-}
-
-func scanJudgment(row judgmentScanner) (judgment.Judgment, error) {
-	var j judgment.Judgment
-	var categories, evidence, coverage, missing []byte
-	var status, verdict, triggerKind string
-	if err := row.Scan(
-		&j.ID, &j.OrganizationID, &j.AlertID, &j.EventID, &j.SessionID, &j.EndpointID,
-		&j.RuleID, &j.ControlPoint, &status, &verdict, &j.RiskScore, &j.Confidence,
-		&categories, &evidence, &j.Rationale, &j.RecommendedAction, &j.ModelProfile,
-		&j.ModelName, &j.ModelRevision, &j.PromptVersion, &j.ContextVersion,
-		&j.PolicyVersion, &j.ContextHash, &triggerKind, &j.Shadow, &j.CacheHit,
-		&j.InputTokens, &j.OutputTokens, &j.LatencyMS, &j.ErrorCode, &j.CreatedAt, &j.UpdatedAt,
-		&coverage, &missing, &j.DetectionName, &j.ExperimentID, &j.Arm,
-	); err != nil {
-		return judgment.Judgment{}, err
-	}
-	j.Status = judgment.Status(status)
-	j.Verdict = judgment.Verdict(verdict)
-	j.TriggerKind = judgment.TriggerKind(triggerKind)
-	if len(coverage) > 0 {
-		j.ContextCoverage = json.RawMessage(coverage)
-	}
-	if len(missing) > 0 {
-		if err := json.Unmarshal(missing, &j.MissingContext); err != nil {
-			return judgment.Judgment{}, fmt.Errorf("解析模型 missing_context: %w", err)
-		}
-	}
-	if err := json.Unmarshal(categories, &j.Categories); err != nil {
-		return judgment.Judgment{}, fmt.Errorf("解析研判分类: %w", err)
-	}
-	if err := json.Unmarshal(evidence, &j.Evidence); err != nil {
-		return judgment.Judgment{}, fmt.Errorf("解析研判证据: %w", err)
-	}
-	if j.Categories == nil {
-		j.Categories = []string{}
-	}
-	if j.Evidence == nil {
-		j.Evidence = []judgment.Evidence{}
-	}
-	return j, nil
-}
-
-func nonNilStrings(values []string) []string {
-	if values == nil {
-		return []string{}
-	}
-	return values
-}
-
-func nonNilEvidence(values []judgment.Evidence) []judgment.Evidence {
-	if values == nil {
-		return []judgment.Evidence{}
-	}
-	return values
-}
-
-func nullableText(value string) any {
-	if value == "" {
-		return nil
-	}
-	return value
+// CompleteJudgmentJobWithoutResult marks a claimed job succeeded without
+// inserting a judgment row. It is used for repeated hard-budget skips, which
+// are one session state rather than a per-event conclusion.
+func (s *Store) CompleteJudgmentJobWithoutResult(ctx context.Context, job judgment.Job) error {
+	_, err := s.pool.Exec(ctx, `
+UPDATE runtime_judgment_jobs
+SET status = 'succeeded', updated_at = now()
+WHERE id = $1 AND attempt = $2 AND status = 'running'`, job.ID, job.Attempt)
+	return err
 }
 
 // contextCoverageJSON keeps the persisted coverage bounded and well-formed.

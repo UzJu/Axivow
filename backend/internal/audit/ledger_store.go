@@ -97,7 +97,7 @@ type LedgerAdminStore interface {
 	// CreateAuditCheckpoint anchors and signs the current head (seq, hash). It
 	// is idempotent for an already anchored seq.
 	CreateAuditCheckpoint(ctx context.Context, orgID string) (Checkpoint, error)
-	ListAuditCheckpoints(ctx context.Context, orgID string, limit int) ([]Checkpoint, error)
+	ListAuditCheckpoints(ctx context.Context, orgID, cursor string, limit int) ([]Checkpoint, string, error)
 	// VerifyAuditCheckpoint verifies the checkpoint signature with the pinned
 	// deployment key and recomputes the stored entry hash at its seq.
 	VerifyAuditCheckpoint(ctx context.Context, orgID string, seq int64) (CheckpointVerification, error)
@@ -107,6 +107,9 @@ type LedgerAdminStore interface {
 	GetAuditExportJob(ctx context.Context, orgID, jobID string) (ExportJob, error)
 
 	CreateAuditLegalHold(ctx context.Context, orgID string, hold LegalHold) (LegalHold, error)
-	ListAuditLegalHolds(ctx context.Context, orgID string) ([]LegalHold, error)
+	ListAuditLegalHolds(ctx context.Context, orgID, cursor string, limit int) ([]LegalHold, string, error)
+	// CountAuditLegalHolds returns the organization-wide hold count and how
+	// many are still active, independent of the requested page.
+	CountAuditLegalHolds(ctx context.Context, orgID string) (total, active int, err error)
 	ReleaseAuditLegalHold(ctx context.Context, orgID, holdID, releasedBy string) (LegalHold, error)
 }

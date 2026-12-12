@@ -24,6 +24,10 @@ const SCHEMA = 'axivow.claudecode.mods/v2';
 const STATE_TTL_MS = 5 * 60 * 1000;
 const STATE_RETRY_MS = 30 * 1000;
 const THROTTLE_MS = 1000;
+// 会话工作目录缓存：Agent 后端把 cwd 作为告警证据的「工作目录」。Mods 事件
+// 载荷不含 cwd，必须通过官方 $.session.cwd() 读取；一次读取在 TTL 内复用于
+// 所有事件，避免每个高频事件都多一次 API 调用。
+const SESSION_CWD_TTL_MS = 30 * 1000;
 // 单次上报 body 的字符上限；桥接硬上限 1 MiB，按 UTF-8 多字节字符留出余量。
 const MAX_BODY_CHARS = 240 * 1024;
 const MAX_DIAGNOSTICS = 8;
@@ -173,7 +177,24 @@ async function resolveSessionId($, event) {
   return null;
 }
 
-function buildEnvelope(event, sessionId, payload, extra, diagnostics, identity) {
+// tool.call / tool.check / classic.* 载荷携带原生 tool_use_id。把它放进信封
+// 顶层，桥接才能像 Go Settings Hook 一样写入规范化字段 fields.tool_use_id：
+// 后端检测事实与告警证据按该字段关联同一次调用的开始与返回，只依赖事件级
+// native_tool_id 会让只看规范化字段的链路丢失关联。只读取载荷顶层字段：
+// tool.check 的 input 是工具参数，不能把参数里的同名键误当成调用 ID。载荷
+// 没有该字段时保持缺失，不猜测工具身份。
+const TOOL_ID_KEYS = ['tool_use_id', 'tool_call_id', 'call_id'];
+
+function payloadToolId(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  for (const key of TOOL_ID_KEYS) {
+    const value = payload[key];
+    if (typeof value === 'string' && value.trim() !== '') return value.trim();
+  }
+  return '';
+}
+
+function buildEnvelope(event, sessionId, payload, extra, diagnostics, identity, cwd) {
   const envelope = {
     schema: SCHEMA,
     adapter: ADAPTER,
@@ -187,17 +208,20 @@ function buildEnvelope(event, sessionId, payload, extra, diagnostics, identity) 
     payload: payload,
     diagnostics: diagnostics,
   };
+  const toolUseId = payloadToolId(payload);
+  if (toolUseId) envelope.tool_use_id = toolUseId;
+  if (typeof cwd === 'string' && cwd !== '') envelope.cwd = cwd;
   if (extra && typeof extra === 'object') {
     for (const key of Object.keys(extra)) envelope[key] = extra[key];
   }
   return envelope;
 }
 
-function serializeEvent(event, sessionId, payload, extra, identity) {
+function serializeEvent(event, sessionId, payload, extra, identity, cwd) {
   const diagnostics = takeDiagnostics();
-  let body = JSON.stringify(buildEnvelope(event, sessionId, payload, extra, diagnostics, identity));
+  let body = JSON.stringify(buildEnvelope(event, sessionId, payload, extra, diagnostics, identity, cwd));
   if (body.length > MAX_BODY_CHARS) {
-    const truncated = buildEnvelope(event, sessionId, null, extra, diagnostics, identity);
+    const truncated = buildEnvelope(event, sessionId, null, extra, diagnostics, identity, cwd);
     truncated.truncated = true;
     truncated.payloadChars = body.length;
     body = JSON.stringify(truncated);
@@ -238,6 +262,39 @@ async function readSessionId($) {
     selfCallDepth -= 1;
   }
   return await pending;
+}
+
+// 会话工作目录按 TTL 缓存：工具、提示与生命周期事件共用同一次读取结果。
+// session.start 强制刷新（新会话或 resume 后目录可能变化），其余事件在 TTL
+// 内复用。读取失败只意味着缺少 cwd，不能阻塞事件上报。
+const sessionCwdState = { promise: null, at: 0 };
+
+async function readSessionCwd($) {
+  let pending;
+  selfCallDepth += 1;
+  try {
+    pending = $.session.cwd();
+  } finally {
+    selfCallDepth -= 1;
+  }
+  return await pending;
+}
+
+function collectSessionCwd($, force) {
+  const now = Date.now();
+  if (!force && sessionCwdState.promise && now - sessionCwdState.at <= SESSION_CWD_TTL_MS) {
+    return sessionCwdState.promise;
+  }
+  sessionCwdState.at = now;
+  sessionCwdState.promise = (async () => {
+    try {
+      const value = await readSessionCwd($);
+      return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
+    } catch {
+      return null;
+    }
+  })();
+  return sessionCwdState.promise;
 }
 
 // Mods 事件携带 Claude Code 进程身份。守护进程以 root/LocalSystem 运行，若
@@ -334,7 +391,10 @@ async function postToBridge($, event, payload, extra) {
   }
   const identity = await collectIdentity($);
   const sessionId = await resolveSessionId($, payload);
-  const body = serializeEvent(event, sessionId, payload, extra, identity);
+  // 每次上报都带会话工作目录；session.start 后强制刷新，其余事件在 TTL 内
+  // 复用同一次读取。读取失败时 cwd 缺失，桥接按未采集处理。
+  const cwd = await collectSessionCwd($, event === 'session.start');
+  const body = serializeEvent(event, sessionId, payload, extra, identity, cwd);
   let lastError = new Error('bridge 请求未执行');
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -1004,8 +1064,6 @@ export function register(on, options) {
     on('classic.CwdChanged', async ($, e, next) => { send($, 'classic.CwdChanged', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.CwdChanged', $, e, next));
     on('classic.DirectoryAdded', async ($, e, next) => { send($, 'classic.DirectoryAdded', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.DirectoryAdded', $, e, next));
     on('classic.FileChanged', async ($, e, next) => { send($, 'classic.FileChanged', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.FileChanged', $, e, next));
-    on('classic.WorktreeCreate', async ($, e, next) => { send($, 'classic.WorktreeCreate', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.WorktreeCreate', $, e, next));
-    on('classic.WorktreeRemove', async ($, e, next) => { send($, 'classic.WorktreeRemove', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.WorktreeRemove', $, e, next));
     on('classic.PreCompact', async ($, e, next) => { send($, 'classic.PreCompact', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.PreCompact', $, e, next));
     on('classic.PostCompact', async ($, e, next) => { send($, 'classic.PostCompact', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.PostCompact', $, e, next));
     on('classic.PreModelSwitch', async ($, e, next) => { send($, 'classic.PreModelSwitch', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.PreModelSwitch', $, e, next));
@@ -1030,5 +1088,9 @@ export const __testHooks = {
     bridgeDownUntil = 0;
     bridgeDownBackoff = 0;
     droppedWhileBridgeDown = 0;
+  },
+  resetSessionCwd() {
+    sessionCwdState.promise = null;
+    sessionCwdState.at = 0;
   },
 };

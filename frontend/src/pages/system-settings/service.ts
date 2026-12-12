@@ -19,6 +19,8 @@ export type ModelProfile = {
   kind?: 'text' | 'embedding';
   timeout_seconds: number;
   max_output_tokens: number;
+  /** 模型总上下文窗口；0/省略时尝试从 Provider /models 自动探测。 */
+  context_window?: number;
   max_concurrency: number;
   daily_token_budget?: number;
 };

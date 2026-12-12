@@ -407,7 +407,9 @@ func summaryModelErrorCode(err error) string {
 		return "model_busy"
 	case errors.Is(err, modelprovider.ErrNotConfigured):
 		return "model_unconfigured"
-	case errors.Is(err, modelprovider.ErrInvalidOutput), errors.Is(err, modelprovider.ErrOutputTruncated):
+	case errors.Is(err, modelprovider.ErrOutputTruncated):
+		return "model_output_truncated"
+	case errors.Is(err, modelprovider.ErrInvalidOutput):
 		return "invalid_model_output"
 	case errors.Is(err, modelprovider.ErrUnavailable):
 		return "model_unavailable"

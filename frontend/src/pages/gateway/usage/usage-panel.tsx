@@ -480,6 +480,15 @@ export function UsagePanel(props: {
                 : {}
             }
           />
+          <Typography.Text
+            type="secondary"
+            style={{ display: 'block', marginTop: 4, fontSize: 12 }}
+          >
+            {intl.formatMessage({
+              id: 'pages.gateway.usage.modelTable.limitHint',
+              defaultMessage: '仅显示 Token 用量前 12 的模型。',
+            })}
+          </Typography.Text>
         </SectionCard>
       </Col>
     </Row>

@@ -31,6 +31,9 @@ import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ProductTag } from '@/components/AIInventory';
 import { productNames } from '@/components/AIInventory/model';
+import EndpointIdentity, {
+  endpointOwnerText,
+} from '@/components/EndpointIdentity';
 import { PageHeading } from '@/components/SecurityPage';
 import {
   listRuntimeEndpoints,
@@ -174,13 +177,12 @@ function SessionListPanel({
                 </span>
                 <span className={styles.rowMeta}>
                   <ProductTag product={session.product} />
-                  <Tooltip
-                    title={`${session.terminalName} · ${session.terminalId}`}
-                  >
-                    <span className={styles.rowMetaText}>
-                      {session.terminalName}
-                    </span>
-                  </Tooltip>
+                  <EndpointIdentity
+                    layout="inline"
+                    hostname={session.terminalName}
+                    endpointId={session.terminalId}
+                    owner={session.terminalOwner}
+                  />
                   <span>·</span>
                   <span className={styles.rowMetaText}>{session.osUser}</span>
                 </span>
@@ -289,6 +291,21 @@ function TerminalBoard({
   const products = [
     ...new Set(terminalSessions.map((session) => session.product)),
   ];
+  const ownerLabel = (owner: Terminal['owner']) => {
+    const text = endpointOwnerText(owner);
+    return text
+      ? intl.formatMessage(
+          {
+            id: 'component.endpointIdentity.owner',
+            defaultMessage: '归属：{owner}',
+          },
+          { owner: text },
+        )
+      : intl.formatMessage({
+          id: 'component.endpointIdentity.unregistered',
+          defaultMessage: '归属：未登记',
+        });
+  };
 
   return (
     <>
@@ -360,6 +377,8 @@ function TerminalBoard({
                   <span className={styles.rowMeta}>
                     <span>{terminal.os}</span>
                     <span>·</span>
+                    <span>{ownerLabel(terminal.owner)}</span>
+                    <span>·</span>
                     <span>
                       {intl.formatMessage(
                         {
@@ -425,6 +444,9 @@ function TerminalBoard({
                   <ProductTag key={product} product={product} />
                 ))}
               </div>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {ownerLabel(selected.owner)}
+              </Typography.Text>
               <Descriptions
                 size="small"
                 column={{ xs: 1, md: 2, xl: 3 }}
@@ -872,10 +894,12 @@ export default function SessionWorkbench() {
   const refreshing = pageState.fetching || summaryState.loading;
 
   useEffect(() => {
-    if (pageState.data && pageState.data.page !== page) {
-      setPage(pageState.data.page);
-    }
-  }, [pageState.data, page]);
+    // 翻页请求期间 data 仍是 keepPreviousData 保留的上一页占位数据，
+    // 只有真实响应才能表示服务端夹页；否则会把页码改回旧页并连带
+    // 取消刚发出的新页请求（表现为 axios "canceled"）。
+    if (!pageState.data || pageState.isPlaceholder) return;
+    if (pageState.data.page !== page) setPage(pageState.data.page);
+  }, [pageState.data, pageState.isPlaceholder, page]);
 
   // 选中的会话不在当前页（翻页或时间/筛选变化）时回到当前页第一行；
   // 深链 /runtime/sessions/:id 打开时保留该会话，即使它不在列表中。

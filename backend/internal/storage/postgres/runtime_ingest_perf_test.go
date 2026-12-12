@@ -276,7 +276,9 @@ ON CONFLICT (installation_id, event_id) DO NOTHING`,
 	for _, e := range accepted {
 		if e.NativeSessionID == "" {
 			mark = time.Now()
-			store.recordDecision(ctx, tx, orgID, nil, e)
+			if err := store.recordDecision(ctx, tx, orgID, nil, e); err != nil {
+				t.Fatalf("recordDecision: %v", err)
+			}
 			p.Derivations += time.Since(mark)
 			mark = time.Now()
 			if err := store.recordIngestDerivations(ctx, tx, orgID, e, "", judgmentEnabled); err != nil {
@@ -286,7 +288,7 @@ ON CONFLICT (installation_id, event_id) DO NOTHING`,
 			continue
 		}
 		mark = time.Now()
-		sessionID, err := ensureSession(ctx, tx, orgID, e, e.ObservedAt, e.ObservedAt)
+		sessionID, err := ensureSession(ctx, tx, orgID, e, e.ObservedAt, e.ObservedAt, normalizedCwd(e.NormalizedJSON))
 		p.EnsureSession += time.Since(mark)
 		if err != nil {
 			t.Fatalf("ensureSession: %v", err)
@@ -309,7 +311,9 @@ WHERE organization_id = $2 AND installation_id = $3 AND event_id = $4`,
 			p.LegacyLifecycle += time.Since(mark)
 		}
 		mark = time.Now()
-		store.recordDecision(ctx, tx, orgID, &sessionID, e)
+		if err := store.recordDecision(ctx, tx, orgID, &sessionID, e); err != nil {
+			t.Fatalf("recordDecision: %v", err)
+		}
 		p.Derivations += time.Since(mark)
 		mark = time.Now()
 		if err := store.recordIngestDerivations(ctx, tx, orgID, e, sessionID, judgmentEnabled); err != nil {

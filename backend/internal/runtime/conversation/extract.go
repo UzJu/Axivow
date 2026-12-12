@@ -371,11 +371,15 @@ func boundedToolInput(value any) (string, bool, bool) {
 }
 
 func toolOutput(p parsedEvent) (string, bool, bool) {
-	if value, ok := directField(p.fields, "tool_response"); ok {
-		return boundedSummary(value)
-	}
-	if value, ok := nestedField(p.payload, "tool_response", 2); ok {
-		return boundedSummary(value)
+	// Harness 的 tool/result 归一化键是 tool_result；Claude Code 用
+	// tool_response。两者都是工具结果正文，不能只认后者。
+	for _, key := range []string{"tool_response", "tool_result"} {
+		if value, ok := directField(p.fields, key); ok {
+			return boundedSummary(value)
+		}
+		if value, ok := nestedField(p.payload, key, 2); ok {
+			return boundedSummary(value)
+		}
 	}
 	return "", false, false
 }

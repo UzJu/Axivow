@@ -1,15 +1,59 @@
 package httptransport
 
-const installScriptPS1 = `# Axivow Agent 一键安装（Windows，管理员 PowerShell）
-# 用法：irm %[1]s/api/v1/install/agent.ps1 | iex
-# 采用“机器级 Service + 用户级集成”两层结构：机器级服务使用共享策略缓存，
-# 并按 glob 汇总各用户事件 spool；当前管理员安装自己的用户级 Hook。
-# 说明：当前制品只做 SHA-256 校验，生产环境还需要发布签名验证。
+const installScriptPS1 = `# Axivow Agent installer (Windows, Administrator PowerShell)
+# Usage: irm %[1]s/api/v1/install/agent.ps1 | iex
+# Save to a file and run: irm %[1]s/api/v1/install/agent.ps1?download=1 -OutFile axivow-agent-install.ps1
+#                         powershell -ExecutionPolicy RemoteSigned -File .\axivow-agent-install.ps1
+# This script is ASCII-only so Windows PowerShell 5.1 can parse it regardless of code page.
+# Layout: a machine-level service holds the device token and shared policy cache, and
+# aggregates per-user event spools; the invoking administrator also gets a per-user Hook.
+# Credentials: the reusable install key or a one-time enrollment code is never passed via
+# environment variables. The code is read from a restricted file, a redirected stdin, or a
+# hidden Read-Host prompt, then piped to "enroll" on stdin. Reinstalls verify the existing
+# token first and only re-enroll when the control plane rejects it; -ReEnroll forces
+# re-enrollment so a new department-scoped credential takes effect.
+param(
+  [string]$InstallKey = '',
+  [string]$EnrollmentCodeFile = '',
+  [switch]$NonInteractive,
+  [switch]$ReEnroll
+)
 $ErrorActionPreference = 'Stop'
+# Interactive terminals use a hidden prompt. Automation should pass -InstallKey or
+# -EnrollmentCodeFile (0400/0600). -NonInteractive fails instead of prompting.
+function Read-EnrollmentCode {
+  if ($EnrollmentCodeFile) {
+    if (-not (Test-Path -LiteralPath $EnrollmentCodeFile -PathType Leaf)) {
+      throw "Enrollment code file not found: $EnrollmentCodeFile"
+    }
+    $line = @(Get-Content -LiteralPath $EnrollmentCodeFile -TotalCount 1 -ErrorAction Stop)[0]
+    $code = "$line".Trim()
+    if (-not $code) { throw "Enrollment code file is empty: $EnrollmentCodeFile" }
+    return $code
+  }
+  if ($InstallKey) { return $InstallKey }
+  if ($NonInteractive) { throw 'Non-interactive install requires -InstallKey or -EnrollmentCodeFile' }
+  if ([Console]::IsInputRedirected) {
+    $line = [Console]::In.ReadLine()
+    if ($line) { return $line }
+    return ''
+  }
+  $secure = Read-Host 'Paste a one-time enrollment code (generated in the console)' -AsSecureString
+  return [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+}
+
+# Only remove the code file after a successful enrollment; keep it for retry on failure.
+function Remove-EnrollmentCodeFile {
+  if ($EnrollmentCodeFile) {
+    Remove-Item -LiteralPath $EnrollmentCodeFile -Force -ErrorAction SilentlyContinue
+    Write-Host "  Removed enrollment code file $EnrollmentCodeFile"
+  }
+}
 $Base = '%[1]s'
 $AgentBase = '%[2]s'
 $GrpcAddr = '%[3]s'
-# 公钥以 base64 单行注入：PowerShell 单引号字符串不能跨行，真实 PEM 无法直接内联。
+# The public key is injected as a single-line base64 value because PowerShell
+# single-quoted strings cannot span lines.
 $ReleasePublicKeyB64 = '%[4]s'
 $ReleasePublicKey = ''
 if ($ReleasePublicKeyB64) {
@@ -19,12 +63,12 @@ $GrpcTlsMode = '%[5]s'
 $AllowPlaintext = ''
 if ($AgentBase -like 'http://*' -and $AgentBase -notlike 'http://127.0.0.1*' -and $AgentBase -notlike 'http://localhost*') {
   $AllowPlaintext = '  allow_plaintext: true'
-  Write-Warning '控制平面为明文 HTTP；Agent 配置将允许明文传输注册码与令牌，仅限实验环境。'
+  Write-Host 'Note: the control plane uses plaintext HTTP; enrollment codes and device tokens are not transport-encrypted. Lab use only.'
 }
-# gRPC 控制流模式由 Backend 按实际 backend.grpc_tls.enabled 决定：
-#   loopback：回环地址，省略 grpc_tls，由 Agent 缺省推导为明文；
-#   tls：后端 gRPC 已启用服务端 TLS；
-#   insecure：后端仍是明文 gRPC 或控制平面为明文 HTTP，必须显式 allow_insecure。
+# The gRPC mode is decided by the backend's actual grpc_tls setting:
+#   loopback: omit grpc_tls; the Agent derives plaintext from the loopback address.
+#   tls: the backend serves gRPC with server TLS.
+#   insecure: plaintext gRPC or plaintext HTTP control plane; allow_insecure is explicit.
 $GrpcTlsBlock = ''
 if ($GrpcTlsMode -eq 'insecure') {
   $GrpcTlsBlock = @(
@@ -32,12 +76,12 @@ if ($GrpcTlsMode -eq 'insecure') {
     '    enabled: false'
     '    allow_insecure: true'
   ) -join [Environment]::NewLine
-  Write-Host '错误：本次安装的 gRPC 控制流不加密（已写入 allow_insecure: true），设备令牌会明文传输。仅限实验环境。' -ForegroundColor Red
+  Write-Host 'Note: the gRPC control stream is not encrypted (allow_insecure: true); device tokens travel in plaintext. Lab use only.'
 } elseif ($GrpcTlsMode -eq 'tls') {
   $GrpcTlsBlock = @(
     '  grpc_tls:'
     '    enabled: true'
-    '    # ca_file: "C:\ProgramData\Axivow\grpc-ca.pem" # 如后端使用私有 CA；为空时使用系统根证书'
+    '    # ca_file: "C:\ProgramData\Axivow\grpc-ca.pem" # Set this for a private CA; otherwise system roots are used'
   ) -join [Environment]::NewLine
 }
 $InstallDir = 'C:\Program Files\Axivow'
@@ -49,60 +93,65 @@ $UserSpoolGlob = 'C:\Users\*\.axivow\events.jsonl'
 $UserHomesGlob = 'C:\Users\*'
 
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-  throw '请以管理员身份运行 PowerShell'
+  throw 'Run PowerShell as Administrator'
 }
 
-Write-Host '==> 查询 Axivow Agent 最新发布（windows/amd64）'
+Write-Host '==> Resolving the latest Axivow Agent release (windows/amd64)'
 $index = Invoke-RestMethod -Uri "$Base/api/v1/agent-releases?os=windows&arch=amd64"
 $release = $index.items | Select-Object -First 1
-if (-not $release) { throw '该部署尚未发布 windows/amd64 的 Agent 制品' }
+if (-not $release) { throw 'This deployment has no published windows/amd64 Agent artifact' }
 
 $tmp = Join-Path $env:TEMP ("axivow-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $tmp | Out-Null
 $zip = Join-Path $tmp 'agent.zip'
-Write-Host "==> 下载 $($release.artifact)"
+Write-Host "==> Latest release: $($release.version) (windows/amd64)"
+Write-Host "==> Downloading $($release.artifact)"
 Invoke-WebRequest -Uri "$Base/api/v1/agent-releases/$($release.version)/windows/amd64" -OutFile $zip
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-if ($hash -ne $release.file_sha256) { throw "SHA-256 校验失败：$hash" }
+if ($hash -ne $release.file_sha256) { throw "SHA-256 verification failed: $hash" }
 if ($ReleasePublicKey) {
-  if (-not $release.file_signature) { throw '发布索引缺少 file_signature；该部署要求签名校验，拒绝安装' }
+  if (-not $release.file_signature) { throw 'The release index is missing file_signature; this deployment requires signature verification' }
   $pemPath = Join-Path $tmp 'release.pem'
   Set-Content -Path $pemPath -Value $ReleasePublicKey -Encoding ascii
   $sigPath = Join-Path $tmp 'artifact.sig'
   [IO.File]::WriteAllBytes($sigPath, [Convert]::FromBase64String($release.file_signature))
   if (Get-Command openssl -ErrorAction SilentlyContinue) {
     & openssl dgst -sha256 -verify $pemPath -signature $sigPath $zip | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw '发布制品签名校验失败' }
-    Write-Host '==> 发布签名校验通过'
+    if ($LASTEXITCODE -ne 0) { throw 'Release artifact signature verification failed' }
+    Write-Host '==> Release signature verified'
   } else {
-    throw '该部署要求发布验签，但未找到 openssl；拒绝安装'
+    throw 'This deployment requires release signature verification but openssl was not found; refusing to install'
   }
 } else {
-  Write-Warning '部署未配置发布公钥，仅校验 SHA-256'
+  Write-Host 'Note: verifying SHA-256 only; production deployments should add release signature verification (agent_releases.public_key_file).'
 }
 Expand-Archive -Path $zip -DestinationPath $tmp -Force
 
 New-Item -ItemType Directory -Force -Path $InstallDir, $StateDir, (Join-Path $StateDir 'identity') | Out-Null
 
-# Windows 不能覆盖正在运行的 .exe：重跑安装（升级）前先停掉服务和开机回退任务，
-# 否则 Copy-Item 会因文件占用失败并中断整个安装。
+# Windows cannot overwrite a running .exe. Stop the service and boot fallback before
+# copying; otherwise Copy-Item fails on a locked file and aborts the installation.
 $targetExe = Join-Path $InstallDir 'axivow-agent.exe'
-# Helper 使用同一 EXE，必须在复制前停止，并在失败/成功路径恢复原运行状态。
-$helperTask = Get-ScheduledTask -TaskName 'AxivowAgentHelper' -ErrorAction SilentlyContinue
-$helperWasRunning = $helperTask -and $helperTask.State -eq 'Running'
-if ($helperWasRunning) { Stop-ScheduledTask -TaskName 'AxivowAgentHelper' -ErrorAction Stop }
-try {
+# Record the pre-install state of the service, boot fallback and helper. All steps that
+# stop or replace them run inside try; finally restores the previous running state so a
+# failed enroll/sc.exe/copy never leaves an otherwise online endpoint in Stopped.
 $existingService = Get-Service -Name 'AxivowAgent' -ErrorAction SilentlyContinue
-if ($existingService -and $existingService.Status -ne 'Stopped') {
-  Write-Host '==> 停止正在运行的 AxivowAgent 服务以替换二进制'
-  Stop-Service -Name 'AxivowAgent' -Force -ErrorAction SilentlyContinue
+$serviceWasRunning = [bool]($existingService -and $existingService.Status -ne 'Stopped')
+$bootTask = Get-ScheduledTask -TaskName 'AxivowAgentBoot' -ErrorAction SilentlyContinue
+$bootTaskWasRunning = [bool]($bootTask -and $bootTask.State -eq 'Running')
+# The helper uses the same EXE; stop it before copying and restore it in finally.
+$helperTask = Get-ScheduledTask -TaskName 'AxivowAgentHelper' -ErrorAction SilentlyContinue
+$helperWasRunning = [bool]($helperTask -and $helperTask.State -eq 'Running')
+try {
+if ($helperWasRunning) { Stop-ScheduledTask -TaskName 'AxivowAgentHelper' -ErrorAction Stop }
+if ($serviceWasRunning) {
+  Write-Host '==> Stopping the running AxivowAgent service to replace the binary'
+  Stop-Service -Name 'AxivowAgent' -Force -ErrorAction Stop
   try { $existingService.WaitForStatus('Stopped', '00:00:30') } catch {}
 }
-$bootTask = Get-ScheduledTask -TaskName 'AxivowAgentBoot' -ErrorAction SilentlyContinue
-if ($bootTask -and $bootTask.State -eq 'Running') {
-  try { Stop-ScheduledTask -TaskName 'AxivowAgentBoot' } catch {}
-}
+if ($bootTaskWasRunning) { Stop-ScheduledTask -TaskName 'AxivowAgentBoot' -ErrorAction Stop }
 $exe = Get-ChildItem $tmp -Filter 'axivow-agent*.exe' | Select-Object -First 1
+if (-not $exe) { throw 'No axivow-agent*.exe found in the artifact archive' }
 $copied = $false
 for ($i = 0; $i -lt 20; $i++) {
   try {
@@ -114,14 +163,23 @@ for ($i = 0; $i -lt 20; $i++) {
   }
 }
 if (-not $copied) {
-  # 保持端点可用优先于本次安装：恢复原服务后再报错。
-  if ($existingService) { try { Start-Service -Name 'AxivowAgent' -ErrorAction SilentlyContinue } catch {} }
-  throw "替换 $targetExe 失败：文件仍被占用，请确认 AxivowAgent 服务已停止后重试"
+  throw "Failed to replace ${targetExe}: the file is still in use. Confirm the AxivowAgent service stopped and retry"
 }
 
-# 既有配置是部署权威来源；升级不得覆盖 CA、策略或采集配置。
+# An existing config is authoritative for the deployment; upgrades must not overwrite it.
+# The control-plane address, however, follows the console the installer came from: when a
+# reinstall is run from a different deployment, update endpoint/grpc_addr (with a backup)
+# so enroll/verify and the service actually talk to the new control plane.
 if (Test-Path -LiteralPath $ConfigPath) {
-  Write-Host "==> 保留既有机器配置 $ConfigPath"
+  $configText = Get-Content -LiteralPath $ConfigPath -Raw
+  $updatedText = $configText -replace '(?m)^  endpoint:.*$', ('  endpoint: "' + $AgentBase + '"') -replace '(?m)^  grpc_addr:.*$', ('  grpc_addr: "' + $GrpcAddr + '"')
+  if ($updatedText -ne $configText) {
+    Copy-Item -LiteralPath $ConfigPath -Destination ($ConfigPath + '.bak.' + (Get-Date -Format 'yyyyMMddHHmmss')) -Force
+    Set-Content -LiteralPath $ConfigPath -Value $updatedText -Encoding utf8
+    Write-Host "==> Updated backend endpoint in existing config $ConfigPath"
+  } else {
+    Write-Host "==> Keeping the existing machine config $ConfigPath"
+  }
 } else {
 @"
 backend:
@@ -136,45 +194,82 @@ state:
   event_spool_glob: '$UserSpoolGlob'
 discovery:
   user_homes_glob: '$UserHomesGlob'
+# The installer applies integrations to every detected user profile; keep it on so the
+# periodic repair pass reaches users who install Claude Code/Qoder later.
+integrations:
+  install_all_users: true
 "@ | Set-Content -Path $ConfigPath -Encoding utf8
 }
 try {
   icacls $ConfigPath /inheritance:r /grant:r '*S-1-5-18:(R,W)' '*S-1-5-32-544:(R,W)' | Out-Null
 } catch {
-  Write-Warning "无法收紧机器级配置 ACL：$($_.Exception.Message)"
+  Write-Warning "Could not tighten machine config ACL: $($_.Exception.Message)"
 }
 
-# 已注册的端点重跑安装脚本只做升级：保留既有令牌，绝不重新注册产生重复端点。
+# Reinstalling a registered endpoint only upgrades it: verify the existing token first and
+# re-enroll only when the control plane rejects it. -ReEnroll forces re-enrollment.
 $tokenPath = Join-Path $StateDir 'identity\agent_token'
 $installationPath = Join-Path $StateDir 'identity\installation.id'
-if ((Test-Path -LiteralPath $tokenPath) -and (Test-Path -LiteralPath $installationPath)) {
-  Write-Host '==> 检测到已注册的设备身份，跳过注册（仅升级）'
-  Remove-Item Env:\AXIVOW_ENROLLMENT_CODE -ErrorAction SilentlyContinue
-} else {
-  Write-Host '==> 注册（令牌仅保存在端点本机）'
-  $plain = $env:AXIVOW_ENROLLMENT_CODE
-  if (-not $plain) {
-    $secure = Read-Host '请粘贴一次性注册码（控制台生成）' -AsSecureString
-    $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+$identityPath = Join-Path $StateDir 'identity'
+$identityRegistered = (Test-Path -LiteralPath $tokenPath) -and (Test-Path -LiteralPath $installationPath)
+if ($identityRegistered -and $ReEnroll) {
+  Write-Host '==> Re-enrolling with the provided credential'
+  $plain = Read-EnrollmentCode
+  if (-not $plain) { throw 'No enrollment code provided; cannot re-enroll' }
+  $plain | & $targetExe enroll --config $ConfigPath
+  if ($LASTEXITCODE -ne 0) { throw 'Re-enrollment failed; the previous identity was kept' }
+  Write-Host '  Re-enrolled; the new department scope is applied'
+  Remove-EnrollmentCodeFile
+} elseif ($identityRegistered) {
+  Write-Host '==> Verifying the existing device identity token'
+  & $targetExe verify --config $ConfigPath
+  if ($LASTEXITCODE -eq 0) {
+    Write-Host '==> Token is valid; skipping enrollment (upgrade only)'
+  } else {
+    Write-Warning 'The existing device identity token was rejected by the control plane (expired, revoked, or endpoint deleted).'
+    $plain = Read-EnrollmentCode
+    if (-not $plain) { throw 'No enrollment code provided; cannot re-enroll' }
+    $backup = Join-Path $StateDir ('identity.bak.' + (Get-Date -Format 'yyyyMMddHHmmss'))
+    Move-Item -LiteralPath $identityPath -Destination $backup -ErrorAction Stop
+    New-Item -ItemType Directory -Force -Path $identityPath | Out-Null
+    # Reinstalls reuse the original device identity so the console does not accumulate
+    # duplicate endpoint records.
+    $oldInstallation = Join-Path $backup 'installation.id'
+    if (Test-Path -LiteralPath $oldInstallation -PathType Leaf) {
+      Copy-Item -LiteralPath $oldInstallation -Destination (Join-Path $identityPath 'installation.id') -Force
+    }
+    Write-Host '==> Re-enrolling (the token stays on this endpoint only)'
+    $plain | & $targetExe enroll --config $ConfigPath
+    if ($LASTEXITCODE -ne 0) {
+      Remove-Item -LiteralPath $identityPath -Recurse -Force -ErrorAction SilentlyContinue
+      Move-Item -LiteralPath $backup -Destination $identityPath -ErrorAction SilentlyContinue
+      throw 'Re-enrollment failed; the previous identity directory was restored'
+    }
+    Write-Host "  Previous identity backed up to $backup"
+    Remove-EnrollmentCodeFile
   }
-  Remove-Item Env:\AXIVOW_ENROLLMENT_CODE -ErrorAction SilentlyContinue
-  if (-not $plain) { throw '未提供注册码' }
-  $plain | & (Join-Path $InstallDir 'axivow-agent.exe') enroll --config $ConfigPath
-  if ($LASTEXITCODE -ne 0) { throw '注册失败' }
-  Write-Host '注册完成：令牌仅保存在端点本机（身份目录，权限 0600），控制台不回显。'
+} else {
+  Write-Host '==> Enrolling (the token stays on this endpoint only)'
+  $plain = Read-EnrollmentCode
+  if (-not $plain) { throw 'No enrollment code provided' }
+  $plain | & $targetExe enroll --config $ConfigPath
+  if ($LASTEXITCODE -ne 0) { throw 'Enrollment failed' }
+  Write-Host 'Enrollment complete: the token is stored only on this endpoint (identity directory permissions tightened); the console never shows it.'
+  Remove-EnrollmentCodeFile
 }
 
-Write-Host '==> 注册系统服务'
+Write-Host '==> Registering the system service'
 $exePath = Join-Path $InstallDir 'axivow-agent.exe'
 $binPath = '"' + $exePath + '" run --config "' + $ConfigPath + '"'
 $service = Get-Service -Name 'AxivowAgent' -ErrorAction SilentlyContinue
 if ($service) {
-  Write-Host '  服务已存在，更新二进制路径与启动类型'
-  # sc.exe 的 binPath 值含空格与内部引号：整体加引号，内部引号用 \" 转义；
-  # 通过 Start-Process 原样传入命令行，避免 PowerShell 5.1 重新加引号破坏参数。
+  Write-Host '  Service exists; updating the binary path and startup type'
+  # sc.exe binPath contains spaces and inner quotes: wrap the value and escape inner
+  # quotes with \". Start-Process passes the command line through unchanged so
+  # PowerShell 5.1 does not re-quote and corrupt the arguments.
   $scArgs = 'config AxivowAgent binPath= "\"{0}\" run --config \"{1}\"" start= auto' -f $exePath, $ConfigPath
   $scProc = Start-Process -FilePath 'sc.exe' -ArgumentList $scArgs -Wait -PassThru -NoNewWindow
-  if ($scProc.ExitCode -ne 0) { throw "更新 AxivowAgent 服务配置失败（sc.exe config 退出码 $($scProc.ExitCode)）" }
+  if ($scProc.ExitCode -ne 0) { throw "Failed to update the AxivowAgent service configuration (sc.exe config exit code $($scProc.ExitCode))" }
 } else {
   New-Service -Name 'AxivowAgent' -BinaryPathName $binPath -StartupType Automatic -DisplayName 'Axivow Endpoint Agent'
 }
@@ -182,31 +277,31 @@ $serviceStarted = $false
 try {
   Start-Service -Name 'AxivowAgent' -ErrorAction Stop
   $status = (Get-Service -Name 'AxivowAgent').Status
-  if ($status -ne 'Running') { throw "服务状态为 $status" }
+  if ($status -ne 'Running') { throw "Service status is $status" }
   $serviceStarted = $true
-  Write-Host '  服务已启动（SCM 服务模式）'
+  Write-Host '  Service started (SCM mode)'
 } catch {
-  Write-Warning ("服务未能启动（旧版二进制不支持 SCM 服务模式或启动失败）：{0}" -f $_.Exception.Message)
+  Write-Warning ("Service failed to start (the old binary may not support SCM service mode, or startup failed): {0}" -f $_.Exception.Message)
 }
 if ($serviceStarted) {
-  # 服务可用时清理旧版二进制遗留的开机启动回退任务；任务不存在属正常情况。
+  # When the service works, remove the legacy boot fallback task. A missing task is fine.
   try {
     Unregister-ScheduledTask -TaskName 'AxivowAgentBoot' -Confirm:$false -ErrorAction Stop
-    Write-Host '  已删除旧的启动回退任务 AxivowAgentBoot'
+    Write-Host '  Removed the legacy AxivowAgentBoot fallback task'
   } catch {}
 } else {
-  Write-Warning '将注册开机启动回退任务 AxivowAgentBoot（以 SYSTEM 身份运行 agent run），安装继续'
+  Write-Warning 'Registering the AxivowAgentBoot startup fallback task (runs agent run as SYSTEM); installation continues'
   try {
     $bootAction = New-ScheduledTaskAction -Execute $exePath -Argument ('run --config "{0}"' -f $ConfigPath)
     Register-ScheduledTask -TaskName 'AxivowAgentBoot' -Trigger (New-ScheduledTaskTrigger -AtStartup) -User 'SYSTEM' -RunLevel Highest -Action $bootAction -Description 'Axivow Agent startup fallback' -Force | Out-Null
-    Write-Host '  已注册开机启动回退任务 AxivowAgentBoot；服务恢复可用后重新运行安装脚本会自动删除该任务。'
+    Write-Host '  Registered the AxivowAgentBoot startup fallback task; re-running the installer removes it once the service is healthy.'
   } catch {
-    Write-Warning ("启动回退任务注册失败：{0}；Agent 可能无法在开机后自动运行" -f $_.Exception.Message)
+    Write-Warning ("Startup fallback task registration failed: {0}; the Agent may not start automatically after boot" -f $_.Exception.Message)
   }
 }
 
-# 解析 DeepSeek Harness profile：优先 desktop（桌面版实际使用），否则第一个
-# 已初始化的 profile。空值表示未安装或未初始化。
+# Resolve the DeepSeek Harness profile: prefer desktop (the desktop app's actual profile),
+# otherwise the first initialized profile. Empty means not installed or not initialized.
 function Get-AxivowDshProfile([string]$UserHome) {
   $root = Join-Path $UserHome '.dsh\profiles'
   if (-not (Test-Path -LiteralPath $root)) { return '' }
@@ -218,26 +313,36 @@ function Get-AxivowDshProfile([string]$UserHome) {
   return ''
 }
 
-# 用户级配置：Hook 只读共享策略缓存，事件写入该用户自己的 spool。既有配置
-# 永不覆盖；可选产品只在用户显式选择时写入 integrations 段。
+# Per-user config: Hooks read the shared policy cache and write events to this user's own
+# spool. Existing config is never overwritten; optional products are only added when the
+# user explicitly opts in.
 function New-AxivowUserConfig([string]$UserHome) {
   $dir = Join-Path $UserHome '.axivow'
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   $path = Join-Path $dir 'agent.yaml'
   if (Test-Path -LiteralPath $path) {
-    Write-Host "  保留既有用户配置 $path"
+    # Keep user integrations but follow the current control-plane address on reinstall.
+    $userText = Get-Content -LiteralPath $path -Raw
+    $userUpdated = $userText -replace '(?m)^  endpoint:.*$', ('  endpoint: "' + $AgentBase + '"') -replace '(?m)^  grpc_addr:.*$', ('  grpc_addr: "' + $GrpcAddr + '"')
+    if ($userUpdated -ne $userText) {
+      Copy-Item -LiteralPath $path -Destination ($path + '.bak.' + (Get-Date -Format 'yyyyMMddHHmmss')) -Force
+      Set-Content -LiteralPath $path -Value $userUpdated -Encoding utf8
+      Write-Host "  Updated backend endpoint in existing user config $path"
+    } else {
+      Write-Host "  Keeping the existing user config $path"
+    }
     return $path
   }
   $dshProfile = Get-AxivowDshProfile $UserHome
   $enableDsh = $false
   if ($dshProfile -and $UserHome -eq $env:USERPROFILE -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
-    $answer = Read-Host ("检测到 DeepSeek Harness profile「{0}」。是否为本用户接入 Axivow（显式 opt-in，默认否）？[y/N]" -f $dshProfile)
+    $answer = Read-Host ("Detected DeepSeek Harness profile '{0}'. Enable Axivow for this user (explicit opt-in, default no)? [y/N]" -f $dshProfile)
     if ($answer -match '^(y|yes)$') { $enableDsh = $true }
   }
   @"
 backend:
   endpoint: "$AgentBase"
-  grpc_addr: "$GrpcAddr" # Hook 不建立 gRPC 连接，只读共享策略缓存
+  grpc_addr: "$GrpcAddr" # Hooks do not open gRPC; they only read the shared policy cache
 $AllowPlaintext
 $GrpcTlsBlock
 state:
@@ -252,88 +357,95 @@ integrations:
     enabled: true
     profile: "$dshProfile"
 "@ | Add-Content -Path $path -Encoding utf8
-    Write-Host "  已写入 DeepSeek Harness 接入（profile=$dshProfile）"
+    Write-Host "  Wrote DeepSeek Harness integration (profile=$dshProfile)"
   } elseif ($dshProfile) {
-    Write-Host "  检测到 DeepSeek Harness profile「$dshProfile」，但未启用接入（默认 opt-in=false）"
+    Write-Host "  Detected DeepSeek Harness profile '$dshProfile' but did not enable it (opt-in=false)"
   }
   return $path
 }
 
-# 逐产品核对安装结果；设备注册成功不依赖任何产品集成是否写入。
-function Show-AxivowProductStatus([string]$UserHome) {
-  $claude = '未安装或未写入'
-  $settings = Join-Path $UserHome '.claude\settings.json'
-  if ((Test-Path -LiteralPath $settings) -and (Select-String -LiteralPath $settings -Pattern 'AXIVOW_MANAGED_HOOK=1' -Quiet)) {
-    $claude = '已写入 Hook'
-  }
-  $dsh = '未启用或未安装'
-  $dshStates = Get-ChildItem -Path (Join-Path $UserHome '.axivow') -Filter 'deepseek-harness-*.json' -ErrorAction SilentlyContinue |
-    Select-Object -First 1
-  if ($dshStates) {
-    if (Select-String -LiteralPath $dshStates.FullName -Pattern '"mode"\s*:\s*"bundle"' -Quiet) {
-      $dsh = '已注册 bundle'
-    } else {
-      $dsh = '已写入但未完成注册'
-    }
-  }
-  Write-Host "  - Claude Code：$claude"
-  Write-Host "  - DeepSeek Harness：$dsh"
-}
-
-Write-Host '==> 为当前管理员安装用户级 AI Agent 集成（逐产品结果独立）'
+Write-Host '==> Configuring AI Agent integrations for the current administrator'
 $currentConfig = New-AxivowUserConfig $env:USERPROFILE
-# Mods 插件以普通用户运行，必须读取该用户自己的 bridge 状态副本（0600）；
-# 机器级共享状态由服务写入且 ACL 收紧，插件不能用它。
+# The Mods plugin runs as the user and must read that user's own bridge state copy (0600).
+# The machine-level shared state is written by the service with a tightened ACL.
 $currentModsState = Join-Path $env:USERPROFILE '.axivow\mods-bridge.json'
 & (Join-Path $InstallDir 'axivow-agent.exe') install --config $currentConfig --mods-state $currentModsState
 if ($LASTEXITCODE -ne 0) {
-  # 可选产品未安装会让 install 返回非 0；这不是设备注册失败。
-  Write-Warning "部分产品集成未安装（install 退出码 $LASTEXITCODE）；逐产品结果如下"
+  # A missing optional product makes install return non-zero; the CLI already printed
+  # one authoritative status line per product.
+  Write-Warning "One or more product integrations were skipped or failed (install exit code $LASTEXITCODE)"
 }
-Show-AxivowProductStatus $env:USERPROFILE
 
-# 替换后立即恢复原有 Helper，而不是等下一次登录。
-} finally {
-  if ($helperWasRunning) {
-    try { Start-ScheduledTask -TaskName 'AxivowAgentHelper' -ErrorAction Stop }
-    catch { Write-Warning ("恢复 Helper 失败：{0}" -f $_.Exception.Message) }
-  }
-}
-Write-Host '==> 注册当前用户的登录 Helper'
+Write-Host '==> Registering the per-user logon helper'
 try {
-  $helperAction = New-ScheduledTaskAction -Execute (Join-Path $InstallDir 'axivow-agent.exe') -Argument ('helper --config "{0}" --ensure-integration' -f $currentConfig)
+  # A scheduled task that runs a console program shows a visible window. Use a wscript
+  # launcher with window style 0 so the helper starts hidden; its stderr log is not shown.
+  $helperLauncher = Join-Path $StateDir 'helper-hidden.vbs'
+  $vbs = @'
+' Axivow per-user helper launcher: start the helper without a console window.
+Set sh = CreateObject("WScript.Shell")
+If WScript.Arguments.Count < 2 Then WScript.Quit 2
+q = Chr(34)
+cmd = q & WScript.Arguments(0) & q & " helper --config " & q & WScript.Arguments(1) & q & " --ensure-integration"
+sh.Run cmd, 0, False
+'@
+  Set-Content -LiteralPath $helperLauncher -Value $vbs -Encoding Ascii
+  $helperAction = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\wscript.exe') -Argument ('//B //Nologo "{0}" "{1}" "{2}"' -f $helperLauncher, (Join-Path $InstallDir 'axivow-agent.exe'), $currentConfig)
   $helperTrigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
   Register-ScheduledTask -TaskName 'AxivowAgentHelper' -Action $helperAction -Trigger $helperTrigger -Description 'Axivow per-user agent helper' -Force | Out-Null
-  Write-Host '  已注册登录任务 AxivowAgentHelper'
+  Write-Host '  Registered the AxivowAgentHelper logon task (hidden window)'
 } catch {
-  Write-Warning ('登录 Helper 注册失败：{0}；该用户可手动运行 axivow-agent.exe helper --config "{1}" --ensure-integration' -f $_.Exception.Message, $currentConfig)
+  Write-Warning ('Failed to register the logon helper: {0}; the user can run axivow-agent.exe helper --config "{1}" --ensure-integration manually' -f $_.Exception.Message, $currentConfig)
 }
 
-Write-Host '==> 为其他已存在的用户 Profile 写入用户级配置（不跨用户执行命令）'
-try { $profiles = Get-ChildItem -Path 'C:\Users' -Directory -ErrorAction Stop } catch { $profiles = @() }
-foreach ($prof in $profiles) {
-  if ($prof.Name -in @('Public', 'Default', 'Default User', 'All Users')) { continue }
-  if ($prof.FullName -eq $env:USERPROFILE) { continue }
-  try {
-    $owner = (Get-Acl -LiteralPath $prof.FullName).Owner
-    if (-not $owner) { continue }
-    $otherConfig = New-AxivowUserConfig $prof.FullName
-    icacls (Split-Path $otherConfig) /grant:r "${owner}:(OI)(CI)(R,W)" | Out-Null
-    icacls $otherConfig /grant:r "${owner}:(R,W)" | Out-Null
-    Write-Host "  已写入 $otherConfig；该用户仍需在自己的会话中执行 install。"
-  } catch {
-    Write-Warning "跳过 $($prof.Name)：$($_.Exception.Message)"
+Write-Host '==> Installing integrations for other detected users'
+& (Join-Path $InstallDir 'axivow-agent.exe') install --all-users --config $ConfigPath
+if ($LASTEXITCODE -ne 0) { Write-Warning "All-users integration pass returned $LASTEXITCODE; the repair timer/task will retry" }
+
+# If neither the service nor the boot fallback is available, fail instead of reporting
+# "installation complete".
+$installedService = Get-Service -Name 'AxivowAgent' -ErrorAction SilentlyContinue
+$bootFallback = Get-ScheduledTask -TaskName 'AxivowAgentBoot' -ErrorAction SilentlyContinue
+if (-not ($installedService -and $installedService.Status -eq 'Running') -and -not $bootFallback) {
+  throw 'Installation incomplete: the AxivowAgent service is not running and no boot fallback task is registered. Check the service config and re-run the installer.'
+}
+} finally {
+  # Restore the pre-install running state: a failed path must not leave an otherwise online
+  # endpoint in Stopped. On success the service and helper are already running, so these
+  # restores are no-ops.
+  if ($helperWasRunning) {
+    try {
+      $restoredHelper = Get-ScheduledTask -TaskName 'AxivowAgentHelper' -ErrorAction SilentlyContinue
+      if ($restoredHelper -and $restoredHelper.State -ne 'Running') { Start-ScheduledTask -TaskName 'AxivowAgentHelper' -ErrorAction Stop }
+    } catch { Write-Warning ("Failed to restore the helper: {0}" -f $_.Exception.Message) }
+  }
+  if ($serviceWasRunning) {
+    try {
+      $restoredService = Get-Service -Name 'AxivowAgent' -ErrorAction SilentlyContinue
+      if ($restoredService -and $restoredService.Status -ne 'Running') { Start-Service -Name 'AxivowAgent' -ErrorAction Stop }
+    } catch { Write-Warning ("Failed to restore the AxivowAgent service: {0}; run Start-Service AxivowAgent manually" -f $_.Exception.Message) }
+  }
+  if ($bootTaskWasRunning) {
+    try {
+      $restoredBoot = Get-ScheduledTask -TaskName 'AxivowAgentBoot' -ErrorAction SilentlyContinue
+      if ($restoredBoot -and $restoredBoot.State -ne 'Running') { Start-ScheduledTask -TaskName 'AxivowAgentBoot' -ErrorAction Stop }
+    } catch { Write-Warning ("Failed to restore the boot fallback task: {0}" -f $_.Exception.Message) }
   }
 }
 
 Write-Host ''
-Write-Host '安装完成。'
-Write-Host "  - 策略缓存由机器级服务写入：$PolicyCache；用户 Hook 只读取这份共享缓存。"
-Write-Host '  - 事件由各用户 Hook 写入 C:\Users\<用户>\.axivow\events.jsonl（用户私有），服务按 C:\Users\*\.axivow\events.jsonl 汇总。'
-Write-Host '  - 可选产品（Claude Code / DeepSeek Harness 等）由 integrations.<product>.enabled 显式开启；未开启时只做只读发现。'
-Write-Host '  - DeepSeek Harness 需先由 dsh 初始化 profile，再设置 integrations.deepseek_harness.enabled=true 与 profile。'
-Write-Host '  - 其他用户需各自执行: axivow-agent.exe install --config "$env:USERPROFILE\.axivow\agent.yaml"'
-Write-Host ("  - 卸载: irm {0}/api/v1/install/uninstall-agent.ps1 | iex（在管理员 PowerShell 运行，按提示输入有卸载权限的平台管理员密码）" -f $Base)
-Write-Host '  - 当前制品仅做 SHA-256 校验，生产环境需补充发布签名验证。'
-Write-Host '  - 系统权限与 Hook 效果需人工验证。'
+Write-Host ''
+Write-Host "Axivow Agent $($release.version) installed successfully."
+Write-Host "  Version    $($release.version) (windows/amd64)"
+Write-Host "  Endpoint   $AgentBase (gRPC $GrpcAddr)"
+Write-Host '  Service    Get-Service AxivowAgent'
+Write-Host "  Config     $ConfigPath"
+Write-Host '  Logs       Windows Event Viewer (Application log) and the AxivowAgentBoot task history'
+Write-Host '  Spool      C:\Users\<user>\.axivow\events.jsonl per user; the service aggregates C:\Users\*\.axivow\events.jsonl'
+Write-Host "  Cache      $PolicyCache (machine-wide, read-only for user Hooks)"
+Write-Host ("  Uninstall  irm {0}/api/v1/install/uninstall-agent.ps1 | iex" -f $Base)
+Write-Host '  Verify     docs/operations/agent-manual-test.md'
+Write-Host ''
+Write-Host 'The endpoint should appear in Console > Assets & Endpoints > Endpoints with status online.'
+Write-Host 'Other users with detected Claude Code/Qoder were configured automatically; users without it are picked up by the periodic repair task.'
 `

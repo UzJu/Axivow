@@ -82,7 +82,7 @@ func newTestPool(t *testing.T) *pgxpool.Pool {
 				event_id text NOT NULL, sequence bigint NOT NULL DEFAULT 0, agent_product text NOT NULL,
 				surface text NOT NULL, native_event_name text NOT NULL, normalized_fields jsonb NOT NULL,
 				observed_at timestamptz NOT NULL, source text NOT NULL,
-				UNIQUE (organization_id, source, installation_id, event_id))`,
+				UNIQUE (organization_id, source, event_id))`,
 	}
 	for _, stmt := range ddl {
 		if _, err := pool.Exec(ctx, stmt); err != nil {

@@ -46,15 +46,16 @@ func TestClientBudgetMSMapsProducts(t *testing.T) {
 
 func TestFailClosedForOnlyKnownProducts(t *testing.T) {
 	cfg := &config.Config{}
+	cfg.Integrations.ClaudeCode.FailClosed = true
 	cfg.Integrations.Hermes.FailClosed = true
 	cfg.Integrations.Cursor.FailClosed = true
 	cfg.Integrations.DeepSeekHarness.FailClosed = true
-	for _, product := range []adapter.ProductID{"hermes", "cursor", "deepseek-harness"} {
+	for _, product := range []adapter.ProductID{"claude-code", "hermes", "cursor", "deepseek-harness"} {
 		if !failClosedFor(cfg, product) {
 			t.Errorf("%q 应启用 fail_closed", product)
 		}
 	}
-	for _, product := range []adapter.ProductID{"claude-code", "codex", "kilocode", "openclaw", "qoder"} {
+	for _, product := range []adapter.ProductID{"codex", "kilocode", "openclaw", "qoder"} {
 		if failClosedFor(cfg, product) {
 			t.Errorf("%q 未显式配置时 fail_closed 必须为 false", product)
 		}
@@ -170,6 +171,42 @@ func TestOversizeInputObserveKeepsNoOpinion(t *testing.T) {
 			t.Fatalf("未检查不得伪装成决策: %+v", rec)
 		}
 	}
+}
+
+func TestClaudeCodeOversizeInputFailClosedWritesNativeDeny(t *testing.T) {
+	dir := t.TempDir()
+	spoolPath := filepath.Join(dir, "events.jsonl")
+	configPath := filepath.Join(dir, "agent.yaml")
+	body := fmt.Sprintf(`backend:
+  offline: false
+  endpoint: http://127.0.0.1:8000
+  grpc_addr: 127.0.0.1:9443
+state:
+  identity_dir: %q
+  policy_cache_file: %q
+  event_spool_file: %q
+integrations:
+  claudecode:
+    fail_closed: true
+`, filepath.Join(dir, "identity"), filepath.Join(dir, "policy.json"), spoolPath)
+	if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
+		t.Fatalf("写入测试配置: %v", err)
+	}
+	writeBlockPolicy(t, configPath)
+	out := captureStdout(t, func() {
+		replaceStdin(t, bytes.Repeat([]byte("s"), maxHookInput+1))
+		if code := runHookCommand([]string{"--agent", "claude-code", "--event", "PreToolUse", "--config", configPath}); code != 0 {
+			t.Fatalf("fail_closed 超限输入应输出原生 deny 并退出 0，实际 %d", code)
+		}
+	})
+	if !strings.Contains(out, `"permissionDecision":"deny"`) {
+		t.Fatalf("Claude Code 超限输入必须输出 permissionDecision deny: %q", out)
+	}
+	records, _, err := runtime.ReadEventRecords(spoolPath, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertDecision(t, records, "denied", string(helper.FailureInputUnchecked))
 }
 
 func assertDecision(t *testing.T, recs []runtime.EventRecord, action, trigger string) {

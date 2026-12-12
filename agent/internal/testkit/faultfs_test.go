@@ -76,8 +76,10 @@ func TestFaultFSReadOnlyOpen(t *testing.T) {
 	if _, err := ffs.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600); !errors.Is(err, testkit.ErrReadOnlyFS) {
 		t.Fatalf("应返回只读错误，实际 %v", err)
 	}
-	if _, err := ffs.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600); err != nil {
+	if f, err := ffs.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600); err != nil {
 		t.Fatalf("Once 故障触发后应恢复: %v", err)
+	} else if err := f.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
 	}
 }
 

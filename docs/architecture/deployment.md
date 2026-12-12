@@ -43,9 +43,9 @@ Gateway 另有 `gateway-state` 卷保存 Bundle 等运行状态。
 
 ## 镜像基线
 
-- **Backend、Worker：**多阶段 Docker build，Builder 使用 `golang:1.26`；静态扫描的 AST 检测依赖 tree-sitter 的 CGO bindings，因此显式 `CGO_ENABLED=1` 并保留 gcc；运行镜像选 `gcr.io/distroless/base-debian12:nonroot`（含 glibc），采用 exec-form `ENTRYPOINT`，不包含 shell、包管理器或编译工具。迁移文件复制到镜像内 `/app/backend/migrations`。
+- **Backend、Worker：**多阶段 Docker build，Builder 使用 `golang:1.26.11`；静态扫描的 AST 检测依赖 tree-sitter 的 CGO bindings，因此显式 `CGO_ENABLED=1` 并保留 gcc；运行镜像选 `gcr.io/distroless/base-debian12:nonroot`（含 glibc），采用 exec-form `ENTRYPOINT`，不包含 shell、包管理器或编译工具。迁移文件复制到镜像内 `/app/backend/migrations`。
 - **Gateway：**同一 Dockerfile 中 `CGO_ENABLED=0` 构建纯 Go 静态二进制，与 Backend/Worker 共用发布镜像和版本。
-- **Web：**多阶段构建，Node.js 26 LTS 只参与构建（`npm ci` + `npm run build`），不进入生产运行层；静态资源放入 `nginxinc/nginx-unprivileged:1.27-alpine`，以非 root 用户监听容器 8080 端口。NGINX 配置作为受版本控制的静态配置文件构建入镜像，不做环境变量模板替换。
+- **Web：**多阶段构建，Node.js 26 LTS 只参与构建（`npm ci` + `npm run build`），不进入生产运行层；静态资源放入 `nginx/nginx-unprivileged:1.31-alpine`，以非 root 用户监听容器 8080 端口。NGINX 配置作为受版本控制的静态配置文件构建入镜像，不做环境变量模板替换。
 - **PostgreSQL：**当前直接使用官方 `postgres:18` 镜像；版本与 digest 锁定、自定义初始化入口仍是发布前 TODO。数据路径和版本升级须按 PostgreSQL 18 官方镜像布局处理。
 - **评测工作负载：**基于受控的 Agent Harness/测试工具镜像，每个任务新建、结束即销毁，禁止复用带前一租户状态的容器。默认以 `runc` 运行（普通 Docker 容器），可通过请求显式使用 `kata`（Docker + Kata Containers / QEMU-KVM）；两者都必须非 root、只读根文件系统、丢弃所有 Linux capabilities、启用 `no-new-privileges`、限制 CPU/内存/PID/执行时长，默认禁网且不挂载宿主机数据、真实凭证、浏览器会话或 Docker Socket。runc 共享宿主内核，界面与证据必须如实标注。
 

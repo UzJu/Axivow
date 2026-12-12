@@ -12,6 +12,15 @@ type AppendHandle struct {
 	File
 }
 
+// Write 先定位到末尾再写。不能使用 O_APPEND：Windows 上该标志只授予
+// FILE_APPEND_DATA，随后 Truncate 会因缺少 FILE_WRITE_DATA 失败。
+func (h *AppendHandle) Write(p []byte) (int, error) {
+	if _, err := h.File.Seek(0, io.SeekEnd); err != nil {
+		return 0, err
+	}
+	return h.File.Write(p)
+}
+
 // Size 返回当前文件长度。
 func (h *AppendHandle) Size() (int64, error) {
 	info, err := h.Stat()
@@ -94,11 +103,16 @@ func (s *SpoolFS) MkdirAll(path string, perm fs.FileMode) error {
 
 // OpenAppend 打开追加句柄。
 func (s *SpoolFS) OpenAppend(path string) (*AppendHandle, error) {
-	f, err := s.inner.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := s.inner.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	return &AppendHandle{File: f}, nil
+	handle := &AppendHandle{File: f}
+	if _, err := handle.File.Seek(0, io.SeekEnd); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return handle, nil
 }
 
 // OpenRead 打开只读句柄。

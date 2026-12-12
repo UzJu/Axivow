@@ -2,22 +2,38 @@ package postgres
 
 import (
 	"context"
-
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/UzJu/Axivow/internal/inventorywire"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
+	"github.com/UzJu/Axivow/internal/inventorywire"
 )
 
 func scanAsset(row rowScanner) (inventory.Asset, error) {
 	var a inventory.Asset
-	err := row.Scan(&a.ID, &a.OrganizationID, &a.AssetType, &a.Name, &a.AgentProduct, &a.Observed, &a.Approved, &a.OwnerID, &a.CreatedAt, &a.UpdatedAt)
+	err := row.Scan(&a.ID, &a.OrganizationID, &a.AssetType, &a.Name, &a.AgentProduct, &a.Observed, &a.Approved, &a.OwnerID, &a.CreatedAt, &a.UpdatedAt, &a.Description, &a.ObservationEndpointCount, &a.LastObservedAt)
 	return a, err
 }
+
+// assetObservationRollup is the per-asset lateral join shared by the asset list
+// and detail queries. It derives the collected description, the distinct
+// endpoint count and the latest observation time from evidence rows instead of
+// adding mutable columns that would need their own backfill.
+const assetObservationRollup = ` LEFT JOIN LATERAL (
+	SELECT
+		(array_agg(o.metadata->>'description' ORDER BY o.last_seen_at DESC)
+			FILTER (WHERE COALESCE(o.metadata->>'description', '') <> ''))[1] AS description,
+		COUNT(DISTINCT o.endpoint_id) FILTER (WHERE o.state = 'observed') AS endpoint_count,
+		MAX(o.last_seen_at) AS last_observed_at
+	FROM endpoint_asset_observations o
+	WHERE o.organization_id = a.organization_id AND o.asset_id = a.id
+) obs ON true `
+
+// assetSelectColumns keeps the scanned column order aligned with scanAsset.
+const assetSelectColumns = `a.id, a.organization_id, a.asset_type, a.name, a.agent_product, a.observed, a.approved, a.owner_id, a.created_at, a.updated_at, COALESCE(obs.description, ''), COALESCE(obs.endpoint_count, 0), obs.last_observed_at`
 
 // assetFilterConditions appends the filters shared by ListAssets and
 // CountAssets. Query matches the asset name and the AI product reported either
@@ -61,8 +77,8 @@ func (s *Store) ListAssets(ctx context.Context, orgID, cursor string, limit int,
 	if limit <= 0 {
 		limit = 50
 	}
-	q := `SELECT a.id, a.organization_id, a.asset_type, a.name, a.agent_product, a.observed, a.approved, a.owner_id, a.created_at, a.updated_at
-FROM assets a WHERE a.organization_id = $1`
+	q := `SELECT ` + assetSelectColumns + `
+FROM assets a` + assetObservationRollup + `WHERE a.organization_id = $1`
 	args := []any{orgID}
 	q = assetFilterConditions(q, &args, filter)
 	if cursor != "" {
@@ -112,8 +128,8 @@ func (s *Store) CountAssets(ctx context.Context, orgID string, filter inventory.
 
 func (s *Store) GetAsset(ctx context.Context, orgID, assetID string) (inventory.Asset, error) {
 	a, err := scanAsset(s.pool.QueryRow(ctx,
-		`SELECT id, organization_id, asset_type, name, agent_product, observed, approved, owner_id, created_at, updated_at
-FROM assets WHERE organization_id = $1 AND id = $2`, orgID, assetID))
+		`SELECT `+assetSelectColumns+`
+FROM assets a`+assetObservationRollup+`WHERE a.organization_id = $1 AND a.id = $2`, orgID, assetID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return inventory.Asset{}, inventory.ErrNotFound
 	}
@@ -156,31 +172,6 @@ WHERE (src_asset_id = $1 OR dst_asset_id = $1)
 			return nil, err
 		}
 		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) GetAssetObservations(ctx context.Context, orgID, assetID string) ([]inventory.EndpointAssetObservation, error) {
-	rows, err := s.pool.Query(ctx, `
-SELECT o.id, o.organization_id, o.endpoint_id, o.asset_id, o.asset_version_id, o.agent_product, o.source_scope, o.source_key, o.source_path, o.permission_state, o.state, o.metadata, o.first_seen_at, o.last_seen_at, COALESCE(e.hostname, '')
-FROM endpoint_asset_observations o
-LEFT JOIN endpoints e ON e.id = o.endpoint_id AND e.organization_id = o.organization_id
-WHERE o.organization_id = $1 AND o.asset_id = $2`, orgID, assetID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []inventory.EndpointAssetObservation
-	for rows.Next() {
-		var o inventory.EndpointAssetObservation
-		var metadata []byte
-		if err := rows.Scan(&o.ID, &o.OrganizationID, &o.EndpointID, &o.AssetID, &o.AssetVersionID, &o.AgentProduct, &o.SourceScope, &o.SourceKey, &o.SourcePath, &o.PermissionState, &o.State, &metadata, &o.FirstSeenAt, &o.LastSeenAt, &o.EndpointHostname); err != nil {
-			return nil, err
-		}
-		if len(metadata) > 0 {
-			_ = json.Unmarshal(metadata, &o.Metadata)
-		}
-		out = append(out, o)
 	}
 	return out, rows.Err()
 }
@@ -249,47 +240,19 @@ ORDER BY a.asset_type, a.name, o.source_scope, o.source_key`, args...)
 	return out, rows.Err()
 }
 
-// EndpointProducts aggregates each AI product's identified assets and coverage
-// gaps for one endpoint. Observations without an agent_product are excluded
-// because their ownership is unknown, not because they are safe.
+// EndpointProducts reads each AI product's identified asset and coverage gap
+// counts for one endpoint from the pre-aggregated rollup table. Observations
+// without an agent_product are excluded because their ownership is unknown,
+// not because they are safe.
 //
 // The reported product/adapter version comes only from the endpoint's own agent
 // installation observation: asset_type = 'agent', still observed and readable,
-// The legacy scalar product_version is set only when the reported values agree.
-// Every snapshot item carries the product/adapter version in its metadata, so
-// aggregating across all asset types by string comparison would let stale
-// copies (1.9.0 > 1.10.0), tombstones or component rows win over the live
-// installation.
+// and the row with the most recent last_seen_at that carries a non-empty value.
+// The rollup maintains that rule in endpoint_inventory_rollup_sync, so this
+// read is a simple keyed lookup and never rescans observation detail.
 func (s *Store) EndpointProducts(ctx context.Context, orgID, endpointID string) ([]inventory.EndpointProduct, error) {
 	rows, err := s.pool.Query(ctx, `
-WITH counted AS (
-    SELECT agent_product,
-           COUNT(DISTINCT asset_id) FILTER (
-               WHERE state = 'observed' AND (permission_state = 'observed' OR permission_state = '')
-           ) AS asset_count,
-           COUNT(*) FILTER (
-               WHERE state = 'observed' AND permission_state <> 'observed' AND permission_state <> ''
-           ) AS coverage_count
-    FROM endpoint_asset_observations
-    WHERE organization_id = $1 AND endpoint_id = $2 AND agent_product <> ''
-    GROUP BY agent_product
-),
-product_versions AS (
-    SELECT o.agent_product,
-           CASE WHEN COUNT(DISTINCT o.metadata->>'product_version') = 1
-                THEN MIN(o.metadata->>'product_version') ELSE '' END AS product_version
-    FROM endpoint_asset_observations o
-    JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
-    WHERE o.organization_id = $1 AND o.endpoint_id = $2 AND o.agent_product <> ''
-      AND a.asset_type = 'agent'
-      AND o.state = 'observed'
-      AND (o.permission_state = 'observed' OR o.permission_state = '')
-      AND COALESCE(o.metadata->>'install_evidence', 'true') <> 'false'
-      AND COALESCE(o.metadata->>'install_version_conflict', 'false') <> 'true'
-      AND COALESCE(o.metadata->>'product_version', '') <> ''
-    GROUP BY o.agent_product
-),
-install_rows AS (
+WITH install_rows AS (
     SELECT o.agent_product, o.metadata->>'surface' AS surface,
            COALESCE(NULLIF(o.metadata->>'canonical_install_path', ''), NULLIF(o.metadata->>'install_path',''), o.source_path) AS install_path,
            CASE WHEN COALESCE(o.metadata->>'install_version_conflict', 'false') = 'true' THEN ''
@@ -315,31 +278,12 @@ installations AS (
            jsonb_agg(jsonb_build_object('surface',surface,'version',version,'install_path',install_path)
                      ORDER BY surface,install_path) AS entries
     FROM canonical_installs GROUP BY agent_product
-),
-adapter_versions AS (
-    SELECT DISTINCT ON (o.agent_product)
-           o.agent_product,
-           o.metadata->>'adapter_version' AS adapter_version
-    FROM endpoint_asset_observations o
-    JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
-    WHERE o.organization_id = $1 AND o.endpoint_id = $2 AND o.agent_product <> ''
-      AND a.asset_type = 'agent'
-      AND o.state = 'observed'
-      AND (o.permission_state = 'observed' OR o.permission_state = '')
-      AND COALESCE(o.metadata->>'adapter_version', '') <> ''
-    ORDER BY o.agent_product, o.last_seen_at DESC, o.id DESC
 )
-SELECT c.agent_product,
-       COALESCE(pv.product_version, ''),
-       COALESCE(av.adapter_version, ''),
-       c.asset_count,
-       c.coverage_count,
-       i.entries
-FROM counted c
-LEFT JOIN product_versions pv ON pv.agent_product = c.agent_product
-LEFT JOIN adapter_versions av ON av.agent_product = c.agent_product
-LEFT JOIN installations i ON i.agent_product = c.agent_product
-ORDER BY c.agent_product`, orgID, endpointID)
+SELECT r.agent_product, r.product_version, r.adapter_version, r.asset_count, r.coverage_count, i.entries
+FROM endpoint_inventory_rollups r
+LEFT JOIN installations i ON i.agent_product = r.agent_product
+WHERE r.organization_id = $1 AND r.endpoint_id = $2 AND r.agent_product <> ''
+ORDER BY r.agent_product`, orgID, endpointID)
 	if err != nil {
 		return nil, err
 	}
@@ -413,101 +357,24 @@ func (s *Store) UpsertAssetObservation(ctx context.Context, orgID string, asset 
 		(asset.OwnerID != nil && !inventorywire.ValidText(*asset.OwnerID)) {
 		return inventorywire.ErrInvalidText
 	}
-	metadata, err := inventorywire.MetadataJSON(obs.Metadata)
-	if err != nil {
-		return err
-	}
-
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
 
-	var assetID string
-	if asset.ID == "" {
-		if err := tx.QueryRow(ctx, `
-INSERT INTO assets (organization_id, asset_type, name, agent_product, observed, approved, owner_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id`, orgID, string(asset.AssetType), asset.Name, asset.AgentProduct, asset.Observed, asset.Approved, asset.OwnerID).Scan(&assetID); err != nil {
-			return err
-		}
-	} else {
-		// 资产 ID 由内容/来源派生，不同组织可能相同；冲突时只允许同组织更新，
-		// 否则视为跨租户冲突并拒绝（不得改写他组织的资产行）。
-		//
-		// 同一资产 ID 被不同产品观测时，保留已有产品的名称与归属，避免一个
-		// 产品的观测把另一个产品的资产行改名/改归属；各产品的观测仍分别记录。
-		if err := tx.QueryRow(ctx, `
-INSERT INTO assets (id, organization_id, asset_type, name, agent_product, observed, approved, owner_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-ON CONFLICT (id) DO UPDATE SET
-  name = CASE
-    WHEN assets.agent_product <> '' AND assets.agent_product <> EXCLUDED.agent_product
-    THEN assets.name ELSE EXCLUDED.name END,
-  agent_product = CASE
-    WHEN assets.agent_product = '' THEN EXCLUDED.agent_product
-    ELSE assets.agent_product END,
-  observed = EXCLUDED.observed,
-  updated_at = now()
-WHERE assets.organization_id = EXCLUDED.organization_id
-RETURNING id`, asset.ID, orgID, string(asset.AssetType), asset.Name, asset.AgentProduct, asset.Observed, asset.Approved, asset.OwnerID).Scan(&assetID); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return inventory.ErrNotFound
-			}
-			return err
-		}
-	}
-
-	// Assets without any version identity (plain installs) must not create an
-	// empty version row: that produced blank "version" tables in the console.
-	var versionID string
-	if version.Version != "" || version.ContentHash != "" || version.SourceHash != "" {
-		if err := tx.QueryRow(ctx, `
-INSERT INTO asset_versions (organization_id, asset_id, version, content_hash, source_hash, content_state, byte_size)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (organization_id, asset_id, content_hash, source_hash) DO UPDATE
-  SET version = EXCLUDED.version,
-      content_state = EXCLUDED.content_state,
-      byte_size = EXCLUDED.byte_size
-RETURNING id`, orgID, assetID, version.Version, version.ContentHash, version.SourceHash, version.ContentState, version.ByteSize).Scan(&versionID); err != nil {
-			return err
-		}
-	}
-
-	// 内容可能先于快照上传：快照入库后把同哈希的 Skill 内容回填到资产版本。
-	if versionID != "" {
-		if _, err := tx.Exec(ctx, `
-UPDATE skill_contents SET asset_version_id = $1
-WHERE organization_id = $2 AND sha256 = $3 AND asset_version_id IS NULL`,
-			versionID, orgID, version.ContentHash); err != nil {
-			return err
-		}
-		// The archive size lives with the uploaded content; keep the version row
-		// in step instead of reporting 0 bytes.
-		if _, err := tx.Exec(ctx, `
-UPDATE asset_versions v SET byte_size = sc.byte_size
-FROM skill_contents sc
-WHERE v.id = $1 AND sc.organization_id = $2 AND sc.sha256 = $3`,
-			versionID, orgID, version.ContentHash); err != nil {
-			return err
-		}
-	}
-
-	var versionArg *string
-	if versionID != "" {
-		versionArg = &versionID
-	}
-	_, err = tx.Exec(ctx, `
-INSERT INTO endpoint_asset_observations
-  (organization_id, endpoint_id, agent_product, asset_id, asset_version_id, source_scope, source_key, source_path, permission_state, state, metadata, first_seen_at, last_seen_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'observed', $10::jsonb, now(), now())
-ON CONFLICT (endpoint_id, agent_product, source_scope, source_key) DO UPDATE
-  SET asset_id = EXCLUDED.asset_id, asset_version_id = EXCLUDED.asset_version_id,
-      source_path = EXCLUDED.source_path, permission_state = EXCLUDED.permission_state,
-      metadata = EXCLUDED.metadata, state = 'observed', last_seen_at = now()`,
-		orgID, obs.EndpointID, obs.AgentProduct, assetID, versionArg, obs.SourceScope, obs.SourceKey, obs.SourcePath, obs.PermissionState, metadata)
+	assetID, err := upsertAssetTx(ctx, tx, orgID, asset)
 	if err != nil {
+		return err
+	}
+	versionID, err := upsertAssetVersionTx(ctx, tx, orgID, assetID, version)
+	if err != nil {
+		return err
+	}
+	if err := upsertObservationTx(ctx, tx, orgID, obs.EndpointID, obs, assetID, versionID); err != nil {
+		return err
+	}
+	if err := markInventoryRollupDirty(ctx, tx, orgID, obs.EndpointID, obs.AgentProduct); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -519,15 +386,21 @@ ON CONFLICT (endpoint_id, agent_product, source_scope, source_key) DO UPDATE
 // means the observations that never reported one (legacy Agents), never
 // "every product on the endpoint".
 func (s *Store) TombstoneAbsentObservations(ctx context.Context, orgID, endpointID, agentProduct, sourceScope string, presentSourceKeys []string) error {
-	q := `
-UPDATE endpoint_asset_observations
-SET state = 'removed'
-WHERE organization_id = $1 AND endpoint_id = $2 AND source_scope = $3
-  AND NOT (source_key = ANY($4::text[]))
-  AND agent_product = $5`
-	args := []any{orgID, endpointID, sourceScope, presentSourceKeys, agentProduct}
-	_, err := s.pool.Exec(ctx, q, args...)
-	return err
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	if err := tombstoneAbsentTx(ctx, tx, orgID, endpointID, agentProduct, sourceScope, presentSourceKeys); err != nil {
+		return err
+	}
+	// 墓碑改变的是同一个 (endpoint, product) 桶的覆盖/识别计数；只标记脏桶，
+	// 由 Worker 异步重算汇总。读取方可能短暂看到旧汇总，由投影追平。
+	if err := markInventoryRollupDirty(ctx, tx, orgID, endpointID, agentProduct); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Store) SkillContentExists(ctx context.Context, orgID, sha256 string) (bool, error) {

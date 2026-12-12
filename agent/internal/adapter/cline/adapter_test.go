@@ -46,15 +46,32 @@ func TestInstanceIDIsStableAndProductScoped(t *testing.T) {
 	}
 }
 
-func TestHooksDirUnderDocuments(t *testing.T) {
+func TestHooksDirFollowsDocuments(t *testing.T) {
 	home := t.TempDir()
+	documents, err := Documents(home)
+	if err != nil {
+		t.Fatalf("Documents: %v", err)
+	}
 	dir, err := HooksDir(home)
 	if err != nil {
 		t.Fatalf("HooksDir: %v", err)
 	}
-	want := filepath.Join(home, "Documents", "Cline", "Hooks")
-	if dir != want {
+	if want := filepath.Join(documents, "Cline", "Hooks"); dir != want {
 		t.Fatalf("HooksDir = %q，期望 %q", dir, want)
+	}
+}
+
+// Cline 4.1.28 在 Linux 上的 Documents 解析（XDG / 回退）由
+// discovery/cline.DocumentsDir 统一实现并在该包测试覆盖。
+
+func TestDocumentsDarwinUsesHomeDocuments(t *testing.T) {
+	home := t.TempDir()
+	got, err := documentsFor(home, "darwin", isDir)
+	if err != nil {
+		t.Fatalf("documentsFor: %v", err)
+	}
+	if want := filepath.Join(home, "Documents"); got != want {
+		t.Fatalf("macOS Documents = %q，期望 %q", got, want)
 	}
 }
 

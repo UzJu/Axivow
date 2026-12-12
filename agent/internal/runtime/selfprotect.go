@@ -61,24 +61,30 @@ func selfProtectionDecision(e adapter.RuntimeEvent) (Decision, bool) {
 	case "deepseek-harness":
 		return deepseekHarnessSelfProtection(e)
 	case "antigravity":
-		if e.NativeEventName == "PreToolUse" && stringField(e.Fields, "tool_name") == "run_command" {
-			args, _ := e.Fields["tool_input"].(map[string]any)
-			command := strings.ToLower(stringField(args, "CommandLine"))
-			reason := axivowTamperReason(command, stringField(e.Fields, "cwd"))
-			if reason == "" && strings.Contains(strings.ReplaceAll(command, "\\", "/"), ".gemini/config/hooks.json") {
-				for _, verb := range []string{"rm ", "remove-item", "del ", "mv ", "move-item", "sed -i", ">", "set-content", "tee "} {
-					if strings.Contains(command, verb) {
-						reason = "attempted to modify the Antigravity hooks configuration"
-						break
-					}
-				}
-			}
-			if reason != "" {
-				return Decision{Action: ActionDeny, RuleID: SelfProtectionRuleID, Reason: reason}, true
-			}
-		}
+		return antigravitySelfProtection(e)
 	default:
 		return Decision{}, false
+	}
+}
+
+// antigravitySelfProtection protects the installed Antigravity hook config
+// from write/shell tampering on the verified synchronous tool gate.
+func antigravitySelfProtection(e adapter.RuntimeEvent) (Decision, bool) {
+	if e.NativeEventName == "PreToolUse" && stringField(e.Fields, "tool_name") == "run_command" {
+		args, _ := e.Fields["tool_input"].(map[string]any)
+		command := strings.ToLower(stringField(args, "CommandLine"))
+		reason := axivowTamperReason(command, stringField(e.Fields, "cwd"))
+		if reason == "" && strings.Contains(strings.ReplaceAll(command, "\\", "/"), ".gemini/config/hooks.json") {
+			for _, verb := range []string{"rm ", "remove-item", "del ", "mv ", "move-item", "sed -i", ">", "set-content", "tee "} {
+				if strings.Contains(command, verb) {
+					reason = "attempted to modify the Antigravity hooks configuration"
+					break
+				}
+			}
+		}
+		if reason != "" {
+			return Decision{Action: ActionDeny, RuleID: SelfProtectionRuleID, Reason: reason}, true
+		}
 	}
 	return Decision{}, false
 }
@@ -103,7 +109,7 @@ func deepseekHarnessSelfProtection(e adapter.RuntimeEvent) (Decision, bool) {
 // claudeCodeSelfProtection is the M1 Claude Code mapping.
 func claudeCodeSelfProtection(e adapter.RuntimeEvent) (Decision, bool) {
 	switch e.NativeEventName {
-	case "PreToolUse":
+	case "PreToolUse", "PreSkillShellCommand":
 		if reason := preToolSelfProtection(e); reason != "" {
 			return claudeCodeTamperDecision(reason), true
 		}
@@ -335,12 +341,18 @@ func preToolSelfProtection(e adapter.RuntimeEvent) string {
 		return ""
 	}
 	cwd := stringField(e.Fields, "cwd")
+	// file_path 可能是相对路径（例如 ".claude/settings.json"）。判定前先按
+	// cwd/workspace_roots 解析，否则相对路径永远无法命中受保护文件。
+	roots := eventWorkspaceRoots(e.Fields)
+	filePath := func() string {
+		return resolveEventPath(firstStringField(input, "file_path", "path"), roots)
+	}
 
 	switch toolName {
 	case "bash", "shell", "run_command":
 		return bashTamperReason(firstStringField(input, "command", "CommandLine", "cmd"), cwd)
 	case "write", "write_file":
-		path := firstStringField(input, "file_path", "path")
+		path := filePath()
 		if isAxivowOwnedPath(path, cwd) {
 			return "attempted to write Axivow Security files, plugin, or configuration"
 		}
@@ -348,7 +360,7 @@ func preToolSelfProtection(e adapter.RuntimeEvent) string {
 			return claudeSettingsRewriteReason
 		}
 	case "edit", "edit_file":
-		path := firstStringField(input, "file_path", "path")
+		path := filePath()
 		if isAxivowOwnedPath(path, cwd) {
 			return "attempted to modify Axivow Security files, plugin, or configuration"
 		}
@@ -360,7 +372,7 @@ func preToolSelfProtection(e adapter.RuntimeEvent) string {
 			return claudeHookEditReason
 		}
 	case "multiedit":
-		path := stringField(input, "file_path")
+		path := filePath()
 		if isAxivowOwnedPath(path, cwd) {
 			return "attempted to modify Axivow Security files, plugin, or configuration"
 		}

@@ -21,12 +21,12 @@ var (
 type EndpointStatus string
 
 const (
-	EndpointRegistered           EndpointStatus = "registered"
-	EndpointOnline               EndpointStatus = "online"
-	EndpointOffline              EndpointStatus = "offline"
-	EndpointDegraded             EndpointStatus = "degraded"
-	EndpointUpgradePending       EndpointStatus = "upgrade_pending"
-	EndpointUpgrading            EndpointStatus = "upgrading"
+	EndpointRegistered     EndpointStatus = "registered"
+	EndpointOnline         EndpointStatus = "online"
+	EndpointOffline        EndpointStatus = "offline"
+	EndpointDegraded       EndpointStatus = "degraded"
+	EndpointUpgradePending EndpointStatus = "upgrade_pending"
+	EndpointUpgrading      EndpointStatus = "upgrading"
 	// EndpointUpgradeFailed marks an Agent-reported upgrade failure. The
 	// endpoint stays enrolled and is retryable; it is not a security verdict.
 	EndpointUpgradeFailed        EndpointStatus = "upgrade_failed"
@@ -61,6 +61,15 @@ type Capability struct {
 type EndpointOwner struct {
 	Name    string `json:"name"`
 	Account string `json:"account"`
+}
+
+// NewEndpointOwner returns nil when no owner is recorded so read-model rows
+// carry null instead of an empty object.
+func NewEndpointOwner(name, account string) *EndpointOwner {
+	if name == "" && account == "" {
+		return nil
+	}
+	return &EndpointOwner{Name: name, Account: account}
 }
 
 // DepartmentRef is the department decoration attached to an endpoint row.
@@ -130,6 +139,8 @@ type EndpointHeartbeat struct {
 	AgentVersion   string
 	PolicyVersion  string
 	SpoolDepth     int64
+	// Hostname 是 Agent 上报的当前设备名称；空值表示未上报，保留原值。
+	Hostname string
 }
 
 // EndpointFilter narrows the endpoint listing.
@@ -249,6 +260,9 @@ type Store interface {
 	// MarkStaleEndpointsOffline 把指定组织内超过 threshold 未心跳的 online
 	// 端点置为 offline，保留 last_seen_at，并返回受影响的行数。
 	MarkStaleEndpointsOffline(ctx context.Context, orgID string, threshold time.Duration) (int64, error)
+	// SetEndpointStatus 更新端点生命周期状态。撤销（revoked）或卸载
+	// （uninstalled）会同时把该端点的非终态升级 target 收敛为 skipped，
+	// 端点不可能再回报结果，计划不能被它永久阻塞。
 	SetEndpointStatus(ctx context.Context, orgID, endpointID string, status EndpointStatus) error
 	// DeleteEndpoint 永久删除已撤销或已卸载的端点；其他状态返回
 	// ErrEndpointNotDeletable。外键关联的安装实例、资产、会话、运行时
@@ -283,6 +297,15 @@ type Store interface {
 // serialization.
 type EndpointSummaryStore interface {
 	ListEndpointSummaries(ctx context.Context, orgID, cursor string, limit int, filter EndpointFilter) ([]Endpoint, string, error)
+}
+
+// EndpointOwnerLookup is optionally implemented by stores that can resolve
+// registered owners for a bounded set of endpoint ids in one query. Read
+// models that only carry an endpoint id (for example runtime alerts) use it to
+// decorate rows without loading full endpoint records. Unknown or malformed
+// ids are omitted from the result, never treated as errors.
+type EndpointOwnerLookup interface {
+	EndpointOwners(ctx context.Context, orgID string, endpointIDs []string) (map[string]EndpointOwner, error)
 }
 
 // EndpointEgressReadiness counts the organization's live endpoints by whether

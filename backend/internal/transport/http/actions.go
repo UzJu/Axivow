@@ -63,16 +63,19 @@ type actionIntentJSON struct {
 }
 
 type actionEventJSON struct {
-	ID         string    `json:"id"`
-	ActionID   string    `json:"action_id"`
-	Seq        int64     `json:"seq"`
-	State      string    `json:"state"`
-	Outcome    string    `json:"outcome,omitempty"`
-	Source     string    `json:"source,omitempty"`
-	ActorType  string    `json:"actor_type,omitempty"`
-	ActorID    string    `json:"actor_id,omitempty"`
-	Reason     string    `json:"reason,omitempty"`
-	OccurredAt time.Time `json:"occurred_at"`
+	ID        string `json:"id"`
+	ActionID  string `json:"action_id"`
+	Seq       int64  `json:"seq"`
+	State     string `json:"state"`
+	Outcome   string `json:"outcome,omitempty"`
+	Source    string `json:"source,omitempty"`
+	ActorType string `json:"actor_type,omitempty"`
+	ActorID   string `json:"actor_id,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	// UninstallEvidence carries the recorded operator/agent evidence payload
+	// for uninstall timeline events.
+	UninstallEvidence map[string]any `json:"uninstall_evidence,omitempty"`
+	OccurredAt        time.Time      `json:"occurred_at"`
 }
 
 type actionCreateResponse struct {
@@ -114,16 +117,17 @@ func actionEventResponse(event runtime.ActionEvent) actionEventJSON {
 		source = "agent_grpc"
 	}
 	return actionEventJSON{
-		ID:         strconv.FormatInt(event.ID, 10),
-		ActionID:   event.ActionID,
-		Seq:        event.Seq,
-		State:      string(runtime.CanonicalActionStatus(event.ToStatus)),
-		Outcome:    event.EventType,
-		Source:     source,
-		ActorType:  event.ActorType,
-		ActorID:    event.ActorID,
-		Reason:     event.Reason,
-		OccurredAt: event.CreatedAt,
+		ID:                strconv.FormatInt(event.ID, 10),
+		ActionID:          event.ActionID,
+		Seq:               event.Seq,
+		State:             string(runtime.CanonicalActionStatus(event.ToStatus)),
+		Outcome:           event.EventType,
+		Source:            source,
+		ActorType:         event.ActorType,
+		ActorID:           event.ActorID,
+		Reason:            event.Reason,
+		UninstallEvidence: event.Payload,
+		OccurredAt:        event.CreatedAt,
 	}
 }
 

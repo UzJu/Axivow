@@ -1357,10 +1357,9 @@ function buildOpenClawDetail(session: SessionListItem): SessionDetail {
       },
       {
         source: '子 Agent',
-        state: 'observed-zero',
-        lastReportAt: ago(30),
+        state: 'not-triggered',
         rawCount: 0,
-        note: '已采集，观察到 0 个子 Agent 事件。',
+        note: '当前会话未发生子 Agent 调用。',
       },
       {
         source: '策略决定与执行回执',
@@ -1376,7 +1375,7 @@ function buildOpenClawDetail(session: SessionListItem): SessionDetail {
       },
       {
         source: '模型请求正文',
-        state: 'unsupported',
+        state: 'not-reported',
         note: '该终端未接入 AI Gateway，无法观察模型请求与响应正文。',
       },
       {
@@ -1658,15 +1657,15 @@ function buildClaudeDetail(session: SessionListItem): SessionDetail {
       },
       {
         source: '子 Agent',
-        state: 'observed-zero',
+        state: 'not-triggered',
         rawCount: 0,
-        note: '已采集，观察到 0 条子 Agent 事件。',
+        note: '当前会话未发生子 Agent 调用。',
       },
       {
         source: '策略决定',
-        state: 'observed-zero',
+        state: 'not-triggered',
         rawCount: 0,
-        note: '已采集，观察到 0 条策略决定。',
+        note: '当前会话未发生需要策略决定的操作。',
       },
       {
         source: '会话结束事件',
@@ -1675,7 +1674,7 @@ function buildClaudeDetail(session: SessionListItem): SessionDetail {
       },
       {
         source: '模型请求正文',
-        state: 'unsupported',
+        state: 'not-reported',
         note: 'Claude Code CLI 未接入 AI Gateway，无法观察模型正文。',
       },
       {
@@ -1968,21 +1967,20 @@ function buildSimpleDetail(session: SessionListItem): SessionDetail {
       { source: '工具调用', state: 'reported', rawCount: 1 },
       {
         source: '子 Agent',
-        state:
-          session.product === 'claude-code' ? 'unsupported' : 'observed-zero',
+        state: 'not-triggered',
         rawCount: 0,
         note:
           session.product === 'claude-code'
-            ? '当前 Claude Code 接入未声明子 Agent 事件。'
-            : '已采集，观察到 0 条。',
+            ? '当前 Claude Code 会话未发生子 Agent 调用。'
+            : '当前会话未发生子 Agent 调用。',
       },
       {
         source: '会话结束事件',
-        state: session.status === 'ended' ? 'reported' : 'not-reported',
+        state: session.status === 'ended' ? 'reported' : 'not-triggered',
       },
       {
         source: '模型请求正文',
-        state: 'unsupported',
+        state: 'not-reported',
         note: '未接入 AI Gateway。',
       },
       {

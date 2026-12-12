@@ -127,3 +127,23 @@ func TestTombstoneableScopeExcludesMCPTools(t *testing.T) {
 		t.Fatal("普通 scope 应允许 tombstone")
 	}
 }
+
+func TestMCPToolSnapshotRetiresOnlySuccessfulLists(t *testing.T) {
+	store := &fakeAssetStore{}
+	srv := NewServer(nil, &fakeStatusStore{}, store, nil, nil, nil)
+	snap := &agentv1.AssetSnapshot{
+		AgentProduct: "claude-code",
+		Scopes: []*agentv1.ScanScope{
+			{ScopeKey: "mcp-tool:listed:server-a", Kind: "mcp_tool", Complete: true, Outcome: agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_COMPLETE},
+			{ScopeKey: "mcp-tool:listed:server-b", Kind: "mcp_tool", Outcome: agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_PARTIAL},
+			{ScopeKey: "mcp-tool:model_visible", Kind: "mcp_tool", Complete: true, Outcome: agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_COMPLETE},
+		},
+	}
+	if err := srv.handleAssetSnapshot(t.Context(), endpointInst(), snap); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.tombstones) != 1 || store.tombstones[0].product != "claude-code" || store.tombstones[0].scope != "mcp-tool:listed:server-a" ||
+		store.tombstones[0].keys == nil || len(store.tombstones[0].keys) != 0 {
+		t.Fatalf("unexpected retirement: %+v", store.tombstones)
+	}
+}

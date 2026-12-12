@@ -1,6 +1,7 @@
 package httptransport
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -19,6 +20,8 @@ var (
 	errInvalidAssetIDs   = errors.New("资产 ID 列表为空或包含非法值")
 	errTooManyAssetIDs   = errors.New("资产 ID 数量超过上限")
 	errInvalidRiskSource = errors.New("风险来源参数非法")
+	// errAssetRiskStoreUnavailable is a capability gap, not a query failure.
+	errAssetRiskStoreUnavailable = errors.New("资产风险汇总暂不可用")
 )
 
 // riskSourceOrder is the canonical order used when sources is omitted.
@@ -44,20 +47,32 @@ func (s *server) handleAssetRiskSummary(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, http.StatusBadRequest, "invalid_sources", err.Error())
 		return
 	}
-	store, ok := s.assets.(inventory.AssetRiskStore)
-	if !ok {
-		writeError(w, r, http.StatusNotImplemented, "not_implemented", "资产风险汇总暂不可用")
-		return
-	}
 	p, _ := principalFrom(r.Context())
-	authorized, unauthorized := filterAuthorizedRiskSources(p, requested)
-
-	items, err := store.ListAssetRiskSummaries(r.Context(), p.User.OrganizationID, assetIDs)
-	if err != nil {
+	items, unauthorized, err := s.assetRiskSummariesFor(r.Context(), p, requested, assetIDs)
+	switch {
+	case errors.Is(err, errAssetRiskStoreUnavailable):
+		writeError(w, r, http.StatusNotImplemented, "not_implemented", err.Error())
+		return
+	case err != nil:
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询资产风险汇总失败")
 		return
 	}
+	writeJSON(w, http.StatusOK, inventory.AssetRiskSummaryList{
+		Items:               items,
+		Summary:             summarizeAssetRisks(items),
+		UnauthorizedSources: append([]inventory.RiskSource{}, unauthorized...),
+	})
+}
 
+// assetRiskSummariesFor loads and finalizes permission-filtered risk summaries
+// for the given assets. It chunks IDs to the contract limit so the console list
+// can pass every risk-bearing asset on a page in one call chain.
+func (s *server) assetRiskSummariesFor(ctx context.Context, p principal, requested []inventory.RiskSource, assetIDs []string) ([]inventory.AssetRiskSummary, []inventory.RiskSource, error) {
+	store, ok := s.assets.(inventory.AssetRiskStore)
+	if !ok {
+		return nil, nil, errAssetRiskStoreUnavailable
+	}
+	authorized, unauthorized := filterAuthorizedRiskSources(p, requested)
 	authorizedSet := make(map[inventory.RiskSource]bool, len(authorized))
 	for _, source := range authorized {
 		authorizedSet[source] = true
@@ -66,50 +81,50 @@ func (s *server) handleAssetRiskSummary(w http.ResponseWriter, r *http.Request) 
 	for _, source := range requested {
 		requestedSet[source] = true
 	}
-
 	inferredStore, hasInferred := s.assets.(inventory.InferredAssetRiskStore)
-	var inferred map[string][]inventory.AssetRiskSourceSummary
-	if hasInferred && hasRuntimeRiskSource(authorized) {
-		inferred, err = inferredStore.ListInferredAssetRisks(r.Context(), p.User.OrganizationID, assetIDs)
+
+	out := make([]inventory.AssetRiskSummary, 0, len(assetIDs))
+	for start := 0; start < len(assetIDs); start += maxRiskSummaryAssetIDs {
+		end := min(start+maxRiskSummaryAssetIDs, len(assetIDs))
+		chunk := assetIDs[start:end]
+		items, err := store.ListAssetRiskSummaries(ctx, p.User.OrganizationID, chunk)
 		if err != nil {
-			writeError(w, r, http.StatusInternalServerError, "internal_error", "查询运行时风险关联失败")
-			return
+			return nil, nil, err
 		}
-	}
-
-	out := make([]inventory.AssetRiskSummary, 0, len(items))
-	for _, item := range items {
-		item.Sources = filterRiskSources(item.Sources, authorizedSet)
-		item.UnauthorizedSources = append([]inventory.RiskSource{}, unauthorized...)
-		if item.Limitations == nil {
-			item.Limitations = []string{}
-		}
-		if item.Sources == nil {
-			item.Sources = []inventory.AssetRiskSourceSummary{}
-		}
-		if hasInferred {
-			for _, source := range inferred[item.AssetID] {
-				if requestedSet[source.Source] && authorizedSet[source.Source] {
-					item.Sources = append(item.Sources, normalizeRiskSource(source))
-				}
-			}
-		} else {
-			for _, source := range authorized {
-				if isRuntimeRiskSource(source) {
-					item.Sources = append(item.Sources, runtimeUnavailableRiskSource(source))
-				}
+		var inferred map[string][]inventory.AssetRiskSourceSummary
+		if hasInferred && hasRuntimeRiskSource(authorized) {
+			inferred, err = inferredStore.ListInferredAssetRisks(ctx, p.User.OrganizationID, chunk)
+			if err != nil {
+				return nil, nil, err
 			}
 		}
-		finalizeAssetRisk(&item, authorized)
-		out = append(out, item)
+		for _, item := range items {
+			item.Sources = filterRiskSources(item.Sources, authorizedSet)
+			item.UnauthorizedSources = append([]inventory.RiskSource{}, unauthorized...)
+			if item.Limitations == nil {
+				item.Limitations = []string{}
+			}
+			if item.Sources == nil {
+				item.Sources = []inventory.AssetRiskSourceSummary{}
+			}
+			if hasInferred {
+				for _, source := range inferred[item.AssetID] {
+					if requestedSet[source.Source] && authorizedSet[source.Source] {
+						item.Sources = append(item.Sources, normalizeRiskSource(source))
+					}
+				}
+			} else {
+				for _, source := range authorized {
+					if isRuntimeRiskSource(source) {
+						item.Sources = append(item.Sources, runtimeUnavailableRiskSource(source))
+					}
+				}
+			}
+			finalizeAssetRisk(&item, authorized)
+			out = append(out, item)
+		}
 	}
-
-	topUnauthorized := append([]inventory.RiskSource{}, unauthorized...)
-	writeJSON(w, http.StatusOK, inventory.AssetRiskSummaryList{
-		Items:               out,
-		Summary:             summarizeAssetRisks(out),
-		UnauthorizedSources: topUnauthorized,
-	})
+	return out, unauthorized, nil
 }
 
 // parseAssetIDList parses the comma-separated asset_ids query parameter:

@@ -1,0 +1,13 @@
+{
+  "hookEventName": "PreToolUse",
+  "conversationId": "hxvm-20261105-agy-001",
+  "transcriptPath": "C:\\Users\\user\\.gemini\\antigravity-cli\\transcript.jsonl",
+  "cwd": "C:\\Users\\user\\project",
+  "toolCall": {
+    "id": "call_hxvm_agy_001",
+    "name": "run_command",
+    "args": {
+      "CommandLine": "echo hello"
+    }
+  }
+}

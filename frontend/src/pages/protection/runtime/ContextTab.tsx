@@ -380,23 +380,23 @@ export function ContextTab({
                 },
                 {
                   type: 'number',
-                  min: 1000,
-                  max: 32000,
+                  min: 0,
+                  max: 1048576,
                   message: intl.formatMessage({
                     id: 'pages.protection.runtime.context.maxInputTokensRange',
-                    defaultMessage: '输入上限需在 1000–32000 tokens 之间',
+                    defaultMessage: '输入上限需为 0 或 1000–1048576 tokens',
                   }),
                 },
               ]}
               extra={intl.formatMessage({
                 id: 'pages.protection.runtime.context.maxInputTokensExtra',
                 defaultMessage:
-                  '达到上限时会裁剪历史；当前事件证据不会被静默丢弃。',
+                  '0 表示按研判模型上下文自动计算；正值为显式上限。达到上限时会裁剪历史，当前事件证据不会被静默丢弃。',
               })}
             >
               <InputNumber
-                min={1000}
-                max={32000}
+                min={0}
+                max={1048576}
                 step={1000}
                 suffix="tokens"
                 style={{ width: '100%' }}

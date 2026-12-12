@@ -24,6 +24,10 @@ const service = vi.hoisted(() => ({
 
 vi.mock('./service', () => service);
 
+const departments = vi.hoisted(() => ({ listDepartments: vi.fn() }));
+
+vi.mock('@/services/axivow/departments', () => departments);
+
 import InstallAgentDrawer from './install-drawer';
 
 const INSTALL_KEY = 'axik_testprefix_secretvalue';
@@ -64,6 +68,22 @@ beforeEach(async () => {
     prefix: 'rotated',
     name: '默认安装密钥',
     created_at: '2026-12-05T00:00:00Z',
+  });
+  departments.listDepartments.mockResolvedValue({
+    items: [
+      {
+        id: 'dept-1',
+        parent_id: null,
+        name: '研发部',
+        labels: {},
+        path: [{ id: 'dept-1', name: '研发部' }],
+        direct_endpoint_count: 0,
+        total_endpoint_count: 0,
+        created_at: '2026-12-05T00:00:00Z',
+        updated_at: '2026-12-05T00:00:00Z',
+      },
+    ],
+    unassigned_endpoint_count: 0,
   });
 });
 
@@ -107,5 +127,27 @@ describe('InstallAgentDrawer', () => {
     expect(command?.textContent).toContain('?download=1');
     expect(command?.textContent).not.toContain('$env:');
     expect(command?.textContent).not.toContain('Read-Host');
+  });
+
+  it('rebuilds the command with the department-scoped install key', async () => {
+    service.getInstallSettings.mockImplementation(
+      async (departmentId?: string) => ({
+        key: departmentId ? 'axik_dept_secret' : INSTALL_KEY,
+        prefix: departmentId ? 'dept' : 'testprefix',
+        name: '默认安装密钥',
+        department_id: departmentId,
+        department_name: departmentId ? '研发部' : undefined,
+        created_at: '2026-12-05T00:00:00Z',
+      }),
+    );
+    await render(drawer());
+    await expect.element(page.getByText('不指定部门（组织级）')).toBeVisible();
+
+    await page.getByRole('combobox').click();
+    await page.getByText('研发部', { exact: true }).click();
+
+    await expect.element(page.getByText(/--install-key axik_dept_/)).toBeVisible();
+    expect(service.getInstallSettings).toHaveBeenLastCalledWith('dept-1');
+    await expect.element(page.getByText('部门：研发部')).toBeVisible();
   });
 });

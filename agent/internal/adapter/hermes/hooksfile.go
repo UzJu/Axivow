@@ -24,11 +24,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/adapter/hookcmd"
 	"github.com/UzJu/Axivow/agent/internal/adapter/installfile"
 )
@@ -60,7 +62,7 @@ const (
 // 时不修改原文件，交由用户/平台处理。
 var ErrHooksConflict = errors.New("Hermes config.yaml 的 hooks 结构冲突")
 
-// managedEvents 是 Axivow 为 Hermes 注册 shell hook 的 11 个事件（契约 §1）。
+// managedEvents 是仍受旧版本支持的 shell Hook 事件。
 var managedEvents = []string{
 	"pre_tool_call", "post_tool_call", "pre_llm_call", "post_llm_call",
 	"on_session_start", "on_session_end", "on_session_finalize", "on_session_reset",
@@ -68,7 +70,9 @@ var managedEvents = []string{
 }
 
 // ManagedEvents 返回 Axivow 注册的 Hermes 事件副本。
-func ManagedEvents() []string { return append([]string(nil), managedEvents...) }
+func ManagedEvents() []string {
+	return append(slices.Clone(managedEvents), adapter.HermesExtendedShellEvents()...)
+}
 
 // HookOptions 是写入 Hermes hook 条目的安装选项。
 //   - TimeoutSeconds 写入每个条目的 timeout；<=0 时使用默认 10 秒。
@@ -77,6 +81,7 @@ func ManagedEvents() []string { return append([]string(nil), managedEvents...) }
 type HookOptions struct {
 	TimeoutSeconds int
 	FailClosed     bool
+	ProductVersion string
 }
 
 // ManagedCommand 构造一个事件的 Axivow 自有命令。
@@ -211,7 +216,11 @@ func applyInstall(original []byte, exePath, axivowConfigPath string, opts HookOp
 	if err != nil {
 		return nil, err
 	}
-	for _, event := range managedEvents {
+	for _, event := range ManagedEvents() {
+		if !supportsShellEvent(event, opts.ProductVersion) {
+			removeUnsupportedManagedEvent(hooks, event)
+			continue
+		}
 		seq, err := ensureEventSequence(hooks, event)
 		if err != nil {
 			return nil, err
@@ -425,16 +434,19 @@ func compareHooks(original, result *yaml.Node) error {
 			return fmt.Errorf("校验写入结果失败: hooks.%s 的值变化", key)
 		}
 	}
-	for _, event := range managedEvents {
+	for _, event := range ManagedEvents() {
 		originalSeq := mappingValue(originalHooks, event)
 		if originalSeq == nil || originalSeq.Kind != yaml.SequenceNode {
 			continue
 		}
 		resultSeq := mappingValue(resultHooks, event)
+		originalUser := nonManagedEntries(originalSeq)
+		if resultSeq == nil && len(originalUser) == 0 {
+			continue
+		}
 		if resultSeq == nil || resultSeq.Kind != yaml.SequenceNode {
 			return fmt.Errorf("校验写入结果失败: hooks.%s 不再是 sequence", event)
 		}
-		originalUser := nonManagedEntries(originalSeq)
 		resultUser := nonManagedEntries(resultSeq)
 		if len(originalUser) != len(resultUser) {
 			return fmt.Errorf("校验写入结果失败: hooks.%s 的用户条目数量变化", event)
@@ -551,12 +563,23 @@ func isManagedEventKey(key *yaml.Node) bool {
 }
 
 func isManagedEventName(name string) bool {
-	for _, event := range managedEvents {
-		if event == name {
-			return true
-		}
+	return slices.Contains(managedEvents, name) || slices.Contains(adapter.HermesExtendedShellEvents(), name)
+}
+
+func removeUnsupportedManagedEvent(hooks *yaml.Node, event string) {
+	seq := mappingValue(hooks, event)
+	if seq == nil || seq.Kind != yaml.SequenceNode {
+		return
 	}
-	return false
+	kept := nonManagedEntries(seq)
+	if len(kept) == len(seq.Content) {
+		return
+	}
+	if len(kept) == 0 {
+		removeMappingKey(hooks, event)
+	} else {
+		seq.Content = kept
+	}
 }
 
 // nodesEqual 比较两个节点的语义（Kind/Tag/Value/子节点），忽略位置、缩进和

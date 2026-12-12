@@ -15,13 +15,16 @@ const AlertSkillLinkageNote = "同会话出现同名 Skill 调用只表示该 Sk
 // currently observed (state = 'observed').
 type SkillRuntimeInvocation struct {
 	// SessionID is the Backend-internal agent_sessions id.
-	SessionID        string    `json:"session_id"`
-	EndpointID       string    `json:"endpoint_id"`
-	EndpointHostname string    `json:"endpoint_hostname"`
-	AgentProduct     string    `json:"agent_product"`
-	NativeSessionID  string    `json:"native_session_id"`
-	SessionStatus    string    `json:"session_status"`
-	LastInvokedAt    time.Time `json:"last_invoked_at"`
+	SessionID        string `json:"session_id"`
+	EndpointID       string `json:"endpoint_id"`
+	EndpointHostname string `json:"endpoint_hostname"`
+	// EndpointOwner is the organization-recorded device owner. Nil means no
+	// owner has been registered.
+	EndpointOwner   *EndpointOwner `json:"endpoint_owner"`
+	AgentProduct    string         `json:"agent_product"`
+	NativeSessionID string         `json:"native_session_id"`
+	SessionStatus   string         `json:"session_status"`
+	LastInvokedAt   time.Time      `json:"last_invoked_at"`
 	// ToolUseID is the native tool-use id of the most recent invocation.
 	ToolUseID string `json:"tool_use_id,omitempty"`
 	// InvocationCount counts occurrences whose structured outcome is loaded.
@@ -64,6 +67,9 @@ type AlertRelatedSkill struct {
 	AgentProduct     string `json:"agent_product,omitempty"`
 	EndpointID       string `json:"endpoint_id"`
 	EndpointHostname string `json:"endpoint_hostname"`
+	// EndpointOwner is the organization-recorded device owner. Nil means no
+	// owner has been registered.
+	EndpointOwner *EndpointOwner `json:"endpoint_owner"`
 	// SessionID is the internal agent_sessions id resolved from the alert.
 	SessionID       string    `json:"session_id,omitempty"`
 	NativeSessionID string    `json:"native_session_id,omitempty"`
@@ -85,7 +91,10 @@ type UnmatchedSkillName struct {
 	LastInvokedAt    time.Time `json:"last_invoked_at"`
 	EndpointID       string    `json:"endpoint_id,omitempty"`
 	EndpointHostname string    `json:"endpoint_hostname,omitempty"`
-	Reason           string    `json:"reason"`
+	// EndpointOwner is the organization-recorded device owner. Nil means no
+	// owner has been registered.
+	EndpointOwner *EndpointOwner `json:"endpoint_owner"`
+	Reason        string         `json:"reason"`
 }
 
 // AlertRelatedSkills is the alert-to-Skill linkage projection. Matched contains

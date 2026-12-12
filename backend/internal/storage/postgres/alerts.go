@@ -40,7 +40,12 @@ const alertSelect = `SELECT id, organization_id, dedup_key, protection_id,
        j.judgment_confidence, j.judgment_recommended_action, j.judgment_trigger_kind,
        j.judgment_error_code, j.judgment_shadow, j.judgment_created_at, j.judgment_stale,
        experiment_id, arm
-FROM runtime_alerts
+FROM runtime_alerts` + alertJudgmentLateral
+
+// alertJudgmentLateral attaches the newest judgment to each alert row. The
+// page query and the count for judgment-dependent filters both reuse it so a
+// single WHERE fragment can reference the judgment columns.
+const alertJudgmentLateral = `
 LEFT JOIN LATERAL (
     SELECT b.id::text AS judgment_id,
            b.status AS judgment_status,
@@ -327,96 +332,6 @@ WHERE organization_id = $1 AND id = $2`, orgID, alertID))
 		return runtime.Alert{}, runtime.ErrNotFound
 	}
 	return a, err
-}
-
-func (s *Store) ListAlerts(ctx context.Context, orgID string, filter runtime.AlertFilter) (runtime.AlertPage, error) {
-	limit := filter.Limit
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 200 {
-		limit = 200
-	}
-	offset := filter.Offset
-	if offset < 0 {
-		offset = 0
-	}
-
-	where := ` WHERE organization_id = $1`
-	args := []any{orgID}
-	if filter.Status != "" {
-		args = append(args, string(filter.Status))
-		where += fmt.Sprintf(` AND status = $%d`, len(args))
-	}
-	if filter.Severity != "" {
-		args = append(args, filter.Severity)
-		where += fmt.Sprintf(` AND severity = $%d`, len(args))
-	}
-	if filter.ProtectionID != "" {
-		args = append(args, filter.ProtectionID)
-		where += fmt.Sprintf(` AND protection_id = $%d`, len(args))
-	}
-	if filter.EndpointID != "" {
-		args = append(args, filter.EndpointID)
-		where += fmt.Sprintf(` AND scope->>'endpoint_id' = $%d`, len(args))
-	}
-	if filter.SessionID != "" {
-		args = append(args, filter.SessionID)
-		// Callers may pass either the adapter-native session id or the Backend's
-		// internal agent_sessions id; both must reach the same alert.
-		where += fmt.Sprintf(` AND (scope->>'session_id' = $%d OR scope->>'runtime_session_id' = $%d)`, len(args), len(args))
-	}
-	if filter.ExperimentID != "" {
-		args = append(args, filter.ExperimentID)
-		where += fmt.Sprintf(` AND experiment_id = $%d`, len(args))
-	}
-	if filter.Arm != "" {
-		args = append(args, filter.Arm)
-		where += fmt.Sprintf(` AND arm = $%d`, len(args))
-	}
-	if filter.AgentProduct != "" {
-		args = append(args, filter.AgentProduct)
-		where += fmt.Sprintf(` AND scope->>'agent_product' = $%d`, len(args))
-	}
-	if filter.Query != "" {
-		// Case-insensitive substring search. The pattern is bound as one
-		// parameter and reused; user input is never concatenated into SQL.
-		args = append(args, "%"+filter.Query+"%")
-		pattern := fmt.Sprintf("$%d", len(args))
-		where += ` AND (id::text ILIKE ` + pattern +
-			` OR dedup_key ILIKE ` + pattern +
-			` OR detection_name ILIKE ` + pattern +
-			` OR latest_detection_name ILIKE ` + pattern +
-			` OR reason ILIKE ` + pattern +
-			` OR COALESCE(scope->>'endpoint_id', '') ILIKE ` + pattern +
-			` OR COALESCE(scope->>'session_id', '') ILIKE ` + pattern +
-			` OR COALESCE(scope->>'runtime_session_id', '') ILIKE ` + pattern +
-			` OR COALESCE(scope->>'agent_product', '') ILIKE ` + pattern + `)`
-	}
-
-	page := runtime.AlertPage{Items: []runtime.Alert{}, Limit: limit, Offset: offset}
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM runtime_alerts`+where, args...).Scan(&page.Total); err != nil {
-		return runtime.AlertPage{}, err
-	}
-
-	args = append(args, limit, offset)
-	rows, err := s.pool.Query(ctx, alertSelect+where+
-		fmt.Sprintf(` ORDER BY last_seen DESC, id DESC LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
-	if err != nil {
-		return runtime.AlertPage{}, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		a, err := scanAlert(rows)
-		if err != nil {
-			return runtime.AlertPage{}, err
-		}
-		page.Items = append(page.Items, a)
-	}
-	if err := rows.Err(); err != nil {
-		return runtime.AlertPage{}, err
-	}
-	return page, nil
 }
 
 func (s *Store) TriageAlert(ctx context.Context, orgID, alertID string, triage runtime.AlertTriage) (runtime.Alert, error) {

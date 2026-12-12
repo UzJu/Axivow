@@ -115,4 +115,78 @@ describe('coverageView', () => {
     expect(view.complete).toBe(false);
     expect(view.missing).toEqual([]);
   });
+
+  it('reads incremental pass mode and budget route', () => {
+    const view = coverageView(
+      judgment({
+        schema_version: 'coverage-3',
+        coverage: { state: 'complete' },
+        pass_mode: 'incremental',
+        delta_events: 3,
+        prior_state: true,
+        budget_route: ['soft_limit', 'fast_only'],
+      }),
+    );
+
+    expect(view.passMode).toBe('incremental');
+    expect(view.deltaEvents).toBe(3);
+    expect(view.budgetRoute).toEqual(['soft_limit', 'fast_only']);
+  });
+
+  it('does not attribute platform gaps to the model', () => {
+    const view = coverageView(
+      judgment(
+        {
+          schema_version: 'coverage-3',
+          scope: 'semantic_facts',
+          coverage: {
+            state: 'partial',
+            missing: ['user_prompt', 'tool_result_text'],
+            truncation_reasons: ['fact_selection_dropped'],
+          },
+        },
+        ['user_prompt', 'credential_boundary'],
+      ),
+    );
+
+    expect(view.missing).toEqual(['user_prompt', 'tool_result_text']);
+    expect(view.truncationReasons).toEqual(['fact_selection_dropped']);
+    expect(view.modelMissing).toEqual(['credential_boundary']);
+  });
+
+  it('falls back to semantic coverage fields for content visibility', () => {
+    const view = coverageView(
+      judgment({
+        schema_version: 'coverage-3',
+        coverage: {
+          state: 'complete',
+          fields: {
+            user_prompt: 'excerpt_included',
+            assistant_text: 'excerpt_included',
+          },
+        },
+      }),
+    );
+
+    expect(view.visibility).toEqual({
+      user_prompt: 'excerpt_included',
+      assistant_text: 'excerpt_included',
+    });
+  });
+
+  it('reads analysis state separately from coverage gaps', () => {
+    const view = coverageView(
+      judgment({
+        schema_version: 'coverage-3',
+        scope: 'semantic_facts',
+        analyzed: false,
+        skipped_gate: true,
+        findings: 0,
+      }),
+    );
+
+    expect(view.analyzed).toBe(false);
+    expect(view.skippedGate).toBe(true);
+    expect(view.state).toBeUndefined();
+  });
 });

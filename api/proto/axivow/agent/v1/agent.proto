@@ -56,6 +56,7 @@ message AgentHello {
 // Control Plane marks an endpoint offline after no successful heartbeat within
 // a configured window. It never computes authorization; it only reports
 // observed state.
+// The Control Plane acknowledges every heartbeat with AgentHeartbeatAck.
 message AgentHeartbeat {
   int64 observed_at_unix_nano = 1;
   // EndpointStatus is the Agent's own self-check summary (see EndpointStatus).
@@ -65,6 +66,10 @@ message AgentHeartbeat {
   // Number of events currently buffered in the local spool awaiting ACK.
   uint64 spool_depth = 4;
   uint64 last_acked_sequence = 5;
+  // User-visible device name reported by the endpoint. Empty when the agent
+  // cannot determine it or predates this field; the control plane keeps the
+  // last known value.
+  string hostname = 6;
 }
 
 // CapabilityReport lists, per adapter/hook/mods/os-api, exactly what the Agent
@@ -483,7 +488,21 @@ message BackendMessage {
     PolicySnapshot policy = 3;
     UpgradeOffer upgrade_offer = 4;
     ControlCommand command = 5;
+    // AgentHeartbeatAck confirms the Control Plane processed a heartbeat.
+    // Old Agents ignore unknown oneof cases; new Agents use any inbound frame
+    // to refresh their stream watchdog clock.
+    AgentHeartbeatAck heartbeat_ack = 6;
   }
+}
+
+// AgentHeartbeatAck is sent for every AgentHeartbeat. It lets the Agent
+// distinguish "Control Plane alive but event persistence is slow" from a
+// dead application loop, without waiting for an event ACK.
+message AgentHeartbeatAck {
+  // Echo of AgentHeartbeat.observed_at_unix_nano; 0 when the heartbeat omitted it.
+  int64 observed_at_unix_nano = 1;
+  // Control Plane clock when the heartbeat was recorded.
+  int64 server_time_unix_nano = 2;
 }
 
 // AgentWelcome is the first downstream frame after a validated AgentHello.

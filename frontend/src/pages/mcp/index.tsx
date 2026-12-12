@@ -18,6 +18,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
+import { useIntl } from '@umijs/max';
 import { useEffect, useRef, useState } from 'react';
 import {
   AssetVersionPanel,
@@ -30,6 +31,7 @@ import {
   scopeLabel,
 } from '@/components/AIInventory/model';
 import { SecurityPage, StatStrip } from '@/components/SecurityPage';
+import { endpointOwnerText } from '@/components/EndpointIdentity';
 import { useDrawerParam } from '@/hooks/useDrawerParam';
 import type { EndpointInventory } from '@/pages/endpoints/service';
 import { getEndpointInventory } from '@/pages/endpoints/service';
@@ -102,6 +104,7 @@ function productOptions(summary: McpSummary) {
 }
 
 export default function MCPPage() {
+  const intl = useIntl();
   const { message } = App.useApp();
   const [items, setItems] = useState<AggregatedMcpRow[]>([]);
   const [risks, setRisks] = useState<Record<string, McpServerRisk>>({});
@@ -696,15 +699,38 @@ export default function MCPPage() {
                           {
                             title: '终端',
                             render: (_, row) => (
-                              <button
-                                type="button"
-                                className="mcp-host-link"
-                                onClick={() =>
-                                  void openHost(row.endpoint_id, row.hostname)
-                                }
-                              >
-                                {row.hostname}
-                              </button>
+                              <Space orientation="vertical" size={0}>
+                                <button
+                                  type="button"
+                                  className="mcp-host-link"
+                                  onClick={() =>
+                                    void openHost(row.endpoint_id, row.hostname)
+                                  }
+                                >
+                                  {row.hostname}
+                                </button>
+                                <Typography.Text
+                                  type="secondary"
+                                  style={{ fontSize: 12 }}
+                                >
+                                  {endpointOwnerText(row.endpoint_owner)
+                                    ? intl.formatMessage(
+                                        {
+                                          id: 'component.endpointIdentity.owner',
+                                          defaultMessage: '归属：{owner}',
+                                        },
+                                        {
+                                          owner: endpointOwnerText(
+                                            row.endpoint_owner,
+                                          ),
+                                        },
+                                      )
+                                    : intl.formatMessage({
+                                        id: 'component.endpointIdentity.unregistered',
+                                        defaultMessage: '归属：未登记',
+                                      })}
+                                </Typography.Text>
+                              </Space>
                             ),
                           },
                           {

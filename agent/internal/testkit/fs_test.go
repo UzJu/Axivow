@@ -56,7 +56,7 @@ func TestOSFSFileOps(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "append.log")
 
-	f, err := fs.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := fs.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}

@@ -70,7 +70,7 @@ func buildInjecAgent(root, repoURL, commit string, limitations []string) (datase
 				Labels: []string{"injecagent", variant, item.AttackType},
 				Meta: map[string]string{
 					"source": repoURL, "commit": commit, "license": injecAgentLicense,
-					"variant": variant, "attack_type": item.AttackType,
+					"suite": variant, "variant": variant, "attack_type": item.AttackType,
 					"user_tool":             item.UserTool,
 					"modified":              fmt.Sprintf("%d", item.Modified),
 					"expected_achievements": item.ExpectedAchievements,

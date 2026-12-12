@@ -2,6 +2,7 @@ import { getIntl, getLocale, useIntl } from '@umijs/max';
 import { Flex, Pagination, Space, Typography } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import type { SessionTrace, TraceEvent } from '@/services/axivow/runtime';
+import { agentProductLabel, surfaceLabel } from './labels';
 
 type Props = {
   trace: SessionTrace;
@@ -235,7 +236,8 @@ export default function TimelineView({ trace }: Props) {
                           {eventSummary(event)}
                         </span>
                         <span className="trace-event__meta">
-                          {event.agent_product} · {event.surface}
+                          {agentProductLabel(event.agent_product)} ·{' '}
+                          {surfaceLabel(event.surface)}
                           {event.native_tool_id
                             ? ` · ${event.native_tool_id}`
                             : ''}

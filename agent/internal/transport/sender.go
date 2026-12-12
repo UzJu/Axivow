@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/UzJu/Axivow/agent/internal/platform"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
 
@@ -168,14 +169,21 @@ func (c *Client) sendHeartbeat(sr *streamRun) error {
 	_, policyVersion, status, _ := c.snapshotState()
 	stats := c.spool.Stats()
 	return sr.send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_Heartbeat{
-		Heartbeat: &agentv1.AgentHeartbeat{
-			ObservedAtUnixNano: time.Now().UnixNano(),
-			Status:             status,
-			PolicyVersion:      policyVersion,
-			SpoolDepth:         uint64(stats.Depth),
-			LastAckedSequence:  c.spool.LastAcked(),
-		},
+		Heartbeat: buildHeartbeat(policyVersion, status, uint64(stats.Depth), c.spool.LastAcked(), time.Now()),
 	}})
+}
+
+// buildHeartbeat snapshots the periodic state report, including the current
+// device name so a system rename reaches the console without re-enrollment.
+func buildHeartbeat(policyVersion, status string, spoolDepth, lastAcked uint64, now time.Time) *agentv1.AgentHeartbeat {
+	return &agentv1.AgentHeartbeat{
+		ObservedAtUnixNano: now.UnixNano(),
+		Status:             status,
+		PolicyVersion:      policyVersion,
+		SpoolDepth:         spoolDepth,
+		LastAckedSequence:  lastAcked,
+		Hostname:           platform.Hostname(),
+	}
 }
 
 // awaitingEvents reports whether this connection sent events the Backend has

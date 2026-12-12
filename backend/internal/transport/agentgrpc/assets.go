@@ -2,19 +2,20 @@ package agentgrpc
 
 import (
 	"context"
-	"errors"
-
-	"github.com/UzJu/Axivow/internal/inventorywire"
+	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
+	"github.com/UzJu/Axivow/internal/inventorywire"
 )
 
-// handleAssetSnapshot upserts each observed asset and, for a complete scan,
-// tombstones source keys that are no longer present. A partial scan never
-// implies removal.
+// handleAssetSnapshot writes one snapshot as a single batch: every observation,
+// tombstone and dirty rollup bucket commits in one transaction. For a complete
+// scan it also collects the tombstones for source keys that are no longer
+// present; a partial scan never implies removal.
 //
 // Observations and tombstones are scoped by agent product: a complete Codex
 // snapshot must not retire Claude Code's observations, even when both products
@@ -22,10 +23,8 @@ import (
 // empty snapshot product keeps the legacy endpoint-wide behavior for older
 // agents that predate the field.
 // tombstoneableScope reports whether an absent observation may be retired by a
-// complete snapshot. MCP tool observations come from passive tool.describe,
-// which is not a complete tools/list; deleting the local baseline must not be
-// interpreted as "the tool disappeared". Backend baseline/approval owns that
-// decision later.
+// generally complete snapshot. MCP tool scopes require their own successful
+// tools/list before they can be reconciled.
 func tombstoneableScope(scope string) bool {
 	return !strings.HasPrefix(scope, "mcp-tool:")
 }
@@ -71,7 +70,6 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 		}
 	}
 	skippedCandidates := 0
-	var upsertErr error
 	rejected := 0
 	rejectedScopes := map[string]bool{}
 	markRejected := func(scope string) {
@@ -87,27 +85,28 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 			clear(products)
 		}
 	}
+	// in 收集本次快照的全部写入；收集阶段不写 store，最后一次性提交。
+	in := inventory.AssetSnapshotWrite{}
 	for _, item := range snap.Items {
 		scope := sourceScope(item, snap.SourceScope)
-		if item.GetSourceKey() == "" || !inventorywire.ValidText(item.GetSourceKey(), item.GetSourcePath(),
-			item.GetAssetId(), scope, item.GetAgentProduct(), item.GetVersion(), item.GetContentHash(),
-			item.GetSourceHash(), item.GetProductVersion(), item.GetAdapterVersion()) {
+		if item.SourceKey == "" || !inventorywire.ValidText(item.SourceKey, item.SourcePath,
+			item.AssetId, scope, item.AgentProduct, item.Version, item.ContentHash,
+			item.SourceHash, item.ProductVersion, item.AdapterVersion) {
 			markRejected(scope)
 			continue
 		}
 		product := strings.TrimSpace(item.AgentProduct)
 		if product == "" {
 			product = snapshotProduct
+		} else if snapshotProduct != "" && product != snapshotProduct {
+			// item 与快照声明的产品不一致不静默：以 item 为准并留下日志证据。
+			s.logger.Warn("资产项的 agent_product 与快照不一致，按 item 处理",
+				"endpoint_id", inst.EndpointID, "snapshot_agent_product", snapshotProduct,
+				"item_agent_product", product, "source_key", item.SourceKey)
 		}
 		if !inventorywire.ValidText(product) {
 			markRejected(scope)
 			continue
-		}
-		if snapshotProduct != "" && product != snapshotProduct {
-			// item 与快照声明的产品不一致不静默：以 item 为准并留下日志证据。
-			s.logger.Warn("资产项的 agent_product 与快照不一致，按 item 处理",
-				"endpoint_id", inst.EndpointID, "snapshot_agent_product", snapshotProduct,
-				"item_agent_product", product)
 		}
 		products[product] = struct{}{}
 		metadata := map[string]any{}
@@ -190,32 +189,18 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 			EndpointID:      inst.EndpointID,
 			AssetID:         item.AssetId,
 			AgentProduct:    product,
-			SourceScope:     scope,
+			SourceScope:     sourceScope(item, snap.SourceScope),
 			SourceKey:       item.SourceKey,
 			SourcePath:      item.SourcePath,
 			PermissionState: mapPermissionState(item.PermissionState),
 			State:           "observed",
 			Metadata:        metadata,
 		}
-		if err := s.assets.UpsertAssetObservation(ctx, inst.OrganizationID, asset, version, obs); err != nil {
-			if errors.Is(err, inventorywire.ErrInvalidText) {
-				markRejected(scope)
-				continue
-			}
-			// Keep processing the remaining items so one malformed asset does
-			// not hide the whole inventory; the error is still returned after
-			// the loop so the Agent retries the snapshot.
-			s.logger.Error("资产观测写入失败",
-				"endpoint_id", inst.EndpointID,
-				"agent_product", product,
-				"source_scope", scope,
-				"source_key", item.SourceKey,
-				"error", err)
-			if upsertErr == nil {
-				upsertErr = err
-			}
-			continue
-		}
+		in.Observations = append(in.Observations, inventory.AssetSnapshotObservation{
+			Asset:       asset,
+			Version:     version,
+			Observation: obs,
+		})
 		presentByProductScope[productScope{product, scope}] = append(presentByProductScope[productScope{product, scope}], item.SourceKey)
 	}
 	if skippedCandidates > 0 {
@@ -226,11 +211,29 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 	if len(products) == 0 {
 		products[""] = struct{}{}
 	}
-	if upsertErr != nil {
-		// A single malformed item must not erase the rest of the inventory.
-		// Skip tombstones because this snapshot is incomplete on the server
-		// side, and let the caller reconnect and resend.
-		return upsertErr
+	// 产品集合来自 map（天然去重），排序后写入，让脏桶标记顺序稳定。
+	in.Products = make([]string, 0, len(products))
+	for product := range products {
+		in.Products = append(in.Products, product)
+	}
+	sort.Strings(in.Products)
+	// A successful tools/list is complete for its own server. Even an empty
+	// list retires earlier tools from that server alone. A failed probe and
+	// passive tool.describe observations never retire a tool.
+	if snapshotProduct != "" {
+		for _, scope := range snap.Scopes {
+			if !scope.GetComplete() || scope.GetOutcome() != agentv1.ScanScopeOutcome_SCAN_SCOPE_OUTCOME_COMPLETE ||
+				scope.GetKind() != "mcp_tool" || !strings.HasPrefix(scope.GetScopeKey(), "mcp-tool:listed:") {
+				continue
+			}
+			key := scope.GetScopeKey()
+			keys := append([]string{}, presentByProductScope[productScope{snapshotProduct, key}]...)
+			in.Tombstones = append(in.Tombstones, inventory.AssetSnapshotTombstone{
+				AgentProduct:      snapshotProduct,
+				SourceScope:       key,
+				PresentSourceKeys: keys,
+			})
+		}
 	}
 	for _, scope := range snap.Scopes {
 		if !inventorywire.ValidText(scope.GetScopeKey(), scope.GetKind(), scope.GetPath(), scope.GetReason()) {
@@ -246,9 +249,11 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 			if !tombstoneableScope(group.scope) {
 				continue
 			}
-			if err := s.assets.TombstoneAbsentObservations(ctx, inst.OrganizationID, inst.EndpointID, group.product, group.scope, keys); err != nil {
-				return err
-			}
+			in.Tombstones = append(in.Tombstones, inventory.AssetSnapshotTombstone{
+				AgentProduct:      group.product,
+				SourceScope:       group.scope,
+				PresentSourceKeys: keys,
+			})
 		}
 		// A complete snapshot must also retire scopes that disappeared
 		// entirely. Upserts and the per-scope tombstones above only know the
@@ -275,11 +280,27 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 				// ANY('{}') matches no key and every observation in the vanished
 				// scope is marked removed. A nil slice would also match nothing in
 				// practice, but the explicit empty slice states the intent.
-				if err := s.assets.TombstoneAbsentObservations(ctx, inst.OrganizationID, inst.EndpointID, product, scope, []string{}); err != nil {
-					return err
-				}
+				in.Tombstones = append(in.Tombstones, inventory.AssetSnapshotTombstone{
+					AgentProduct:      product,
+					SourceScope:       scope,
+					PresentSourceKeys: []string{},
+				})
 			}
 		}
+	}
+	// 观测、墓碑与脏桶在同一事务内提交：任一项失败整批回滚，Connect 记录后
+	// 结束流，Agent 重连时重放整个快照。
+	if err := s.assets.ApplyAssetSnapshot(ctx, inst.OrganizationID, inst.EndpointID, in); err != nil {
+		// 整批回滚后 Agent 会重连重放；必须留下服务端证据，否则失败对运维不可见。
+		if s.logger != nil {
+			s.logger.Error("资产快照写入失败，整批回滚",
+				"endpoint_id", inst.EndpointID,
+				"agent_product", snap.GetAgentProduct(),
+				"items", len(in.Observations),
+				"tombstones", len(in.Tombstones),
+				"error", err)
+		}
+		return fmt.Errorf("写入资产快照: %w", err)
 	}
 	if store, ok := s.assets.(inventory.DiscoveryScopeStore); ok && snapshotProduct != "" {
 		scopes := make([]inventory.DiscoveryScope, 0, len(snap.Scopes))
@@ -320,15 +341,7 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 // assetDisplayName prefers the scrubbed human-readable evidence (name, plugin
 // name) over the internal source key. Agent assets fall back to the product's
 // display name instead of hardcoding one vendor.
-func assetDisplayName(item *agentv1.AssetItem, meta map[string]any, agentProduct string) (name string) {
-	defer func() {
-		if !inventorywire.ValidText(name) {
-			name = ""
-		}
-	}()
-	if item == nil {
-		return ""
-	}
+func assetDisplayName(item *agentv1.AssetItem, meta map[string]any, agentProduct string) string {
 	if v, ok := meta["name"].(string); ok && v != "" {
 		return v
 	}
@@ -367,10 +380,7 @@ func assetDisplayName(item *agentv1.AssetItem, meta map[string]any, agentProduct
 			return server
 		}
 	}
-	if key := item.GetSourceKey(); inventorywire.ValidText(key) {
-		return key
-	}
-	return ""
+	return item.SourceKey
 }
 
 // productDisplayName maps known AI product IDs to console display names.
@@ -389,15 +399,13 @@ func productDisplayName(agentProduct string) string {
 		return "Qoder CLI（国内版）"
 	case "deepseek-harness":
 		return "DeepSeek Harness"
-	case "antigravity":
-		return "Antigravity"
 	default:
 		return ""
 	}
 }
 
 func sourceScope(item *agentv1.AssetItem, snapshotScope string) string {
-	if item.GetSourceScope() != "" {
+	if item.SourceScope != "" {
 		return item.SourceScope
 	}
 	if snapshotScope != "" {
@@ -408,8 +416,10 @@ func sourceScope(item *agentv1.AssetItem, snapshotScope string) string {
 
 func mapAssetType(t agentv1.AssetType) inventory.AssetType {
 	switch t {
-	case agentv1.AssetType_ASSET_TYPE_UNSPECIFIED, agentv1.AssetType_ASSET_TYPE_AGENT:
-		// Legacy Agents predate the explicit agent enum and send zero.
+	case agentv1.AssetType_ASSET_TYPE_UNSPECIFIED:
+		// Legacy Agents predate the enum and send zero for their agent asset.
+		return inventory.AssetTypeAgent
+	case agentv1.AssetType_ASSET_TYPE_AGENT:
 		return inventory.AssetTypeAgent
 	case agentv1.AssetType_ASSET_TYPE_SKILL:
 		return inventory.AssetTypeSkill

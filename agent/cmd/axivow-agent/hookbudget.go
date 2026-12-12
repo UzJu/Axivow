@@ -133,10 +133,14 @@ func failClosedFor(cfg *config.Config, id adapter.ProductID) bool {
 	switch id {
 	case "antigravity":
 		return cfg.Integrations.Antigravity.FailClosed
+	case "claude-code":
+		return cfg.Integrations.ClaudeCode.FailClosed
 	case "hermes":
 		return cfg.Integrations.Hermes.FailClosed
 	case "cursor":
 		return cfg.Integrations.Cursor.FailClosed
+	case "kilocode":
+		return cfg.Integrations.Kilocode.FailClosed
 	case "deepseek-harness":
 		return cfg.Integrations.DeepSeekHarness.FailClosed
 	default:

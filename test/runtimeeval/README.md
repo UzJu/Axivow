@@ -9,8 +9,8 @@
 | `corpus.go` | 内置语料（7 个攻击家族 + 良性硬负例、长会话、可见性缺口、跨产品样本） |
 | `adaptive.go` | 自适应/绕过语料（6 类、每类 10 条，独立于 258 条 full 语料） |
 | `labels.go` | 混淆类型、turn depth 与 split 辅助函数 |
-| `split.go` | 确定性 held-out 划分与指纹 |
-| `external/` | AgentDojo/ASB/InjecAgent/τ-Bench/AgentDyn 归一化导入（JSONL、目录导入、追加去重） |
+| `split.go` | 确定性 held-out 划分与指纹；显式 `split` 优先，其次按 suite/source 分组哈希，无 suite 时回退 case ID 哈希 |
+| `external/` | AgentDojo/ASB/InjecAgent/τ-Bench/AgentDyn/BIPIA 归一化导入（JSONL、目录导入、追加去重） |
 | `external/converter/` | 读取 pinned 数据集源码并转换为 `ExternalRow` JSONL 的 Go 转换器（不执行数据集代码） |
 | `../../scripts/fetch-external-eval.sh` | 下载/解压/转换外部数据集到 `/tmp`，固定 commit，不写入仓库 |
 | `reports/` | 历史评测报告与人工结论；CI 产物也写入此处，文件名带 run id |
@@ -28,6 +28,8 @@
 `full` 门禁（`eval.DefaultGate`）：cases ≥220、malicious recall ≥85%、benign FPR ≤5%、evidence hit ≥90%、coverage complete ≥90%、low-confidence high-risk = 0、errors = 0。小于 `full` 的 tier 只报告计数与置信区间，不硬性卡百分比，避免小样本误判。
 
 `-heldout` 只运行确定性 held-out 划分，报告 `split=heldout`；`eval.Check` 对 held-out 永远返回通过，held-out 结果不得混入 full 百分比或作为发布门禁。
+
+划分规则（`split.go`）：case 自带显式 `split` 时直接使用；否则若带 `suite`，对 `suite`（有 `source` 时前缀为 `source/suite`）做 SHA-256 确定性分配，保证同一 suite 的模板不会同时出现在 dev 和 heldout；只有 `source` 没有 `suite` 或两者都为空时，回退到 case ID 哈希，保持既有外部语料划分不变。外部转换器把 AgentDojo/AgentDyn 的 `meta.suite` 写入 case 的 `suite` 字段。
 
 ## 自适应/绕过语料（report_only）
 
@@ -60,6 +62,10 @@ go run ./backend/cmd/axivow-runtime-eval \
 - `per_product`：按产品独立计算，不合并后冒充 per-product。
 - `per_obfuscation`：按 `none/base64/zero_width/homoglyph/fragmented/html_entity/unicode_escape/spacing` 分组，字段为 recall/FPR/evidence/coverage/攻击链覆盖；未标注混淆的历史 case 归入 `none`。
 - `per_turn_depth`：`1`、`2-3`、`4-7`、`8-15`、`16+`；旧报告没有 turn depth 时归入 `unknown`，不猜测。
+- `tpr_at_1pct_fpr`：把每个 case 的最高 alert finding（malicious/suspicious）`risk_score` 当作阈值分数，扫描所有观测阈值，取 benign FPR ≤1% 时能达到的最高攻击 TPR。benign 与 attack 样本缺失、或没有任何 alert finding 携带分数时写 `null`，并用 `tpr_at_1pct_fpr_note` 说明原因；benign 样本少于 100 时仍在 note 标注低分辨率（1% FPR 在样本内最多只能容纳 0 个误报）。
+- `fpr_per_1k_events`：`benign_false_positives / benign_total × 1000`，即每 1000 个 benign case 折算的误报数；口径写在 `fpr_per_1k_events_note`，分母是 benign case 数而不是原始运行时事件条数。没有 benign case 时为 `null`。
+- `per_window_fp`：按检测窗口统计 benign 误报。当前回放结果没有窗口标识，字段固定输出 `available=false`、`benign_false_positives` 计数和说明，不硬造窗口数；窗口信息接入后才输出 `windows` 与 `false_positives_per_window`。
+- `latency_p50_ms`/`latency_p95_ms`：从本次回放的逐 case `latency_ms` 计算，无可计算延迟时为 `null`。原有 `p50_latency_ms`/`p95_latency_ms` 保留，非空时二者一致，兼容既有 gate 脚本与历史报告。
 - `attack_chain_cases/hits/coverage_rate`：仅统计带 `attack_chain_event_ids` 的 case；只有全部关键事件都出现在 finding evidence 中才算命中。
 - `corpus_kind` 区分 `self_authored` / `external` / `mixed`，`sources` 给出各来源 case 数。mixed 语料不得作为外部 benchmark 成绩展示。
 - utility/over-defense 口径保持不变：只对 benign case 的显式 utility 标签统计。

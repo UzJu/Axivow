@@ -6,11 +6,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestRunEnrollmentStoresAgentTokenAndNeverCode(t *testing.T) {
+	requireIdentityACLCompatible(t)
 	const code = "one-time-code-secret"
 	const token = "agent-token-secret"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,7 +45,7 @@ func TestRunEnrollmentStoresAgentTokenAndNeverCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if info.Mode().Perm() != 0o600 && runtime.GOOS != "windows" {
 		t.Fatalf("agent_token 权限应为 0600，实际 %o", info.Mode().Perm())
 	}
 

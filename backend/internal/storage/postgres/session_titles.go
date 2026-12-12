@@ -14,13 +14,13 @@ import (
 // split into batches so the parameter array stays bounded.
 const maxSessionTitleBatch = 500
 
-// SessionTitles reads the materialized first-prompt projection from
-// agent_sessions. The earliest prompt and its observation time are fixed at
-// ingest time (projectSessionMeta) and backfilled by migration, so a listing
-// request no longer aggregates runtime_events. The stored prompt is the
-// DLP-scrubbed normalized field written by the Agent; native payloads are never
-// consulted, and the listing text is still derived by runtime.SummarizePrompt
-// so the title shape is unchanged.
+// SessionTitles reads the stored AI title when one exists and otherwise falls
+// back to the materialized first-prompt projection from agent_sessions. The
+// earliest prompt and its observation time are fixed at ingest time
+// (projectSessionMeta) and backfilled by migration, so a listing request no
+// longer aggregates runtime_events. The stored prompt is the DLP-scrubbed
+// normalized field written by the Agent; native payloads are never consulted,
+// and the fallback text is still derived by runtime.SummarizePrompt.
 //
 // Session ids bind as uuid[] so the lookup uses the primary key; ids that are
 // not canonical UUIDs can never match and are skipped.
@@ -66,14 +66,16 @@ func (s *Store) sessionTitlesBatch(ctx context.Context, orgID string, sessionIDs
 	// and the migration backfill; requiring both keeps the returned PromptAt
 	// meaningful and lets prompt-less sessions skip the result set entirely.
 	// When Hook and Mods split one native session across rows, the earliest
-	// prompt from any sibling supplies the title.
+	// prompt (and any title generated from it) from a sibling supplies the
+	// listing row.
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
 SELECT s.id::text,
+       COALESCE(NULLIF(s.title, ''), NULLIF(sib.title, ''), ''),
        COALESCE(NULLIF(s.first_prompt, ''), sib.first_prompt, ''),
        COALESCE(s.first_prompt_at, sib.first_prompt_at)
 FROM agent_sessions s
 LEFT JOIN LATERAL (
-    SELECT g.first_prompt, g.first_prompt_at
+    SELECT g.first_prompt, g.first_prompt_at, g.title
     FROM agent_sessions g
     WHERE g.id <> s.id
       AND COALESCE(g.first_prompt, '') <> ''
@@ -92,12 +94,14 @@ WHERE s.organization_id = $1
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var sessionID, prompt string
+		var sessionID, title, prompt string
 		var observedAt time.Time
-		if err := rows.Scan(&sessionID, &prompt, &observedAt); err != nil {
+		if err := rows.Scan(&sessionID, &title, &prompt, &observedAt); err != nil {
 			return fmt.Errorf("读取会话标题行: %w", err)
 		}
-		title := runtime.SummarizePrompt(prompt)
+		if title == "" {
+			title = runtime.SummarizePrompt(prompt)
+		}
 		if title == "" {
 			continue
 		}

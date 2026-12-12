@@ -149,6 +149,7 @@ func TestPGRequiresOrganization(t *testing.T) {
 	}{
 		{"SaveKey", func() error { return pg.SaveKey(ctx, policy.Key{KeyID: "k", SecretHash: "h"}) }},
 		{"ListKeys", func() error { _, err := pg.ListKeys(ctx); return err }},
+		{"ListKeysPage", func() error { _, _, err := pg.ListKeysPage(ctx, KeyListFilter{}, 1, 20); return err }},
 		{"SaveRevision", func() error { return pg.SaveRevision(ctx, Revision{Version: "1"}) }},
 		{"LatestRevision", func() error { _, err := pg.LatestRevision(ctx); return err }},
 		{"RecordAudit", func() error { return pg.RecordAudit(ctx, audit.Event{EventID: "ev"}) }},

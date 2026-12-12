@@ -4,11 +4,19 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 )
+
+// judgmentStatusReader is an optional store capability used by the console
+// activity line.
+type judgmentStatusReader interface {
+	JudgmentStatusSummary(ctx context.Context, orgID string, since time.Time) (judgment.StatusSummary, error)
+}
 
 // alertJudgmentLister is an optional store capability. Keeping it out of
 // judgment.Store lets stores that only know the alert link keep compiling;
@@ -89,6 +97,35 @@ func (s *server) handleListAlertJudgments(w http.ResponseWriter, r *http.Request
 		items = []judgment.Judgment{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *server) handleJudgmentStatus(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	if s.judgments == nil {
+		writeError(w, r, http.StatusServiceUnavailable, "judgment_unavailable", "研判服务未启用")
+		return
+	}
+	reader, ok := s.judgments.(judgmentStatusReader)
+	if !ok {
+		writeError(w, r, http.StatusServiceUnavailable, "judgment_unavailable", "研判服务未启用")
+		return
+	}
+	hours := 24
+	if raw := r.URL.Query().Get("window_hours"); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > 168 {
+			writeError(w, r, http.StatusBadRequest, "invalid_window_hours", "window_hours 需在 1–168 之间")
+			return
+		}
+		hours = value
+	}
+	summary, err := reader.JudgmentStatusSummary(r.Context(), p.User.OrganizationID, time.Now().UTC().Add(-time.Duration(hours)*time.Hour))
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询研判状态失败")
+		return
+	}
+	summary.WindowHours = hours
+	writeJSON(w, http.StatusOK, summary)
 }
 
 func (s *server) handleGetJudgment(w http.ResponseWriter, r *http.Request) {

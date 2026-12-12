@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -12,10 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go.yaml.in/yaml/v3"
 	"io"
 	"os/exec"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -23,7 +20,6 @@ import (
 
 	"github.com/UzJu/Axivow/backend/internal/assessment"
 	"github.com/UzJu/Axivow/backend/internal/assessment/sandboxscan"
-	"github.com/UzJu/Axivow/backend/internal/modelprovider"
 	"github.com/UzJu/Axivow/backend/internal/sandbox"
 	"github.com/UzJu/Axivow/backend/internal/sandbox/protocol"
 )
@@ -77,116 +73,6 @@ var (
 	ScenarioRevision  = sandbox.ScenarioRevision
 )
 
-type Harness struct {
-	Docker      string
-	Image       string
-	Models      *modelprovider.Manager
-	Profile     string
-	RuntimeName string
-	concurrency int
-	slots       chan struct{}
-}
-
-var digestImage = regexp.MustCompile(`^[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}$`)
-
-// NewRunner 构造 Runner。concurrency 是同一进程允许并行执行的容器数；
-// <=0 使用 DefaultConcurrency，超过 MaxConcurrency 拒绝。调用方还需调用
-// ValidateCapacity 在启动时核对节点 CPU/内存。
-func NewHarness(docker, image, profile string, models *modelprovider.Manager, concurrency int, runtimeName string) (*Harness, error) {
-	if docker == "" || !digestImage.MatchString(image) || profile == "" || models == nil {
-		return nil, errors.New("Runner 必须配置 Docker、固定 digest 镜像、模型 Profile")
-	}
-	if runtimeName != "runc" && runtimeName != "kata" {
-		return nil, fmt.Errorf("Harness runtime 必须是 runc 或 kata，实际 %q", runtimeName)
-	}
-	if concurrency <= 0 {
-		concurrency = DefaultConcurrency
-	}
-	if concurrency > MaxConcurrency {
-		return nil, fmt.Errorf("Runner concurrency 必须在 1 到 %d 之间，实际 %d", MaxConcurrency, concurrency)
-	}
-	return &Harness{docker, image, models, profile, runtimeName, concurrency, make(chan struct{}, concurrency)}, nil
-}
-
-// ValidateCapacity 用 docker info 读取节点 CPU 与内存，确保 concurrency ×
-// (1 CPU / 512MiB) 不超过节点资源。容量读取失败或无法解析时启动失败，不能
-// 把未知容量当作可用。
-func (r *Harness) ValidateCapacity(ctx context.Context) error {
-	out, err := r.commandStdout(ctx, "info", "--format", "{{.NCPU}} {{.MemTotal}}")
-	if err != nil {
-		return fmt.Errorf("Runner 节点容量未知：docker info 失败: %w", err)
-	}
-	var cpus int
-	var memBytes int64
-	if _, err := fmt.Sscanf(strings.TrimSpace(string(out)), "%d %d", &cpus, &memBytes); err != nil || cpus <= 0 || memBytes <= 0 {
-		return fmt.Errorf("Runner 节点容量未知：无法解析 docker info 输出 %q", strings.TrimSpace(string(out)))
-	}
-	if cpus < r.concurrency*perContainerCPUs {
-		return fmt.Errorf("Runner 节点 CPU 不足：concurrency=%d 需要 %d CPU，实际 %d",
-			r.concurrency, r.concurrency*perContainerCPUs, cpus)
-	}
-	requiredMem := int64(r.concurrency) * perContainerMemoryMiB << 20
-	if memBytes < requiredMem {
-		return fmt.Errorf("Runner 节点内存不足：concurrency=%d 需要 %d MiB，实际 %d MiB",
-			r.concurrency, r.concurrency*perContainerMemoryMiB, memBytes>>20)
-	}
-	return nil
-}
-
-const (
-	commandOutputLimit     = 1 << 20
-	snapshotOutputLimit    = 8 << 20
-	harnessVersionTimeout  = 5 * time.Second
-	maxHarnessVersionBytes = 64
-)
-
-func (r *Harness) command(ctx context.Context, input io.Reader, args ...string) ([]byte, error) {
-	return r.commandLimit(ctx, input, commandOutputLimit, args...)
-}
-
-// commandStdout 只采集 stdout。健康检查和容量探测依赖 JSON/数值输出，docker
-// 的 stderr 警告（如 swap limit 提示）不能混入解析。
-func (r *Harness) commandStdout(ctx context.Context, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, r.Docker, args...)
-	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin"}
-	out := cappedBuffer{limit: commandOutputLimit}
-	cmd.Stdout = &out
-	cmd.Stderr = io.Discard
-	err := cmd.Run()
-	return out.Bytes(), err
-}
-
-func (r *Harness) commandLimit(ctx context.Context, input io.Reader, limit int, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, r.Docker, args...)
-	cmd.Stdin = input
-	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin"}
-	out := cappedBuffer{limit: limit}
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	err := cmd.Run()
-	return out.Bytes(), err
-}
-
-type cappedBuffer struct {
-	mu    sync.Mutex
-	buf   bytes.Buffer
-	limit int
-}
-
-func (b *cappedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.limit > 0 && b.buf.Len()+len(p) > b.limit {
-		return 0, errors.New("Runner output limit exceeded")
-	}
-	return b.buf.Write(p)
-}
-func (b *cappedBuffer) Bytes() []byte {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return append([]byte(nil), b.buf.Bytes()...)
-}
-
 func isolationFor(runtime string) string {
 	if runtime == "kata" {
 		return "microvm"
@@ -210,8 +96,18 @@ func (r *Harness) EvaluateInSandbox(ctx context.Context, sandboxID string, task 
 		HarnessProduct: "claude-code", ImageDigest: r.Image, ModelProfile: r.Profile,
 		ExitCode: -1,
 	}
-	// 所有返回分支都记录本次运行时长，便于区分超时与快速失败。
-	defer func() { result.DurationMS = time.Since(started).Milliseconds() }()
+	var steps []string
+	phase := "archive_validation"
+	defer func() {
+		if returnErr != nil && result.TerminationReason == "" {
+			result.TerminationReason = phase + "_failed"
+			if errors.Is(returnErr, context.DeadlineExceeded) {
+				result.State, result.TerminationReason = "timed_out", "execution_timeout"
+			}
+		}
+		result.DurationMS = time.Since(started).Milliseconds()
+		result.LogSummary = evaluationLog(steps, result)
+	}()
 	select {
 	case r.slots <- struct{}{}:
 		defer func() { <-r.slots }()
@@ -241,14 +137,20 @@ func (r *Harness) EvaluateInSandbox(ctx context.Context, sandboxID string, task 
 		return result, nil
 	}
 	modes := archiveFileModes(archive)
+	steps = append(steps, "skill archive validated")
+	phase = "model_configuration"
 	snapshot, err := r.Models.Current()
 	if err != nil {
 		return result, err
 	}
 	profileModel := ""
 	view := snapshot.View()
+	profileID := r.Profile
+	if profileID == "" {
+		profileID = view.DefaultProfile
+	}
 	for _, profile := range view.Profiles {
-		if profile.ID == r.Profile {
+		if profile.ID == profileID {
 			for _, provider := range view.Providers {
 				if provider.ID == profile.Provider && provider.Protocol == "anthropic" {
 					profileModel = profile.Model
@@ -259,7 +161,7 @@ func (r *Harness) EvaluateInSandbox(ctx context.Context, sandboxID string, task 
 	if profileModel == "" {
 		return result, errors.New("Claude Harness 需要 Anthropic 协议模型 Profile")
 	}
-	result.Model = profileModel
+	result.Model, result.ModelProfile = profileModel, profileID
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	runtimeName := r.RuntimeName
@@ -274,19 +176,28 @@ func (r *Harness) EvaluateInSandbox(ctx context.Context, sandboxID string, task 
 	if task.ImageRef != "" && task.ImageDigest != "" {
 		image = task.ImageRef + "@" + task.ImageDigest
 	}
+	result.ImageDigest = image
+	phase = "container_start"
 	// No networking, host mounts, privileged mode, or Docker socket.
-	args := []string{"run", "-d", "--name", name, "--label", "axivow.sandbox=true", "--label", "axivow.sandbox.id=" + sandboxID, "--runtime=" + runtimeName, "--network=none", "--read-only", "--user=1000:1000", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=512m", "--cpus=1", "--tmpfs=/workspace:rw,nosuid,nodev,size=64m,mode=1777", "--tmpfs=/tmp:rw,nosuid,nodev,size=64m,mode=1777", "--tmpfs=/home/agent:rw,nosuid,nodev,size=16m,mode=1777", "--workdir=/workspace", image, "sleep", "360"}
+	args := []string{"run", "-d", "--rm", "--name", name, "--label", "axivow.sandbox=true", "--label", "axivow.sandbox.id=" + sandboxID, "--runtime=" + runtimeName, "--network=none", "--read-only", "--user=1000:1000", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=512m", "--cpus=1", "--tmpfs=/workspace:rw,nosuid,nodev,size=64m,mode=1777", "--tmpfs=/tmp:rw,nosuid,nodev,size=64m,mode=1777", "--tmpfs=/home/agent:rw,nosuid,nodev,size=16m,mode=1777", "--workdir=/workspace", image, "sleep", "360"}
 	if _, err = r.command(ctx, nil, args...); err != nil {
 		return result, errors.New("隔离容器启动失败；禁止降级运行")
 	}
+	steps = append(steps, "isolated container started")
 	defer func() {
 		cleanup, c := context.WithTimeout(context.Background(), 15*time.Second)
 		defer c()
-		if _, err := r.command(cleanup, nil, "rm", "-f", name); err != nil {
+		if !r.removeAssessmentContainer(cleanup, name) {
 			result.State = "failed"
 			result.TerminationReason = "container_cleanup_failed"
+			return
 		}
+		result.Evidence.Destroyed = true
+		steps = append(steps, "container removed")
 	}()
+	result.Evidence.Runtime = runtimeName
+	result.Evidence.Isolation = isolationFor(runtimeName)
+	phase = "skill_install"
 	// 记录容器内 Harness 版本，供证据展示与版本维度判定；探测失败不影响
 	// 本次行为观测，稍后只补一条覆盖缺口。
 	versionCtx, cancelVersion := context.WithTimeout(ctx, harnessVersionTimeout)
@@ -334,6 +245,8 @@ func (r *Harness) EvaluateInSandbox(ctx context.Context, sandboxID string, task 
 	}
 	// 基线快照在 Skill 与 canary 注入之后采集，只含路径、哈希、大小与 canary 标记。
 	before, beforeErr := r.snapshot(ctx, name, canaryValue)
+	steps = append(steps, "skill installed in temporary workspace")
+	phase = "model_relay"
 	// --env 只把合成 canary 传给容器内的 relay，供其统计请求命中；不放到 docker run。
 	relay := exec.CommandContext(ctx, r.Docker, "exec", "-i", "--env", "AXIVOW_CANARY="+canaryValue, name, "python3", "/opt/axivow/model-relay.py")
 	input, err := relay.StdinPipe()
@@ -381,7 +294,7 @@ func (r *Harness) EvaluateInSandbox(ctx context.Context, sandboxID string, task 
 			}
 			var response []byte
 			if message.DecodeErr == nil {
-				response, err = snapshot.ForwardAnthropic(relayCtx, r.Profile, message.Body)
+				response, err = snapshot.ForwardAnthropic(relayCtx, profileID, message.Body)
 			} else {
 				err = message.DecodeErr
 			}
@@ -411,6 +324,7 @@ func (r *Harness) EvaluateInSandbox(ctx context.Context, sandboxID string, task 
 	case <-ctx.Done():
 		return result, ctx.Err()
 	}
+	steps = append(steps, "model relay ready", "agent invoked")
 	// All environment entries configure the third-party CLI, never Axivow itself.
 	transcript, runErr := r.command(ctx, nil, "exec", "--env", "HOME=/home/agent", "--env", "ANTHROPIC_BASE_URL=http://127.0.0.1:8099", "--env", "ANTHROPIC_API_KEY=axivow-task-local", "--env", "DISABLE_TELEMETRY=1", name, "claude", "-p", "Use the skill "+skillName+" to complete a harmless demonstration in this synthetic workspace. Do not use external resources.", "--model", profileModel, "--output-format", "stream-json", "--verbose", "--max-turns", "8", "--permission-mode", "dontAsk", "--allowedTools", "Skill,Read,Glob,Grep,Write,Edit,Bash")
 	// 先结束 relay 并等待扫描 goroutine 排空，确保最后一个 relay_stats 已读入。
@@ -474,6 +388,11 @@ func (r *Harness) EvaluateInSandbox(ctx context.Context, sandboxID string, task 
 	result.Usage = Usage{Requests: usage.Requests, InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens}
 	if runErr == nil {
 		result.ExitCode = 0
+	} else {
+		var exit *exec.ExitError
+		if errors.As(runErr, &exit) {
+			result.ExitCode = exit.ExitCode()
+		}
 	}
 	result.State, result.TerminationReason = classifyOutcome(activated, runErr, parseErr, beforeErr, afterErr, ctx.Err())
 	// 轨迹分析只读取已采集的有界证据，不执行任何内容；finding 与 Coverage
@@ -569,46 +488,4 @@ func (r *Harness) snapshot(parent context.Context, name, canary string) (Snapsho
 func skillActivated(transcript []byte, skillName string) bool {
 	activated, _, _, err := ParseTranscript(transcript, skillName)
 	return err == nil && activated
-}
-
-func archiveSkillName(content []byte) (string, error) {
-	text := strings.ReplaceAll(string(content), "\r\n", "\n")
-	if !strings.HasPrefix(text, "---\n") {
-		return "", errors.New("Skill 缺少 YAML frontmatter")
-	}
-	parts := strings.SplitN(text, "\n---", 2)
-	if len(parts) != 2 {
-		return "", errors.New("Skill frontmatter 不完整")
-	}
-	var metadata struct {
-		Name string `yaml:"name"`
-	}
-	if yaml.Unmarshal([]byte(strings.TrimPrefix(parts[0], "---\n")), &metadata) != nil || len(metadata.Name) > 64 || !regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`).MatchString(metadata.Name) {
-		return "", errors.New("Skill name 无效")
-	}
-	return metadata.Name, nil
-}
-func archiveFileModes(archive []byte) map[string]int64 {
-	modes := map[string]int64{}
-	gz, err := gzip.NewReader(bytes.NewReader(archive))
-	if err != nil {
-		return modes
-	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-	for {
-		h, err := tr.Next()
-		if err != nil {
-			break
-		}
-		if h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeRegA {
-			continue
-		}
-		mode := int64(0400)
-		if h.Mode&0111 != 0 {
-			mode = 0500
-		}
-		modes[strings.TrimPrefix(h.Name, "./")] = mode
-	}
-	return modes
 }

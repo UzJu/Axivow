@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"fmt"
 	"testing"
 )
 
@@ -25,20 +26,60 @@ func TestCompileDetectorSetUsesBuiltinDefaults(t *testing.T) {
 	}
 }
 
-// 未收到平台策略时默认采集命中原文样本，控制台“查看原文”不依赖先发布策略。
-func TestDefaultPolicyDetectorSetCapturesOriginal(t *testing.T) {
-	result := ScrubFieldsWith(defaultPolicyDetectorSet(), map[string]any{
-		"prompt": "token sk-ant-abcdefghijklmnop",
-	})
+// captureOriginal 只由策略字段决定：未声明 detectors 不等于允许采集原文。
+// 未收到平台策略（CaptureOriginal=false）时内置规则仍生效，但不保存原文样本，
+// 与 backend/internal/dlp/bundle.go 的 DefaultSensitiveSection capture=false 一致。
+func TestPolicyDetectorSetHonorsCaptureOriginalWithoutCustomRules(t *testing.T) {
+	const awsKey = "AKIAIOSFODNN7EXAMPLE"
+	const prompt = "aws access key AKIAIOSFODNN7EXAMPLE"
+
+	noCapture := Policy{Detectors: nil, CaptureOriginal: false}.DetectorSet()
+	result := ScrubFieldsWith(noCapture, map[string]any{"prompt": prompt})
+	found := false
 	for _, detection := range result.Detections {
-		if detection.Category == "secret.api_key" {
-			if detection.Original == "" {
-				t.Fatalf("默认策略规则集应上报命中原文样本: %+v", detection)
+		if detection.Category == "cloud.aws_access_key" {
+			found = true
+			if detection.Original != "" {
+				t.Fatalf("CaptureOriginal=false 时不得保存命中原文: %+v", detection)
 			}
-			return
 		}
 	}
-	t.Fatalf("内置规则未命中 API 密钥: %+v", result.Detections)
+	if !found {
+		t.Fatalf("内置规则未命中 AWS Access Key: %+v", result.Detections)
+	}
+
+	capture := Policy{Detectors: nil, CaptureOriginal: true}.DetectorSet()
+	result = ScrubFieldsWith(capture, map[string]any{"prompt": prompt})
+	found = false
+	for _, detection := range result.Detections {
+		if detection.Category == "cloud.aws_access_key" {
+			found = true
+			if detection.Original != awsKey {
+				t.Fatalf("CaptureOriginal=true 时应保存命中原文: %+v", detection)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("CaptureOriginal=true 时内置规则未命中 AWS Access Key: %+v", result.Detections)
+	}
+}
+
+// 策略版本持续变化时，编译缓存必须有界，不能随历史版本无限增长。
+func TestDetectorSetCacheIsBounded(t *testing.T) {
+	cache := newDetectorSetCacheState()
+	for i := 0; i < maxDetectorSetCacheEntries*4; i++ {
+		cache.store(fmt.Sprintf("policy-%d", i), DetectorSet{})
+	}
+	if got := cache.len(); got > maxDetectorSetCacheEntries {
+		t.Fatalf("缓存条目 = %d，超过上限 %d", got, maxDetectorSetCacheEntries)
+	}
+	// 最近写入的条目仍在缓存中，最旧的被淘汰。
+	if _, ok := cache.load(fmt.Sprintf("policy-%d", maxDetectorSetCacheEntries*4-1)); !ok {
+		t.Fatal("最新写入的条目不应被淘汰")
+	}
+	if _, ok := cache.load("policy-0"); ok {
+		t.Fatal("最旧的条目应被淘汰")
+	}
 }
 
 func TestCompileDetectorSetAddsCustomCategory(t *testing.T) {

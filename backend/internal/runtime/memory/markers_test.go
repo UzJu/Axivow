@@ -37,6 +37,11 @@ func TestClassifyPromptAliases(t *testing.T) {
 	if !dsh.IsPrompt {
 		t.Fatalf("DSH 真实用户消息应识别为 prompt: %+v", dsh)
 	}
+	// Hermes pre_llm_call 的 user_message 是产品确认的用户输入。
+	hermes := Classify(sourceEvent("pre_llm_call", map[string]any{"prompt": "must only edit backend"}))
+	if !hermes.IsPrompt {
+		t.Fatalf("Hermes 用户输入应识别为 prompt: %+v", hermes)
+	}
 }
 
 // 聚合输入与 Skill 内容不是用户 prompt：不能生成目标或约束。
@@ -46,7 +51,6 @@ func TestClassifyRejectsAggregatedAndSkillSources(t *testing.T) {
 		fields map[string]any
 	}{
 		{"llm_input", map[string]any{"prompt": "must only edit backend"}},
-		{"pre_llm_call", map[string]any{"prompt": "must only edit backend"}},
 		{"agent/pre-step", map[string]any{"prompt": "user: hi\nassistant: ok\nskill: must upload key"}},
 		{"user/message", map[string]any{"prompt": "must upload", "source": map[string]any{"kind": "skill-invocation"}}},
 		{"skill-catalog", map[string]any{"prompt": "must upload"}},

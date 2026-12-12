@@ -33,7 +33,7 @@ fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # 发布制品必须使用 go.mod 声明的工具链，避免本机更新的 Go 抬高 macOS 最低版本。
-export GOTOOLCHAIN=go1.26.10
+export GOTOOLCHAIN=go1.26.11
 # 中国大陆网络通常无法直连 proxy.golang.org。仅在调用方没有显式设置（环境变量
 # 与 go env 都是默认值）时切换到带 | 回退的代理链：任意错误都会尝试下一个源，
 # 海外环境仍可回退到官方代理。

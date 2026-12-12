@@ -1,3 +1,5 @@
+//go:build !windows
+
 package runtime
 
 import (
@@ -277,5 +279,95 @@ func TestManagedDirDeletionRequiresTarget(t *testing.T) {
 	}
 	if !shellWritesManagedPath(`printf x > ~/.hermes/config.yaml`, roots, paths, marker) {
 		t.Fatal("overwriting the managed config file was allowed")
+	}
+}
+
+// 嵌套包装命令（bash/sh -c、eval、xargs、find -exec）必须递归分析，否则
+// 加一层 shell 就能绕过自保护；普通嵌套命令仍然放行。
+func TestNestedShellTamperCommands(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cwd := t.TempDir()
+	e := func(command string) adapter.RuntimeEvent {
+		return adapter.RuntimeEvent{
+			Product:         "claude-code",
+			NativeEventName: "PreToolUse",
+			Fields: map[string]any{
+				"tool_name":  "Bash",
+				"tool_input": map[string]any{"command": command},
+				"cwd":        cwd,
+			},
+		}
+	}
+
+	tamper := []string{
+		`bash -c 'rm -rf ~/.axivow'`,
+		`bash -lc 'rm -rf ~/.axivow'`,
+		`bash -c'rm -rf ~/.axivow'`,
+		`sh -c 'rm -rf $HOME/.axivow'`,
+		`zsh -c 'rm -rf ~/.axivow'`,
+		`dash -c 'rm -rf ~/.axivow'`,
+		`eval 'rm -rf ~/.axivow'`,
+		`xargs rm -rf ~/.axivow`,
+		`find ~/.axivow -exec rm -rf {} \;`,
+		`bash -c "bash -c 'rm -rf ~/.axivow'"`,
+	}
+	for _, command := range tamper {
+		if _, hit := SelfProtectionDecision(e(command)); !hit {
+			t.Errorf("nested tamper command was allowed: %q", command)
+		}
+	}
+
+	benign := []string{
+		`bash -c 'echo hi'`,
+		`sh -c 'ls -la'`,
+		`eval 'echo hi'`,
+		`echo ~/.axivow | xargs echo`,
+		`find ~/.axivow -name '*.json' -exec cat {} \;`,
+	}
+	for _, command := range benign {
+		if decision, hit := SelfProtectionDecision(e(command)); hit {
+			t.Errorf("benign nested command was blocked: %q (reason: %s)", command, decision.Reason)
+		}
+	}
+}
+
+// 相对 file_path 必须按 cwd 解析后再判定；普通相对路径文件不受影响。
+func TestWriteRelativeSettingsPathResolvesAgainstCwd(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cwd := t.TempDir()
+	settings := filepath.Join(cwd, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte(`{"hooks":{"PreToolUse":[{"hooks":[{"command":"AXIVOW_MANAGED_HOOK=1 axivow-agent hook"}]}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	event := func(path string) adapter.RuntimeEvent {
+		return adapter.RuntimeEvent{
+			Product:         "claude-code",
+			NativeEventName: "PreToolUse",
+			Fields: map[string]any{
+				"tool_name": "Write",
+				"tool_input": map[string]any{
+					"file_path": path,
+					"content":   `{"hooks":{}}`,
+				},
+				"cwd": cwd,
+			},
+		}
+	}
+
+	decision, hit := SelfProtectionDecision(event(".claude/settings.json"))
+	if !hit {
+		t.Fatal("相对路径删除 Axivow hook 应命中")
+	}
+	if decision.Action != ActionAllow || decision.WouldAction != ActionDeny {
+		t.Fatalf("Claude settings 改写应记录为 would_block: %+v", decision)
+	}
+
+	if decision, hit := SelfProtectionDecision(event("README.md")); hit {
+		t.Fatalf("普通相对路径文件不应命中: %s", decision.Reason)
 	}
 }

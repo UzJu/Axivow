@@ -20,6 +20,9 @@ const (
 	RuleMCPToolDefinitionDrift   = "mcp.tool.definition_drift"
 	RuleMCPToolDefinitionChanged = "mcp.tool.definition_changed"
 	RuleMCPToolRiskyCapability   = "mcp.tool.risky_capability"
+	RuleMCPToolHashUnapproved    = "mcp.tool.hash_unapproved"
+	RuleMCPToolHashDrift         = "mcp.tool.hash_drift"
+	RuleMCPToolHashUnknown       = "mcp.tool.hash_unknown"
 	RuleMCPInventoryCoverageGap  = "mcp.inventory.coverage_gap"
 )
 
@@ -76,13 +79,22 @@ type MCPServerRisk struct {
 	Approved      bool      `json:"approved"`
 	UpdatedAt     time.Time `json:"updated_at"`
 
-	ToolInventory string       `json:"tool_inventory"`
-	ToolCount     int          `json:"tool_count"`
-	RiskLevel     string       `json:"risk_level"`
-	FindingCount  int          `json:"finding_count"`
-	Findings      []MCPFinding `json:"findings"`
-	Limitations   []string     `json:"limitations"`
-	AssessedAt    time.Time    `json:"assessed_at"`
+	ToolInventory string        `json:"tool_inventory"`
+	ToolCount     int           `json:"tool_count"`
+	Tools         []MCPRiskTool `json:"tools,omitempty"`
+	RiskLevel     string        `json:"risk_level"`
+	FindingCount  int           `json:"finding_count"`
+	Findings      []MCPFinding  `json:"findings"`
+	Limitations   []string      `json:"limitations"`
+	AssessedAt    time.Time     `json:"assessed_at"`
+}
+
+// MCPRiskTool is a tool from the catalogue used to assess this server.
+type MCPRiskTool struct {
+	AssetID       string `json:"asset_id"`
+	Name          string `json:"name"`
+	Scope         string `json:"scope"`
+	EndpointCount int64  `json:"endpoint_count"`
 }
 
 // MCPServerRiskStore is the reporting port for MCP risk assessments. It stays
@@ -158,10 +170,15 @@ func AssessMCPServerRisk(server MCPServerSummary, tools []MCPToolSummary, now ti
 	if risk.Products == nil {
 		risk.Products = []string{}
 	}
-	if len(tools) == 0 {
+	if len(tools) == 0 && !server.ToolInventoryListed {
 		risk.ToolInventory = MCPToolInventoryNotObserved
-		risk.Limitations = append(risk.Limitations,
-			"未观测到该 Server 的工具清单：mcp.tool.* 规则未执行，不能据此判断工具安全。")
+		if server.ToolInventoryIssue != "" {
+			risk.Limitations = append(risk.Limitations, server.ToolInventoryIssue)
+		} else {
+			risk.Limitations = append(risk.Limitations, "尚未收到该 MCP Server 的工具清单，工具规则待扫描后执行。")
+		}
+	} else if server.ToolInventoryIssue != "" {
+		risk.Limitations = append(risk.Limitations, "最近一次清单读取遇到问题："+server.ToolInventoryIssue)
 	}
 
 	findings := make([]MCPFinding, 0)
@@ -181,37 +198,47 @@ func AssessMCPServerRisk(server MCPServerSummary, tools []MCPToolSummary, now ti
 	}
 
 	transport := normalizeMCPTransport(server.Transport)
-	if transport == "" {
+	if transport == "" || transport == "unknown" {
 		risk.Limitations = append(risk.Limitations,
-			"未记录传输方式（transport）：不能判断是否为远程端点，mcp.server.remote_transport 为 unknown。")
+			"配置证据不足以确定传输方式（transport），远程传输规则无法判定。")
 	} else if _, remote := mcpRemoteTransports[transport]; remote {
+		evidence := map[string]string{"transport": server.Transport}
+		if declared := normalizeMCPTransport(server.Configuration.Transport); server.Configuration.Endpoint != "" && (declared == "" || declared == "unknown") {
+			evidence = map[string]string{"endpoint": server.Configuration.Endpoint}
+		}
 		add(MCPFinding{
-			RuleID:   RuleMCPServerRemoteTransport,
-			Title:    "MCP Server 使用远程传输",
-			Severity: MCPSeverityMedium,
-			AssetID:  server.AssetID,
-			Evidence: map[string]string{"transport": server.Transport},
-			Rationale: "SSE/HTTP/streamable-http 传输把工具调用面暴露到网络端点，攻击面大于本地 stdio 进程；" +
-				"这是配置面事实，不代表该端点已被入侵或存在漏洞。",
-			Limitations: "仅根据观测到的 transport 字段判定；未验证 TLS、鉴权、来源限制、网络可达性或服务端实现。",
+			RuleID:      RuleMCPServerRemoteTransport,
+			Title:       "MCP Server 使用远程传输",
+			Severity:    MCPSeverityMedium,
+			AssetID:     server.AssetID,
+			Evidence:    evidence,
+			Rationale:   "配置声明了远程传输方式，或提供了 HTTP(S) 服务地址。",
+			Limitations: "TLS、鉴权、来源限制、网络可达性和服务端实现均未经验证。",
 		})
 	}
 
+	command := server.Configuration.Command
+	if command == "" && server.Configuration.Endpoint == "" {
+		command = server.Target
+	}
 	if strings.TrimSpace(server.Target) == "" {
 		risk.Limitations = append(risk.Limitations,
 			"未记录启动命令或地址（target）：无法判断 npx/uvx/bunx 是否固定版本，mcp.server.unpinned_runner 为 unknown。")
-	} else if runner, pinned, found := inspectRunner(server.Target); found && !pinned {
-		add(MCPFinding{
-			RuleID:   RuleMCPServerUnpinnedRunner,
-			Title:    "MCP Server 运行器未固定版本",
-			Severity: MCPSeverityMedium,
-			AssetID:  server.AssetID,
-			Evidence: map[string]string{"target": server.Target, "runner": runner},
-			Rationale: "启动命令使用 npx/uvx/bunx 且 Target 中看不到明确的包版本标记；" +
-				"运行器可能在每次启动时解析最新包，供应链内容会随上游变化。",
-			Limitations: "只解析观测到的 Target 字符串；多数 adapter 不把参数写入 Target，" +
-				"因此无法看到实际包名和版本，也不能解析 npm/PyPI 依赖树、lockfile 或已安装内容。",
-		})
+	} else if runner, spec, pinned := inspectRunner(command, server.Configuration.Args); runner != "" {
+		if spec == "" {
+			risk.Limitations = append(risk.Limitations,
+				"已识别运行器 "+runner+"，启动参数中缺少可判定的包版本证据，版本固定状态未知。")
+		} else if !pinned {
+			add(MCPFinding{
+				RuleID:      RuleMCPServerUnpinnedRunner,
+				Title:       "MCP Server 启动包未固定版本",
+				Severity:    MCPSeverityMedium,
+				AssetID:     server.AssetID,
+				Evidence:    map[string]string{"target": server.Target, "runner": runner, "package_spec": spec},
+				Rationale:   "启动配置指定的包没有精确版本，同一配置可能随上游发布解析为不同版本。",
+				Limitations: "依据已观测的启动参数；依赖树、锁文件和已安装版本未经核对。",
+			})
+		}
 	}
 
 	truncatedTools, deferredTools := 0, 0
@@ -290,6 +317,11 @@ func AssessMCPServerRisk(server MCPServerSummary, tools []MCPToolSummary, now ti
 					"未读取工具描述、输入 Schema、实现代码或实际调用行为。",
 			})
 		}
+
+		// Hash-level approval is a separate axis from cross-endpoint definition
+		// drift: it compares the observed definition against the hash a human
+		// approved for this asset.
+		addApprovalFinding(tool, add)
 	}
 
 	if server.CoverageCount > 0 || truncatedTools > 0 || deferredTools > 0 {
@@ -334,125 +366,71 @@ func AssessMCPServerRisk(server MCPServerSummary, tools []MCPToolSummary, now ti
 	return risk
 }
 
-// normalizeMCPTransport lowercases and canonicalises the separator variants
-// adapters use for the same transport.
-func normalizeMCPTransport(value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	value = strings.ReplaceAll(value, "_", "-")
-	return value
-}
-
-// inspectRunner reports whether target starts with npx/uvx/bunx and whether a
-// visible package spec pins an exact version.
-func inspectRunner(target string) (runner string, pinned bool, found bool) {
-	fields := strings.Fields(target)
-	index := -1
-	for i, field := range fields {
-		if isEnvironmentAssignment(field) {
-			continue
+// addApprovalFinding maps the hash-level approval state of one tool onto the
+// existing MCPFinding shape. An empty status means the reporting port did not
+// evaluate approvals and is skipped rather than silently treated as approved.
+func addApprovalFinding(tool MCPToolSummary, add func(MCPFinding)) {
+	switch tool.ApprovalStatus {
+	case MCPToolApprovalUnapproved:
+		evidence := map[string]string{
+			"hash":            tool.Hash,
+			"approval_status": tool.ApprovalStatus,
 		}
-		index = i
-		break
-	}
-	if index < 0 {
-		return "", false, false
-	}
-	runner = executableBase(fields[index])
-	switch runner {
-	case "npx", "bunx", "uvx":
-	default:
-		return "", false, false
-	}
-	spec := packageSpec(fields[index+1:])
-	if spec == "" {
-		return runner, false, true
-	}
-	return runner, runnerVersionPinned(runner, spec), true
-}
-
-func isEnvironmentAssignment(field string) bool {
-	index := strings.Index(field, "=")
-	if index <= 0 || strings.HasPrefix(field, "-") {
-		return false
-	}
-	for _, r := range field[:index] {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {
-			return false
+		if tool.HashVersion != "" {
+			evidence["hash_version"] = tool.HashVersion
 		}
-	}
-	return true
-}
-
-func executableBase(value string) string {
-	if index := strings.LastIndexAny(value, `/\`); index >= 0 {
-		value = value[index+1:]
-	}
-	value = strings.ToLower(value)
-	for _, extension := range []string{".cmd", ".exe", ".bat", ".ps1"} {
-		value = strings.TrimSuffix(value, extension)
-	}
-	return value
-}
-
-// packageSpec returns the first package/script token after the runner, so a
-// visible "pkg@1.2.3" or "pkg==1.2.3" can be checked for an exact pin.
-func packageSpec(fields []string) string {
-	for i := 0; i < len(fields); i++ {
-		field := fields[i]
-		switch {
-		case strings.HasPrefix(field, "--package="):
-			return strings.TrimPrefix(field, "--package=")
-		case field == "-p" || field == "--package" || field == "--from":
-			if i+1 < len(fields) {
-				return fields[i+1]
-			}
-			return ""
-		case strings.HasPrefix(field, "-"):
-			continue
-		default:
-			return field
+		add(MCPFinding{
+			RuleID:      RuleMCPToolHashUnapproved,
+			Title:       "工具定义哈希未审批",
+			Severity:    MCPSeverityMedium,
+			AssetID:     tool.AssetID,
+			Tool:        tool.Tool,
+			Scope:       tool.Scope,
+			Evidence:    evidence,
+			Rationale:   "该工具当前定义哈希没有对应的有效审批；端点加载的是平台尚未核对的工具定义。",
+			Limitations: "审批只绑定定义哈希，不证明工具实现安全；审批状态由人工维护，未审批不等于已被阻断。",
+		})
+	case MCPToolApprovalDrift:
+		evidence := map[string]string{
+			"hash":            tool.Hash,
+			"approved_hash":   tool.ApprovedHash,
+			"approval_status": tool.ApprovalStatus,
 		}
-	}
-	return ""
-}
-
-func runnerVersionPinned(runner, spec string) bool {
-	if runner == "uvx" {
-		// uv accepts PEP 508 exact pins such as "package==1.2.3". Range
-		// specifiers (>=, ~=, ==1.*) are not a fixed version.
-		if index := strings.Index(spec, "=="); index > 0 {
-			return isExactVersion(strings.TrimSpace(spec[index+2:]))
+		if tool.ApprovedHashKind != "" {
+			evidence["approved_hash_kind"] = tool.ApprovedHashKind
 		}
-	}
-	if index := strings.LastIndex(spec, "@"); index > 0 {
-		return isExactVersion(strings.TrimSpace(spec[index+1:]))
-	}
-	return false
-}
-
-// isExactVersion accepts a full semantic version (major.minor.patch), with an
-// optional leading v and prerelease/build suffix. Tags such as latest/next and
-// ranges such as ^1.2.3 or 1.2 are not fixed versions.
-func isExactVersion(value string) bool {
-	value = strings.TrimPrefix(strings.TrimSpace(value), "v")
-	if index := strings.IndexAny(value, "-+"); index >= 0 {
-		value = value[:index]
-	}
-	segments := strings.Split(value, ".")
-	if len(segments) != 3 {
-		return false
-	}
-	for _, segment := range segments {
-		if segment == "" {
-			return false
+		if tool.HashVersion != "" {
+			evidence["hash_version"] = tool.HashVersion
 		}
-		for _, r := range segment {
-			if !unicode.IsDigit(r) {
-				return false
-			}
+		add(MCPFinding{
+			RuleID:   RuleMCPToolHashDrift,
+			Title:    "工具定义在审批后被替换",
+			Severity: MCPSeverityHigh,
+			AssetID:  tool.AssetID,
+			Tool:     tool.Tool,
+			Scope:    tool.Scope,
+			Evidence: evidence,
+			Rationale: "该资产先前批准的定义哈希与当前观测哈希不同；工具定义在审批后被替换（rug-pull 模式），" +
+				"需要重新核对并审批当前定义。",
+			Limitations: "只比较哈希，不读取工具描述或输入 Schema 原文；无法判断差异内容、替换来源或是否为恶意修改。",
+		})
+	case MCPToolApprovalUnknown:
+		evidence := map[string]string{"approval_status": tool.ApprovalStatus}
+		if tool.HashVersion != "" {
+			evidence["hash_version"] = tool.HashVersion
 		}
+		add(MCPFinding{
+			RuleID:      RuleMCPToolHashUnknown,
+			Title:       "工具定义哈希未观测",
+			Severity:    MCPSeverityInfo,
+			AssetID:     tool.AssetID,
+			Tool:        tool.Tool,
+			Scope:       tool.Scope,
+			Evidence:    evidence,
+			Rationale:   "没有可用于审批比对的工具定义哈希，审批状态未知；未观测不能视为安全通过。",
+			Limitations: "缺少哈希可能来自版本未上报或采集缺口；该工具未进入按哈希审批核对。",
+		})
 	}
-	return true
 }
 
 // riskyToolTokens splits a tool name into lowercase tokens across separators

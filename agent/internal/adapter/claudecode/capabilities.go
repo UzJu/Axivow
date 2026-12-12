@@ -21,11 +21,12 @@ import (
 // PermissionRequest、ConfigChange、PostToolBatch 纳入同步阻断点；只阻断，
 // 不改写（改写仍只有 PreToolUse 的 updatedInput）。
 var synchronousEvents = map[string]bool{
-	"UserPromptSubmit":  true,
-	"PreToolUse":        true,
-	"PermissionRequest": true,
-	"ConfigChange":      true,
-	"PostToolBatch":     true,
+	"UserPromptSubmit":   true,
+	"PreToolUse":         true,
+	"PermissionRequest":  true,
+	"ConfigChange":       true,
+	"PostToolBatch":      true,
+	preSkillShellCommand: true,
 }
 
 // versionPattern extracts a semver-ish version from `claude --version`.
@@ -39,9 +40,87 @@ var versionPattern = regexp.MustCompile(`\d+\.\d+\.\d+`)
 //   - 其余 M1 同步控制点只有契约和单元测试，没有真实客户端逐事件阻断证据，
 //     保持 pending_review：可以声明预期动作，但不允许进入 canary 或执行路径。
 const (
-	evidencePreToolUseDeny = "real-client-matrix 2026-11-06：Claude Code 2.1.316 VM Bash deny 后 sentinel 不存在（deny_verified）"
-	evidenceSyncUnverified = "M1 契约同步控制点，但真实客户端矩阵仅验证 PreToolUse/Bash deny；尚未在真实 Claude Code 验证该事件阻断（pending_review）"
+	evidencePreToolUseDeny  = "real-client-matrix 2026-11-06：Claude Code 2.1.316 VM Bash deny 后 sentinel 不存在（deny_verified）"
+	evidenceSyncUnverified  = "M1 契约同步控制点，但真实客户端矩阵仅验证 PreToolUse/Bash deny；尚未在真实 Claude Code 验证该事件阻断（pending_review）"
+	evidenceSyncObserved    = "real-client 2026-12-10：Claude Code 2.1.316 已真实派发该观察事件；同步阻断尚未验证（pending_review）"
+	evidenceObserveVerified = "real-client 2026-12-08/2026-12-10：Claude Code 生命周期与缺口用例真实派发并写入事件队列（observe_verified）"
+	// 已安装但该版本尚无真实派发证据：可以观察，但不能宣称已验证，
+	// 也不能像未安装那样显示为“未上报/无法采集”。
+	evidenceObserveUnverified = "Hook 已安装；该事件在该客户端版本尚未完成真实派发验证（pending_review）"
 )
+
+// observeVerifiedEvents 按精确客户端版本登记已真实派发并写入事件队列的
+// 观察事件。只提升列出的版本与事件；其他版本或事件仍报 unknown。
+var observeVerifiedEvents = map[string]map[string]bool{
+	// 2.1.337 在真实客户端矩阵中覆盖生命周期、工具失败、技能 shell、工作树，
+	// 以及 gap 用例（模型切换、目录/文件/配置变更、任务、压缩、API 失败、
+	// elicitation）和 SDK register_repo_root 的 DirectoryAdded。
+	// PermissionDenied 由 REPL auto 模式真实派发（reason=Classifier unavailable，
+	// 分类器危险裁决分支未单独复现）。TeammateIdle 依赖 agent teams：2026-12-11
+	// 在 VM 交互式 TUI（CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1）中由真实
+	// teammate 结束回合触发，载荷含 teammate_name/team_name/agent_id。
+	"2.1.337": {
+		"Setup":                true,
+		"InstructionsLoaded":   true,
+		"SessionStart":         true,
+		"SessionEnd":           true,
+		"UserPromptSubmit":     true,
+		"UserPromptExpansion":  true,
+		"MessageDisplay":       true,
+		"Notification":         true,
+		"PreToolUse":           true,
+		"PermissionRequest":    true,
+		"PostToolUse":          true,
+		"PostToolUseFailure":   true,
+		"PostToolBatch":        true,
+		"PreCompact":           true,
+		"PostCompact":          true,
+		"Stop":                 true,
+		"StopFailure":          true,
+		"SubagentStart":        true,
+		"SubagentStop":         true,
+		"TeammateIdle":         true,
+		"PreSkillShellCommand": true,
+		"PreModelSwitch":       true,
+		"PostModelSwitch":      true,
+		"CwdChanged":           true,
+		"FileChanged":          true,
+		"ConfigChange":         true,
+		"TaskCreated":          true,
+		"TaskCompleted":        true,
+		"Elicitation":          true,
+		"ElicitationResult":    true,
+		"DirectoryAdded":       true,
+		"PermissionDenied":     true,
+	},
+	"2.1.316": {
+		"Setup":              true,
+		"InstructionsLoaded": true,
+		"SessionStart":       true,
+		"SessionEnd":         true,
+		"UserPromptSubmit":   true,
+		"PostToolUse":        true,
+		"PostToolUseFailure": true,
+		"Stop":               true,
+		"StopFailure":        true,
+		"MessageDisplay":     true,
+		"PreCompact":         true,
+		"SubagentStart":      true,
+		"SubagentStop":       true,
+	},
+	"2.1.309": {
+		"Setup":              true,
+		"InstructionsLoaded": true,
+		"SessionStart":       true,
+		"SessionEnd":         true,
+		"PostToolUse":        true,
+		"Stop":               true,
+		"MessageDisplay":     true,
+		"PreCompact":         true,
+		"SubagentStart":      true,
+		"SubagentStop":       true,
+	},
+}
 
 // SettingsPath returns the user-level Claude Code settings file for home.
 // CLAUDE_CONFIG_DIR follows Claude Code's own configuration-directory contract:
@@ -153,7 +232,7 @@ func capabilitiesFor(settingsPath, version, versionReason, surface, axivowStateD
 		Name: "claude-code.version", State: stateFor(version == ""),
 		Reason: versionReason, ProductVersion: version, Surface: surface,
 	})
-	for _, event := range managedEvents {
+	for _, event := range settingsEvents() {
 		capability := adapter.Capability{
 			Name:           "hook:" + event,
 			ProductVersion: version,
@@ -172,6 +251,13 @@ func capabilitiesFor(settingsPath, version, versionReason, surface, axivowStateD
 			capability.State = adapter.CapabilityUnknown
 			capability.Reason = "未探测到 Claude Code 版本，无法确认该事件可用"
 			capability.Actions = nil
+		case !settingsEventSupported(event, version):
+			capability.State = adapter.CapabilityUnsupported
+			capability.Reason = "该客户端版本需要 Claude Code 2.1.332 或更新版本"
+			if event == "WorktreeCreate" || event == "WorktreeRemove" {
+				capability.Reason = "Settings Hook 会接管 Git worktree 的创建或清理"
+			}
+			capability.Actions = nil
 		case !installed[event]:
 			capability.State = adapter.CapabilityUnknown
 			capability.Reason = "settings 中未发现 Axivow 管理的该事件 Hook（未安装或已被移除）"
@@ -185,11 +271,20 @@ func capabilitiesFor(settingsPath, version, versionReason, surface, axivowStateD
 			// 契约声明的同步控制点，但还没有真实客户端逐事件阻断证据。
 			capability.State = adapter.CapabilityPendingReview
 			capability.Actions = []string{"observe", "block"}
-			capability.Reason = evidenceSyncUnverified
+			if observeVerifiedEvents[version][event] {
+				capability.Reason = evidenceSyncObserved
+			} else {
+				capability.Reason = evidenceSyncUnverified
+			}
+		case observeVerifiedEvents[version][event]:
+			// 该精确版本的生命周期用例已真实派发并入库：只声明观察。
+			capability.State = adapter.CapabilitySupported
+			capability.Reason = evidenceObserveVerified
+			capability.Actions = []string{"observe"}
 		default:
-			// 已注册但未验证为同步控制点：保持 observe 语义，不夸大为可阻断。
-			capability.State = adapter.CapabilityUnknown
-			capability.Reason = "已注册；该事件只观察，不是已验证的同步阻断点"
+			// 已注册但该版本尚未验证：观察语义成立，但不得夸大。
+			capability.State = adapter.CapabilityPendingReview
+			capability.Reason = evidenceObserveUnverified
 			capability.Actions = []string{"observe"}
 		}
 		caps = append(caps, capability)

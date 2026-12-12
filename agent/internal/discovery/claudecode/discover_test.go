@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -161,6 +162,9 @@ func TestDiscoveryCompletePerSource(t *testing.T) {
 func TestDiscoveryPermissionDeniedIsIncomplete(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root 不受文件权限限制，跳过")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows chmod 不提供 Unix 不可读文件语义")
 	}
 	home := t.TempDir()
 	path := filepath.Join(home, ".claude", "settings.json")

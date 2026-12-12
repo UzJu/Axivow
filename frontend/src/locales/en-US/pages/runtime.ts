@@ -1,4 +1,58 @@
 export default {
+  'component.sessionTrace.labels.action.alert': 'Alert',
+  'component.sessionTrace.labels.action.allow': 'Allow',
+  'component.sessionTrace.labels.action.block': 'Block',
+  'component.sessionTrace.labels.action.detected': 'Detect only',
+  'component.sessionTrace.labels.action.notApplied': 'Not applied',
+  'component.sessionTrace.labels.action.observe': 'Observe',
+  'component.sessionTrace.labels.action.redact': 'Redact',
+  'component.sessionTrace.labels.action.wouldBlock': 'Would block',
+  'component.sessionTrace.labels.action.wouldRedact': 'Would redact',
+  'component.sessionTrace.labels.capability.disabled': 'Disabled',
+  'component.sessionTrace.labels.capability.enabled': 'Enabled',
+  'component.sessionTrace.labels.capability.failed': 'Failed',
+  'component.sessionTrace.labels.capability.pendingReview': 'Pending review',
+  'component.sessionTrace.labels.capability.permissionDenied':
+    'Permission denied',
+  'component.sessionTrace.labels.capability.staticOnly': 'Static only',
+  'component.sessionTrace.labels.capability.supported': 'Supported',
+  'component.sessionTrace.labels.capability.unknown': 'Unknown',
+  'component.sessionTrace.labels.capability.unsupported': 'Unsupported',
+  'component.sessionTrace.labels.kind.event': 'Event',
+  'component.sessionTrace.labels.kind.policy': 'Policy',
+  'component.sessionTrace.labels.kind.session': 'Session',
+  'component.sessionTrace.labels.kind.subagent': 'Subagent',
+  'component.sessionTrace.labels.kind.tool': 'Tool',
+  'component.sessionTrace.labels.kind.turn': 'Turn',
+  'component.sessionTrace.labels.kind.unknown': 'Unknown',
+  'component.sessionTrace.labels.pairing.exact': 'Exact pairing',
+  'component.sessionTrace.labels.pairing.inferred': 'Inferred pairing',
+  'component.sessionTrace.labels.pairing.none': 'Unpaired',
+  'component.sessionTrace.labels.role.decision': 'Policy decision',
+  'component.sessionTrace.labels.role.point': 'Observation point',
+  'component.sessionTrace.labels.role.sessionEnd': 'Session end',
+  'component.sessionTrace.labels.role.sessionStart': 'Session start',
+  'component.sessionTrace.labels.role.subagentEnd': 'Subagent end',
+  'component.sessionTrace.labels.role.subagentStart': 'Subagent start',
+  'component.sessionTrace.labels.role.toolEnd': 'Tool end',
+  'component.sessionTrace.labels.role.toolStart': 'Tool start',
+  'component.sessionTrace.labels.role.turnEnd': 'Turn end',
+  'component.sessionTrace.labels.role.turnStart': 'Turn start',
+  'component.sessionTrace.labels.status.blocked': 'Blocked',
+  'component.sessionTrace.labels.status.ended': 'Ended',
+  'component.sessionTrace.labels.status.error': 'Failed',
+  'component.sessionTrace.labels.status.incomplete': 'Incomplete',
+  'component.sessionTrace.labels.status.interrupted': 'Interrupted',
+  'component.sessionTrace.labels.status.ok': 'Completed',
+  'component.sessionTrace.labels.status.observed': 'Observed',
+  'component.sessionTrace.labels.status.pending': 'Pending receipt',
+  'component.sessionTrace.labels.status.running': 'Active',
+  'component.sessionTrace.labels.surface.cli': 'CLI',
+  'component.sessionTrace.labels.surface.desktop': 'Desktop',
+  'component.sessionTrace.labels.surface.hook': 'Hook',
+  'component.sessionTrace.labels.surface.ide': 'IDE',
+  'component.sessionTrace.labels.surface.plugin': 'Plugin',
+  'component.sessionTrace.labels.unknown': 'Unknown',
   'component.sessionTrace.buildGraph.unnamedEvent': '(Unnamed event)',
   'component.sessionTrace.canvas.aggregateTools':
     'Aggregate tool calls with the same name',
@@ -14,7 +68,6 @@ export default {
     'Full chain · {spans} intervals · {points} point events',
   'component.sessionTrace.canvas.largeGraphNote':
     'The full chain has {count} nodes, ordered by parent-child hierarchy and time. Scroll or zoom to inspect; selecting a Turn above only focuses the view.',
-  'component.sessionTrace.canvas.listSeparator': ', ',
   'component.sessionTrace.canvas.pointsUsedBySpans':
     'All events in this session form execution intervals (such as Pre/Post tool pairing); there are no separate point events. Zero point events does not mean no events occurred.',
   'component.sessionTrace.canvas.showPointEvents': 'Show raw point events',
@@ -24,20 +77,6 @@ export default {
     'Current Turn: {spans} intervals · {points} point events',
   'component.sessionTrace.canvas.turnOption':
     '{label} · {time} · {spans} intervals',
-  'component.sessionTrace.canvas.unknown.line':
-    '{reason}: {total} events · {names}{more}',
-  'component.sessionTrace.canvas.unknown.moreKinds':
-    ' and {count} more event kinds',
-  'component.sessionTrace.canvas.unknown.otherFamily':
-    'Non-primary event family (the session has multiple integration families; the main graph renders only the primary family chain)',
-  'component.sessionTrace.canvas.unknown.unmapped':
-    'The current adapter does not declare this event',
-  'component.sessionTrace.canvas.unknown.unplaced':
-    'The event time falls outside all execution intervals',
-  'component.sessionTrace.canvas.unknownFooter':
-    'Raw records are available on the Events tab; exclusion from the main graph does not mean the event did not occur.',
-  'component.sessionTrace.canvas.unknownTitle':
-    '{count} events not included in the main graph',
   'component.sessionTrace.conversation.coverage.assistantText':
     'Assistant response',
   'component.sessionTrace.conversation.coverage.prompt': 'User input',
@@ -63,8 +102,6 @@ export default {
   'component.sessionTrace.conversation.toolStatus.error': 'Failed',
   'component.sessionTrace.conversation.toolStatus.inferred': 'Inferred pairing',
   'component.sessionTrace.conversation.toolStatus.ok': 'Succeeded',
-  'component.sessionTrace.conversation.toolStatus.unpaired':
-    'Result not observed',
   'component.sessionTrace.conversationItem.assistant': 'Assistant',
   'component.sessionTrace.conversationItem.collapse': 'Collapse',
   'component.sessionTrace.conversationItem.copied': 'Copied',
@@ -72,8 +109,6 @@ export default {
   'component.sessionTrace.conversationItem.duration': 'Duration',
   'component.sessionTrace.conversationItem.emptyText': 'No content to display.',
   'component.sessionTrace.conversationItem.expand': 'Show full text',
-  'component.sessionTrace.conversationItem.inputNotCollected':
-    'Input summary not collected',
   'component.sessionTrace.conversationItem.inputSummary': 'Input summary',
   'component.sessionTrace.conversationItem.jumpToGraph':
     'Jump to execution graph',
@@ -85,8 +120,6 @@ export default {
   'component.sessionTrace.conversationItem.notObservedDescription':
     'This item has no content to display; not collected does not mean it did not occur.',
   'component.sessionTrace.conversationItem.notReported': 'Not reported',
-  'component.sessionTrace.conversationItem.outputNotObserved':
-    'Result not observed',
   'component.sessionTrace.conversationItem.outputSummary': 'Output summary',
   'component.sessionTrace.conversationItem.permissionDenied':
     'Hidden by permission',
@@ -126,10 +159,6 @@ export default {
     'The execution graph, timeline, and events tabs remain available for investigation.',
   'component.sessionTrace.conversationView.errorTitle':
     'Conversation failed to load: {detail}',
-  'component.sessionTrace.conversationView.incompleteDescription':
-    'Conversation coverage includes partial collection or truncation; missing parts do not mean "did not occur". Check the timeline, events, and coverage tabs.',
-  'component.sessionTrace.conversationView.incompleteTitle':
-    'Results may be incomplete',
   'component.sessionTrace.conversationView.loadFailed':
     'Failed to load conversation',
   'component.sessionTrace.conversationView.loadMore': 'Load more',
@@ -158,7 +187,7 @@ export default {
   'component.sessionTrace.coverage.column.state': 'State',
   'component.sessionTrace.coverage.column.version': 'Version',
   'component.sessionTrace.coverage.intro':
-    'Coverage comes from "Profile declaration × endpoint capability × actual observation". Not observed does not mean it did not occur; capabilities not reported show as unknown and are not treated as safe.',
+    'Coverage comes from "Profile declaration × endpoint capability × actual observation". Capabilities without a state are shown as Unknown.',
   'component.sessionTrace.coverage.noCapabilities':
     'The endpoint did not report a capability snapshot for this product.',
   'component.sessionTrace.coverage.noProfiles':
@@ -180,11 +209,12 @@ export default {
   'component.sessionTrace.detailDrawer.rawEventBody': 'Raw event body',
   'component.sessionTrace.detailDrawer.start': 'Start',
   'component.sessionTrace.detailDrawer.status': 'Status',
+  'component.sessionTrace.detailDrawer.statusObserved': 'Observed',
   'component.sessionTrace.detailDrawer.structuredAttributes':
     'Structured attributes',
   'component.sessionTrace.nodes.eventCount': '{count} events',
   'component.sessionTrace.nodes.promptNotLoaded': 'User input not loaded',
-  'component.sessionTrace.nodes.promptNotObserved': 'User input not collected',
+  'component.sessionTrace.nodes.promptNotObserved': '—',
   'component.sessionTrace.nodes.promptPermissionDenied':
     'No permission to view',
   'component.sessionTrace.nodes.spanCount': '{count} intervals',
@@ -240,8 +270,6 @@ export default {
   'component.sessionTrace.workspace.field.workspace': 'Workspace',
   'component.sessionTrace.workspace.noPolicyDecisions':
     'This session has no policy judgments. Observe mode only records and does not change behavior.',
-  'component.sessionTrace.workspace.noProfileDescription':
-    'Axivow does not generate an execution graph for products without a Profile. View raw events on the Timeline / Events tabs; no execution graph does not mean no activity.',
   'component.sessionTrace.workspace.noProfileTitle':
     'This product has no session trace profile yet',
   'component.sessionTrace.workspace.notDeclared': 'Not declared',
@@ -255,10 +283,9 @@ export default {
   'component.sessionTrace.workspace.policy.rule': 'Rule',
   'component.sessionTrace.workspace.rawEventCount': '{count} raw events',
   'component.sessionTrace.workspace.sessionInfo': 'Session info',
-  'component.sessionTrace.workspace.status.active': 'Active · End not observed',
+  'component.sessionTrace.workspace.status.active': 'Active',
   'component.sessionTrace.workspace.status.ended': 'Ended',
-  'component.sessionTrace.workspace.status.resumed':
-    'Resumed · End not observed',
+  'component.sessionTrace.workspace.status.resumed': 'Resumed',
   'component.sessionTrace.workspace.tab.conversation': 'Conversation',
   'component.sessionTrace.workspace.tab.coverage': 'Coverage',
   'component.sessionTrace.workspace.tab.events': 'Events',
@@ -273,14 +300,17 @@ export default {
   'pages.runtime.sessions.adapters.judgmentConclusion':
     'AI judgment: {verdict} (risk score {score})',
   'pages.runtime.sessions.adapters.judgmentRule': 'AI judgment',
+  'pages.runtime.sessions.adapters.shadowAdvice':
+    'Shadow mode: recommendation recorded, nothing executed.',
   'pages.runtime.sessions.adapters.judgmentTitle': 'AI judgment · {verdict}',
-  'pages.runtime.sessions.adapters.notReported': 'Not reported',
+  'pages.runtime.sessions.adapters.judgmentTitleFailed': 'AI judgment · Failed',
+  'pages.runtime.sessions.adapters.judgmentTitleRiskGate':
+    'AI judgment · Low-risk skipped',
+  'pages.runtime.sessions.adapters.judgmentTitleBudget':
+    'AI judgment · Budget skipped',
+  'pages.runtime.sessions.adapters.unknown': 'Unknown',
   'pages.runtime.sessions.adapters.profileMissing':
     'This product does not declare a Trace Profile yet, so the coverage matrix cannot be generated.',
-  'pages.runtime.sessions.adapters.promptNotCollected':
-    'User input not collected',
-  'pages.runtime.sessions.adapters.promptNotObserved':
-    'User input not observed',
   'pages.runtime.sessions.adapters.title.agentReply': 'Agent reply',
   'pages.runtime.sessions.adapters.title.toolCall': 'Tool call',
   'pages.runtime.sessions.adapters.title.userInput': 'User input',
@@ -346,16 +376,11 @@ export default {
   'pages.runtime.sessions.coverage.column.source': 'Source',
   'pages.runtime.sessions.coverage.column.state': 'Collection state',
   'pages.runtime.sessions.coverage.column.unrecognized': 'Unrecognized',
-  'pages.runtime.sessions.coverage.complete':
-    'All integrated sources have reported',
   'pages.runtime.sessions.coverage.eventCount': '{count} events',
-  'pages.runtime.sessions.coverage.incompleteTitle':
-    'Collection is incomplete; session security cannot be determined',
   'pages.runtime.sessions.coverage.lastReport': 'Last report',
-  'pages.runtime.sessions.coverage.missingOrUnsupported':
-    'Not reported / unsupported',
-  'pages.runtime.sessions.coverage.missingSources':
-    '{count} sources not reported or unsupported by integration.',
+  'pages.runtime.sessions.coverage.notTriggered': 'Not triggered',
+  'pages.runtime.sessions.coverage.notTriggeredNote':
+    '{count} registered events did not occur in this session and are not counted as collection gaps.',
   'pages.runtime.sessions.coverage.rawEvents': 'Raw events',
   'pages.runtime.sessions.coverage.reported': 'Reported',
   'pages.runtime.sessions.coverage.reportedRatio':
@@ -364,8 +389,6 @@ export default {
   'pages.runtime.sessions.coverage.terminal': 'Endpoint',
   'pages.runtime.sessions.coverage.totalSources': 'Total sources',
   'pages.runtime.sessions.coverage.unrecognized': 'Unrecognized events',
-  'pages.runtime.sessions.coverage.unrecognizedEvents':
-    '{count} raw events are unrecognized.',
   'pages.runtime.sessions.coverage.unrecognizedStat': 'Unrecognized',
   'pages.runtime.sessions.detail.blockedTimes': '{count} blocks',
   'pages.runtime.sessions.detail.collectionAnomaly': 'Collection anomaly',
@@ -411,6 +434,7 @@ export default {
   'pages.runtime.sessions.evidence.noObservedEnd': 'End not observed',
   'pages.runtime.sessions.evidence.nodeAttributes': 'Node attributes',
   'pages.runtime.sessions.evidence.nodeStatus': 'Node status',
+  'pages.runtime.sessions.evidence.nodeStatus.observed': 'Observed',
   'pages.runtime.sessions.evidence.observedAt': 'Observed at',
   'pages.runtime.sessions.evidence.pairing': 'Pairing confidence',
   'pages.runtime.sessions.evidence.raw': 'Original text',
@@ -469,9 +493,16 @@ export default {
   'pages.runtime.sessions.inspector.tab.risk': 'Risk',
   'pages.runtime.sessions.judgment.empty':
     'This session has no security judgments',
+  'pages.runtime.sessions.judgment.failed': 'Judgment failed',
   'pages.runtime.sessions.judgment.hasReceipt': 'Has execution receipt',
   'pages.runtime.sessions.judgment.jumpToReplay': 'Locate in replay',
   'pages.runtime.sessions.judgment.none': 'None',
+  'pages.runtime.sessions.judgment.noAction': 'No action dispatched',
+  'pages.runtime.sessions.judgment.notAnalyzed': 'Not analyzed',
+  'pages.runtime.sessions.judgment.shadow': 'Shadow',
+  'pages.runtime.sessions.judgment.shadowNoAction':
+    'Shadow mode produces no execution action',
+  'pages.runtime.sessions.judgment.shadowOnly': 'Shadow mode, not executed',
   'pages.runtime.sessions.judgment.receiptDetail': 'Receipt: {detail}',
   'pages.runtime.sessions.judgment.receiptMissing':
     'Execution receipt not reported',
@@ -581,10 +612,6 @@ export default {
     'No runtime events received yet; an empty list does not mean it passed security checks.',
   'pages.runtime.sessions.overview.noNativeSessionId':
     'This session did not report a native session ID, so alerts cannot be linked.',
-  'pages.runtime.sessions.overview.noProfileDescription':
-    'No execution graph or waterfall intervals will be generated; raw events, timeline, and event table remain available. No session trace does not mean no activity.',
-  'pages.runtime.sessions.overview.noProfileTitle':
-    'This product does not declare a Trace Profile',
   'pages.runtime.sessions.overview.notLinked': 'Not linked',
   'pages.runtime.sessions.overview.notReported': 'Not reported',
   'pages.runtime.sessions.overview.openTerminal': 'Open endpoint',
@@ -617,7 +644,6 @@ export default {
   'pages.runtime.sessions.overview.verifiedYes': 'Verified',
   'pages.runtime.sessions.overview.viewConversation': 'View conversation',
   'pages.runtime.sessions.overview.viewCoverage': 'View coverage matrix',
-  'pages.runtime.sessions.overview.viewEvents': 'View events',
   'pages.runtime.sessions.overview.viewGraph': 'View execution graph',
   'pages.runtime.sessions.overview.viewRiskContext': 'View risk context',
   'pages.runtime.sessions.overview.viewTimeline': 'View timeline',
@@ -654,6 +680,7 @@ export default {
   'pages.runtime.sessions.replay.noTurns': 'No turns to replay',
   'pages.runtime.sessions.replay.referencedEvidence': 'Referenced evidence',
   'pages.runtime.sessions.replay.status.blocked': 'Blocked',
+  'pages.runtime.sessions.replay.status.error': 'Failed',
   'pages.runtime.sessions.replay.status.ok': 'Completed',
   'pages.runtime.sessions.replay.status.pending': 'Pending receipt',
   'pages.runtime.sessions.replay.systemAction': 'System {action}',
@@ -797,11 +824,10 @@ export default {
   'pages.runtime.sessions.utils.action.redact': 'Redact',
   'pages.runtime.sessions.utils.collection.notReported': 'Not reported',
   'pages.runtime.sessions.utils.collection.notReported.description':
-    'Expected to be collected, but no data has been received.',
-  'pages.runtime.sessions.utils.collection.observedZero':
-    'Collected, 0 observed',
-  'pages.runtime.sessions.utils.collection.observedZero.description':
-    'The source is integrated, but no records were observed in this session.',
+    'No event from this source was received in this session.',
+  'pages.runtime.sessions.utils.collection.notTriggered': 'Not triggered',
+  'pages.runtime.sessions.utils.collection.notTriggered.description':
+    'This event is registered but did not occur in this session; it is not a collection gap.',
   'pages.runtime.sessions.utils.collection.reported': 'Reported',
   'pages.runtime.sessions.utils.collection.reported.description':
     'Events from this source have been received.',
@@ -809,10 +835,6 @@ export default {
     'Received, not yet recognized',
   'pages.runtime.sessions.utils.collection.unrecognized.description':
     'Raw events received, but their semantics are not yet recognized by the event catalog.',
-  'pages.runtime.sessions.utils.collection.unsupported':
-    'Integration unsupported',
-  'pages.runtime.sessions.utils.collection.unsupported.description':
-    'The current agent integration cannot provide this source.',
   'pages.runtime.sessions.utils.daysAgo': '{days}d ago',
   'pages.runtime.sessions.utils.hoursAgo': '{hours}h ago',
   'pages.runtime.sessions.utils.justNow': 'Just now',
@@ -831,6 +853,7 @@ export default {
   'pages.runtime.sessions.utils.severity.high': 'High',
   'pages.runtime.sessions.utils.severity.low': 'Low',
   'pages.runtime.sessions.utils.severity.medium': 'Medium',
+  'pages.runtime.sessions.utils.status.active': 'Active',
   'pages.runtime.sessions.utils.status.ended': 'Ended',
   'pages.runtime.sessions.utils.status.noObservedEnd': 'End not observed',
   'pages.runtime.sessions.utils.terminalStatus.degraded': 'Abnormal',

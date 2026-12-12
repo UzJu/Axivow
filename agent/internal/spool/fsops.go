@@ -52,11 +52,7 @@ func realFS() fileOps { return osFS{} }
 func (osFS) MkdirAll(path string, perm os.FileMode) error { return os.MkdirAll(path, perm) }
 
 func (osFS) OpenAppend(path string) (appendFile, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	return osAppend{f}, nil
+	return openAppendFile(path)
 }
 
 func (osFS) OpenRead(path string) (readFile, error) {

@@ -67,7 +67,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   api.listRoles.mockResolvedValue({
     items: [builtin, custom],
-    next_cursor: null,
+    total: 2,
+    page: 1,
+    page_size: 20,
     available_permissions: ['audit:read', 'endpoints:read'],
   });
   api.createRole.mockResolvedValue({ ...custom, id: 'r-new' });
@@ -81,13 +83,38 @@ describe('RolesPage', () => {
     await expect.element(page.getByText('角色配置')).toBeVisible();
     await expect.element(page.getByText('只读查看者').first()).toBeVisible();
     await expect.element(page.getByText('审计只读').first()).toBeVisible();
-    await expect
-      .element(page.getByText('自定义角色', { exact: true }).first())
-      .toBeVisible();
+    await expect.element(page.getByText('角色总数')).toBeVisible();
+    expect(api.listRoles).toHaveBeenCalledWith({ page: 1, page_size: 20 });
     // 内置角色不可编辑，自定义角色提供编辑与删除。
     await expect
       .element(page.getByRole('button', { name: /编辑/ }))
       .toBeVisible();
+  });
+
+  it('pages the role list with the server total', async () => {
+    api.listRoles.mockResolvedValue({
+      items: [builtin, custom],
+      total: 25,
+      page: 1,
+      page_size: 20,
+      available_permissions: ['audit:read', 'endpoints:read'],
+    });
+    renderPage();
+    await expect.element(page.getByText('共 25 条')).toBeVisible();
+    const nextButton = await vi.waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        'li.ant-pagination-item[title="2"]',
+      );
+      if (!el) throw new Error('page 2 button missing');
+      return el.querySelector<HTMLElement>('a, button') ?? el;
+    });
+    nextButton.click();
+    await vi.waitFor(() =>
+      expect(api.listRoles).toHaveBeenLastCalledWith({
+        page: 2,
+        page_size: 20,
+      }),
+    );
   });
 
   it('creates a custom role with selected permissions', async () => {

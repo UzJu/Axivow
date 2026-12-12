@@ -64,17 +64,26 @@ type SessionTitle struct {
 // session page on the client.
 type SessionTree struct {
 	Endpoints      []SessionTreeEndpoint `json:"endpoints"`
+	TotalEndpoints int                   `json:"total_endpoints"`
 	TotalSessions  int                   `json:"total_sessions"`
 	ActiveSessions int                   `json:"active_sessions"`
 	RiskCount      int                   `json:"risk_count"`
 	BlockedCount   int                   `json:"blocked_count"`
-	GeneratedAt    time.Time             `json:"generated_at"`
+	// CoverageGapCount 是组织内终端覆盖缺口之和，不随 endpoint 分页变化。
+	CoverageGapCount int       `json:"coverage_gap_count"`
+	GeneratedAt      time.Time `json:"generated_at"`
 }
 
 type SessionTreeEndpoint struct {
-	EndpointID       string            `json:"endpoint_id"`
-	Hostname         string            `json:"hostname"`
+	EndpointID string `json:"endpoint_id"`
+	Hostname   string `json:"hostname"`
+	// EndpointOwner is the organization-recorded device owner. Nil means the
+	// endpoint has no registered owner.
+	EndpointOwner    *EndpointOwner    `json:"endpoint_owner"`
 	Status           string            `json:"status"`
+	OS               string            `json:"os"`
+	AgentVersion     string            `json:"agent_version"`
+	LastSeenAt       *time.Time        `json:"last_seen_at"`
 	Users            []SessionTreeUser `json:"users"`
 	SessionCount     int               `json:"session_count"`
 	ActiveCount      int               `json:"active_count"`
@@ -144,6 +153,9 @@ type Action struct {
 	Status         ActionStatus `json:"status"`
 	Reason         string       `json:"reason"`
 	IdempotencyKey string       `json:"idempotency_key"`
+	// ApprovalGrantID records the organization-scoped approval that authorized
+	// a local uninstall; empty for actions that need no approval.
+	ApprovalGrantID string `json:"approval_grant_id,omitempty"`
 	// Parameters are scrubbed, action-specific values bound into the signed
 	// command (for example source_path and content_hash).
 	Parameters  map[string]string `json:"parameters,omitempty"`
@@ -331,7 +343,9 @@ type Store interface {
 	// in the organization, or ErrNotFound. Callers use it to distinguish a
 	// duplicate submission from a retry after a terminal attempt.
 	ActionByIdempotencyKey(ctx context.Context, orgID, key string) (Action, error)
-	ListActions(ctx context.Context, orgID, cursor string, limit int) ([]Action, string, error)
+	// ListActions 返回按 id 升序、应用 filter 条件后的 keyset 页；条件在
+	// SQL 中生效，筛选后同样每页 limit 条（末页除外）。
+	ListActions(ctx context.Context, orgID string, filter ActionListFilter) ([]Action, string, error)
 	// UpdateActionStatus records an Agent/operator-reported status. It loads the
 	// current state and only applies whitelisted transitions; it never performs
 	// an unconditional UPDATE. Invalid transitions return

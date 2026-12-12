@@ -6,14 +6,11 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/UzJu/Axivow/agent/internal/spool"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
@@ -87,6 +84,12 @@ type Client struct {
 	lastSentEvents atomic.Uint64
 	// sentCount 统计进程启动后真正写入控制流的事件数，供健康快照使用。
 	sentCount atomic.Uint64
+
+	// inflightMu 保护已发但未 ACK 的批次窗口（见 inflight.go），把重连后的
+	// 洪泛限制为有界流水线。
+	inflightMu    sync.Mutex
+	inflight      []inflightBatch
+	inflightBytes int64
 
 	streamGen atomic.Uint64
 
@@ -261,92 +264,6 @@ func (c *Client) log() *slog.Logger {
 	return slog.Default()
 }
 
-// Enqueue 把事件放入本地 spool 并唤醒发送。序号由 spool 分配并写入事件，
-// 保证后端 ACK 的连续序号能推进 spool。入队失败（序列化/磁盘）已由 spool
-// 消耗序号并计入覆盖缺口；这里只做限频日志。
-func (c *Client) Enqueue(event *agentv1.RuntimeEvent) error {
-	if event == nil {
-		return nil
-	}
-	_, err := c.spool.AppendFunc(func(seq uint64) []byte {
-		event.Sequence = seq
-		data, err := proto.Marshal(event)
-		if err != nil {
-			c.logger.Warn("序列化事件失败", "error", err)
-			return nil
-		}
-		return data
-	})
-	if err != nil {
-		c.warnEnqueueFailed(err)
-	}
-	c.signal()
-	return err
-}
-
-// SendCapabilities queues a capability report for the current stream. The
-// frame is volatile: a reconnect drops a stale copy and re-mirrors the stored
-// capabilities after Hello instead.
-func (c *Client) SendCapabilities(caps []*agentv1.AgentCapability) {
-	c.enqueueVolatile(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_Capabilities{Capabilities: &agentv1.CapabilityReport{Capabilities: caps}}}, "能力报告")
-}
-
-// SendAssetSnapshot queues an asset snapshot for the current stream.
-func (c *Client) SendAssetSnapshot(snap *agentv1.AssetSnapshot) {
-	c.enqueueVolatile(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_AssetSnapshot{AssetSnapshot: snap}}, "资产快照")
-}
-
-// SendActionResult queues a control-action result. Uninstall reports a second
-// result after purge, and that frame must survive a reconnect.
-func (c *Client) SendActionResult(res *agentv1.ActionResult) error {
-	if c == nil || res == nil {
-		return nil
-	}
-	return c.enqueueFrame(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_ActionResult{ActionResult: res}})
-}
-
-// WaitOutboxDrained returns when the control outbox is empty or ctx ends.
-// A frame already taken by the sender may still be inside Send.
-func (c *Client) WaitOutboxDrained(ctx context.Context) error {
-	if c == nil {
-		return nil
-	}
-	ticker := time.NewTicker(20 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if len(c.outbox) == 0 {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-		}
-	}
-}
-
-// SendUpgradeResult queues an upgrade result frame. It is used for the
-// post-restart confirmation produced by Installer.ConsumePending and must not
-// be dropped: the result frame survives a reconnect (at-least-once).
-func (c *Client) SendUpgradeResult(res *agentv1.UpgradeResult) {
-	if res == nil {
-		return
-	}
-	if err := c.enqueueFrame(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_UpgradeResult{UpgradeResult: res}}); err != nil {
-		c.log().Warn("发送升级结果失败，结果帧已丢失", "error", err)
-	}
-}
-
-// SendEgressReport queues one model-endpoint egress state report. Reports are
-// bounded by the builder; a full outbox drops the frame rather than blocking
-// the control loop.
-func (c *Client) SendEgressReport(report *agentv1.EgressReport) {
-	if report == nil {
-		return
-	}
-	c.enqueueVolatile(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_EgressReport{EgressReport: report}}, "入口/出口状态报告")
-}
-
 // Dropped returns the number of events evicted because the local queue was
 // full; the daemon reports this as a coverage gap.
 func (c *Client) Dropped() int { return int(c.spool.Stats().Dropped) }
@@ -387,13 +304,6 @@ func (c *Client) Stats() WorkerStats {
 	}
 }
 
-func (c *Client) signal() {
-	select {
-	case c.wake <- struct{}{}:
-	default:
-	}
-}
-
 // Judge sends one bounded synchronous adjudication request over the existing
 // authenticated connection. It does not use the event stream, so a slow model
 // cannot block event ACKs.
@@ -422,6 +332,10 @@ func (c *Client) Run(ctx context.Context) error {
 	if n := c.purgeVolatileOutbox(); n > 0 {
 		c.log().Info("重连时丢弃上一代连接的易失帧", "frames", n)
 	}
+
+	// 上一代流的未确认批次永远不会再被 ACK，必须在新流开始时丢弃窗口，
+	// 否则首次 flush 会被旧窗口挡住。
+	c.resetInflight()
 
 	sr := &streamRun{stream: stream, gen: c.streamGen.Add(1)}
 	// 新流建立即刷新接收时间，让看门狗从本流开始计时，而不是上一流的旧值。
@@ -500,130 +414,3 @@ func (c *Client) Run(ctx context.Context) error {
 	}
 	return runErr
 }
-
-// 一个事件批次的边界。字节上限决定成败：gRPC 服务端按字节拒绝超限消息，
-// 而被拒绝的批次永远不会被 ACK，会随重连无限重发。
-const (
-	maxEventBatchCount = 500
-	maxEventBatchBytes = 1 << 20
-)
-
-// flush sends pending events newer than after using ReadBatch's byte budget and
-// returns the spool cursor (last sequence read or retired). more reports that
-// records remain, so the caller can drain the spool without waiting for a new
-// event to arrive.
-func (c *Client) flush(stream agentv1.AgentControlService_ConnectClient, after uint64) (uint64, bool, error) {
-	if lastAcked := c.spool.LastAcked(); lastAcked > after {
-		after = lastAcked
-	}
-	batch := &agentv1.RuntimeEventBatch{}
-	cursor := after
-	budget := maxEventBatchBytes
-	retired := 0
-	more := false
-	sentMax := after
-	for len(batch.Events) < maxEventBatchCount {
-		requested := maxEventBatchCount - len(batch.Events)
-		events, nextAfter, err := c.spool.ReadBatch(cursor, requested, budget)
-		if err != nil {
-			return cursor, false, err
-		}
-		if len(events) == 0 {
-			cursor = nextAfter
-			break
-		}
-		for _, ev := range events {
-			var re agentv1.RuntimeEvent
-			if err := proto.Unmarshal(ev.Data, &re); err != nil {
-				// W1 契约：损坏记录必须显式 Retire 并计入缺口，不得静默推进。
-				if rerr := c.spool.Retire(ev.Sequence, "unmarshal_failed"); rerr != nil {
-					c.log().Warn("回收损坏事件失败", "sequence", ev.Sequence, "error", rerr)
-				}
-				c.noteSkipped(ev.Sequence)
-				retired++
-				continue
-			}
-			batch.Events = append(batch.Events, &re)
-			c.recordSent(ev.Sequence, re.GetEventId())
-			c.sentCount.Add(1)
-			sentMax = ev.Sequence
-			budget -= proto.Size(&re)
-			if budget < 0 {
-				budget = 0 // 单条超预算事件仍发送；gRPC 8MiB 上限兜底
-			}
-		}
-		cursor = nextAfter
-		if budget <= 0 {
-			// 预算已耗尽：不能再用 maxBytes=0（=不限制）继续读，否则会把
-			// 整个积压塞进一条消息。
-			more = true
-			break
-		}
-		if len(events) == requested {
-			more = true
-			continue
-		}
-		// ReadBatch 返回数量不足：可能已到队尾，也可能下一条记录超出剩余
-		// 字节预算。用一次无预算探测区分，避免剩余积压等到下一条新事件。
-		if probe, _, perr := c.spool.ReadBatch(cursor, 1, 0); perr == nil && len(probe) > 0 {
-			more = true
-		}
-		break
-	}
-	if retired > 0 {
-		c.recordSkipped()
-	}
-	if len(batch.Events) == 0 {
-		// 只有损坏记录：游标已随显式 Retire 前进，继续排空（more=true），
-		// 否则等待后续 ACK 的 signal()。
-		return cursor, retired > 0 && cursor > after, nil
-	}
-	if err := stream.Send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_Events{Events: batch}}); err != nil {
-		c.maybeRetirePoisonBatch(batch.Events[0].GetSequence(), err)
-		return cursor, more, err
-	}
-	// 只有真正发出的 spool 序号才算“已发未确认”；本地 Retire 的损坏序号不影响看门狗。
-	c.lastSentEvents.Store(sentMax)
-	return cursor, more || retired > 0, nil
-}
-
-// bearerCredentials 把每 Agent 的随机令牌以 `authorization: Bearer <token>` 附加到
-// 每个 RPC 的 metadata 上。令牌是唯一凭证，不进入日志、事件或 URL。
-type bearerCredentials struct {
-	token string
-}
-
-func (b bearerCredentials) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
-	return map[string]string{"authorization": "Bearer " + b.token}, nil
-}
-
-// RequireTransportSecurity 返回 false：本地开发默认明文 gRPC，令牌本身即凭证。
-func (b bearerCredentials) RequireTransportSecurity() bool { return false }
-
-// NewBearerCredentials 构造发送 Bearer 令牌的 PerRPCCredentials。令牌为空时报错，
-// 避免 Agent 在无凭证状态下连接 Backend。
-func NewBearerCredentials(token string) (credentials.PerRPCCredentials, error) {
-	token = strings.TrimSpace(token)
-	if token == "" {
-		return nil, errors.New("缺少 agent_token，请先运行 `axivow-agent enroll`")
-	}
-	return bearerCredentials{token: token}, nil
-}
-
-// NewBearerCredentialsFunc 构造每次 RPC 调用前重新读取令牌的凭证。重新 enroll
-// 后无需重启 daemon：下一次连接/调用自动使用新令牌。
-func NewBearerCredentialsFunc(token func() string) (credentials.PerRPCCredentials, error) {
-	if token == nil || strings.TrimSpace(token()) == "" {
-		return nil, errors.New("缺少 agent_token，请先运行 `axivow-agent enroll`")
-	}
-	return bearerCredentialsFunc(token), nil
-}
-
-type bearerCredentialsFunc func() string
-
-func (b bearerCredentialsFunc) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
-	return map[string]string{"authorization": "Bearer " + strings.TrimSpace(b())}, nil
-}
-
-// RequireTransportSecurity 返回 false：本地开发默认明文 gRPC，令牌本身即凭证。
-func (b bearerCredentialsFunc) RequireTransportSecurity() bool { return false }

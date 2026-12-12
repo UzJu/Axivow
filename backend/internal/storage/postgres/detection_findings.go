@@ -96,7 +96,7 @@ func (s *Store) SessionDetectionState(ctx context.Context, orgID, sessionID stri
 	var raw []byte
 	err := s.pool.QueryRow(ctx, `SELECT state FROM runtime_detection_state WHERE organization_id=$1 AND session_id=$2`, orgID, sessionID).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return detection.SemanticState{}, fmt.Errorf("detection state not found")
+		return detection.SemanticState{}, detection.ErrStateNotFound
 	}
 	if err != nil {
 		return detection.SemanticState{}, err
@@ -131,12 +131,20 @@ INSERT INTO runtime_detection_findings
    version, first_seen, last_seen, experiment_id, arm, created_at, updated_at)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,now(),now())
 ON CONFLICT (organization_id, detection_id) DO UPDATE SET
-  verdict=EXCLUDED.verdict,
+  -- A human triage decision is authoritative. Once confirmed or marked
+  -- false_positive, an automated pass must not rewrite the classification
+  -- columns into a contradictory row (for example status=false_positive with
+  -- verdict=malicious); it only advances first/last-seen evidence.
+  verdict=CASE WHEN runtime_detection_findings.status IN ('confirmed','false_positive')
+               THEN runtime_detection_findings.verdict ELSE EXCLUDED.verdict END,
   status=CASE WHEN runtime_detection_findings.status IN ('confirmed','false_positive')
               THEN runtime_detection_findings.status ELSE EXCLUDED.status END,
   severity=CASE WHEN runtime_detection_findings.status IN ('confirmed','false_positive')
                 THEN runtime_detection_findings.severity ELSE EXCLUDED.severity END,
-  confidence=EXCLUDED.confidence, risk_score=EXCLUDED.risk_score,
+  confidence=CASE WHEN runtime_detection_findings.status IN ('confirmed','false_positive')
+                  THEN runtime_detection_findings.confidence ELSE EXCLUDED.confidence END,
+  risk_score=CASE WHEN runtime_detection_findings.status IN ('confirmed','false_positive')
+                  THEN runtime_detection_findings.risk_score ELSE EXCLUDED.risk_score END,
   detection_name=CASE
     WHEN runtime_detection_findings.detection_name='' THEN EXCLUDED.detection_name
     WHEN EXCLUDED.verdict IN ('malicious','suspicious')
@@ -285,7 +293,7 @@ SELECT `+detectionFindingColumns+`
 FROM runtime_detection_findings WHERE organization_id=$1 AND detection_id=$2`, orgID, detectionID)
 	finding, err := scanDetectionFinding(row)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return detection.Finding{}, fmt.Errorf("detection finding not found")
+		return detection.Finding{}, detection.ErrFindingNotFound
 	}
 	return finding, err
 }
@@ -300,7 +308,7 @@ WHERE organization_id=$1 AND detection_id=$2`, orgID, detectionID, status)
 		return detection.Finding{}, err
 	}
 	if tag.RowsAffected() == 0 {
-		return detection.Finding{}, fmt.Errorf("detection finding not found")
+		return detection.Finding{}, detection.ErrFindingNotFound
 	}
 	return s.GetDetectionFinding(ctx, orgID, detectionID)
 }

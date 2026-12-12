@@ -393,9 +393,9 @@ describe('buildGraph — fixture A: Claude Code session', () => {
 
   it('creates session, turn and tool nodes from spans', () => {
     expect(findNode(result.nodes, 's1')?.type).toBe('session');
-    expect(findNode(result.nodes, 's1')?.data.label).toBe('Session');
+    expect(findNode(result.nodes, 's1')?.data.label).toBe('会话');
     expect(findNode(result.nodes, 't1')?.type).toBe('turn');
-    expect(findNode(result.nodes, 't1')?.data.label).toBe('Turn');
+    expect(findNode(result.nodes, 't1')?.data.label).toBe('轮次');
     expect(findNode(result.nodes, 't1')?.data.promptState).toBe('not_observed');
     expect(findNode(result.nodes, 'tool1')?.type).toBe('tool');
     expect(findNode(result.nodes, 'tool1')?.data.label).toBe('tool:Bash');
@@ -534,7 +534,7 @@ describe('buildGraph — Turn prompt summary', () => {
     trace.events = trace.events.filter((entry) => entry.event_id !== 'e1');
 
     const turn = findNode(buildGraph(trace).nodes, 't1');
-    expect(turn?.data.label).toBe('Turn');
+    expect(turn?.data.label).toBe('轮次');
     expect(turn?.data.promptState).toBe('not_loaded');
   });
 
@@ -555,7 +555,7 @@ describe('buildGraph — Turn prompt summary', () => {
     );
 
     const turn = findNode(buildGraph(trace).nodes, 't1');
-    expect(turn?.data.label).toBe('Turn');
+    expect(turn?.data.label).toBe('轮次');
     expect(turn?.data.promptState).toBe('permission_denied');
     expect(turn?.data.promptExcerpt).toBeUndefined();
   });
@@ -572,7 +572,7 @@ describe('buildGraph — Turn prompt summary', () => {
     );
 
     const turn = findNode(buildGraph(trace).nodes, 't1');
-    expect(turn?.data.label).toBe('Turn');
+    expect(turn?.data.label).toBe('轮次');
     expect(turn?.data.promptState).toBe('permission_denied');
   });
 
@@ -630,8 +630,8 @@ describe('buildGraph — fixture C: policy decisions prevent aggregation', () =>
     expect(toolNodes).toHaveLength(2);
     expect(policyNodes).toHaveLength(2);
     expect(policyNodes.map((node) => node.data.label)).toEqual([
-      'policy:denied',
-      'policy:denied',
+      '策略 · 阻断',
+      '策略 · 阻断',
     ]);
     expect(
       findEdge(result.edges, 'tool-a', 'policy-a', 'hierarchy'),

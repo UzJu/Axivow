@@ -53,9 +53,6 @@ func (a *App) appendLocalEvent(ev *agentv1.RuntimeEvent) {
 	}
 }
 
-// spoolGapWindow 限频同一路径的读取拒绝/回收阻塞覆盖缺口与日志。
-const spoolGapWindow = 5 * time.Minute
-
 // eventLoop tails every configured hook event file (the daemon's own file and
 // each user's spool matched by state.event_spool_glob) and forwards records to
 // the control stream. Per-file offsets are kept in memory; after a restart the
@@ -68,6 +65,9 @@ func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
 	reportedMigrated := false
 	rejectedAt := map[string]time.Time{}
 	reclaimAt := map[string]time.Time{}
+	cursorWarnAt := map[string]time.Time{}
+	cursorMarks := map[string]spoolCursorMark{}
+	delegated := map[string]bool{}
 	a.logEventSpoolConfig()
 	ticker := time.NewTicker(time.Duration(a.config.Runtime.EventPollSeconds) * time.Second)
 	defer ticker.Stop()
@@ -82,11 +82,11 @@ func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
 				if fallback {
 					read = agentruntime.ReadUninstallDenialFallback
 				}
-				batch, err := read(path, cursors[path], a.config.State.EventReadWindowBytes)
+				batch, err := read(path, cursorForPath(cursors, path), a.config.State.EventReadWindowBytes)
 				if err != nil {
 					// 符号链接/非普通文件/属主不符不得按路径继续读取。
 					if errors.Is(err, agentruntime.ErrUnsafeSpool) {
-						a.reportSpoolGap(client, rejectedAt, path, "event_spool_rejected", err)
+						a.reportSpoolGap(client, rejectedAt, path, "event_spool_rejected", !a.daemonSpool(path), err)
 					} else {
 						a.logger.Warn("读取事件缓冲失败", "path", path, "error", err)
 					}
@@ -94,6 +94,16 @@ func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
 				}
 				if batch == nil {
 					delete(cursors, path)
+					delete(cursorMarks, path)
+					if !a.daemonSpool(path) && (delegated[path] || platform.UserSpoolReclaimByHelper()) {
+						if err := agentruntime.RemoveReclaimCursor(a.machineStateDir(), path); err != nil {
+							if last, ok := cursorWarnAt[path]; !ok || time.Since(last) >= spoolGapWindow {
+								cursorWarnAt[path] = time.Now()
+								a.logger.Warn("删除事件 spool 回收游标失败", "path", path, "error", err)
+							}
+						}
+					}
+					delete(delegated, path)
 					continue
 				}
 				if err := a.enqueueEventBatch(client, path, batch); err != nil {
@@ -104,18 +114,33 @@ func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
 				if fallback {
 					continue
 				}
+				own := a.daemonSpool(path)
+				if !own && (delegated[path] || platform.UserSpoolReclaimByHelper()) {
+					// Linux 主服务按 ProtectHome=read-only 预委托；其他平台若
+					// 守护进程回收被挂载/权限阻止，也在下面自动切换到这里。
+					a.writeSpoolCursor(path, batch.Cursor(), cursorMarks, cursorWarnAt)
+					continue
+				}
 				if cleared, err := batch.Reclaim(path, a.config.State.EventFileMaxBytes); err != nil {
 					switch {
+					case !own && errors.Is(err, agentruntime.ErrReclaimBlocked):
+						// 用户 spool 不可写时改由用户身份运行的 helper 回收；
+						// 这是预期回退，不按覆盖缺口上报。
+						delegated[path] = true
+						a.logger.Info("用户事件 spool 不可写，改由 per-user helper 回收", "path", path)
+						a.writeSpoolCursor(path, batch.Cursor(), cursorMarks, cursorWarnAt)
 					case errors.Is(err, agentruntime.ErrReclaimBlocked):
-						// 只读挂载/权限不足：不能静默当成功，限频记录并上报缺口。
-						a.reportSpoolGap(client, reclaimAt, path, "spool_reclaim_blocked", err)
+						// 守护进程自己的 spool 位于可写 state 目录；仍被拒绝
+						// 说明挂载/权限异常，限频记录并上报缺口。
+						a.reportSpoolGap(client, reclaimAt, path, "spool_reclaim_blocked", false, err)
 					case errors.Is(err, agentruntime.ErrUnsafeSpool):
-						a.reportSpoolGap(client, rejectedAt, path, "event_spool_rejected", err)
+						a.reportSpoolGap(client, rejectedAt, path, "event_spool_rejected", false, err)
 					default:
 						a.logger.Warn("清理事件缓冲失败", "path", path, "error", err)
 					}
 				} else if cleared {
 					delete(cursors, path)
+					delete(cursorMarks, path)
 				}
 			}
 			// 所有覆盖缺口（容量淘汰、损坏、写失败、掉电窗口、越界 ACK、
@@ -171,40 +196,6 @@ func (a *App) logEventSpoolConfig() {
 	}
 }
 
-// reportSpoolGap 对同一路径限频记录日志并上报一次覆盖缺口，然后跳过该文件。
-func (a *App) reportSpoolGap(client *transport.Client, seen map[string]time.Time, path, reason string, cause error) {
-	now := time.Now()
-	if last, ok := seen[path]; ok && now.Sub(last) < spoolGapWindow {
-		return
-	}
-	seen[path] = now
-	a.logger.Warn("事件缓冲被拒绝或不可回收，已跳过并上报覆盖缺口",
-		"path", path, "reason", reason, "error", cause)
-	if ev := spoolGapEvent(path, reason); ev != nil {
-		if err := client.Enqueue(ev); err != nil {
-			a.logger.Warn("覆盖缺口入队失败", "reason", reason, "error", err)
-		}
-	}
-}
-
-// spoolGapEvent 构造读取拒绝/回收阻塞的覆盖缺口事件（只带路径哈希）。
-func spoolGapEvent(path, reason string) *agentv1.RuntimeEvent {
-	normalized, err := structpb.NewStruct(map[string]any{
-		"reason":    reason,
-		"path_hash": platform.HashPath(path),
-	})
-	if err != nil {
-		return nil
-	}
-	return &agentv1.RuntimeEvent{
-		EventId:            newCoverageEventID(),
-		Surface:            "cli",
-		NativeEventName:    "AxivowCoverageGap",
-		NormalizedFields:   normalized,
-		ObservedAtUnixNano: time.Now().UTC().UnixNano(),
-	}
-}
-
 // eventSpoolPaths returns the deduplicated set of existing event files to tail.
 // 每个事件文件按「上一段 → 活动段」的顺序返回，保证上报顺序与写者轮转一致。
 func (a *App) eventSpoolPaths() []string {
@@ -248,55 +239,6 @@ func (a *App) eventSpoolPaths() []string {
 		}
 	}
 	return paths
-}
-
-// eventReadGapEvent 上报一次读取阶段未产出记录的数据：窗口跳过、超长行、
-// 坏 JSON 行和过期残行都必须可见，不能静默丢弃。
-func eventReadGapEvent(path string, stats agentruntime.EventReadStats) *agentv1.RuntimeEvent {
-	if stats.Empty() {
-		return nil
-	}
-	normalized, err := structpb.NewStruct(map[string]any{
-		"reason":               eventReadGapReason(stats),
-		"path_hash":            platform.HashPath(path),
-		"bytes_skipped":        stats.SkippedBytes(),
-		"window_skipped_bytes": stats.WindowSkippedBytes,
-		"lines_oversize":       stats.OversizeLines,
-		"bytes_oversize":       stats.OversizeBytes,
-		"lines_malformed":      stats.MalformedLines,
-		"bytes_malformed":      stats.MalformedBytes,
-		"stale_partial_bytes":  stats.StalePartialBytes,
-	})
-	if err != nil {
-		return nil
-	}
-	return &agentv1.RuntimeEvent{
-		EventId:            newCoverageEventID(),
-		Surface:            "cli",
-		NativeEventName:    "AxivowCoverageGap",
-		NormalizedFields:   normalized,
-		ObservedAtUnixNano: time.Now().UTC().UnixNano(),
-	}
-}
-
-// eventReadGapReason 取首个非零类别，保证 reason 与计数一致。
-func eventReadGapReason(stats agentruntime.EventReadStats) string {
-	switch {
-	case stats.WindowSkippedBytes > 0:
-		return "event_file_read_window_skipped"
-	case stats.OversizeLines > 0:
-		return "event_file_oversize_line"
-	case stats.MalformedLines > 0:
-		return "event_file_malformed_line"
-	default:
-		return "event_file_stale_partial"
-	}
-}
-
-func newCoverageEventID() string {
-	b := make([]byte, 16)
-	_, _ = rand.Read(b)
-	return "gap-" + hex.EncodeToString(b)
 }
 
 // AssetLinkSource values the Agent reports for events it links itself. The
@@ -359,43 +301,9 @@ func skillNameFromJSONObject(data []byte) string {
 }
 
 func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
-	// Older spool records used the Axivow plugin version or install-time bridge metadata.
-	switch rec.AgentProduct {
-	case "kilocode", "openclaw":
-		rec.ProductVersion, rec.VersionSource = "", ""
-	case "deepseek-harness":
-		if rec.VersionSource != "dsh-runtime-manifest" {
-			rec.ProductVersion, rec.VersionSource = "", ""
-		}
-	}
 	fields, err := structpb.NewStruct(rec.Fields)
 	if err != nil {
 		fields = nil
-	}
-	if fields != nil {
-		delete(fields.Fields, "_axivow_product_version_source")
-		delete(fields.Fields, "_axivow_claude_launch_image")
-	}
-	if rec.VersionSource != "" && rec.ProductVersion != "" {
-		if fields == nil {
-			fields = &structpb.Struct{Fields: make(map[string]*structpb.Value)}
-		}
-		fields.Fields["_axivow_product_version_source"] = structpb.NewStringValue(rec.VersionSource)
-	}
-	if image := rec.LaunchImage; rec.AgentProduct == "claude-code" && image != nil && (image.Source == "claude-windows-mapped-image" || image.Source == "claude-linux-proc-exe" || image.Source == "claude-macos-proc-image") {
-		if fields == nil {
-			fields = &structpb.Struct{Fields: make(map[string]*structpb.Value)}
-		}
-		metadata := map[string]any{
-			"instance_id": image.InstanceID, "path": image.Path, "source": image.Source,
-			"observed_at": image.ObservedAt.UTC().Format(time.RFC3339Nano),
-		}
-		if image.ReleaseHint != "" {
-			metadata["release_hint"], metadata["sha256"], metadata["size"] = image.ReleaseHint, image.SHA256, image.Size
-		}
-		if launch, err := structpb.NewStruct(metadata); err == nil {
-			fields.Fields["_axivow_claude_launch_image"] = structpb.NewStructValue(launch)
-		}
 	}
 	osUser := rec.OSUserID
 	if osUser == "" {
@@ -512,6 +420,10 @@ func toProtoCoverage(coverage []agentruntime.FieldCoverage) []*agentv1.FieldCove
 			state = agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_NOT_OBSERVED
 		case agentruntime.CoverageNotCollected:
 			state = agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_NOT_COLLECTED
+		case agentruntime.CoverageTruncated:
+			// The wire enum has no TRUNCATED value yet; a truncated field was not
+			// fully collected. Keep the reason so the backend still sees the gap.
+			state = agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_NOT_COLLECTED
 		}
 		out = append(out, &agentv1.FieldCoverage{FieldPath: c.Path, State: state, Reason: c.Reason})
 	}
@@ -524,7 +436,7 @@ func (a *App) enqueueEventBatch(client *transport.Client, path string, batch *ag
 	if len(batch.Records) == 0 && batch.Stats.Empty() {
 		return nil
 	}
-	if ev := eventReadGapEvent(path, batch.Stats); ev != nil {
+	if ev := eventReadGapEvent(path, batch.Stats, !a.daemonSpool(path)); ev != nil {
 		if err := client.Enqueue(ev); err != nil {
 			return err
 		}

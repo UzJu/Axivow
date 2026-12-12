@@ -7,13 +7,39 @@
   gap: 12px;
 }
 
+.ev-stat-divider {
+  height: 34px;
+  margin: 0 2px;
+}
+
+.ev-stat-note {
+  font-size: 12px;
+}
+
+.ev-filter-divider {
+  margin: 0;
+}
+
 .ev-event-cell {
   min-width: 0;
 }
 
-.ev-excerpt-line {
+.ev-hit-cell {
   min-width: 0;
+}
+
+.ev-hit-kicker {
+  font-size: 12px;
+}
+
+.ev-field-chip {
   max-width: 100%;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.ev-code-wrap {
+  word-break: break-all;
 }
 
 .ev-excerpt {
@@ -24,13 +50,36 @@
   overflow-wrap: anywhere;
 }
 
-.ev-excerpt--clamp {
-  display: -webkit-box;
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+.ev-excerpt--table {
+  word-break: break-word;
+}
+
+.ev-evidence-text {
+  padding: 8px 10px;
+  color: var(--ant-color-text);
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  background: var(--ant-color-fill-quaternary, #f8fafc);
+  border: 1px solid var(--ant-color-border-secondary, #e8ebf0);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ev-evidence-text .ev-excerpt {
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  white-space: inherit;
+}
+
+.ev-evidence-text--sample {
+  padding: 0;
+  background: transparent;
+  border: 0;
 }
 
 .ev-redaction {
@@ -70,7 +119,6 @@
   border-radius: 8px;
 }
 
-.ev-original .ant-typography {
-  margin-bottom: 0;
+.ev-original .ev-evidence-text {
   overflow-wrap: anywhere;
 }

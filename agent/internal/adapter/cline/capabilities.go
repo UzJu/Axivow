@@ -28,18 +28,22 @@ const (
 
 	surfaceVSCode = "vs-code"
 
-	// vsCodeSurfaceVerified 只在真实 Cline 4.1.26 端点完成端到端验收后改为 true；
-	// 在此之前 hook:surface:vs-code 必须上报 unknown。
-	vsCodeSurfaceVerified = false
+	// vsCodeVerifiedVersion 是扩展表面完成真实客户端事件派发验证的精确版本：
+	// 2026-12-11 在 Ubuntu 24.04 arm64 VM 上用 VS Code 1.150.0 + Cline 4.1.28
+	// 运行成功任务与取消任务，6 个已接线事件全部派发（含 TaskCancel，
+	// completionStatus=cancelled）。只有该精确版本把事件标 supported；
+	// 其他版本仍是源码核对证据，保持 pending_review。扩展表面的 cancel:true
+	// 阻断未做真实对照，因此扩展事件只声明 observe。
+	vsCodeVerifiedVersion = "4.1.28"
 
 	runtimeStateSchema = "axivow.cline.runtime/v1"
 	runtimeStateFile   = "cline-runtime.json"
 	// runtimeEvidenceInterval 限制运行证据写入频率，避免每个 Hook 事件都落盘。
 	runtimeEvidenceInterval = time.Minute
-	// clinePendingReviewReason 记录真实客户端矩阵（2026-11-06）的证据缺口：
-	// VM 未安装 Cline CLI/扩展，逐事件接线只有源码核对，没有真实客户端执行或
-	// deny 证据。安装后的事件能力保持 pending_review，不得 supported。
-	clinePendingReviewReason = "pending_review：VM 未安装 Cline，只有 4.1.26 源码核对证据，未在真实客户端验证阻断"
+	// clinePendingReviewReason 说明只有源码核对证据的版本为何保持
+	// pending_review：只有 4.1.28 在真实 VS Code 扩展客户端观测到事件派发，
+	// 其余 3.36+ 版本没有真实客户端执行或 deny 证据。
+	clinePendingReviewReason = "pending_review：仅 4.1.28 在真实 VS Code 扩展客户端观测到事件派发；其他 3.36+ 版本只有 4.1.26 源码核对证据，未在真实客户端验证"
 	// clineStateDirName 是与安装器一致的默认状态目录（相对用户 home）。
 	clineStateDirName = ".axivow"
 )
@@ -68,6 +72,42 @@ func RuntimeStatePath(stateDir string) string {
 	return filepath.Join(stateDir, runtimeStateFile)
 }
 
+// cliEvidence 是 CLI 运行表面的版本与托管脚本证据。
+type cliEvidence struct {
+	version   string
+	reason    string
+	installed bool
+}
+
+// cliSurfaceEvidence 汇总 CLI 版本与 ~/.cline/hooks 中校验通过的托管脚本。
+func cliSurfaceEvidence(home, stateDir string) cliEvidence {
+	version, reason := DetectCliVersion()
+	return cliEvidence{version: version, reason: reason, installed: cliScriptsInstalled(home, stateDir)}
+}
+
+// cliScriptsInstalled 报告 manifest 中记录且 marker/哈希都匹配的 CLI Hook
+// 脚本是否至少有一个；只看 Axivow 自有记录，不把同名用户脚本当证据。
+func cliScriptsInstalled(home, stateDir string) bool {
+	manifest, err := ReadManifest(ManifestPath(stateDir))
+	if err != nil {
+		return false
+	}
+	dir := CliHooksDir(home)
+	for _, entry := range manifest.Entries {
+		if !strings.HasPrefix(entry.Path, dir+string(filepath.Separator)) {
+			continue
+		}
+		owned, err := VerifyManagedHook(entry.Path)
+		if err != nil || !owned {
+			continue
+		}
+		if sum, err := fileSHA256(entry.Path); err == nil && sum == entry.SHA256 {
+			return true
+		}
+	}
+	return false
+}
+
 // Capabilities 汇总 Cline 的逐项能力。home 为空时使用当前用户 home。
 func Capabilities(home string) []adapter.Capability {
 	if home == "" {
@@ -76,20 +116,22 @@ func Capabilities(home string) []adapter.Capability {
 	version, versionReason := DetectVersion(home)
 	// 只读发现只用于确认资产读取是否完整；发现失败不阻断 Hook 能力上报。
 	snapshot := clinediscovery.Discover(context.Background(), home, nil)
-	state, hasState := readRuntimeState(filepath.Join(home, clineStateDirName))
-	return capabilitiesFor(version, versionReason, readHooksSwitch(home), snapshot.Complete, state, hasState)
+	stateDir := filepath.Join(home, clineStateDirName)
+	state, hasState := readRuntimeState(stateDir)
+	return capabilitiesFor(version, versionReason, readHooksSwitch(home), snapshot.Complete, state, hasState, cliSurfaceEvidence(home, stateDir))
 }
 
 // capabilitiesFor 是 Capabilities 的纯逻辑部分，便于用合成版本/开关/证据覆盖
 // supported、unsupported 与 unknown 三种状态。
-func capabilitiesFor(version, versionReason string, hooks hooksSwitch, discoveryComplete bool, state runtimeState, hasRuntime bool) []adapter.Capability {
-	caps := make([]adapter.Capability, 0, 1+1+2+len(wiredEvents)+len(unwiredEvents)+1+4+1)
+func capabilitiesFor(version, versionReason string, hooks hooksSwitch, discoveryComplete bool, state runtimeState, hasRuntime bool, cli cliEvidence) []adapter.Capability {
+	caps := make([]adapter.Capability, 0, 2+2+len(wiredEvents)+len(unwiredEvents)+1+4+1)
 	caps = append(caps, clineVersionCapability(version, versionReason))
 	caps = append(caps, discoveryCapability(discoveryComplete))
 	caps = append(caps, hookInstallCapability(version, versionReason, hooks))
 	caps = append(caps, hookRuntimeCapability(version, hooks, state, hasRuntime))
 	caps = append(caps, hookEventCapabilities(version, hooks)...)
-	caps = append(caps, hookSurfaceCapabilities()...)
+	caps = append(caps, hookEventCapabilitiesForCLI(cli)...)
+	caps = append(caps, hookSurfaceCapabilities(version, cli)...)
 	caps = append(caps, killSessionCapability())
 	return caps
 }
@@ -173,14 +215,13 @@ func hookRuntimeCapability(version string, hooks hooksSwitch, state runtimeState
 func hookEventCapabilities(version string, hooks hooksSwitch) []adapter.Capability {
 	caps := make([]adapter.Capability, 0, len(wiredEvents)+len(unwiredEvents))
 	for _, event := range wiredEvents {
+		// 扩展表面的 cancel:true 虽然有源码契约，但没有真实客户端阻断对照；
+		// 只有 CLI 的 tool_call 做过 deny 验证（见 hookEventCapabilitiesForCLI）。
 		capability := adapter.Capability{
 			Name:           "hook:" + event,
 			ProductVersion: version,
 			Surface:        surfaceVSCode,
 			Actions:        []string{"observe"},
-		}
-		if emitsCancel(event) {
-			capability.Actions = []string{"observe", "block"}
 		}
 		capability.State, capability.Reason = hookEventGate(version, hooks)
 		if capability.State != adapter.CapabilitySupported && capability.State != adapter.CapabilityPendingReview {
@@ -200,10 +241,10 @@ func hookEventCapabilities(version string, hooks hooksSwitch) []adapter.Capabili
 	return caps
 }
 
-// hookEventGate 判定单个已接线事件能否宣称 supported。任何版本都不会直接
-// supported：3.36.0 ≤ 版本 < 4.1.26 只有部分源码证据，4.1.26 虽有逐事件源码
-// 核对，但 VM 未安装 Cline，没有真实客户端执行/deny 证据，因此统一
-// pending_review。版本不可探测时按“未安装”上报 unsupported。
+// hookEventGate 判定单个已接线事件能否宣称 supported。只有
+// vsCodeVerifiedVersion 有真实扩展客户端派发证据，标 supported；3.36.0 以上
+// 的其他版本只有源码核对，保持 pending_review；版本不可探测时按“未安装”
+// 上报 unsupported。
 func hookEventGate(version string, hooks hooksSwitch) (adapter.CapabilityState, string) {
 	switch {
 	case version == "":
@@ -214,26 +255,105 @@ func hookEventGate(version string, hooks hooksSwitch) (adapter.CapabilityState, 
 		return adapter.CapabilityUnknown, hooks.reason
 	case !hooks.enabled:
 		return adapter.CapabilityUnknown, "用户已关闭 hooks（Cline hooksEnabled=false），Hook 不会执行"
+	case version == vsCodeVerifiedVersion:
+		return adapter.CapabilitySupported, "已在真实 Cline " + version + " + VS Code 1.150.0 观测到该事件派发"
 	default:
 		return adapter.CapabilityPendingReview, clinePendingReviewReason
 	}
 }
 
+// hookEventCapabilitiesForCLI 逐事件上报 CLI 表面。CLI 3.0.76 实测派发并在
+// Axivow 队列中确认了 TaskStart/UserPromptSubmit/PreToolUse/PostToolUse/
+// TaskComplete 五个事件；TaskCancel 只登记不宣称：脚本会被发现，但 SIGINT、
+// --timeout 与 TUI Escape 三条真实取消路径都未执行该脚本（客户端派发缺口，
+// 2026-12-11 实测），保持 pending_review。
+// PreToolUse（原生 tool_call）的 cancel:true 已在真实 CLI 3.0.76 实测阻止
+// 工具执行，声明 observe+block；prompt_submit/agent_start 的 cancel 输出被
+// 同版本实测忽略，保持 observe。
+func hookEventCapabilitiesForCLI(cli cliEvidence) []adapter.Capability {
+	if cli.version == "" && !cli.installed {
+		return nil
+	}
+	verified := map[string]bool{
+		"TaskStart": true, "UserPromptSubmit": true, "PreToolUse": true,
+		"PostToolUse": true, "TaskComplete": true,
+	}
+	caps := make([]adapter.Capability, 0, len(wiredEvents))
+	for _, event := range wiredEvents {
+		capability := adapter.Capability{
+			Name:           "hook:" + event,
+			ProductVersion: cli.version,
+			Surface:        surfaceCLI,
+		}
+		switch {
+		case cli.version == "":
+			capability.State = adapter.CapabilityUnknown
+			capability.Reason = cli.reason
+		case !versionAtLeast(cli.version, CliMinHooksVersion):
+			capability.State = adapter.CapabilityUnsupported
+			capability.Reason = "Cline CLI 版本 " + cli.version + " 低于验证基线 " + CliMinHooksVersion
+		case !cli.installed:
+			capability.State = adapter.CapabilityPendingReview
+			capability.Reason = "CLI 支持文件式 hook，但 ~/.cline/hooks 没有校验通过的 Axivow 托管脚本"
+		case verified[event]:
+			capability.State = adapter.CapabilitySupported
+			capability.Actions = []string{"observe"}
+			capability.Reason = "已在真实 Cline CLI " + cli.version + " 观测到该事件进入 Axivow 队列"
+			if event == eventPreToolUse {
+				capability.Actions = []string{"observe", "block"}
+				capability.Reason = "已在真实 Cline CLI " + cli.version + " 观测到 tool_call 事件，且 cancel:true 实测阻止工具执行"
+			}
+		default:
+			capability.State = adapter.CapabilityPendingReview
+			capability.Reason = "已安装并解析，但未在真实 CLI 触发该事件"
+			if event == eventTaskCancel {
+				capability.Reason = "CLI 已发现该脚本，但 SIGINT、--timeout 与 TUI Escape 三条真实取消路径均未执行 TaskCancel 脚本（客户端派发缺口）"
+			}
+		}
+		caps = append(caps, capability)
+	}
+	return caps
+}
+
 // hookSurfaceCapabilities 逐个运行表面上报。JetBrains/Desktop 是否执行文件式
-// hook 未确认，CLI 只做解析兼容；vs-code 需实机验收后才可标 supported。
-func hookSurfaceCapabilities() []adapter.Capability {
-	vsCodeState := adapter.CapabilityUnknown
-	vsCodeReason := "Cline 4.1.26 扩展文件式 Hook 尚未在真实端点完成端到端验收"
-	if vsCodeSurfaceVerified {
-		vsCodeState = adapter.CapabilitySupported
-		vsCodeReason = ""
+// hook 未确认；vs-code 只在真实扩展端点验证过的精确版本标 supported；CLI
+// 表面已在 3.0.76 上验证安装目录与事件派发。
+func hookSurfaceCapabilities(version string, cli cliEvidence) []adapter.Capability {
+	vsCodeCapability := adapter.Capability{Name: "hook:surface:" + surfaceVSCode, Surface: surfaceVSCode}
+	switch {
+	case version == "":
+		vsCodeCapability.State = adapter.CapabilityUnknown
+		vsCodeCapability.Reason = "Cline 扩展未安装或版本不可探测"
+	case version == vsCodeVerifiedVersion:
+		vsCodeCapability.State = adapter.CapabilitySupported
+		vsCodeCapability.Actions = []string{"observe"}
+		vsCodeCapability.Reason = "Cline 扩展 " + version + " 在 VS Code 1.150.0 真实任务中执行了 6 个 Hook 事件"
+	case !versionAtLeast(version, minHooksVersion):
+		vsCodeCapability.State = adapter.CapabilityUnsupported
+		vsCodeCapability.Reason = "Cline 扩展版本 " + version + " 低于 hooks 最低版本 " + minHooksVersion
+	default:
+		vsCodeCapability.State = adapter.CapabilityPendingReview
+		vsCodeCapability.Reason = "扩展文件式 Hook 尚未在该版本真实客户端验证"
+	}
+	cliCapability := adapter.Capability{Name: "hook:surface:" + surfaceCLI, Surface: surfaceCLI}
+	switch {
+	case cli.version == "" && !cli.installed:
+		cliCapability.State = adapter.CapabilityUnknown
+		cliCapability.Reason = cli.reason
+	case cli.version != "" && versionAtLeast(cli.version, CliMinHooksVersion) && cli.installed:
+		cliCapability.State = adapter.CapabilitySupported
+		cliCapability.Actions = []string{"observe"}
+		cliCapability.Reason = "Cline CLI " + cli.version + "：~/.cline/hooks 托管脚本已安装并校验通过"
+	case cli.version != "" && versionAtLeast(cli.version, CliMinHooksVersion):
+		cliCapability.State = adapter.CapabilityPendingReview
+		cliCapability.Reason = "Cline CLI " + cli.version + " 支持文件式 hook；~/.cline/hooks 尚未安装托管脚本"
+	default:
+		cliCapability.State = adapter.CapabilityUnknown
+		cliCapability.Reason = "无法确认 Cline CLI 版本或安装状态"
 	}
 	return []adapter.Capability{
-		{Name: "hook:surface:" + surfaceVSCode, Surface: surfaceVSCode, State: vsCodeState, Reason: vsCodeReason},
-		{
-			Name: "hook:surface:cli", Surface: "cli", State: adapter.CapabilityUnknown,
-			Reason: "SDK/CLI 文件式 hook 只做解析兼容，不安装；未验证表面能力",
-		},
+		vsCodeCapability,
+		cliCapability,
 		{
 			Name: "hook:surface:jetbrains", Surface: "jetbrains", State: adapter.CapabilityUnknown,
 			Reason: "JetBrains 插件是否执行文件式 hook 尚未实机确认",

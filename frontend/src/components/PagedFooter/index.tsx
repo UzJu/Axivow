@@ -43,6 +43,7 @@ export function PagedFooter<T>({
           : undefined
       }
       showLessItems
+      showSizeChanger={false}
       size="small"
       onChange={(page) => void list.goTo(page)}
     />

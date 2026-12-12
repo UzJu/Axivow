@@ -1,5 +1,9 @@
 import { request } from '@umijs/max';
-import type { Asset, AssetVersion } from '@/services/ant-design-pro/api';
+import type {
+  Asset,
+  AssetVersion,
+  EndpointOwner,
+} from '@/services/ant-design-pro/api';
 
 /**
  * Asset detail and observation paging follow `api/openapi/axivow.yaml`
@@ -20,6 +24,8 @@ export type CatalogAsset = Asset & {
 export type AssetObservation = {
   endpoint_id: string;
   endpoint_hostname?: string;
+  /** 组织登记的终端归属人；null 表示尚未登记。 */
+  endpoint_owner?: EndpointOwner | null;
   asset_id: string;
   asset_version_id?: string | null;
   agent_product?: string;

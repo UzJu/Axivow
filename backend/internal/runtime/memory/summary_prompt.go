@@ -108,9 +108,11 @@ type ParsedSummary struct {
 	Coverage    json.RawMessage
 }
 
-// ParseSummaryOutput 严格校验模型输出：未知字段、尾随数据、超长摘要、无效
-// coverage 或没有任何一条论断引用本次输入事件都会失败。引用输入之外事件的
-// claim 会被整体丢弃；全部 claim 无效时摘要失败，不保存部分结果。
+// ParseSummaryOutput 严格校验模型输出：尾随数据、超长摘要、无效 coverage
+// 或没有任何一条论断引用本次输入事件都会失败。引用输入之外事件的 claim 会被
+// 整体丢弃；全部 claim 无效时摘要失败，不保存部分结果。未知字段只被忽略：
+// 不同供应商的安全模型常附加说明性字段（如 risk_signal_notes），拒绝整份
+// 摘要会让摘要永久失败，而字段内容不参与任何判定。
 func ParseSummaryOutput(raw string, allowedEventIDs map[string]bool) (ParsedSummary, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -124,7 +126,6 @@ func ParseSummaryOutput(raw string, allowedEventIDs map[string]bool) (ParsedSumm
 		}
 	}
 	decoder := json.NewDecoder(bytes.NewBufferString(raw))
-	decoder.DisallowUnknownFields()
 	var output summaryModelOutput
 	if err := decoder.Decode(&output); err != nil {
 		return ParsedSummary{}, fmt.Errorf("invalid_model_output: %w", err)

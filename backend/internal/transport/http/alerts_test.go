@@ -100,6 +100,57 @@ func TestListAlertsParsesQueryFilter(t *testing.T) {
 	}
 }
 
+func TestListAlertsParsesQuickAgentAndTimeFilters(t *testing.T) {
+	store := &fakeAlertListStore{page: runtime.AlertPage{Items: []runtime.Alert{}, Limit: 50}}
+	srv := &server{runtime: store}
+	newRequest := func(target string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		return req.WithContext(withPrincipal(req.Context(), principal{User: identity.User{
+			ID: "u1", OrganizationID: "org-1", Role: identity.RoleViewer,
+		}}))
+	}
+
+	rec := httptest.NewRecorder()
+	srv.handleListAlerts(rec, newRequest(
+		"/api/v1/runtime/alerts?agent_product=%20claude-code%20&agent_instance_id=inst-1"+
+			"&from=2026-12-01T00:00:00Z&to=2026-12-02T00:00:00.000Z"+
+			"&quick=open,execution_pending,open"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if store.filter.AgentProduct != "claude-code" || store.filter.AgentInstanceID != "inst-1" {
+		t.Fatalf("agent 过滤条件未传递: %+v", store.filter)
+	}
+	wantFrom := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	wantTo := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	if !store.filter.From.Equal(wantFrom) || !store.filter.To.Equal(wantTo) {
+		t.Fatalf("时间范围未传递: from=%v to=%v", store.filter.From, store.filter.To)
+	}
+	if len(store.filter.Quick) != 2 || store.filter.Quick[0] != runtime.AlertQuickOpen ||
+		store.filter.Quick[1] != runtime.AlertQuickExecutionPending {
+		t.Fatalf("快捷筛选未传递或未去重: %+v", store.filter.Quick)
+	}
+
+	// Empty quick values are ignored rather than rejected.
+	rec = httptest.NewRecorder()
+	srv.handleListAlerts(rec, newRequest("/api/v1/runtime/alerts?quick=%20"))
+	if rec.Code != http.StatusOK || len(store.filter.Quick) != 0 {
+		t.Fatalf("空 quick status=%d quick=%+v", rec.Code, store.filter.Quick)
+	}
+
+	for _, target := range []string{
+		"/api/v1/runtime/alerts?quick=malicious,bogus",
+		"/api/v1/runtime/alerts?from=yesterday",
+		"/api/v1/runtime/alerts?to=2026-12-01T00:00:00Z&from=2026-12-02T00:00:00Z",
+	} {
+		rec = httptest.NewRecorder()
+		srv.handleListAlerts(rec, newRequest(target))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status=%d，期望 400", target, rec.Code)
+		}
+	}
+}
+
 type alertJudgmentJSON struct {
 	JudgmentID        string  `json:"judgment_id"`
 	Status            string  `json:"status"`
@@ -262,6 +313,7 @@ func seedAlertFixtures(t *testing.T, store *postgres.Store, orgID, endpointID st
 		EffectStatus: "enforced",
 		Scope: runtime.AlertScope{
 			EndpointID: endpointID, SessionID: "sess-http", RuntimeSessionID: "runtime-session-http",
+			AgentProduct: "claude-code", AgentInstanceID: "claude-http-inst",
 		},
 	}
 	if _, err := store.UpsertAlert(ctx, orgID, high); err != nil {
@@ -279,6 +331,7 @@ func seedAlertFixtures(t *testing.T, store *postgres.Store, orgID, endpointID st
 		EvidenceEventIDs: []string{"e3"},
 		Scope: runtime.AlertScope{
 			EndpointID: endpointID, SessionID: "sess-http", RuntimeSessionID: "runtime-session-http",
+			AgentProduct: "claude-code", AgentInstanceID: "claude-http-inst",
 		},
 	}
 	if _, err := store.UpsertAlert(ctx, orgID, low); err != nil {
@@ -406,6 +459,93 @@ func TestRuntimeAlertsHTTPListAndTriage(t *testing.T) {
 	// 未带 CSRF 的管理操作被拒绝。
 	if rec := do(http.MethodPost, triagePath, `{"status":"resolved"}`, adminCookie, ""); rec.Code != http.StatusForbidden {
 		t.Fatalf("缺少 CSRF status=%d，期望 403", rec.Code)
+	}
+}
+
+// TestRuntimeAlertsHTTPFilterTotals verifies that the agent, hit-time and quick
+// filters narrow both the page and the total count through one WHERE clause.
+func TestRuntimeAlertsHTTPFilterTotals(t *testing.T) {
+	handler, store, _ := newTestServer(t)
+	ctx := context.Background()
+	orgID, endpointID := seedAlertTestData(t, store)
+	seedAlertFixtures(t, store, orgID, endpointID)
+
+	all, err := store.ListAlerts(ctx, orgID, runtime.AlertFilter{})
+	if err != nil {
+		t.Fatalf("ListAlerts: %v", err)
+	}
+	var highAlert runtime.Alert
+	for _, item := range all.Items {
+		if item.Severity == "high" {
+			highAlert = item
+		}
+	}
+	if highAlert.ID == "" {
+		t.Fatalf("未找到 high 告警: %+v", all.Items)
+	}
+	judgedAt := time.Now().UTC()
+	if _, err := store.SaveDirect(ctx, judgment.Judgment{
+		OrganizationID: orgID, AlertID: highAlert.ID, EventID: "judgment-quick-malicious",
+		SessionID: highAlert.Scope.RuntimeSessionID,
+		Status:    judgment.StatusSucceeded, Verdict: judgment.VerdictMalicious,
+		RecommendedAction: "block", TriggerKind: judgment.TriggerPolicyDecision,
+		PromptVersion: judgment.PromptVersion, ModelProfile: "test",
+		CreatedAt: judgedAt, UpdatedAt: judgedAt,
+	}); err != nil {
+		t.Fatalf("SaveDirect: %v", err)
+	}
+
+	cookie, _ := loginForTest(t, handler, "admin", "123456")
+	get := func(query string) alertListResponse {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/runtime/alerts"+query, nil)
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status=%d body=%s", query, rec.Code, rec.Body.String())
+		}
+		var body alertListResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("解析 %s: %v", query, err)
+		}
+		return body
+	}
+
+	cases := []struct {
+		name      string
+		query     string
+		wantTotal int
+	}{
+		{"all", "", 2},
+		{"agent-product", "?agent_product=claude-code", 2},
+		{"agent-product-miss", "?agent_product=hermes", 0},
+		{"agent-instance", "?agent_instance_id=claude-http-inst", 2},
+		// high last_seen is t0+1m, low is t0+2m.
+		{"from", "?from=2026-11-01T00:01:30Z", 1},
+		{"to", "?to=2026-11-01T00:01:30Z", 1},
+		{"quick-open", "?quick=open", 2},
+		{"quick-execution-pending", "?quick=execution_pending", 1},
+		{"quick-malicious", "?quick=malicious", 1},
+		{"quick-and-severity", "?quick=malicious&severity=low", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := get(tc.query)
+			if body.Total != tc.wantTotal {
+				t.Fatalf("total=%d，期望 %d: %+v", body.Total, tc.wantTotal, body)
+			}
+			if len(body.Items) != tc.wantTotal {
+				t.Fatalf("items=%d，期望 %d: %+v", len(body.Items), tc.wantTotal, body)
+			}
+		})
+	}
+
+	// Filters and pagination share the same WHERE: the total stays the full
+	// filtered count while the page is bounded by limit/offset.
+	windowed := get("?quick=execution_pending&limit=1&offset=1")
+	if windowed.Total != 1 || len(windowed.Items) != 0 || windowed.Limit != 1 || windowed.Offset != 1 {
+		t.Fatalf("分页窗口错误: %+v", windowed)
 	}
 }
 

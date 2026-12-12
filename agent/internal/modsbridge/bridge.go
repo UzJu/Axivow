@@ -93,7 +93,7 @@ var ClassicFallbackEvents = []string{
 	"classic.TaskCreated", "classic.TaskCompleted", "classic.Stop",
 	"classic.StopFailure", "classic.TeammateIdle", "classic.ConfigChange",
 	"classic.CwdChanged", "classic.DirectoryAdded", "classic.FileChanged",
-	"classic.WorktreeCreate", "classic.WorktreeRemove", "classic.PreCompact",
+	"classic.PreCompact",
 	"classic.PostCompact", "classic.PreModelSwitch", "classic.PostModelSwitch",
 	"classic.SessionEnd", "classic.Elicitation", "classic.ElicitationResult",
 }

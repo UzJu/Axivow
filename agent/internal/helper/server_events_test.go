@@ -112,6 +112,33 @@ func TestBatchEventsRejectsUnauthorized(t *testing.T) {
 	}
 }
 
+// 观察批次有独立的 2 MiB 上限：Hook CLI 会把超 1 MiB 的观察事件截断后转发，
+// 单个截断事件仍可能超过同步 /v1/hook 的 1 MiB 上限，不能因此整批 413。
+func TestBatchEventsAcceptsBatchAboveHookBodyLimit(t *testing.T) {
+	handled := []string{}
+	ad := &hookTestAdapter{testAdapter: testAdapter{id: "claude-code"}, handled: &handled}
+	_, url := startBatchHelper(t, ad)
+	big := strings.Repeat("x", int(MaxBodyBytes)+1024)
+	event := `{"hook_event_name":"PostToolUse","session_id":"s1","tool_response":"` + big + `"}`
+	body := `{"schema":"axivow.hook.events/v1","events":[` + event + `]}`
+	if int64(len(body)) <= MaxBodyBytes {
+		t.Fatalf("测试批次必须超过同步上限: %d", len(body))
+	}
+	if int64(len(body)) > MaxEventsBodyBytes {
+		t.Fatalf("测试批次必须在观察上限内: %d", len(body))
+	}
+	resp, parsed := postBatch(t, url, "cap", "claude-code", body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d，期望 200", resp.StatusCode)
+	}
+	if parsed.Accepted != 1 || len(parsed.Rejected) != 0 {
+		t.Fatalf("batch response = %+v", parsed)
+	}
+	if len(handled) != 1 {
+		t.Fatalf("handled = %d", len(handled))
+	}
+}
+
 func TestBatchEventsUnknownProduct(t *testing.T) {
 	handled := []string{}
 	ad := &hookTestAdapter{testAdapter: testAdapter{id: "openclaw"}, handled: &handled}

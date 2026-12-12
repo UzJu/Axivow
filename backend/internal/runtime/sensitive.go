@@ -38,11 +38,14 @@ type SensitiveExcerpt struct {
 // 元数据缺失或损坏时不丢弃事件行，只是 categories/detections 为空并保持
 // scrubbed/applied=false。
 type SensitiveEvent struct {
-	EventID      string `json:"event_id"`
-	EndpointID   string `json:"endpoint_id"`
-	Hostname     string `json:"hostname"`
-	AgentProduct string `json:"agent_product"`
-	SessionID    string `json:"session_id"`
+	EventID    string `json:"event_id"`
+	EndpointID string `json:"endpoint_id"`
+	Hostname   string `json:"hostname"`
+	// EndpointOwner is the organization-recorded device owner, joined from the
+	// endpoint inventory. Nil means no owner has been registered.
+	EndpointOwner *EndpointOwner `json:"endpoint_owner"`
+	AgentProduct  string         `json:"agent_product"`
+	SessionID     string         `json:"session_id"`
 	// UserID 是关联会话上报的操作系统用户 ID；无会话或未上报时为空。
 	UserID          string               `json:"user_id"`
 	NativeEventName string               `json:"native_event_name"`

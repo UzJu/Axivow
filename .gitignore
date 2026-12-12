@@ -44,21 +44,28 @@ go.work.sum
 # .vscode/
 
 # Local secret files (real secrets are never committed)
-claude.local.md
+*.local.md
 configs/secrets/*
 !configs/secrets/*.example
+# 本地模型上游配置（含真实 provider 端点与凭据引用）
+configs/models.yaml
+configs/models.yaml.lock
 # codegraph local index
 .codegraph/
 
 # 自托管部署 secret 文件
-configs/secrets/*
-!configs/secrets/*.example
 deployments/docker/secrets/*
 !deployments/docker/secrets/*.example
+
+# 本地开发/评测临时产物
+.DS_Store
+.superpowers/
+.runtime-eval/
 
 # 部署脚本按 --grpc-tls/--secure-cookies 生成的运行时配置，不入库
 deployments/docker/backend.runtime.yaml
 deployments/docker/compose.runtime.yaml
+deployments/docker/skill-sandbox.runtime.yaml
 
 # 本地 Agent 发布制品（由 scripts/package-agent.sh 生成，不提交）
 /agent-releases/
@@ -74,9 +81,17 @@ deployments/docker/agent-releases/
 /out/
 **/.lock
 
+# 本地生成的安装密钥与脚本缓存（不入库）
+configs/install-key-secret
+scripts/__pycache__/
+
 # 生成的产品文档 HTML（由 docs/product/*.md 生成，不提交）
 docs/product/*.html
 
 # 本地 UI 验证截图（仅保留在开发机，不提交）
 /*.png
 /frontend/*.png
+docs/ux/screenshots/
+
+# E2E 部署产物、记录与截图（本机验收，不提交）
+/.e2e/

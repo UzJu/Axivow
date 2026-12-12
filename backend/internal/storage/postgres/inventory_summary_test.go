@@ -238,6 +238,10 @@ func TestProductSummaryAggregatesAcrossEndpoints(t *testing.T) {
 			PermissionState: "observed",
 		})
 
+	// 写入路径只标记脏桶，读取汇总前先投影一次。
+	if _, err := store.ProjectInventoryRollups(ctx, 100); err != nil {
+		t.Fatalf("ProjectInventoryRollups: %v", err)
+	}
 	products, next, err := store.ListProductSummaries(ctx, orgID, "", 10, "", "")
 	if err != nil {
 		t.Fatalf("ListProductSummaries: %v", err)
@@ -395,6 +399,10 @@ func TestOrgInventoryStatsCombinesComponentAndUnattributedScans(t *testing.T) {
 			SourceKey: "AGENTS.md", PermissionState: "observed",
 		})
 
+	// 写入路径只标记脏桶，读取汇总前先投影一次。
+	if _, err := store.ProjectInventoryRollups(ctx, 100); err != nil {
+		t.Fatalf("ProjectInventoryRollups: %v", err)
+	}
 	stats, err := store.OrgInventoryStats(ctx, orgID)
 	if err != nil {
 		t.Fatalf("OrgInventoryStats: %v", err)
@@ -443,6 +451,10 @@ func TestObservedAgentProductsDeduplicatesAcrossEndpoints(t *testing.T) {
 			})
 	}
 
+	// 写入路径只标记脏桶，读取汇总前先投影一次。
+	if _, err := store.ProjectInventoryRollups(ctx, 100); err != nil {
+		t.Fatalf("ProjectInventoryRollups: %v", err)
+	}
 	products, err := store.observedAgentProducts(ctx, orgID)
 	if err != nil {
 		t.Fatalf("observedAgentProducts: %v", err)

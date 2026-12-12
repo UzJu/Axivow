@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -66,7 +65,7 @@ func TestBlockStateRecordPersistsBothCopies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("权威状态不存在: %v", err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
+	if got := info.Mode().Perm(); got != 0o600 && runtime.GOOS != "windows" {
 		t.Fatalf("身份目录状态权限 = %o，期望 0600", got)
 	}
 	helperPath := filepath.Join(policyDir, blockStateFileName)
@@ -74,7 +73,7 @@ func TestBlockStateRecordPersistsBothCopies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("helper 投影不存在: %v", err)
 	}
-	if got := helperInfo.Mode().Perm(); got != 0o644 {
+	if got := helperInfo.Mode().Perm(); got != 0o644 && runtime.GOOS != "windows" {
 		t.Fatalf("helper 投影权限 = %o，期望 0644", got)
 	}
 
@@ -681,7 +680,7 @@ func waitProcessGone(t *testing.T, pid int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if process, err := os.FindProcess(pid); err != nil || process.Signal(syscall.Signal(0)) != nil {
+		if !processAlive(pid) {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)

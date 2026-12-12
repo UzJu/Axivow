@@ -2,6 +2,7 @@ package judgment
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -32,6 +33,11 @@ type Config struct {
 	// synchronous judgment. The worker keeps them at their zero values.
 	SyncEnabled   bool
 	MinConfidence float64
+	// FailureMode is the organization's synchronous failure policy: "closed"
+	// turns a failed sync judgment at a verified control point into an
+	// enforceable deny (see ApplyFailureClosed). The Agent's local failure
+	// matrix covers the unreachable-backend case independently.
+	FailureMode string
 	// SessionMemoryEnabled routes both continuous and alert jobs through the
 	// bounded session memory snapshot instead of loading the full SessionEvents
 	// window. The snapshot still includes the triggering event and alert scope.
@@ -52,6 +58,18 @@ type Config struct {
 	// DetectionProductPlans overrides DetectionPlan per agent product. A
 	// matching product snapshot replaces the base plan entirely.
 	DetectionProductPlans map[string]detection.Plan
+	// EconomyProfileID is a deployment-level model profile used when the
+	// rolling session budget is exhausted. Empty means degrade on the primary
+	// profile and stop at the hard limit.
+	EconomyProfileID string
+	// IncrementalDisabled is the deployment rollback switch. It is wired from
+	// runtime_judgment.incremental_disabled in Task 6.
+	IncrementalDisabled bool
+	// AsyncEnabled and ShadowEnabled are the two customer-facing runtime
+	// protection switches. The case pipeline reads them per batch; the legacy
+	// judgment worker keeps using AsyncEnabled only for enqueueing.
+	AsyncEnabled  bool
+	ShadowEnabled bool
 }
 
 // withSettings overlays organization-owned values on a deployment default.
@@ -70,12 +88,15 @@ func (c Config) withSettings(s Settings) Config {
 	if s.MaxEvents > 0 {
 		c.MaxEvents = s.MaxEvents
 	}
-	if s.MaxInputTokens > 0 {
-		c.MaxInputTokens = s.MaxInputTokens
-	}
+	c.MaxInputTokens = s.MaxInputTokens
 	c.Shadow = s.Shadow
+	// The case pipeline derives its own shadow route from ShadowEnabled. A
+	// disabled async pipeline keeps the preference for a later enable.
+	c.AsyncEnabled = s.AsyncEnabled
+	c.ShadowEnabled = s.ShadowEnabled
 	c.SyncEnabled = s.Enabled
 	c.MinConfidence = s.MinConfidence
+	c.FailureMode = s.FailureMode
 	c.SessionMemoryEnabled = s.SessionMemory.Enabled
 	if s.SessionMemory.RecentWindowEvents > 0 {
 		c.RecentWindowEvents = s.SessionMemory.RecentWindowEvents
@@ -113,6 +134,11 @@ type Runner struct {
 	Config          Config
 	Logger          *slog.Logger
 	Now             func() time.Time
+	// orgSettingsLoaded reports that Config was overlaid from the
+	// organization's saved settings. Only then is AsyncEnabled authoritative;
+	// a runner on deployment defaults (settings read failed or no settings
+	// store) must not skip jobs just because the flag's zero value is false.
+	orgSettingsLoaded bool
 }
 
 // sessionReader is the optional session lookup used by continuous
@@ -184,6 +210,7 @@ func (r *Runner) ForOrganization(ctx context.Context, orgID string) *Runner {
 	}
 	clone := *r
 	clone.Config = r.Config.withSettings(settings)
+	clone.orgSettingsLoaded = true
 	return &clone
 }
 
@@ -196,6 +223,11 @@ func (r *Runner) processClaimed(ctx context.Context, job Job) (bool, error) {
 }
 
 func (r *Runner) processClaimedWithSettings(ctx context.Context, job Job) (bool, error) {
+	// This is the asynchronous outbox path: judgments, including semantic
+	// detection calls made on their behalf, wait for profile capacity instead
+	// of failing fast. The synchronous gRPC judge calls Evaluate directly and
+	// keeps its fail-fast contract.
+	ctx = modelprovider.WithWorkload(ctx, modelprovider.WorkloadJudgment)
 	now := r.now()
 	judgment := Judgment{
 		OrganizationID: job.OrganizationID,
@@ -204,7 +236,10 @@ func (r *Runner) processClaimedWithSettings(ctx context.Context, job Job) (bool,
 		SessionID:      job.SessionID,
 		TriggerKind:    job.TriggerKind,
 		PolicyVersion:  job.PolicyVersion,
-		Shadow:         job.Shadow,
+		// Failures and budget skips persist before any plan is resolved, so the
+		// judgment must at least carry the channel's async shadow switch. The
+		// success paths derive the plan-aware shadow separately.
+		Shadow:         job.Shadow || r.Config.ShadowEnabled,
 		Status:         StatusUndetermined,
 		Verdict:        VerdictUndetermined,
 		PromptVersion:  PromptVersion,
@@ -212,6 +247,13 @@ func (r *Runner) processClaimedWithSettings(ctx context.Context, job Job) (bool,
 		ModelProfile:   r.Config.ProfileID,
 		CreatedAt:      now,
 		UpdatedAt:      now,
+	}
+	// Disabling the asynchronous pipeline must stop automatic detection
+	// immediately, including jobs enqueued before the switch was turned off.
+	// An explicit manual re-judge (policy_decision) is an administrator action
+	// and still runs.
+	if r.orgSettingsLoaded && !r.Config.AsyncEnabled && job.TriggerKind != TriggerPolicyDecision {
+		return r.saveSkipped(ctx, job, judgment, "async_disabled", errors.New("async detection disabled"))
 	}
 	if strings.TrimSpace(job.SessionID) == "" {
 		return r.saveFailure(ctx, job, judgment, "session_unavailable", nil)
@@ -228,14 +270,26 @@ func (r *Runner) processClaimedWithSettings(ctx context.Context, job Job) (bool,
 			return r.saveFailure(ctx, job, judgment, "session_unavailable", err)
 		}
 		alert = alertForSession(job, session)
+		// The triggering event's native name is the only control point the
+		// Agent actually reports for ordinary events. Backfill it here so a
+		// newly created AI alert is not persisted with an empty control_point;
+		// an event that carries control_point (AxivowPolicyDecision) wins.
+		alert.ControlPoint = r.triggerEventControlPoint(ctx, job, session.ID)
 	} else {
 		alert, err = r.Store.GetAlert(ctx, job.OrganizationID, job.AlertID)
 		if err != nil {
 			return r.saveFailure(ctx, job, judgment, "alert_unavailable", err)
 		}
-		judgment.ControlPoint = alert.ControlPoint
 	}
+	// Failure and skip paths persist this judgment as-is; set the resolved
+	// control point before any branch can save it. A missing triggering event
+	// leaves it empty rather than guessing.
+	judgment.ControlPoint = alert.ControlPoint
 	judgment.EndpointID = alert.Scope.EndpointID
+	// Once the product is known, the failure and skip paths get the same
+	// plan-aware async shadow as successful judgments. Without this, a staged
+	// shadow plan would still persist non-shadow failure rows.
+	judgment.Shadow = detectionShadow(r.Config.ShadowEnabled, job, r.EffectiveAsyncPolicyForProduct(alert.Scope.AgentProduct).Plan())
 	nativeSessionID := strings.TrimSpace(alert.Scope.SessionID)
 	if nativeSessionID == "" {
 		// Fall back to the internal id only when the native session is absent;
@@ -274,9 +328,12 @@ func (r *Runner) processClaimedWithSettings(ctx context.Context, job Job) (bool,
 		if err != nil {
 			return r.saveFailure(ctx, job, judgment, "context_unavailable", err)
 		}
-		judgment = r.Evaluate(ctx, alert, events, job.EventID, job.TriggerKind, job.PolicyVersion, job.Shadow || r.Config.Shadow)
+		judgment = r.Evaluate(ctx, alert, events, job.EventID, job.TriggerKind, job.PolicyVersion, job.Shadow || r.Config.ShadowEnabled)
 		ApplyRolloutDecision(&judgment, rollout)
 	}
+	// The asynchronous worker never answers the Agent: strip enforcement here so
+	// the persisted execution view cannot claim a block that no endpoint applied.
+	judgment = AsyncJudgmentNeverEnforces(judgment)
 	if err := r.Store.SaveJudgment(ctx, job, judgment); err != nil {
 		// Do not leave the claimed job in running forever after a persistence
 		// failure; mark it failed so it is visible and can be requeued manually.
@@ -321,311 +378,49 @@ func alertForSession(job Job, session runtime.Session) runtime.Alert {
 	}
 }
 
-// Evaluate builds the context packet from the event window and calls the
-// configured model. It never writes to the database, so both the forked worker
-// and the synchronous RPC share exactly the same validation and merge
-// semantics. The alert path keeps the legacy event-window behavior.
-func (r *Runner) Evaluate(ctx context.Context, alert runtime.Alert, events []runtime.StoredEvent, eventID string, trigger TriggerKind, policyVersion string, shadow bool) Judgment {
-	judgment := r.baseJudgment(alert, eventID, trigger, policyVersion, shadow)
-	bundle, err := BuildContext(alert, events, eventID, ContextOptions{
-		DataPolicy:     r.Config.DataPolicy,
-		Sources:        r.Config.ContentSources,
-		MaxEvents:      r.Config.MaxEvents,
-		MaxInputTokens: r.Config.MaxInputTokens,
-	})
-	if err != nil {
-		return failJudgment(judgment, "context_unavailable")
+// triggerEventControlPoint resolves the control point of a continuous session
+// judgment from the event that triggered it. Ordinary Agent events carry only
+// native_event_name; an Axivow decision event may also carry a normalized
+// control_point, which wins. A read failure or a missing event leaves the value
+// empty instead of inventing a control point.
+func (r *Runner) triggerEventControlPoint(ctx context.Context, job Job, sessionID string) string {
+	eventID := strings.TrimSpace(job.EventID)
+	if eventID == "" {
+		return ""
 	}
-	return r.evaluateBundle(ctx, judgment, bundle)
-}
-
-// EvaluateBundle calls the configured model with an already-built context
-// packet. The memory path uses it to pass the snapshot-derived bundle while
-// sharing the exact same validation, evidence checks and merge semantics as the
-// event-window path. Coverage is persisted on the judgment.
-func (r *Runner) EvaluateBundle(ctx context.Context, alert runtime.Alert, bundle ContextBundle, eventID string, trigger TriggerKind, policyVersion string, shadow bool) Judgment {
-	return r.evaluateBundle(ctx, r.baseJudgment(alert, eventID, trigger, policyVersion, shadow), bundle)
-}
-
-func (r *Runner) baseJudgment(alert runtime.Alert, eventID string, trigger TriggerKind, policyVersion string, shadow bool) Judgment {
-	now := r.now()
-	return Judgment{
-		OrganizationID: alert.OrganizationID,
-		AlertID:        alert.ID,
-		EventID:        eventID,
-		SessionID:      alert.Scope.RuntimeSessionID,
-		EndpointID:     alert.Scope.EndpointID,
-		ControlPoint:   alert.ControlPoint,
-		TriggerKind:    trigger,
-		PolicyVersion:  policyVersion,
-		Shadow:         shadow,
-		Status:         StatusUndetermined,
-		Verdict:        VerdictUndetermined,
-		PromptVersion:  PromptVersion,
-		ContextVersion: ContextVersion,
-		ModelProfile:   r.Config.ProfileID,
-		CreatedAt:      now,
-		UpdatedAt:      now,
-	}
-}
-
-func (r *Runner) evaluateBundle(ctx context.Context, judgment Judgment, bundle ContextBundle) Judgment {
-	judgment.ContextHash = bundle.Hash
-	judgment.ContextCoverage = bundle.Coverage
-	if r.Models == nil {
-		if r.Logger != nil {
-			r.Logger.Warn("研判模型来源未配置")
-		}
-		return failJudgment(judgment, "model_unconfigured")
-	}
-	model, err := r.Models()
-	if err != nil || model == nil {
-		if r.Logger != nil {
-			r.Logger.Warn("研判模型不可用", "error", err, "nil", model == nil)
-		}
-		return failJudgment(judgment, "model_unconfigured")
-	}
-	profileID := r.resolveProfileID(model)
-	if profileID == "" {
-		return failJudgment(judgment, "model_unconfigured")
-	}
-	judgment.ModelProfile = profileID
-	started := time.Now()
-	result, callErr := model.Generate(ctx, profileID, SystemPrompt(), string(bundle.JSON))
-	judgment.LatencyMS = time.Since(started).Milliseconds()
-	judgment.InputTokens = result.InputTokens
-	judgment.OutputTokens = result.OutputTokens
-	if callErr != nil {
-		return failJudgment(judgment, modelErrorCode(callErr))
-	}
-	parsed, err := ParseOutput(result.Text, bundle)
-	if err != nil {
-		if r.Logger != nil {
-			prefix := result.Text
-			if len(prefix) > 300 {
-				prefix = prefix[:300]
-			}
-			r.Logger.Warn("研判模型输出不可解析", "error", err, "length", len(result.Text), "prefix", prefix)
-		}
-		return failJudgment(judgment, "invalid_model_output")
-	}
-	judgment.Status = parsed.Status
-	judgment.Verdict = parsed.Verdict
-	judgment.RiskScore = parsed.RiskScore
-	judgment.Confidence = parsed.Confidence
-	judgment.DetectionName = parsed.DetectionName
-	judgment.Categories = parsed.Categories
-	judgment.MissingContext = parsed.MissingContext
-	judgment.Evidence = parsed.Evidence
-	judgment.Rationale = parsed.Rationale
-	judgment.RecommendedAction = parsed.RecommendedAction
-	effective := DeriveEffective(judgment, r.Config.MinConfidence, r.Config.SyncEnabled, judgment.Shadow)
-	judgment.EffectiveAction = string(effective.Action)
-	judgment.Enforceable = effective.Enforceable
-	judgment.SemanticsVersion = effective.SemanticsVersion
-	judgment.UpdatedAt = r.now()
-	return judgment
-}
-
-// evaluateSessionMemory builds a bounded context from the session memory
-// snapshot and evaluates it. Both memory and single-event reads are optional
-// store capabilities; a missing capability is an explicit failure, never a
-// silent fallback to the full event window.
-func (r *Runner) evaluateSessionMemory(ctx context.Context, alert runtime.Alert, job Job) (Judgment, error) {
-	memoryReader, ok := r.Store.(sessionMemoryReader)
-	if !ok {
-		return Judgment{}, errors.New("研判存储不支持读取会话记忆")
-	}
-	eventReader, ok := r.Store.(sessionEventReader)
-	if !ok {
-		return Judgment{}, errors.New("研判存储不支持读取单条事件")
-	}
-	var snapshot memory.Snapshot
-	var err error
-	if limiter, ok := r.Store.(sessionMemoryLimitReader); ok {
-		snapshot, err = limiter.SessionMemorySnapshotLimit(
-			ctx, job.OrganizationID, job.SessionID, r.Config.RecentWindowEvents)
-	} else {
-		snapshot, err = memoryReader.SessionMemorySnapshot(ctx, job.OrganizationID, job.SessionID)
-	}
-	if err != nil {
-		return Judgment{}, fmt.Errorf("读取会话记忆: %w", err)
-	}
-	current, err := eventReader.SessionEvent(ctx, job.OrganizationID, job.SessionID, job.EventID)
-	if err != nil {
-		return Judgment{}, fmt.Errorf("读取触发事件: %w", err)
-	}
-	// The summary is optional. A missing reader or a failed read is declared as
-	// coverage and never blocks the judgment: the model still receives the
-	// original bounded events. A summary that is present but unusable is
-	// filtered in BuildContextFromMemory.
-	if summaryReader, ok := r.Store.(sessionMemorySummaryReader); ok {
-		summary, summaryErr := summaryReader.SessionMemorySummary(ctx, job.OrganizationID, job.SessionID)
-		if summaryErr != nil {
-			if r.Logger != nil {
-				r.Logger.Warn("读取会话摘要失败", "job", job.ID, "error", summaryErr)
-			}
-			// A snapshot that already carried a summary stays usable; only an
-			// absent summary is declared unavailable.
-			if snapshot.Summary == nil {
-				snapshot.Coverage.MissingFields = appendUnique(snapshot.Coverage.MissingFields, "memory_summary_unavailable")
-			}
-		} else {
-			snapshot.Summary = &summary
-		}
-	}
-	if relevantReader, ok := r.Store.(sessionMemoryRelevantReader); ok {
-		relevant, relErr := r.relevantMemory(ctx, relevantReader, job, current)
-		if relErr != nil {
-			if r.Logger != nil {
-				r.Logger.Warn("读取会话相关记忆失败", "job", job.ID, "error", relErr)
-			}
-			snapshot.Coverage.MissingFields = appendUnique(snapshot.Coverage.MissingFields, "memory_relevance_unavailable")
-		} else {
-			snapshot.Relevant = relevant
-		}
-	}
-	bundle, err := BuildContextFromMemory(alert, current, snapshot, r.memoryContextOptions())
-	if err != nil {
-		return Judgment{}, err
-	}
-	return r.EvaluateBundle(ctx, alert, bundle, job.EventID, job.TriggerKind, job.PolicyVersion, job.Shadow || r.Config.Shadow), nil
-}
-
-// relevantMemory selects mid-session projections related to the current action.
-func (r *Runner) relevantMemory(ctx context.Context, reader sessionMemoryRelevantReader, job Job, current runtime.StoredEvent) ([]memory.Projection, error) {
-	source := memory.SourceEvent{
-		EventID:         current.EventID,
-		NativeEventName: current.NativeEventName,
-		Normalized:      current.Normalized,
-		ObservedAt:      current.ObservedAt,
-		Sequence:        current.Sequence,
-	}
-	classification := memory.Classify(source)
-	projection, _ := memory.ProjectEvent(source, classification)
-	limit := r.Config.RelevanceLimit
-	if limit <= 0 {
-		limit = 20
-	}
-	return reader.SessionMemoryRelevant(ctx, job.OrganizationID, job.SessionID,
-		current.ObservedAt, current.Sequence,
-		projection.ToolName, projection.PathDir, projection.URLHost, projection.CommandDigest,
-		projection.Excerpt, limit)
-}
-
-// memoryContextOptions uses the dedicated session-memory token budget so the
-// memory path stays independent from the legacy event-window budget.
-func (r *Runner) memoryContextOptions() ContextOptions {
-	maxTokens := r.Config.SessionMemoryMaxInputTokens
-	if maxTokens <= 0 {
-		maxTokens = 12000
-	}
-	return ContextOptions{
-		DataPolicy:         r.Config.DataPolicy,
-		Sources:            r.Config.ContentSources,
-		MaxEvents:          r.Config.MaxEvents,
-		MaxInputTokens:     maxTokens,
-		RecentWindowEvents: r.Config.RecentWindowEvents,
-		RelevanceLimit:     r.Config.RelevanceLimit,
-	}
-}
-
-// resolveProfileID uses the configured default profile. If the platform has
-// exactly one profile but no default (a common local setup), it selects that
-// profile instead of failing the whole judgment path.
-func (r *Runner) resolveProfileID(model Model) string {
-	if strings.TrimSpace(r.Config.ProfileID) != "" {
-		return strings.TrimSpace(r.Config.ProfileID)
-	}
-	viewer, ok := model.(interface {
-		View() modelprovider.ConfigurationView
-	})
+	reader, ok := r.Store.(sessionEventReader)
 	if !ok {
 		return ""
 	}
-	view := viewer.View()
-	if view.DefaultProfile != "" {
-		return view.DefaultProfile
-	}
-	if len(view.Profiles) == 1 {
-		return view.Profiles[0].ID
-	}
-	if r.Logger != nil {
-		r.Logger.Warn("研判模型配置没有默认 profile 且 profile 数不为 1", "profiles", len(view.Profiles))
-	}
-	return ""
-}
-
-func (r *Runner) saveFailure(ctx context.Context, job Job, judgment Judgment, code string, cause error) (bool, error) {
-	judgment = failJudgment(judgment, code)
-	if r.Logger != nil && cause != nil {
-		r.Logger.Warn("研判任务失败", "job", job.ID, "code", code, "error", cause)
-	}
-	if err := r.Store.SaveJudgment(ctx, job, judgment); err != nil {
-		if failErr := r.Store.FailJob(ctx, job, "save_failed"); failErr != nil && r.Logger != nil {
-			r.Logger.Warn("标记研判任务失败状态失败", "job", job.ID, "error", failErr)
+	event, err := reader.SessionEvent(ctx, job.OrganizationID, sessionID, eventID)
+	if err != nil {
+		if r.Logger != nil {
+			r.Logger.Debug("读取触发事件失败，控制点保持未上报",
+				"organization_id", job.OrganizationID,
+				"session_id", sessionID, "event_id", eventID, "error", err)
 		}
-		return true, err
+		return ""
 	}
-	return true, nil
+	return controlPointForEvent(event)
 }
 
-// saveSkipped records a budget-limited judgment as skipped rather than failed.
-// The job is still completed, but callers can distinguish a context budget
-// decision from a storage/model failure.
-func (r *Runner) saveSkipped(ctx context.Context, job Job, judgment Judgment, code string, cause error) (bool, error) {
-	judgment.Status = StatusSkipped
-	judgment.Verdict = VerdictUndetermined
-	judgment.ErrorCode = code
-	judgment.Rationale = "研判上下文超出预算，已跳过"
-	judgment.UpdatedAt = r.now()
-	if r.Logger != nil {
-		r.Logger.Warn("研判任务跳过", "job", job.ID, "code", code, "error", cause)
-	}
-	if err := r.Store.SaveJudgment(ctx, job, judgment); err != nil {
-		if failErr := r.Store.FailJob(ctx, job, "save_failed"); failErr != nil && r.Logger != nil {
-			r.Logger.Warn("标记跳过的研判任务失败状态失败", "job", job.ID, "error", failErr)
+// controlPointForEvent is bounded to 128 runes; native event names and
+// normalized values are untrusted adapter output.
+func controlPointForEvent(event runtime.StoredEvent) string {
+	controlPoint := ""
+	if len(event.Normalized) > 0 {
+		var fields struct {
+			ControlPoint string `json:"control_point"`
 		}
-		return true, err
+		if err := json.Unmarshal(event.Normalized, &fields); err == nil {
+			controlPoint = strings.TrimSpace(fields.ControlPoint)
+		}
 	}
-	return true, nil
-}
-
-func failJudgment(judgment Judgment, code string) Judgment {
-	// Failed marks an execution error (model unavailable, invalid output, ...).
-	// The verdict remains undetermined because the model never produced a
-	// usable conclusion; this keeps "failed" distinct from a model-reported
-	// undetermined verdict.
-	judgment.Status = StatusFailed
-	judgment.Verdict = VerdictUndetermined
-	judgment.ErrorCode = code
-	judgment.Rationale = "研判未能完成：" + code
-	judgment.UpdatedAt = time.Now().UTC()
-	return judgment
-}
-
-func (r *Runner) now() time.Time {
-	if r.Now != nil {
-		return r.Now().UTC()
+	if controlPoint == "" {
+		controlPoint = strings.TrimSpace(event.NativeEventName)
 	}
-	return time.Now().UTC()
-}
-
-func modelErrorCode(err error) string {
-	switch {
-	case errors.Is(err, context.DeadlineExceeded):
-		return "model_timeout"
-	case errors.Is(err, context.Canceled):
-		return "model_canceled"
-	case errors.Is(err, modelprovider.ErrBusy):
-		return "model_busy"
-	case errors.Is(err, modelprovider.ErrNotConfigured):
-		return "model_unconfigured"
-	case errors.Is(err, modelprovider.ErrInvalidOutput), errors.Is(err, modelprovider.ErrOutputTruncated):
-		return "invalid_model_output"
-	case errors.Is(err, modelprovider.ErrUnavailable):
-		return "model_unavailable"
-	default:
-		return "model_error"
+	if runes := []rune(controlPoint); len(runes) > 128 {
+		controlPoint = string(runes[:128])
 	}
+	return controlPoint
 }

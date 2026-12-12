@@ -2,10 +2,52 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
+
+// Keep the displayed target and the rule inputs tied to the same observation.
+const mcpServerConfigAggregate = `coalesce((array_agg(jsonb_build_object(
+  'transport', o.metadata->>'transport', 'command', o.metadata->>'command',
+  'endpoint', o.metadata->>'endpoint', 'args', o.metadata->'args',
+  'tool_inventory_issue', o.metadata->>'mcp_tools_probe_error')
+  ORDER BY o.last_seen_at DESC, o.id DESC) FILTER (WHERE %s))[1], '{}'::jsonb)`
+
+type mcpServerConfig struct {
+	Transport          string          `json:"transport"`
+	Command            string          `json:"command"`
+	Endpoint           string          `json:"endpoint"`
+	Args               json.RawMessage `json:"args"`
+	ToolInventoryIssue string          `json:"tool_inventory_issue"`
+}
+
+func (c mcpServerConfig) apply(summary *inventory.MCPServerSummary) {
+	var args []string
+	var values []*string
+	if json.Unmarshal(c.Args, &values) == nil && values != nil {
+		args = make([]string, 0, len(values))
+		for _, arg := range values {
+			if arg == nil {
+				args = nil
+				break
+			}
+			args = append(args, *arg)
+		}
+	}
+	config := inventory.MCPServerConfiguration{
+		Transport: c.Transport, Command: strings.TrimSpace(c.Command), Endpoint: strings.TrimSpace(c.Endpoint), Args: args,
+	}
+	summary.Configuration = config
+	summary.ToolInventoryIssue = c.ToolInventoryIssue
+	summary.Transport = config.EffectiveTransport()
+	summary.Target = config.Command
+	if summary.Target == "" {
+		summary.Target = config.Endpoint
+	}
+}
 
 const mcpObservedPredicate = `o.state = 'observed' AND (o.permission_state = 'observed' OR o.permission_state = '')`
 
@@ -50,8 +92,8 @@ SELECT a.id, a.name, a.observed, a.approved, a.updated_at,
   count(DISTINCT o.agent_product) FILTER (WHERE %[1]s AND o.agent_product <> '') AS product_count,
   coalesce(array_agg(DISTINCT o.agent_product) FILTER (WHERE %[1]s AND o.agent_product <> ''), '{}'::text[]) AS products,
   count(*) FILTER (WHERE o.state = 'observed' AND NOT (%[1]s)) AS coverage_count,
-  coalesce((array_agg(o.metadata->>'transport' ORDER BY o.last_seen_at DESC) FILTER (WHERE %[1]s))[1], '') AS transport,
-  coalesce((array_agg(coalesce(o.metadata->>'command', o.metadata->>'endpoint') ORDER BY o.last_seen_at DESC) FILTER (WHERE %[1]s))[1], '') AS target,
+  %[6]s AS config,
+  coalesce(bool_or(o.metadata->>'mcp_tools_coverage' = 'listed') FILTER (WHERE %[1]s), false) AS tools_listed,
   count(*) OVER() AS total
 FROM assets a
 JOIN endpoint_asset_observations o ON o.asset_id = a.id AND o.organization_id = a.organization_id
@@ -60,7 +102,7 @@ GROUP BY a.id, a.name, a.observed, a.approved, a.updated_at
 %[3]s
 ORDER BY endpoint_count DESC, a.name ASC
 LIMIT $%[4]d OFFSET $%[5]d`,
-		mcpObservedPredicate, where, having, len(args)-1, len(args))
+		mcpObservedPredicate, where, having, len(args)-1, len(args), fmt.Sprintf(mcpServerConfigAggregate, mcpObservedPredicate))
 
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -71,11 +113,13 @@ LIMIT $%[4]d OFFSET $%[5]d`,
 	var total int64
 	for rows.Next() {
 		var item inventory.MCPServerSummary
+		var config mcpServerConfig
 		if err := rows.Scan(&item.AssetID, &item.Name, &item.Observed, &item.Approved, &item.UpdatedAt,
 			&item.EndpointCount, &item.ProductCount, &item.Products, &item.CoverageCount,
-			&item.Transport, &item.Target, &total); err != nil {
+			&config, &item.ToolInventoryListed, &total); err != nil {
 			return nil, 0, err
 		}
+		config.apply(&item)
 		out = append(out, item)
 	}
 	return out, total, rows.Err()
@@ -143,7 +187,8 @@ func (s *Store) ListMCPUsage(ctx context.Context, orgID, assetID, query string, 
 	}
 	args = append(args, limit, offset)
 	q := fmt.Sprintf(`
-SELECT o.endpoint_id, e.hostname, e.status, o.agent_product, o.source_scope,
+SELECT o.endpoint_id, e.hostname, COALESCE(e.owner_name, ''), COALESCE(e.owner_account, ''),
+       e.status, o.agent_product, o.source_scope,
        o.source_path, o.permission_state, o.state, o.last_seen_at, count(*) OVER() AS total
 FROM endpoint_asset_observations o
 JOIN endpoints e ON e.id = o.endpoint_id AND e.organization_id = o.organization_id
@@ -159,10 +204,13 @@ LIMIT $%d OFFSET $%d`, where, len(args)-1, len(args))
 	var total int64
 	for rows.Next() {
 		var item inventory.MCPUsageRow
-		if err := rows.Scan(&item.EndpointID, &item.Hostname, &item.EndpointStatus, &item.AgentProduct,
-			&item.SourceScope, &item.SourcePath, &item.PermissionState, &item.State, &item.LastSeenAt, &total); err != nil {
+		var ownerName, ownerAccount string
+		if err := rows.Scan(&item.EndpointID, &item.Hostname, &ownerName, &ownerAccount, &item.EndpointStatus,
+			&item.AgentProduct, &item.SourceScope, &item.SourcePath, &item.PermissionState, &item.State,
+			&item.LastSeenAt, &total); err != nil {
 			return nil, 0, err
 		}
+		item.EndpointOwner = inventory.NewEndpointOwner(ownerName, ownerAccount)
 		out = append(out, item)
 	}
 	return out, total, rows.Err()

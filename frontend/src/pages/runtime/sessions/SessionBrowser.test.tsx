@@ -8,8 +8,7 @@ import TerminalView from './TerminalView';
 import type { SessionPage, SessionPageItem, SessionSummary } from './types';
 
 const terminalApi = vi.hoisted(() => ({
-  getSessionTree: vi.fn(),
-  listRuntimeEndpoints: vi.fn(),
+  getSessionTreePage: vi.fn(),
 }));
 
 const state = vi.hoisted(() => ({
@@ -167,12 +166,9 @@ beforeEach(async () => {
     error: null,
     refresh,
   });
-  terminalApi.listRuntimeEndpoints.mockResolvedValue({
-    items: [],
-    next_cursor: null,
-  });
-  terminalApi.getSessionTree.mockResolvedValue({
+  terminalApi.getSessionTreePage.mockResolvedValue({
     endpoints: [],
+    total_endpoints: 0,
     total_sessions: 0,
     active_sessions: 0,
     generated_at: '2026-12-04T10:00:00.000Z',
@@ -313,26 +309,55 @@ describe('SessionBrowser', () => {
       .toHaveTextContent('2');
   });
 
-  it('marks terminal aggregates unavailable instead of rendering zero when the tree query fails', async () => {
-    terminalApi.listRuntimeEndpoints.mockResolvedValue({
-      items: [
-        {
-          id: 'ep-1',
-          hostname: 'dev-mac',
-          os: 'macOS',
-          architecture: 'arm64',
-          status: 'online',
-          last_seen_at: '2026-12-04T10:00:00.000Z',
-        },
-      ],
-      next_cursor: null,
-    });
-    terminalApi.getSessionTree.mockRejectedValue(new Error('tree down'));
+  it('pages terminals on the server instead of slicing one tree response', async () => {
+    terminalApi.getSessionTreePage.mockImplementation(
+      async (params: { endpoint_limit: number; endpoint_offset: number }) => ({
+        endpoints: Array.from(
+          { length: Math.max(0, 25 - params.endpoint_offset) },
+          (_, index) => ({
+            endpoint_id: `ep-${params.endpoint_offset + index}`,
+            hostname: `host-${params.endpoint_offset + index}`,
+            status: 'online',
+            os: 'darwin',
+            agent_version: '0.6.2',
+            last_seen_at: '2026-12-04T10:00:00.000Z',
+            users: [],
+            session_count: 1,
+            active_count: 0,
+          }),
+        ).slice(0, params.endpoint_limit),
+        total_endpoints: 25,
+        total_sessions: 25,
+        active_sessions: 0,
+        generated_at: '2026-12-04T10:00:00.000Z',
+      }),
+    );
 
     await renderTerminalView();
 
-    await expect.element(page.getByText('会话聚合暂不可用')).toBeVisible();
-    await expect.element(page.getByText('—').first()).toBeVisible();
+    await expect.element(page.getByText('host-0')).toBeVisible();
+    expect(terminalApi.getSessionTreePage).toHaveBeenCalledWith({
+      limit: 100,
+      endpoint_limit: 20,
+      endpoint_offset: 0,
+    });
+
+    await page.getByTitle('2').click();
+
+    await expect.element(page.getByText('host-20')).toBeVisible();
+    expect(terminalApi.getSessionTreePage).toHaveBeenCalledWith({
+      limit: 100,
+      endpoint_limit: 20,
+      endpoint_offset: 20,
+    });
+  });
+
+  it('surfaces terminal tree errors without rendering them as zero aggregates', async () => {
+    terminalApi.getSessionTreePage.mockRejectedValue(new Error('tree down'));
+
+    await renderTerminalView();
+
+    await expect.element(page.getByText('终端数据加载失败')).toBeVisible();
     expect(page.getByText('0 进行中 / 0 总计')).not.toBeInTheDocument();
   });
 

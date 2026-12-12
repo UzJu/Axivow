@@ -101,7 +101,6 @@ describe('ConversationView', () => {
     await expect.element(page.getByText('覆盖：')).toBeVisible();
     await expect.element(page.getByText('无权限')).toBeVisible();
     await expect.element(page.getByText('部分采集')).toBeVisible();
-    await expect.element(page.getByText('结果可能不完整')).toBeVisible();
     await expect
       .element(page.getByText('部分正文已按权限隐藏'))
       .toBeVisible();
@@ -110,7 +109,7 @@ describe('ConversationView', () => {
       .toBeVisible();
     await expect.element(page.getByText('脱敏后的用户消息')).toBeVisible();
     await expect.element(page.getByText('已脱敏').first()).toBeVisible();
-    await expect.element(page.getByText('未采集').first()).toBeVisible();
+    await expect.element(page.getByText('—').first()).toBeVisible();
     await expect.element(page.getByText('被截断的用户消息')).toBeVisible();
     await expect.element(page.getByText('已截断').first()).toBeVisible();
     await expect.element(page.getByText(/## 助手标题/)).toBeVisible();

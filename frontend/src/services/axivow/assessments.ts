@@ -52,6 +52,35 @@ export async function getRunFindings(asset: string, run: string) {
   } while (cursor);
   return findings;
 }
+/**
+ * 单页读取一次检测任务的 findings（游标分页）。后端不返回 total，调用方按
+ * next_cursor 前后翻页，不要把已加载页当成完整集合。severity/state 由服务端
+ * 过滤，其余文本搜索仍只能作用于已加载页。
+ */
+export async function getRunFindingsPage(
+  asset: string,
+  run: string,
+  options: {
+    cursor?: string | null;
+    limit?: number;
+    severity?: string;
+    state?: string;
+  } = {},
+) {
+  const params = new URLSearchParams({
+    asset_id: asset,
+    assessment_run_id: run,
+    limit: String(options.limit ?? 10),
+  });
+  if (options.cursor) params.set('cursor', options.cursor);
+  if (options.severity) params.set('severity', options.severity);
+  if (options.state) params.set('state', options.state);
+  const page = await request<{
+    items?: Finding[];
+    next_cursor?: string | null;
+  }>(`/api/v1/findings?${params}`);
+  return { items: page.items ?? [], next_cursor: page.next_cursor ?? null };
+}
 export async function createAssessment(body: {
   asset_version_id: string;
   static: boolean;
@@ -257,6 +286,7 @@ export type SandboxEvidencePayload = {
   resources?: { cpu_milli?: number; memory_mb?: number; pids?: number; disk_mb?: number };
   transcript_hash?: string;
   truncated?: boolean;
+  destroyed?: boolean;
 };
 
 /** GET /api/v1/skill-assessments/{id}/sandbox 的响应结构。 */
@@ -275,6 +305,9 @@ export type SandboxEvidence = {
   model_profile: string;
   model: string;
   termination_reason: string;
+  exit_code?: number;
+  log_summary?: string;
+  available_attempts?: number[];
   duration_ms: number;
   coverage?: SandboxCoverage;
   evidence?: SandboxEvidencePayload;
@@ -354,7 +387,7 @@ export type AssessmentVersion = import('@/services/ant-design-pro/api').AssetVer
 export type AssessmentAsset = Omit<import('@/services/ant-design-pro/api').AssetDetail,'versions'> & {versions:AssessmentVersion[]};
 export const getSkillTask=(id:string)=>request<SkillTask>(`/api/v1/skill-assessments/${encodeURIComponent(id)}`);
 export const listSkillTasks=(params:Record<string,string|number>)=>request<{items:SkillTask[];total:number}>('/api/v1/skill-assessments',{params});
-export const getTaskDispositions=(id:string)=>request<{items:Disposition[]}>(`/api/v1/skill-assessments/${encodeURIComponent(id)}/dispositions`);
+export const getTaskDispositions=(id:string,params:{limit?:number;offset?:number}={})=>request<{items:Disposition[];total:number}>(`/api/v1/skill-assessments/${encodeURIComponent(id)}/dispositions`,{params:{limit:params.limit??20,offset:params.offset}});
 export const getAssignees=()=>request<{items:Assignee[]}>('/api/v1/assessment-assignees');
 export async function triageFinding(id:string,body:{state:string;comment:string;assignee_id?:string}){
  return request<Finding>(`/api/v1/findings/${encodeURIComponent(id)}`,{method:'PATCH',headers:await mutationHeaders(),data:body});

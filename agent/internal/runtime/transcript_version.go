@@ -6,18 +6,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"time"
-)
 
-var productVersionPattern = regexp.MustCompile(`^[0-9]+(\.[0-9]+){1,3}([-+][0-9A-Za-z.+-]+)?$`)
+	"github.com/UzJu/Axivow/agent/internal/versiontext"
+)
 
 // VersionText accepts only bounded version identifiers before they enter the spool.
 func VersionText(value string) string {
-	if len(value) > 80 || !productVersionPattern.MatchString(value) {
-		return ""
-	}
-	return value
+	return versiontext.VersionText(value)
 }
 
 // CodexStartupVersion requires session metadata written near a native startup.

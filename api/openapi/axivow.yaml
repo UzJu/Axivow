@@ -294,6 +294,14 @@ paths:
       summary: List built-in and custom roles with permissions
       tags: [roles]
       x-permission: users:read
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: page_size
+          in: query
+          description: 每页条数，默认 20，超过 200 按 200 处理。
+          schema: { type: integer, minimum: 1, maximum: 200, default: 20 }
       responses:
         '200':
           description: Organization roles and the permission catalog
@@ -527,6 +535,22 @@ paths:
             Include each endpoint's reported capability matrix. The matrix is
             large (hundreds of entries per endpoint), so list rows omit it by
             default; views that render capability state must opt in.
+        - name: include_inventory
+          in: query
+          schema: { type: boolean, default: false }
+          description: >-
+            Attach each row's inventory projection (assets, coverage, scopes)
+            so the console list renders its inventory columns from this
+            response. A failed inventory query is reported in
+            `inventory_error` without dropping the endpoint rows.
+        - name: include_risk
+          in: query
+          schema: { type: boolean, default: false }
+          description: >-
+            Attach the permission-filtered risk summaries of each row's
+            risk-bearing assets (Skill, MCP Server). Sources the caller may not
+            read stay in `unauthorized_sources`. Callers without `assets:read`
+            get `risk_denied` instead of an empty, misleading result.
       responses:
         '200':
           description: Page of endpoints with the unpaged match count
@@ -1291,10 +1315,18 @@ paths:
       operationId: getInstallSettings
       summary: Get the organization's reusable install key
       description: >-
-        返回组织安装密钥（完整值）、前缀和元数据。安装密钥不限设备台数，内嵌在
+        返回安装密钥（完整值）、前缀和元数据。安装密钥不限设备台数，内嵌在
         控制台生成的部署命令中；有 endpoints:enroll 权限的管理员可读取。
+        传入 department_id 时返回该部门专属密钥，安装的设备自动归入该部门；
+        省略时为组织级密钥。
       tags: [endpoints]
       x-permission: endpoints:enroll
+      parameters:
+        - name: department_id
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+          description: 按部门获取/创建安装密钥；省略时为组织级密钥。
       responses:
         '200':
           description: Install key and metadata
@@ -1315,11 +1347,19 @@ paths:
     post:
       operationId: rotateInstallKey
       summary: Rotate the reusable install key
-      description: 生成新安装密钥并立即吊销旧密钥；已注册设备的设备令牌不受影响。
+      description: 生成新安装密钥并立即吊销同范围的旧密钥；已注册设备的设备令牌不受影响。传入 department_id 时只轮换该部门的密钥。
       tags: [endpoints]
       x-permission: install_keys:write
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                department_id: { type: string, format: uuid, nullable: true }
       responses:
         '200':
           description: New install key and metadata
@@ -1340,11 +1380,19 @@ paths:
     post:
       operationId: revokeInstallKey
       summary: Revoke the reusable install key
-      description: 停用当前安装密钥；之后的新注册和重装会失败，直到管理员轮换出新密钥。
+      description: 停用当前范围的安装密钥；之后的新注册和重装会失败，直到管理员轮换出新密钥。传入 department_id 时只吊销该部门的密钥。
       tags: [endpoints]
       x-permission: install_keys:write
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                department_id: { type: string, format: uuid, nullable: true }
       responses:
         '204':
           description: Install key revoked
@@ -2196,7 +2244,7 @@ paths:
         - name: query
           in: query
           schema: { type: string }
-          description: Match host, address, model sample or product.
+          description: 不区分大小写的包含匹配，覆盖主机、上报地址、任意模型身份名与产品。
         - name: page
           in: query
           schema: { type: integer, minimum: 1, default: 1 }
@@ -2401,6 +2449,7 @@ paths:
                       properties:
                         endpoint_id: { type: string }
                         hostname: { type: string }
+                        endpoint_owner: { $ref: '#/components/schemas/EndpointOwner' }
                         endpoint_status: { type: string }
                         agent_product: { type: string }
                         source_scope: { type: string }
@@ -2545,7 +2594,75 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /mcp-tools/definitions:
+    get:
+      operationId: listRuntimeToolDefinitions
+      summary: Runtime MCP tool definition snapshot with hash approval state
+      description: >-
+        Refreshes the derived per-tool definition snapshot, then returns one row
+        per (server, tool, scope) with its current and approved hashes. Hashes
+        prove change only; they never prove a tool is malicious.
+      tags: [assets]
+      x-permission: assets:read
+      parameters:
+        - { name: server, in: query, schema: { type: string } }
+        - { name: tool, in: query, schema: { type: string } }
+        - { name: scope, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [approved, unapproved, drift, unknown] } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        '200':
+          description: Page of runtime tool definitions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, limit, offset]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [asset_id, server, tool, scope, content_hash]
+                      properties:
+                        asset_id: { type: string }
+                        server: { type: string }
+                        tool: { type: string }
+                        scope: { type: string }
+                        content_hash: { type: string }
+                        source_hash: { type: string }
+                        description_hash: { type: string }
+                        schema_hash: { type: string }
+                        first_seen_at: { type: string, format: date-time }
+                        last_seen_at: { type: string, format: date-time }
+                        approved_hash: { type: string }
+                        approved_hash_kind: { type: string }
+                        drift_status: { type: string }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /assessments:
+    get:
+      operationId: listAssessments
+      summary: List assessment runs, newest first
+      tags: [assessments]
+      x-permission: findings:read
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Page of assessment runs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssessmentRunList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
     post:
       operationId: createAssessment
       summary: Create an idempotent assessment run for a Skill version
@@ -2731,11 +2848,21 @@ paths:
       description: |
         Server-side aggregation so the console does not group a truncated
         session page on the client. Counts cover all sessions in scope while
-        each instance returns at most `limit` recent sessions.
+        each instance returns at most `limit` recent sessions. Pass
+        `endpoint_limit`/`endpoint_offset` to page the terminal rows; the
+        organization-level counts still cover every terminal and
+        `total_endpoints` reports the full row count.
       parameters:
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - name: endpoint_limit
+          in: query
+          description: 只返回前 N 个终端；省略时返回全部终端。
+          schema: { type: integer, minimum: 1, maximum: 200 }
+        - name: endpoint_offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
       responses:
         '200':
           description: Session tree
@@ -2979,6 +3106,73 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /runtime/behavior-baselines:
+    get:
+      operationId: listRuntimeBehaviorBaselines
+      summary: List cross-session behavior baselines and their signal view
+      description: |
+        Returns bounded aggregates (counts, quantiles, bounded tool/host labels)
+        for fast and slow windows. A baseline is a signal only: it never creates
+        a finding or an alert by itself, and a cold start is reported as
+        `trained=false`, never as clean.
+      tags: [runtime]
+      x-permission: runtime:judgment_read
+      parameters:
+        - name: endpoint_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: agent_product
+          in: query
+          schema: { type: string, maxLength: 128 }
+        - name: role
+          in: query
+          schema: { type: string, maxLength: 64 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+      responses:
+        '200':
+          description: Behavior baselines
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [endpoint_id, agent_product, role, trained, sample_sessions, fast, slow, signal]
+                      properties:
+                        endpoint_id: { type: string, format: uuid }
+                        agent_product: { type: string }
+                        role: { type: string }
+                        trained: { type: boolean }
+                        sample_sessions: { type: integer }
+                        window_start: { type: string, format: date-time }
+                        window_end: { type: string, format: date-time }
+                        updated_at: { type: string, format: date-time }
+                        fast: { $ref: '#/components/schemas/RuntimeBehaviorWindow' }
+                        slow: { $ref: '#/components/schemas/RuntimeBehaviorWindow' }
+                        signal:
+                          type: object
+                          required: [level, trained, reasons, co_signals]
+                          properties:
+                            level: { type: string }
+                            trained: { type: boolean }
+                            reasons:
+                              type: array
+                              items: { type: string }
+                            co_signals:
+                              type: array
+                              items: { type: string }
+                            deviations:
+                              type: array
+                              items: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /runtime/alerts:
     get:
       operationId: listRuntimeAlerts
@@ -3014,6 +3208,32 @@ paths:
             names, reason and the scope's endpoint, session, runtime session
             and agent product. Combined with other filters using AND.
           schema: { type: string }
+        - name: agent_product
+          in: query
+          description: Exact match on the alert scope's agent_product.
+          schema: { type: string }
+        - name: agent_instance_id
+          in: query
+          description: Exact match on the alert scope's agent_instance_id.
+          schema: { type: string }
+        - name: quick
+          in: query
+          description: |
+            Comma-separated quick filters, combined with AND and deduplicated:
+            `open` (status=open), `malicious` (latest succeeded judgment says
+            malicious), `execution_pending` (execution control points that were
+            not blocked before execution). Unknown values return 400
+            `invalid_request`.
+          schema:
+            type: string
+        - name: from
+          in: query
+          description: Inclusive lower bound on last_seen (RFC3339).
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: Inclusive upper bound on last_seen (RFC3339); from later than to returns 400 `invalid_time`.
+          schema: { type: string, format: date-time }
         - $ref: '#/components/parameters/LimitParam'
         - name: offset
           in: query
@@ -3103,6 +3323,55 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '503':
           description: Skill linkage read model unavailable
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /runtime/alerts/{alertID}/detections:
+    parameters:
+      - name: alertID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: listAlertDetections
+      summary: Immutable detection instances for one alert
+      description: >-
+        Returns the detection history aggregated into the alert (newest first,
+        bounded to the most recent 100). Triage state is shared by the alert;
+        detection instances are append-only and never overwritten by later
+        judgments.
+      tags: [runtime]
+      x-permission: runtime:read
+      responses:
+        '200':
+          description: Detection history
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [detection_id, alert_id, created_at]
+                      properties:
+                        detection_id: { type: string }
+                        alert_id: { type: string }
+                        judgment_id: { type: string }
+                        detection_name: { type: string }
+                        category: { type: string }
+                        category_label: { type: string }
+                        severity: { type: string }
+                        shadow: { type: boolean }
+                        reason: { type: string }
+                        created_at: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503':
+          description: Detection history service unavailable
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -3203,6 +3472,31 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '503':
+          description: Judgment service not enabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /runtime/judgments/status:
+    get:
+      operationId: getRuntimeJudgmentStatus
+      summary: Summarize recent AI judgment activity
+      tags: [runtime]
+      x-permission: runtime:judgment_read
+      parameters:
+        - name: window_hours
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 168, default: 24 }
+      responses:
+        '200':
+          description: Judgment activity summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeJudgmentStatus' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '503':
           description: Judgment service not enabled
           content:
@@ -3936,6 +4230,263 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RuntimeJudgmentSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /runtime/protection-settings:
+    get:
+      operationId: getRuntimeProtectionSettings
+      summary: Get the runtime detection configuration and effective route
+      tags: [runtime]
+      x-permission: policies:read
+      responses:
+        '200':
+          description: Runtime protection settings with the derived async route and blocking state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeJudgmentSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      operationId: saveRuntimeProtectionSettings
+      summary: Save async, shadow and optional blocking switches
+      description: |
+        Writes `async_enabled`, `shadow_enabled`, the optional `blocking_enabled`
+        and the optimistic `settings_version`. `blocking_enabled` atomically
+        applies the synchronous blocking combination described in
+        RuntimeProtectionSettingsInput; omitting it preserves every legacy field
+        (synchronous settings, content policy, model profile, detection plan).
+        A stale version returns 409.
+      tags: [runtime]
+      x-permission: policies:draft
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RuntimeProtectionSettingsInput' }
+      responses:
+        '200':
+          description: Saved settings and derived route
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeJudgmentSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /runtime/detection-cases:
+    get:
+      operationId: listRuntimeDetectionCases
+      summary: List runtime detection cases with their current revision
+      tags: [runtime]
+      x-permission: runtime:judgment_read
+      parameters:
+        - { name: session_id, in: query, schema: { type: string } }
+        - { name: facts_status, in: query, schema: { type: string, enum: [observed, incomplete, conflict, expired] } }
+        - { name: review_status, in: query, schema: { type: string } }
+        - { name: publish_status, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        '200':
+          description: Case summaries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/RuntimeDetectionCaseSummary' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /runtime/detection-cases/{caseID}:
+    get:
+      operationId: getRuntimeDetectionCase
+      summary: Get a case, its revisions and review attempts
+      tags: [runtime]
+      x-permission: runtime:judgment_read
+      parameters:
+        - { name: caseID, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Case detail
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeDetectionCaseDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /runtime/detection-cases/{caseID}/dispositions:
+    post:
+      operationId: disposeRuntimeDetectionCase
+      summary: Confirm, dismiss or mark a case revision insufficient
+      description: |
+        The decision is bound to one case revision. Confirmation publishes only
+        the current revision when the organization route is active; a dismissal
+        withdraws an existing alert. Semantic conclusions require this human
+        confirmation before publication.
+      tags: [runtime]
+      x-permission: runtime:triage
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - { name: caseID, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RuntimeDetectionCaseDisposition' }
+      responses:
+        '200': { description: Disposition recorded }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /runtime/detection-health:
+    get:
+      operationId: getRuntimeDetectionHealth
+      summary: Get case pipeline backlog and outcome counts
+      tags: [runtime]
+      x-permission: runtime:judgment_read
+      responses:
+        '200':
+          description: Detection health counts
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeDetectionHealth' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /runtime/detection-rules:
+    get:
+      operationId: getRuntimeDetectionRules
+      summary: Get organization-level runtime detection rule switches
+      description: |
+        Returns the fixed rule catalog with the organization's enable switches
+        and the current rules version. The catalog itself (id, rule_version,
+        severity, semantic, auto_publish) is deployment-fixed; only `enabled`
+        is organization-owned.
+      tags: [runtime]
+      x-permission: runtime:judgment_read
+      responses:
+        '200':
+          description: Rule catalog with organization switches
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeDetectionRules' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      operationId: saveRuntimeDetectionRules
+      summary: Save rule switches with optimistic version
+      description: |
+        Merges the submitted rule switches into the organization overrides.
+        `version` must equal the last read version; a stale value returns 409
+        `version_conflict`. Unknown or duplicate rule ids return 400. Disabled
+        rules no longer produce new case claims, reviews or publications;
+        historical cases and reviews already queued are unaffected. Fingerprints,
+        rule versions and severity semantics never change.
+      tags: [runtime]
+      x-permission: policies:draft
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RuntimeDetectionRulesUpdate' }
+      responses:
+        '200':
+          description: Saved rule catalog
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeDetectionRules' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /runtime/enforcement-status:
+    get:
+      operationId: getRuntimeEnforcementStatus
+      summary: Get the blocking state and bounded endpoint enforcement status
+      description: |
+        `blocking_state` is the organization's derived synchronous blocking
+        state (off/observe/block). Each endpoint row comes from persisted data:
+        the latest `runtime_judgments` row for that endpoint and the endpoint
+        capability matrix. `last_effective_action` is the derived effective
+        action (allow/review/block) and does not prove the endpoint executed it;
+        `last_block_at` is the latest judgment derived as block. Fields that
+        cannot be determined return empty string or null and must be displayed
+        as unknown.
+      tags: [runtime]
+      x-permission: runtime:judgment_read
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 100 } }
+      responses:
+        '200':
+          description: Organization blocking state and endpoint rows
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeEnforcementStatus' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /runtime/detection-cases/dispositions/batch:
+    post:
+      operationId: batchDisposeRuntimeDetectionCases
+      summary: Confirm or dismiss up to 100 cases using their current revisions
+      description: |
+        The server resolves each case's current revision and reuses the single
+        case disposition path. A failure for one case does not stop the others;
+        each result reports a stable error_code (empty on success,
+        `case_not_found`, `revision_conflict` or `internal_error`). Audit
+        records are written per successful disposition.
+      tags: [runtime]
+      x-permission: runtime:triage
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RuntimeDetectionBatchDispositionRequest' }
+      responses:
+        '200':
+          description: Per-case disposition results
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeDetectionBatchDispositionResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /runtime/detection-quality:
+    get:
+      operationId: getRuntimeDetectionQuality
+      summary: Get bounded review and rule quality metrics plus coverage backlog
+      description: |
+        Aggregates review outcomes, per-rule case/publication/review counts in
+        the requested window and the current event consumption backlog. Only
+        counts are returned; no case content is exposed.
+      tags: [runtime]
+      x-permission: runtime:judgment_read
+      parameters:
+        - { name: days, in: query, schema: { type: integer, minimum: 1, maximum: 90, default: 7 } }
+      responses:
+        '200':
+          description: Detection quality metrics
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeDetectionQuality' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -4746,6 +5297,10 @@ paths:
       x-permission: audit:read
       parameters:
         - $ref: '#/components/parameters/LimitParam'
+        - name: cursor
+          in: query
+          schema: { type: string }
+          description: 上一页最后一条 checkpoint 的 seq；省略时从最新 seq 开始。
       responses:
         '200':
           description: Checkpoints ordered by seq descending
@@ -4758,6 +5313,7 @@ paths:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/AuditCheckpoint' }
+                  next_cursor: { type: [string, 'null'] }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
@@ -4896,6 +5452,9 @@ paths:
       summary: List legal holds
       tags: [audit]
       x-permission: audit:verify
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
       responses:
         '200':
           description: Legal holds, newest first
@@ -4908,6 +5467,13 @@ paths:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/AuditLegalHold' }
+                  next_cursor: { type: [string, 'null'] }
+                  total:
+                    type: integer
+                    description: 组织内法律保留总数，不随分页变化。
+                  active_total:
+                    type: integer
+                    description: 仍未释放的法律保留数，不随分页变化。
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
     post:
@@ -5288,10 +5854,11 @@ paths:
             critical/high/medium/low 表示存在该等级及以上的 finding。
             口径与任务的 risks 统计一致（包含 info 与 coverage.* 覆盖缺口条目）。
         - { in: query, name: days, schema: { type: integer, minimum: 0, maximum: 365 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
         - { in: query, name: offset, schema: { type: integer, minimum: 0 } }
       responses:
         '200':
-          description: 每页 20 条任务及总数
+          description: 每页 limit 条任务（默认 20）及总数
           content:
             application/json:
               schema:
@@ -5324,14 +5891,17 @@ paths:
       x-permission: findings:read
       parameters:
         - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 200, default: 20 } }
+        - { in: query, name: offset, schema: { type: integer, minimum: 0, default: 0 } }
       responses:
         '200':
-          description: 最近 200 条处置记录
+          description: 处置记录分页（按时间倒序）及总数
           content:
             application/json:
               schema:
                 type: object
                 properties:
+                  total: { type: integer }
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/FindingDisposition' }
@@ -5484,6 +6054,25 @@ paths:
         - sessionCookie: []
           csrfHeader: []
         - openapiBearer: []
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: page_size
+          in: query
+          description: 每页条数，超过 200 按 200 处理。
+          schema: { type: integer, minimum: 1, maximum: 200, default: 20 }
+        - name: q
+          in: query
+          description: 大小写不敏感的子串匹配，覆盖 key_id、app_id、key_name。
+          schema: { type: string }
+        - name: group
+          in: query
+          description: 精确匹配 key_group。
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: string, enum: [enabled, disabled, expired] }
       responses:
         '200':
           description: Key 列表
@@ -5496,6 +6085,9 @@ paths:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/GatewayKey' }
+                  total: { type: integer }
+                  page: { type: integer }
+                  page_size: { type: integer }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
     post:
@@ -6574,7 +7166,7 @@ paths:
         - { name: type, in: query, schema: { type: string, enum: [task, session, persistent] } }
         - { name: state, in: query, schema: { type: string } }
         - { name: worker_id, in: query, schema: { type: string } }
-        - { name: before, in: query, schema: { type: string, format: date-time } }
+        - { name: before, in: query, schema: { type: string, format: date-time }, description: 上一页返回的 next_cursor；只返回创建时间早于该值的记录。 }
         - { name: limit, in: query, schema: { type: integer, maximum: 200, default: 50 } }
       responses:
         '200':
@@ -6628,6 +7220,8 @@ paths:
                 properties:
                   runtimes: { type: array, items: { type: string, enum: [runc, kata] } }
                   default: { type: string, enum: [runc, kata] }
+                  manager_configured: { type: boolean }
+                  skill_runner_configured: { type: boolean }
   /api/v1/sandboxes/{id}:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -6700,25 +7294,40 @@ paths:
       summary: 执行记录
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
-        - { name: limit, in: query, schema: { type: integer, maximum: 200 } }
+        - { name: limit, in: query, description: '每页条数，默认 50，上限 200。', schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: cursor, in: query, description: '服务端返回的不透明游标（started_at,id）。', schema: { type: string } }
       responses:
         '200':
           description: 执行记录
           content:
             application/json:
-              schema: { type: array, items: { $ref: '#/components/schemas/SandboxExecution' } }
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/SandboxExecution' } }
+                  next_cursor: { type: [string, 'null'] }
+        '400': { $ref: '#/components/responses/BadRequest' }
   /api/v1/sandboxes/{id}/events:
     get:
       tags: [Sandbox]
       summary: 生命周期事件
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, description: '每页条数，默认 50，上限 200。', schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: cursor, in: query, description: '服务端返回的不透明游标（created_at,id）；按时间升序翻页。', schema: { type: string } }
       responses:
         '200':
           description: 生命周期事件
           content:
             application/json:
-              schema: { type: array, items: { $ref: '#/components/schemas/SandboxLifecycleEvent' } }
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/SandboxLifecycleEvent' } }
+                  next_cursor: { type: [string, 'null'] }
+        '400': { $ref: '#/components/responses/BadRequest' }
   /api/v1/sandboxes/{id}/logs:
     get:
       tags: [Sandbox]
@@ -6738,12 +7347,20 @@ paths:
       summary: 沙箱网络访问事件
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, description: '每页条数，默认 50，上限 200。', schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: cursor, in: query, description: '服务端返回的不透明游标（observed_at,id）。', schema: { type: string } }
       responses:
         '200':
           description: 网络事件
           content:
             application/json:
-              schema: { type: array, items: { $ref: '#/components/schemas/SandboxNetworkEvent' } }
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/SandboxNetworkEvent' } }
+                  next_cursor: { type: [string, 'null'] }
+        '400': { $ref: '#/components/responses/BadRequest' }
   /api/v1/sandboxes/{id}/files:
     get:
       tags: [Sandbox]
@@ -6751,12 +7368,19 @@ paths:
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: path, in: query, schema: { type: string, default: /workspace } }
+        - { name: offset, in: query, description: '目录快照内的偏移，负数按 0。', schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: limit, in: query, description: '每页条数，默认 50，上限 200。', schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
       responses:
         '200':
           description: 文件列表
           content:
             application/json:
-              schema: { type: array, items: { $ref: '#/components/schemas/SandboxFile' } }
+              schema:
+                type: object
+                required: [items, total]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/SandboxFile' } }
+                  total: { type: integer, description: 目录内全部条目数。 }
   /api/v1/sandboxes/{id}/files/content:
     get:
       tags: [Sandbox]
@@ -6795,7 +7419,7 @@ paths:
     get:
       tags: [Sandbox]
       summary: Sandbox Worker 节点
-      description: 需要 sandbox_workers:read；不返回证书指纹。
+      description: 需要 sandbox_workers:read。部署单机 Skill Runner 时返回其状态与容量。
       responses:
         '200':
           description: Worker 列表
@@ -7018,6 +7642,11 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: The resource changed since it was read
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
 
   schemas:
     SkillAssessmentTask:
@@ -7134,6 +7763,13 @@ components:
         model_profile: { type: string }
         model: { type: string }
         termination_reason: { type: string }
+        exit_code: { type: integer, description: Skill 评估进程退出码，-1 表示未获得退出码 }
+        log_summary: { type: string, description: Runner 生成的有界任务日志，不包含原始模型轨迹 }
+        available_attempts:
+          type: array
+          maxItems: 50
+          items: { type: integer }
+          description: 同一策略修订下可查看的最近执行尝试序号
         duration_ms: { type: integer }
         coverage: { type: object, additionalProperties: true, description: 采集覆盖与缺口 }
         evidence: { type: object, additionalProperties: true, description: 有界轨迹证据；URL 已脱敏 }
@@ -7299,6 +7935,17 @@ components:
           items: { $ref: '#/components/schemas/AgentReference' }
         next_cursor: { type: [string, 'null'] }
 
+    EndpointOwner:
+      type: [object, 'null']
+      description: >
+        Organization-recorded device owner (employee name and optional account).
+        Null means no owner has been registered for the endpoint; it is
+        organization metadata, never an Axivow login.
+      required: [name, account]
+      properties:
+        name: { type: string, maxLength: 64 }
+        account: { type: string, maxLength: 64 }
+
     EndpointReference:
       type: object
       required: [id, hostname, status]
@@ -7307,6 +7954,7 @@ components:
         hostname: { type: string }
         status: { type: string }
         installation_id: { type: string }
+        owner: { $ref: '#/components/schemas/EndpointOwner' }
 
     EndpointReferenceList:
       type: object
@@ -7547,12 +8195,14 @@ components:
 
     RoleList:
       type: object
-      required: [items]
+      required: [items, total, page, page_size]
       properties:
         items:
           type: array
           items: { $ref: '#/components/schemas/Role' }
-        next_cursor: { type: [string, 'null'] }
+        total: { type: integer }
+        page: { type: integer }
+        page_size: { type: integer }
         available_permissions:
           type: array
           description: Every registered permission code; grant is still limited to the caller's own permissions.
@@ -7741,11 +8391,58 @@ components:
       properties:
         items:
           type: array
-          items: { $ref: '#/components/schemas/Endpoint' }
+          items: { $ref: '#/components/schemas/EndpointListRow' }
         next_cursor: { type: [string, 'null'] }
         total:
           type: integer
           description: Endpoints matching the filters, ignoring pagination.
+        inventory_error:
+          type: string
+          description: >-
+            Inventory enrichment failed for this page. The endpoint rows are
+            still returned; the inventory columns must not be rendered as
+            "no assets".
+        risk_error:
+          type: string
+          description: >-
+            Risk enrichment failed for this page. The risk column must not be
+            rendered as "no risk".
+        risk_denied:
+          type: boolean
+          description: >-
+            The caller cannot read risk sources (`assets:read`). No risk rows
+            are returned; the column must render an unauthorized state rather
+            than "no risk".
+
+    EndpointListRow:
+      description: >-
+        Console endpoint row. Inventory and risk are opt-in enrichment of the
+        base Endpoint and are omitted unless requested.
+      allOf:
+        - $ref: '#/components/schemas/Endpoint'
+        - type: object
+          properties:
+            inventory:
+              type: object
+              description: >-
+                Present when include_inventory=true and the inventory query
+                succeeded for this endpoint.
+              properties:
+                assets:
+                  type: array
+                  items: { $ref: '#/components/schemas/EndpointAsset' }
+                coverage:
+                  type: array
+                  items: { $ref: '#/components/schemas/EndpointAsset' }
+                scopes:
+                  type: array
+                  items: { $ref: '#/components/schemas/DiscoveryScope' }
+            risk:
+              type: array
+              description: >-
+                Present when include_risk=true. Only Skill and MCP Server
+                assets carry risk sources.
+              items: { $ref: '#/components/schemas/AssetRiskSummary' }
 
     EndpointAsset:
       type: object
@@ -8109,6 +8806,12 @@ components:
           type: string
           description: 可展示的密钥前缀。
         name: { type: string }
+        department_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: 部门专属密钥的部门 ID；省略表示组织级密钥。
+        department_name: { type: string }
         created_at: { type: string, format: date-time }
         last_used_at: { type: string, format: date-time }
 
@@ -8585,6 +9288,7 @@ components:
         endpoint_hostname:
           type: string
           description: Joined endpoint hostname for investigator views; empty when the endpoint row no longer exists.
+        endpoint_owner: { $ref: '#/components/schemas/EndpointOwner' }
         agent_product:
           type: string
           description: AI product that produced this observation; empty for legacy agents that did not report one.
@@ -9029,10 +9733,10 @@ components:
         limit: { type: integer }
         scanned_models:
           type: integer
-          description: Model identities scanned to build the list.
+          description: 组织内参与聚合的模型身份总数；聚合与分页在 SQL 中完成，没有扫描上限。
         truncated:
           type: boolean
-          description: The identity scan hit its bound; the list is not complete.
+          description: 兼容字段；SQL 聚合后恒为 false，列表与 total 均为全量精确值。
 
     ModelAddressEntry:
       type: object
@@ -9434,6 +10138,15 @@ components:
         created_at: { type: string, format: date-time }
         completed_at: { type: string, format: date-time }
 
+    AssessmentRunList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AssessmentRun' }
+        next_cursor: { type: [string, 'null'] }
+
     Finding:
       type: object
       required: [id, assessment_run_id, asset_id, content_hash, category, severity, state, created_at]
@@ -9623,9 +10336,11 @@ components:
         title:
           type: string
           description: |
-            Query-time projection of the first prompt event (80 characters,
-            whitespace collapsed, already DLP-scrubbed). Never stored; it
-            disappears with the event retention window.
+            Stored AI-generated title when available; otherwise a query-time
+            projection of the first prompt event (80 characters, whitespace
+            collapsed, already DLP-scrubbed). AI titles are generated
+            asynchronously from that same scrubbed prompt. Prompt-less
+            sessions have no title.
         first_prompt_at: { type: string, format: date-time }
 
     SessionList:
@@ -9643,6 +10358,7 @@ components:
         - type: object
           properties:
             hostname: { type: string }
+            endpoint_owner: { $ref: '#/components/schemas/EndpointOwner' }
             risk_count: { type: integer, minimum: 0 }
             blocked_count: { type: integer, minimum: 0 }
             coverage_gap_count: { type: integer, minimum: 0 }
@@ -9800,6 +10516,12 @@ components:
         policy_version: { type: string }
         model_version: { type: string }
         scope: { $ref: '#/components/schemas/AlertScope' }
+        endpoint_owner:
+          allOf:
+            - $ref: '#/components/schemas/EndpointOwner'
+          description: >
+            Registered owner of scope.endpoint_id, decorated server-side from
+            the endpoint inventory. Null means unknown or unregistered.
         asset_id:
           type: string
           description: Linked asset, when the triggering event resolved to exactly one asset. Empty means unresolved, never "no asset involved".
@@ -9995,6 +10717,36 @@ components:
         first_seen: { type: string, format: date-time }
         last_seen: { type: string, format: date-time }
 
+    RuntimeBehaviorWindow:
+      type: object
+      required: [start, end, sample_sessions, tools, hosts, path_categories, stats]
+      properties:
+        start: { type: string, format: date-time }
+        end: { type: string, format: date-time }
+        sample_sessions: { type: integer }
+        truncated_sessions: { type: integer }
+        tools:
+          type: array
+          items: { type: string }
+        hosts:
+          type: array
+          items: { type: string }
+        path_categories:
+          type: object
+          additionalProperties: { type: integer }
+        stats:
+          type: object
+          additionalProperties:
+            type: object
+            required: [count, median, mad, p50, p90, p99, max]
+            properties:
+              count: { type: integer }
+              median: { type: number }
+              mad: { type: number }
+              p50: { type: number }
+              p90: { type: number }
+              p99: { type: number }
+              max: { type: number }
     DetectionMetadata:
       type: object
       description: |
@@ -10170,6 +10922,19 @@ components:
         items:
           type: array
           items: { $ref: '#/components/schemas/RuntimeJudgment' }
+
+    RuntimeJudgmentStatus:
+      type: object
+      required: [window_hours, total, succeeded, failed, undetermined, budget_paused, skipped_other]
+      properties:
+        window_hours: { type: integer }
+        total: { type: integer }
+        succeeded: { type: integer }
+        failed: { type: integer }
+        undetermined: { type: integer }
+        budget_paused: { type: integer }
+        skipped_other: { type: integer }
+        latest_at: { type: string, format: date-time, nullable: true }
 
     SessionJudgmentList:
       type: object
@@ -10389,6 +11154,7 @@ components:
         session_id: { type: string, description: Backend-internal agent_sessions.id }
         endpoint_id: { type: string }
         endpoint_hostname: { type: string }
+        endpoint_owner: { $ref: '#/components/schemas/EndpointOwner' }
         agent_product: { type: string }
         native_session_id: { type: string }
         session_status: { type: string }
@@ -10429,6 +11195,7 @@ components:
         agent_product: { type: string }
         endpoint_id: { type: string }
         endpoint_hostname: { type: string }
+        endpoint_owner: { $ref: '#/components/schemas/EndpointOwner' }
         session_id: { type: string, description: Backend-internal agent_sessions.id }
         native_session_id: { type: string }
         invocation_count: { type: integer, minimum: 0 }
@@ -10451,6 +11218,7 @@ components:
         last_invoked_at: { type: string, format: date-time }
         endpoint_id: { type: string }
         endpoint_hostname: { type: string }
+        endpoint_owner: { $ref: '#/components/schemas/EndpointOwner' }
         reason: { type: string }
 
     AlertRelatedSkills:
@@ -10487,6 +11255,17 @@ components:
         updated_at: { type: string, format: date-time }
         tool_inventory: { type: string, enum: [observed, not_observed] }
         tool_count: { type: integer }
+        tools:
+          type: array
+          description: Tool catalogue used in the individual server risk assessment.
+          items:
+            type: object
+            required: [asset_id, name, scope, endpoint_count]
+            properties:
+              asset_id: { type: string }
+              name: { type: string }
+              scope: { type: string }
+              endpoint_count: { type: integer }
         risk_level: { type: string, enum: [high, medium, low, info, none] }
         finding_count: { type: integer }
         findings:
@@ -10828,7 +11607,11 @@ components:
       properties:
         endpoint_id: { type: string }
         hostname: { type: string }
+        endpoint_owner: { $ref: '#/components/schemas/EndpointOwner' }
         status: { type: string }
+        os: { type: string }
+        agent_version: { type: string }
+        last_seen_at: { type: [string, 'null'], format: date-time }
         users:
           type: array
           items: { $ref: '#/components/schemas/SessionTreeUser' }
@@ -10845,10 +11628,12 @@ components:
         endpoints:
           type: array
           items: { $ref: '#/components/schemas/SessionTreeEndpoint' }
+        total_endpoints: { type: integer, description: 组织内终端总数，不受 endpoint_limit 影响。 }
         total_sessions: { type: integer }
         active_sessions: { type: integer }
         risk_count: { type: integer }
         blocked_count: { type: integer }
+        coverage_gap_count: { type: integer, description: 组织内终端覆盖缺口之和，不受 endpoint_limit 影响。 }
         generated_at: { type: string, format: date-time }
 
     # ----------------------------------------------------------------- policies
@@ -11105,7 +11890,13 @@ components:
         metadata_critic: { type: boolean }
         behavior_baseline: { type: boolean }
         max_model_calls_per_turn: { type: integer, minimum: 1 }
-        max_tokens_per_session: { type: integer, minimum: 1 }
+        max_tokens_per_session:
+          type: integer
+          minimum: 1
+          description: |
+            Rolling one-hour token budget for one session. Above it, passes
+            degrade to fast incremental analysis; session_end is exempt; the
+            window resets automatically.
         sampling_percent: { type: integer, minimum: 0, maximum: 100 }
 
     RuntimeJudgmentSettings:
@@ -11132,6 +11923,22 @@ components:
         risk_block_threshold: { type: number, minimum: 0, maximum: 100 }
         canary_percent: { type: integer, minimum: 0, maximum: 100 }
         shadow: { type: boolean }
+        shadow_enabled:
+          type: boolean
+          description: |
+            Customer-facing shadow switch for the asynchronous pipeline: async
+            AI judgments and alerts, and runtime case publication. A shadow pass
+            is recorded and shown as informational instead of publishing a
+            normal alert. It is meaningful only while async_enabled is true;
+            disabling async keeps this preference. New organizations default to
+            true. Synchronous blocking is governed by the separate blocking
+            switch and the detection plan mode, never by this field.
+        settings_version:
+          type: integer
+          format: int64
+          description: Optimistic concurrency token for the simplified protection settings.
+        route:
+          $ref: '#/components/schemas/RuntimeProtectionRoute'
         profile_id:
           type: string
           description: Model profile used for runtime judgment. Empty selects the platform default profile.
@@ -11146,7 +11953,30 @@ components:
           enum: [metadata_only, redacted_excerpt]
           description: metadata_only sends structural fields only; redacted_excerpt sends DLP-scrubbed excerpts.
         max_events: { type: integer, minimum: 1, maximum: 200 }
-        max_input_tokens: { type: integer, minimum: 1000, maximum: 32000 }
+        max_input_tokens:
+          type: integer
+          minimum: 0
+          maximum: 1048576
+          description: |
+            Input token budget for the context packet. 0 (default) selects the
+            automatic budget; an explicit value caps the packet.
+        context_profile:
+          type: string
+          enum: [minimal, balanced, extended]
+          description: Context assembly profile for judgment.
+        content_sources:
+          type: object
+          description: |
+            Per-source visibility for judgment context. bounded sends
+            DLP-scrubbed excerpts; keys_only and digest send structure only;
+            off sends nothing; claims_only sends extracted claims only.
+          properties:
+            user_prompt: { type: string, enum: [off, keys_only, digest, bounded, claims_only] }
+            tool_input: { type: string, enum: [off, keys_only, digest, bounded, claims_only] }
+            tool_result: { type: string, enum: [off, keys_only, digest, bounded, claims_only] }
+            memory_excerpt: { type: string, enum: [off, keys_only, digest, bounded, claims_only] }
+            memory_summary: { type: string, enum: [off, keys_only, digest, bounded, claims_only] }
+            rule_observation: { type: string, enum: [off, keys_only, digest, bounded, claims_only] }
         detection_plan:
           $ref: '#/components/schemas/RuntimeDetectionPlan'
         detection_product_plans:
@@ -11180,6 +12010,280 @@ components:
                 idle_timeout_seconds: { type: integer, minimum: 60, maximum: 86400, description: Sessions idle longer than this receive a final summary target. }
         updated_at: { type: string, format: date-time }
 
+    RuntimeProtectionRoute:
+      type: object
+      required: [async_enabled, shadow_enabled, mode, blocking_state, blocking_reasons, settings_version, model_authorized, reasons]
+      properties:
+        async_enabled: { type: boolean }
+        shadow_enabled: { type: boolean }
+        mode: { type: string, enum: [disabled, shadow, active] }
+        blocking_state:
+          type: string
+          enum: [off, observe, block]
+          description: Derived from synchronous judgment settings; block requires sync enabled, sync shadow off, semantic detection on and the primary detection plan.
+        blocking_reasons:
+          type: array
+          description: Stable reason codes while blocking is off or observe (blocking_disabled, semantic_detection_disabled, sync_shadow_mode, detection_plan_shadow).
+          items: { type: string }
+        settings_version: { type: integer, format: int64 }
+        model_authorized: { type: boolean }
+        reasons:
+          type: array
+          items: { type: string }
+
+    RuntimeProtectionSettingsInput:
+      type: object
+      required: [async_enabled, shadow_enabled]
+      properties:
+        async_enabled: { type: boolean }
+        shadow_enabled: { type: boolean }
+        blocking_enabled:
+          type: boolean
+          description: |
+            Optional. true enables synchronous blocking (enabled=true, shadow=false,
+            detection_plan.mode=primary, semantic_detection_enabled=true); false
+            disables synchronous judgment (enabled=false, shadow=true) and keeps the
+            detection plan mode. Omit to leave every legacy field untouched.
+        settings_version:
+          type: integer
+          format: int64
+          description: Omit or send the last read version; a stale value returns 409.
+
+    RuntimeDetectionCaseSummary:
+      type: object
+      required: [id, rule_id, family, anchor_kind, anchor_id, status, current_revision]
+      properties:
+        id: { type: string }
+        rule_id: { type: string }
+        family: { type: string }
+        family_label: { type: string }
+        anchor_kind: { type: string }
+        anchor_id: { type: string }
+        session_id: { type: string }
+        endpoint_id: { type: string }
+        status: { type: string }
+        current_revision: { type: integer }
+        verdict: { type: string }
+        severity: { type: string }
+        summary: { type: string }
+        facts_status: { type: string, enum: [observed, incomplete, conflict, expired] }
+        review_status:
+          type: string
+          enum: [not_needed, queued, running, budget_deferred, human_review, completed, failed, superseded]
+        publish_status:
+          type: string
+          enum: [unpublished, shadowed, published, updated, withdrawn]
+        evidence_count: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    RuntimeDetectionCaseDetail:
+      allOf:
+        - $ref: '#/components/schemas/RuntimeDetectionCaseSummary'
+        - type: object
+          properties:
+            revisions:
+              type: array
+              items:
+                type: object
+                properties:
+                  revision: { type: integer }
+                  fingerprint: { type: string }
+                  verdict: { type: string }
+                  severity: { type: string }
+                  confidence: { type: number }
+                  summary: { type: string }
+                  facts_status: { type: string }
+                  review_status: { type: string }
+                  publish_status: { type: string }
+                  evidence:
+                    type: array
+                    items: { type: object }
+                  missing:
+                    type: array
+                    items: { type: string }
+                  reasons:
+                    type: array
+                    items: { type: string }
+                  detector_version: { type: string }
+                  created_at: { type: string, format: date-time }
+            reviews:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: { type: string }
+                  revision: { type: integer }
+                  rule_id: { type: string }
+                  status: { type: string }
+                  profile_id: { type: string }
+                  input_tokens: { type: integer }
+                  output_tokens: { type: integer }
+                  error_code: { type: string }
+                  evidence_ids:
+                    type: array
+                    items: { type: string }
+                  created_at: { type: string, format: date-time }
+
+    RuntimeDetectionCaseDisposition:
+      type: object
+      required: [revision, action, reason]
+      properties:
+        revision: { type: integer, minimum: 1 }
+        action: { type: string, enum: [confirm, dismiss, insufficient] }
+        reason: { type: string, maxLength: 500 }
+
+    RuntimeDetectionHealth:
+      type: object
+      properties:
+        pending: { type: integer, format: int64 }
+        claimed: { type: integer, format: int64 }
+        done: { type: integer, format: int64 }
+        failed: { type: integer, format: int64 }
+        gap_items: { type: integer, format: int64 }
+        oldest_pending_seconds: { type: integer, format: int64 }
+        review_queued: { type: integer, format: int64 }
+        review_human: { type: integer, format: int64 }
+        review_failed: { type: integer, format: int64 }
+        cases_open: { type: integer, format: int64 }
+        published: { type: integer, format: int64 }
+        shadowed: { type: integer, format: int64 }
+
+    RuntimeDetectionRule:
+      type: object
+      required: [id, family, label, rule_version, severity, semantic, auto_publish, enabled]
+      properties:
+        id: { type: string }
+        family: { type: string }
+        label: { type: string }
+        rule_version: { type: string }
+        severity: { type: string }
+        semantic: { type: boolean }
+        auto_publish: { type: boolean }
+        enabled: { type: boolean }
+
+    RuntimeDetectionRules:
+      type: object
+      required: [version, rules]
+      properties:
+        version: { type: integer, format: int64 }
+        rules:
+          type: array
+          items: { $ref: '#/components/schemas/RuntimeDetectionRule' }
+
+    RuntimeDetectionRulesUpdate:
+      type: object
+      required: [version, rules]
+      properties:
+        version:
+          type: integer
+          format: int64
+          description: The rules version last read; a stale value returns 409 version_conflict.
+        rules:
+          type: array
+          items:
+            type: object
+            required: [id, enabled]
+            properties:
+              id: { type: string }
+              enabled: { type: boolean }
+
+    RuntimeEnforcementEndpoint:
+      type: object
+      required: [endpoint_id, hostname, agent_product, status, sync_capable, last_judgment_at, last_effective_action, last_block_at, policy_version]
+      properties:
+        endpoint_id: { type: string }
+        hostname: { type: string }
+        agent_product:
+          type: string
+          description: Empty when it cannot be determined; the console shows unknown.
+        status: { type: string }
+        sync_capable:
+          type: boolean
+          description: True when the endpoint capability matrix declares supported hook:sync* capabilities or an explicit block action.
+        last_judgment_at:
+          type: string
+          format: date-time
+          nullable: true
+        last_effective_action:
+          type: string
+          description: Derived effective action (allow/review/block) or empty when no judgment exists. Not proof of execution.
+        last_block_at:
+          type: string
+          format: date-time
+          nullable: true
+        policy_version: { type: string }
+
+    RuntimeEnforcementStatus:
+      type: object
+      required: [blocking_state, endpoints]
+      properties:
+        blocking_state: { type: string, enum: [off, observe, block] }
+        endpoints:
+          type: array
+          items: { $ref: '#/components/schemas/RuntimeEnforcementEndpoint' }
+
+    RuntimeDetectionBatchDispositionRequest:
+      type: object
+      required: [case_ids, action, reason]
+      properties:
+        case_ids:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { type: string }
+        action: { type: string, enum: [confirm, dismiss] }
+        reason: { type: string, maxLength: 500 }
+
+    RuntimeDetectionBatchDispositionResult:
+      type: object
+      required: [case_id, ok, error_code]
+      properties:
+        case_id: { type: string }
+        ok: { type: boolean }
+        error_code:
+          type: string
+          enum: ['', case_not_found, revision_conflict, internal_error]
+
+    RuntimeDetectionBatchDispositionResponse:
+      type: object
+      required: [results]
+      properties:
+        results:
+          type: array
+          items: { $ref: '#/components/schemas/RuntimeDetectionBatchDispositionResult' }
+
+    RuntimeDetectionQuality:
+      type: object
+      required: [window_days, reviews, rules, coverage]
+      properties:
+        window_days: { type: integer }
+        reviews:
+          type: object
+          properties:
+            total: { type: integer, format: int64 }
+            completed: { type: integer, format: int64 }
+            human_review: { type: integer, format: int64 }
+            failed: { type: integer, format: int64 }
+            truncated: { type: integer, format: int64 }
+        rules:
+          type: array
+          items:
+            type: object
+            properties:
+              rule_id: { type: string }
+              cases: { type: integer, format: int64 }
+              published: { type: integer, format: int64 }
+              shadowed: { type: integer, format: int64 }
+              human_review: { type: integer, format: int64 }
+              failed_reviews: { type: integer, format: int64 }
+        coverage:
+          type: object
+          properties:
+            items_pending: { type: integer, format: int64 }
+            items_failed: { type: integer, format: int64 }
+            oldest_pending_seconds: { type: integer, format: int64 }
+
     SensitivePatternTestRequest:
       type: object
       required: [pattern]
@@ -11203,6 +12307,7 @@ components:
         event_id: { type: string }
         endpoint_id: { type: string }
         hostname: { type: string }
+        endpoint_owner: { $ref: '#/components/schemas/EndpointOwner' }
         agent_product: { type: string }
         user_id:
           type: string
@@ -11288,10 +12393,11 @@ components:
 
     SensitiveEndpointGroup:
       type: object
-      required: [endpoint_id, hostname, agent_products, event_count, categories, first_seen, last_seen]
+      required: [endpoint_id, hostname, endpoint_owner, agent_products, event_count, categories, first_seen, last_seen]
       properties:
         endpoint_id: { type: string }
         hostname: { type: string }
+        endpoint_owner: { $ref: '#/components/schemas/EndpointOwner' }
         agent_products:
           type: array
           items: { type: string }
@@ -12277,6 +13383,7 @@ components:
       type: object
       properties:
         id: { type: string }
+        kind: { type: string, enum: [skill_runner] }
         node_name: { type: string }
         address: { type: string }
         state: { type: string }

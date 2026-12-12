@@ -269,11 +269,14 @@ describe('useSessionPage', () => {
     await vi.waitFor(() => expect(result.current.fetching).toBe(true));
     expect(result.current.loading).toBe(false);
     expect(result.current.data?.page).toBe(1);
+    // 上一页数据此时是占位数据；调用方据此区分服务端夹页与请求进行中。
+    expect(result.current.isPlaceholder).toBe(true);
 
     await act(() => {
       resolveNext?.(sessionPage({ page: 2 }));
     });
     await vi.waitFor(() => expect(result.current.data?.page).toBe(2));
+    expect(result.current.isPlaceholder).toBe(false);
   });
 
   it('turns page_out_of_range into readable Chinese', async () => {

@@ -34,6 +34,7 @@ import { createStyles } from 'antd-style';
 import dayjs from 'dayjs';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PagedFooter } from '@/components/PagedFooter';
 import {
   EmptyState,
   SectionCard,
@@ -41,6 +42,7 @@ import {
   StatStrip,
   StatusTag,
 } from '@/components/SecurityPage';
+import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
 import type {
   ActionOverview,
   ControlActionIntent,
@@ -215,11 +217,6 @@ export default function ActionsPage() {
   const canCancel = permissions.includes('actions:cancel');
   const canRecover = permissions.includes('actions:recover');
 
-  const [rows, setRows] = useState<ControlActionIntent[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [listError, setListError] = useState('');
   const [statuses, setStatuses] = useState<string[]>(() =>
     searchParams.getAll('status'),
   );
@@ -229,7 +226,6 @@ export default function ActionsPage() {
   const [targetType, setTargetType] = useState<string | undefined>(
     () => searchParams.get('target_type') ?? undefined,
   );
-  const [updatedAt, setUpdatedAt] = useState<dayjs.Dayjs | null>(null);
 
   const [overview, setOverview] = useState<ActionOverview | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(true);
@@ -245,47 +241,35 @@ export default function ActionsPage() {
   const [modalError, setModalError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const listSeq = useRef(0);
   const detailSeq = useRef(0);
 
-  const loadList = useCallback(
-    async (append = false) => {
-      const seq = ++listSeq.current;
-      if (append) setLoadingMore(true);
-      else setLoading(true);
-      try {
-        const data = await listControlActions({
-          status: statuses.length ? statuses : undefined,
-          type: actionType,
-          target_type: targetType,
-          cursor: append ? (nextCursor ?? undefined) : undefined,
-          limit: PAGE_SIZE,
-        });
-        if (seq !== listSeq.current) return;
-        setRows((prev) => (append ? [...prev, ...data.items] : data.items));
-        setNextCursor(data.next_cursor ?? null);
-        setListError('');
-        setUpdatedAt(dayjs());
-      } catch (error) {
-        if (seq !== listSeq.current) return;
-        setListError(
-          apiErrorMessage(
-            error,
-            intl.formatMessage({
-              id: 'pages.actions.listLoadFailedRetry',
-              defaultMessage: '响应动作加载失败，请稍后重试',
-            }),
-          ),
-        );
-      } finally {
-        if (seq === listSeq.current) {
-          setLoading(false);
-          setLoadingMore(false);
-        }
-      }
-    },
-    [statuses, actionType, targetType, nextCursor, intl],
+  // 筛选条件进入 hook key：条件变化时清空已加载页并回到第一页。
+  const filterKey = useMemo(
+    () =>
+      JSON.stringify({
+        statuses,
+        type: actionType ?? '',
+        targetType: targetType ?? '',
+      }),
+    [statuses, actionType, targetType],
   );
+
+  const paged = usePagedList<ControlActionIntent>({
+    key: filterKey,
+    fetcher: async (cursor) => {
+      const data = await listControlActions({
+        status: statuses.length ? statuses : undefined,
+        type: actionType,
+        target_type: targetType,
+        cursor: cursor ?? undefined,
+        limit: PAGE_SIZE,
+      });
+      return {
+        items: data.items ?? [],
+        next_cursor: data.next_cursor ?? null,
+      };
+    },
+  });
 
   const loadOverview = useCallback(async () => {
     setOverviewLoading(true);
@@ -335,17 +319,6 @@ export default function ActionsPage() {
     [intl],
   );
 
-  const statusKey = statuses.join(',');
-
-  // 筛选变化时清空旧结果再从第一页加载。刷新失败则保留上一次行。
-  useEffect(() => {
-    setRows([]);
-    setNextCursor(null);
-    setUpdatedAt(null);
-    void loadList(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusKey, actionType, targetType]);
-
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
@@ -364,7 +337,7 @@ export default function ActionsPage() {
   };
 
   const refreshAll = () => {
-    void loadList(false);
+    paged.reload();
     void loadOverview();
   };
 
@@ -383,14 +356,6 @@ export default function ActionsPage() {
   }, [statuses, actionType, targetType, setSearchParams]);
 
   const hasFilters = Boolean(statuses.length || actionType || targetType);
-
-  const replaceRow = useCallback((updated: ControlActionIntent) => {
-    setRows((prev) =>
-      prev.map((row) => (row.id === updated.id ? updated : row)),
-    );
-    setSelected((prev) => (prev && prev.id === updated.id ? updated : prev));
-    setDetail((prev) => (prev && prev.id === updated.id ? updated : prev));
-  }, []);
 
   const current = detail ?? selected;
   const currentState = current ? actionStateOf(current) : '';
@@ -423,7 +388,10 @@ export default function ActionsPage() {
           reason,
           idempotency_key: `cancel-${current.id}-${Date.now()}`,
         });
-        replaceRow(updated);
+        setSelected((prev) =>
+          prev && prev.id === updated.id ? updated : prev,
+        );
+        setDetail((prev) => (prev && prev.id === updated.id ? updated : prev));
         message.success(
           intl.formatMessage({
             id: 'pages.actions.cancelSuccess',
@@ -445,7 +413,7 @@ export default function ActionsPage() {
         void loadDetail(current.id);
       }
       setModalMode(null);
-      void loadList(false);
+      paged.reload();
       void loadOverview();
     } catch (error) {
       if (isFormValidationError(error)) return;
@@ -654,14 +622,18 @@ export default function ActionsPage() {
               id: 'pages.actions.updatedAt',
               defaultMessage: '更新于 {time}',
             },
-            { time: updatedAt ? updatedAt.format('HH:mm:ss') : '—' },
+            {
+              time: paged.lastSuccessAt
+                ? dayjs(paged.lastSuccessAt).format('HH:mm:ss')
+                : '—',
+            },
           )}
         </span>
       }
       actions={
         <Button
           icon={<ReloadOutlined />}
-          loading={loading || overviewLoading}
+          loading={paged.loading || overviewLoading}
           onClick={refreshAll}
         >
           {intl.formatMessage({
@@ -760,7 +732,7 @@ export default function ActionsPage() {
         />
       ) : null}
 
-      {listError ? (
+      {paged.error ? (
         <Alert
           type="error"
           showIcon
@@ -768,31 +740,9 @@ export default function ActionsPage() {
             id: 'pages.actions.listLoadFailed',
             defaultMessage: '响应动作加载失败',
           })}
-          description={
-            rows.length > 0
-              ? updatedAt
-                ? intl.formatMessage(
-                    {
-                      id: 'pages.actions.listLoadFailedWithTime',
-                      defaultMessage:
-                        '{error}。刷新失败，仍显示 {time} 的结果。',
-                    },
-                    {
-                      error: listError,
-                      time: updatedAt.format('HH:mm:ss'),
-                    },
-                  )
-                : intl.formatMessage(
-                    {
-                      id: 'pages.actions.listLoadFailedPrevious',
-                      defaultMessage: '{error}。刷新失败，仍显示上一次的结果。',
-                    },
-                    { error: listError },
-                  )
-              : listError
-          }
+          description={pagedFailureNote(paged.error, paged.lastSuccessAt)}
           action={
-            <Button size="small" onClick={() => void loadList(false)}>
+            <Button size="small" onClick={paged.reload}>
               {intl.formatMessage({
                 id: 'pages.actions.retry',
                 defaultMessage: '重试',
@@ -876,8 +826,8 @@ export default function ActionsPage() {
           rowKey="id"
           size="small"
           columns={columns}
-          dataSource={rows}
-          loading={loading}
+          dataSource={paged.items}
+          loading={paged.loading}
           pagination={false}
           locale={{ emptyText }}
           scroll={{ x: 1040 }}
@@ -886,34 +836,11 @@ export default function ActionsPage() {
             style: { cursor: 'pointer' },
           })}
         />
-        <Flex justify="space-between" align="center" gap={12} wrap>
-          <span className={styles.subtle}>
-            {intl.formatMessage(
-              {
-                id: 'pages.actions.loadedCount',
-                defaultMessage: '已加载 {count} 条',
-              },
-              { count: rows.length },
-            )}
-            {nextCursor
-              ? intl.formatMessage({
-                  id: 'pages.actions.moreEarlier',
-                  defaultMessage: '，还有更早的响应动作',
-                })
-              : intl.formatMessage({
-                  id: 'pages.actions.reachedEarliest',
-                  defaultMessage: '，已到最早记录',
-                })}
-          </span>
-          {nextCursor ? (
-            <Button loading={loadingMore} onClick={() => void loadList(true)}>
-              {intl.formatMessage({
-                id: 'pages.actions.loadEarlier',
-                defaultMessage: '加载更早记录',
-              })}
-            </Button>
-          ) : null}
-        </Flex>
+        <PagedFooter
+          list={paged}
+          pageSize={PAGE_SIZE}
+          style={{ marginTop: 12 }}
+        />
       </SectionCard>
 
       <Drawer

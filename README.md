@@ -320,4 +320,4 @@ Gateway 需要从 Backend 拉取签名 Bundle。检查 `deployments/docker/secre
 
 ## 许可证
 
-[MIT](LICENSE) © 2026 Axivow
+[MIT](LICENSE) © 2026 Axivow。例外：`frontend/src/components/GridScan/` 移植自 React Bits，采用 MIT + Commons Clause License Condition v1.0（Copyright (c) 2026 David Haz），不按 MIT 授权。完整说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

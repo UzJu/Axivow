@@ -2,12 +2,14 @@ import { App as AntApp } from 'antd';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
-import type { EndpointRow } from '@/services/axivow/inventory';
+import type {
+  EndpointRow,
+  EndpointRowInventory,
+} from '@/services/axivow/inventory';
 
 const api = vi.hoisted(() => ({
   listEndpointsPage: vi.fn(),
   getInventoryStats: vi.fn(),
-  listEndpointInventorySummaries: vi.fn(),
   listAgentReleases: vi.fn(),
   listDepartments: vi.fn(),
 }));
@@ -19,7 +21,6 @@ vi.mock('@/services/axivow/inventory', async (importOriginal) => {
     ...actual,
     listEndpointsPage: api.listEndpointsPage,
     getInventoryStats: api.getInventoryStats,
-    listEndpointInventorySummaries: api.listEndpointInventorySummaries,
   };
 });
 
@@ -72,7 +73,6 @@ beforeEach(async () => {
     model_relay: 0,
     model_classes: {},
   });
-  api.listEndpointInventorySummaries.mockResolvedValue([]);
   api.listAgentReleases.mockResolvedValue({ items: [] });
   api.listDepartments.mockResolvedValue({
     items: [
@@ -117,20 +117,12 @@ beforeEach(async () => {
     ],
     next_cursor: null,
     total: 3,
+    meta: { inventoryError: '', riskError: '', riskDenied: false },
   });
 });
 
-describe('EndpointsPage agent version and status columns', () => {
-  it('shows the formatted agent version per endpoint and a dash when absent', async () => {
-    api.listEndpointsPage.mockResolvedValue({
-      items: [
-        endpoint({ id: 'ep-1', hostname: 'mac-studio-1', agent_version: '0.4.6' }),
-        endpoint({ id: 'ep-2', hostname: 'win-box', os: 'windows', architecture: 'amd64', agent_version: '0.6.0' }),
-        endpoint({ id: 'ep-3', hostname: 'linux-box', os: 'linux', architecture: 'amd64', agent_version: '' }),
-      ],
-      next_cursor: null,
-      total: 3,
-    });
+describe('EndpointsPage target version column', () => {
+  it('shows the rollout target version per endpoint and a dash when absent', async () => {
     await render(
       <AntApp>
         <EndpointsPage />
@@ -138,30 +130,62 @@ describe('EndpointsPage agent version and status columns', () => {
     );
 
     await expect
-      .element(page.getByRole('columnheader', { name: 'Agent 版本' }))
+      .element(page.getByRole('columnheader', { name: '目标版本' }))
       .toBeVisible();
 
     await expect
-      .element(page.getByRole('row', { name: /mac-studio-1/ }).getByText('v0.4.6'))
+      .element(
+        page.getByRole('row', { name: /mac-studio-1/ }).getByText('下发中'),
+      )
       .toBeVisible();
     await expect
-      .element(page.getByRole('row', { name: /win-box/ }).getByText('v0.6.0'))
+      .element(page.getByRole('row', { name: /win-box/ }).getByText('已确认'))
       .toBeVisible();
+    // 没有进行中计划时显示占位，不推断“已是最新”。
+    // 新增用户名/部门列与多选列后，目标版本是第 13 个单元格（含选择列）。
     await expect
       .element(
         page
           .getByRole('row', { name: /linux-box/ })
           .getByRole('cell')
-          .nth(8),
+          .nth(12),
       )
       .toHaveTextContent('—');
   });
 
-  it('renders localized endpoint status labels including upgrade and uninstall states', async () => {
+  it('passes the department filter and descendant flag to the list request', async () => {
+    await render(
+      <AntApp>
+        <EndpointsPage />
+      </AntApp>,
+    );
+
+    await expect
+      .element(page.getByRole('columnheader', { name: '部门' }))
+      .toBeVisible();
+    await page.getByRole('combobox', { name: '按部门筛选' }).click();
+    await page.getByText('研发部', { exact: true }).click();
+
+    await expect
+      .poll(() =>
+        api.listEndpointsPage.mock.calls.some(
+          ([params]) =>
+            params?.department_id === 'dept-1' &&
+            params?.include_descendants === true,
+        ),
+      )
+      .toBe(true);
+  });
+
+  it('localizes upgrade_failed and rollback endpoint states', async () => {
     api.listEndpointsPage.mockResolvedValue({
       items: [
-        endpoint({ id: 'ep-u', hostname: 'upgrading-box', status: 'upgrading' }),
-        endpoint({ id: 'ep-f', hostname: 'failed-box', status: 'uninstall_failed' }),
+        endpoint({
+          id: 'ep-f',
+          hostname: 'failed-box',
+          status: 'upgrade_failed',
+        }),
+        endpoint({ id: 'ep-r', hostname: 'rollback-box', status: 'rollback' }),
       ],
       next_cursor: null,
       total: 2,
@@ -174,35 +198,50 @@ describe('EndpointsPage agent version and status columns', () => {
 
     await expect
       .element(
-        page
-          .getByRole('row', { name: /upgrading-box/ })
-          .getByText('升级中'),
+        page.getByRole('row', { name: /failed-box/ }).getByText('升级失败'),
       )
       .toBeVisible();
     await expect
       .element(
-        page
-          .getByRole('row', { name: /failed-box/ })
-          .getByText('卸载失败'),
+        page.getByRole('row', { name: /rollback-box/ }).getByText('回滚中'),
       )
       .toBeVisible();
   });
 });
 
 describe('EndpointsPage coverage column', () => {
-  function summaryWith(scopes: unknown[]) {
-    return [
-      { endpoint_id: 'ep-1', assets: [], coverage: [], scopes },
-    ];
+  function rowsWith(scopes: unknown[]) {
+    return {
+      items: [
+        endpoint({
+          id: 'ep-1',
+          hostname: 'mac-studio-1',
+          inventory: {
+            assets: [],
+            coverage: [],
+            scopes: scopes as EndpointRowInventory['scopes'],
+          },
+        }),
+      ],
+      next_cursor: null,
+      total: 1,
+      meta: { inventoryError: '', riskError: '', riskDenied: false },
+    };
   }
 
-  it('shows complete when all reported scopes are complete', async () => {
-    api.listEndpointInventorySummaries.mockResolvedValue(
-      summaryWith([
+  it('shows limitations without marking the endpoint partial', async () => {
+    api.listEndpointsPage.mockResolvedValue(
+      rowsWith([
         {
-          agent_product: 'cline', scope_key: 'cline-desktop', kind: 'install',
-          path: '', complete: true, asset_count: 1, reason: '',
+          agent_product: 'cline',
+          scope_key: 'cline-desktop',
+          kind: 'install',
+          path: '',
+          complete: false,
+          asset_count: 0,
+          reason: 'platform',
           observed_at: '2026-12-06T00:00:00Z',
+          outcome: 'unsupported',
         },
       ]),
     );
@@ -212,16 +251,23 @@ describe('EndpointsPage coverage column', () => {
       </AntApp>,
     );
     const row = page.getByRole('row', { name: /mac-studio-1/ });
-    await expect.element(row.getByText('完整', { exact: true })).toBeVisible();
+    await expect.element(row.getByText(/覆盖完成/)).toBeVisible();
+    await expect.element(row.getByText(/项平台限制/)).not.toBeInTheDocument();
   });
 
   it('shows partial when a real gap is reported', async () => {
-    api.listEndpointInventorySummaries.mockResolvedValue(
-      summaryWith([
+    api.listEndpointsPage.mockResolvedValue(
+      rowsWith([
         {
-          agent_product: 'cline', scope_key: 'cline-documents', kind: 'activity',
-          path: '', complete: false, asset_count: 0, reason: 'documents unknown',
-          observed_at: '2026-12-06T00:00:00Z', outcome: 'partial',
+          agent_product: 'cline',
+          scope_key: 'cline-documents',
+          kind: 'activity',
+          path: '',
+          complete: false,
+          asset_count: 0,
+          reason: 'documents unknown',
+          observed_at: '2026-12-06T00:00:00Z',
+          outcome: 'partial',
         },
       ]),
     );
@@ -236,12 +282,17 @@ describe('EndpointsPage coverage column', () => {
 
   it('keeps old agent data without outcome as partial', async () => {
     // 旧 Agent 不上报 outcome；complete=false 仍按保守语义判为缺口。
-    api.listEndpointInventorySummaries.mockResolvedValue(
-      summaryWith([
+    api.listEndpointsPage.mockResolvedValue(
+      rowsWith([
         {
-          agent_product: 'cline', scope_key: 'home:/Users/me', kind: 'home',
-          path: '/Users/me', complete: false, asset_count: 0,
-          reason: 'read failed', observed_at: '2026-12-06T00:00:00Z',
+          agent_product: 'cline',
+          scope_key: 'home:/Users/me',
+          kind: 'home',
+          path: '/Users/me',
+          complete: false,
+          asset_count: 0,
+          reason: 'read failed',
+          observed_at: '2026-12-06T00:00:00Z',
         },
       ]),
     );
@@ -252,5 +303,64 @@ describe('EndpointsPage coverage column', () => {
     );
     const row = page.getByRole('row', { name: /mac-studio-1/ });
     await expect.element(row.getByText('部分')).toBeVisible();
+  });
+});
+
+describe('EndpointsPage aggregated row data', () => {
+  it('requests inventory and risk in the single list call', async () => {
+    await render(
+      <AntApp>
+        <EndpointsPage />
+      </AntApp>,
+    );
+
+    await expect
+      .poll(() =>
+        api.listEndpointsPage.mock.calls.some(
+          ([params]) =>
+            params?.include_inventory === true && params?.include_risk === true,
+        ),
+      )
+      .toBe(true);
+  });
+
+  it('renders unauthorized risk instead of no risk when denied', async () => {
+    api.listEndpointsPage.mockResolvedValue({
+      items: [
+        endpoint({
+          id: 'ep-1',
+          hostname: 'mac-studio-1',
+          inventory: {
+            assets: [
+              {
+                asset_id: 'asset-1',
+                asset_type: 'skill',
+                name: 'deploy',
+                agent_product: 'claude-code',
+                source_scope: 'user',
+                source_key: 'deploy',
+                source_path: '~/.claude/skills/deploy',
+                permission_state: 'observed',
+                state: 'observed',
+              },
+            ],
+            coverage: [],
+            scopes: [],
+          },
+        }),
+      ],
+      next_cursor: null,
+      total: 1,
+      meta: { inventoryError: '', riskError: '', riskDenied: true },
+    });
+    await render(
+      <AntApp>
+        <EndpointsPage />
+      </AntApp>,
+    );
+
+    const row = page.getByRole('row', { name: /mac-studio-1/ });
+    await expect.element(row.getByText('无权查看')).toBeVisible();
+    await expect.element(row.getByText('未检测')).not.toBeInTheDocument();
   });
 });

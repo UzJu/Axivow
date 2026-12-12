@@ -2,8 +2,6 @@ package postgres
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"log/slog"
 	"sort"
@@ -15,6 +13,7 @@ import (
 
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
+	"github.com/UzJu/Axivow/backend/internal/runtime/publication"
 )
 
 // aiAlertProtectionID marks alerts created by the contextual model rather than
@@ -203,26 +202,32 @@ func looksLikeInternalUUID(value string) bool {
 // id: rule hits no longer create alerts, and rule-backed judgments stay as
 // policy-decision execution evidence. Shadow judgments still produce an alert
 // (the judgment carries the shadow flag); they never claim an actual block.
+// Publication and the alert identity are owned by publication.Decide so every
+// caller applies the same gate and key format.
 func (s *Store) upsertAIAlert(ctx context.Context, q aiAlertQuerier, j judgment.Judgment) (string, error) {
 	sessionID := strings.TrimSpace(j.SessionID)
 	if strings.TrimSpace(j.AlertID) != "" || sessionID == "" {
 		return "", nil
 	}
-	if strings.TrimSpace(j.RuleID) != "" || j.Status != judgment.StatusSucceeded {
+	if strings.TrimSpace(j.RuleID) != "" {
 		return "", nil
 	}
-	if j.Verdict != judgment.VerdictMalicious && j.Verdict != judgment.VerdictSuspicious {
-		return "", nil
-	}
-	// Experiment projection: control never alerts; shadow is count-only unless
-	// explicitly off; canary/primary follow the projection gate. The judgment
-	// row and findings are still persisted with their arm.
-	if reason := judgment.AlertSuppressedReason(j); reason != "" {
-		slog.Warn("AI 告警按实验投影抑制",
-			"no_alert_reason", reason,
-			"organization_id", j.OrganizationID,
-			"experiment_id", j.ExperimentID,
-			"arm", j.Arm)
+	projection := publication.Decide(publication.Input{
+		SessionID: j.SessionID, Lane: publication.LaneDetection,
+		Categories: j.Categories, ControlPoint: j.ControlPoint,
+		ExperimentID: j.ExperimentID, Arm: j.Arm, Shadow: j.Shadow,
+		Verdict: string(j.Verdict), Status: string(j.Status),
+		ExperimentSuppressed: judgment.AlertSuppressedReason(j) != "",
+	})
+	if !projection.Publish {
+		switch projection.SuppressedReason {
+		case "control_no_alert", "experiment_projection_suppressed":
+			slog.Warn("AI 告警按实验投影抑制",
+				"no_alert_reason", projection.SuppressedReason,
+				"organization_id", j.OrganizationID,
+				"experiment_id", j.ExperimentID,
+				"arm", j.Arm)
+		}
 		return "", nil
 	}
 	loaded, found, err := s.alertScopeForSession(ctx, q, j.OrganizationID, sessionID)
@@ -269,9 +274,13 @@ func (s *Store) upsertAIAlert(ctx context.Context, q aiAlertQuerier, j judgment.
 	}
 
 	severity := aiAlertSeverity(j)
+	// Category order follows model output; sorting keeps the alert display and
+	// identity stable when the same family set returns in a different order.
+	categories := append([]string(nil), j.Categories...)
+	sort.Strings(categories)
 	category := "ai.context"
-	if len(j.Categories) > 0 && strings.TrimSpace(j.Categories[0]) != "" {
-		category = strings.TrimSpace(j.Categories[0])
+	if len(categories) > 0 && strings.TrimSpace(categories[0]) != "" {
+		category = strings.TrimSpace(categories[0])
 	}
 	reason := strings.TrimSpace(j.Rationale)
 	if reason == "" {
@@ -295,13 +304,22 @@ func (s *Store) upsertAIAlert(ctx context.Context, q aiAlertQuerier, j judgment.
 		modelVersion = j.ModelProfile
 	}
 	name := aiAlertName(j.DetectionName)
-	key := aiAlertDedupKey(j.SessionID, category, j.Categories, j.ControlPoint, j.ExperimentID, j.Arm)
+	// Recompute after native-session resolution so the key always uses the
+	// internal session id, matching the scope that will be stored.
+	projection = publication.Decide(publication.Input{
+		SessionID: j.SessionID, Lane: publication.LaneDetection,
+		Categories: j.Categories, ControlPoint: j.ControlPoint,
+		ExperimentID: j.ExperimentID, Arm: j.Arm, Shadow: j.Shadow,
+		Verdict: string(j.Verdict), Status: string(j.Status),
+		ExperimentSuppressed: judgment.AlertSuppressedReason(j) != "",
+	})
+	key := projection.AlertKey
 	alert := runtime.Alert{
 		OrganizationID:      j.OrganizationID,
 		DedupKey:            key,
 		ProtectionID:        aiAlertProtectionID,
 		DetectionName:       name,
-		AggregationVersion:  2,
+		AggregationVersion:  projection.AggregationVersion,
 		DetectionKey:        key,
 		ExperimentID:        j.ExperimentID,
 		Arm:                 j.Arm,
@@ -374,7 +392,7 @@ func aiAlertSeverity(j judgment.Judgment) string {
 	}
 	// A high score without adequate confidence must not create a critical
 	// human-facing alert.
-	if j.Confidence > 0 && j.Confidence < 0.5 && severityRankAI(severity) > severityRankAI("medium") {
+	if j.Confidence > 0 && j.Confidence < 0.6 && severityRankAI(severity) > severityRankAI("medium") {
 		severity = "medium"
 	}
 	return severity
@@ -393,19 +411,4 @@ func severityRankAI(severity string) int {
 	default:
 		return 0
 	}
-}
-
-// aiAlertDedupKey keeps experiment alerts in their own aggregation lane. An
-// experiment alert must never merge into a non-experiment alert (or another
-// arm's alert), because that would make historical counts and severity
-// unattributable. Non-experiment keys are unchanged for compatibility.
-func aiAlertDedupKey(sessionID, primaryCategory string, categories []string, controlPoint, experimentID, arm string) string {
-	sorted := append([]string(nil), categories...)
-	sort.Strings(sorted)
-	sum := sha256.Sum256([]byte(strings.Join(sorted, ",")))
-	key := "ai|v2|" + sessionID + "|" + primaryCategory + "|" + controlPoint
-	if experimentID = strings.TrimSpace(experimentID); experimentID != "" {
-		key += "|exp:" + experimentID + "|arm:" + strings.TrimSpace(arm)
-	}
-	return key + "|" + hex.EncodeToString(sum[:4])
 }

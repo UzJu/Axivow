@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	platformegress "github.com/UzJu/Axivow/agent/internal/platform/egress"
@@ -279,7 +280,7 @@ func TestCoordinatorStatePersisted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if info.Mode().Perm() != 0o600 && runtime.GOOS != "windows" {
 		t.Fatalf("状态文件权限 = %o，期望 600", info.Mode().Perm())
 	}
 }

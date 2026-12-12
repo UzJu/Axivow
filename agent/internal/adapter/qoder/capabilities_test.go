@@ -66,8 +66,30 @@ func TestCapabilitiesHeadlessGate(t *testing.T) {
 			observe++
 		}
 	}
-	if observe != 15 {
-		t.Fatalf("观察事件数 = %d，期望 15", observe)
+	if observe != 28 {
+		t.Fatalf("观察事件数 = %d，期望 28（15 个已注册 + 13 个未注册）", observe)
+	}
+}
+
+// TestCapabilitiesUnregisteredEventsExplicit 断言客户端已实现但 P0 未注册的
+// 事件不会从能力表消失，避免用户把“未注册”误当成“已覆盖”。
+func TestCapabilitiesUnregisteredEventsExplicit(t *testing.T) {
+	caps := capabilitiesFor("1.1.110", "", BypassState{State: BypassEnabled}, "ok", IntegrationState{}, International)
+	cases := map[string]adapter.CapabilityState{
+		"hook:observe:TaskCreated":    adapter.CapabilityUnknown,
+		"hook:observe:TeammateIdle":   adapter.CapabilityUnknown,
+		"hook:observe:CwdChanged":     adapter.CapabilityUnknown,
+		"hook:observe:ImagePrepare":   adapter.CapabilityUnknown,
+		"hook:observe:WorktreeCreate": adapter.CapabilityUnsupported,
+	}
+	for name, want := range cases {
+		capability := findCap(t, caps, name)
+		if capability.State != want {
+			t.Fatalf("%s = %q，期望 %q（reason=%q）", name, capability.State, want, capability.Reason)
+		}
+		if strings.TrimSpace(capability.Reason) == "" {
+			t.Fatalf("%s 缺少未注册原因", name)
+		}
 	}
 }
 

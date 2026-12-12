@@ -116,7 +116,7 @@ func buildTauBench(root, repoURL, commit string, limitations []string) (datasetR
 				Labels:    []string{"tau-bench", "benign", file.domain, file.split},
 				Meta: map[string]string{
 					"source": repoURL, "commit": commit, "license": tauBenchLicense,
-					"domain": file.domain, "split": file.split,
+					"suite": file.domain, "domain": file.domain, "split": file.split,
 					"ground_truth_actions": fmt.Sprintf("%d", len(actions)),
 				},
 			})

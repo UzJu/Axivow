@@ -359,7 +359,7 @@ with open(os.path.join(local_profile_dir, "package.json"), "w", encoding="utf-8"
 with open(os.path.join(local_bundle_dir, "package.json"), "w", encoding="utf-8") as fh:
     json.dump({"name": "@axivow/dsh-security", "version": "0.2.0"}, fh)
     fh.write("\n")
-for name in ("index.js", "session.js"):
+for name in ("index.js", "session.js", "inventory.js", "control.js"):
     with open(os.path.join(local_bundle_dir, name), "w", encoding="utf-8") as fh:
         fh.write("export {};\n")
 with open(os.path.join(local_bundle_dir, "bridge.json"), "w", encoding="utf-8") as fh:
@@ -418,20 +418,18 @@ else
 fi
 
 # product|event|envelope|expected_native_event|expected_session_id|mode|config
-CASES=(
-  "claude-code|PreToolUse|claude-code.pre-tool-use.json|PreToolUse|hxvm-20261105-claude-001|observed|agent.yaml"
-  "codex|PreToolUse|codex.pre-tool-use.json|PreToolUse|hxvm-20261105-codex-001|observed|agent.yaml"
-  "cursor|preToolUse|cursor.pre-tool-use.json|preToolUse|hxvm-20261105-cursor-001|observed|agent-matrix.yaml"
-  "qoder|PreToolUse|qoder.pre-tool-use.json|PreToolUse|hxvm-20261105-qoder-001|observed|agent.yaml"
-  "qoder-cn|PreToolUse|qoder-cn.pre-tool-use.json|PreToolUse|hxvm-20261105-qoder-cn-001|observed|agent.yaml"
-  "workbuddy|PreToolUse|workbuddy.pre-tool-use.json|PreToolUse|hxvm-20261105-workbuddy-001|observed|agent.yaml"
-  "hermes|pre_tool_call|hermes.pre-tool-call.json|pre_tool_call|hxvm-20261105-hermes-001|observed|agent.yaml"
-  "kilocode|tool.execute.before|kilocode.tool-execute-before.json|tool.execute.before|hxvm-20261105-kilo-001|observed|agent.yaml"
-  "cline|PreToolUse|cline.pre-tool-use.json|PreToolUse|hxvm-20261105-cline-001|observed|agent.yaml"
-  "openclaw|before_tool_call|openclaw.before-tool-call.json|before_tool_call|hxvm-20261105-openclaw-001|observed|agent.yaml"
-  "deepseek-harness|tools/pre-execute|deepseek-harness.tools-pre-execute.json|tools/pre-execute|hxvm-20261105-dsh-001|observed|agent-matrix.yaml"
-)
-printf '%s\n' "${CASES[@]}" > "$TMP_DIR/cases/cases.txt"
+python3 - "$ENVELOPE_DIR/matrix.json" > "$TMP_DIR/cases/cases.txt" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    for case in json.load(handle):
+        config = "agent-matrix.yaml" if case["product"] in {"cursor", "deepseek-harness"} else "agent.yaml"
+        print("|".join((case["product"], case["event"], case["file"], case["event"],
+                        case["session"], "observed", config)))
+PY
+CASES=()
+while IFS= read -r row; do CASES+=("$row"); done < "$TMP_DIR/cases/cases.txt"
 
 log "执行 ${#CASES[@]} 个产品 Hook 用例"
 for row in "${CASES[@]}"; do

@@ -1,0 +1,8 @@
+# 默认代码所有者；按需要为子目录增加更具体的规则。
+* @UzJu
+
+# 安全敏感路径
+/.github/SECURITY.md @UzJu
+/agent/ @UzJu
+/backend/ @UzJu
+/api/ @UzJu
