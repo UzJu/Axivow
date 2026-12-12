@@ -40,7 +40,7 @@ WITH instances AS (
 )
 SELECT o.id, o.endpoint_id, COALESCE(e.hostname, ''), COALESCE(e.owner_name, ''),
        COALESCE(e.owner_account, ''), COALESCE(e.status::text, 'unknown'),
-       COALESCE(e.os, ''), COALESCE(i.agent_version, ''),
+       COALESCE(e.os, ''), COALESCE(inst.agent_version, ''),
        COALESCE(e.last_seen_at, e.last_heartbeat_at),
        o.os_user_id, o.agent_instance_id, o.agent_product, COALESCE(o.native_session_id, ''),
        o.session_id_source, o.status, COALESCE(o.cwd, ''), COALESCE(o.transcript_path, ''),
@@ -67,7 +67,7 @@ LEFT JOIN LATERAL (
   WHERE endpoint_id = o.endpoint_id
   ORDER BY created_at DESC
   LIMIT 1
-) i ON true
+) inst ON true
 ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id,
          COALESCE(o.last_event_at, o.started_at) DESC, o.id DESC`, orgID, perInstanceLimit)
 	if err != nil {
