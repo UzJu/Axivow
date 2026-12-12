@@ -239,8 +239,7 @@ Most repository documentation is currently written in Chinese; the links below p
 | [Documentation index](docs/README.md) | Entry point for product, architecture, design, operations, performance, and planning docs |
 | [Product guide](docs/product/axivow-product-guide.md) | Page-by-page feature guide with real console screenshots from 2026-12 |
 | [Administrator guide](docs/product/axivow-admin-guide.md) | Task-oriented console operations, endpoint onboarding, detection handling, Gateway, and routine inspection |
-| [Product documentation index](docs/product/README.md) | Product planning, phase-one scope, market research, and interaction guidelines |
-| [Product roadmap](docs/product/product-roadmap.md) | Roadmap and phase goals |
+| [Product documentation index](docs/product/README.md) | Product guides, operations manual, and public reports |
 | [Performance report](docs/product/axivow-performance-report.md) | Capacity stress tests and 24-hour soak results |
 | [Self-hosted deployment architecture](docs/architecture/deployment.md) | Topology, image baseline, network, secrets, upgrade, and backup |
 | [Production deployment runbook](docs/operations/production-deployment.md) | Control plane `--secure-cookies` deployment, agent certificate and signing, macOS FDA one-time authorization |

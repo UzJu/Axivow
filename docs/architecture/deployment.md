@@ -106,7 +106,7 @@ Skill、Agent 及其依赖都视为不可信。不可信工作负载默认运行
 - 单沙箱限制由 Manager 下发、Worker 强制：CPU、内存、PID、执行时长与磁盘配额；Task 使用 tmpfs，Session/Persistent 使用 XFS project quota 工作区。
 - 评估证据仍写 `sandbox_tasks` / `sandbox_runs`；Sandbox 生命周期、执行与网络事件写入 `sandbox` schema，由 Manager 管理。`sandbox_runs` 读取接口与保留策略不变。
 - 镜像必须固定 `@sha256` digest；修改 Harness、场景或采集脚本后递增 `sandbox.eval_revision` 并重建镜像。
-- 运维、故障处理、升级/回滚与横向扩容见 [`docs/operations/sandbox-runtime.md`](../operations/sandbox-runtime.md)、[`docs/operations/sandbox-migration-rollback.md`](../operations/sandbox-migration-rollback.md)；代码完成度与未验证项见 [Phase 1](sandbox-runtime-phase-1-status.md)、[Phase 2](sandbox-runtime-phase-2-status.md)、[Phase 3](sandbox-runtime-phase-3-status.md) 状态记录。
+- 运维、故障处理、升级/回滚与横向扩容见 [`docs/operations/sandbox-runtime.md`](../operations/sandbox-runtime.md)、[`docs/operations/sandbox-migration-rollback.md`](../operations/sandbox-migration-rollback.md)；代码完成度与未验证项以代码和测试为准。
 
 ## 决策依据
 
