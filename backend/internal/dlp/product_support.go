@@ -26,7 +26,7 @@ type ProductSupport struct {
 	Reason        string   `json:"reason"`
 }
 
-// Canonical control points 见 docs/superpowers/plans/security/15-runtime-capability-model.md。
+// Canonical control points 见内部能力模型设计文档。
 // 规则只引用 canonical 控制点；产品差异由本文件的静态矩阵表达。
 const (
 	CanonicalToolBefore      = "tool.before"

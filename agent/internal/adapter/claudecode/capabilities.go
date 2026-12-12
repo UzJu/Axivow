@@ -18,7 +18,7 @@ import (
 )
 
 // synchronousEvents are the events where Axivow can block synchronously.
-// M1 契约（docs/superpowers/plans/security/08-runtime-m1-contract.md §2）把
+// M1 契约（内部设计文档 §2）把
 // PermissionRequest、ConfigChange、PostToolBatch 纳入同步阻断点；只阻断，
 // 不改写（改写仍只有 PreToolUse 的 updatedInput）。
 var synchronousEvents = map[string]bool{
