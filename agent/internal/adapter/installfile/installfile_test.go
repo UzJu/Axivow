@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 )
 
 func writeFile(t *testing.T, path string, data []byte, mode os.FileMode) {
@@ -313,5 +314,120 @@ func TestUpdateIfExistsDoesNotCreateMissingTarget(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("目标不存在时不应创建父目录: %v", err)
+	}
+}
+
+// TestUpdateRecoversFromStaleLock 覆盖持锁进程被杀死后的遗留锁：超过安全阈值
+// 的锁文件应被删除并立即重试，而不是让后续安装/卸载永久超时。
+func TestUpdateRecoversFromStaleLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	writeFile(t, path, []byte("0"), 0o600)
+	lock := path + lockSuffix
+	writeFile(t, lock, nil, 0o600)
+	stale := time.Now().Add(-2 * lockStaleAfter)
+	if err := os.Chtimes(lock, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Update(path, func(original []byte) ([]byte, error) {
+		return []byte("1"), nil
+	}); err != nil {
+		t.Fatalf("stale 锁应被安全清理后重试: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "1" {
+		t.Fatalf("内容 = %q，期望 1", data)
+	}
+	if _, err := os.Stat(lock); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("完成后锁文件应被释放: %v", err)
+	}
+}
+
+// TestUpdateTimesOutOnActiveLock 确认活跃锁仍按既有超时失败，不会因 stale
+// 检测误删刚创建的锁。
+func TestUpdateTimesOutOnActiveLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	writeFile(t, path, []byte("old"), 0o600)
+	lock := path + lockSuffix
+	writeFile(t, lock, nil, 0o600)
+
+	err := Update(path, func([]byte) ([]byte, error) {
+		return []byte("new"), nil
+	})
+	if err == nil {
+		t.Fatal("活跃锁期间 Update 应超时失败")
+	}
+	data, readErr := os.ReadFile(path)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(data) != "old" {
+		t.Fatalf("超时不应改写目标文件: %q", data)
+	}
+	if _, statErr := os.Stat(lock); statErr != nil {
+		t.Fatalf("活跃锁不应被删除: %v", statErr)
+	}
+}
+
+// TestUpdateFollowsSymlinkAndPreservesLink 覆盖 dotfiles 符号链接：写入必须
+// 落到链接目标，备份与替换都作用在目标路径，链接本身保持不动。
+func TestUpdateFollowsSymlinkAndPreservesLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 创建符号链接需要额外权限")
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "dotfiles", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, target, []byte("old"), 0o640)
+	link := filepath.Join(dir, "settings.json")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Update(link, func(original []byte) ([]byte, error) {
+		if string(original) != "old" {
+			t.Fatalf("应通过链接读取原内容，实际 %q", original)
+		}
+		return []byte("new"), nil
+	}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("符号链接被替换成了普通文件: %v", info.Mode())
+	}
+	dest, err := os.Readlink(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dest != target {
+		t.Fatalf("链接目标 = %q，期望 %q", dest, target)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "new" {
+		t.Fatalf("目标内容 = %q，期望 new", data)
+	}
+	if got := backups(t, target); len(got) != 1 {
+		t.Fatalf("备份应写入链接目标旁，实际 %v", got)
+	}
+	if got := backups(t, link); len(got) != 0 {
+		t.Fatalf("不应在链接路径旁产生备份: %v", got)
+	}
+	// 卸载清理同样按链接路径执行，必须能找到目标路径旁的备份。
+	RemoveOwnedBackups(link)
+	if got := backups(t, target); len(got) != 0 {
+		t.Fatalf("RemoveOwnedBackups 应清理目标路径旁的备份，实际 %v", got)
 	}
 }

@@ -221,9 +221,16 @@ VALUES ($1, $2, $3, NULLIF($4, '')::uuid, $5, $6, $7, $8, $9, $10, $11)`,
 	return nil
 }
 
+// syncJudgeEventWindow bounds the history the synchronous judge loads for a
+// product-native session. The request carries its own small window, so a long
+// session must not be read in full on the gRPC path; the current event is
+// merged in by the caller and is never truncated by this bound.
+const syncJudgeEventWindow = 600
+
 // SessionEventsByNative resolves a product-native session to the internal
-// agent_sessions id and returns its stored event window. It is used by the
-// synchronous judge, where the current event has not been ingested yet.
+// agent_sessions id and returns its bounded recent event window (ascending
+// timeline order). It is used by the synchronous judge, where the current event
+// has not been ingested yet.
 func (s *Store) SessionEventsByNative(ctx context.Context, orgID, endpointID, osUserID, agentInstanceID, product, nativeSessionID string) ([]runtime.StoredEvent, error) {
 	if nativeSessionID == "" {
 		return nil, nil
@@ -241,7 +248,7 @@ LIMIT 1`, orgID, endpointID, osUserID, agentInstanceID, product, nativeSessionID
 	if err != nil {
 		return nil, err
 	}
-	return s.SessionEvents(ctx, orgID, sessionID)
+	return s.SessionEventsRecent(ctx, orgID, sessionID, syncJudgeEventWindow)
 }
 
 func (s *Store) SessionEvents(ctx context.Context, orgID, sessionID string) ([]runtime.StoredEvent, error) {
@@ -288,7 +295,7 @@ SELECT id, event_id, sequence, agent_product, product_version, adapter_version, 
        COALESCE(asset_id::text, ''), COALESCE(asset_version_id::text, ''), asset_link_source
 FROM runtime_events
 WHERE organization_id = $1 AND session_id = $2
-ORDER BY observed_at DESC, sequence DESC
+ORDER BY observed_at DESC, sequence DESC, id DESC
 LIMIT $3`, orgID, sessionID, limit)
 	if err != nil {
 		return nil, err

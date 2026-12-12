@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sort"
 	"strings"
 	"time"
 
@@ -25,6 +24,14 @@ type Store interface {
 // persists state, but the incremental cursor it carries is async-owned.
 type SemanticStateReader interface {
 	SessionDetectionState(ctx context.Context, orgID, sessionID string) (SemanticState, error)
+}
+
+// RelatedCoverageGapReader is an optional store capability: spool-level gap
+// events that were never bound to a session but observed on the same endpoint
+// and OS user inside the session window. They are re-classified here, so only
+// real evidence loss becomes a decisive coverage gap.
+type RelatedCoverageGapReader interface {
+	SessionCoverageGaps(ctx context.Context, orgID, sessionID string, until time.Time) ([]runtime.StoredEvent, error)
 }
 
 // ErrStateNotFound marks a session without persisted semantic state; a sync
@@ -133,6 +140,7 @@ func (e *Engine) analyzeSession(ctx context.Context, orgID, sessionID, currentEv
 		return SessionResult{}, errors.New("analyzer_missing")
 	}
 	facts, reasons := ExtractFacts(sessionID, events, extractionFactLimit(events, e.Plan))
+	reasons = appendUniqueStrings(reasons, e.relatedCoverageGapReasons(ctx, orgID, sessionID, events)...)
 	result = SessionResult{Facts: len(facts)}
 	if len(facts) == 0 {
 		result.Coverage = SessionCoverage(nil, append(reasons, "no_supported_events"), e.WindowReasons)
@@ -147,7 +155,10 @@ func (e *Engine) analyzeSession(ctx context.Context, orgID, sessionID, currentEv
 	// 不受影响。
 	flows := ComputeFlowsContext(ctx, projectFactsForModel(facts, e.Analyzer.Config), flowOpts)
 	result.FlowSignals = len(flows)
-	if e.Plan.SamplingPercent > 0 && e.Plan.SamplingPercent < 100 && !highRiskFacts(facts) && !rulePromoted(facts) && !sampledIn(sessionID, currentEventID, e.Plan.SamplingPercent) {
+	// Sampling is an asynchronous cost control. The synchronous judge is a
+	// single bounded call that already passed the risk gate for the current
+	// event; skipping it would make the inline verdict depend on a hash bucket.
+	if !sync && e.Plan.SamplingPercent > 0 && e.Plan.SamplingPercent < 100 && !highRiskFacts(facts) && !rulePromoted(facts) && !sampledIn(sessionID, currentEventID, e.Plan.SamplingPercent) {
 		result.SkippedBySampling = true
 		result.Coverage = SessionCoverage(facts, append(reasons, "sampling_skipped"), e.WindowReasons)
 		return result, nil
@@ -444,57 +455,4 @@ func (e *Engine) verifySignals(ctx context.Context, sessionID string, facts []Fa
 	}
 }
 
-func highRiskFacts(facts []Fact) bool {
-	for _, fact := range facts {
-		if isInstructionCarrier(fact) || isSensitiveSource(fact) || isRiskySink(fact) {
-			return true
-		}
-	}
-	return false
-}
-
-func sampledIn(sessionID, eventID string, percent int) bool {
-	h := uint32(2166136261)
-	for _, value := range sessionID + "\x00" + eventID {
-		h ^= uint32(value)
-		h *= 16777619
-	}
-	return int(h%100) < percent
-}
-
-// TopFinding returns the highest-risk positive finding. Benign and
-// undetermined findings never drive an alert projection.
-func TopFinding(findings []Finding) (Finding, bool) {
-	var top Finding
-	found := false
-	for _, finding := range findings {
-		if finding.Verdict != VerdictMalicious && finding.Verdict != VerdictSuspicious {
-			continue
-		}
-		if !found || finding.RiskScore > top.RiskScore ||
-			(finding.RiskScore == top.RiskScore && severityRank(finding.Severity) > severityRank(top.Severity)) {
-			top, found = finding, true
-		}
-	}
-	return top, found
-}
-
-// SortFindings orders risk first for stable list rendering.
-func SortFindings(findings []Finding) {
-	sort.Slice(findings, func(i, j int) bool {
-		if findings[i].RiskScore != findings[j].RiskScore {
-			return findings[i].RiskScore > findings[j].RiskScore
-		}
-		if findings[i].LastSeen != findings[j].LastSeen {
-			return findings[i].LastSeen.After(findings[j].LastSeen)
-		}
-		return findings[i].DetectionID < findings[j].DetectionID
-	})
-}
-
-func (e *Engine) now() time.Time {
-	if e.Now != nil {
-		return e.Now().UTC()
-	}
-	return time.Now().UTC()
-}
+// Finding ranking, sampling and clock helpers live in engine_findings.go.

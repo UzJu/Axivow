@@ -81,7 +81,7 @@ func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
 				if err != nil {
 					// 符号链接/非普通文件/属主不符不得按路径继续读取。
 					if errors.Is(err, agentruntime.ErrUnsafeSpool) {
-						a.reportSpoolGap(client, rejectedAt, path, "event_spool_rejected", err)
+						a.reportSpoolGap(client, rejectedAt, path, "event_spool_rejected", !a.daemonSpool(path), err)
 					} else {
 						a.logger.Warn("读取事件缓冲失败", "path", path, "error", err)
 					}
@@ -124,9 +124,9 @@ func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
 					case errors.Is(err, agentruntime.ErrReclaimBlocked):
 						// 守护进程自己的 spool 位于可写 state 目录；仍被拒绝
 						// 说明挂载/权限异常，限频记录并上报缺口。
-						a.reportSpoolGap(client, reclaimAt, path, "spool_reclaim_blocked", err)
+						a.reportSpoolGap(client, reclaimAt, path, "spool_reclaim_blocked", false, err)
 					case errors.Is(err, agentruntime.ErrUnsafeSpool):
-						a.reportSpoolGap(client, rejectedAt, path, "event_spool_rejected", err)
+						a.reportSpoolGap(client, rejectedAt, path, "event_spool_rejected", false, err)
 					default:
 						a.logger.Warn("清理事件缓冲失败", "path", path, "error", err)
 					}
@@ -411,7 +411,7 @@ func (a *App) enqueueEventBatch(client *transport.Client, path string, batch *ag
 	if len(batch.Records) == 0 && batch.Stats.Empty() {
 		return nil
 	}
-	if ev := eventReadGapEvent(path, batch.Stats); ev != nil {
+	if ev := eventReadGapEvent(path, batch.Stats, !a.daemonSpool(path)); ev != nil {
 		if err := client.Enqueue(ev); err != nil {
 			return err
 		}

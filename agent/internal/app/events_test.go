@@ -74,7 +74,11 @@ func TestToProtoEventGeneratesStableIDForMissingEventID(t *testing.T) {
 
 // TestSpoolGapEventHidesPlainPath 断言读取拒绝/回收阻塞缺口只带路径哈希。
 func TestSpoolGapEventHidesPlainPath(t *testing.T) {
-	ev := spoolGapEvent(filepath.Join(t.TempDir(), "events.jsonl"), "spool_reclaim_blocked")
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ev := spoolGapEvent(path, "spool_reclaim_blocked", true)
 	if ev == nil {
 		t.Fatal("应生成覆盖缺口事件")
 	}
@@ -87,6 +91,13 @@ func TestSpoolGapEventHidesPlainPath(t *testing.T) {
 	}
 	if _, ok := fields["path"]; ok {
 		t.Fatal("不得包含明文路径")
+	}
+	if ev.OsUserId == "" {
+		t.Fatal("用户级 spool 缺口应携带 OS 用户，供后端归属会话")
+	}
+	machine := spoolGapEvent(filepath.Join(t.TempDir(), "events.jsonl"), "spool_reclaim_blocked", false)
+	if machine == nil || machine.OsUserId != "" {
+		t.Fatalf("机器级缺口不得带 OS 用户: %+v", machine)
 	}
 }
 
@@ -187,7 +198,7 @@ func TestEventReadGapEventClassifiesReasons(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ev := eventReadGapEvent(filepath.Join(t.TempDir(), "events.jsonl"), tc.stats)
+			ev := eventReadGapEvent(filepath.Join(t.TempDir(), "events.jsonl"), tc.stats, true)
 			if ev == nil {
 				t.Fatal("非空缺口统计必须生成覆盖缺口事件")
 			}
@@ -209,7 +220,7 @@ func TestEventReadGapEventClassifiesReasons(t *testing.T) {
 			}
 		})
 	}
-	if ev := eventReadGapEvent("x", agentruntime.EventReadStats{}); ev != nil {
+	if ev := eventReadGapEvent("x", agentruntime.EventReadStats{}, true); ev != nil {
 		t.Fatal("空统计不应产生缺口事件")
 	}
 }

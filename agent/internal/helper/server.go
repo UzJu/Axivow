@@ -17,6 +17,11 @@ import (
 // MaxBodyBytes bounds a single hook payload (matches the Hook 1 MiB limit).
 const MaxBodyBytes int64 = 1 << 20
 
+// MaxEventsBodyBytes bounds one observation batch. The Hook CLI truncates
+// oversized observation events before forwarding them, so a batch carrying
+// several bounded events needs more room than one synchronous payload.
+const MaxEventsBodyBytes int64 = 2 << 20
+
 // MaxBatchEvents bounds one observe-event batch.
 const MaxBatchEvents = 100
 

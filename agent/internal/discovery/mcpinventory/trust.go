@@ -13,6 +13,13 @@ import (
 // declarations before the owning client has trusted them. A scan must not
 // run their commands or expand their headers using the user's environment.
 func mayConnect(home, source, scope, product, name string) bool {
+	// Claude Code local scope is stored in the user's own ~/.claude.json, not
+	// in a repository or downloaded plugin; it is as trusted as user scope.
+	// Check the prefix before the path substring checks below, since a project
+	// directory may itself contain "project".
+	if strings.HasPrefix(scope, "local-mcp:") {
+		return true
+	}
 	if !strings.Contains(scope, "project") && !strings.Contains(scope, "plugin") && !strings.Contains(scope, "workspace") {
 		return true
 	}

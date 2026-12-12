@@ -227,8 +227,11 @@ func TestHandleHookOversizeTruncates(t *testing.T) {
 	if len(records) != 1 || records[0].NativeEventName != "AxivowCoverageGap" {
 		t.Fatalf("应只记录超限覆盖缺口: %+v", records)
 	}
-	if reason, _ := records[0].Fields["reason"].(string); !strings.Contains(reason, "1 MiB") {
-		t.Fatalf("超限 reason = %q，应说明 1 MiB 上限", reason)
+	if reason, _ := records[0].Fields["reason"].(string); reason != "oversize_hook_input" {
+		t.Fatalf("超限 reason = %q，应为稳定 reason code", reason)
+	}
+	if detail, _ := records[0].Fields["detail"].(string); !strings.Contains(detail, "1 MiB") {
+		t.Fatalf("超限 detail = %q，应说明 1 MiB 上限", detail)
 	}
 }
 

@@ -36,8 +36,8 @@ func TestHandleHookScrubsRawWithSameMemo(t *testing.T) {
 	if err != nil || len(data) == 0 {
 		t.Fatalf("spool 未写入: %v", err)
 	}
-	// 原文样本按产品默认保存在 _axivow_dlp.detections[].original，不是脱敏
-	// 残留；除该元数据外，fields 与 raw 都不得出现原值。
+	// 默认策略 captureOriginal=false，不保存命中原文样本；除脱敏占位符外，
+	// fields 与 raw 都不得出现原值。
 	if strings.Contains(spoolWithoutDLPSamples(t, spool), "sk-ant-abcdefgh12345678") {
 		t.Fatal("Raw 中残留未脱敏密钥")
 	}

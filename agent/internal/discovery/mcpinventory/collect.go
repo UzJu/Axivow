@@ -92,6 +92,10 @@ func collectTargets(home string, snapshot *inventory.Snapshot) []target {
 		err     error
 	}
 	files := map[string]configFile{}
+	// Claude Code local scope lives under projects["<path>"].mcpServers in the
+	// same file. Parse that file once per scan, then pick the project entry.
+	localServers := map[string]map[string]map[string]json.RawMessage{}
+	localErr := map[string]error{}
 	var jobs []target
 	for i := range snapshot.Assets {
 		asset := &snapshot.Assets[i]
@@ -110,10 +114,21 @@ func collectTargets(home string, snapshot *inventory.Snapshot) []target {
 		if err != nil || !withinHome(home, source) {
 			continue
 		}
-		file, ok := files[source]
+		projectRoot, _ := asset.Metadata["project_root"].(string)
+		key := source + "\x00" + projectRoot
+		file, ok := files[key]
 		if !ok {
-			file.servers, file.err = readServers(home, source, snapshot.AgentProduct)
-			files[source] = file
+			if projectRoot != "" {
+				all, loaded := localServers[source]
+				if !loaded {
+					all, localErr[source] = readLocalServers(home, source)
+					localServers[source] = all
+				}
+				file.servers, file.err = all[projectRoot], localErr[source]
+			} else {
+				file.servers, file.err = readServers(home, source, snapshot.AgentProduct)
+			}
+			files[key] = file
 		}
 		if file.err != nil {
 			asset.Metadata["mcp_tools_probe_error"] = file.err.Error()

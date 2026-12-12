@@ -193,6 +193,12 @@ func decisiveCoverageField(field string, coverage Coverage) bool {
 	case "tool_input", "tool_result", "assistant_text":
 		return true
 	}
+	if strings.HasPrefix(field, "coverage_gap:") {
+		// A lost event (spool drop, unparsed hook input, rejected bridge
+		// payload) removes evidence from the window; no benign conclusion is
+		// honest over it.
+		return true
+	}
 	return strings.HasPrefix(field, "unsupported_event_kind:")
 }
 

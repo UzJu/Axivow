@@ -262,6 +262,10 @@ func manageHooks(path, exePath, configPath, version string, install bool) error 
 			}
 			data = []byte("{}")
 		}
+		// 首选外科式编辑：只改自有 group 的字节，保留键序、缩进和其他内容。
+		if hooks, parseErr := parseSettingsHooks(data); parseErr == nil && canUseSurgicalHooks(hooks, install, version) {
+			return manageHooksSurgical(data, hooks, exePath, configPath, version, install)
+		}
 		root := map[string]json.RawMessage{}
 		if err := json.Unmarshal(data, &root); err != nil {
 			return nil, err

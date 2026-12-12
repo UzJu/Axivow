@@ -187,7 +187,9 @@ func (f Fact) FactText() string {
 			parts = append(parts, key+"="+f.Tool.Input[key])
 		}
 	}
-	if f.Data.Excerpt != "" {
+	// A prompt's excerpt is already the leading part above; appending it again
+	// here produced duplicate evidence text and doubled prompt tokens.
+	if f.Data.Excerpt != "" && f.Kind != FactPrompt {
 		parts = append(parts, f.Data.Excerpt)
 	}
 	if len(f.Data.Paths) > 0 {

@@ -100,7 +100,9 @@ func (*ClaudeCode) Present(home string) bool {
 
 // NeedsInstall is the read-only repair check used by the all-users pass. It
 // verifies every registered Hook command and the Mods status file; any missing
-// or stale entry falls back to a full, idempotent Install.
+// or stale entry falls back to a full, idempotent Install. A failed Mods
+// install, an unreadable/corrupt status file, or a status recorded for a
+// different client version must retry instead of being treated as installed.
 func (*ClaudeCode) NeedsInstall(opts InstallOptions) bool {
 	settingsPath := opts.SettingsPath
 	if settingsPath == "" {
@@ -113,10 +115,19 @@ func (*ClaudeCode) NeedsInstall(opts InstallOptions) bool {
 	if opts.ProductStatePath == "" {
 		return false
 	}
-	if _, err := os.Stat(claudecode.ModsStatusPath(opts.ProductStatePath)); err != nil {
+	status, err := claudecode.LoadModsStatus(claudecode.ModsStatusPath(opts.ProductStatePath))
+	if err != nil {
+		// 状态文件缺失或损坏：无法确认 Mods 已正确安装，必须重试。
 		return true
 	}
-	return false
+	switch status.State {
+	case claudecode.ModsStateFailed:
+		return true
+	case claudecode.ModsStateInstalled, claudecode.ModsStateUnsupported:
+		return status.ProductVersion != install.Version
+	default:
+		return false
+	}
 }
 
 // Install installs Settings Hooks first, then attempts the Mods plugin. A Mods

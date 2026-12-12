@@ -375,10 +375,20 @@ func (r *Runner) EvaluateSemantic(ctx context.Context, alert runtime.Alert, even
 	if !result.Analyzed {
 		judgment.Status = StatusSkipped
 		judgment.Verdict = VerdictUndetermined
-		judgment.ErrorCode = "risk_gate_skipped"
+		judgment.ErrorCode = skippedJudgmentErrorCode(result)
 		judgment.Rationale = "同步快速语义检测跳过本次事件"
 	}
 	return judgment, true
+}
+
+// skippedJudgmentErrorCode names why the synchronous detection pass produced
+// no conclusion. Sampling and the risk gate are different cost controls and
+// stay distinguishable in the persisted error code.
+func skippedJudgmentErrorCode(result detection.SessionResult) string {
+	if result.SkippedBySampling {
+		return "sampling_skipped"
+	}
+	return "risk_gate_skipped"
 }
 
 // semanticDetectionStore resolves the persistence port for the synchronous
