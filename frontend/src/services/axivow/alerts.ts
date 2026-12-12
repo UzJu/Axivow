@@ -2,7 +2,7 @@ import { request } from '@umijs/max';
 import { mutationHeaders } from '@/services/axivow/mutations';
 
 /**
- * 运行时告警契约（M1，见 docs/superpowers/plans/security/08-runtime-m1-contract.md）。
+ * 运行时告警契约（M1）。
  * 告警是“需要人处理的检测”按去重键聚合后的对象；effect_status 只描述端点
  * 回报的执行效果，未回报或仅写出时不得当作已拦截。
  *
