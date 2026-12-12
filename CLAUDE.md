@@ -70,26 +70,19 @@ Axivow/
 ├── configs/                          # agent/backend/gateway/models/sandbox-runner 配置样例
 ├── deployments/docker/               # 自托管 Docker Compose 部署定义
 ├── docs/
-│   ├── architecture/                 # 技术栈和架构决策
-│   ├── design/                       # 产品与安全设计
-│   ├── product/                      # 产品规划和用户流程
-│   ├── frontend/                     # 前端方案
-│   ├── ux/                           # 交互和视觉规范
-│   └── prototypes/                   # 可评审原型
+│   ├── architecture/                 # 部署与开发协作约定
+│   ├── operations/                   # 安装、运维与验收手册
+│   └── product/                      # 产品说明与公开报告
 ├── scripts/                          # 构建、生成、打包和开发脚本
 └── test/integration/                 # Agent-Backend/Gateway/Assessment 集成验证
 ```
 
-上述目录是代码边界。各模块逐项能力以代码、测试、实机记录和根 README 当前状态段及各模块 README 为准；模块 `CLAUDE.md` 只定义长期约束，不以目录存在或文档描述推断已实现。`docs/architecture/phase-1-implementation-status.md`、`docs/architecture/backend-stack.md`、`docs/architecture/frontend-stack.md` 属历史或参考材料，不作为当前状态依据。Backend 是 Go 模块化单体，API Server 和 Worker 可独立进程/容器部署；执行不可信 Skill 的沙箱必须进一步隔离。
+上述目录是代码边界。各模块逐项能力以代码、测试、实机记录和根 README 当前状态段及各模块 README 为准；模块 `CLAUDE.md` 只定义长期约束，不以目录存在或文档描述推断已实现。Backend 是 Go 模块化单体，API Server 和 Worker 可独立进程/容器部署；执行不可信 Skill 的沙箱必须进一步隔离。
 
 技术决策：
 
-- Agent 与 Backend：[`docs/architecture/backend-stack.md`](docs/architecture/backend-stack.md)（历史选型记录；当前后端约定以 `backend/CLAUDE.md` 为准，实现状态见 `backend/README.md`）
-- Agent 分发、系统兼容与 Claude Code Hooks：[`docs/architecture/agent-distribution-and-hooks.md`](docs/architecture/agent-distribution-and-hooks.md)
-- 前端：[`frontend/CLAUDE.md`](frontend/CLAUDE.md)（当前实现约定）；早期 Vite/pnpm 选型记录见 [`docs/architecture/frontend-stack.md`](docs/architecture/frontend-stack.md)（未落地）
-- 产品规划：[`docs/product/product-roadmap.md`](docs/product/product-roadmap.md)
-- 首阶段范围与开发计划：[`docs/product/phase-1-development-design.md`](docs/product/phase-1-development-design.md)、[`docs/superpowers/plans/2026-10-31-axivow-phase-1-implementation-plan.md`](docs/superpowers/plans/2026-10-31-axivow-phase-1-implementation-plan.md)
-- 首阶段功能行为与实现基线：[`docs/architecture/phase-1-implementation-details.md`](docs/architecture/phase-1-implementation-details.md)
+- Agent 与 Backend：约定以 [`agent/CLAUDE.md`](agent/CLAUDE.md)、[`backend/CLAUDE.md`](backend/CLAUDE.md) 为准，实现状态见各自 README
+- 前端：[`frontend/CLAUDE.md`](frontend/CLAUDE.md)（当前实现约定）
 - 自托管容器部署：[`docs/architecture/deployment.md`](docs/architecture/deployment.md)
 
 ## Agent 与 Backend 职责
@@ -183,6 +176,6 @@ python3 scripts/adapter-fixture-matrix.py
 ## 文档与目录维护
 
 - Agent、Backend、Frontend 特有约定分别维护在对应目录的 `CLAUDE.md`，与本文件边界保持一致。
-- 技术和模块边界变化时更新 `docs/architecture/`；产品与安全要求维护在 `docs/product/`、`docs/design/`；前端方案、UX 和原型分别维护在对应目录。
+- 技术和模块边界变化时更新 `docs/architecture/`；产品说明与运维手册维护在 `docs/product/`、`docs/operations/`。
 - Endpoint Agent 源码放在 `agent/`；Control Plane 与 Worker 放在 `backend/`；共享协议放在 `api/`；控制台源码放在 `frontend/`；Docker 部署定义放在 `deployments/docker/`。
 - 多人/多 Agent 的文件所有权、接口先行与集成流程以 [`docs/architecture/development-workflow.md`](docs/architecture/development-workflow.md) 为准。
