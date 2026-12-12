@@ -73,7 +73,7 @@
     "@types/topojson-client": "^3.1.5",
     "@types/topojson-specification": "^1.0.5",
     "@umijs/lint": "^4.7.27",
-    "@umijs/max": "^4.7.27",
+    "@umijs/max": "^4.7.45",
     "@umijs/max-plugin-openapi": "^2.0.3",
     "@umijs/request-record": "^1.1.4",
     "@utoo/pack": "1.5.31",
