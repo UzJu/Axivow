@@ -1,0 +1,17 @@
+database:
+  host: "10.211.55.4"
+  port: 5432
+  name: "axivow_e2e_linux"
+  user: "axivow"
+  password_file: "./secrets/postgres-password"
+  ssl_mode: "disable"
+account:
+  username: "e2e"
+  display_name: "E2E 验收"
+  role: "platform_admin"
+  password_file: "./secrets/e2e-password"
+session:
+  native_session_id: "e2e-linux-review"
+  first_batch: 2
+  second_batch: 3
+  pause: "6s"

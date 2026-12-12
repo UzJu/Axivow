@@ -178,6 +178,8 @@ func discoverPluginDirs(opts Options) ([]inventory.Asset, bool) {
 	}); walkErr != nil {
 		complete = false
 	}
+	// 以斜杠形式排序，避免 Windows 的 "\\" 与 "2" 排序关系改变同名插件
+	// 的合并结果；同一份缓存树在三个平台上必须选出同一版本。
 	sort.Slice(manifestPaths, func(i, j int) bool {
 		return filepath.ToSlash(manifestPaths[i]) < filepath.ToSlash(manifestPaths[j])
 	})

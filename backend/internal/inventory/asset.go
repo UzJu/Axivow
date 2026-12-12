@@ -101,6 +101,9 @@ type EndpointAssetObservation struct {
 	// It is empty when the endpoint row was removed; callers must fall back to
 	// EndpointID rather than treating the observation as unattributed.
 	EndpointHostname string `json:"endpoint_hostname,omitempty"`
+	// EndpointOwner is the organization-recorded device owner, joined from
+	// endpoints. Nil means the endpoint has no registered owner.
+	EndpointOwner *EndpointOwner `json:"endpoint_owner"`
 	// AddressClass is set for model_endpoint observations only.
 	AddressClass EndpointAddressClass `json:"address_class,omitempty"`
 }
@@ -236,8 +239,42 @@ type AssetStore interface {
 	// as removed for a (endpoint, agent_product, source_scope) pair. An empty
 	// agentProduct keeps the legacy endpoint-wide behavior for older agents.
 	TombstoneAbsentObservations(ctx context.Context, orgID, endpointID, agentProduct, sourceScope string, presentSourceKeys []string) error
+	// ApplyAssetSnapshot 在单个事务内写入一次资产快照的全部观测、墓碑，并
+	// 只为触达的 (endpoint, product) 标记脏桶；汇总由异步投影器重算，本方法
+	// 不得同步重算 rollup。
+	ApplyAssetSnapshot(ctx context.Context, orgID, endpointID string, in AssetSnapshotWrite) error
 
 	SkillContentExists(ctx context.Context, orgID, sha256 string) (bool, error)
 	StoreSkillContent(ctx context.Context, orgID string, content SkillContent) error
 	GetSkillContent(ctx context.Context, orgID, sha256 string) (SkillContent, error)
+}
+
+// AssetSnapshotObservation 是一次快照中单个资产的三件套：资产、版本身份与
+// 端点观测。store 必须在同一事务内写入三者。
+type AssetSnapshotObservation struct {
+	Asset       Asset
+	Version     AssetVersion
+	Observation EndpointAssetObservation
+}
+
+// AssetSnapshotTombstone 把一次 complete 扫描中缺失的观测置为 removed。
+type AssetSnapshotTombstone struct {
+	AgentProduct      string
+	SourceScope       string
+	PresentSourceKeys []string
+}
+
+// AssetSnapshotWrite 是一次资产快照的完整写入输入。
+type AssetSnapshotWrite struct {
+	Observations []AssetSnapshotObservation
+	Tombstones   []AssetSnapshotTombstone
+	// Products 是本次快照触达的全部 agent_product（含空串的旧 Agent 语义），
+	// 每个产品会被标记一次脏桶。
+	Products []string
+}
+
+// InventoryRollupProjector 是异步投影器的最小端口，由 postgres.Store 实现。
+type InventoryRollupProjector interface {
+	// ProjectInventoryRollups 领取至多 limit 个脏桶并重算，返回本次投影数。
+	ProjectInventoryRollups(ctx context.Context, limit int) (int, error)
 }

@@ -56,6 +56,20 @@ export function buildErrorMessage(error: any): string {
 }
 
 /**
+ * AbortSignal 取消的请求（查询切换、组件卸载、行内刷新）不是用户可见错误。
+ * Umi request 仍会把 axios 的取消异常交给 errorHandler，这里统一静默忽略，
+ * 避免把内部的 "canceled" 暴露成错误提示。
+ */
+function isCanceledRequest(error: any): boolean {
+  return (
+    error?.code === 'ERR_CANCELED' ||
+    error?.name === 'CanceledError' ||
+    error?.name === 'AbortError' ||
+    error?.message === 'canceled'
+  );
+}
+
+/**
  * Axivow 请求错误处理。后端使用 HTTP 状态码表达错误，响应体为
  * {code, message, request_id} 或网关的 {error}。axios 默认对非 2xx 抛错，这里统一处理：
  * 401 / unauthenticated 回登录页；password_change_required 回改密页；
@@ -68,6 +82,7 @@ export const errorConfig: RequestConfig = {
     },
     errorHandler: (error: any, opts: any) => {
       if (opts?.skipErrorHandler) throw error;
+      if (isCanceledRequest(error)) return;
       const status = error?.response?.status;
       const body = error?.response?.data;
       const nested = body?.error;

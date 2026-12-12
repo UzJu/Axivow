@@ -610,7 +610,12 @@ func (p *purger) prefixed(path string) string {
 	if p.opts.Prefix == "" || path == "" {
 		return path
 	}
-	return filepath.Join(p.opts.Prefix, strings.TrimLeft(path[len(filepath.VolumeName(path)):], `/\`))
+	// Windows 的机器级路径带盘符；prefix 测试/安装根下不能拼接盘符，
+	// 否则会生成 "<prefix>\\C:\\..." 这类非法路径。
+	if vol := filepath.VolumeName(path); vol != "" {
+		path = strings.TrimPrefix(path, vol)
+	}
+	return filepath.Join(p.opts.Prefix, strings.TrimPrefix(path, string(filepath.Separator)))
 }
 
 func (p *purger) removePaths(paths []string) ([]string, error) {

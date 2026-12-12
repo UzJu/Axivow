@@ -9,14 +9,9 @@ import type {
 
 export function formatRelative(iso?: string, now = new Date()): string {
   const intl = getIntl();
-  const notReported = () =>
-    intl.formatMessage({
-      id: 'pages.runtime.sessions.utils.notReported',
-      defaultMessage: '未上报',
-    });
-  if (!iso) return notReported();
+  if (!iso) return '—';
   const value = Date.parse(iso);
-  if (!Number.isFinite(value)) return notReported();
+  if (!Number.isFinite(value)) return '—';
   const diff = now.getTime() - value;
   if (diff < 60_000) {
     return intl.formatMessage({
@@ -67,12 +62,7 @@ export function formatRelative(iso?: string, now = new Date()): string {
 }
 
 export function formatDateTime(iso?: string): string {
-  if (!iso) {
-    return getIntl().formatMessage({
-      id: 'pages.runtime.sessions.utils.notReported',
-      defaultMessage: '未上报',
-    });
-  }
+  if (!iso) return '—';
   return dayjs(iso).format('YYYY-MM-DD HH:mm:ss');
 }
 
@@ -82,20 +72,9 @@ export function formatTime(iso?: string): string {
 }
 
 export function formatDuration(from?: string, to?: string): string {
-  const intl = getIntl();
-  if (!from || !to) {
-    return intl.formatMessage({
-      id: 'pages.runtime.sessions.utils.noObservedEnd',
-      defaultMessage: '未观测到结束',
-    });
-  }
+  if (!from || !to) return '—';
   const duration = Date.parse(to) - Date.parse(from);
-  if (!Number.isFinite(duration) || duration < 0) {
-    return intl.formatMessage({
-      id: 'pages.runtime.sessions.utils.notReported',
-      defaultMessage: '未上报',
-    });
-  }
+  if (!Number.isFinite(duration) || duration < 0) return '—';
   const minutes = Math.floor(duration / 60_000);
   const seconds = Math.round((duration % 60_000) / 1000);
   if (minutes < 1) return `${seconds}s`;
@@ -111,6 +90,8 @@ export const SEVERITY_META: Record<
   high: { color: 'red', order: 0 },
   medium: { color: 'orange', order: 1 },
   low: { color: 'blue', order: 2 },
+  // 未定/失败/跳过没有风险结论，不能落入 low（低危）的蓝色语义。
+  unknown: { color: 'default', order: 3 },
 };
 
 export function severityLabel(level: SecurityLevel): string {
@@ -131,6 +112,11 @@ export function severityLabel(level: SecurityLevel): string {
         id: 'pages.runtime.sessions.utils.severity.low',
         defaultMessage: '低危',
       });
+    case 'unknown':
+      return intl.formatMessage({
+        id: 'pages.runtime.sessions.utils.severity.unknown',
+        defaultMessage: '未定',
+      });
     default:
       return level;
   }
@@ -139,8 +125,7 @@ export function severityLabel(level: SecurityLevel): string {
 export const COLLECTION_META: Record<CollectionState, { color: string }> = {
   reported: { color: 'green' },
   'not-reported': { color: 'orange' },
-  unsupported: { color: 'default' },
-  'observed-zero': { color: 'blue' },
+  'not-triggered': { color: 'default' },
   unrecognized: { color: 'gold' },
 };
 
@@ -157,15 +142,10 @@ export function collectionLabel(state: CollectionState): string {
         id: 'pages.runtime.sessions.utils.collection.notReported',
         defaultMessage: '未上报',
       });
-    case 'unsupported':
+    case 'not-triggered':
       return intl.formatMessage({
-        id: 'pages.runtime.sessions.utils.collection.unsupported',
-        defaultMessage: '接入不支持',
-      });
-    case 'observed-zero':
-      return intl.formatMessage({
-        id: 'pages.runtime.sessions.utils.collection.observedZero',
-        defaultMessage: '已采集，观察到 0 条',
+        id: 'pages.runtime.sessions.utils.collection.notTriggered',
+        defaultMessage: '未触发',
       });
     case 'unrecognized':
       return intl.formatMessage({
@@ -188,17 +168,12 @@ export function collectionDescription(state: CollectionState): string {
     case 'not-reported':
       return intl.formatMessage({
         id: 'pages.runtime.sessions.utils.collection.notReported.description',
-        defaultMessage: '预期会采集，但当前没有收到数据。',
+        defaultMessage: '当前会话没有收到该事件。',
       });
-    case 'unsupported':
+    case 'not-triggered':
       return intl.formatMessage({
-        id: 'pages.runtime.sessions.utils.collection.unsupported.description',
-        defaultMessage: '当前 Agent 接入方式无法提供该数据源。',
-      });
-    case 'observed-zero':
-      return intl.formatMessage({
-        id: 'pages.runtime.sessions.utils.collection.observedZero.description',
-        defaultMessage: '数据源已接入，但本会话没有观测到记录。',
+        id: 'pages.runtime.sessions.utils.collection.notTriggered.description',
+        defaultMessage: '该事件已注册，本会话没有发生，不计入采集缺口。',
       });
     case 'unrecognized':
       return intl.formatMessage({
@@ -281,8 +256,8 @@ export function statusLabel(status: 'active' | 'ended'): string {
         defaultMessage: '已结束',
       })
     : intl.formatMessage({
-        id: 'pages.runtime.sessions.utils.status.noObservedEnd',
-        defaultMessage: '未观测到结束',
+        id: 'pages.runtime.sessions.utils.status.active',
+        defaultMessage: '进行中',
       });
 }
 

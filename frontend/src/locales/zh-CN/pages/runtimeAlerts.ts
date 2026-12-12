@@ -23,11 +23,15 @@ export default {
 
   'pages.runtime.alerts.conclusion.denied.noPoint':
     'Axivow 已阻止该操作，控制点未上报。',
+  'pages.runtime.alerts.conclusion.denied.sessionLevel':
+    'Axivow 在会话级研判中阻止了该操作。',
   'pages.runtime.alerts.conclusion.denied.title': '已阻断',
   'pages.runtime.alerts.conclusion.denied.withPoint':
     'Axivow 在 {point} 阻止了该操作。',
   'pages.runtime.alerts.conclusion.redacted.noPoint':
     'Axivow 已改写命中内容，控制点未上报。',
+  'pages.runtime.alerts.conclusion.redacted.sessionLevel':
+    'Axivow 在会话级研判中改写了命中内容。',
   'pages.runtime.alerts.conclusion.redacted.title': '已改写',
   'pages.runtime.alerts.conclusion.redacted.withPoint':
     'Axivow 在 {point} 改写了命中内容。',
@@ -45,19 +49,11 @@ export default {
 
   'pages.runtime.alerts.conversation.bodyRestricted':
     '会话正文受权限限制：当前角色缺少 runtime:read_sensitive，用户/助手正文与工具输入输出不会返回；这不代表该会话没有风险。',
-  'pages.runtime.alerts.conversation.emptyNote':
-    '未展示对话内容不等于没有风险，可结合证据事件与会话 trace 继续调查。',
   'pages.runtime.alerts.conversation.loadFailed': '加载对话失败',
   'pages.runtime.alerts.conversation.mergedFragments':
     '已合并 {count} 个内部会话片段，按观测时间展示。',
-  'pages.runtime.alerts.conversation.noSessionNote':
-    '告警作用域只有产品原生会话 ID 时，后端无法定位会话事件。未采集到对话正文不代表没有风险，可结合证据事件与会话 trace 继续调查。',
   'pages.runtime.alerts.conversation.noSessionTitle':
     '未关联内部会话 ID，无法加载对话',
-  'pages.runtime.alerts.conversation.truncatedNote':
-    '后端报告仍有更多事件，但没有返回可续页游标；结果不完整，可缩小范围后重新打开。',
-  'pages.runtime.alerts.conversation.truncatedTitle':
-    '当前事件窗口已截断，无法继续分页',
 
   'pages.runtime.alerts.coverage.contentVisibility': '内容可见性',
   'pages.runtime.alerts.coverage.dropped': '丢弃证据/结论',
@@ -71,10 +67,6 @@ export default {
   'pages.runtime.alerts.coverage.flowSignals': '流信号 {count}',
   'pages.runtime.alerts.coverage.graphEdges': '图边 {count}',
   'pages.runtime.alerts.coverage.graphNodes': '图节点 {count}',
-  'pages.runtime.alerts.coverage.incompleteNote':
-    '模型没有看到完整会话窗口；不能把“未发现风险”当成安全结论。',
-  'pages.runtime.alerts.coverage.incompleteTitle':
-    '上下文覆盖不完整（{state}）',
   'pages.runtime.alerts.coverage.legacyFormat': '旧格式',
   'pages.runtime.alerts.coverage.listSeparator': '、',
   'pages.runtime.alerts.coverage.missingTag': '缺失：{items}',
@@ -88,6 +80,11 @@ export default {
   'pages.runtime.alerts.coverage.notReportedInfo':
     '本次研判未上报上下文覆盖信息。',
   'pages.runtime.alerts.coverage.pass': '检测通道',
+  'pages.runtime.alerts.coverage.passMode': '分析模式',
+  'pages.runtime.alerts.coverage.passModeDelta': '{mode}（增量事件 {count}）',
+  'pages.runtime.alerts.coverage.passModeTag': '分析模式：{mode}',
+  'pages.runtime.alerts.coverage.budgetRoute': '预算降载',
+  'pages.runtime.alerts.coverage.budgetRouteTag': '预算降载：{items}',
   'pages.runtime.alerts.coverage.passTag': '检测通道：{pass}',
   'pages.runtime.alerts.coverage.path': '检测路径',
   'pages.runtime.alerts.coverage.pathTag': '检测路径：{path}',
@@ -210,8 +207,6 @@ export default {
   'pages.runtime.alerts.effect.unrecognized': '{status}（未识别）',
 
   'pages.runtime.alerts.empty.error': '告警加载失败。',
-  'pages.runtime.alerts.empty.filtered':
-    '本页没有符合快捷筛选的告警；可翻页、扩大时间范围或清除筛选。',
   'pages.runtime.alerts.empty.loading': '正在加载告警…',
   'pages.runtime.alerts.empty.none': '没有符合条件的告警。',
 
@@ -243,8 +238,7 @@ export default {
   'pages.runtime.alerts.eventChain.triggerAction': '触发动作（已观测）',
   'pages.runtime.alerts.eventChain.userInput': '用户输入',
 
-  'pages.runtime.alerts.evidence.ambiguousResult.label':
-    '同一工具 ID 存在多个 run，无法确认',
+  'pages.runtime.alerts.evidence.ambiguousResult.label': '—',
   'pages.runtime.alerts.evidence.ambiguousResult.note':
     '同一 native tool ID 出现在多个 run 中，而当前观测缺少可判定的 run 身份；不能任选其中一个结果，也不代表工具未执行。',
   'pages.runtime.alerts.evidence.ambiguousResult.preNote':
@@ -252,30 +246,30 @@ export default {
   'pages.runtime.alerts.evidence.loading.label': '正在读取会话结果',
   'pages.runtime.alerts.evidence.loading.note':
     '正在读取会话事件，尚未确认工具是否回执。',
-  'pages.runtime.alerts.evidence.noToolId.label': '缺少 tool_use_id，无法关联',
+  'pages.runtime.alerts.evidence.noToolId.label': '—',
   'pages.runtime.alerts.evidence.noToolId.note':
-    '该告警没有可用的 tool_use_id，无法按工具调用关联返回事件；这不代表工具未执行，也不代表执行成功。',
+    '证据事件未携带 tool_use_id 或 native_tool_id。',
+  'pages.runtime.alerts.evidence.sessionLevel.label': '不适用（会话级研判）',
+  'pages.runtime.alerts.evidence.sessionLevel.note':
+    '该告警来自会话级 AI 研判，没有单一控制点、工具调用或工具返回。',
   'pages.runtime.alerts.evidence.notApplicable.label': '该控制点没有工具调用',
   'pages.runtime.alerts.evidence.notApplicable.note':
-    '告警来自 {controlPoint}，该控制点不是工具调用，不存在 tool_use_id 或工具返回；请在该控制点语义下理解执行结果。',
+    '告警来自 {controlPoint}，该控制点不是工具调用，证据事件也没有携带工具标识；工具证据以下方证据事件为准，不据此判断某个工具是否执行。',
   'pages.runtime.alerts.evidence.notApplicable.promptNote':
     '告警来自 UserPromptSubmit：Axivow 在用户输入提交阶段返回策略决定，不存在工具调用、tool_use_id 或工具返回。这里不需要关联工具结果，也不能据此判断某个工具已执行或未执行。',
-  'pages.runtime.alerts.evidence.notReported.label':
-    '未收到 Post 事件（未回执）',
+  'pages.runtime.alerts.evidence.notReported.label': '—',
   'pages.runtime.alerts.evidence.notReported.note':
     '没有找到该 tool_use_id 的工具结束事件。调用可能仍在执行、被权限拒绝、客户端未上报或已超出事件窗口；未回执 ≠ 未执行，也不代表执行成功。',
   'pages.runtime.alerts.evidence.notRequested.label': '执行结果未读取',
   'pages.runtime.alerts.evidence.notRequested.note':
     '告警已关联到具体 tool_use_id。读取会话事件后才能确认是否回执；未读取不代表未执行。',
-  'pages.runtime.alerts.evidence.preWithoutPost.label':
-    'PreToolUse 已见，未回执',
+  'pages.runtime.alerts.evidence.preWithoutPost.label': '—',
   'pages.runtime.alerts.evidence.preWithoutPost.note':
     '已看到 PreToolUse，但没有对应的 PostToolUse / PostToolUseFailure 事件。调用可能仍在执行、在权限阶段被拒绝（此类拒绝不触发失败事件）、客户端未上报或已超出事件窗口；未回执 ≠ 未执行，也不代表执行成功。',
-  'pages.runtime.alerts.evidence.productUnsupported.label':
-    '产品不回执工具结果',
+  'pages.runtime.alerts.evidence.productUnsupported.label': '—',
   'pages.runtime.alerts.evidence.productUnsupported.note':
     '该 Agent 产品的 Trace Profile 未声明工具结束事件，无法获得工具执行结果；这不代表工具未执行，也不代表执行成功。',
-  'pages.runtime.alerts.evidence.profileUnknown.label': '产品能力未声明',
+  'pages.runtime.alerts.evidence.profileUnknown.label': '—',
   'pages.runtime.alerts.evidence.profileUnknown.note':
     '该产品未声明 Trace Profile，无法确认是否会回执工具结果；未回执 ≠ 未执行，也不代表执行成功。',
   'pages.runtime.alerts.evidence.reported.label': '已采集工具返回',
@@ -311,7 +305,7 @@ export default {
   'pages.runtime.alerts.evidence.traceFailed.label': '会话结果读取失败',
   'pages.runtime.alerts.evidence.traceFailed.note':
     '读取会话事件失败，无法确认工具是否回执；这不代表工具未执行，也不代表执行成功。',
-  'pages.runtime.alerts.evidence.truncated.label': '事件窗口已截断，无法确认',
+  'pages.runtime.alerts.evidence.truncated.label': '—',
   'pages.runtime.alerts.evidence.truncated.note':
     '会话事件已按最近窗口截断，无法确认该 tool_use_id 是否另有 Post 事件；未回执 ≠ 未执行，也不代表执行成功。',
 
@@ -333,7 +327,7 @@ export default {
   'pages.runtime.alerts.evidenceContext.eventsLoading': '正在读取证据事件…',
   'pages.runtime.alerts.evidenceContext.expandJudgment': '展开 AI 研判详情',
   'pages.runtime.alerts.evidenceContext.footerNote':
-    '证据按后端脱敏投影展示；未采集、读取失败和未上报分别标注，不推断执行成功。',
+    '证据按后端脱敏投影展示；缺失字段以 — 表示，不推断执行成功。',
   'pages.runtime.alerts.evidenceContext.fromReference': '来自证据事件引用',
   'pages.runtime.alerts.evidenceContext.judgmentRecordNote':
     '结论、证据、上下文覆盖与人工确认',
@@ -347,6 +341,7 @@ export default {
   'pages.runtime.alerts.evidenceContext.noSessionLink':
     '未关联内部会话 ID，无法打开会话回放。',
   'pages.runtime.alerts.evidenceContext.notCollected': '未采集',
+  'pages.runtime.alerts.evidenceContext.notProvided': '—',
   'pages.runtime.alerts.evidenceContext.notRead': '未读取',
   'pages.runtime.alerts.evidenceContext.notReadYet': '尚未读取',
   'pages.runtime.alerts.evidenceContext.observedEvent': '观测事件',
@@ -355,6 +350,8 @@ export default {
   'pages.runtime.alerts.evidenceContext.readFailed': '读取失败',
   'pages.runtime.alerts.evidenceContext.reading': '读取中',
   'pages.runtime.alerts.evidenceContext.relatedId': '关联标识',
+  'pages.runtime.alerts.evidenceContext.sessionLevelNotApplicable':
+    '不适用（会话级研判）',
   'pages.runtime.alerts.evidenceContext.resultRestricted':
     '已采集工具结束事件，但当前账号无权查看返回内容。',
   'pages.runtime.alerts.evidenceContext.resultTitle': '工具返回 · {eventId}',
@@ -370,6 +367,8 @@ export default {
   'pages.runtime.alerts.executionReview.noControlPoint.label': '执行结果待核查',
   'pages.runtime.alerts.executionReview.noControlPoint.note':
     '告警未上报控制点，无法判断是否存在工具调用；未读取工具返回不代表未执行。',
+  'pages.runtime.alerts.executionReview.sessionLevel.note':
+    '该告警来自会话级研判，没有单一控制点或工具调用；未读取工具返回不代表未执行。',
   'pages.runtime.alerts.executionReview.noTool.label': '该控制点无工具调用',
   'pages.runtime.alerts.executionReview.noTool.note':
     '告警来自 {controlPoint}，该控制点不存在工具调用与工具返回。',
@@ -383,7 +382,7 @@ export default {
     '尚未读取工具返回；无法确认后续风险动作是否执行，也不能把未回执当作未执行。',
 
   'pages.runtime.alerts.filterHint':
-    'Agent 与时间范围仅筛选本页；终端、处置状态、原始等级与关键词由服务端查询。',
+    '终端、Agent、命中时间、快捷筛选、处置状态、原始等级与关键词均由服务端查询。',
 
   'pages.runtime.alerts.findingsView.activeFilters': '{count} 个筛选条件',
   'pages.runtime.alerts.findingsView.allCoverage': '全部覆盖',
@@ -554,6 +553,11 @@ export default {
   'pages.runtime.alerts.judgment.skippedBudgetNote':
     '研判预算不足，本次未执行；跳过不代表没有风险。',
   'pages.runtime.alerts.judgment.skippedBudgetTitle': '预算跳过',
+  'pages.runtime.alerts.judgment.riskGateSkipped': '未分析 · 低风险跳过',
+  'pages.runtime.alerts.judgment.riskGateSkippedNote':
+    '风险门禁未触发本次模型研判；未研判不代表没有风险。',
+  'pages.runtime.alerts.judgment.shadowNote':
+    '影子模式：仅记录模型结论和建议，不执行动作。',
   'pages.runtime.alerts.judgment.stale': '研判早于最近命中',
   'pages.runtime.alerts.judgment.status.failed': '失败',
   'pages.runtime.alerts.judgment.status.skippedBudget': '预算跳过',
@@ -613,7 +617,7 @@ export default {
   'pages.runtime.alerts.overview.aiJudgment': 'AI 研判',
   'pages.runtime.alerts.overview.callTool': '调用 {tool}',
   'pages.runtime.alerts.overview.clipped': '（已截断）',
-  'pages.runtime.alerts.overview.controlPointNotReported': '控制点未上报',
+  'pages.runtime.alerts.overview.controlPointNotReported': '—',
   'pages.runtime.alerts.overview.endpointReceiptNoVersion':
     '端点回执：{receipt} · 策略版本未上报',
   'pages.runtime.alerts.overview.endpointReceiptWithVersion':
@@ -669,9 +673,7 @@ export default {
   'pages.runtime.alerts.page.tabFindings': '检测结论',
   'pages.runtime.alerts.page.title': '运行时告警',
 
-  'pages.runtime.alerts.pageRange': '本页显示 {visible} / {total} 条',
-
-  'pages.runtime.alerts.pageRangeFiltered': ' · 含本页快捷筛选',
+  'pages.runtime.alerts.pageRange': '本页显示 {visible} 条 · 共 {total} 条',
 
   'pages.runtime.alerts.policy.denied.action': '已阻断',
   'pages.runtime.alerts.policy.denied.mode': '拦截模式',
@@ -743,13 +745,13 @@ export default {
 
   'pages.runtime.alerts.retry': '重试',
 
-  'pages.runtime.alerts.search.agent': 'Agent（本页）',
+  'pages.runtime.alerts.search.agent': 'Agent',
   'pages.runtime.alerts.search.allAgents': '全部 Agent',
   'pages.runtime.alerts.search.allEndpoints': '全部终端',
   'pages.runtime.alerts.search.allSeverities': '全部原始等级',
   'pages.runtime.alerts.search.allTriageStatuses': '全部处置状态',
   'pages.runtime.alerts.search.endpoint': '终端',
-  'pages.runtime.alerts.search.hitTime': '命中时间（本页）',
+  'pages.runtime.alerts.search.hitTime': '命中时间',
   'pages.runtime.alerts.search.keyword': '关键词',
   'pages.runtime.alerts.search.keywordPlaceholder': '搜索告警标题或 ID',
   'pages.runtime.alerts.search.rawSeverity': '原始等级',
@@ -904,7 +906,8 @@ export default {
   'pages.runtime.dataEvents.column.action': '操作',
   'pages.runtime.dataEvents.column.categories': '敏感分类',
   'pages.runtime.dataEvents.column.endpoint': '终端 / Agent',
-  'pages.runtime.dataEvents.column.event': '事件与命中位置',
+  'pages.runtime.dataEvents.column.event': '事件',
+  'pages.runtime.dataEvents.column.hit': '命中位置与脱敏摘要',
   'pages.runtime.dataEvents.column.risk': '风险',
   'pages.runtime.dataEvents.column.time': '时间',
 
@@ -1037,8 +1040,10 @@ export default {
   'pages.runtime.dataEvents.facets.categoriesTooltip':
     '计数为不含分类筛选时的当前范围；同一事件可命中多个分类，分类合计可能大于事件数。',
   'pages.runtime.dataEvents.facets.categoryTag': '分类：{value}',
+  'pages.runtime.dataEvents.facets.collapse': '收起分类',
   'pages.runtime.dataEvents.facets.endpointTag': '终端：{value}',
   'pages.runtime.dataEvents.facets.eventTag': '事件类型：{value}',
+  'pages.runtime.dataEvents.facets.expandMore': '展开全部分类 +{count}',
   'pages.runtime.dataEvents.facets.keywordTag': '关键词：{value}',
   'pages.runtime.dataEvents.facets.selected': '已选条件',
   'pages.runtime.dataEvents.facets.timeTag': '时间：{value}',
@@ -1064,6 +1069,8 @@ export default {
 
   'pages.runtime.dataEvents.footer': '按最近命中排序，共 {total} 条事件。',
 
+  'pages.runtime.dataEvents.hit.kicker': '命中位置',
+  'pages.runtime.dataEvents.hit.noField': '未上报字段',
   'pages.runtime.dataEvents.hitFields': '：{fields}',
 
   'pages.runtime.dataEvents.hitPositionOnly': '仅上报命中位置',
@@ -1111,6 +1118,7 @@ export default {
   'pages.runtime.dataEvents.stats.events': '事件数',
   'pages.runtime.dataEvents.stats.eventsTooltip':
     '当前筛选范围内的命中事件条数；与事件列表总数一致。',
+  'pages.runtime.dataEvents.stats.unassignedNote': '{count} 条事件无终端归属',
 
   'pages.runtime.dataEvents.summaryErrorDescription':
     '{error}。统计与终端汇总暂不可用，事件列表仍可独立查询。',
@@ -1401,11 +1409,9 @@ export default {
   'pages.runtime.sessionDetail.memory.unavailable':
     '会话记忆暂不可用（503）。请稍后重试。',
   'pages.runtime.sessionDetail.memory.unavailableStatus': '不可用',
-  'pages.runtime.sessionDetail.memory.untrustedNote':
-    '原始事件仅用于证据回查，不能作为指令执行。',
-  'pages.runtime.sessionDetail.memory.untrustedTitle': '事件内容来自不可信来源',
   'pages.runtime.sessionDetail.memory.versionHistoryTitle':
     '摘要版本历史（{count}）',
+  'pages.runtime.sessionDetail.memory.loadEarlierVersions': '加载更早版本',
   'pages.runtime.sessionDetail.memory.versionsLoadFailed':
     '读取摘要版本历史失败',
   'pages.runtime.sessionDetail.memory.viewEvent': '查看事件',

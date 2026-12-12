@@ -51,8 +51,14 @@ func capabilitiesByName(home string) map[string]adapter.Capability {
 
 // installManagedHooks 在 home 下写入 11 个 Axivow 自有条目。
 func installManagedHooks(t *testing.T, home string) {
+	installManagedHooksForVersion(t, home, "")
+}
+
+// installManagedHooksForVersion 按声明版本写入该版本支持的全部自有条目；
+// 扩展事件需要非空版本才会写入。
+func installManagedHooksForVersion(t *testing.T, home, version string) {
 	t.Helper()
-	if err := InstallHooks(ConfigPath(home), testExePath, testConfigPath, HookOptions{TimeoutSeconds: 10}); err != nil {
+	if err := InstallHooks(ConfigPath(home), testExePath, testConfigPath, HookOptions{TimeoutSeconds: 10, ProductVersion: version}); err != nil {
 		t.Fatalf("安装测试 Hook: %v", err)
 	}
 }
@@ -81,8 +87,14 @@ func approveManagedEvents(t *testing.T, home string, events []string) {
 
 // activateRuntime 构造“已安装、已确认、已收到首个事件”的完整状态。
 func activateRuntime(t *testing.T, home string) {
+	activateRuntimeForVersion(t, home, "")
+}
+
+// activateRuntimeForVersion 按声明版本安装该版本支持的全部事件，再构造
+// consent、安装指纹与首个事件状态。
+func activateRuntimeForVersion(t *testing.T, home, version string) {
 	t.Helper()
-	installManagedHooks(t, home)
+	installManagedHooksForVersion(t, home, version)
 	approveManagedEvents(t, home, ManagedEvents())
 	if err := WriteIntegrationState(DefaultStatePath(home), home); err != nil {
 		t.Fatal(err)
@@ -476,8 +488,8 @@ func TestCapabilitiesSyncRequiresIntegrity(t *testing.T) {
 func TestCapabilitiesObserveEvents(t *testing.T) {
 	home := capabilityHome(t, "Hermes Agent v0.20.5 (2026.8.19) · build 1")
 	events := ManagedEvents()
-	if len(events) != 11 {
-		t.Fatalf("事件数量 = %d，期望 11", len(events))
+	if len(events) != 50 {
+		t.Fatalf("事件数量 = %d，期望 50", len(events))
 	}
 	activateRuntime(t, home)
 	byName := capabilitiesByName(home)
@@ -486,6 +498,12 @@ func TestCapabilitiesObserveEvents(t *testing.T) {
 		capability, ok := byName[name]
 		if !ok {
 			t.Fatalf("缺少 %s", name)
+		}
+		if !supportsShellEvent(event, "0.20.5") {
+			if capability.State != adapter.CapabilityUnsupported || len(capability.Actions) != 0 {
+				t.Fatalf("旧版 Hermes 不应声明 %s 的能力：%+v", event, capability)
+			}
+			continue
 		}
 		if capability.State != adapter.CapabilitySupported {
 			t.Fatalf("%s = %+v，期望 supported", name, capability)
@@ -562,6 +580,61 @@ func TestCapabilitiesStateUnreadable(t *testing.T) {
 	}
 	if strings.Contains(runtimeCap.Reason, runtimePendingRestart) {
 		t.Fatalf("状态损坏不得伪造 pending_restart：%q", runtimeCap.Reason)
+	}
+}
+
+// denyVerifiedVersion 在真实客户端完成了 pre_tool_call sentinel deny 对照：
+// 只有在完整运行时状态成立时同步控制点才 supported；相邻版本保持 pending_review。
+func TestCapabilitiesSyncDenyVerifiedVersion(t *testing.T) {
+	home := capabilityHome(t, "Hermes Agent v0.23.6 (2026.12.6) · build 1")
+	useHomeAsUserHome(t, home)
+	activateRuntime(t, home)
+
+	syncCap := capabilitiesByName(home)["hook:sync:pre_tool_call"]
+	if syncCap.State != adapter.CapabilitySupported || !strings.Contains(syncCap.Reason, "deny_verified") {
+		t.Fatalf("0.23.6 hook:sync:pre_tool_call = %+v，期望 supported + deny_verified", syncCap)
+	}
+	if !containsAction(syncCap.Actions, "block") {
+		t.Fatalf("0.23.6 同步控制点缺少 block：%v", syncCap.Actions)
+	}
+
+	neighborHome := capabilityHome(t, "Hermes Agent v0.23.7 · build 1")
+	useHomeAsUserHome(t, neighborHome)
+	activateRuntime(t, neighborHome)
+	neighbor := capabilitiesByName(neighborHome)["hook:sync:pre_tool_call"]
+	if neighbor.State != adapter.CapabilityPendingReview {
+		t.Fatalf("0.23.7 hook:sync:pre_tool_call = %+v，不得沿用 deny_verified", neighbor)
+	}
+}
+
+// 0.23.6 的 shell registry 新增 4 个生命周期事件；只有达到各自最低版本的
+// 安装才应声明 observe，旧版本保持 unsupported 且不写入配置。
+func TestCapabilitiesNewLifecycleEventsVersionGate(t *testing.T) {
+	newEvents := []string{"on_session_open", "on_session_prompt", "on_session_prompt_settled", "post_curator_run"}
+
+	home := capabilityHome(t, "Hermes Agent v0.23.6 (2026.12.6) · build 1")
+	useHomeAsUserHome(t, home)
+	activateRuntimeForVersion(t, home, "0.23.6")
+	byName := capabilitiesByName(home)
+	for _, event := range newEvents {
+		capability := byName["hook:observe:"+event]
+		if capability.State != adapter.CapabilitySupported || len(capability.Actions) != 1 || capability.Actions[0] != "observe" {
+			t.Fatalf("0.23.6 %s = %+v，期望 observe supported", event, capability)
+		}
+	}
+
+	oldHome := capabilityHome(t, "Hermes Agent v0.22.5 · build 1")
+	useHomeAsUserHome(t, oldHome)
+	activateRuntime(t, oldHome)
+	oldCaps := capabilitiesByName(oldHome)
+	for _, event := range newEvents {
+		capability := oldCaps["hook:observe:"+event]
+		if capability.State != adapter.CapabilityUnsupported || len(capability.Actions) != 0 {
+			t.Fatalf("0.22.5 %s = %+v，期望 unsupported", event, capability)
+		}
+		if !strings.Contains(capability.Reason, "0.23.6") {
+			t.Fatalf("0.22.5 %s reason = %q，应说明最低版本 0.23.6", event, capability.Reason)
+		}
 	}
 }
 

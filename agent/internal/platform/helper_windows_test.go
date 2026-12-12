@@ -8,7 +8,18 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf16"
+
+	"golang.org/x/sys/windows"
 )
+
+// requireElevatedTaskState 跳过无法读写任务状态文件的普通用户：该文件
+// DACL 只授予 SYSTEM/Administrators，复用路径需要再次读取和覆盖它。
+func requireElevatedTaskState(t *testing.T) {
+	t.Helper()
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		t.Skip("普通 Windows 用户无法读取/覆盖 SYSTEM-only 的任务状态文件")
+	}
+}
 
 func TestHelperTaskNameForSID(t *testing.T) {
 	const sid = "S-1-5-21-1004336348-1177238915-682003330-1001"
@@ -173,7 +184,7 @@ func TestRemoveHelperTasksDeletesLegacyTask(t *testing.T) {
 	const legacyTask = "AxivowAgentHelper"
 	runServiceCommand = func(name string, args ...string) error {
 		calls = append(calls, name+" "+strings.Join(args, " "))
-		if len(args) >= 3 && args[0] == "/Query" && args[2] == legacyTask {
+		if len(args) >= 3 && (args[0] == "/Query" || args[0] == "/End" || args[0] == "/Delete") && args[2] == legacyTask {
 			return nil
 		}
 		return errors.New("task does not exist")
@@ -211,8 +222,11 @@ func TestRemoveHelperTasksDeletesPerUserTask(t *testing.T) {
 	var calls []string
 	runServiceCommand = func(name string, args ...string) error {
 		calls = append(calls, name+" "+strings.Join(args, " "))
-		if len(args) >= 3 && args[0] == "/Query" && args[2] == taskName {
-			return nil
+		if len(args) >= 3 && args[2] == taskName {
+			switch args[0] {
+			case "/Query", "/End", "/Delete":
+				return nil
+			}
 		}
 		return errors.New("task does not exist")
 	}
@@ -296,11 +310,15 @@ func (f *fakeSchtasks) command(name string, args ...string) error {
 }
 
 func TestEnsureHelperForUserCreatesThenReusesTask(t *testing.T) {
+	requireElevatedTaskState(t)
 	previousDir := helperStateDir
 	helperStateDir = t.TempDir()
 	t.Cleanup(func() { helperStateDir = previousDir })
 
 	home := t.TempDir()
+	if _, err := helperHomeOwnerSID(home); err != nil {
+		t.Skipf("当前测试身份无法从临时目录解析用户 SID: %v", err)
+	}
 	fake := &fakeSchtasks{exists: map[string]bool{}}
 	previous := runServiceCommand
 	runServiceCommand = fake.command
@@ -357,6 +375,9 @@ func TestEnsureHelperForUserWritesUTF16TaskXML(t *testing.T) {
 	t.Cleanup(func() { helperStateDir = previousDir })
 
 	home := t.TempDir()
+	if _, err := helperHomeOwnerSID(home); err != nil {
+		t.Skipf("当前测试身份无法从临时目录解析用户 SID: %v", err)
+	}
 	var xmlBytes []byte
 	fake := &fakeSchtasks{exists: map[string]bool{}}
 	previous := runServiceCommand

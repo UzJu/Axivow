@@ -61,8 +61,13 @@ type TaskPage struct {
 type TaskStore interface {
 	ListSkillTasks(context.Context, string, TaskFilter) (TaskPage, error)
 	GetSkillTask(context.Context, string, string) (Task, error)
-	ListTaskDispositions(context.Context, string, string) ([]Disposition, error)
+	ListTaskDispositions(context.Context, string, string, int, int) (DispositionPage, error)
 }
+type DispositionPage struct {
+	Items []Disposition `json:"items"`
+	Total int           `json:"total"`
+}
+
 type Disposition struct {
 	ID            string    `json:"id"`
 	FindingID     string    `json:"finding_id"`

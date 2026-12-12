@@ -28,7 +28,7 @@ const (
 var allFixtures = []string{
 	"session_start", "session_end", "user_prompt_submit", "pre_tool_use",
 	"permission_request", "post_tool_use", "pre_compact", "post_compact",
-	"subagent_start", "subagent_stop", "stop", "interrupt",
+	"subagent_start", "subagent_stop", "stop", "interrupt", "pre_model_request", "post_model_request",
 }
 
 func readFixture(t *testing.T, name string) []byte {

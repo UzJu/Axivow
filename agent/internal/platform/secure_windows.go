@@ -40,7 +40,20 @@ func SecureUserFile(path, home string) error {
 	if !underUsersRoot(home) {
 		return nil
 	}
+	// home 可能是 C:\Users\<user> 本身，也可能是其下的临时目录（测试夹具）；
+	// 用户名始终是 Users 根下的第一段，而不是路径最后一段。
 	username := filepath.Base(filepath.Clean(home))
+	systemDrive := os.Getenv("SystemDrive")
+	if systemDrive == "" {
+		systemDrive = "C:"
+	}
+	usersRoot := filepath.Clean(filepath.Join(systemDrive+string(filepath.Separator), "Users"))
+	if rel, err := filepath.Rel(usersRoot, filepath.Clean(home)); err == nil {
+		parts := strings.Split(rel, string(filepath.Separator))
+		if len(parts) > 0 && parts[0] != "" && parts[0] != "." && parts[0] != ".." {
+			username = parts[0]
+		}
+	}
 	if username == "" || username == "." || username == string(filepath.Separator) {
 		return fmt.Errorf("无法从 home 解析用户名: %q", home)
 	}

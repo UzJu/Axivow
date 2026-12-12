@@ -172,24 +172,40 @@ func (s *Store) GetSkillTask(ctx context.Context, org, id string) (assessment.Ta
 	}
 	return task, err
 }
-func (s *Store) ListTaskDispositions(ctx context.Context, org, id string) ([]assessment.Disposition, error) {
+func (s *Store) ListTaskDispositions(ctx context.Context, org, id string, limit, offset int) (assessment.DispositionPage, error) {
 	if _, err := s.GetSkillTask(ctx, org, id); err != nil {
-		return nil, err
+		return assessment.DispositionPage{}, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT h.id,h.finding_id,f.category,h.previous_state,h.state,h.actor_name,COALESCE(NULLIF(u.display_name,''),u.username,''),h.comment,h.created_at FROM finding_dispositions h JOIN findings f ON f.id=h.finding_id AND f.organization_id=h.organization_id LEFT JOIN users u ON u.id=h.assignee_id AND u.organization_id=h.organization_id WHERE h.organization_id=$1 AND h.assessment_run_id=$2 ORDER BY h.created_at DESC,h.id DESC LIMIT 200`, org, id)
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	var total int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM finding_dispositions WHERE organization_id=$1 AND assessment_run_id=$2`, org, id).Scan(&total); err != nil {
+		return assessment.DispositionPage{}, err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT h.id,h.finding_id,f.category,h.previous_state,h.state,h.actor_name,COALESCE(NULLIF(u.display_name,''),u.username,''),h.comment,h.created_at FROM finding_dispositions h JOIN findings f ON f.id=h.finding_id AND f.organization_id=h.organization_id LEFT JOIN users u ON u.id=h.assignee_id AND u.organization_id=h.organization_id WHERE h.organization_id=$1 AND h.assessment_run_id=$2 ORDER BY h.created_at DESC,h.id DESC LIMIT $3 OFFSET $4`, org, id, limit, offset)
 	if err != nil {
-		return nil, err
+		return assessment.DispositionPage{}, err
 	}
 	defer rows.Close()
 	items := []assessment.Disposition{}
 	for rows.Next() {
 		var d assessment.Disposition
 		if err := rows.Scan(&d.ID, &d.FindingID, &d.Category, &d.PreviousState, &d.State, &d.ActorName, &d.AssigneeName, &d.Comment, &d.CreatedAt); err != nil {
-			return nil, err
+			return assessment.DispositionPage{}, err
 		}
 		items = append(items, d)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return assessment.DispositionPage{}, err
+	}
+	return assessment.DispositionPage{Items: items, Total: total}, nil
 }
 
 func (s *Store) AssessmentContentAvailable(ctx context.Context, org, version string) (bool, error) {

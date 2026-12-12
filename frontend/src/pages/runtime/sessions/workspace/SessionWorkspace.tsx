@@ -21,6 +21,7 @@ import {
 } from 'antd';
 import { type ReactNode, useEffect, useState } from 'react';
 import { ProductTag } from '@/components/AIInventory';
+import { endpointOwnerText } from '@/components/EndpointIdentity';
 import { primaryProfile } from '@/components/SessionTrace/profiles';
 import { useSessionTraceData } from '@/components/SessionTrace/SessionTraceView';
 import {
@@ -549,6 +550,21 @@ function SessionWorkspaceContent({
               </span>
               <span className="session-workspace__sep">·</span>
               <span>
+                {endpointOwnerText(endpoint?.owner)
+                  ? intl.formatMessage(
+                      {
+                        id: 'component.endpointIdentity.owner',
+                        defaultMessage: '归属：{owner}',
+                      },
+                      { owner: endpointOwnerText(endpoint?.owner) },
+                    )
+                  : intl.formatMessage({
+                      id: 'component.endpointIdentity.unregistered',
+                      defaultMessage: '归属：未登记',
+                    })}
+              </span>
+              <span className="session-workspace__sep">·</span>
+              <span>
                 {intl.formatMessage(
                   {
                     id: 'pages.runtime.sessions.workspace.osUser',
@@ -816,7 +832,20 @@ function SessionWorkspaceContent({
                         defaultMessage: '终端',
                       }),
                       children: endpoint?.hostname
-                        ? `${endpoint.hostname} · ${endpoint.id}`
+                        ? `${endpoint.hostname} · ${endpoint.id} · ${
+                            endpointOwnerText(endpoint.owner)
+                              ? intl.formatMessage(
+                                  {
+                                    id: 'component.endpointIdentity.owner',
+                                    defaultMessage: '归属：{owner}',
+                                  },
+                                  { owner: endpointOwnerText(endpoint.owner) },
+                                )
+                              : intl.formatMessage({
+                                  id: 'component.endpointIdentity.unregistered',
+                                  defaultMessage: '归属：未登记',
+                                })
+                          }`
                         : trace.session.endpoint_id ||
                           intl.formatMessage({
                             id: 'pages.runtime.sessions.workspace.notReported',

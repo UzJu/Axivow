@@ -99,6 +99,57 @@ describe('AuditLedgerView', () => {
     );
   });
 
+  it('pages forward through ascending ledger pages without merging', async () => {
+    const firstPage = Array.from({ length: 30 }, (_, index) =>
+      entry({ id: `e${index + 1}`, seq: index + 1 }),
+    );
+    api.listAuditEvents
+      .mockResolvedValueOnce({
+        items: firstPage,
+        next_cursor: '30',
+        chain_head: {
+          next_seq: 31,
+          last_hash: '0123456789abcdef',
+          updated_at: '2026-11-03T12:00:01Z',
+        },
+      })
+      .mockResolvedValueOnce({
+        items: [entry({ id: 'e31', seq: 31, action: 'endpoint.enable' })],
+        next_cursor: null,
+        chain_head: {
+          next_seq: 32,
+          last_hash: 'fedcba9876543210',
+          updated_at: '2026-11-03T12:01:01Z',
+        },
+      });
+    render(
+      <AntApp>
+        <AuditLedgerView />
+      </AntApp>,
+    );
+
+    await expect.element(page.getByText('#1', { exact: true })).toBeVisible();
+    const nextButton = await vi.waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        'li.ant-pagination-item[title="2"]',
+      );
+      if (!el) throw new Error('page 2 button missing');
+      return el.querySelector<HTMLElement>('a, button') ?? el;
+    });
+    nextButton.click();
+
+    await vi.waitFor(() =>
+      expect(api.listAuditEvents).toHaveBeenCalledTimes(2),
+    );
+    expect(api.listAuditEvents.mock.calls[1][0]).toEqual(
+      expect.objectContaining({ cursor: '30', limit: 30 }),
+    );
+    await expect.element(page.getByText('endpoint.enable')).toBeVisible();
+    await expect.element(page.getByText('#31', { exact: true })).toBeVisible();
+    // 翻页只展示当前页，不再把上一页的结果追加进来。
+    expect(page.getByText('#1', { exact: true }).elements()).toHaveLength(0);
+  });
+
   it('runs chain verification and shows the checked range', async () => {
     render(
       <AntApp>

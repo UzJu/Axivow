@@ -104,29 +104,16 @@ func (a *App) cleanupOnce(ctx context.Context) cleanupStats {
 	return total
 }
 
-// sessionCleanupDirs returns the daemon spool directory plus every discovered
-// user's .axivow directory, without duplicates.
+// sessionCleanupDirs 只返回 daemon 自己有写权限的会话目录：事件 spool 所在目录。
+// Linux 主服务以 systemd ProtectHome=read-only 运行，用户 ~/.axivow 目录不可写，
+// 用户会话记录的清理由 per-user helper 负责。daemon 不再枚举用户 home，避免每轮
+// 清理对只读目录执行删除（EROFS）并如实上报成覆盖缺口。spool 未配置时返回空。
 func (a *App) sessionCleanupDirs() []string {
-	seen := map[string]bool{}
-	dirs := make([]string, 0, 4)
-	add := func(dir string) {
-		if dir == "" {
-			return
-		}
-		dir = filepath.Clean(dir)
-		if seen[dir] {
-			return
-		}
-		seen[dir] = true
-		dirs = append(dirs, dir)
+	spool := a.config.EventSpoolPath()
+	if spool == "" {
+		return nil
 	}
-	if spool := a.config.EventSpoolPath(); spool != "" {
-		add(filepath.Dir(spool))
-	}
-	for _, home := range a.discoveryHomes() {
-		add(filepath.Join(home, ".axivow"))
-	}
-	return dirs
+	return []string{filepath.Dir(spool)}
 }
 
 // cleanupSessionDir prunes one base directory's sessions/ records.

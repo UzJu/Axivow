@@ -186,8 +186,8 @@ func TestJudgeRuntimeEventSemanticResolvesNativeSession(t *testing.T) {
 	if resp.Verdict != string(judgment.VerdictMalicious) {
 		t.Fatalf("应返回恶意判定，得到 %q", resp.Verdict)
 	}
-	if resp.PromptVersion != detection.PromptVersion {
-		t.Fatalf("应走语义检测路径（prompt=%q，期望 %q）", resp.PromptVersion, detection.PromptVersion)
+	if resp.PromptVersion != detection.SyncPromptVersion {
+		t.Fatalf("应走同步语义检测路径（prompt=%q，期望 %q）", resp.PromptVersion, detection.SyncPromptVersion)
 	}
 }
 

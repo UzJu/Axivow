@@ -10,23 +10,27 @@ export type InstallSettings = {
   key: string;
   prefix: string;
   name: string;
+  department_id?: string;
+  department_name?: string;
   created_at: string;
   last_used_at?: string;
 };
 
-/** 读取组织安装密钥与元数据；打开安装抽屉时自动调用。 */
-export async function getInstallSettings() {
+/** 读取安装密钥与元数据；按部门获取时设备注册后自动归入该部门。 */
+export async function getInstallSettings(departmentId?: string) {
   return request<InstallSettings>('/api/v1/install-settings', {
     method: 'GET',
+    params: departmentId ? { department_id: departmentId } : undefined,
   });
 }
 
 /** 轮换安装密钥；已注册设备不受影响，旧密钥立即失效。 */
-export async function rotateInstallKey() {
+export async function rotateInstallKey(departmentId?: string) {
   const headers = await mutationHeaders();
   return request<InstallSettings>('/api/v1/install-keys/rotate', {
     method: 'POST',
     headers,
+    data: departmentId ? { department_id: departmentId } : {},
   });
 }
 
@@ -197,10 +201,23 @@ export async function getEndpointInventory(
   );
 }
 
-/** Findings belonging to assets currently observed on this endpoint. */
-export async function listEndpointFindings(endpointId: string, limit = 200) {
-  return request<{ items: Finding[]; next_cursor?: string | null }>(
-    `/api/v1/findings?endpoint_id=${encodeURIComponent(endpointId)}&limit=${limit}`,
-    { method: 'GET' },
-  );
+/**
+ * Findings belonging to assets currently observed on this endpoint. The
+ * endpoint returns `{items, next_cursor}` without a total, so callers page
+ * forward with the cursor instead of relying on a count.
+ */
+export async function listEndpointFindings(
+  endpointId: string,
+  options: { cursor?: string | null; limit?: number } = {},
+) {
+  const params = new URLSearchParams({
+    endpoint_id: endpointId,
+    limit: String(options.limit ?? 10),
+  });
+  if (options.cursor) params.set('cursor', options.cursor);
+  const page = await request<{
+    items?: Finding[];
+    next_cursor?: string | null;
+  }>(`/api/v1/findings?${params}`, { method: 'GET' });
+  return { items: page.items ?? [], next_cursor: page.next_cursor ?? null };
 }

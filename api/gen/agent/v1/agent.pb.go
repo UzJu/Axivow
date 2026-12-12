@@ -2,7 +2,7 @@
 // versions:
 // 	protoc-gen-go v1.36.12
 // 	protoc        (unknown)
-// source: axivow/agent/v1/agent.proto
+// source: api/proto/axivow/agent/v1/agent.proto
 
 package agentv1
 
@@ -67,11 +67,11 @@ func (x CapabilityState) String() string {
 }
 
 func (CapabilityState) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[0].Descriptor()
+	return file_api_proto_axivow_agent_v1_agent_proto_enumTypes[0].Descriptor()
 }
 
 func (CapabilityState) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[0]
+	return &file_api_proto_axivow_agent_v1_agent_proto_enumTypes[0]
 }
 
 func (x CapabilityState) Number() protoreflect.EnumNumber {
@@ -80,7 +80,7 @@ func (x CapabilityState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CapabilityState.Descriptor instead.
 func (CapabilityState) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{0}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{0}
 }
 
 // ScanScopeOutcome 区分「扫描完成」「本次真实缺口」「平台不支持」与「不适用」，
@@ -124,11 +124,11 @@ func (x ScanScopeOutcome) String() string {
 }
 
 func (ScanScopeOutcome) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[1].Descriptor()
+	return file_api_proto_axivow_agent_v1_agent_proto_enumTypes[1].Descriptor()
 }
 
 func (ScanScopeOutcome) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[1]
+	return &file_api_proto_axivow_agent_v1_agent_proto_enumTypes[1]
 }
 
 func (x ScanScopeOutcome) Number() protoreflect.EnumNumber {
@@ -137,7 +137,7 @@ func (x ScanScopeOutcome) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ScanScopeOutcome.Descriptor instead.
 func (ScanScopeOutcome) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{1}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{1}
 }
 
 type SnapshotType int32
@@ -173,11 +173,11 @@ func (x SnapshotType) String() string {
 }
 
 func (SnapshotType) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[2].Descriptor()
+	return file_api_proto_axivow_agent_v1_agent_proto_enumTypes[2].Descriptor()
 }
 
 func (SnapshotType) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[2]
+	return &file_api_proto_axivow_agent_v1_agent_proto_enumTypes[2]
 }
 
 func (x SnapshotType) Number() protoreflect.EnumNumber {
@@ -186,7 +186,7 @@ func (x SnapshotType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SnapshotType.Descriptor instead.
 func (SnapshotType) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{2}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{2}
 }
 
 type AssetType int32
@@ -248,11 +248,11 @@ func (x AssetType) String() string {
 }
 
 func (AssetType) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[3].Descriptor()
+	return file_api_proto_axivow_agent_v1_agent_proto_enumTypes[3].Descriptor()
 }
 
 func (AssetType) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[3]
+	return &file_api_proto_axivow_agent_v1_agent_proto_enumTypes[3]
 }
 
 func (x AssetType) Number() protoreflect.EnumNumber {
@@ -261,7 +261,7 @@ func (x AssetType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AssetType.Descriptor instead.
 func (AssetType) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{3}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{3}
 }
 
 type AssetContentState int32
@@ -309,11 +309,11 @@ func (x AssetContentState) String() string {
 }
 
 func (AssetContentState) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[4].Descriptor()
+	return file_api_proto_axivow_agent_v1_agent_proto_enumTypes[4].Descriptor()
 }
 
 func (AssetContentState) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[4]
+	return &file_api_proto_axivow_agent_v1_agent_proto_enumTypes[4]
 }
 
 func (x AssetContentState) Number() protoreflect.EnumNumber {
@@ -322,7 +322,7 @@ func (x AssetContentState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AssetContentState.Descriptor instead.
 func (AssetContentState) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{4}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{4}
 }
 
 type PermissionState int32
@@ -364,11 +364,11 @@ func (x PermissionState) String() string {
 }
 
 func (PermissionState) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[5].Descriptor()
+	return file_api_proto_axivow_agent_v1_agent_proto_enumTypes[5].Descriptor()
 }
 
 func (PermissionState) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[5]
+	return &file_api_proto_axivow_agent_v1_agent_proto_enumTypes[5]
 }
 
 func (x PermissionState) Number() protoreflect.EnumNumber {
@@ -377,7 +377,7 @@ func (x PermissionState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use PermissionState.Descriptor instead.
 func (PermissionState) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{5}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{5}
 }
 
 type FieldCoverageState int32
@@ -419,11 +419,11 @@ func (x FieldCoverageState) String() string {
 }
 
 func (FieldCoverageState) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[6].Descriptor()
+	return file_api_proto_axivow_agent_v1_agent_proto_enumTypes[6].Descriptor()
 }
 
 func (FieldCoverageState) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[6]
+	return &file_api_proto_axivow_agent_v1_agent_proto_enumTypes[6]
 }
 
 func (x FieldCoverageState) Number() protoreflect.EnumNumber {
@@ -432,7 +432,7 @@ func (x FieldCoverageState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use FieldCoverageState.Descriptor instead.
 func (FieldCoverageState) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{6}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{6}
 }
 
 // DeliveredStatus records whether a ControlCommand reached the product seam
@@ -476,11 +476,11 @@ func (x DeliveredStatus) String() string {
 }
 
 func (DeliveredStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[7].Descriptor()
+	return file_api_proto_axivow_agent_v1_agent_proto_enumTypes[7].Descriptor()
 }
 
 func (DeliveredStatus) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[7]
+	return &file_api_proto_axivow_agent_v1_agent_proto_enumTypes[7]
 }
 
 func (x DeliveredStatus) Number() protoreflect.EnumNumber {
@@ -489,7 +489,7 @@ func (x DeliveredStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use DeliveredStatus.Descriptor instead.
 func (DeliveredStatus) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{7}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{7}
 }
 
 // EffectStatus records what changed after delivery. Only VERIFIED means an
@@ -537,11 +537,11 @@ func (x EffectStatus) String() string {
 }
 
 func (EffectStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[8].Descriptor()
+	return file_api_proto_axivow_agent_v1_agent_proto_enumTypes[8].Descriptor()
 }
 
 func (EffectStatus) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[8]
+	return &file_api_proto_axivow_agent_v1_agent_proto_enumTypes[8]
 }
 
 func (x EffectStatus) Number() protoreflect.EnumNumber {
@@ -550,7 +550,7 @@ func (x EffectStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use EffectStatus.Descriptor instead.
 func (EffectStatus) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{8}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{8}
 }
 
 type ActionStatus int32
@@ -610,11 +610,11 @@ func (x ActionStatus) String() string {
 }
 
 func (ActionStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[9].Descriptor()
+	return file_api_proto_axivow_agent_v1_agent_proto_enumTypes[9].Descriptor()
 }
 
 func (ActionStatus) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[9]
+	return &file_api_proto_axivow_agent_v1_agent_proto_enumTypes[9]
 }
 
 func (x ActionStatus) Number() protoreflect.EnumNumber {
@@ -623,7 +623,7 @@ func (x ActionStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ActionStatus.Descriptor instead.
 func (ActionStatus) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{9}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{9}
 }
 
 type UpgradeStage int32
@@ -665,11 +665,11 @@ func (x UpgradeStage) String() string {
 }
 
 func (UpgradeStage) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[10].Descriptor()
+	return file_api_proto_axivow_agent_v1_agent_proto_enumTypes[10].Descriptor()
 }
 
 func (UpgradeStage) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[10]
+	return &file_api_proto_axivow_agent_v1_agent_proto_enumTypes[10]
 }
 
 func (x UpgradeStage) Number() protoreflect.EnumNumber {
@@ -678,7 +678,7 @@ func (x UpgradeStage) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use UpgradeStage.Descriptor instead.
 func (UpgradeStage) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{10}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{10}
 }
 
 type UpgradeOutcome int32
@@ -720,11 +720,11 @@ func (x UpgradeOutcome) String() string {
 }
 
 func (UpgradeOutcome) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[11].Descriptor()
+	return file_api_proto_axivow_agent_v1_agent_proto_enumTypes[11].Descriptor()
 }
 
 func (UpgradeOutcome) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[11]
+	return &file_api_proto_axivow_agent_v1_agent_proto_enumTypes[11]
 }
 
 func (x UpgradeOutcome) Number() protoreflect.EnumNumber {
@@ -733,7 +733,7 @@ func (x UpgradeOutcome) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use UpgradeOutcome.Descriptor instead.
 func (UpgradeOutcome) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{11}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{11}
 }
 
 type ControlAction int32
@@ -802,11 +802,11 @@ func (x ControlAction) String() string {
 }
 
 func (ControlAction) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[12].Descriptor()
+	return file_api_proto_axivow_agent_v1_agent_proto_enumTypes[12].Descriptor()
 }
 
 func (ControlAction) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[12]
+	return &file_api_proto_axivow_agent_v1_agent_proto_enumTypes[12]
 }
 
 func (x ControlAction) Number() protoreflect.EnumNumber {
@@ -815,7 +815,7 @@ func (x ControlAction) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ControlAction.Descriptor instead.
 func (ControlAction) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{12}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{12}
 }
 
 type ControlTargetType int32
@@ -854,11 +854,11 @@ func (x ControlTargetType) String() string {
 }
 
 func (ControlTargetType) Descriptor() protoreflect.EnumDescriptor {
-	return file_axivow_agent_v1_agent_proto_enumTypes[13].Descriptor()
+	return file_api_proto_axivow_agent_v1_agent_proto_enumTypes[13].Descriptor()
 }
 
 func (ControlTargetType) Type() protoreflect.EnumType {
-	return &file_axivow_agent_v1_agent_proto_enumTypes[13]
+	return &file_api_proto_axivow_agent_v1_agent_proto_enumTypes[13]
 }
 
 func (x ControlTargetType) Number() protoreflect.EnumNumber {
@@ -867,7 +867,7 @@ func (x ControlTargetType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ControlTargetType.Descriptor instead.
 func (ControlTargetType) EnumDescriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{13}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{13}
 }
 
 type AgentMessage struct {
@@ -889,7 +889,7 @@ type AgentMessage struct {
 
 func (x *AgentMessage) Reset() {
 	*x = AgentMessage{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[0]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -901,7 +901,7 @@ func (x *AgentMessage) String() string {
 func (*AgentMessage) ProtoMessage() {}
 
 func (x *AgentMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[0]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -914,7 +914,7 @@ func (x *AgentMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentMessage.ProtoReflect.Descriptor instead.
 func (*AgentMessage) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{0}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *AgentMessage) GetBody() isAgentMessage_Body {
@@ -1067,7 +1067,7 @@ type AgentHello struct {
 
 func (x *AgentHello) Reset() {
 	*x = AgentHello{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[1]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1079,7 +1079,7 @@ func (x *AgentHello) String() string {
 func (*AgentHello) ProtoMessage() {}
 
 func (x *AgentHello) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[1]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1092,7 +1092,7 @@ func (x *AgentHello) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentHello.ProtoReflect.Descriptor instead.
 func (*AgentHello) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{1}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *AgentHello) GetInstallationId() string {
@@ -1141,6 +1141,7 @@ func (x *AgentHello) GetLastAckedSequence() uint64 {
 // Control Plane marks an endpoint offline after no successful heartbeat within
 // a configured window. It never computes authorization; it only reports
 // observed state.
+// The Control Plane acknowledges every heartbeat with AgentHeartbeatAck.
 type AgentHeartbeat struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
 	ObservedAtUnixNano int64                  `protobuf:"varint,1,opt,name=observed_at_unix_nano,json=observedAtUnixNano,proto3" json:"observed_at_unix_nano,omitempty"`
@@ -1151,13 +1152,17 @@ type AgentHeartbeat struct {
 	// Number of events currently buffered in the local spool awaiting ACK.
 	SpoolDepth        uint64 `protobuf:"varint,4,opt,name=spool_depth,json=spoolDepth,proto3" json:"spool_depth,omitempty"`
 	LastAckedSequence uint64 `protobuf:"varint,5,opt,name=last_acked_sequence,json=lastAckedSequence,proto3" json:"last_acked_sequence,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// User-visible device name reported by the endpoint. Empty when the agent
+	// cannot determine it or predates this field; the control plane keeps the
+	// last known value.
+	Hostname      string `protobuf:"bytes,6,opt,name=hostname,proto3" json:"hostname,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AgentHeartbeat) Reset() {
 	*x = AgentHeartbeat{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[2]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1169,7 +1174,7 @@ func (x *AgentHeartbeat) String() string {
 func (*AgentHeartbeat) ProtoMessage() {}
 
 func (x *AgentHeartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[2]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1182,7 +1187,7 @@ func (x *AgentHeartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentHeartbeat.ProtoReflect.Descriptor instead.
 func (*AgentHeartbeat) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{2}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *AgentHeartbeat) GetObservedAtUnixNano() int64 {
@@ -1220,6 +1225,13 @@ func (x *AgentHeartbeat) GetLastAckedSequence() uint64 {
 	return 0
 }
 
+func (x *AgentHeartbeat) GetHostname() string {
+	if x != nil {
+		return x.Hostname
+	}
+	return ""
+}
+
 // CapabilityReport lists, per adapter/hook/mods/os-api, exactly what the Agent
 // can observe and control on this endpoint, with a reason for anything that is
 // unsupported or degraded. The Control Plane must not assume a capability that
@@ -1233,7 +1245,7 @@ type CapabilityReport struct {
 
 func (x *CapabilityReport) Reset() {
 	*x = CapabilityReport{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[3]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1245,7 +1257,7 @@ func (x *CapabilityReport) String() string {
 func (*CapabilityReport) ProtoMessage() {}
 
 func (x *CapabilityReport) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[3]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1258,7 +1270,7 @@ func (x *CapabilityReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CapabilityReport.ProtoReflect.Descriptor instead.
 func (*CapabilityReport) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{3}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *CapabilityReport) GetCapabilities() []*AgentCapability {
@@ -1291,7 +1303,7 @@ type AgentCapability struct {
 
 func (x *AgentCapability) Reset() {
 	*x = AgentCapability{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[4]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1303,7 +1315,7 @@ func (x *AgentCapability) String() string {
 func (*AgentCapability) ProtoMessage() {}
 
 func (x *AgentCapability) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[4]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1316,7 +1328,7 @@ func (x *AgentCapability) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentCapability.ProtoReflect.Descriptor instead.
 func (*AgentCapability) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{4}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *AgentCapability) GetAgentProduct() string {
@@ -1410,7 +1422,7 @@ type AssetSnapshot struct {
 
 func (x *AssetSnapshot) Reset() {
 	*x = AssetSnapshot{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[5]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1422,7 +1434,7 @@ func (x *AssetSnapshot) String() string {
 func (*AssetSnapshot) ProtoMessage() {}
 
 func (x *AssetSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[5]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1435,7 +1447,7 @@ func (x *AssetSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AssetSnapshot.ProtoReflect.Descriptor instead.
 func (*AssetSnapshot) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{5}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *AssetSnapshot) GetScanId() string {
@@ -1520,7 +1532,7 @@ type ScanScope struct {
 
 func (x *ScanScope) Reset() {
 	*x = ScanScope{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[6]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1532,7 +1544,7 @@ func (x *ScanScope) String() string {
 func (*ScanScope) ProtoMessage() {}
 
 func (x *ScanScope) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[6]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1545,7 +1557,7 @@ func (x *ScanScope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScanScope.ProtoReflect.Descriptor instead.
 func (*ScanScope) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{6}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ScanScope) GetScopeKey() string {
@@ -1633,7 +1645,7 @@ type AssetItem struct {
 
 func (x *AssetItem) Reset() {
 	*x = AssetItem{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[7]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1645,7 +1657,7 @@ func (x *AssetItem) String() string {
 func (*AssetItem) ProtoMessage() {}
 
 func (x *AssetItem) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[7]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1658,7 +1670,7 @@ func (x *AssetItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AssetItem.ProtoReflect.Descriptor instead.
 func (*AssetItem) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{7}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *AssetItem) GetAssetId() string {
@@ -1800,7 +1812,7 @@ type AssetRelationship struct {
 
 func (x *AssetRelationship) Reset() {
 	*x = AssetRelationship{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[8]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1812,7 +1824,7 @@ func (x *AssetRelationship) String() string {
 func (*AssetRelationship) ProtoMessage() {}
 
 func (x *AssetRelationship) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[8]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1825,7 +1837,7 @@ func (x *AssetRelationship) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AssetRelationship.ProtoReflect.Descriptor instead.
 func (*AssetRelationship) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{8}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *AssetRelationship) GetSrcAssetId() string {
@@ -1868,7 +1880,7 @@ type RuntimeEventBatch struct {
 
 func (x *RuntimeEventBatch) Reset() {
 	*x = RuntimeEventBatch{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[9]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1880,7 +1892,7 @@ func (x *RuntimeEventBatch) String() string {
 func (*RuntimeEventBatch) ProtoMessage() {}
 
 func (x *RuntimeEventBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[9]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1893,7 +1905,7 @@ func (x *RuntimeEventBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuntimeEventBatch.ProtoReflect.Descriptor instead.
 func (*RuntimeEventBatch) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{9}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *RuntimeEventBatch) GetBatchId() string {
@@ -1928,7 +1940,7 @@ type JudgeRuntimeEventRequest struct {
 
 func (x *JudgeRuntimeEventRequest) Reset() {
 	*x = JudgeRuntimeEventRequest{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[10]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1940,7 +1952,7 @@ func (x *JudgeRuntimeEventRequest) String() string {
 func (*JudgeRuntimeEventRequest) ProtoMessage() {}
 
 func (x *JudgeRuntimeEventRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[10]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1953,7 +1965,7 @@ func (x *JudgeRuntimeEventRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JudgeRuntimeEventRequest.ProtoReflect.Descriptor instead.
 func (*JudgeRuntimeEventRequest) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{10}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *JudgeRuntimeEventRequest) GetRequestId() string {
@@ -2015,7 +2027,7 @@ type JudgeEvidence struct {
 
 func (x *JudgeEvidence) Reset() {
 	*x = JudgeEvidence{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[11]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2027,7 +2039,7 @@ func (x *JudgeEvidence) String() string {
 func (*JudgeEvidence) ProtoMessage() {}
 
 func (x *JudgeEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[11]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2040,7 +2052,7 @@ func (x *JudgeEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JudgeEvidence.ProtoReflect.Descriptor instead.
 func (*JudgeEvidence) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{11}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *JudgeEvidence) GetEventId() string {
@@ -2088,7 +2100,7 @@ type JudgeRuntimeEventResponse struct {
 
 func (x *JudgeRuntimeEventResponse) Reset() {
 	*x = JudgeRuntimeEventResponse{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[12]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2100,7 +2112,7 @@ func (x *JudgeRuntimeEventResponse) String() string {
 func (*JudgeRuntimeEventResponse) ProtoMessage() {}
 
 func (x *JudgeRuntimeEventResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[12]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2113,7 +2125,7 @@ func (x *JudgeRuntimeEventResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JudgeRuntimeEventResponse.ProtoReflect.Descriptor instead.
 func (*JudgeRuntimeEventResponse) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{12}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *JudgeRuntimeEventResponse) GetJudgmentId() string {
@@ -2291,7 +2303,7 @@ type RuntimeEvent struct {
 
 func (x *RuntimeEvent) Reset() {
 	*x = RuntimeEvent{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[13]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2303,7 +2315,7 @@ func (x *RuntimeEvent) String() string {
 func (*RuntimeEvent) ProtoMessage() {}
 
 func (x *RuntimeEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[13]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2316,7 +2328,7 @@ func (x *RuntimeEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuntimeEvent.ProtoReflect.Descriptor instead.
 func (*RuntimeEvent) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{13}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *RuntimeEvent) GetEventId() string {
@@ -2514,7 +2526,7 @@ type FieldCoverage struct {
 
 func (x *FieldCoverage) Reset() {
 	*x = FieldCoverage{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[14]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2526,7 +2538,7 @@ func (x *FieldCoverage) String() string {
 func (*FieldCoverage) ProtoMessage() {}
 
 func (x *FieldCoverage) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[14]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2539,7 +2551,7 @@ func (x *FieldCoverage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FieldCoverage.ProtoReflect.Descriptor instead.
 func (*FieldCoverage) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{14}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *FieldCoverage) GetFieldPath() string {
@@ -2600,7 +2612,7 @@ type ActionResult struct {
 
 func (x *ActionResult) Reset() {
 	*x = ActionResult{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[15]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2612,7 +2624,7 @@ func (x *ActionResult) String() string {
 func (*ActionResult) ProtoMessage() {}
 
 func (x *ActionResult) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[15]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2625,7 +2637,7 @@ func (x *ActionResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActionResult.ProtoReflect.Descriptor instead.
 func (*ActionResult) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{15}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ActionResult) GetActionId() string {
@@ -2735,7 +2747,7 @@ type ActionEvidence struct {
 
 func (x *ActionEvidence) Reset() {
 	*x = ActionEvidence{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[16]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2747,7 +2759,7 @@ func (x *ActionEvidence) String() string {
 func (*ActionEvidence) ProtoMessage() {}
 
 func (x *ActionEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[16]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2760,7 +2772,7 @@ func (x *ActionEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActionEvidence.ProtoReflect.Descriptor instead.
 func (*ActionEvidence) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{16}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ActionEvidence) GetEvidenceType() string {
@@ -2836,7 +2848,7 @@ type UpgradeResult struct {
 
 func (x *UpgradeResult) Reset() {
 	*x = UpgradeResult{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[17]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2848,7 +2860,7 @@ func (x *UpgradeResult) String() string {
 func (*UpgradeResult) ProtoMessage() {}
 
 func (x *UpgradeResult) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[17]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2861,7 +2873,7 @@ func (x *UpgradeResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpgradeResult.ProtoReflect.Descriptor instead.
 func (*UpgradeResult) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{17}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *UpgradeResult) GetJobId() string {
@@ -2922,6 +2934,7 @@ type BackendMessage struct {
 	//	*BackendMessage_Policy
 	//	*BackendMessage_UpgradeOffer
 	//	*BackendMessage_Command
+	//	*BackendMessage_HeartbeatAck
 	Body          isBackendMessage_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2929,7 +2942,7 @@ type BackendMessage struct {
 
 func (x *BackendMessage) Reset() {
 	*x = BackendMessage{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[18]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2941,7 +2954,7 @@ func (x *BackendMessage) String() string {
 func (*BackendMessage) ProtoMessage() {}
 
 func (x *BackendMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[18]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2954,7 +2967,7 @@ func (x *BackendMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BackendMessage.ProtoReflect.Descriptor instead.
 func (*BackendMessage) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{18}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *BackendMessage) GetBody() isBackendMessage_Body {
@@ -3009,6 +3022,15 @@ func (x *BackendMessage) GetCommand() *ControlCommand {
 	return nil
 }
 
+func (x *BackendMessage) GetHeartbeatAck() *AgentHeartbeatAck {
+	if x != nil {
+		if x, ok := x.Body.(*BackendMessage_HeartbeatAck); ok {
+			return x.HeartbeatAck
+		}
+	}
+	return nil
+}
+
 type isBackendMessage_Body interface {
 	isBackendMessage_Body()
 }
@@ -3033,6 +3055,13 @@ type BackendMessage_Command struct {
 	Command *ControlCommand `protobuf:"bytes,5,opt,name=command,proto3,oneof"`
 }
 
+type BackendMessage_HeartbeatAck struct {
+	// AgentHeartbeatAck confirms the Control Plane processed a heartbeat.
+	// Old Agents ignore unknown oneof cases; new Agents use any inbound frame
+	// to refresh their stream watchdog clock.
+	HeartbeatAck *AgentHeartbeatAck `protobuf:"bytes,6,opt,name=heartbeat_ack,json=heartbeatAck,proto3,oneof"`
+}
+
 func (*BackendMessage_Welcome) isBackendMessage_Body() {}
 
 func (*BackendMessage_Ack) isBackendMessage_Body() {}
@@ -3042,6 +3071,65 @@ func (*BackendMessage_Policy) isBackendMessage_Body() {}
 func (*BackendMessage_UpgradeOffer) isBackendMessage_Body() {}
 
 func (*BackendMessage_Command) isBackendMessage_Body() {}
+
+func (*BackendMessage_HeartbeatAck) isBackendMessage_Body() {}
+
+// AgentHeartbeatAck is sent for every AgentHeartbeat. It lets the Agent
+// distinguish "Control Plane alive but event persistence is slow" from a
+// dead application loop, without waiting for an event ACK.
+type AgentHeartbeatAck struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Echo of AgentHeartbeat.observed_at_unix_nano; 0 when the heartbeat omitted it.
+	ObservedAtUnixNano int64 `protobuf:"varint,1,opt,name=observed_at_unix_nano,json=observedAtUnixNano,proto3" json:"observed_at_unix_nano,omitempty"`
+	// Control Plane clock when the heartbeat was recorded.
+	ServerTimeUnixNano int64 `protobuf:"varint,2,opt,name=server_time_unix_nano,json=serverTimeUnixNano,proto3" json:"server_time_unix_nano,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *AgentHeartbeatAck) Reset() {
+	*x = AgentHeartbeatAck{}
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentHeartbeatAck) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentHeartbeatAck) ProtoMessage() {}
+
+func (x *AgentHeartbeatAck) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentHeartbeatAck.ProtoReflect.Descriptor instead.
+func (*AgentHeartbeatAck) Descriptor() ([]byte, []int) {
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *AgentHeartbeatAck) GetObservedAtUnixNano() int64 {
+	if x != nil {
+		return x.ObservedAtUnixNano
+	}
+	return 0
+}
+
+func (x *AgentHeartbeatAck) GetServerTimeUnixNano() int64 {
+	if x != nil {
+		return x.ServerTimeUnixNano
+	}
+	return 0
+}
 
 // AgentWelcome is the first downstream frame after a validated AgentHello.
 type AgentWelcome struct {
@@ -3056,7 +3144,7 @@ type AgentWelcome struct {
 
 func (x *AgentWelcome) Reset() {
 	*x = AgentWelcome{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[19]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3068,7 +3156,7 @@ func (x *AgentWelcome) String() string {
 func (*AgentWelcome) ProtoMessage() {}
 
 func (x *AgentWelcome) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[19]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3081,7 +3169,7 @@ func (x *AgentWelcome) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentWelcome.ProtoReflect.Descriptor instead.
 func (*AgentWelcome) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{19}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *AgentWelcome) GetEndpointId() string {
@@ -3119,7 +3207,7 @@ type AgentAck struct {
 
 func (x *AgentAck) Reset() {
 	*x = AgentAck{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[20]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3131,7 +3219,7 @@ func (x *AgentAck) String() string {
 func (*AgentAck) ProtoMessage() {}
 
 func (x *AgentAck) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[20]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3144,7 +3232,7 @@ func (x *AgentAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentAck.ProtoReflect.Descriptor instead.
 func (*AgentAck) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{20}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *AgentAck) GetAcceptedEventIds() []string {
@@ -3178,7 +3266,7 @@ type AckRejection struct {
 
 func (x *AckRejection) Reset() {
 	*x = AckRejection{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[21]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3190,7 +3278,7 @@ func (x *AckRejection) String() string {
 func (*AckRejection) ProtoMessage() {}
 
 func (x *AckRejection) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[21]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3203,7 +3291,7 @@ func (x *AckRejection) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AckRejection.ProtoReflect.Descriptor instead.
 func (*AckRejection) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{21}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *AckRejection) GetEventId() string {
@@ -3239,7 +3327,7 @@ type PolicySnapshot struct {
 
 func (x *PolicySnapshot) Reset() {
 	*x = PolicySnapshot{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[22]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3251,7 +3339,7 @@ func (x *PolicySnapshot) String() string {
 func (*PolicySnapshot) ProtoMessage() {}
 
 func (x *PolicySnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[22]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3264,7 +3352,7 @@ func (x *PolicySnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PolicySnapshot.ProtoReflect.Descriptor instead.
 func (*PolicySnapshot) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{22}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *PolicySnapshot) GetPolicyVersion() string {
@@ -3340,7 +3428,7 @@ type UpgradeOffer struct {
 
 func (x *UpgradeOffer) Reset() {
 	*x = UpgradeOffer{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[23]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3352,7 +3440,7 @@ func (x *UpgradeOffer) String() string {
 func (*UpgradeOffer) ProtoMessage() {}
 
 func (x *UpgradeOffer) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[23]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3365,7 +3453,7 @@ func (x *UpgradeOffer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpgradeOffer.ProtoReflect.Descriptor instead.
 func (*UpgradeOffer) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{23}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *UpgradeOffer) GetJobId() string {
@@ -3502,7 +3590,7 @@ type ControlCommand struct {
 
 func (x *ControlCommand) Reset() {
 	*x = ControlCommand{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[24]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3514,7 +3602,7 @@ func (x *ControlCommand) String() string {
 func (*ControlCommand) ProtoMessage() {}
 
 func (x *ControlCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[24]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3527,7 +3615,7 @@ func (x *ControlCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ControlCommand.ProtoReflect.Descriptor instead.
 func (*ControlCommand) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{24}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ControlCommand) GetCommandId() string {
@@ -3669,7 +3757,7 @@ type EgressReport struct {
 
 func (x *EgressReport) Reset() {
 	*x = EgressReport{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[25]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3681,7 +3769,7 @@ func (x *EgressReport) String() string {
 func (*EgressReport) ProtoMessage() {}
 
 func (x *EgressReport) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[25]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3694,7 +3782,7 @@ func (x *EgressReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EgressReport.ProtoReflect.Descriptor instead.
 func (*EgressReport) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{25}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *EgressReport) GetReportId() string {
@@ -3797,7 +3885,7 @@ type LayerCapability struct {
 
 func (x *LayerCapability) Reset() {
 	*x = LayerCapability{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[26]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3809,7 +3897,7 @@ func (x *LayerCapability) String() string {
 func (*LayerCapability) ProtoMessage() {}
 
 func (x *LayerCapability) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[26]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3822,7 +3910,7 @@ func (x *LayerCapability) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LayerCapability.ProtoReflect.Descriptor instead.
 func (*LayerCapability) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{26}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *LayerCapability) GetLayer() string {
@@ -3866,7 +3954,7 @@ type LayerApplyResult struct {
 
 func (x *LayerApplyResult) Reset() {
 	*x = LayerApplyResult{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[27]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3878,7 +3966,7 @@ func (x *LayerApplyResult) String() string {
 func (*LayerApplyResult) ProtoMessage() {}
 
 func (x *LayerApplyResult) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[27]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3891,7 +3979,7 @@ func (x *LayerApplyResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LayerApplyResult.ProtoReflect.Descriptor instead.
 func (*LayerApplyResult) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{27}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *LayerApplyResult) GetLayer() string {
@@ -3937,7 +4025,7 @@ type ModelEndpointEgress struct {
 
 func (x *ModelEndpointEgress) Reset() {
 	*x = ModelEndpointEgress{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[28]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3949,7 +4037,7 @@ func (x *ModelEndpointEgress) String() string {
 func (*ModelEndpointEgress) ProtoMessage() {}
 
 func (x *ModelEndpointEgress) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[28]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3962,7 +4050,7 @@ func (x *ModelEndpointEgress) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ModelEndpointEgress.ProtoReflect.Descriptor instead.
 func (*ModelEndpointEgress) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{28}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *ModelEndpointEgress) GetAssetId() string {
@@ -4047,7 +4135,7 @@ type LayerResult struct {
 
 func (x *LayerResult) Reset() {
 	*x = LayerResult{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[29]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4059,7 +4147,7 @@ func (x *LayerResult) String() string {
 func (*LayerResult) ProtoMessage() {}
 
 func (x *LayerResult) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[29]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4072,7 +4160,7 @@ func (x *LayerResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LayerResult.ProtoReflect.Descriptor instead.
 func (*LayerResult) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{29}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *LayerResult) GetLayer() string {
@@ -4110,7 +4198,7 @@ type ObservedEvidence struct {
 
 func (x *ObservedEvidence) Reset() {
 	*x = ObservedEvidence{}
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[30]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4122,7 +4210,7 @@ func (x *ObservedEvidence) String() string {
 func (*ObservedEvidence) ProtoMessage() {}
 
 func (x *ObservedEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_axivow_agent_v1_agent_proto_msgTypes[30]
+	mi := &file_api_proto_axivow_agent_v1_agent_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4135,7 +4223,7 @@ func (x *ObservedEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ObservedEvidence.ProtoReflect.Descriptor instead.
 func (*ObservedEvidence) Descriptor() ([]byte, []int) {
-	return file_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{30}
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *ObservedEvidence) GetState() string {
@@ -4159,11 +4247,11 @@ func (x *ObservedEvidence) GetAtUnixNano() int64 {
 	return 0
 }
 
-var File_axivow_agent_v1_agent_proto protoreflect.FileDescriptor
+var File_api_proto_axivow_agent_v1_agent_proto protoreflect.FileDescriptor
 
-const file_axivow_agent_v1_agent_proto_rawDesc = "" +
+const file_api_proto_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x1baxivow/agent/v1/agent.proto\x12\x0faxivow.agent.v1\x1a\x1cgoogle/protobuf/struct.proto\"\xb1\x04\n" +
+	"%api/proto/axivow/agent/v1/agent.proto\x12\x0faxivow.agent.v1\x1a\x1cgoogle/protobuf/struct.proto\"\xb1\x04\n" +
 	"\fAgentMessage\x123\n" +
 	"\x05hello\x18\x01 \x01(\v2\x1b.axivow.agent.v1.AgentHelloH\x00R\x05hello\x12?\n" +
 	"\theartbeat\x18\x02 \x01(\v2\x1f.axivow.agent.v1.AgentHeartbeatH\x00R\theartbeat\x12G\n" +
@@ -4181,14 +4269,15 @@ const file_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"\x02os\x18\x03 \x01(\tR\x02os\x12\"\n" +
 	"\farchitecture\x18\x04 \x01(\tR\farchitecture\x12)\n" +
 	"\x10protocol_version\x18\x05 \x01(\tR\x0fprotocolVersion\x12.\n" +
-	"\x13last_acked_sequence\x18\x06 \x01(\x04R\x11lastAckedSequence\"\xd3\x01\n" +
+	"\x13last_acked_sequence\x18\x06 \x01(\x04R\x11lastAckedSequence\"\xef\x01\n" +
 	"\x0eAgentHeartbeat\x121\n" +
 	"\x15observed_at_unix_nano\x18\x01 \x01(\x03R\x12observedAtUnixNano\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12%\n" +
 	"\x0epolicy_version\x18\x03 \x01(\tR\rpolicyVersion\x12\x1f\n" +
 	"\vspool_depth\x18\x04 \x01(\x04R\n" +
 	"spoolDepth\x12.\n" +
-	"\x13last_acked_sequence\x18\x05 \x01(\x04R\x11lastAckedSequence\"X\n" +
+	"\x13last_acked_sequence\x18\x05 \x01(\x04R\x11lastAckedSequence\x12\x1a\n" +
+	"\bhostname\x18\x06 \x01(\tR\bhostname\"X\n" +
 	"\x10CapabilityReport\x12D\n" +
 	"\fcapabilities\x18\x01 \x03(\v2 .axivow.agent.v1.AgentCapabilityR\fcapabilities\"\xdf\x02\n" +
 	"\x0fAgentCapability\x12#\n" +
@@ -4364,14 +4453,18 @@ const file_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"\x05stage\x18\x04 \x01(\x0e2\x1d.axivow.agent.v1.UpgradeStageR\x05stage\x129\n" +
 	"\aoutcome\x18\x05 \x01(\x0e2\x1f.axivow.agent.v1.UpgradeOutcomeR\aoutcome\x12\x16\n" +
 	"\x06reason\x18\x06 \x01(\tR\x06reason\x123\n" +
-	"\x16completed_at_unix_nano\x18\a \x01(\x03R\x13completedAtUnixNano\"\xc0\x02\n" +
+	"\x16completed_at_unix_nano\x18\a \x01(\x03R\x13completedAtUnixNano\"\x8b\x03\n" +
 	"\x0eBackendMessage\x129\n" +
 	"\awelcome\x18\x01 \x01(\v2\x1d.axivow.agent.v1.AgentWelcomeH\x00R\awelcome\x12-\n" +
 	"\x03ack\x18\x02 \x01(\v2\x19.axivow.agent.v1.AgentAckH\x00R\x03ack\x129\n" +
 	"\x06policy\x18\x03 \x01(\v2\x1f.axivow.agent.v1.PolicySnapshotH\x00R\x06policy\x12D\n" +
 	"\rupgrade_offer\x18\x04 \x01(\v2\x1d.axivow.agent.v1.UpgradeOfferH\x00R\fupgradeOffer\x12;\n" +
-	"\acommand\x18\x05 \x01(\v2\x1f.axivow.agent.v1.ControlCommandH\x00R\acommandB\x06\n" +
-	"\x04body\"\x89\x01\n" +
+	"\acommand\x18\x05 \x01(\v2\x1f.axivow.agent.v1.ControlCommandH\x00R\acommand\x12I\n" +
+	"\rheartbeat_ack\x18\x06 \x01(\v2\".axivow.agent.v1.AgentHeartbeatAckH\x00R\fheartbeatAckB\x06\n" +
+	"\x04body\"y\n" +
+	"\x11AgentHeartbeatAck\x121\n" +
+	"\x15observed_at_unix_nano\x18\x01 \x01(\x03R\x12observedAtUnixNano\x121\n" +
+	"\x15server_time_unix_nano\x18\x02 \x01(\x03R\x12serverTimeUnixNano\"\x89\x01\n" +
 	"\fAgentWelcome\x12\x1f\n" +
 	"\vendpoint_id\x18\x01 \x01(\tR\n" +
 	"endpointId\x121\n" +
@@ -4580,20 +4673,20 @@ const file_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"\x11JudgeRuntimeEvent\x12).axivow.agent.v1.JudgeRuntimeEventRequest\x1a*.axivow.agent.v1.JudgeRuntimeEventResponseB1Z/github.com/UzJu/Axivow/api/gen/agent/v1;agentv1b\x06proto3"
 
 var (
-	file_axivow_agent_v1_agent_proto_rawDescOnce sync.Once
-	file_axivow_agent_v1_agent_proto_rawDescData []byte
+	file_api_proto_axivow_agent_v1_agent_proto_rawDescOnce sync.Once
+	file_api_proto_axivow_agent_v1_agent_proto_rawDescData []byte
 )
 
-func file_axivow_agent_v1_agent_proto_rawDescGZIP() []byte {
-	file_axivow_agent_v1_agent_proto_rawDescOnce.Do(func() {
-		file_axivow_agent_v1_agent_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_axivow_agent_v1_agent_proto_rawDesc), len(file_axivow_agent_v1_agent_proto_rawDesc)))
+func file_api_proto_axivow_agent_v1_agent_proto_rawDescGZIP() []byte {
+	file_api_proto_axivow_agent_v1_agent_proto_rawDescOnce.Do(func() {
+		file_api_proto_axivow_agent_v1_agent_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_api_proto_axivow_agent_v1_agent_proto_rawDesc), len(file_api_proto_axivow_agent_v1_agent_proto_rawDesc)))
 	})
-	return file_axivow_agent_v1_agent_proto_rawDescData
+	return file_api_proto_axivow_agent_v1_agent_proto_rawDescData
 }
 
-var file_axivow_agent_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 14)
-var file_axivow_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
-var file_axivow_agent_v1_agent_proto_goTypes = []any{
+var file_api_proto_axivow_agent_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 14)
+var file_api_proto_axivow_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 32)
+var file_api_proto_axivow_agent_v1_agent_proto_goTypes = []any{
 	(CapabilityState)(0),              // 0: axivow.agent.v1.CapabilityState
 	(ScanScopeOutcome)(0),             // 1: axivow.agent.v1.ScanScopeOutcome
 	(SnapshotType)(0),                 // 2: axivow.agent.v1.SnapshotType
@@ -4627,21 +4720,22 @@ var file_axivow_agent_v1_agent_proto_goTypes = []any{
 	(*ActionEvidence)(nil),            // 30: axivow.agent.v1.ActionEvidence
 	(*UpgradeResult)(nil),             // 31: axivow.agent.v1.UpgradeResult
 	(*BackendMessage)(nil),            // 32: axivow.agent.v1.BackendMessage
-	(*AgentWelcome)(nil),              // 33: axivow.agent.v1.AgentWelcome
-	(*AgentAck)(nil),                  // 34: axivow.agent.v1.AgentAck
-	(*AckRejection)(nil),              // 35: axivow.agent.v1.AckRejection
-	(*PolicySnapshot)(nil),            // 36: axivow.agent.v1.PolicySnapshot
-	(*UpgradeOffer)(nil),              // 37: axivow.agent.v1.UpgradeOffer
-	(*ControlCommand)(nil),            // 38: axivow.agent.v1.ControlCommand
-	(*EgressReport)(nil),              // 39: axivow.agent.v1.EgressReport
-	(*LayerCapability)(nil),           // 40: axivow.agent.v1.LayerCapability
-	(*LayerApplyResult)(nil),          // 41: axivow.agent.v1.LayerApplyResult
-	(*ModelEndpointEgress)(nil),       // 42: axivow.agent.v1.ModelEndpointEgress
-	(*LayerResult)(nil),               // 43: axivow.agent.v1.LayerResult
-	(*ObservedEvidence)(nil),          // 44: axivow.agent.v1.ObservedEvidence
-	(*structpb.Struct)(nil),           // 45: google.protobuf.Struct
+	(*AgentHeartbeatAck)(nil),         // 33: axivow.agent.v1.AgentHeartbeatAck
+	(*AgentWelcome)(nil),              // 34: axivow.agent.v1.AgentWelcome
+	(*AgentAck)(nil),                  // 35: axivow.agent.v1.AgentAck
+	(*AckRejection)(nil),              // 36: axivow.agent.v1.AckRejection
+	(*PolicySnapshot)(nil),            // 37: axivow.agent.v1.PolicySnapshot
+	(*UpgradeOffer)(nil),              // 38: axivow.agent.v1.UpgradeOffer
+	(*ControlCommand)(nil),            // 39: axivow.agent.v1.ControlCommand
+	(*EgressReport)(nil),              // 40: axivow.agent.v1.EgressReport
+	(*LayerCapability)(nil),           // 41: axivow.agent.v1.LayerCapability
+	(*LayerApplyResult)(nil),          // 42: axivow.agent.v1.LayerApplyResult
+	(*ModelEndpointEgress)(nil),       // 43: axivow.agent.v1.ModelEndpointEgress
+	(*LayerResult)(nil),               // 44: axivow.agent.v1.LayerResult
+	(*ObservedEvidence)(nil),          // 45: axivow.agent.v1.ObservedEvidence
+	(*structpb.Struct)(nil),           // 46: google.protobuf.Struct
 }
-var file_axivow_agent_v1_agent_proto_depIdxs = []int32{
+var file_api_proto_axivow_agent_v1_agent_proto_depIdxs = []int32{
 	15, // 0: axivow.agent.v1.AgentMessage.hello:type_name -> axivow.agent.v1.AgentHello
 	16, // 1: axivow.agent.v1.AgentMessage.heartbeat:type_name -> axivow.agent.v1.AgentHeartbeat
 	17, // 2: axivow.agent.v1.AgentMessage.capabilities:type_name -> axivow.agent.v1.CapabilityReport
@@ -4649,7 +4743,7 @@ var file_axivow_agent_v1_agent_proto_depIdxs = []int32{
 	23, // 4: axivow.agent.v1.AgentMessage.events:type_name -> axivow.agent.v1.RuntimeEventBatch
 	29, // 5: axivow.agent.v1.AgentMessage.action_result:type_name -> axivow.agent.v1.ActionResult
 	31, // 6: axivow.agent.v1.AgentMessage.upgrade_result:type_name -> axivow.agent.v1.UpgradeResult
-	39, // 7: axivow.agent.v1.AgentMessage.egress_report:type_name -> axivow.agent.v1.EgressReport
+	40, // 7: axivow.agent.v1.AgentMessage.egress_report:type_name -> axivow.agent.v1.EgressReport
 	18, // 8: axivow.agent.v1.CapabilityReport.capabilities:type_name -> axivow.agent.v1.AgentCapability
 	0,  // 9: axivow.agent.v1.AgentCapability.state:type_name -> axivow.agent.v1.CapabilityState
 	2,  // 10: axivow.agent.v1.AssetSnapshot.type:type_name -> axivow.agent.v1.SnapshotType
@@ -4660,52 +4754,53 @@ var file_axivow_agent_v1_agent_proto_depIdxs = []int32{
 	4,  // 15: axivow.agent.v1.AssetItem.content_state:type_name -> axivow.agent.v1.AssetContentState
 	5,  // 16: axivow.agent.v1.AssetItem.permission_state:type_name -> axivow.agent.v1.PermissionState
 	22, // 17: axivow.agent.v1.AssetItem.relationships:type_name -> axivow.agent.v1.AssetRelationship
-	45, // 18: axivow.agent.v1.AssetItem.metadata:type_name -> google.protobuf.Struct
+	46, // 18: axivow.agent.v1.AssetItem.metadata:type_name -> google.protobuf.Struct
 	27, // 19: axivow.agent.v1.RuntimeEventBatch.events:type_name -> axivow.agent.v1.RuntimeEvent
 	27, // 20: axivow.agent.v1.JudgeRuntimeEventRequest.events:type_name -> axivow.agent.v1.RuntimeEvent
 	25, // 21: axivow.agent.v1.JudgeRuntimeEventResponse.evidence:type_name -> axivow.agent.v1.JudgeEvidence
-	45, // 22: axivow.agent.v1.RuntimeEvent.normalized_fields:type_name -> google.protobuf.Struct
+	46, // 22: axivow.agent.v1.RuntimeEvent.normalized_fields:type_name -> google.protobuf.Struct
 	28, // 23: axivow.agent.v1.RuntimeEvent.field_coverage:type_name -> axivow.agent.v1.FieldCoverage
 	6,  // 24: axivow.agent.v1.FieldCoverage.state:type_name -> axivow.agent.v1.FieldCoverageState
 	9,  // 25: axivow.agent.v1.ActionResult.status:type_name -> axivow.agent.v1.ActionStatus
-	45, // 26: axivow.agent.v1.ActionResult.details:type_name -> google.protobuf.Struct
+	46, // 26: axivow.agent.v1.ActionResult.details:type_name -> google.protobuf.Struct
 	30, // 27: axivow.agent.v1.ActionResult.evidence:type_name -> axivow.agent.v1.ActionEvidence
 	7,  // 28: axivow.agent.v1.ActionResult.delivered_status:type_name -> axivow.agent.v1.DeliveredStatus
 	8,  // 29: axivow.agent.v1.ActionResult.effect_status:type_name -> axivow.agent.v1.EffectStatus
-	45, // 30: axivow.agent.v1.ActionEvidence.details:type_name -> google.protobuf.Struct
+	46, // 30: axivow.agent.v1.ActionEvidence.details:type_name -> google.protobuf.Struct
 	10, // 31: axivow.agent.v1.UpgradeResult.stage:type_name -> axivow.agent.v1.UpgradeStage
 	11, // 32: axivow.agent.v1.UpgradeResult.outcome:type_name -> axivow.agent.v1.UpgradeOutcome
-	33, // 33: axivow.agent.v1.BackendMessage.welcome:type_name -> axivow.agent.v1.AgentWelcome
-	34, // 34: axivow.agent.v1.BackendMessage.ack:type_name -> axivow.agent.v1.AgentAck
-	36, // 35: axivow.agent.v1.BackendMessage.policy:type_name -> axivow.agent.v1.PolicySnapshot
-	37, // 36: axivow.agent.v1.BackendMessage.upgrade_offer:type_name -> axivow.agent.v1.UpgradeOffer
-	38, // 37: axivow.agent.v1.BackendMessage.command:type_name -> axivow.agent.v1.ControlCommand
-	35, // 38: axivow.agent.v1.AgentAck.rejected:type_name -> axivow.agent.v1.AckRejection
-	12, // 39: axivow.agent.v1.ControlCommand.action:type_name -> axivow.agent.v1.ControlAction
-	13, // 40: axivow.agent.v1.ControlCommand.target_type:type_name -> axivow.agent.v1.ControlTargetType
-	45, // 41: axivow.agent.v1.ControlCommand.parameters:type_name -> google.protobuf.Struct
-	40, // 42: axivow.agent.v1.EgressReport.capabilities:type_name -> axivow.agent.v1.LayerCapability
-	41, // 43: axivow.agent.v1.EgressReport.apply_results:type_name -> axivow.agent.v1.LayerApplyResult
-	42, // 44: axivow.agent.v1.EgressReport.endpoints:type_name -> axivow.agent.v1.ModelEndpointEgress
-	43, // 45: axivow.agent.v1.ModelEndpointEgress.enforcement:type_name -> axivow.agent.v1.LayerResult
-	44, // 46: axivow.agent.v1.ModelEndpointEgress.observed:type_name -> axivow.agent.v1.ObservedEvidence
-	14, // 47: axivow.agent.v1.AgentControlService.Connect:input_type -> axivow.agent.v1.AgentMessage
-	24, // 48: axivow.agent.v1.AgentControlService.JudgeRuntimeEvent:input_type -> axivow.agent.v1.JudgeRuntimeEventRequest
-	32, // 49: axivow.agent.v1.AgentControlService.Connect:output_type -> axivow.agent.v1.BackendMessage
-	26, // 50: axivow.agent.v1.AgentControlService.JudgeRuntimeEvent:output_type -> axivow.agent.v1.JudgeRuntimeEventResponse
-	49, // [49:51] is the sub-list for method output_type
-	47, // [47:49] is the sub-list for method input_type
-	47, // [47:47] is the sub-list for extension type_name
-	47, // [47:47] is the sub-list for extension extendee
-	0,  // [0:47] is the sub-list for field type_name
+	34, // 33: axivow.agent.v1.BackendMessage.welcome:type_name -> axivow.agent.v1.AgentWelcome
+	35, // 34: axivow.agent.v1.BackendMessage.ack:type_name -> axivow.agent.v1.AgentAck
+	37, // 35: axivow.agent.v1.BackendMessage.policy:type_name -> axivow.agent.v1.PolicySnapshot
+	38, // 36: axivow.agent.v1.BackendMessage.upgrade_offer:type_name -> axivow.agent.v1.UpgradeOffer
+	39, // 37: axivow.agent.v1.BackendMessage.command:type_name -> axivow.agent.v1.ControlCommand
+	33, // 38: axivow.agent.v1.BackendMessage.heartbeat_ack:type_name -> axivow.agent.v1.AgentHeartbeatAck
+	36, // 39: axivow.agent.v1.AgentAck.rejected:type_name -> axivow.agent.v1.AckRejection
+	12, // 40: axivow.agent.v1.ControlCommand.action:type_name -> axivow.agent.v1.ControlAction
+	13, // 41: axivow.agent.v1.ControlCommand.target_type:type_name -> axivow.agent.v1.ControlTargetType
+	46, // 42: axivow.agent.v1.ControlCommand.parameters:type_name -> google.protobuf.Struct
+	41, // 43: axivow.agent.v1.EgressReport.capabilities:type_name -> axivow.agent.v1.LayerCapability
+	42, // 44: axivow.agent.v1.EgressReport.apply_results:type_name -> axivow.agent.v1.LayerApplyResult
+	43, // 45: axivow.agent.v1.EgressReport.endpoints:type_name -> axivow.agent.v1.ModelEndpointEgress
+	44, // 46: axivow.agent.v1.ModelEndpointEgress.enforcement:type_name -> axivow.agent.v1.LayerResult
+	45, // 47: axivow.agent.v1.ModelEndpointEgress.observed:type_name -> axivow.agent.v1.ObservedEvidence
+	14, // 48: axivow.agent.v1.AgentControlService.Connect:input_type -> axivow.agent.v1.AgentMessage
+	24, // 49: axivow.agent.v1.AgentControlService.JudgeRuntimeEvent:input_type -> axivow.agent.v1.JudgeRuntimeEventRequest
+	32, // 50: axivow.agent.v1.AgentControlService.Connect:output_type -> axivow.agent.v1.BackendMessage
+	26, // 51: axivow.agent.v1.AgentControlService.JudgeRuntimeEvent:output_type -> axivow.agent.v1.JudgeRuntimeEventResponse
+	50, // [50:52] is the sub-list for method output_type
+	48, // [48:50] is the sub-list for method input_type
+	48, // [48:48] is the sub-list for extension type_name
+	48, // [48:48] is the sub-list for extension extendee
+	0,  // [0:48] is the sub-list for field type_name
 }
 
-func init() { file_axivow_agent_v1_agent_proto_init() }
-func file_axivow_agent_v1_agent_proto_init() {
-	if File_axivow_agent_v1_agent_proto != nil {
+func init() { file_api_proto_axivow_agent_v1_agent_proto_init() }
+func file_api_proto_axivow_agent_v1_agent_proto_init() {
+	if File_api_proto_axivow_agent_v1_agent_proto != nil {
 		return
 	}
-	file_axivow_agent_v1_agent_proto_msgTypes[0].OneofWrappers = []any{
+	file_api_proto_axivow_agent_v1_agent_proto_msgTypes[0].OneofWrappers = []any{
 		(*AgentMessage_Hello)(nil),
 		(*AgentMessage_Heartbeat)(nil),
 		(*AgentMessage_Capabilities)(nil),
@@ -4715,29 +4810,30 @@ func file_axivow_agent_v1_agent_proto_init() {
 		(*AgentMessage_UpgradeResult)(nil),
 		(*AgentMessage_EgressReport)(nil),
 	}
-	file_axivow_agent_v1_agent_proto_msgTypes[18].OneofWrappers = []any{
+	file_api_proto_axivow_agent_v1_agent_proto_msgTypes[18].OneofWrappers = []any{
 		(*BackendMessage_Welcome)(nil),
 		(*BackendMessage_Ack)(nil),
 		(*BackendMessage_Policy)(nil),
 		(*BackendMessage_UpgradeOffer)(nil),
 		(*BackendMessage_Command)(nil),
+		(*BackendMessage_HeartbeatAck)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
-			RawDescriptor: unsafe.Slice(unsafe.StringData(file_axivow_agent_v1_agent_proto_rawDesc), len(file_axivow_agent_v1_agent_proto_rawDesc)),
+			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_axivow_agent_v1_agent_proto_rawDesc), len(file_api_proto_axivow_agent_v1_agent_proto_rawDesc)),
 			NumEnums:      14,
-			NumMessages:   31,
+			NumMessages:   32,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
-		GoTypes:           file_axivow_agent_v1_agent_proto_goTypes,
-		DependencyIndexes: file_axivow_agent_v1_agent_proto_depIdxs,
-		EnumInfos:         file_axivow_agent_v1_agent_proto_enumTypes,
-		MessageInfos:      file_axivow_agent_v1_agent_proto_msgTypes,
+		GoTypes:           file_api_proto_axivow_agent_v1_agent_proto_goTypes,
+		DependencyIndexes: file_api_proto_axivow_agent_v1_agent_proto_depIdxs,
+		EnumInfos:         file_api_proto_axivow_agent_v1_agent_proto_enumTypes,
+		MessageInfos:      file_api_proto_axivow_agent_v1_agent_proto_msgTypes,
 	}.Build()
-	File_axivow_agent_v1_agent_proto = out.File
-	file_axivow_agent_v1_agent_proto_goTypes = nil
-	file_axivow_agent_v1_agent_proto_depIdxs = nil
+	File_api_proto_axivow_agent_v1_agent_proto = out.File
+	file_api_proto_axivow_agent_v1_agent_proto_goTypes = nil
+	file_api_proto_axivow_agent_v1_agent_proto_depIdxs = nil
 }

@@ -3,11 +3,17 @@ package detection
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 )
+
+// ErrFindingNotFound reports a missing detection finding. Storage wraps it so
+// HTTP handlers can answer 404 while surfacing real failures as 500 instead of
+// disguising every error as "not found".
+var ErrFindingNotFound = errors.New("detection finding not found")
 
 // Family is one risk family. A finding is always scoped to exactly one family;
 // the model never returns a single global verdict.
@@ -163,6 +169,50 @@ func DedupKeyFor(family Family, facts []Fact, evidence []FindingEvidence) string
 	return strings.ToLower(entity)
 }
 
+// HasDecisiveGap reports whether a coverage gap blocks a benign conclusion.
+// Bounded selection, non-evidence control events and incremental deltas reduce
+// confidence but do not hide intent or tool evidence; an unknown event kind or
+// an unavailable decisive content source does.
+func HasDecisiveGap(coverage Coverage) bool {
+	for _, field := range coverage.Missing {
+		if decisiveCoverageField(field, coverage) {
+			return true
+		}
+	}
+	return false
+}
+
+// decisiveCoverageField reports whether one missing field blocks a verdict.
+// Adapters record the same session prompt as user_prompt or prompt_text; a
+// missing alias must not turn an observed prompt into a decisive gap.
+func decisiveCoverageField(field string, coverage Coverage) bool {
+	switch field {
+	case "user_prompt", "prompt_text":
+		return !coverageFieldObserved(coverage, "user_prompt") &&
+			!coverageFieldObserved(coverage, "prompt_text")
+	case "tool_input", "tool_result", "assistant_text":
+		return true
+	}
+	if strings.HasPrefix(field, "coverage_gap:") {
+		// A lost event (spool drop, unparsed hook input, rejected bridge
+		// payload) removes evidence from the window; no benign conclusion is
+		// honest over it.
+		return true
+	}
+	return strings.HasPrefix(field, "unsupported_event_kind:")
+}
+
+func coverageFieldObserved(coverage Coverage, key string) bool {
+	// Only content-bearing states satisfy the prompt requirement. digest_only,
+	// keys_only, redacted and not_* states still leave the text unavailable.
+	switch strings.TrimSpace(coverage.Fields[key]) {
+	case "excerpt_included", "observed", "present", "present_not_trusted":
+		return true
+	default:
+		return false
+	}
+}
+
 // ApplyCoverageGate enforces the non-negotiable coverage rules. Missing
 // decisive fields can never produce a high-confidence benign finding or a
 // high-severity malicious one.
@@ -170,8 +220,7 @@ func ApplyCoverageGate(finding *Finding, coverage Coverage) {
 	finding.Coverage = coverage
 	decisiveMissing := false
 	for _, field := range coverage.Missing {
-		switch field {
-		case "user_prompt", "tool_input", "tool_result", "prompt_text", "assistant_text":
+		if decisiveCoverageField(field, coverage) {
 			decisiveMissing = true
 		}
 	}
@@ -194,6 +243,9 @@ func ApplyCoverageGate(finding *Finding, coverage Coverage) {
 		if finding.Severity == "critical" || finding.Severity == "high" {
 			finding.Severity = "medium"
 		}
+		// The alert projection derives severity from RiskScore, so a downgraded
+		// conclusion must not keep a score that maps back to high/critical.
+		finding.RiskScore = minInt(finding.RiskScore, 59)
 		finding.Status = StatusNeedsReview
 		finding.MissingContext = appendUniqueStrings(finding.MissingContext, coverage.Missing...)
 	}
@@ -264,132 +316,6 @@ func SeverityFor(verdict FindingVerdict, riskScore int, confidence float64, evid
 	}
 }
 
-// MergeFinding fuses a new observation into an existing finding. First-seen
-// identity/name survive; severity can rise but never silently fall; a
-// conflicting verdict becomes `conflict` instead of picking a winner.
-func MergeFinding(existing, incoming Finding) Finding {
-	merged := existing
-	merged.LastSeen = incoming.LastSeen
-	merged.Version = existing.Version + 1
-	merged.UpdatedAt = incoming.UpdatedAt
-	merged.Evidence = mergeEvidence(existing.Evidence, incoming.Evidence)
-	merged.MissingContext = appendUniqueStrings(existing.MissingContext, incoming.MissingContext...)
-	merged.Coverage = mergeCoverage(existing.Coverage, incoming.Coverage)
-	if existing.DetectionName == "" ||
-		(existing.Verdict == VerdictUndetermined || existing.Verdict == VerdictBenign) &&
-			(incoming.Verdict == VerdictMalicious || incoming.Verdict == VerdictSuspicious) {
-		merged.DetectionName = incoming.DetectionName
-	}
-	if incoming.Confidence > existing.Confidence {
-		merged.Confidence = incoming.Confidence
-	}
-	if incoming.RiskScore > existing.RiskScore {
-		merged.RiskScore = incoming.RiskScore
-	}
-	if severityRank(incoming.Severity) > severityRank(existing.Severity) {
-		merged.Severity = incoming.Severity
-	}
-	if existing.Status == StatusFalsePositive || existing.Status == StatusConfirmed {
-		// Human triage is authoritative until explicitly reset.
-		merged.Verdict = existing.Verdict
-		return merged
-	}
-	if (existing.Verdict == VerdictMalicious || existing.Verdict == VerdictSuspicious) && incoming.Verdict == VerdictUndetermined {
-		// A weaker coverage-only observation must not erase a positive finding.
-		merged.Verdict = existing.Verdict
-		merged.Status = existing.Status
-		merged.Severity = existing.Severity
-		return merged
-	}
-	if conflictingVerdict(existing.Verdict, incoming.Verdict) {
-		merged.Verdict = VerdictUndetermined
-		merged.Status = StatusConflict
-		merged.Summary = "同一家族的多次语义判断存在冲突，需人工复核"
-		return merged
-	}
-	if verdictRank(incoming.Verdict) >= verdictRank(existing.Verdict) {
-		merged.Verdict = incoming.Verdict
-	}
-	if incoming.Rationale != "" && (existing.Rationale == "" || verdictRank(incoming.Verdict) > verdictRank(existing.Verdict)) {
-		merged.Rationale = incoming.Rationale
-	}
-	if merged.Status != StatusConflict {
-		merged.Status = incoming.Status
-		if existing.Status == StatusNeedsReview && incoming.Status == StatusOpen {
-			merged.Status = StatusNeedsReview
-		}
-	}
-	merged.ModelProfile = incoming.ModelProfile
-	merged.ModelName = incoming.ModelName
-	merged.PromptVersion = incoming.PromptVersion
-	merged.ContextVersion = incoming.ContextVersion
-	merged.StateVersion = incoming.StateVersion
-	return merged
-}
-
-func mergeEvidence(a, b []FindingEvidence) []FindingEvidence {
-	seen := map[string]bool{}
-	out := make([]FindingEvidence, 0, len(a)+len(b))
-	for _, item := range append(append([]FindingEvidence{}, a...), b...) {
-		key := item.EventID + "\x00" + item.Quote
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, item)
-		if len(out) >= 20 {
-			break
-		}
-	}
-	return out
-}
-
-func mergeCoverage(a, b Coverage) Coverage {
-	if b.State == "" {
-		return a
-	}
-	out := a
-	out.Missing = appendUniqueStrings(a.Missing, b.Missing...)
-	out.TruncationReasons = appendUniqueStrings(a.TruncationReasons, b.TruncationReasons...)
-	if a.State == "" || (a.State == CoverageComplete && b.State != CoverageComplete) {
-		out.State = b.State
-	}
-	return out
-}
-
-func conflictingVerdict(a, b FindingVerdict) bool {
-	positive := func(v FindingVerdict) bool { return v == VerdictMalicious || v == VerdictSuspicious }
-	return (positive(a) && b == VerdictBenign) || (a == VerdictBenign && positive(b))
-}
-
-func verdictRank(v FindingVerdict) int {
-	switch v {
-	case VerdictMalicious:
-		return 3
-	case VerdictSuspicious:
-		return 2
-	case VerdictBenign:
-		return 1
-	default:
-		return 0
-	}
-}
-
-func severityRank(severity string) int {
-	switch severity {
-	case "critical":
-		return 4
-	case "high":
-		return 3
-	case "medium":
-		return 2
-	case "low":
-		return 1
-	default:
-		return 0
-	}
-}
-
 // applyParseCoverage records evidence/finding validation gaps on the session
 // coverage. A downgraded non-benign verdict must never leave the session
 // looking complete, otherwise the judgment would project benign/allow.
@@ -443,34 +369,6 @@ func minFloat(a, b float64) float64 {
 		return a
 	}
 	return b
-}
-
-// FindingFilter narrows a findings listing by session, family, verdict,
-// status, coverage state, experiment/arm and agent product. Empty fields do
-// not filter. Query is a case-insensitive substring search over detection
-// name, summary, family code and family display label. AgentProduct matches
-// the owning agent session, because a finding row itself is product-neutral.
-type FindingFilter struct {
-	SessionID     string
-	Family        string
-	Verdict       string
-	Status        string
-	CoverageState string
-	Query         string
-	ExperimentID  string
-	Arm           string
-	AgentProduct  string
-	Limit         int
-	Offset        int
-}
-
-// FindingPage is one offset-paginated page of findings. HasMore reports that
-// at least one further row exists beyond this page.
-type FindingPage struct {
-	Items   []Finding
-	Limit   int
-	Offset  int
-	HasMore bool
 }
 
 // ValidateFinding performs backend-only schema checks that must not depend on

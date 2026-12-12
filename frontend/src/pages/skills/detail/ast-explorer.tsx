@@ -943,22 +943,12 @@ export default function AstExplorer({
         {status === 'loading' ? (
           <Skeleton active paragraph={{ rows: 6 }} />
         ) : status === 'unsupported' ? (
-          <Alert
-            type="warning"
-            showIcon
-            title={intl.formatMessage({
+          <Typography.Text type="secondary">
+            {intl.formatMessage({
               id: 'pages.skills.detail.astUnsupportedTitle',
               defaultMessage: '暂不支持 AST 浏览',
             })}
-            description={
-              error ||
-              intl.formatMessage({
-                id: 'pages.skills.detail.astSupportedLanguages',
-                defaultMessage:
-                  '当前仅支持 Python、JavaScript、TypeScript 与 TSX 的语法结构。',
-              })
-            }
-          />
+          </Typography.Text>
         ) : status === 'notfound' ? (
           <Typography.Paragraph type="secondary">
             {intl.formatMessage({

@@ -140,3 +140,47 @@ func TestEnrollAgentStoresOnlyTokenHashAndRevocationClearsIt(t *testing.T) {
 		t.Fatalf("撤销后令牌应无效，得到 %v", err)
 	}
 }
+
+func TestEnrollmentDepartmentFromToken(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, orgID, "org-a", "admin")
+	deptID := "00000000-0000-4000-8000-0000000000bb"
+
+	if _, err := store.CreateEnrollmentToken(ctx, orgID, "hash-dept", "darwin", &deptID, time.Now().Add(time.Minute), "00000000-0000-4000-8000-000000000002"); err != nil {
+		t.Fatalf("CreateEnrollmentToken: %v", err)
+	}
+	ep, err := store.EnrollAgent(ctx, orgID, "hash-dept", inventory.AgentEnrollment{
+		Hostname: "mac-1", OS: "darwin", Architecture: "arm64", AgentVersion: "0.6.0",
+		InstallationID: "inst-1", TokenHash: "tok-1",
+	})
+	if err != nil || ep.GroupID == nil || *ep.GroupID != deptID {
+		t.Fatalf("新建端点应归入部门: %+v err=%v", ep, err)
+	}
+
+	// 重装使用组织级令牌：保留原归属。
+	if _, err := store.CreateEnrollmentToken(ctx, orgID, "hash-org", "darwin", nil, time.Now().Add(time.Minute), "00000000-0000-4000-8000-000000000002"); err != nil {
+		t.Fatalf("CreateEnrollmentToken(org): %v", err)
+	}
+	reused, err := store.EnrollAgent(ctx, orgID, "hash-org", inventory.AgentEnrollment{
+		Hostname: "mac-1-renamed", OS: "darwin", Architecture: "arm64", AgentVersion: "0.6.0",
+		InstallationID: "inst-1", TokenHash: "tok-2",
+	})
+	if err != nil || reused.GroupID == nil || *reused.GroupID != deptID {
+		t.Fatalf("组织级重装应保留部门: %+v err=%v", reused, err)
+	}
+
+	// 重装使用另一个部门令牌：覆盖归属。
+	otherDept := "00000000-0000-4000-8000-0000000000cc"
+	if _, err := store.CreateEnrollmentToken(ctx, orgID, "hash-dept-2", "darwin", &otherDept, time.Now().Add(time.Minute), "00000000-0000-4000-8000-000000000002"); err != nil {
+		t.Fatalf("CreateEnrollmentToken(dept2): %v", err)
+	}
+	moved, err := store.EnrollAgent(ctx, orgID, "hash-dept-2", inventory.AgentEnrollment{
+		Hostname: "mac-1-renamed", OS: "darwin", Architecture: "arm64", AgentVersion: "0.6.0",
+		InstallationID: "inst-1", TokenHash: "tok-3",
+	})
+	if err != nil || moved.GroupID == nil || *moved.GroupID != otherDept {
+		t.Fatalf("部门令牌重装应覆盖部门: %+v err=%v", moved, err)
+	}
+}

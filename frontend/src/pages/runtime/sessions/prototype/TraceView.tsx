@@ -16,6 +16,8 @@ import type {
   TraceSpan,
 } from '@/components/SessionTrace/types';
 import '@/components/SessionTrace/style.less';
+import { surfaceLabel } from '@/components/SessionTrace/labels';
+import { productDisplayName } from './adapters';
 import { useWorkbenchStyles } from './styles';
 import type { SessionDetail, TraceMode } from './types';
 import { formatDateTime } from './utils';
@@ -214,7 +216,7 @@ export default function TraceView({
                 dataIndex: 'agent_product',
                 width: 140,
                 render: (value: string, record) =>
-                  `${value} · ${record.surface}`,
+                  `${productDisplayName(value)} · ${surfaceLabel(record.surface)}`,
               },
               {
                 title: intl.formatMessage({

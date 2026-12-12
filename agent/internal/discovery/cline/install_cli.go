@@ -12,7 +12,7 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
 	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
-	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
+	"github.com/UzJu/Axivow/agent/internal/versiontext"
 )
 
 // Package roots and shims are separate evidence. A global package version
@@ -94,7 +94,7 @@ func readPackageVersionIfExists(path string) (version, source string, readable, 
 	if pkg.Name != "cline" {
 		return "", "", false, false
 	}
-	version = agentruntime.VersionText(pkg.Version)
+	version = versiontext.VersionText(pkg.Version)
 	if version == "" {
 		return "", "unknown", true, true
 	}

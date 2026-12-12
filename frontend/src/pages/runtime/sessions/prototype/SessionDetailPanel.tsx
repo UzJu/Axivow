@@ -15,6 +15,7 @@ import {
   Typography,
 } from 'antd';
 import { ProductTag } from '@/components/AIInventory';
+import { endpointOwnerText } from '@/components/EndpointIdentity';
 import type {
   GraphNode,
   SessionTrace,
@@ -22,6 +23,7 @@ import type {
   TraceSpan,
 } from '@/components/SessionTrace/types';
 import CoverageView from './CoverageView';
+import { productDisplayName } from './adapters';
 import JudgmentView from './JudgmentView';
 import ReplayView from './ReplayView';
 import { useWorkbenchStyles } from './styles';
@@ -132,6 +134,7 @@ export default function SessionDetailPanel({
   const { styles } = useWorkbenchStyles();
   const data = detail?.session ?? session;
   const trace = detail?.trace;
+  const ownerText = endpointOwnerText(data.terminalOwner);
 
   const replaySelection = (item: ReplayItem, turnIndex: number) => {
     onSelectEvidence({ type: 'item', item, turnIndex, event: item.event });
@@ -272,13 +275,18 @@ export default function SessionDetailPanel({
               </Tag>
               {data.highestRisk ? (
                 <Tag color={SEVERITY_META[data.highestRisk].color}>
-                  {intl.formatMessage(
-                    {
-                      id: 'pages.runtime.sessions.detail.highestRisk',
-                      defaultMessage: '最高 {level}',
-                    },
-                    { level: severityLabel(data.highestRisk) },
-                  )}
+                  {data.highestRisk === 'unknown'
+                    ? intl.formatMessage({
+                        id: 'pages.runtime.sessions.detail.riskUndetermined',
+                        defaultMessage: '风险未定',
+                      })
+                    : intl.formatMessage(
+                        {
+                          id: 'pages.runtime.sessions.detail.highestRisk',
+                          defaultMessage: '最高 {level}',
+                        },
+                        { level: severityLabel(data.highestRisk) },
+                      )}
                 </Tag>
               ) : null}
               {data.blockedCount > 0 ? (
@@ -330,6 +338,21 @@ export default function SessionDetailPanel({
                   },
                   { status: terminalStatusLabel(data.terminalStatus) },
                 )}
+              </span>
+              <span className={styles.metaSep}>|</span>
+              <span>
+                {ownerText
+                  ? intl.formatMessage(
+                      {
+                        id: 'component.endpointIdentity.owner',
+                        defaultMessage: '归属：{owner}',
+                      },
+                      { owner: ownerText },
+                    )
+                  : intl.formatMessage({
+                      id: 'component.endpointIdentity.unregistered',
+                      defaultMessage: '归属：未登记',
+                    })}
               </span>
               <span className={styles.metaSep}>|</span>
               <span>
@@ -410,7 +433,9 @@ export default function SessionDetailPanel({
                 id: 'pages.runtime.sessions.detail.source',
                 defaultMessage: '来源',
               }),
-              children: `${data.product} · ${data.productVersion}`,
+              children: data.productVersion
+                ? `${productDisplayName(data.product)} · ${data.productVersion}`
+                : productDisplayName(data.product),
             },
             {
               key: 'risk',
@@ -443,7 +468,7 @@ export default function SessionDetailPanel({
                 id: 'pages.runtime.sessions.detail.summary',
                 defaultMessage: '会话摘要',
               }),
-              children: data.summary,
+              children: data.summary || '—',
               span: 'filled',
             },
           ]}

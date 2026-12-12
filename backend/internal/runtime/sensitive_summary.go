@@ -5,8 +5,11 @@ import "time"
 // SensitiveEndpointGroup 是按终端聚合的敏感事件命中概况。
 // 分类计数沿用事件分类数组的逐元素计数（重复分类计多次），与列表 facets 一致。
 type SensitiveEndpointGroup struct {
-	EndpointID    string           `json:"endpoint_id"`
-	Hostname      string           `json:"hostname"`
+	EndpointID string `json:"endpoint_id"`
+	Hostname   string `json:"hostname"`
+	// EndpointOwner is the organization-recorded device owner. Nil means no
+	// owner has been registered.
+	EndpointOwner *EndpointOwner   `json:"endpoint_owner"`
 	AgentProducts []string         `json:"agent_products"`
 	EventCount    int              `json:"event_count"`
 	Categories    []SensitiveFacet `json:"categories"`

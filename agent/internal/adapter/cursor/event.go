@@ -23,8 +23,9 @@ const (
 	// maxHookInput 限制 Hook 输入大小（契约 §6：超过 1 MiB 丢弃并记录覆盖缺口）。
 	maxHookInput = 1 << 20
 
-	gapReasonOversize    = "载荷超过 1 MiB，已丢弃"
-	gapReasonUnparseable = "载荷无法解析，已丢弃"
+	gapReasonOversize      = "oversize_hook_input"
+	gapReasonUnparseable   = "unparseable_hook_input"
+	gapReasonEvidenceWrite = "hook_evidence_write_failed"
 
 	coverageGapEventName    = "AxivowCoverageGap"
 	policyDecisionEventName = "AxivowPolicyDecision"
@@ -136,7 +137,7 @@ func recordHookEventEvidence(spoolPath string, opts RuntimeOptions, agentInstanc
 		}
 	}
 	if (opts.StatePath != "" || opts.EvidencePath != "") && !stateOK && !evidenceOK {
-		recordCoverageGap(spoolPath, "hook 运行证据写入失败", errors.New("状态文件与证据文件均不可写"), agentInstanceID)
+		recordCoverageGap(spoolPath, gapReasonEvidenceWrite, errors.New("状态文件与证据文件均不可写"), agentInstanceID)
 	}
 }
 
@@ -252,11 +253,12 @@ func recordCoverageGap(spoolPath, reason string, cause error, agentInstanceID st
 
 // RecordGateCoverageGap 记录同步门禁在读取载荷前拒绝执行的原因。native_event_name
 // 来自 CLI 的 --event 参数，事件本身没有被解析或检查，因此只写覆盖缺口。
-func RecordGateCoverageGap(spoolPath, eventName, reason, agentInstanceID string) {
+// reason 使用稳定 reason code（供后端分类），detail 保留人类可读说明。
+func RecordGateCoverageGap(spoolPath, eventName, reason, detail, agentInstanceID string) {
 	if strings.TrimSpace(eventName) == "" {
 		eventName = coverageGapEventName
 	}
-	recordCoverageGapFor(spoolPath, eventName, reason, reason, agentInstanceID)
+	recordCoverageGapFor(spoolPath, eventName, reason, detail, agentInstanceID)
 }
 
 func recordCoverageGapFor(spoolPath, eventName, reason, detail, agentInstanceID string) {

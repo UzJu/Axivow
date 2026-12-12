@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"testing"
 	"time"
 
@@ -40,7 +41,7 @@ func TestWriteRuntimeStateIsPrivateAndRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
+	if got := info.Mode().Perm(); goruntime.GOOS != "windows" && got != 0o600 {
 		t.Fatalf("状态文件权限 = %o，期望 600", got)
 	}
 	got, err := ReadRuntimeState(home)

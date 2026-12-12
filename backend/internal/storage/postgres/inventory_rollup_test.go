@@ -131,7 +131,9 @@ func TestEndpointProductsRollupVersionRules(t *testing.T) {
 		AgentProduct: "claude-code", ProductVersion: "1.10.0", AdapterVersion: "0.9.0",
 		AssetCount: 3, CoverageCount: 0,
 	}
-	if got != want {
+	if got.AgentProduct != want.AgentProduct || got.ProductVersion != want.ProductVersion ||
+		got.AdapterVersion != want.AdapterVersion || got.AssetCount != want.AssetCount ||
+		got.CoverageCount != want.CoverageCount {
 		t.Fatalf("product = %+v，期望 %+v", got, want)
 	}
 }
@@ -395,8 +397,10 @@ FROM (
 		AgentProduct: "claude-code", ProductVersion: "2.0.0", AdapterVersion: "1.1.0",
 		AssetCount: 2, CoverageCount: 1,
 	}
-	if products[0] != want {
-		t.Fatalf("product = %+v，期望 %+v", products[0], want)
+	if got := products[0]; got.AgentProduct != want.AgentProduct || got.ProductVersion != want.ProductVersion ||
+		got.AdapterVersion != want.AdapterVersion || got.AssetCount != want.AssetCount ||
+		got.CoverageCount != want.CoverageCount {
+		t.Fatalf("product = %+v，期望 %+v", got, want)
 	}
 	stats := assertOrgStatsMatchOracle(t, store, ctx, orgID)
 	if stats.Unattributed != 1 || stats.Components["skill"] != 2 {

@@ -218,8 +218,8 @@ func TestKnownFieldNamesPerProduct(t *testing.T) {
 	codex := KnownFieldNamesFor("codex")
 	// 契约 docs/architecture/codex-adapter-hooks.md §4.3：必须且仅必须覆盖
 	// normalize 实际会产生的字段。
-	if len(codex) != 16 {
-		t.Fatalf("Codex 已知字段应为 16 个，得到 %d: %v", len(codex), codex)
+	if len(codex) != 19 {
+		t.Fatalf("Codex 已知字段应为 19 个，得到 %d: %v", len(codex), codex)
 	}
 	codexSet := map[string]bool{}
 	for _, name := range codex {
@@ -229,7 +229,7 @@ func TestKnownFieldNamesPerProduct(t *testing.T) {
 		"prompt", "tool_name", "tool_use_id", "tool_input", "tool_response",
 		"cwd", "model", "permission_mode", "turn_id", "source", "reason",
 		"trigger", "agent_id", "agent_type", "stop_hook_active",
-		"last_assistant_message",
+		"last_assistant_message", "status", "error", "token_usage",
 	} {
 		if !codexSet[name] {
 			t.Errorf("KnownFieldNamesFor(codex) 缺少 %s", name)
@@ -579,8 +579,8 @@ func TestCursorKnownFieldNames(t *testing.T) {
 	if !reflect.DeepEqual(KnownFieldNamesFor("claude-code"), KnownFieldNames) {
 		t.Fatal("KnownFieldNamesFor(claude-code) 应保持 KnownFieldNames 不变")
 	}
-	if len(KnownFieldNamesFor("codex")) != 16 {
-		t.Fatalf("Codex 已知字段应保持 16 个，得到 %v", KnownFieldNamesFor("codex"))
+	if len(KnownFieldNamesFor("codex")) != 19 {
+		t.Fatalf("Codex 已知字段应为 19 个，得到 %v", KnownFieldNamesFor("codex"))
 	}
 }
 

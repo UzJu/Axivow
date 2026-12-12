@@ -10,19 +10,25 @@ import (
 
 const installKeyNeverExpires = "9999-12-31T00:00:00Z"
 
-// GetActiveInstallKey returns the organization's current install key.
-func (s *Store) GetActiveInstallKey(ctx context.Context, orgID string) (inventory.InstallKey, error) {
+// installKeySelectColumns 必须与 scanInstallKey 的扫描顺序一致。
+const installKeySelectColumns = `id, organization_id, device_group_id, name, prefix,
+       secret_ciphertext, created_by, created_at, last_used_at, revoked_at`
+
+// GetActiveInstallKey returns the active install key for the organization or,
+// when departmentID is non-nil, for that department only.
+func (s *Store) GetActiveInstallKey(ctx context.Context, orgID string, departmentID *string) (inventory.InstallKey, error) {
 	return scanInstallKey(s.pool.QueryRow(ctx, `
-SELECT id, organization_id, name, prefix, secret_ciphertext, created_by, created_at, last_used_at, revoked_at
+SELECT `+installKeySelectColumns+`
 FROM enrollment_tokens
-WHERE organization_id = $1 AND kind = 'install' AND revoked_at IS NULL`, orgID))
+WHERE organization_id = $1 AND kind = 'install' AND revoked_at IS NULL
+  AND device_group_id IS NOT DISTINCT FROM $2::uuid`, orgID, departmentID))
 }
 
-// EnsureInstallKey returns the active key, creating one when the organization
-// has none. It is safe under concurrent first reads: the partial unique index
-// makes the losing insert a no-op and the existing row is read back.
-func (s *Store) EnsureInstallKey(ctx context.Context, orgID, name, prefix, tokenHash, ciphertext, createdBy string) (inventory.InstallKey, error) {
-	key, err := s.GetActiveInstallKey(ctx, orgID)
+// EnsureInstallKey returns the active key for the scope, creating one when the
+// scope has none. It is safe under concurrent first reads: the partial unique
+// index makes the losing insert a no-op and the existing row is read back.
+func (s *Store) EnsureInstallKey(ctx context.Context, orgID string, departmentID *string, name, prefix, tokenHash, ciphertext, createdBy string) (inventory.InstallKey, error) {
+	key, err := s.GetActiveInstallKey(ctx, orgID, departmentID)
 	if err == nil {
 		return key, nil
 	}
@@ -32,17 +38,17 @@ func (s *Store) EnsureInstallKey(ctx context.Context, orgID, name, prefix, token
 	if _, err := s.pool.Exec(ctx, `
 INSERT INTO enrollment_tokens (organization_id, token_hash, os, device_group_id, expires_at, max_uses,
                                created_by, kind, name, prefix, secret_ciphertext)
-VALUES ($1, $2, '', NULL, $3, 0, $4, 'install', $5, $6, $7)
+VALUES ($1, $2, '', $3::uuid, $4, 0, $5, 'install', $6, $7, $8)
 ON CONFLICT DO NOTHING`,
-		orgID, tokenHash, installKeyNeverExpires, createdBy, name, prefix, ciphertext); err != nil {
+		orgID, tokenHash, departmentID, installKeyNeverExpires, createdBy, name, prefix, ciphertext); err != nil {
 		return inventory.InstallKey{}, err
 	}
-	return s.GetActiveInstallKey(ctx, orgID)
+	return s.GetActiveInstallKey(ctx, orgID, departmentID)
 }
 
-// RotateInstallKey revokes the active key and creates a replacement in one
-// transaction. Existing device tokens are unaffected.
-func (s *Store) RotateInstallKey(ctx context.Context, orgID, name, prefix, tokenHash, ciphertext, createdBy string) (inventory.InstallKey, error) {
+// RotateInstallKey revokes the active key for the scope and creates a
+// replacement in one transaction. Existing device tokens are unaffected.
+func (s *Store) RotateInstallKey(ctx context.Context, orgID string, departmentID *string, name, prefix, tokenHash, ciphertext, createdBy string) (inventory.InstallKey, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return inventory.InstallKey{}, err
@@ -50,15 +56,16 @@ func (s *Store) RotateInstallKey(ctx context.Context, orgID, name, prefix, token
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `
 UPDATE enrollment_tokens SET revoked_at = now()
-WHERE organization_id = $1 AND kind = 'install' AND revoked_at IS NULL`, orgID); err != nil {
+WHERE organization_id = $1 AND kind = 'install' AND revoked_at IS NULL
+  AND device_group_id IS NOT DISTINCT FROM $2::uuid`, orgID, departmentID); err != nil {
 		return inventory.InstallKey{}, err
 	}
 	key, err := scanInstallKey(tx.QueryRow(ctx, `
 INSERT INTO enrollment_tokens (organization_id, token_hash, os, device_group_id, expires_at, max_uses,
                                created_by, kind, name, prefix, secret_ciphertext)
-VALUES ($1, $2, '', NULL, $3, 0, $4, 'install', $5, $6, $7)
-RETURNING id, organization_id, name, prefix, secret_ciphertext, created_by, created_at, last_used_at, revoked_at`,
-		orgID, tokenHash, installKeyNeverExpires, createdBy, name, prefix, ciphertext))
+VALUES ($1, $2, '', $3::uuid, $4, 0, $5, 'install', $6, $7, $8)
+RETURNING `+installKeySelectColumns,
+		orgID, tokenHash, departmentID, installKeyNeverExpires, createdBy, name, prefix, ciphertext))
 	if err != nil {
 		return inventory.InstallKey{}, err
 	}
@@ -68,11 +75,13 @@ RETURNING id, organization_id, name, prefix, secret_ciphertext, created_by, crea
 	return key, nil
 }
 
-// RevokeInstallKey disables installation until an administrator rotates.
-func (s *Store) RevokeInstallKey(ctx context.Context, orgID string) error {
+// RevokeInstallKey disables installation for the scope until an administrator
+// rotates a replacement.
+func (s *Store) RevokeInstallKey(ctx context.Context, orgID string, departmentID *string) error {
 	tag, err := s.pool.Exec(ctx, `
 UPDATE enrollment_tokens SET revoked_at = now()
-WHERE organization_id = $1 AND kind = 'install' AND revoked_at IS NULL`, orgID)
+WHERE organization_id = $1 AND kind = 'install' AND revoked_at IS NULL
+  AND device_group_id IS NOT DISTINCT FROM $2::uuid`, orgID, departmentID)
 	if err != nil {
 		return err
 	}
@@ -84,8 +93,8 @@ WHERE organization_id = $1 AND kind = 'install' AND revoked_at IS NULL`, orgID)
 
 func scanInstallKey(row pgx.Row) (inventory.InstallKey, error) {
 	var key inventory.InstallKey
-	err := row.Scan(&key.ID, &key.OrganizationID, &key.Name, &key.Prefix, &key.SecretCiphertext,
-		&key.CreatedBy, &key.CreatedAt, &key.LastUsedAt, &key.RevokedAt)
+	err := row.Scan(&key.ID, &key.OrganizationID, &key.DepartmentID, &key.Name, &key.Prefix,
+		&key.SecretCiphertext, &key.CreatedBy, &key.CreatedAt, &key.LastUsedAt, &key.RevokedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return inventory.InstallKey{}, inventory.ErrNotFound
 	}

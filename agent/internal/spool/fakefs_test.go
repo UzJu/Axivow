@@ -43,18 +43,21 @@ func newFaultFS() *faultFS {
 }
 
 func (f *faultFS) failNextWrite(path string, afterBytes int, err error) {
+	path = filepath.Clean(path)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.faults[path] = append(f.faults[path], fault{afterBytes: afterBytes, err: err})
 }
 
 func (f *faultFS) failNextSync(path string, err error) {
+	path = filepath.Clean(path)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.syncFaults[path] = append(f.syncFaults[path], err)
 }
 
 func (f *faultFS) failNextRemove(path string, err error) {
+	path = filepath.Clean(path)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.removeOnce[path] = err
@@ -79,6 +82,7 @@ func (f *faultFS) statCalls() int {
 }
 
 func (f *faultFS) WriteFileForTest(path string, data []byte) error {
+	path = filepath.Clean(path)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.data[path] = append([]byte(nil), data...)
@@ -86,6 +90,7 @@ func (f *faultFS) WriteFileForTest(path string, data []byte) error {
 }
 
 func (f *faultFS) RawForTest(path string) []byte {
+	path = filepath.Clean(path)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]byte(nil), f.data[path]...)
@@ -94,13 +99,21 @@ func (f *faultFS) RawForTest(path string) []byte {
 func (f *faultFS) MkdirAll(path string, _ os.FileMode) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for p := path; p != "/" && p != "."; p = filepath.Dir(p) {
+	// 虚拟路径在两平台都必须归一化为同一套键；Windows 的 filepath.Dir
+	// 对根路径返回自身，不能再用 Unix 的 "/" 作为终止条件。
+	for p := filepath.Clean(path); ; {
 		f.dirs[p] = true
+		parent := filepath.Dir(p)
+		if parent == p {
+			break
+		}
+		p = parent
 	}
 	return nil
 }
 
 func (f *faultFS) OpenAppend(path string) (appendFile, error) {
+	path = filepath.Clean(path)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.dirs[filepath.Dir(path)] {
@@ -110,6 +123,7 @@ func (f *faultFS) OpenAppend(path string) (appendFile, error) {
 }
 
 func (f *faultFS) OpenRead(path string) (readFile, error) {
+	path = filepath.Clean(path)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.data[path]; !ok {
@@ -119,6 +133,7 @@ func (f *faultFS) OpenRead(path string) (readFile, error) {
 }
 
 func (f *faultFS) CreateTemp(dir, pattern string) (tempFile, error) {
+	dir = filepath.Clean(dir)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.dirs[dir] {
@@ -130,6 +145,8 @@ func (f *faultFS) CreateTemp(dir, pattern string) (tempFile, error) {
 }
 
 func (f *faultFS) Rename(oldPath, newPath string) error {
+	oldPath = filepath.Clean(oldPath)
+	newPath = filepath.Clean(newPath)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.renameErr != nil {
@@ -147,6 +164,7 @@ func (f *faultFS) Rename(oldPath, newPath string) error {
 }
 
 func (f *faultFS) Remove(path string) error {
+	path = filepath.Clean(path)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err, ok := f.removeOnce[path]; ok {
@@ -161,6 +179,7 @@ func (f *faultFS) Remove(path string) error {
 }
 
 func (f *faultFS) ReadDir(path string) ([]string, error) {
+	path = filepath.Clean(path)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.dirs[path] {
@@ -177,6 +196,7 @@ func (f *faultFS) ReadDir(path string) ([]string, error) {
 }
 
 func (f *faultFS) Stat(path string) (int64, bool, error) {
+	path = filepath.Clean(path)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.statCallsN++

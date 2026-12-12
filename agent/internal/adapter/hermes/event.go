@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -164,11 +165,15 @@ var extraFieldMap = []struct{ source, target string }{
 func normalize(e HookEvent, instanceID string) adapter.RuntimeEvent {
 	fields := make(map[string]any)
 	addStringField(fields, "tool_name", e.ToolName)
-	addToolInputField(fields, e.ToolInput)
 	addStringField(fields, "cwd", e.Cwd)
 	addStringField(fields, "profile", e.Profile)
-	addDerivedCommand(fields, e.ToolName)
-	mapExtraFields(fields, e.Extra)
+	if slices.Contains(managedEvents, e.HookEventName) {
+		addToolInputField(fields, e.ToolInput)
+		addDerivedCommand(fields, e.ToolName)
+		mapExtraFields(fields, e.Extra)
+	} else {
+		normalizeExtendedFields(e, fields)
+	}
 
 	sessionID, _ := sessionIdentity(e)
 	if sessionID == "" {

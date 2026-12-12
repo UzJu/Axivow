@@ -71,6 +71,14 @@ describe('judgmentDisplay', () => {
     expect(display.hasVerdict).toBe(false);
   });
 
+  it('labels risk-gate skips as not analyzed, not undetermined', () => {
+    const display = judgmentDisplay(
+      summary({ status: 'skipped_budget', error_code: 'risk_gate_skipped' }),
+    );
+    expect(display.label).toBe('未分析 · 低风险跳过');
+    expect(display.hasVerdict).toBe(false);
+  });
+
   it('never calls a benign verdict safe', () => {
     const display = judgmentDisplay(summary({ verdict: 'benign' }));
     expect(display.label).toBe('模型未发现风险');

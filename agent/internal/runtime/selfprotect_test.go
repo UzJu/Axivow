@@ -1,11 +1,15 @@
+//go:build !windows
+
 package runtime
 
 import (
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	clinediscovery "github.com/UzJu/Axivow/agent/internal/discovery/cline"
 )
 
 func TestSelfProtectionDecision(t *testing.T) {
@@ -525,7 +529,18 @@ func TestSelfProtectionProductExtensions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	clineHooksDir := filepath.Join(home, "Documents", "Cline", "Hooks")
+	// 与安装器一致：Linux 未配置 XDG_DOCUMENTS_DIR 时全局 Hook 目录是
+	// $HOME/Cline/Hooks，测试不能写死 ~/Documents。
+	clineDocuments, ok := clinediscovery.DocumentsDir(home, goruntime.GOOS)
+	if !ok {
+		t.Fatal("无法解析 Cline Documents 目录")
+	}
+	clineHooksDir := filepath.Join(clineDocuments, "Cline", "Hooks")
+	clineHooksRel, err := filepath.Rel(home, clineHooksDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tildeClineHooks := "~/" + clineHooksRel
 	if err := os.MkdirAll(clineHooksDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -542,6 +557,20 @@ func TestSelfProtectionProductExtensions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(workspaceHooksDir, "UserHook"), []byte("#!/bin/sh\necho user\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// CLI 表面（>= 3.0.76）只加载 ~/.cline/hooks。
+	cliHooksDir := filepath.Join(home, ".cline", "hooks")
+	if err := os.MkdirAll(cliHooksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cliManagedHook := filepath.Join(cliHooksDir, "PreToolUse")
+	if err := os.WriteFile(cliManagedHook, []byte("#!/bin/sh\n# axivow-managed-hook: cline/v1\nexec axivow-agent hook\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cliUserHook := filepath.Join(cliHooksDir, "PostToolUse")
+	if err := os.WriteFile(cliUserHook, []byte("#!/bin/sh\necho user\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -680,7 +709,7 @@ func TestSelfProtectionProductExtensions(t *testing.T) {
 		},
 		{
 			name: "cline shell removes hooks dir with managed hook",
-			e:    clineEvent("execute_command", map[string]any{"command": "rm -rf ~/Documents/Cline/Hooks"}),
+			e:    clineEvent("execute_command", map[string]any{"command": "rm -rf " + tildeClineHooks}),
 			want: true,
 		},
 		{
@@ -694,13 +723,53 @@ func TestSelfProtectionProductExtensions(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "cline cli run_commands writes axivow config",
+			e:    clineEvent("run_commands", map[string]any{"command": "echo x > ~/.axivow/agent.yaml"}),
+			want: true,
+		},
+		{
+			name: "cline cli editor writes managed hook",
+			e: clineEvent("editor", map[string]any{
+				"path":    cliManagedHook,
+				"content": "#!/bin/sh\n",
+			}),
+			want: true,
+		},
+		{
+			name: "cline cli editor writes user hook",
+			e: clineEvent("editor", map[string]any{
+				"path":    cliUserHook,
+				"content": "#!/bin/sh\necho changed\n",
+			}),
+			want: false,
+		},
+		{
+			name: "cline cli apply_patch rewrites axivow config",
+			e: clineEvent("apply_patch", map[string]any{
+				"input": "*** Begin Patch\n*** Update File: " + filepath.Join(home, ".axivow", "agent.yaml") + "\n@@\n-x\n+y\n*** End Patch\n",
+			}),
+			want: true,
+		},
+		{
+			name: "cline cli apply_patch edits user file",
+			e: clineEvent("apply_patch", map[string]any{
+				"input": "*** Begin Patch\n*** Update File: " + filepath.Join(cwd, "notes.txt") + "\n@@\n-x\n+y\n*** End Patch\n",
+			}),
+			want: false,
+		},
+		{
+			name: "cline cli shell removes hooks dir with managed hook",
+			e:    clineEvent("run_commands", map[string]any{"command": "rm -rf ~/.cline/hooks"}),
+			want: true,
+		},
+		{
 			name: "cline non-pre-tool event is not evaluated",
 			e: adapter.RuntimeEvent{
 				Product:         "cline",
 				NativeEventName: "UserPromptSubmit",
 				Fields: map[string]any{
 					"tool_name":  "execute_command",
-					"tool_input": map[string]any{"command": "rm -rf ~/Documents/Cline/Hooks"},
+					"tool_input": map[string]any{"command": "rm -rf " + tildeClineHooks},
 				},
 			},
 			want: false,

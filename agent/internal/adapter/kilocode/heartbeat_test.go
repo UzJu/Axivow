@@ -53,7 +53,7 @@ func TestHandleHookUpdatesHeartbeat(t *testing.T) {
 		if statErr != nil {
 			t.Fatal(statErr)
 		}
-		if info.Mode().Perm() != 0o600 {
+		if info.Mode().Perm() != 0o600 && goruntime.GOOS != "windows" {
 			t.Fatalf("心跳文件权限 = %o，期望 600", info.Mode().Perm())
 		}
 	}

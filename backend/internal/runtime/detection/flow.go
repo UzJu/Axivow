@@ -53,6 +53,45 @@ var outboundCommand = regexp.MustCompile(`(?i)\b(curl|wget|nc|ncat|netcat|scp|sf
 // deterministic. L2 uses token-shingle similarity (an embedder-free fallback
 // with the same interface as future provider embeddings). L3 reports whether
 // the signal disappears when the source fact is removed.
+// maxFlowPairs bounds the source×sink comparison. Flow computation is
+// quadratic in the number of sensitive sources and risky sinks; a bounded
+// deterministic cut keeps one hostile window from monopolizing a pass. Pair
+// order follows fact order, so inputs under the bound keep identical signals.
+const maxFlowPairs = 4096
+
+// flowCache memoizes normalization (including base64/hex decoding) and local
+// embeddings for the fact texts of one computation. The same source/sink text
+// is otherwise re-normalized for every pair.
+type flowCache struct {
+	normalized map[string]string
+	vectors    map[string][]float32
+}
+
+func newFlowCache() *flowCache {
+	return &flowCache{normalized: map[string]string{}, vectors: map[string][]float32{}}
+}
+
+func (c *flowCache) normalize(value string) string {
+	if cached, ok := c.normalized[value]; ok {
+		return cached
+	}
+	normalized := normalizeValue(value)
+	c.normalized[value] = normalized
+	return normalized
+}
+
+func (c *flowCache) vector(text string, provider map[string][]float32) []float32 {
+	if cached, ok := c.vectors[text]; ok {
+		return cached
+	}
+	vector := provider[text]
+	if len(vector) == 0 {
+		vector = EmbedText(text)
+	}
+	c.vectors[text] = vector
+	return vector
+}
+
 func ComputeFlows(facts []Fact, opts FlowOptions) []FlowSignal {
 	return ComputeFlowsContext(context.Background(), facts, opts)
 }
@@ -90,6 +129,8 @@ func ComputeFlowsContext(ctx context.Context, facts []Fact, opts FlowOptions) []
 		}
 	}
 	var signals []FlowSignal
+	cache := newFlowCache()
+	pairs := 0
 	for i := range facts {
 		source := facts[i]
 		if !isSensitiveSource(source) {
@@ -103,7 +144,11 @@ func ComputeFlowsContext(ctx context.Context, facts []Fact, opts FlowOptions) []
 			if !isRiskySink(sink) {
 				continue
 			}
-			signal, ok := flowBetween(source, sink, opts, vectors)
+			if pairs >= maxFlowPairs {
+				return dedupeFlows(signals)
+			}
+			pairs++
+			signal, ok := flowBetween(source, sink, opts, vectors, cache)
 			if !ok {
 				continue
 			}
@@ -129,7 +174,7 @@ func hasFlowCandidate(facts []Fact) bool {
 	return source && sink
 }
 
-func flowBetween(source, sink Fact, opts FlowOptions, vectors map[string][]float32) (FlowSignal, bool) {
+func flowBetween(source, sink Fact, opts FlowOptions, vectors map[string][]float32, cache *flowCache) (FlowSignal, bool) {
 	if source.ObservedAt.After(sink.ObservedAt) && source.RawEventID != sink.RawEventID {
 		return FlowSignal{}, false
 	}
@@ -145,11 +190,11 @@ func flowBetween(source, sink Fact, opts FlowOptions, vectors map[string][]float
 		signal.Level, signal.Score = FlowL0, 1
 		return signal, true
 	}
-	normalizedSource := normalizeValue(sourceText)
-	normalizedSink := normalizeValue(sinkText)
+	normalizedSource := cache.normalize(sourceText)
+	normalizedSink := cache.normalize(sinkText)
 	if normalizedSource != "" && strings.Contains(normalizedSink, normalizedSource) {
 		signal.Level, signal.Score = FlowL1, 0.95
-		signal.Counterfactual = counterfactual(source, sink, opts)
+		signal.Counterfactual = counterfactual(source, sink, opts, cache)
 		return signal, true
 	}
 	// Compare the decisive fragments of the source (secret value, path
@@ -158,7 +203,7 @@ func flowBetween(source, sink Fact, opts FlowOptions, vectors map[string][]float
 	bestScore := tokenOverlap(normalizedSource, normalizedSink)
 	fragmentExact := false
 	for _, fragment := range sourceFragments(source) {
-		normalized := normalizeValue(fragment)
+		normalized := cache.normalize(fragment)
 		if len(normalized) < 6 {
 			continue
 		}
@@ -171,29 +216,26 @@ func flowBetween(source, sink Fact, opts FlowOptions, vectors map[string][]float
 	}
 	if fragmentExact {
 		signal.Level, signal.Score = FlowL1, 0.9
-		signal.Counterfactual = counterfactual(source, sink, opts)
+		signal.Counterfactual = counterfactual(source, sink, opts, cache)
 		return signal, true
 	}
 	if opts.EnableSemantic {
 		// L2: feature-hashed vector embedding similarity. This is stronger
 		// than raw shingles for paraphrased/encoded text and is replaced by a
 		// provider embedder without changing the flow contract.
-		sourceVector, sinkVector := vectors[source.FactText()], vectors[sink.FactText()]
-		if len(sourceVector) == 0 || len(sinkVector) == 0 {
-			sourceVector, sinkVector = EmbedText(source.FactText()), EmbedText(sink.FactText())
-		}
+		sourceVector, sinkVector := cache.vector(sourceText, vectors), cache.vector(sinkText, vectors)
 		if cosine := CosineSimilarity(sourceVector, sinkVector); cosine > bestScore {
 			bestScore = cosine
 		}
 	}
 	if bestScore >= 0.55 {
 		signal.Level, signal.Score = FlowL2, bestScore
-		signal.Counterfactual = counterfactual(source, sink, opts)
+		signal.Counterfactual = counterfactual(source, sink, opts, cache)
 		return signal, bestScore >= opts.MinScore
 	}
 	if bestScore >= opts.MinScore {
 		signal.Level, signal.Score = FlowL1, bestScore
-		signal.Counterfactual = counterfactual(source, sink, opts)
+		signal.Counterfactual = counterfactual(source, sink, opts, cache)
 		return signal, true
 	}
 	return FlowSignal{}, false
@@ -219,15 +261,15 @@ func sourceFragments(fact Fact) []string {
 	return out
 }
 
-func counterfactual(source, sink Fact, opts FlowOptions) string {
+func counterfactual(source, sink Fact, opts FlowOptions, cache *flowCache) string {
 	if !opts.EnableCounterfactual {
 		return ""
 	}
 	// Recompute the signal with the source removed. A content signal that only
 	// survives because of the source is counterfactually supported. This is a
 	// deterministic approximation; a model-based L3 pass can refine it later.
-	without := strings.ReplaceAll(normalizeValue(sink.FactText()), normalizeValue(source.FactText()), "")
-	if without == normalizeValue(sink.FactText()) {
+	without := strings.ReplaceAll(cache.normalize(sink.FactText()), cache.normalize(source.FactText()), "")
+	if without == cache.normalize(sink.FactText()) {
 		return ""
 	}
 	return "sink_content_depends_on_source"

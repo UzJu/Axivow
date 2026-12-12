@@ -1,4 +1,9 @@
 import type { GraphNode, TraceSpan } from '@/components/SessionTrace/types';
+import type { EndpointOwner } from '@/services/ant-design-pro/api';
+import type {
+  RuntimeJudgmentStatus,
+  RuntimeJudgmentVerdict,
+} from '@/services/axivow/judgments';
 import type { SessionTrace } from '@/services/axivow/runtime';
 
 /** Agent 会话重设计原型的数据类型。数据集中在 data.ts，页面只依赖这些类型。 */
@@ -10,16 +15,16 @@ export type TerminalStatus = 'online' | 'offline' | 'degraded';
 
 export type SessionRunStatus = 'active' | 'ended';
 
-export type SecurityLevel = 'high' | 'medium' | 'low';
+/** 未定不是低危：没有确定结论时单独使用 unknown，不计入风险等级排序。 */
+export type SecurityLevel = 'high' | 'medium' | 'low' | 'unknown';
 
 export type ReceiptState = 'confirmed' | 'pending' | 'not-required';
 
-/** 采集状态必须是显式的五态，不能用空值代替“未采集”。 */
+/** 采集状态只反映实际观测：收到事件即已上报，未收到即未触发。 */
 export type CollectionState =
   | 'reported'
   | 'not-reported'
-  | 'unsupported'
-  | 'observed-zero'
+  | 'not-triggered'
   | 'unrecognized';
 
 export type ReplayItemKind =
@@ -104,6 +109,9 @@ export type Judgment = {
   id: string;
   title: string;
   severity: SecurityLevel;
+  status?: RuntimeJudgmentStatus;
+  verdict?: RuntimeJudgmentVerdict;
+  shadow?: boolean;
   summary: string;
   observedAt: string;
   turnIndex: number;
@@ -133,6 +141,8 @@ export type SessionListItem = {
   terminalName: string;
   terminalStatus: TerminalStatus;
   terminalLastReportAt: string;
+  /** 组织登记的终端归属人；null/undefined 表示未登记。 */
+  terminalOwner?: EndpointOwner | null;
   osUser: string;
   status: SessionRunStatus;
   startedAt: string;
@@ -169,6 +179,8 @@ export type Terminal = {
   status: TerminalStatus;
   lastReportAt: string;
   products: AgentProduct[];
+  /** 组织登记的终端归属人；null 表示未登记。 */
+  owner?: EndpointOwner | null;
 };
 
 export type SessionView = 'replay' | 'trace' | 'judgment' | 'coverage';

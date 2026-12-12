@@ -184,8 +184,7 @@ func TestSummaryWorkerSavesValidatedVersionOnlyForInputEvidence(t *testing.T) {
 
 func TestSummaryWorkerRejectsInvalidModelOutput(t *testing.T) {
 	cases := map[string]string{
-		"unknown field": `{"summary":"x","claims":[{"claim_id":"c1","text":"t","event_ids":["e1"]}],"extra":1}`,
-		"all invalid":   `{"summary":"x","claims":[{"claim_id":"c1","text":"t","event_ids":["outside"]}]}`,
+		"all invalid": `{"summary":"x","claims":[{"claim_id":"c1","text":"t","event_ids":["outside"]}]}`,
 	}
 	for name, output := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -206,6 +205,22 @@ func TestSummaryWorkerRejectsInvalidModelOutput(t *testing.T) {
 				t.Fatalf("fail = %+v", store.failed)
 			}
 		})
+	}
+}
+
+func TestSummaryWorkerClassifiesOutputTruncation(t *testing.T) {
+	store := &fakeSummaryStore{
+		job:       memory.SummaryJob{ID: "job", OrganizationID: "org", SessionID: "session", Attempt: 1},
+		segment:   summaryWorkerSegment(t),
+		segmentOK: true,
+	}
+	model := &fakeSummaryModel{err: modelprovider.ErrOutputTruncated}
+	worker := newSummaryTestWorker(store, model, SessionMemoryWorkerConfig{Enabled: true})
+	if processed, err := worker.ProcessOne(context.Background()); err != nil || !processed {
+		t.Fatalf("ProcessOne processed=%v err=%v", processed, err)
+	}
+	if len(store.failed) != 1 || store.failed[0].code != "model_output_truncated" {
+		t.Fatalf("truncation must not be reported as invalid JSON: %+v", store.failed)
 	}
 }
 

@@ -3,10 +3,10 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"net"
+	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 )
 
@@ -23,23 +23,40 @@ func testDatabaseName() string {
 	return "axivow_test"
 }
 
+// testEnv 返回测试环境变量覆盖值；AXIVOW_TEST_* 只影响本地/CI 测试连接，
+// 不参与 Backend 运行时配置（测试进程也允许并行指向独立实例）。
+func testEnv(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
 func testConfig() Config {
-	if fixturePort := os.Getenv("AXIVOW_MIGRATION_COMPAT_PORT"); fixturePort != "" {
-		port, _ := strconv.Atoi(fixturePort)
-		return Config{Host: "127.0.0.1", Port: port, Database: "compat_versions_cases", User: "postgres", SSLMode: "disable"}
+	port := 5432
+	if v, err := strconv.Atoi(testEnv("AXIVOW_TEST_PG_PORT", "")); err == nil {
+		port = v
 	}
 	return Config{
-		Host:     "127.0.0.1",
-		Port:     5432,
+		Host:     testEnv("AXIVOW_TEST_PG_HOST", "127.0.0.1"),
+		Port:     port,
 		Database: testDatabaseName(),
-		User:     "axivow",
-		Password: testDBPassword,
+		User:     testEnv("AXIVOW_TEST_PG_USER", "axivow"),
+		Password: testEnv("AXIVOW_TEST_PG_PASSWORD", testDBPassword),
 		SSLMode:  "disable",
 	}
 }
 
 func testDSN() string {
-	return testConfig().DSN()
+	cfg := testConfig()
+	u := url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(cfg.User, cfg.Password),
+		Host:     net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)),
+		Path:     "/" + cfg.Database,
+		RawQuery: "sslmode=" + cfg.SSLMode,
+	}
+	return u.String()
 }
 
 // resetTestSchema drops and recreates the public schema, then applies
@@ -54,16 +71,6 @@ func resetTestSchema(t *testing.T) {
 	defer db.Close()
 	if err := db.PingContext(ctx); err != nil {
 		t.Skipf("跳过：PostgreSQL 测试库不可用: %v", err)
-	}
-	if os.Getenv("AXIVOW_MIGRATION_COMPAT_PORT") != "" {
-		var directory string
-		if err := db.QueryRowContext(ctx, "SHOW data_directory").Scan(&directory); err != nil {
-			t.Fatal(err)
-		}
-		fixture := os.Getenv("AXIVOW_MIGRATION_COMPAT_DATA")
-		if fixture == "" || !strings.EqualFold(filepath.Clean(directory), filepath.Clean(fixture)) {
-			t.Fatalf("refusing to reset unrelated fixture: %q", directory)
-		}
 	}
 	if _, err := db.ExecContext(ctx, `DROP SCHEMA IF EXISTS sandbox CASCADE; DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
 		t.Fatalf("重置测试库: %v", err)

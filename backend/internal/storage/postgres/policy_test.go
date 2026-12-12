@@ -110,7 +110,7 @@ func TestControlActionIdempotency(t *testing.T) {
 		t.Fatal("重复幂等键应被拒绝")
 	}
 
-	actions, _, err := store.ListActions(ctx, orgID, "", 100)
+	actions, _, err := store.ListActions(ctx, orgID, runtime.ActionListFilter{Limit: 100})
 	if err != nil {
 		t.Fatalf("ListActions: %v", err)
 	}
@@ -127,6 +127,15 @@ func TestPublishedPolicyBundle(t *testing.T) {
 	ctx := context.Background()
 	orgID := "00000000-0000-4000-8000-000000000001"
 	bootstrapOrg(ctx, t, store, orgID, "org-a", "admin")
+
+	// 模拟迁移前已存在、从未保存运行时研判设置的组织：异步与影子关闭。
+	// 新组织默认异步开启，但本用例验证旧组织的发布契约。
+	legacy := judgment.DefaultSettings()
+	legacy.AsyncEnabled = false
+	legacy.ShadowEnabled = false
+	if _, err := store.SaveJudgmentSettings(ctx, orgID, legacy); err != nil {
+		t.Fatalf("SaveJudgmentSettings(legacy): %v", err)
+	}
 
 	// 两个分类都未发布：ok=false。
 	if _, _, ok, err := store.PublishedPolicyBundle(ctx, orgID); err != nil || ok {

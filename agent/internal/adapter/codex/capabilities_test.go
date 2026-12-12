@@ -74,7 +74,7 @@ func trustedConfigBodyWithPositions(home string, trusted, disabledAt int, positi
 }
 
 // setupInstalledCodex 模拟一次完整安装：写入 hooks.json、记录安装指纹，并在
-// config.toml 中把 12 个事件标记为 trusted。
+// config.toml 中把所有安装事件标记为 trusted。
 func setupInstalledCodex(t *testing.T, home string) {
 	t.Helper()
 	if err := InstallHooks(HooksPath(home), testExePath, testAxivowConfig, HookTimeouts{}); err != nil {
@@ -508,12 +508,12 @@ func TestCapabilitiesHookPolicyGating(t *testing.T) {
 func TestCapabilitiesEventActionsAndSurfaces(t *testing.T) {
 	home := t.TempDir()
 	setupInstalledCodex(t, home)
-	caps := capsByName(capabilitiesFor(home, "0.141.0", "", enabledPolicy()))
+	caps := capsByName(capabilitiesFor(home, "0.164.0", "", enabledPolicy()))
 
 	wantSync := map[string]adapter.CapabilityState{
 		"hook:sync:PreToolUse":        adapter.CapabilitySupported,
-		"hook:sync:PermissionRequest": adapter.CapabilityUnknown,
-		"hook:sync:UserPromptSubmit":  adapter.CapabilityUnknown,
+		"hook:sync:PermissionRequest": adapter.CapabilityPendingReview,
+		"hook:sync:UserPromptSubmit":  adapter.CapabilityPendingReview,
 	}
 	for name, wantState := range wantSync {
 		got := mustCapability(t, caps, name)
@@ -545,15 +545,15 @@ func TestCapabilitiesEventActionsAndSurfaces(t *testing.T) {
 		}
 	}
 
-	for _, event := range experimentalEventNames {
-		name := "hook:experimental:" + event
-		got := mustCapability(t, caps, name)
-		if got.State != adapter.CapabilityUnknown {
-			t.Fatalf("%s = %+v，期望 unknown", name, got)
+	for _, event := range modelRequestEventNames {
+		capability := mustCapability(t, caps, "hook:observe:"+event)
+		if capability.State != adapter.CapabilitySupported || strings.Join(capability.Actions, ",") != "observe" {
+			t.Fatalf("模型请求 Hook 应仅支持观察: %+v", capability)
 		}
-		assertReason(t, got, "experimental")
-		if len(got.Actions) != 0 {
-			t.Fatalf("%s 不应声明 actions: %v", name, got.Actions)
+		older := capsByName(capabilitiesFor(home, "0.163.0", "", enabledPolicy()))
+		capability = mustCapability(t, older, "hook:observe:"+event)
+		if capability.State != adapter.CapabilityUnsupported || len(capability.Actions) != 0 {
+			t.Fatalf("旧版不应声明模型请求 Hook 支持: %+v", capability)
 		}
 	}
 
@@ -645,7 +645,8 @@ func TestCapabilitiesMissingArtifactsAreHonest(t *testing.T) {
 	assertReason(t, byName["hook:runtime"], "pending_review")
 	for _, capability := range caps {
 		switch capability.State {
-		case adapter.CapabilitySupported, adapter.CapabilityUnsupported, adapter.CapabilityUnknown:
+		case adapter.CapabilitySupported, adapter.CapabilityUnsupported, adapter.CapabilityUnknown,
+			adapter.CapabilityPendingReview:
 		default:
 			t.Fatalf("%s 使用了非法状态 %q", capability.Name, capability.State)
 		}
@@ -660,6 +661,7 @@ func TestEventStateKeysCoverOfficialEvents(t *testing.T) {
 		"PostToolUse": "post_tool_use", "PreCompact": "pre_compact",
 		"PostCompact": "post_compact", "UserPromptSubmit": "user_prompt_submit",
 		"Stop": "stop", "Interrupt": "interrupt",
+		"PreModelRequest": "pre_model_request", "PostModelRequest": "post_model_request",
 	}
 	if len(eventStateKeys) != len(managedEvents) {
 		t.Fatalf("event_key 数量 = %d，期望 %d", len(eventStateKeys), len(managedEvents))

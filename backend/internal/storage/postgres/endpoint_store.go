@@ -32,10 +32,12 @@ SET status = CASE
       WHEN status IN ('uninstalling', 'uninstall_partial', 'uninstall_failed', 'uninstall_unconfirmed', 'uninstalled', 'revoked') THEN status
       ELSE $1 END,
     policy_version = $2, spool_depth = $3,
+    hostname = COALESCE(NULLIF($9, ''), hostname),
     last_heartbeat_at = now(), last_seen_at = now()
 WHERE id = (SELECT id FROM endpoint)
   AND ($7 = '' OR id = (SELECT endpoint_id FROM installation))`, string(hb.Status), hb.PolicyVersion, hb.SpoolDepth, orgID, endpointID,
-		hb.AgentVersion, hb.InstallationID, hb.TokenHash)
+		hb.AgentVersion, hb.InstallationID, hb.TokenHash,
+		inventory.NormalizeHostname(hb.Hostname))
 	if err != nil {
 		return err
 	}

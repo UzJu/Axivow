@@ -58,6 +58,7 @@ export default function ModelDrawer({
             model: profile.model,
             timeout_seconds: profile.timeout_seconds,
             max_output_tokens: profile.max_output_tokens,
+            context_window: profile.context_window ?? 0,
             max_concurrency: profile.max_concurrency,
             daily_token_budget: profile.daily_token_budget ?? 0,
           }
@@ -67,6 +68,7 @@ export default function ModelDrawer({
             model: '',
             timeout_seconds: 30,
             max_output_tokens: 2048,
+            context_window: 0,
             max_concurrency: 2,
             daily_token_budget: 0,
           },
@@ -347,6 +349,25 @@ export default function ModelDrawer({
                       <InputNumber
                         min={1}
                         max={16384}
+                        precision={0}
+                        style={{ width: '100%' }}
+                      />
+                    </Form.Item>
+                    <Form.Item
+                      name="context_window"
+                      label={intl.formatMessage({
+                        id: 'pages.settings.modelContextWindow',
+                        defaultMessage: '上下文窗口 tokens',
+                      })}
+                      extra={intl.formatMessage({
+                        id: 'pages.settings.modelContextWindowExtra',
+                        defaultMessage:
+                          '0 表示从 Provider 的 /models 自动探测；探测不到时使用保守上限。',
+                      })}
+                    >
+                      <InputNumber
+                        min={0}
+                        max={8388608}
                         precision={0}
                         style={{ width: '100%' }}
                       />

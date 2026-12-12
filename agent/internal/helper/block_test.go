@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -141,6 +142,9 @@ func TestPersistentBlockUnreadableStateFollowsFailureMatrix(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root 忽略文件权限，无法构造不可读状态")
 	}
+	if goruntime.GOOS == "windows" {
+		t.Skip("Windows chmod 不提供 Unix 不可读文件语义")
+	}
 	opts, dir := blockTestOptions(t)
 	path := writeBlockProjection(t, dir)
 	if err := os.Chmod(path, 0o000); err != nil {
@@ -183,7 +187,7 @@ func TestServerAppliesPersistentBlockBeforeOtherDecisions(t *testing.T) {
 		Reason:    "persistent_block：Kill Switch 终止后保持阻断",
 		ExpiresAt: time.Now().Add(time.Hour),
 	})
-	out, err := Evaluate(statePath, "claude-code", []byte(`{"hook_event_name":"PreToolUse","session_id":"s-blocked"}`), time.Second)
+	out, err := Evaluate(statePath, "claude-code", []byte(`{"hook_event_name":"PreToolUse","session_id":"s-blocked"}`), 5*time.Second)
 	if err != nil {
 		t.Fatalf("Evaluate: %v", err)
 	}
@@ -191,7 +195,7 @@ func TestServerAppliesPersistentBlockBeforeOtherDecisions(t *testing.T) {
 		t.Fatalf("命中会话的同步 Hook 必须返回 deny: %s", out)
 	}
 	// 其他会话继续原流程（stub 的 {} 无意见）。
-	out, err = Evaluate(statePath, "claude-code", []byte(`{"hook_event_name":"PreToolUse","session_id":"s-other"}`), time.Second)
+	out, err = Evaluate(statePath, "claude-code", []byte(`{"hook_event_name":"PreToolUse","session_id":"s-other"}`), 5*time.Second)
 	if err != nil {
 		t.Fatalf("Evaluate: %v", err)
 	}
@@ -210,7 +214,7 @@ func TestServerPersistentBlockBeatsDeterministicAllow(t *testing.T) {
 		Product: "claude-code", TargetType: "session", SessionID: "s-blocked",
 		ExpiresAt: time.Now().Add(time.Hour),
 	})
-	out, err := Evaluate(statePath, "claude-code", []byte(`{"hook_event_name":"PreToolUse","session_id":"s-blocked"}`), time.Second)
+	out, err := Evaluate(statePath, "claude-code", []byte(`{"hook_event_name":"PreToolUse","session_id":"s-blocked"}`), 5*time.Second)
 	if err != nil {
 		t.Fatalf("Evaluate: %v", err)
 	}

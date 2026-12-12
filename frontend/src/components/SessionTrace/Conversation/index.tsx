@@ -24,7 +24,6 @@ import {
   coverageEntries,
   coverageHasPermissionDenied,
   coverageStateColor,
-  isCoverageIncomplete,
   itemsHaveTextState,
   shouldAutoLoadConversation,
 } from './model';
@@ -212,8 +211,6 @@ export default function ConversationView({
   };
 
   const entries = useMemo(() => coverageEntries(coverage), [coverage]);
-  const incomplete =
-    Boolean(effectivePage?.truncated) || isCoverageIncomplete(coverage);
   const permissionDenied =
     coverageHasPermissionDenied(coverage) ||
     itemsHaveTextState(state.items, 'permission_denied');
@@ -259,22 +256,6 @@ export default function ConversationView({
           </Typography.Text>
         )}
       </div>
-
-      {incomplete ? (
-        <Alert
-          type="warning"
-          showIcon
-          title={intl.formatMessage({
-            id: 'component.sessionTrace.conversationView.incompleteTitle',
-            defaultMessage: '结果可能不完整',
-          })}
-          description={intl.formatMessage({
-            id: 'component.sessionTrace.conversationView.incompleteDescription',
-            defaultMessage:
-              '对话覆盖包含部分采集或截断；缺失部分不是“没有发生”，可结合时间线、事件和覆盖页签排查。',
-          })}
-        />
-      ) : null}
 
       {permissionDenied ? (
         <Alert

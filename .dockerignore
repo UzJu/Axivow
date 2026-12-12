@@ -20,6 +20,14 @@ configs/agent-releases
 configs/secrets
 deployments/docker/agent-releases
 deployments/docker/secrets
+deployments/docker/*.runtime.yaml
+# 本地私有文件与运行时配置（可能含真实凭据），绝不进入构建上下文。
+claude.local.md
+CLAUDE.local.md
+*.local.md
+configs/models.yaml
+configs/models.yaml.lock
+.DS_Store
 *.exe
 perf-hotpath.test
 axivow-agent

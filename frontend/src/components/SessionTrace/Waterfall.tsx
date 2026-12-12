@@ -1,6 +1,7 @@
 import { useIntl } from '@umijs/max';
 import { Empty, Select, Space, Typography, theme } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
+import { traceStatusLabel } from './labels';
 import { traceKindColor, traceStatusColor } from './tokens';
 import type { SessionTrace, TraceSpan } from './types';
 
@@ -259,7 +260,7 @@ export default function Waterfall({ trace, selectedId, onSelect }: Props) {
                       borderColor: statusColor,
                       borderStyle: span.incomplete ? 'dashed' : 'solid',
                     }}
-                    title={`${span.name} · ${span.status} · ${durationLabel(duration)}`}
+                    title={`${span.name} · ${traceStatusLabel(span.status)} · ${durationLabel(duration)}`}
                   />
                 </div>
               </button>

@@ -4,6 +4,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/UzJu/Axivow/agent/internal/adapter"
 )
 
 // eventCatalog 是按产品注册的事件目录：哪些原生事件可被策略引用，以及哪些
@@ -22,7 +24,7 @@ var (
 // （agent/internal/adapter/claudecode 的 managedEvents）。
 var claudeCodeEvents = []string{
 	"SessionStart", "Setup", "InstructionsLoaded",
-	"UserPromptSubmit", "UserPromptExpansion", "MessageDisplay",
+	"UserPromptSubmit", "UserPromptExpansion", "PreSkillShellCommand", "MessageDisplay",
 	"PreToolUse", "PermissionRequest", "PostToolUse",
 	"PostToolUseFailure", "PostToolBatch", "PermissionDenied",
 	"Notification", "SubagentStart", "SubagentStop",
@@ -38,17 +40,15 @@ var claudeCodeEvents = []string{
 // M1 契约把 PermissionRequest、ConfigChange、PostToolBatch 纳入同步阻断；
 // 只有 PreToolUse 可改写（updatedInput）。
 var claudeCodeSynchronousEvents = []string{
-	"UserPromptSubmit", "PreToolUse", "PermissionRequest", "ConfigChange", "PostToolBatch",
+	"UserPromptSubmit", "PreToolUse", "PreSkillShellCommand", "PermissionRequest", "ConfigChange", "PostToolBatch",
 }
 
-// codexEvents 是 Codex 官方文档列出的 12 个 hook 事件，事件名保持官方
-// PascalCase；契约见 docs/architecture/codex-adapter-hooks.md §2。
-// PreModelRequest/PostModelRequest 是 experimental 且未文档化，只出现在能力表，
-// 不注册到事件目录，策略引用它们会得到明确的未知事件解析错误。
+// codexEvents 是 Codex 的 14 个官方 Hook 事件。模型请求 Hook 从 0.164.0 可用。
 var codexEvents = []string{
 	"SessionStart", "SessionEnd", "SubagentStart", "SubagentStop",
 	"PreToolUse", "PostToolUse", "PermissionRequest",
 	"PreCompact", "PostCompact", "UserPromptSubmit", "Stop", "Interrupt",
+	"PreModelRequest", "PostModelRequest",
 }
 
 // codexSynchronousEvents 是 Codex 上已验证可同步阻断的控制点。
@@ -141,13 +141,12 @@ var workbuddyEvents = []string{
 // workbuddySynchronousEvents 只有官方文档与社区实测都确认可同步阻断的控制点。
 var workbuddySynchronousEvents = []string{"PreToolUse", "UserPromptSubmit"}
 
-// hermesEvents 是 Hermes shell hook 可见的 11 个事件。API/transform/stream/
-// gateway/approval/kanban 事件不在 Hook 表面上暴露，不注册到事件目录。
-var hermesEvents = []string{
+// hermesEvents 包含旧版 shell Hook 事件和 0.22.5 新增的观察事件。
+var hermesEvents = append([]string{
 	"pre_tool_call", "post_tool_call", "pre_llm_call", "post_llm_call",
 	"on_session_start", "on_session_end", "on_session_finalize", "on_session_reset",
 	"subagent_start", "subagent_stop", "pre_verify",
-}
+}, adapter.HermesExtendedShellEvents()...)
 
 // hermesSynchronousEvents 是 Hermes 上已验证可同步阻断/改写的控制点。
 var hermesSynchronousEvents = []string{"pre_tool_call"}

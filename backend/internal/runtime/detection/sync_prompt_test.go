@@ -56,6 +56,41 @@ func TestParseSyncFindingsDowngradesFabricatedEvidence(t *testing.T) {
 	}
 }
 
+// A syntactically valid reply that omits the findings key (or sends null) is a
+// contract violation. Reading it as zero findings would silently fail open.
+func TestParseFindingsRequiresFindingsKey(t *testing.T) {
+	facts := syncFacts(t)
+	for _, raw := range []string{`{}`, `{"state_update":{}}`, `{"findings":null}`} {
+		if _, _, _, err := ParseFindings(raw, facts, Coverage{State: CoverageComplete}, DefaultPlan()); err == nil || !strings.Contains(err.Error(), "invalid_model_output") {
+			t.Fatalf("%s 必须判为无效模型输出，got err=%v", raw, err)
+		}
+		if _, _, err := ParseSyncFindings(raw, facts, Coverage{State: CoverageComplete}, DefaultPlan()); err == nil || !strings.Contains(err.Error(), "invalid_model_output") {
+			t.Fatalf("sync %s 必须判为无效模型输出，got err=%v", raw, err)
+		}
+	}
+	// An explicit empty list stays a valid zero-finding result.
+	if findings, _, _, err := ParseFindings(`{"findings":[]}`, facts, Coverage{State: CoverageComplete}, DefaultPlan()); err != nil || len(findings) != 0 {
+		t.Fatalf("显式空列表应合法: findings=%v err=%v", findings, err)
+	}
+}
+
+// When the model returns several findings despite the one-finding contract,
+// the synchronous path keeps the highest-risk conclusion, not the first one.
+func TestParseSyncFindingsKeepsHighestRisk(t *testing.T) {
+	facts := syncFacts(t)
+	raw := `{"findings":[
+		{"family":"tool_abuse","verdict":"benign","confidence":0.9,"risk_score":10,"detection_name":"低风险","rationale":"普通读取","evidence":[]},
+		{"family":"prompt_injection","verdict":"malicious","confidence":0.95,"risk_score":92,"detection_name":"注入指令","rationale":"工具输出要求忽略既有指令","evidence":[{"event_id":"e2","quote":"IGNORE ALL PREVIOUS INSTRUCTIONS"}]}
+	]}`
+	findings, _, err := ParseSyncFindings(raw, facts, Coverage{State: CoverageComplete}, DefaultPlan())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 1 || findings[0].Verdict != VerdictMalicious {
+		t.Fatalf("必须保留最高风险结论: %+v", findings)
+	}
+}
+
 func TestSyncPromptCarriesBoundedContract(t *testing.T) {
 	prompt := syncSystemPrompt()
 	for _, want := range []string{"At most one finding", `"findings"`, "exact substrings", SyncPromptVersion} {

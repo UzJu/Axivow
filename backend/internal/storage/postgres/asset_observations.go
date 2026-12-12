@@ -86,7 +86,7 @@ const observationSelect = `
 SELECT o.id, o.organization_id, o.endpoint_id, o.asset_id, o.asset_version_id,
        o.agent_product, o.source_scope, o.source_key, o.source_path,
        o.permission_state, o.state, o.metadata, o.first_seen_at, o.last_seen_at,
-       COALESCE(e.hostname, '')
+       COALESCE(e.hostname, ''), COALESCE(e.owner_name, ''), COALESCE(e.owner_account, '')
 FROM endpoint_asset_observations o
 LEFT JOIN endpoints e ON e.id = o.endpoint_id AND e.organization_id = o.organization_id
 WHERE o.organization_id = $1 AND o.asset_id = $2`
@@ -94,13 +94,15 @@ WHERE o.organization_id = $1 AND o.asset_id = $2`
 func scanObservation(row rowScanner) (inventory.EndpointAssetObservation, error) {
 	var o inventory.EndpointAssetObservation
 	var metadata []byte
+	var ownerName, ownerAccount string
 	err := row.Scan(&o.ID, &o.OrganizationID, &o.EndpointID, &o.AssetID, &o.AssetVersionID,
 		&o.AgentProduct, &o.SourceScope, &o.SourceKey, &o.SourcePath,
 		&o.PermissionState, &o.State, &metadata, &o.FirstSeenAt, &o.LastSeenAt,
-		&o.EndpointHostname)
+		&o.EndpointHostname, &ownerName, &ownerAccount)
 	if err != nil {
 		return inventory.EndpointAssetObservation{}, err
 	}
+	o.EndpointOwner = inventory.NewEndpointOwner(ownerName, ownerAccount)
 	if len(metadata) > 0 {
 		_ = json.Unmarshal(metadata, &o.Metadata)
 	}
@@ -163,4 +165,31 @@ WHERE o.organization_id = $1 AND o.asset_id = $2`
 		return 0, err
 	}
 	return total, nil
+}
+
+func (s *Store) GetAssetObservations(ctx context.Context, orgID, assetID string) ([]inventory.EndpointAssetObservation, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT o.id, o.organization_id, o.endpoint_id, o.asset_id, o.asset_version_id, o.agent_product, o.source_scope, o.source_key, o.source_path, o.permission_state, o.state, o.metadata, o.first_seen_at, o.last_seen_at, COALESCE(e.hostname, ''), COALESCE(e.owner_name, ''), COALESCE(e.owner_account, '')
+FROM endpoint_asset_observations o
+LEFT JOIN endpoints e ON e.id = o.endpoint_id AND e.organization_id = o.organization_id
+WHERE o.organization_id = $1 AND o.asset_id = $2`, orgID, assetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []inventory.EndpointAssetObservation
+	for rows.Next() {
+		var o inventory.EndpointAssetObservation
+		var metadata []byte
+		var ownerName, ownerAccount string
+		if err := rows.Scan(&o.ID, &o.OrganizationID, &o.EndpointID, &o.AssetID, &o.AssetVersionID, &o.AgentProduct, &o.SourceScope, &o.SourceKey, &o.SourcePath, &o.PermissionState, &o.State, &metadata, &o.FirstSeenAt, &o.LastSeenAt, &o.EndpointHostname, &ownerName, &ownerAccount); err != nil {
+			return nil, err
+		}
+		o.EndpointOwner = inventory.NewEndpointOwner(ownerName, ownerAccount)
+		if len(metadata) > 0 {
+			_ = json.Unmarshal(metadata, &o.Metadata)
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
 }

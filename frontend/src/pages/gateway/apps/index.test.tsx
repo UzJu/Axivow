@@ -11,7 +11,7 @@ vi.mock('antd-style', () => ({
 }));
 
 import { render } from 'vitest-browser-react';
-import GatewayAppsPage, { filterKeys } from './index';
+import GatewayAppsPage from './index';
 
 const api = vi.hoisted(() => ({
   listKeys: vi.fn(),
@@ -439,25 +439,24 @@ describe('GatewayAppsPage', () => {
     await expect.element(page.getByText('请求记录加载失败')).toBeVisible();
   });
 
-  it('applies group and status filters even when the search box is empty', () => {
-    const items = [
-      { key_id: 'k1', app_id: 'app-a', group: 'group-a' },
-      { key_id: 'k2', app_id: 'app-b', group: 'group-b' },
-      {
-        key_id: 'k3',
-        app_id: 'app-c',
-        group: 'group-b',
-        expires_at: '2020-01-01T00:00:00Z',
-      },
-    ];
-    expect(filterKeys(items, '', 'group-b').map((item) => item.key_id)).toEqual(
-      ['k2', 'k3'],
+  it('applies group and status filters on the server and resets to page 1', async () => {
+    await render(
+      <AntApp>
+        <GatewayAppsPage />
+      </AntApp>,
     );
-    expect(filterKeys(items, '', '')).toHaveLength(3);
-    expect(filterKeys(items, 'app-a', 'group-b')).toHaveLength(0);
-    expect(
-      filterKeys(items, '', '', 'expired').map((item) => item.key_id),
-    ).toEqual(['k3']);
-    expect(filterKeys(items, '', '', 'enabled')).toHaveLength(2);
+    await expect.element(page.getByText('real-e2e')).toBeVisible();
+    expect(api.listKeys).toHaveBeenLastCalledWith({
+      page: 1,
+      page_size: 20,
+    });
+    await page.getByPlaceholder('搜索名称 / Key ID / 应用标识').fill('app-a');
+    await vi.waitFor(() =>
+      expect(api.listKeys).toHaveBeenLastCalledWith({
+        page: 1,
+        page_size: 20,
+        q: 'app-a',
+      }),
+    );
   });
 });

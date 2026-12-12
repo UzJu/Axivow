@@ -637,6 +637,46 @@ func TestJudgeSyncShadowDoesNotDenyAndUpdatesRisk(t *testing.T) {
 	}
 }
 
+// 影子研判与主动门控跳过都不是检测失败：fail_closed 只应拒绝真实失败。
+func TestJudgeFailClosedHonorsShadowAndRiskGateSkip(t *testing.T) {
+	closed := runtime.PolicyBundle{Runtime: runtime.Policy{
+		Mode: runtime.ModeBlock, Status: runtime.PolicyStatusActive,
+		Judgment: &runtime.JudgmentPolicy{Sync: runtime.JudgmentSync{
+			Enabled: true, Events: []string{"PreToolUse"}, TimeoutMS: 1000,
+			FailureMode: runtime.FailureModeClosed,
+		}},
+	}}
+	payload := []byte(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash"}`)
+	run := func(resp judgebridge.Response) []byte {
+		t.Helper()
+		srv, err := judgebridge.Start(judgebridge.Options{
+			Handler: func(context.Context, judgebridge.Request) (judgebridge.Response, error) {
+				return resp, nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer srv.Close()
+		home := t.TempDir()
+		if err := judgebridge.SaveState(judgebridge.StatePath(home), judgebridge.State{URL: srv.URL(), Capability: srv.Capability()}); err != nil {
+			t.Fatal(err)
+		}
+		return judgeSync(context.Background(), Options{Home: home, FailClosed: map[adapter.ProductID]bool{"claude-code": true}},
+			"claude-code", payload, closed, "inst-1", judgeHistory{})
+	}
+
+	if out := run(judgebridge.Response{Verdict: "undetermined", ErrorCode: "risk_gate_skipped", SemanticsVersion: "runtime-effective-1"}); len(out) != 0 {
+		t.Fatalf("门控跳过不得失败关闭: %s", out)
+	}
+	if out := run(judgebridge.Response{Verdict: "undetermined", Shadow: true, ErrorCode: "sync_semantic_failed", SemanticsVersion: "runtime-effective-1"}); len(out) != 0 {
+		t.Fatalf("影子研判不得失败关闭: %s", out)
+	}
+	if out := run(judgebridge.Response{Verdict: "undetermined", ErrorCode: "sync_semantic_failed", SemanticsVersion: "runtime-effective-1"}); len(out) == 0 {
+		t.Fatal("真实失败必须失败关闭")
+	}
+}
+
 // 规则未拒绝（observe/no-op）时，模型 malicious 会把最终输出升级为 deny。
 func TestHandleHookEscalatesNoOpinionToJudgeDeny(t *testing.T) {
 	judgeSrv, err := judgebridge.Start(judgebridge.Options{
@@ -682,9 +722,9 @@ func TestHandleHookEscalatesNoOpinionToJudgeDeny(t *testing.T) {
 	}
 }
 
-// 规则已经 deny 时同步研判仍会执行（不再以 noDecision 为唯一条件），
-// 但规则输出保持为最终结果。
-func TestHandleHookRunsJudgeEvenWhenRuleDenies(t *testing.T) {
+// 规则已经 deny 时确定性结果具有权威性：同步研判不再执行，避免模型结论被
+// 合并逻辑丢弃却仍写入执行记录。
+func TestHandleHookSkipsJudgeWhenRuleDenies(t *testing.T) {
 	called := make(chan judgebridge.Request, 1)
 	judgeSrv, err := judgebridge.Start(judgebridge.Options{
 		Handler: func(_ context.Context, req judgebridge.Request) (judgebridge.Response, error) {
@@ -731,11 +771,8 @@ func TestHandleHookRunsJudgeEvenWhenRuleDenies(t *testing.T) {
 	}
 	select {
 	case req := <-called:
-		if len(req.Events) == 0 || req.Events[len(req.Events)-1].EventID != hashPayload(payload) {
-			t.Fatalf("规则 deny 时也应发送带当前事件的研判请求: %+v", req.Events)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("规则 deny 时未调用同步研判")
+		t.Fatalf("规则 deny 已有确定性结论，不应再调用同步研判: %+v", req.Events)
+	case <-time.After(500 * time.Millisecond):
 	}
 }
 

@@ -29,6 +29,9 @@ export default {
   'component.resourceSelect.user.placeholder': 'Select user',
   'component.resourceSelect.user.unmatched': ' (no matching user)',
 
+  'component.endpointIdentity.owner': 'Owner: {owner}',
+  'component.endpointIdentity.unregistered': 'Owner: not registered',
+
   'pages.endpoints.action.assignDepartment': 'Assign department',
   'pages.endpoints.action.assignOwner': 'Assign owner',
   'pages.endpoints.action.clearSelection': 'Clear selection',
@@ -165,6 +168,15 @@ export default {
   'pages.endpoints.install.copyCommand': 'Copy command',
   'pages.endpoints.install.currentArtifact': 'Current artifact',
   'pages.endpoints.install.devicePlatform': 'Device platform',
+  'pages.endpoints.install.department': 'Department',
+  'pages.endpoints.install.departmentHint':
+    'Devices installed with this key are assigned to the department automatically; assignment does not change permissions or policies.',
+  'pages.endpoints.install.departmentLoadFailed': 'Failed to load departments',
+  'pages.endpoints.install.departmentPlaceholder':
+    'No department (organization-level)',
+  'pages.endpoints.install.departmentScope': 'Department: {name}',
+  'pages.endpoints.install.orgScope': 'Organization-level',
+  'pages.endpoints.install.retry': 'Retry',
   'pages.endpoints.install.installKey': 'Install key',
   'pages.endpoints.install.keyIncluded':
     'axik_{prefix}… · unlimited devices · embedded in the command',
@@ -354,6 +366,7 @@ export default {
   'pages.endpoints.status.degraded': 'Degraded',
   'pages.endpoints.status.offline': 'Offline',
   'pages.endpoints.status.online': 'Online',
+  'pages.endpoints.status.registered': 'Registered (not online)',
   'pages.endpoints.status.revoked': 'Revoked',
   'pages.endpoints.status.rollback': 'Rolling back',
   'pages.endpoints.status.uninstalling': 'Uninstalling',

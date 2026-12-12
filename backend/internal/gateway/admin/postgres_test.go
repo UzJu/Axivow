@@ -254,6 +254,68 @@ func TestPGSaveAndListKeys(t *testing.T) {
 	}
 }
 
+func TestPGListKeysPage(t *testing.T) {
+	ctx := context.Background()
+	pool := newGatewayTestPool(t)
+	pg := NewPG(pool)
+	pg.SetOrganizationID(testOrgA)
+
+	now := time.Now().UTC()
+	keys := []policy.Key{
+		{KeyID: "k1", TenantID: "org", AppID: "app-alpha", Name: "Alpha", Group: "group-a", SecretHash: "h1"},
+		{KeyID: "k2", TenantID: "org", AppID: "app-beta", Name: "Beta", Group: "group-b", SecretHash: "h2"},
+		{KeyID: "k3", TenantID: "org", AppID: "app-gamma", Name: "Gamma", Group: "group-b", SecretHash: "h3", Disabled: true},
+		{KeyID: "k4", TenantID: "org", AppID: "app-delta", Name: "Delta", Group: "group-a", SecretHash: "h4", ExpiresAt: now.Add(-time.Hour)},
+		{KeyID: "k5", TenantID: "org", AppID: "app-epsilon", Name: "Prod Key", Group: "group-b", SecretHash: "h5", ExpiresAt: now.Add(time.Hour)},
+	}
+	for _, k := range keys {
+		if err := pg.SaveKey(ctx, k); err != nil {
+			t.Fatalf("SaveKey(%s): %v", k.KeyID, err)
+		}
+	}
+
+	check := func(t *testing.T, name string, f KeyListFilter, page, pageSize int, wantIDs []string, wantTotal int) {
+		t.Helper()
+		got, total, err := pg.ListKeysPage(ctx, f, page, pageSize)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if total != wantTotal {
+			t.Fatalf("%s: total = %d，期望 %d", name, total, wantTotal)
+		}
+		gotIDs := make([]string, 0, len(got))
+		for _, k := range got {
+			gotIDs = append(gotIDs, k.KeyID)
+		}
+		if !reflect.DeepEqual(gotIDs, wantIDs) {
+			t.Fatalf("%s: key_id = %v，期望 %v", name, gotIDs, wantIDs)
+		}
+	}
+
+	check(t, "全部默认页", KeyListFilter{}, 1, defaultKeyPageSize, []string{"k1", "k2", "k3", "k4", "k5"}, 5)
+	check(t, "第 2 页", KeyListFilter{}, 2, 2, []string{"k3", "k4"}, 5)
+	check(t, "第 3 页", KeyListFilter{}, 3, 2, []string{"k5"}, 5)
+	check(t, "超出范围页", KeyListFilter{}, 9, 2, []string{}, 5)
+	check(t, "按名称搜索", KeyListFilter{Query: "prod"}, 1, 20, []string{"k5"}, 1)
+	check(t, "按 app_id 搜索忽略大小写", KeyListFilter{Query: "APP-BETA"}, 1, 20, []string{"k2"}, 1)
+	check(t, "按分组筛选", KeyListFilter{Group: "group-b"}, 1, 20, []string{"k2", "k3", "k5"}, 3)
+	check(t, "启用状态", KeyListFilter{Status: "enabled"}, 1, 20, []string{"k1", "k2", "k5"}, 3)
+	check(t, "禁用状态", KeyListFilter{Status: "disabled"}, 1, 20, []string{"k3"}, 1)
+	check(t, "过期状态", KeyListFilter{Status: "expired"}, 1, 20, []string{"k4"}, 1)
+	check(t, "分组与状态组合", KeyListFilter{Group: "group-b", Status: "enabled"}, 1, 20, []string{"k2", "k5"}, 2)
+	check(t, "无匹配", KeyListFilter{Query: "zzz"}, 1, 20, []string{}, 0)
+
+	// pageSize is normalized defensively even when the handler passed an
+	// out-of-range value.
+	got, total, err := pg.ListKeysPage(ctx, KeyListFilter{}, 1, 1000)
+	if err != nil || total != 5 || len(got) != 5 {
+		t.Fatalf("超大 page_size 归一化后 = %d 条（total %d）, %v", len(got), total, err)
+	}
+	if _, _, err := (&PG{}).ListKeysPage(ctx, KeyListFilter{}, 1, 20); !errors.Is(err, ErrOrganizationNotSet) {
+		t.Fatalf("未设置组织时错误 = %v，期望 ErrOrganizationNotSet", err)
+	}
+}
+
 func TestPGRevisionLatest(t *testing.T) {
 	ctx := context.Background()
 	pool := newGatewayTestPool(t)

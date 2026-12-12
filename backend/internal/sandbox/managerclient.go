@@ -139,6 +139,9 @@ func (c *ManagerClient) ListSandboxes(ctx context.Context, orgID string, f proto
 	if f.Limit > 0 {
 		q.Set("limit", fmt.Sprint(f.Limit))
 	}
+	if !f.Cursor.IsZero() {
+		q.Set("before", f.Cursor.UTC().Format(time.RFC3339Nano))
+	}
 	var body struct {
 		Items []protocol.Sandbox `json:"items"`
 	}
@@ -165,18 +168,28 @@ func (c *ManagerClient) ListWorkers(ctx context.Context) ([]protocol.WorkerStatu
 	return out, err
 }
 
-func (c *ManagerClient) ListExecutions(ctx context.Context, orgID, sandboxID string, limit int) ([]protocol.Execution, error) {
-	var out []protocol.Execution
-	err := c.do(ctx, http.MethodGet, fmt.Sprintf("/internal/v1/sandboxes/%s/executions?organization_id=%s&limit=%d",
-		sandboxID, url.QueryEscape(orgID), limit), "", nil, &out)
-	return out, err
+func (c *ManagerClient) ListExecutions(ctx context.Context, orgID, sandboxID, cursor string, limit int) (protocol.Page[protocol.Execution], error) {
+	var out protocol.Page[protocol.Execution]
+	q := url.Values{"organization_id": {orgID}, "limit": {fmt.Sprint(limit)}}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	if err := c.do(ctx, http.MethodGet, "/internal/v1/sandboxes/"+sandboxID+"/executions?"+q.Encode(), "", nil, &out); err != nil {
+		return protocol.Page[protocol.Execution]{}, err
+	}
+	return out, nil
 }
 
-func (c *ManagerClient) ListEvents(ctx context.Context, orgID, sandboxID string, limit int) ([]protocol.LifecycleEvent, error) {
-	var out []protocol.LifecycleEvent
-	err := c.do(ctx, http.MethodGet, fmt.Sprintf("/internal/v1/sandboxes/%s/events?organization_id=%s&limit=%d",
-		sandboxID, url.QueryEscape(orgID), limit), "", nil, &out)
-	return out, err
+func (c *ManagerClient) ListEvents(ctx context.Context, orgID, sandboxID, cursor string, limit int) (protocol.Page[protocol.LifecycleEvent], error) {
+	var out protocol.Page[protocol.LifecycleEvent]
+	q := url.Values{"organization_id": {orgID}, "limit": {fmt.Sprint(limit)}}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	if err := c.do(ctx, http.MethodGet, "/internal/v1/sandboxes/"+sandboxID+"/events?"+q.Encode(), "", nil, &out); err != nil {
+		return protocol.Page[protocol.LifecycleEvent]{}, err
+	}
+	return out, nil
 }
 
 func (c *ManagerClient) GetExecutionLogs(ctx context.Context, orgID, sandboxID, executionID string) (protocol.Execution, error) {
@@ -186,11 +199,16 @@ func (c *ManagerClient) GetExecutionLogs(ctx context.Context, orgID, sandboxID, 
 	return out, err
 }
 
-func (c *ManagerClient) ListNetworkEvents(ctx context.Context, orgID, sandboxID string, limit int) ([]protocol.NetworkEvent, error) {
-	var out []protocol.NetworkEvent
-	err := c.do(ctx, http.MethodGet, fmt.Sprintf("/internal/v1/sandboxes/%s/network-events?organization_id=%s&limit=%d",
-		sandboxID, url.QueryEscape(orgID), limit), "", nil, &out)
-	return out, err
+func (c *ManagerClient) ListNetworkEvents(ctx context.Context, orgID, sandboxID, cursor string, limit int) (protocol.Page[protocol.NetworkEvent], error) {
+	var out protocol.Page[protocol.NetworkEvent]
+	q := url.Values{"organization_id": {orgID}, "limit": {fmt.Sprint(limit)}}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	if err := c.do(ctx, http.MethodGet, "/internal/v1/sandboxes/"+sandboxID+"/network-events?"+q.Encode(), "", nil, &out); err != nil {
+		return protocol.Page[protocol.NetworkEvent]{}, err
+	}
+	return out, nil
 }
 
 func (c *ManagerClient) Exec(ctx context.Context, orgID, sandboxID string, req protocol.ExecRequest) (protocol.ExecResult, error) {
@@ -209,11 +227,18 @@ func (c *ManagerClient) StartSandbox(ctx context.Context, orgID, sandboxID, acto
 	return out, err
 }
 
-func (c *ManagerClient) ListFiles(ctx context.Context, orgID, sandboxID, dir string) ([]protocol.FileEntry, error) {
-	var out []protocol.FileEntry
-	err := c.do(ctx, http.MethodGet, fmt.Sprintf("/internal/v1/sandboxes/%s/files?organization_id=%s&path=%s",
-		sandboxID, url.QueryEscape(orgID), url.QueryEscape(dir)), "", nil, &out)
-	return out, err
+func (c *ManagerClient) ListFiles(ctx context.Context, orgID, sandboxID, dir string, offset, limit int) (protocol.FilePage, error) {
+	var out protocol.FilePage
+	q := url.Values{
+		"organization_id": {orgID},
+		"path":            {dir},
+		"offset":          {fmt.Sprint(offset)},
+		"limit":           {fmt.Sprint(limit)},
+	}
+	if err := c.do(ctx, http.MethodGet, "/internal/v1/sandboxes/"+sandboxID+"/files?"+q.Encode(), "", nil, &out); err != nil {
+		return protocol.FilePage{}, err
+	}
+	return out, nil
 }
 
 func (c *ManagerClient) ReadFile(ctx context.Context, orgID, sandboxID, filePath string) (protocol.FileContent, error) {
@@ -288,6 +313,8 @@ func (c *ManagerClient) do(ctx context.Context, method, path, idempotencyKey str
 			return ErrBusy
 		case res.StatusCode == http.StatusConflict && strings.Contains(string(text), "assessment_conflict"):
 			return ErrInvalidResult
+		case res.StatusCode == http.StatusBadRequest && strings.Contains(string(text), "invalid_cursor"):
+			return protocol.ErrInvalidCursor
 		case res.StatusCode == http.StatusNotFound && strings.Contains(string(text), "egress_policy_not_found"):
 			return protocol.ErrEgressPolicyNotFound
 		case res.StatusCode == http.StatusNotFound && strings.Contains(string(text), "sandbox_not_found"):

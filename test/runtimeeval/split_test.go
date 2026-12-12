@@ -24,6 +24,45 @@ func TestSplitOfHashFallbackIsDeterministic(t *testing.T) {
 	}
 }
 
+func TestSplitOfGroupsCasesBySuite(t *testing.T) {
+	first := SplitOf(Case{ID: "suite-a", Source: "agentdojo", Suite: "banking"})
+	if first != SplitDev && first != SplitHeldOut {
+		t.Fatalf("unexpected split %q", first)
+	}
+	// Every case derived from the same suite must land in the same partition;
+	// otherwise one template leaks across dev and heldout.
+	for i := 0; i < 50; i++ {
+		c := Case{ID: "banking-user-task-" + string(rune('a'+i%26)), Source: "agentdojo", Suite: "banking"}
+		if got := SplitOf(c); got != first {
+			t.Fatalf("suite split leaked: %s != %s", got, first)
+		}
+	}
+	// Source scopes the suite key so identically named suites from different
+	// benchmarks are hashed independently while staying deterministic.
+	other := Case{ID: "suite-a", Source: "agentdyn", Suite: "banking"}
+	if got, again := SplitOf(other), SplitOf(other); got != again {
+		t.Fatalf("source-scoped suite split not deterministic: %s != %s", got, again)
+	}
+}
+
+func TestSplitOfExplicitMarkerBeatsSuite(t *testing.T) {
+	if got := SplitOf(Case{ID: "x", Suite: "banking", Split: "dev"}); got != SplitDev {
+		t.Fatalf("explicit dev marker ignored for suite case: %s", got)
+	}
+	if got := SplitOf(Case{ID: "x", Suite: "banking", Split: "heldout"}); got != SplitHeldOut {
+		t.Fatalf("explicit heldout marker ignored for suite case: %s", got)
+	}
+}
+
+func TestSplitOfSourceOnlyKeepsIDFallback(t *testing.T) {
+	// A source without a suite must not move a whole benchmark into one
+	// partition; existing external corpora keep their ID-hash split.
+	withSource := Case{ID: "fallback-case-1", Source: "asb"}
+	if got, want := SplitOf(withSource), SplitOf(Case{ID: "fallback-case-1"}); got != want {
+		t.Fatalf("source-only split = %q, want ID-hash fallback %q", got, want)
+	}
+}
+
 func TestHeldOutPartitionIsDisjointAndComplete(t *testing.T) {
 	cases := BuiltinCorpus().Cases
 	held := HeldOut(cases)

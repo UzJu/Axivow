@@ -12,6 +12,7 @@ import {
 } from '@/services/axivow/runtime';
 import {
   type ExecutionEvidence,
+  isSessionLevelAlert,
   resolveExecutionEvidence,
 } from './execution-evidence';
 import { scopeValue } from './model';
@@ -200,6 +201,7 @@ export function useAlertEvidence(
       traceFailed,
       canReadSensitive,
       controlPoint: alert.control_point,
+      sessionLevel: isSessionLevelAlert(alert),
     });
   }, [
     alert,

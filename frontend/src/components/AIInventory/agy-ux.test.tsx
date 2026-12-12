@@ -227,35 +227,24 @@ describe('AIInventory agy & UX enhancements', () => {
           model_classes: {},
         };
       }
-      if (url.startsWith('/api/v1/endpoints/inventory-summary')) {
-        return {
-          items: [
-            {
-              endpoint_id: 'ep-1',
-              assets: [
-                makeAsset({
-                  asset_id: 'a1',
-                  agent_product: 'antigravity',
-                  metadata: { surface: 'cli', product_version: '1.5.25' },
-                }),
-                makeAsset({
-                  asset_id: 'a2',
-                  agent_product: 'claude-code',
-                  metadata: { surface: 'cli', product_version: '2.1.0' },
-                }),
-                makeAsset({
-                  asset_id: 'a3',
-                  asset_type: 'prompt',
-                  name: 'AGENTS.md',
-                  agent_product: 'codex',
-                }),
-              ],
-              coverage: [],
-              scopes: [],
-            },
-          ],
-        };
-      }
+      const assets = [
+        makeAsset({
+          asset_id: 'a1',
+          agent_product: 'antigravity',
+          metadata: { surface: 'cli', product_version: '1.5.25' },
+        }),
+        makeAsset({
+          asset_id: 'a2',
+          agent_product: 'claude-code',
+          metadata: { surface: 'cli', product_version: '2.1.0' },
+        }),
+        makeAsset({
+          asset_id: 'a3',
+          asset_type: 'prompt',
+          name: 'AGENTS.md',
+          agent_product: 'codex',
+        }),
+      ];
       if (url.startsWith('/api/v1/endpoints')) {
         return {
           items: [
@@ -268,6 +257,7 @@ describe('AIInventory agy & UX enhancements', () => {
               agent_version: '0.5.0',
               last_heartbeat_at: '2026-12-06T00:00:00Z',
               spool_depth: 0,
+              inventory: { assets, coverage: [], scopes: [] },
             },
           ],
           next_cursor: null,

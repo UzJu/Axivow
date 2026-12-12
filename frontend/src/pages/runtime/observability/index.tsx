@@ -13,13 +13,11 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ProductTag } from '@/components/AIInventory';
 import { PageHeading } from '@/components/SecurityPage';
 import {
-  getSessionTree,
-  listRuntimeEndpoints,
-  type RuntimeEndpoint,
+  getSessionTreePage,
   type SessionTreeEndpoint,
   type SessionTreeResponse,
 } from '@/services/axivow/runtime';
@@ -53,20 +51,21 @@ function displayVersion(value?: string) {
 export default function ObservabilityPage() {
   const intl = useIntl();
   const [tree, setTree] = useState<SessionTreeResponse | null>(null);
-  const [endpoints, setEndpoints] = useState<RuntimeEndpoint[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const [treePage, endpointPage] = await Promise.all([
-        getSessionTree(200),
-        listRuntimeEndpoints(),
-      ]);
+      const treePage = await getSessionTreePage({
+        limit: 100,
+        endpoint_limit: pageSize,
+        endpoint_offset: (page - 1) * pageSize,
+      });
       setTree(treePage);
-      setEndpoints(endpointPage.items ?? []);
     } catch (err) {
       setError(
         err instanceof Error
@@ -79,37 +78,22 @@ export default function ObservabilityPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [intl, page, pageSize]);
 
   useEffect(() => {
     void load();
-  }, []);
+  }, [load]);
 
-  const endpointMap = useMemo(
-    () => new Map(endpoints.map((endpoint) => [endpoint.id, endpoint])),
-    [endpoints],
-  );
   const rows: ObservabilityRow[] = useMemo(
     () =>
-      (tree?.endpoints ?? []).map((item) => {
-        const endpoint = endpointMap.get(item.endpoint_id);
-        return {
-          ...item,
-          os: endpoint?.os ?? '—',
-          agentVersion: displayVersion(endpoint?.agent_version),
-          lastSeenAt: endpoint?.last_seen_at ?? endpoint?.last_heartbeat_at,
-          products: productsOf(item),
-        };
-      }),
-    [tree, endpointMap],
-  );
-  const coverageGaps = rows.reduce(
-    (sum, row) => sum + (row.coverage_gap_count ?? 0),
-    0,
-  );
-  const riskSessions = rows.reduce(
-    (sum, row) => sum + (row.risk_count ?? 0),
-    0,
+      (tree?.endpoints ?? []).map((item) => ({
+        ...item,
+        os: item.os || '—',
+        agentVersion: displayVersion(item.agent_version),
+        lastSeenAt: item.last_seen_at ?? undefined,
+        products: productsOf(item),
+      })),
+    [tree],
   );
 
   return (
@@ -174,7 +158,7 @@ export default function ObservabilityPage() {
               id: 'pages.runtime.observability.stats.endpoints',
               defaultMessage: '终端',
             }),
-            rows.length,
+            tree?.total_endpoints ?? 0,
           ],
           [
             intl.formatMessage({
@@ -195,14 +179,14 @@ export default function ObservabilityPage() {
               id: 'pages.runtime.observability.stats.riskSessions',
               defaultMessage: '风险会话',
             }),
-            riskSessions,
+            tree?.risk_count ?? 0,
           ],
           [
             intl.formatMessage({
               id: 'pages.runtime.observability.stats.coverageGaps',
               defaultMessage: '覆盖缺口',
             }),
-            coverageGaps,
+            tree?.coverage_gap_count ?? 0,
           ],
         ].map(([label, value]) => (
           <Col xs={12} md={8} xl={4} key={String(label)}>
@@ -217,7 +201,21 @@ export default function ObservabilityPage() {
         size="small"
         loading={loading}
         dataSource={rows}
-        pagination={{ pageSize: 10, hideOnSinglePage: true }}
+        pagination={{
+          current: page,
+          pageSize,
+          total: tree?.total_endpoints ?? 0,
+          showSizeChanger: true,
+          pageSizeOptions: [10, 20, 50],
+          onChange: (nextPage, nextSize) => {
+            if (nextSize !== pageSize) {
+              setPageSize(nextSize);
+              setPage(1);
+              return;
+            }
+            setPage(nextPage);
+          },
+        }}
         scroll={{ x: 900 }}
         locale={{
           emptyText: intl.formatMessage({

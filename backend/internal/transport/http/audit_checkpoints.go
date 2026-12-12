@@ -46,7 +46,7 @@ func (s *server) handleListAuditCheckpoints(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	items, err := admin.ListAuditCheckpoints(r.Context(), p.User.OrganizationID, parseLimit(r))
+	items, next, err := admin.ListAuditCheckpoints(r.Context(), p.User.OrganizationID, r.URL.Query().Get("cursor"), parseLimit(r))
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询审计 checkpoint 失败")
 		return
@@ -54,7 +54,7 @@ func (s *server) handleListAuditCheckpoints(w http.ResponseWriter, r *http.Reque
 	if items == nil {
 		items = []audit.Checkpoint{}
 	}
-	writeJSON(w, http.StatusOK, auditCheckpointsResponse{Items: items})
+	writeList(w, items, next)
 }
 
 // handleVerifyAuditCheckpoint verifies the checkpoint signature and the current
@@ -141,12 +141,24 @@ func (s *server) handleListAuditLegalHolds(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	items, err := admin.ListAuditLegalHolds(r.Context(), p.User.OrganizationID)
+	items, next, err := admin.ListAuditLegalHolds(r.Context(), p.User.OrganizationID,
+		r.URL.Query().Get("cursor"), parseLimit(r))
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询法律保留失败")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	// 计数覆盖组织内全部保留，不随分页变化；页面用它展示生效中的条数。
+	total, active, err := admin.CountAuditLegalHolds(r.Context(), p.User.OrganizationID)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询法律保留失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":        items,
+		"next_cursor":  next,
+		"total":        total,
+		"active_total": active,
+	})
 }
 
 func (s *server) handleReleaseAuditLegalHold(w http.ResponseWriter, r *http.Request) {

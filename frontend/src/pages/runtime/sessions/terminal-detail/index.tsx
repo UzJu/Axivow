@@ -23,6 +23,7 @@ import {
 } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ProductTag } from '@/components/AIInventory';
+import { endpointOwnerText } from '@/components/EndpointIdentity';
 import { PageHeading } from '@/components/SecurityPage';
 import SessionObservability from '@/components/SessionTrace/SessionObservability';
 import {
@@ -304,6 +305,18 @@ export default function TerminalSessionsPage() {
     ? [
         [endpoint.os, endpoint.architecture].filter(Boolean).join(' · '),
         `Axivow Agent ${agentVersionLabel(endpoint.agent_version)}`,
+        endpointOwnerText(endpoint.owner)
+          ? intl.formatMessage(
+              {
+                id: 'component.endpointIdentity.owner',
+                defaultMessage: '归属：{owner}',
+              },
+              { owner: endpointOwnerText(endpoint.owner) },
+            )
+          : intl.formatMessage({
+              id: 'component.endpointIdentity.unregistered',
+              defaultMessage: '归属：未登记',
+            }),
       ]
         .filter(Boolean)
         .join(' · ')

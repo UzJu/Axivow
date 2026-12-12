@@ -2,7 +2,7 @@ module github.com/UzJu/Axivow
 
 go 1.26.0
 
-toolchain go1.26.10
+toolchain go1.26.11
 
 require (
 	// Codex config.toml 只读解析（纯 Go、BSD-2-Clause）。

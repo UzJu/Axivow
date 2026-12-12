@@ -1,0 +1,246 @@
+# Axivow Backend 本地开发配置（示例；不含密钥原文）
+# 管理 API 与 Agent 注册/Skill 上传共用同一 HTTP 监听；Agent 请求由每 Agent
+# 的 Bearer 令牌保护，不再使用 CA 或客户端证书。
+http_addr: "0.0.0.0:8080"
+grpc_addr: "0.0.0.0:9444"
+grpc_tls:
+  # 可选：为 Agent 控制流启用服务端 TLS。非回环部署应启用；Agent 侧配置
+  # backend.grpc_tls.enabled=true 并信任同一证书。
+  enabled: false
+  # enabled 为 true 时必填；路径相对本配置文件目录解析。
+  # cert_file: "secrets/grpc-tls-cert.pem"
+  # key_file: "secrets/grpc-tls-key.pem"
+tls:
+  # 可选：为 HTTP 监听启用 TLS。本地开发默认明文（由 NGINX 终止浏览器 TLS）。
+  enabled: false
+  # enabled 为 true 时必填；路径相对本配置文件目录解析。
+  # cert_file: "secrets/tls-cert.pem"
+  # key_file: "secrets/tls-key.pem"
+database:
+  host: "127.0.0.1"
+  port: 5432
+  name: "axivow"
+  user: "axivow"
+  # 相对本配置文件目录解析；真实密码放在权限受控的 Secret 文件，不提交到仓库。
+  password_file: "../deployments/docker/secrets/postgres-password"
+  ssl_mode: "disable"
+session:
+  idle_timeout: "30m"
+  absolute_timeout: "12h"
+  # 本地开发经明文 HTTP 访问控制台，Cookie 不能设 Secure。
+  cookies_secure: false
+auth:
+  login_max_failures: 5
+  login_failure_window: "10m"
+  login_lock_duration: "15m"
+enrollment:
+  token_ttl: "15m"
+assets:
+  skill_upload_max_bytes: 52428800  # 50 MiB
+agent:
+  # 连续无心跳超过该秒数后，端点由 online 置为 offline（保留最后在线时间）。
+  # 范围 30-3600；省略时默认 90。
+  offline_after_seconds: 90
+  # 离线巡检周期（秒）；省略时默认 30。
+  sweep_seconds: 30
+  # 下发的控制命令（Kill Switch/卸载/恢复）有效期；省略时默认 1h。
+  command_ttl: "1h"
+  # 升级 offer 有效期；Agent 必须在此期限内完成下载与应用，省略时默认 24h。
+  upgrade_offer_ttl: "24h"
+agent_rollout:
+  # 自动推进 Worker 的扫描周期（秒），范围 5-300，省略时默认 15。
+  # Worker 只推进 auto_advance=true 的计划；端点仍然只按控制面物化的
+  # upgrade action 升级，不会自主拉取版本。
+  scan_interval_seconds: 15
+  # 上一波全部 target 结束后，到激活下一波的最小停留（秒），范围 30-86400，
+  # 省略时默认 300。自动推进只在 window_start/window_end 内生效；窗口结束后
+  # 未完成的计划自动 paused（reason=window_elapsed），已结束 target 的失败率
+  # 严格超过计划 failure_threshold 时自动 paused（reason=failure_threshold_exceeded）。
+  advance_interval_seconds: 300
+agent_releases:
+  # 部署提供的发布目录，由 scripts/package-agent.sh 或发布流水线生成制品与 release-index.yaml。
+  dir: "../agent-releases"
+  # 控制台上传发布包的可写目录。省略时写入 dir（要求 dir 可写，仅适合本地开发）；
+  # 容器部署应配置独立可写卷，与只读的 dir 分开。
+  # uploads_dir: "agent-release-uploads"
+  # 可选：发布制品签名公钥（PEM）。配置后控制台上传和安装脚本都必须验证 file_signature。
+  # public_key_file: "secrets/release-public.pem"
+installer:
+  # 安装密钥加密封装密钥（32 字节，0600）。首次启动自动生成；必须位于可写目录。
+  # 省略时使用配置文件目录下的 install-key-secret。
+  # secret_file: "secrets/install-key-secret"
+  # 仅当 Agent 经 CLB/反向代理以 TLS 访问 gRPC（证书在代理终止）时设为 true。
+  # 后端 gRPC 监听仍为明文；安装脚本据此为 Agent 生成 grpc_tls.enabled=true。
+  external_grpc_tls: false
+policy_signing:
+  # 平台策略快照签名密钥（ed25519，首次启动生成，权限 0600）。
+  # AI Security Gateway 校验 Bundle 使用同一公钥（与 Agent 策略公钥一致）。
+  # 审计事件、checkpoint 与异步导出签名复用同一密钥与 key_id。
+  key_file: "secrets/policy-signing-key.pem"
+
+audit:
+  # 异步签名导出产物的绝对路径目录。留空时禁用异步导出（同步 /audit/export
+  # 仍可用）。Backend 启动时以 0700 创建；导出文件与 .sig 只写入该目录，
+  # 下载接口校验文件位于该目录内。
+  # export_dir: "/var/lib/axivow/audit-exports"
+  # 审计事件保留天数：0 = 不清理（只导出不删除）。清理只删除“完全过期且不在
+  # 法律保留范围内”的连续 seq 前缀，删除前先创建签名 checkpoint，并写入
+  # audit.retention 元事件；被删除前缀的边界 hash 记录在 audit_chain_prunes，
+  # 保留链仍可继续校验。哈希分区无法按时间 DROP PARTITION。
+  retention_days: 0
+  # 部署级法律保留：true 时保留 Worker 永不删除任何审计事件。
+  legal_hold: false
+
+gateway:
+  # Gateway 拉取签名 Bundle 的 Bearer 令牌 Secret 文件（0600）。
+  # 与网关配置 controlPlane.tokenFile 指向的文件内容保持一致。
+  # 未配置或文件不存在时 /api/v1/gateway/bundles 禁用，网关无法获得路由与策略。
+  token_file: "secrets/gateway-control-token"
+  # 可选：按端点拆分服务令牌，缩小单个令牌泄露的影响面。任一项省略时回退
+  # token_file（旧部署行为不变）。配置后对应文件必须存在且非空，否则 Backend
+  # 启动失败，不会静默回退到主令牌；网关侧需在 controlPlane 配置同名 scope 文件。
+  #   bundle_token_file     -> GET /api/v1/gateway/bundles（Bundle 拉取）
+  #   credential_token_file -> GET /api/v1/gateway/internal/credentials/（Provider 凭证）
+  #   ingest_token_file     -> POST /api/v1/gateway/ingest/*（traces/request-log/audit/events）
+  # bundle_token_file: "secrets/gateway-bundle-token"
+  # credential_token_file: "secrets/gateway-credential-token"
+  # ingest_token_file: "secrets/gateway-ingest-token"
+  # Provider 凭证信封加密的 KEK（32 字节：原始、hex 或 base64），权限 0600。
+  # 未配置时 Provider 凭证管理不可用，Bundle 中的 credentialRef 无法注入；
+  # 同时 Gateway 捕获的正文不会落库（Fail closed，绝不写明文）。
+  kek_file: "secrets/gateway-kek"
+  # KEK 轮换：可选，填写上一次使用的 KEK 文件（同样 32 字节，权限 0600）。
+  # 读取时先试 kek_file，再试 previous_kek_file；新写入只用 kek_file。
+  # 旧密文全部重加密后删除本项并重启。为空或省略时行为与单 KEK 部署一致。
+  # previous_kek_file: "secrets/gateway-kek-previous"
+  # Gateway 捕获正文（已脱敏、信封加密）的保留天数，1–365，默认 7。
+  # Backend 启动时清理一次，之后每小时清理过期正文。
+  trace_content_retention_days: 7
+  # Gateway 请求原文记录（gateway_request_logs，已信封加密）的保留天数，
+  # 1–365，默认 7。启动时清理一次，之后每小时按组织分批删除过期行。
+  request_log_retention_days: 7
+  # Gateway 审计记录（gateway_audit）的保留天数，1–3650，默认 90。
+  # 同一小时级清理任务按组织分批删除过期行。
+  audit_retention_days: 90
+  # Gateway trace 元数据（gateway_traces 按天分区）的保留天数，1–3650，
+  # 默认 90。到期分区整表 DROP；捕获正文仍按 trace_content_retention_days
+  # 单独清理。分区创建/删除由 Backend 启动时及每 24 小时执行。
+  trace_retention_days: 90
+
+dlp:
+  # 高风险：开启后 Agent 会把每个命中分类的首个原文样本（最多 512 字节）
+  # 随事件上报，控制台凭 dlp:reveal 权限可查看。原文会以明文写入事件存储，
+  # 生产环境请确认数据库访问控制、备份加密与审计要求后再开启。
+  # 页面“敏感信息防护 → 采集命中原文样本”可覆盖；修改后保存并发布策略，
+  # Agent 才会收到 captureOriginal。此处仅作为首次保存/未创建策略时的默认值。
+  capture_original: true
+
+# 可选的全局 AI 模型配置：省略时静态检测正常工作，AI 功能仍为 not_configured。
+# 修改后重启 API/Worker；密钥文件在 Unix 上必须为 0600/0400。
+# base_url 包含协议版本路径，不包含 /chat/completions 或 /messages。
+# models:
+#   revision: "models-001"
+#   providers:
+#     - id: "enterprise"
+#       protocol: "openai_compatible"  # 或 anthropic
+#       base_url: "https://models.example.com/v1"
+#       secret_file: "secrets/model-key"
+#       # 私有部署才显式批准，禁止填写宽泛网络：
+#       # allowed_private_cidrs: ["10.0.0.8/32"]
+#   profiles:
+#     - id: "shared-text"
+#       provider: "enterprise"
+#       model: "your-model-id"
+#       timeout_seconds: 30
+#       max_output_tokens: 2048
+#       max_concurrency: 2
+#   default_profile: "shared-text"  # 未指定模型的业务共享此默认模型
+
+# 独立模型文件支持控制台原子保存，API/Worker 自动读取最新版本。
+models_file: "models.yaml"
+
+# 运行时上下文语义研判：以下值是部署默认值，只用于组织尚未在控制台保存
+# 配置的情况。控制台“运行时防护 → 运行时安全与 AI 研判”保存后，同步/异步
+# 研判、会话记忆和摘要 Worker 均按组织配置执行，无需重启。
+runtime_judgment:
+  enabled: true
+  profile_id: ""              # 空 = 使用 models.default_profile
+  data_policy: "redacted_excerpt" # metadata_only | redacted_excerpt | local_only
+  max_events: 40
+  max_input_tokens: 0          # 0 = 按研判模型上下文自动计算；正值为显式上限（最大 1048576）
+  interval_seconds: 5
+  shadow: true                # 只写研判结果，不修改告警状态/级别
+  # 预算压力模型：会话滚动预算用完后用它继续降载研判；留空则用主模型，
+  # 到达硬上限（2×）后暂停到窗口结束。部署级配置，不进入控制台。
+  economy_profile_id: ""
+  # 回滚开关：true 时所有会话研判回到全量窗口 pass，不使用增量游标。
+  incremental_disabled: false
+  # 会话记忆接入（P0 默认关闭）：启用后连续会话研判从有界会话记忆快照构建上下文，
+  # 不再全量读取 SessionEvents；固定 key（user_goal/constraint）始终注入。
+  # 先以 shadow 模式验证覆盖与结论，再开启。取值范围：recent 1-200、
+  # relevance 1-100、tokens 1000-32000；启用后才校验。
+  session_memory:
+    enabled: false
+    recent_window_events: 20
+    relevance_limit: 20
+    max_input_tokens: 12000
+    # P1 语义摘要（默认关闭）：仅 Worker 对 summary_through_sequence 之后的有界
+    # 投影调用模型生成可验证摘要；摘要只做索引，不替代原始事件，也不把上一版
+    # 摘要当输入。需要 models 配置；失败只影响摘要层，不阻塞事件摄入与研判。
+    # 取值范围：segment_events 1-200、segment_bytes 4096-262144、
+    # max_calls_per_session 1-500、max_input_tokens 1000-32000、
+    # idle_timeout_seconds 60-86400；启用后才校验。
+    summary:
+      enabled: false
+      profile_id: ""             # 空 = 使用 models.default_profile
+      segment_events: 50
+      segment_bytes: 65536
+      max_calls_per_session: 40
+      max_input_tokens: 12000
+      idle_timeout_seconds: 1800
+
+# 可选：Sandbox Manager 连接。默认 runtime 是普通 Docker 容器（runc）；
+# 显式选择 kata 时必须由节点提供 /dev/kvm 与 Kata。证书路径相对本配置文件解析。
+# assessment_auto.sandbox.enabled=true 时必须配置本段，否则启动校验失败。
+# 旧 gVisor Runner（sandbox.url）已删除，不存在回退路径。
+# sandbox:
+#   eval_revision: "1"
+#   eval_image_ref: "registry.example/axivow/sandbox-eval"
+#   eval_image_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+#   # 用户 Session/Persistent 镜像；省略时复用评估镜像。
+#   session_image_ref: "registry.example/axivow/sandbox-session"
+#   session_image_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+#   # true（默认）允许用户选择 runc；false 时只允许 kata。
+#   runc_enabled: true
+#   manager:
+#     url: "https://127.0.0.1:9445"
+#     ca_file: "secrets/sandbox-ca.pem"
+#     cert_file: "secrets/sandbox-client.pem"
+#     key_file: "secrets/sandbox-client-key.pem"
+#     timeout_seconds: 420
+
+# Skill 自动评估。enabled、sandbox.enabled、sandbox.trigger 与
+# sandbox.min_severity 是部署默认值：组织在控制台保存评估设置后以数据库为准，
+# 控制台修改无需重启；修改本文件则需重启 API/Worker 生效。
+# 其余 concurrency、配额和超时参数是部署容量参数，组织不能覆盖，修改后需重启。
+# AI 检测要求模型配置可解析；模型不可用时整轮跳过，不回退静态检测。
+# 沙箱并发应不大于所有 Sandbox Worker 槽位之和。
+assessment_auto:
+  enabled: true                  # 快速阶段自动评估部署默认；组织可覆盖
+  detectors: [ai]                # ai|static；含 ai 时模型必须可用，不回退 static
+  model_profile: ""              # 空 = models.default_profile
+  sweep_interval_seconds: 60     # 30-3600，存量回填扫描周期
+  batch_limit: 50                # 1-500，每组织每轮候选上限
+  max_runs_per_hour_per_org: 120 # 1-10000，自动/回填 run 每小时上限
+  retry_backoff_seconds: 900     # 60-86400，瞬时失败重新入队前的最小等待
+  concurrency: 2                 # 1-8，快速阶段并行 Worker 数
+  task_timeout_seconds: 2700     # 300-3600，覆盖大 Skill 的多块 AI 调用
+  sandbox:
+    enabled: false               # 自动沙箱补建部署默认；组织可覆盖；需顶层 sandbox.url
+    trigger: all                 # all|risk_findings；组织可覆盖
+    min_severity: medium         # risk_findings 时的最低严重度；组织可覆盖
+    concurrency: 2               # 1-8，SandboxWorker 并行领取数，应不大于 Runner 槽位
+    queue_limit: 500             # 1-10000，全局 queued+retry_wait 排队上限
+    max_runs_per_hour_per_org: 20 # 1-1000，自动/回填沙箱任务每小时上限
+    max_attempts: 3              # 1-5，真实失败（Runner 不可用/结果无效/超时）上限
+    retry_not_exercised: true    # 未观察到激活时是否自动重试一次

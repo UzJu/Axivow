@@ -11,6 +11,12 @@ import {
 } from 'antd';
 import { useEffect, useState } from 'react';
 import { getSessionEvent, type TraceEvent } from '@/services/axivow/runtime';
+import {
+  agentProductLabel,
+  pairingConfidenceLabel,
+  traceKindLabel,
+  traceStatusLabel,
+} from './labels';
 import type { GraphNode } from './types';
 
 type Props = {
@@ -79,7 +85,7 @@ export default function TraceDetailDrawer({
               id: 'component.sessionTrace.detailDrawer.kind',
               defaultMessage: '节点类型',
             }),
-            children: node.data.kind,
+            children: traceKindLabel(node.data.kind),
           },
           {
             key: 'event',
@@ -97,7 +103,7 @@ export default function TraceDetailDrawer({
             }),
             children: (
               <Tag color={node.data.status === 'ok' ? 'green' : 'default'}>
-                {node.data.status ?? 'observed'}
+                {traceStatusLabel(node.data.status)}
               </Tag>
             ),
           },
@@ -107,7 +113,7 @@ export default function TraceDetailDrawer({
               id: 'component.sessionTrace.detailDrawer.product',
               defaultMessage: '产品',
             }),
-            children: node.data.product || '—',
+            children: agentProductLabel(node.data.product),
           },
           {
             key: 'profile',
@@ -122,14 +128,20 @@ export default function TraceDetailDrawer({
             }),
             children: node.data.fidelity ?? '—',
           },
-          {
-            key: 'pairing',
-            label: intl.formatMessage({
-              id: 'component.sessionTrace.detailDrawer.pairingConfidence',
-              defaultMessage: '配对置信度',
-            }),
-            children: node.data.pairingConfidence,
-          },
+          ...(node.data.kind === 'tool'
+            ? [
+                {
+                  key: 'pairing',
+                  label: intl.formatMessage({
+                    id: 'component.sessionTrace.detailDrawer.pairingConfidence',
+                    defaultMessage: '配对置信度',
+                  }),
+                  children: pairingConfidenceLabel(
+                    node.data.pairingConfidence,
+                  ),
+                },
+              ]
+            : []),
           {
             key: 'start',
             label: intl.formatMessage({

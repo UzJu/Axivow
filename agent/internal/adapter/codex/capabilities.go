@@ -26,15 +26,14 @@ const (
 	// 不能宣称 hooks 在 exec 表面生效。
 	minExecHooksVersion = "0.141.0"
 
-	// reasonExperimental 说明 PreModelRequest/PostModelRequest 只存在于源码，
-	// 官方未文档化，Axivow 不注册也不上报。
-	reasonExperimental = "experimental：Codex 官方未文档化该事件，Axivow 不注册也不上报"
+	minModelRequestHooksVersion = "0.164.0"
 
-	// 阻断能力证据分级（test/vm/real-client-matrix/README.md，2026-11-06）：
-	// Codex 0.166.0 在 VM 完成 allow/deny 对照，deny 后 sentinel 不存在。
-	// 该证据覆盖 PreToolUse/Bash；其他同步控制点只有版本/策略门禁，没有逐事件
-	// 真实客户端阻断证据，保持 pending_review。
-	codexPreToolUseDenyEvidence = "real-client-matrix 2026-11-06：Codex CLI 0.166.0 VM Bash deny 后 sentinel 不存在（deny_verified）"
+	// 阻断能力证据分级：
+	// Codex 0.166.0（2026-11-06，macOS VM）与 0.174.0（2026-12-08，Linux VM）
+	// 均完成真实客户端 allow/deny 对照，deny 后 sentinel 不存在。该证据只覆盖
+	// PreToolUse/Bash；其他同步控制点只有版本/策略门禁，没有逐事件真实客户端
+	// 阻断证据，保持 pending_review。
+	codexPreToolUseDenyEvidence = "real-client matrix 2026-11-06/2026-12-08：Codex CLI 0.166.0 VM 与 0.174.0 VM Bash deny 后 sentinel 不存在（deny_verified）"
 	codexSyncPendingReason      = "同步控制点已按 Codex hooks 契约接入，但真实客户端矩阵仅验证 PreToolUse/Bash deny；该事件阻断尚未验证（pending_review）"
 )
 
@@ -54,11 +53,10 @@ var observeEventNames = []string{
 	"Interrupt",
 }
 
-// experimentalEventNames 只出现在能力表，不进入事件目录或安装条目。
-var experimentalEventNames = []string{"PreModelRequest", "PostModelRequest"}
+var modelRequestEventNames = []string{"PreModelRequest", "PostModelRequest"}
 
 // eventStateKeys 是 Codex config.toml [hooks.state] 使用的 snake_case event_key。
-// 12 个官方事件与安装目录一一对应。
+// 14 个官方事件与安装目录一一对应。
 var eventStateKeys = map[string]string{
 	"SessionStart":      "session_start",
 	"SessionEnd":        "session_end",
@@ -72,6 +70,8 @@ var eventStateKeys = map[string]string{
 	"UserPromptSubmit":  "user_prompt_submit",
 	"Stop":              "stop",
 	"Interrupt":         "interrupt",
+	"PreModelRequest":   "pre_model_request",
+	"PostModelRequest":  "post_model_request",
 }
 
 func eventStateKey(event string) string { return eventStateKeys[event] }
@@ -224,11 +224,14 @@ func capabilitiesForScope(home, version, versionReason string, policy hookPolicy
 	for _, event := range observeEventNames {
 		caps = append(caps, gatedEventCapability("hook:observe:"+event, version, versionReason, policy, []string{"observe"}))
 	}
-	for _, event := range experimentalEventNames {
-		caps = append(caps, adapter.Capability{
-			Name: "hook:experimental:" + event, State: adapter.CapabilityUnknown,
-			Reason: reasonExperimental, ProductVersion: version, Surface: capabilitySurfaceCLI,
-		})
+	for _, event := range modelRequestEventNames {
+		capability := gatedEventCapability("hook:observe:"+event, version, versionReason, policy, []string{"observe"})
+		if version != "" && compareSemver(version, minModelRequestHooksVersion) < 0 {
+			capability.State = adapter.CapabilityUnsupported
+			capability.Reason = fmt.Sprintf("Codex %s 的模型请求 Hook 需要 %s 或更新版本", version, minModelRequestHooksVersion)
+			capability.Actions = nil
+		}
+		caps = append(caps, capability)
 	}
 	caps = append(caps, hookSurfaceCLICapability(version, versionReason))
 	caps = append(caps, hookSurfaceExecCapability(version, versionReason))
@@ -325,8 +328,7 @@ func gatedEventCapability(name, version, versionReason string, policy hookPolicy
 
 // gatedSyncEventCapability 区分“已验证阻断”和“仅契约声明”：只有 PreToolUse
 // 有真实客户端 deny 证据，可以 supported；其余同步事件即使版本/策略满足也
-// 保持 unknown，并在 Reason 中明确标记 pending_review，不能进入 canary 或
-// 执行路径。
+// 保持 pending_review，不能进入 canary 或执行路径。
 func gatedSyncEventCapability(event, version, versionReason string, policy hookPolicyState) adapter.Capability {
 	capability := gatedEventCapability("hook:sync:"+event, version, versionReason, policy,
 		[]string{"observe", "block"})
@@ -337,9 +339,7 @@ func gatedSyncEventCapability(event, version, versionReason string, policy hookP
 		capability.Reason = codexPreToolUseDenyEvidence
 		return capability
 	}
-	// Codex 的 wire 状态只使用 supported/unsupported/unknown；细粒度
-	// pending_review 写入 Reason，保持与协议枚举兼容。
-	capability.State = adapter.CapabilityUnknown
+	capability.State = adapter.CapabilityPendingReview
 	capability.Actions = nil
 	capability.Reason = codexSyncPendingReason
 	return capability

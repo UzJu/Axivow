@@ -6,7 +6,9 @@ import {
 import { useIntl } from '@umijs/max';
 import { Alert, App as AntApp, Button, Empty, Table, Tooltip } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
+import { PagedFooter } from '@/components/PagedFooter';
+import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
 import type {
   AuditCheckpoint,
   AuditCheckpointVerifyResult,
@@ -18,13 +20,14 @@ import {
 } from '@/services/axivow/audit';
 import {
   HashText,
-  messageOf,
   reasonLabel,
   StatusTag,
   shortHash,
   TimeText,
 } from './shared';
 import './style.less';
+
+const PAGE_SIZE = 20;
 
 /**
  * Checkpoint 面板：把链头 (seq, hash) 签名后存到行流之外，保留策略清理后
@@ -37,40 +40,15 @@ export default function AuditCheckpointsPanel({
 }) {
   const intl = useIntl();
   const { message } = AntApp.useApp();
-  const [items, setItems] = useState<AuditCheckpoint[]>([]);
-  const [loading, setLoading] = useState(true);
+  const paged = usePagedList<AuditCheckpoint>({
+    key: '',
+    fetcher: (cursor) => listAuditCheckpoints({ cursor, limit: PAGE_SIZE }),
+  });
   const [creating, setCreating] = useState(false);
   const [verifyingSeq, setVerifyingSeq] = useState<number>();
   const [verifications, setVerifications] = useState<
     Record<number, AuditCheckpointVerifyResult>
   >({});
-  const [error, setError] = useState('');
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const data = await listAuditCheckpoints();
-      setItems(data.items ?? []);
-    } catch (err) {
-      setItems([]);
-      setError(
-        messageOf(
-          err,
-          intl.formatMessage({
-            id: 'pages.audit.checkpointLoadFailedRetry',
-            defaultMessage: '审计 Checkpoint 加载失败，请稍后重试',
-          }),
-        ),
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [intl]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   const create = async () => {
     setCreating(true);
@@ -96,7 +74,7 @@ export default function AuditCheckpointsPanel({
           },
         ),
       );
-      await load();
+      paged.reload();
     } catch {
       // 全局请求错误已提示；列表保持现状，由刷新重试。
     } finally {
@@ -298,8 +276,8 @@ export default function AuditCheckpointsPanel({
           <Button
             size="small"
             icon={<ReloadOutlined />}
-            loading={loading}
-            onClick={() => void load()}
+            loading={paged.loading}
+            onClick={paged.reload}
           >
             {intl.formatMessage({
               id: 'pages.audit.refresh',
@@ -323,7 +301,7 @@ export default function AuditCheckpointsPanel({
         </div>
       </div>
 
-      {error ? (
+      {paged.error ? (
         <Alert
           type="error"
           showIcon
@@ -331,9 +309,9 @@ export default function AuditCheckpointsPanel({
             id: 'pages.audit.checkpointLoadFailed',
             defaultMessage: 'Checkpoint 加载失败',
           })}
-          description={error}
+          description={pagedFailureNote(paged.error, paged.lastSuccessAt)}
           action={
-            <Button size="small" onClick={() => void load()}>
+            <Button size="small" onClick={paged.reload}>
               {intl.formatMessage({
                 id: 'pages.audit.retry',
                 defaultMessage: '重试',
@@ -349,8 +327,8 @@ export default function AuditCheckpointsPanel({
         rowKey="id"
         size="medium"
         columns={columns}
-        dataSource={items}
-        loading={loading}
+        dataSource={paged.items}
+        loading={paged.loading}
         pagination={false}
         scroll={{ x: 880 }}
         locale={{
@@ -369,6 +347,11 @@ export default function AuditCheckpointsPanel({
             />
           ),
         }}
+      />
+      <PagedFooter
+        list={paged}
+        pageSize={PAGE_SIZE}
+        style={{ marginTop: 12 }}
       />
     </section>
   );

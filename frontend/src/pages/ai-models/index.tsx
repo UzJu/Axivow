@@ -1008,20 +1008,6 @@ export default function ModelsPage() {
                 )}
               />
             )}
-            {(detail.address_class === 'relay' ||
-              detail.address_classes?.some(
-                (entry) => entry.class === 'relay',
-              )) && (
-              <Alert
-                type="warning"
-                showIcon
-                title={intl.formatMessage({
-                  id: 'pages.models.relayAlert',
-                  defaultMessage:
-                    '第三方中转指既不属于模型官方（含 Azure、Bedrock、百炼等官方云平台），也不属于已知聚合平台的公网地址；分类只依据域名归属，未联网校验服务身份，请结合审批与终端来源核实。',
-                })}
-              />
-            )}
             <div>
               <Space wrap className="inventory-section-head">
                 <Typography.Title level={5}>

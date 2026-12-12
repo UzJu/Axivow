@@ -95,6 +95,11 @@ type ClaudeCodeIntegrationConfig struct {
 	// must stay within 300..29000 and exceed the observe budget and the
 	// response reserve.
 	DecisionBudgetMS int `yaml:"decision_budget_ms"`
+	// FailClosed denies at the verified synchronous control points when the
+	// helper is unavailable, the hook input exceeds 1 MiB, or the policy cannot
+	// be read. Observe (including shadow) mode always allows; the default keeps
+	// the documented fail-open behavior for oversized input.
+	FailClosed bool `yaml:"fail_closed"`
 }
 
 // DeepSeekHarnessIntegrationConfig controls the Axivow Cordis bundle installed
@@ -297,6 +302,10 @@ type KilocodeIntegrationConfig struct {
 	// ObserveThrottleMS throttles observe events. nil selects the 1000 ms
 	// default; an explicit 0 disables throttling. Range 0..60000 ms.
 	ObserveThrottleMS *int `yaml:"observe_throttle_ms"`
+	// FailClosed denies at the verified synchronous control point when the
+	// helper is unavailable or the input was truncated. Plugin load failure or
+	// removal still fails open and cannot be covered by this switch.
+	FailClosed bool `yaml:"fail_closed"`
 }
 
 // IsEnabled reports whether Kilo integration installation is enabled; the

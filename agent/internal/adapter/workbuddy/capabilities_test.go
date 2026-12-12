@@ -47,13 +47,13 @@ func TestCapabilitiesReportHooksDisabled(t *testing.T) {
 	}
 }
 
-func TestCapabilitiesUnverifiedEventsAreUnknown(t *testing.T) {
+func TestCapabilitiesVerifiedButUninstalledIsUnknown(t *testing.T) {
 	home := t.TempDir()
 	mkdir(t, filepath.Join(home, ".workbuddy"))
 	writeFile(t, filepath.Join(home, ".workbuddy", "settings.json"), `{}`)
 	caps := Capabilities(home)
 	if stateOf(caps, "hook:SubagentStop") != adapter.CapabilityUnknown {
-		t.Fatal("unverified event must be unknown")
+		t.Fatal("未安装 handler 的事件必须为 unknown")
 	}
 	// 语义已验证但尚未安装 Axivow handler：仍为 unknown。
 	if stateOf(caps, "hook:PreToolUse") != adapter.CapabilityUnknown {
@@ -72,8 +72,8 @@ func TestCapabilitiesInstalledPreToolUseIsPendingReview(t *testing.T) {
 	if capability.State != adapter.CapabilityPendingReview {
 		t.Fatalf("installed PreToolUse = %q，仅静态 schema 证据应为 pending_review", capability.State)
 	}
-	if capability.Reason == "" || !strings.Contains(capability.Reason, "static_only") {
-		t.Fatalf("pending_review 必须说明 static_only 证据缺口：%q", capability.Reason)
+	if capability.Reason == "" || !strings.Contains(capability.Reason, "2.191.0") {
+		t.Fatalf("pending_review 必须说明真实客户端派发证据：%q", capability.Reason)
 	}
 }
 
@@ -91,16 +91,20 @@ func TestCapabilitiesInstallableWithoutAxivowEntries(t *testing.T) {
 	}
 }
 
-// 已写入 handler 但从未实机观察触发的事件仍为 unknown。
-func TestCapabilitiesInstalledUnverifiedEventStaysUnknown(t *testing.T) {
+// 已写入 handler 的事件：CLI 2.191.0 真实回合验证过派发，保持 pending_review；
+// 未注册的官方名单事件仍为 unknown。
+func TestCapabilitiesInstalledVerifiedEventIsPendingReview(t *testing.T) {
 	home := t.TempDir()
 	mkdir(t, filepath.Join(home, ".workbuddy"))
 	writeFile(t, filepath.Join(home, ".workbuddy", "settings.json"), `{}`)
 	if err := InstallSettings(filepath.Join(home, ".workbuddy", "settings.json"), "/opt/axivow-agent", "/etc/axivow/agent.yaml", 10); err != nil {
 		t.Fatal(err)
 	}
-	if got := stateOf(Capabilities(home), "hook:SubagentStop"); got != adapter.CapabilityUnknown {
-		t.Fatalf("installed but unobserved SubagentStop = %q，期望 unknown", got)
+	if got := stateOf(Capabilities(home), "hook:SubagentStop"); got != adapter.CapabilityPendingReview {
+		t.Fatalf("installed SubagentStop = %q，期望 pending_review", got)
+	}
+	if got := stateOf(Capabilities(home), "hook:TeammateIdle"); got != adapter.CapabilityUnknown {
+		t.Fatalf("unregistered TeammateIdle = %q，期望 unknown", got)
 	}
 }
 

@@ -100,12 +100,15 @@ type SessionPageItem struct {
 	Title         string     `json:"title,omitempty"`
 	FirstPromptAt *time.Time `json:"first_prompt_at,omitempty"`
 
-	Hostname         string `json:"hostname"`
-	RiskCount        int    `json:"risk_count"`
-	BlockedCount     int    `json:"blocked_count"`
-	CoverageGapCount int    `json:"coverage_gap_count"`
-	ProfileID        string `json:"profile_id,omitempty"`
-	Fidelity         string `json:"fidelity,omitempty"`
+	Hostname string `json:"hostname"`
+	// EndpointOwner is the organization-recorded device owner. Nil means the
+	// endpoint has no registered owner; it is not an Axivow login.
+	EndpointOwner    *EndpointOwner `json:"endpoint_owner"`
+	RiskCount        int            `json:"risk_count"`
+	BlockedCount     int            `json:"blocked_count"`
+	CoverageGapCount int            `json:"coverage_gap_count"`
+	ProfileID        string         `json:"profile_id,omitempty"`
+	Fidelity         string         `json:"fidelity,omitempty"`
 	// Trust stays unknown until the platform has a defensible trust signal.
 	Trust string `json:"trust,omitempty"`
 }

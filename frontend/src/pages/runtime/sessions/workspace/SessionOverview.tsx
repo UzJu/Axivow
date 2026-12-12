@@ -1,6 +1,5 @@
 import { getIntl, useIntl } from '@umijs/max';
 import {
-  Alert,
   Button,
   Col,
   Descriptions,
@@ -220,30 +219,6 @@ export default function SessionOverview({
 
   return (
     <div className="session-overview">
-      {!profiles.length ? (
-        <Alert
-          type="warning"
-          showIcon
-          title={intl.formatMessage({
-            id: 'pages.runtime.sessions.overview.noProfileTitle',
-            defaultMessage: '该产品尚未声明 Trace Profile',
-          })}
-          description={intl.formatMessage({
-            id: 'pages.runtime.sessions.overview.noProfileDescription',
-            defaultMessage:
-              '不会生成执行图或瀑布区间；原始事件、时间线和事件表仍然可用。没有执行链路不代表没有活动。',
-          })}
-          action={
-            <Button size="small" onClick={() => onNavigate('events')}>
-              {intl.formatMessage({
-                id: 'pages.runtime.sessions.overview.viewEvents',
-                defaultMessage: '查看事件',
-              })}
-            </Button>
-          }
-        />
-      ) : null}
-
       <Section
         title={intl.formatMessage({
           id: 'pages.runtime.sessions.overview.summaryTitle',

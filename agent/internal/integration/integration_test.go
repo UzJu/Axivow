@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -142,7 +143,7 @@ func TestKiloInstallUsesEventSpoolHelperState(t *testing.T) {
 	// 使用该路径，而不是把它改回策略缓存/安装状态目录。
 	if err := a.Install(InstallOptions{
 		Home:             home,
-		ExePath:          "/opt/axivow/axivow-agent",
+		ExePath:          testAgentExePath(home),
 		AxivowConfigPath: configPath,
 		SettingsPath:     paths.SettingsPath,
 		ProductStatePath: paths.ProductStatePath,
@@ -180,7 +181,7 @@ func TestKiloUninstallResolvesHelperFromEventSpool(t *testing.T) {
 	// 也从配置的事件 spool 解析 helper 路径，而不是策略缓存目录。
 	if err := a.Install(InstallOptions{
 		Home:             home,
-		ExePath:          "/opt/axivow/axivow-agent",
+		ExePath:          testAgentExePath(home),
 		AxivowConfigPath: configPath,
 		HelperStatePath:  filepath.Join(filepath.Dir(spoolPath), "helper.json"),
 	}); err != nil {
@@ -192,7 +193,7 @@ func TestKiloUninstallResolvesHelperFromEventSpool(t *testing.T) {
 	}
 	if err := a.Uninstall(UninstallOptions{
 		Home:             home,
-		ExePath:          "/opt/axivow/axivow-agent",
+		ExePath:          testAgentExePath(home),
 		AxivowConfigPath: configPath,
 	}); err != nil {
 		t.Fatalf("Uninstall: %v", err)
@@ -253,7 +254,7 @@ func TestKiloInstallAndUninstallManageOwnedFiles(t *testing.T) {
 	paths := a.Paths(home, stateDir)
 	if err := a.Install(InstallOptions{
 		Home:             home,
-		ExePath:          "/opt/axivow/axivow-agent",
+		ExePath:          testAgentExePath(home),
 		AxivowConfigPath: configPath,
 		SettingsPath:     paths.SettingsPath,
 		ProductStatePath: paths.ProductStatePath,
@@ -283,7 +284,7 @@ func TestKiloInstallAndUninstallManageOwnedFiles(t *testing.T) {
 
 	if err := a.Uninstall(UninstallOptions{
 		Home:             home,
-		ExePath:          "/opt/axivow/axivow-agent",
+		ExePath:          testAgentExePath(home),
 		AxivowConfigPath: configPath,
 		SettingsPath:     paths.SettingsPath,
 		ProductStatePath: paths.ProductStatePath,
@@ -306,7 +307,7 @@ func TestKiloUninstallFallsBackToInstallStateWithoutConfig(t *testing.T) {
 	paths := a.Paths(home, stateDir)
 	if err := a.Install(InstallOptions{
 		Home:             home,
-		ExePath:          "/opt/axivow/axivow-agent",
+		ExePath:          testAgentExePath(home),
 		AxivowConfigPath: configPath,
 		ProductStatePath: paths.ProductStatePath,
 	}); err != nil {
@@ -344,7 +345,7 @@ func writeKiloConfig(t *testing.T, home, pluginDir string) string {
 		"  event_spool_file: \"events.jsonl\"\n" +
 		"integrations:\n" +
 		"  kilocode:\n" +
-		"    plugin_dir: \"" + pluginDir + "\"\n"
+		"    plugin_dir: " + yamlQuote(pluginDir) + "\n"
 	path := filepath.Join(home, "agent.yaml")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("写入 Kilo 配置: %v", err)
@@ -360,17 +361,32 @@ func writeKiloConfigWithSpool(t *testing.T, home, pluginDir, spoolPath string) s
 		"  endpoint: \"http://127.0.0.1:8080\"\n" +
 		"  grpc_addr: \"127.0.0.1:9443\"\n" +
 		"state:\n" +
-		"  identity_dir: \"" + filepath.Join(home, "identity") + "\"\n" +
-		"  policy_cache_file: \"" + filepath.Join(home, "policy", "policy.json") + "\"\n" +
-		"  event_spool_file: \"" + spoolPath + "\"\n" +
+		"  identity_dir: " + yamlQuote(filepath.Join(home, "identity")) + "\n" +
+		"  policy_cache_file: " + yamlQuote(filepath.Join(home, "policy", "policy.json")) + "\n" +
+		"  event_spool_file: " + yamlQuote(spoolPath) + "\n" +
 		"integrations:\n" +
 		"  kilocode:\n" +
-		"    plugin_dir: \"" + pluginDir + "\"\n"
+		"    plugin_dir: " + yamlQuote(pluginDir) + "\n"
 	path := filepath.Join(home, "agent.yaml")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("写入 Kilo 配置: %v", err)
 	}
 	return path
+}
+
+// yamlQuote 用 JSON 转义生成 YAML 双引号标量；Windows 路径中的反斜杠
+// 若直接拼进双引号会被 YAML 当成转义序列。
+func yamlQuote(value string) string {
+	return strconv.Quote(value)
+}
+
+// testAgentExePath 返回一个当前平台绝对路径，供安装器校验使用。
+func testAgentExePath(home string) string {
+	name := "axivow-agent"
+	if goruntime.GOOS == "windows" {
+		name += ".exe"
+	}
+	return filepath.Join(home, "bin", name)
 }
 
 func TestDefaultAdaptersIncludesHermes(t *testing.T) {
@@ -839,6 +855,13 @@ func TestHermesPathsUsePerUserState(t *testing.T) {
 func TestHermesInstallWritesManagedHooks(t *testing.T) {
 	home := t.TempDir()
 	a, opts := hermesInstallOptions(home, true)
+	repo := filepath.Join(hermesadapter.HermesHome(home), "hermes-agent")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "VERSION"), []byte("0.23.6\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := a.Install(opts); err != nil {
 		t.Fatalf("Hermes Install: %v", err)
 	}
@@ -846,8 +869,10 @@ func TestHermesInstallWritesManagedHooks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取 Hermes 配置: %v", err)
 	}
-	if got := strings.Count(string(data), "--managed-by axivow"); got != len(hermesadapter.ManagedEvents()) {
-		t.Fatalf("自有条目数量 = %d，期望 %d", got, len(hermesadapter.ManagedEvents()))
+	// VERSION=0.23.6：on_tool_start 是 1.0.0 新增事件，旧版本安装器不写入。
+	expectedManaged := len(hermesadapter.ManagedEvents()) - 1
+	if got := strings.Count(string(data), "--managed-by axivow"); got != expectedManaged {
+		t.Fatalf("自有条目数量 = %d，期望 %d", got, expectedManaged)
 	}
 	if got := strings.Count(string(data), "fail_closed: true"); got != 1 {
 		t.Fatalf("fail_closed 条目数量 = %d，期望 1（仅 pre_tool_call）", got)
@@ -1061,8 +1086,21 @@ func TestClineDescriptorAndDiscovery(t *testing.T) {
 	}
 }
 
-func TestClinePathsUseHooksDirAndOwnStateFile(t *testing.T) {
+// clineTestHome 返回可解析 Cline 全局 Hook 目录的 home。Windows 上安装器
+// 要求 Documents 已存在，否则按设计拒绝猜测路径。
+func clineTestHome(t *testing.T) string {
+	t.Helper()
 	home := t.TempDir()
+	if goruntime.GOOS == "windows" {
+		if err := os.MkdirAll(filepath.Join(home, "Documents"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return home
+}
+
+func TestClinePathsUseHooksDirAndOwnStateFile(t *testing.T) {
+	home := clineTestHome(t)
 	stateDir := filepath.Join(home, ".axivow")
 	paths := NewCline().Paths(home, stateDir)
 	if paths.SettingsPath != filepath.Join(home, "Documents", "Cline", "Hooks") {
@@ -1074,7 +1112,7 @@ func TestClinePathsUseHooksDirAndOwnStateFile(t *testing.T) {
 }
 
 func TestClineInstallAndUninstallRoundTrip(t *testing.T) {
-	home := t.TempDir()
+	home := clineTestHome(t)
 	// 安装器只在产品已安装时写 Hook：用扩展目录构造 VS Code 安装证据。
 	extDir := filepath.Join(home, ".vscode", "extensions", "saoudrizwan.claude-dev-4.1.26")
 	if err := os.MkdirAll(extDir, 0o700); err != nil {
@@ -1120,7 +1158,7 @@ func TestClineInstallAndUninstallRoundTrip(t *testing.T) {
 }
 
 func TestClineInstallHonorsManageHooksEnabled(t *testing.T) {
-	home := t.TempDir()
+	home := clineTestHome(t)
 	// 安装器只在产品已安装时写 Hook：用扩展目录构造 VS Code 安装证据。
 	extDir := filepath.Join(home, ".vscode", "extensions", "saoudrizwan.claude-dev-4.1.26")
 	if err := os.MkdirAll(extDir, 0o700); err != nil {

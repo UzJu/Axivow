@@ -50,7 +50,8 @@ func (s *server) handleListEndpoints(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询部门失败")
 		return
 	}
-	writeListWithTotal(w, endpoints, next, total)
+	s.writeEndpointList(w, r, p, endpoints, next, total,
+		q.Get("include_inventory") == "true", q.Get("include_risk") == "true")
 }
 
 // listEndpointRows loads the console endpoint list. The capability matrix is

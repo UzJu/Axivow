@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -53,6 +54,7 @@ func TestEnrollSendsCodeInHeaderOnly(t *testing.T) {
 }
 
 func TestStoreIdentityPermissions(t *testing.T) {
+	requireIdentityACLCompatible(t)
 	dir := t.TempDir()
 	// 旧版 CA/mTLS 身份残留应在重新注册时清理。
 	for _, legacy := range []string{"client.pem", "private.pem", "ca.pem"} {
@@ -68,7 +70,7 @@ func TestStoreIdentityPermissions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("缺少 %s：%v", name, err)
 		}
-		if info.Mode().Perm() != 0o600 {
+		if info.Mode().Perm() != 0o600 && runtime.GOOS != "windows" {
 			t.Fatalf("%s 权限应为 0600，实际 %o", name, info.Mode().Perm())
 		}
 	}
@@ -98,6 +100,7 @@ func TestStoreIdentityPermissions(t *testing.T) {
 
 // 旧安装没有 endpoint.id 时仍必须能启动；该身份不声明 v3 offer 能力。
 func TestLoadIdentityWithoutEndpointID(t *testing.T) {
+	requireIdentityACLCompatible(t)
 	dir := t.TempDir()
 	if err := StoreIdentity(dir, Identity{InstallationID: "inst-1", AgentToken: "tok-1"}); err != nil {
 		t.Fatal(err)

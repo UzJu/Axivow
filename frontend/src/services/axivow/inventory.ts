@@ -1,5 +1,6 @@
 import { request } from '@umijs/max';
 import type { Endpoint } from '@/services/ant-design-pro/api';
+import type { AssetRiskSummary } from '@/services/axivow/asset-risk';
 import { mutationHeaders } from '@/services/axivow/mutations';
 import type {
   DepartmentPathNode,
@@ -75,6 +76,10 @@ export type EndpointListParams = {
   department_id?: string;
   include_descendants?: boolean;
   unassigned?: boolean;
+  /** Attach each row's inventory projection in the same response. */
+  include_inventory?: boolean;
+  /** Attach each row's permission-filtered risk summaries in the same response. */
+  include_risk?: boolean;
 };
 
 /** 终端上的部门引用；未归属时为 null。 */
@@ -95,25 +100,59 @@ export type EndpointUpgrade = {
   updated_at?: string | null;
 };
 
-/** 列表行：端点基础字段 + 升级目标版本 + 组织归属。 */
+/** 列表行内嵌的清单投影；只在 include_inventory 时返回。 */
+export type EndpointRowInventory = {
+  assets: EndpointAsset[];
+  coverage: EndpointAsset[];
+  scopes: DiscoveryScope[];
+};
+
+/** 列表行：端点基础字段 + 升级目标版本 + 组织归属 + 可选的清单/风险投影。 */
 export type EndpointRow = Endpoint & {
   target_agent_version?: string | null;
   upgrade?: EndpointUpgrade | null;
   department?: EndpointDepartmentRef | null;
   owner?: EndpointOwner | null;
+  /** include_inventory=true 时由列表响应内嵌，避免逐列二次请求。 */
+  inventory?: EndpointRowInventory;
+  /** include_risk=true 时返回该行 Skill/MCP 资产的风险摘要。 */
+  risk?: AssetRiskSummary[];
 };
 
-export async function listEndpointsPage(
-  params: EndpointListParams,
-): Promise<{
+/** 列表响应的聚合状态；失败或无权不得渲染成“无数据”。 */
+export type EndpointListMeta = {
+  inventoryError: string;
+  riskError: string;
+  riskDenied: boolean;
+};
+
+export async function listEndpointsPage(params: EndpointListParams): Promise<{
   items: EndpointRow[];
   next_cursor: string | null;
   total: number;
+  meta: EndpointListMeta;
 }> {
-  return request('/api/v1/endpoints', {
+  const response = await request<{
+    items: EndpointRow[];
+    next_cursor: string | null;
+    total: number;
+    inventory_error?: string;
+    risk_error?: string;
+    risk_denied?: boolean;
+  }>('/api/v1/endpoints', {
     method: 'GET',
     params: { ...params, cursor: params.cursor ?? undefined },
   });
+  return {
+    items: response.items ?? [],
+    next_cursor: response.next_cursor ?? null,
+    total: response.total,
+    meta: {
+      inventoryError: response.inventory_error ?? '',
+      riskError: response.risk_error ?? '',
+      riskDenied: Boolean(response.risk_denied),
+    },
+  };
 }
 
 export async function getInventoryStats(): Promise<InventoryStats> {

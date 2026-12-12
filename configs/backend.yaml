@@ -170,9 +170,14 @@ runtime_judgment:
   profile_id: ""              # 空 = 使用 models.default_profile
   data_policy: "redacted_excerpt" # metadata_only | redacted_excerpt | local_only
   max_events: 40
-  max_input_tokens: 8000
+  max_input_tokens: 0          # 0 = 按研判模型上下文自动计算；正值为显式上限（最大 1048576）
   interval_seconds: 5
   shadow: true                # 只写研判结果，不修改告警状态/级别
+  # 预算压力模型：会话滚动预算用完后用它继续降载研判；留空则用主模型，
+  # 到达硬上限（2×）后暂停到窗口结束。部署级配置，不进入控制台。
+  economy_profile_id: ""
+  # 回滚开关：true 时所有会话研判回到全量窗口 pass，不使用增量游标。
+  incremental_disabled: false
   # 会话记忆接入（P0 默认关闭）：启用后连续会话研判从有界会话记忆快照构建上下文，
   # 不再全量读取 SessionEvents；固定 key（user_goal/constraint）始终注入。
   # 先以 shadow 模式验证覆盖与结论，再开启。取值范围：recent 1-200、

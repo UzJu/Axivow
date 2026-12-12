@@ -59,16 +59,48 @@ export type DetectionPlan = {
   sampling_percent: number;
 };
 
+export type ProtectionRoute = {
+  async_enabled: boolean;
+  shadow_enabled: boolean;
+  /** 服务端派生的实际模式：关闭 / 影子 / 正式发布。 */
+  mode: 'disabled' | 'shadow' | 'active';
+  /** 服务端派生的同步拦截状态：关闭 / 观察 / 拦截。 */
+  blocking_state: 'off' | 'observe' | 'block';
+  /** 拦截为关闭或观察时的稳定原因码，由前端映射为文案。 */
+  blocking_reasons: string[];
+  settings_version: number;
+  /** 组织是否已授权模型外发。默认未授权。 */
+  model_authorized: boolean;
+  reasons: string[];
+};
+
+export type ProtectionSettingsInput = {
+  async_enabled: boolean;
+  shadow_enabled: boolean;
+  /**
+   * 可选：true 启用同步拦截（enabled、关闭影子、primary、语义检测），
+   * false 停用同步研判；省略时保留全部旧字段不变。
+   */
+  blocking_enabled?: boolean;
+  settings_version?: number;
+};
+
 export type RuntimeJudgmentSettings = {
   /** 同步兜底研判：检测未给出决策时才调用模型。 */
   enabled: boolean;
+  /** 异步检测：关闭后停止新检测与复核，并阻止在途任务发布。 */
+  async_enabled: boolean;
+  /** 影子模式：异步检测开启时可设置；开启时不发正式告警。 */
+  shadow_enabled: boolean;
+  /** 简化配置版本号，用于并发写入校验。 */
+  settings_version?: number;
+  /** 服务端派生的实际生效状态，只读。 */
+  route?: ProtectionRoute;
   /**
    * GET/PUT 响应额外返回服务端计算的实际正文来源；data_policy 是上界，
    * content_sources 只能收窄。该字段只读，保存前必须剔除。
    */
   effective_content_sources?: ContentSources;
-  /** 异步告警研判：告警产生后由 Worker 分析。 */
-  async_enabled: boolean;
   events: string[];
   timeout_ms: number;
   min_confidence: number;
@@ -144,7 +176,9 @@ export const ALL_JUDGMENT_EVENTS = [
 
 export const defaultJudgmentSettings: RuntimeJudgmentSettings = {
   enabled: false,
-  async_enabled: false,
+  async_enabled: true,
+  shadow_enabled: true,
+  settings_version: 1,
   events: [...ALL_JUDGMENT_EVENTS],
   timeout_ms: 3000,
   min_confidence: 0.8,
@@ -165,7 +199,7 @@ export const defaultJudgmentSettings: RuntimeJudgmentSettings = {
     rule_observation: 'bounded',
   },
   max_events: 40,
-  max_input_tokens: 8000,
+  max_input_tokens: 0,
   semantic_detection_enabled: false,
   detection_plan: {
     mode: 'shadow',
@@ -183,8 +217,8 @@ export const defaultJudgmentSettings: RuntimeJudgmentSettings = {
     metadata_critic: false,
     behavior_baseline: true,
     benign_confidence: 0.7,
-    max_model_calls_per_turn: 1,
-    max_tokens_per_session: 240000,
+    max_model_calls_per_turn: 3,
+    max_tokens_per_session: 0,
     sampling_percent: 100,
   },
   detection_product_plans: {},
@@ -282,6 +316,32 @@ export function getJudgmentSettings() {
   return request<RuntimeJudgmentSettings>('/api/v1/runtime/judgment-settings', {
     method: 'GET',
   }).then(normalizeJudgmentSettings);
+}
+
+/** 运行时检测页只读取和写入两个开关；其余参数由系统或运维层管理。 */
+export function getProtectionSettings() {
+  return request<RuntimeJudgmentSettings>('/api/v1/runtime/protection-settings', {
+    method: 'GET',
+  }).then(normalizeJudgmentSettings);
+}
+
+export async function saveProtectionSettings(
+  input: ProtectionSettingsInput,
+): Promise<RuntimeJudgmentSettings> {
+  const saved = await request<RuntimeJudgmentSettings>(
+    '/api/v1/runtime/protection-settings',
+    {
+      method: 'PUT',
+      headers: await mutationHeaders(),
+      data: {
+        async_enabled: input.async_enabled,
+        shadow_enabled: input.shadow_enabled,
+        blocking_enabled: input.blocking_enabled,
+        settings_version: input.settings_version,
+      },
+    },
+  );
+  return normalizeJudgmentSettings(saved);
 }
 
 export async function saveJudgmentSettings(

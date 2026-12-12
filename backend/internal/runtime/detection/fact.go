@@ -17,10 +17,11 @@ import (
 )
 
 const (
-	// FactSchemaVersion 升到 2：新增 context 事实，供聚合输入与 Skill 内容使用。
-	FactSchemaVersion    = "runtime-fact-2"
-	ContextVersion       = "runtime-facts-2"
-	PromptVersion        = "runtime-detection-002"
+	// FactSchemaVersion 升到 3：主文本字段按 token 预算分块，新增分块元数据。
+	FactSchemaVersion = "runtime-fact-3"
+	// ContextVersion 升到 4：analyzer packet 暴露分块元数据与分块证据规则。
+	ContextVersion       = "runtime-facts-4"
+	PromptVersion        = "runtime-detection-004"
 	EffectiveVersion     = "runtime-detection-effective-1"
 	DefaultMaxFacts      = 80
 	DefaultMaxGraphNodes = 120
@@ -159,6 +160,14 @@ type Fact struct {
 	ObservedAt    time.Time   `json:"observed_at"`
 	RawEventID    string      `json:"raw_event_id"`
 	Coverage      Coverage    `json:"coverage"`
+	// Chunk metadata describes one non-overlapping window of a long primary
+	// text field. Facts outside a chunked field leave these empty/zero.
+	ParentEventID string `json:"parent_event_id,omitempty"`
+	ChunkIndex    int    `json:"chunk_index,omitempty"`
+	ChunkCount    int    `json:"chunk_count,omitempty"`
+	TextStart     int    `json:"text_start,omitempty"`
+	TextEnd       int    `json:"text_end,omitempty"`
+	FieldPath     string `json:"field_path,omitempty"`
 }
 
 // FactText is the exact text the model may quote as evidence for a fact.
@@ -178,7 +187,9 @@ func (f Fact) FactText() string {
 			parts = append(parts, key+"="+f.Tool.Input[key])
 		}
 	}
-	if f.Data.Excerpt != "" {
+	// A prompt's excerpt is already the leading part above; appending it again
+	// here produced duplicate evidence text and doubled prompt tokens.
+	if f.Data.Excerpt != "" && f.Kind != FactPrompt {
 		parts = append(parts, f.Data.Excerpt)
 	}
 	if len(f.Data.Paths) > 0 {
@@ -203,57 +214,29 @@ type extraction struct {
 	fact Fact
 }
 
-// ExtractFacts converts persisted runtime events into canonical facts. One
-// event may yield a primary fact plus derived file/network/subagent facts. The
-// raw event remains authoritative for fields this layer does not understand.
-func ExtractFacts(sessionID string, events []runtime.StoredEvent, maxFacts int) ([]Fact, []string) {
-	if maxFacts <= 0 {
-		maxFacts = DefaultMaxFacts
-	}
-	var facts []Fact
-	var reasons []string
-	seenCalls := map[string]struct{}{}
-	seenResults := map[string]struct{}{}
-	for _, event := range events {
-		if isPostToolBatchEvent(event) {
-			batchFacts, batchReasons, handled := extractBatchFacts(sessionID, event, seenCalls, seenResults)
-			if !handled {
-				reasons = appendUniqueString(reasons, "posttoolbatch_without_tool_calls")
-				continue
-			}
-			for _, reason := range batchReasons {
-				reasons = appendUniqueString(reasons, reason)
-			}
-			trackToolIDs(batchFacts, seenCalls, seenResults)
-			for _, fact := range batchFacts {
-				facts = append(facts, fact)
-				if len(facts) >= maxFacts {
-					return facts, appendUniqueString(reasons, "fact_budget_cap")
-				}
-			}
-			continue
-		}
-		extracted, reason := ExtractFact(sessionID, event)
-		if reason != "" {
-			reasons = appendUniqueString(reasons, reason)
-		}
-		trackToolIDs(extracted, seenCalls, seenResults)
-		for _, fact := range extracted {
-			facts = append(facts, fact)
-			if len(facts) >= maxFacts {
-				return facts, appendUniqueString(reasons, "fact_budget_cap")
-			}
-		}
-	}
-	return facts, reasons
-}
-
 // ExtractFact converts one event. A non-empty reason records incomplete
 // structural extraction; the fact is still returned when a kind is known.
 func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
+	if facts, handled := osProbeFact(sessionID, event); handled {
+		return facts, ""
+	}
+	if facts, handled := modsPromptFact(sessionID, event); handled {
+		return facts, ""
+	}
+	if facts, handled := modsAppendFact(sessionID, event); handled {
+		return facts, ""
+	}
+	if facts, handled := modsAPIFact(sessionID, event); handled {
+		return facts, ""
+	}
+	if facts, handled := modsSkillPromptFact(sessionID, event); handled {
+		return facts, ""
+	}
+	if facts, handled := modsMCPCallFact(sessionID, event); handled {
+		return facts, ""
+	}
 	fields := normalizedFields(event)
 	name := strings.TrimSpace(event.NativeEventName)
-	lower := strings.ToLower(name)
 	kind, actor, reason := classifyEvent(event.AgentProduct, name, fields)
 	if kind == "" {
 		return nil, reason
@@ -289,9 +272,15 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 		}
 	}
 	fact.Tool.CallID = firstString(fields, "tool_use_id", "tool_call_id", "call_id")
-	fact.Tool.Server = firstNonEmpty(fact.Tool.Server, firstString(fields, "server", "server_name", "mcp_server"))
+	if fact.Tool.CallID == "" {
+		// 部分 adapter 只把原生工具 ID 写入事件信封的 native_tool_id 列，而
+		// 不重复放进 normalized_fields。检测事实必须像会话投影一样回退到该
+		// 列，否则 PreToolUse/PostToolUse 无法按调用关联。
+		fact.Tool.CallID = boundText(strings.TrimSpace(event.NativeToolID), 256)
+	}
+	fact.Tool.Server = firstNonEmpty(fact.Tool.Server, firstString(fields, "server", "server_name", "mcp_server", "mcp_server_name"))
 
-	input := toolInputMap(fields)
+	input := toolInputMap(fields, kind)
 	for key := range input {
 		if len(fact.Tool.InputKeys) >= 64 {
 			fact.Coverage.TruncationReasons = appendUniqueString(fact.Coverage.TruncationReasons, "tool_input_keys_cap")
@@ -329,11 +318,26 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 	// Prompt / assistant final text. The adapter reports these as normalized
 	// fields; assistant text is never fused with the user's stated intent.
 	// last_assistant_message (Stop/SubagentStop) and messages (agent_end) are
-	// the turn-final assistant text in their native events.
+	// the turn-final assistant text in their native events. text_delta is the
+	// Claude Code MessageDisplay body; response is Hermes assistant_response;
+	// initial_task is Cline's user task; task_result is Cline's task output.
 	prompt := firstString(fields, "prompt", "message", "content", "text", "input_text", "output",
-		"last_assistant_message", "messages")
+		"last_assistant_message", "messages", "text_delta", "response",
+		"assistant_response", "initial_task", "task_result", "final_response")
+	if assistantOutput {
+		// 助手事件可能同时携带用户提示（如 Hermes post_llm_call 的
+		// prompt=user_message）；助手正文必须优先取输出字段。
+		if text := firstString(fields, "text_delta", "response", "assistant_response",
+			"last_assistant_message", "messages", "task_result", "final_response",
+			"summary", "output", "text"); text != "" {
+			prompt = text
+		}
+	}
+	// excerptText is the primary text field of this fact; it is split into
+	// token-bounded chunks after every source branch has had a chance to set it.
+	excerptText := ""
 	if kind == FactPrompt {
-		fact.Data.Excerpt = boundText(prompt, 2000)
+		excerptText = prompt
 		if prompt == "" {
 			fact.Coverage.State = CoveragePartial
 			fact.Coverage.Missing = appendUniqueString(fact.Coverage.Missing, "prompt_text")
@@ -345,24 +349,21 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 		}
 	} else if kind == FactContext {
 		// 聚合输入或 Skill 内容：正文可以进分析，但只能作为不可信上下文。
-		fact.Data.Excerpt = boundText(prompt, 2000)
+		excerptText = prompt
 		fact.Coverage.Fields["context_content"] = "excerpt_included"
 		if prompt == "" {
 			fact.Coverage.State = CoveragePartial
 			fact.Coverage.Missing = appendUniqueString(fact.Coverage.Missing, "context_content")
 		}
-	} else if isAssistantEvent(lower) && prompt != "" {
-		fact.Kind = FactToolResult
-		fact.Actor = ActorAgent
-		fact.Integrity = IntegrityToolUntrusted
-		fact.Data.Excerpt = boundText(prompt, 2000)
+	} else if assistantOutput && prompt != "" {
+		excerptText = prompt
 		fact.Coverage.Fields["assistant_text"] = "excerpt_included"
 	}
 	if fact.Kind == FactMCPTool {
 		fact.Integrity = IntegrityToolDesc
 		description := firstString(fields, "tool_description", "description", "mcp_description")
 		if description != "" {
-			fact.Data.Excerpt = boundText(description, 2000)
+			excerptText = description
 			fact.Coverage.Fields["mcp_description"] = "excerpt_included"
 		} else {
 			fact.Coverage.Fields["mcp_description"] = "not_collected"
@@ -370,14 +371,17 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 	}
 
 	// Tool result text is first-class evidence. It was previously reduced to a
-	// digest, which made invisible data flows look benign.
-	if kind == FactToolResult || kind == FactToolCall {
-		result := firstAnyString(fields, "tool_response", "tool_result", "result", "output", "response")
+	// digest, which made invisible data flows look benign. Cursor reports
+	// tool_output/result_json, Hermes reports tool_result/error_message, and
+	// failure hooks report error/error_details.
+	// 助手输出不是工具结果：正文已由 assistant_text 声明，不能再写
+	// tool_result_text，否则覆盖缺口会把两个内容类别混为一谈。
+	if (kind == FactToolResult || kind == FactToolCall) && !assistantOutput {
+		result := firstAnyString(fields, "tool_response", "tool_result", "tool_output",
+			"result", "result_json", "output", "response", "edits",
+			"error_message", "error_details", "error")
 		if result != "" {
-			fact.Data.Excerpt = boundText(result, 2000)
-			if len(result) > 2000 {
-				fact.Coverage.TruncationReasons = appendUniqueString(fact.Coverage.TruncationReasons, "tool_result_cap")
-			}
+			excerptText = result
 			fact.Coverage.Fields["tool_result_text"] = "excerpt_included"
 		} else if kind == FactToolResult && !assistantOutput {
 			// observed 不等于正文可见：工具结果事件存在但没有正文时显式声明缺口。
@@ -385,6 +389,12 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 			// 声明该缺口；MCP 工具结果在下面仍按工具结果处理。
 			fact.Coverage.State = CoveragePartial
 			fact.Coverage.Missing = appendUniqueString(fact.Coverage.Missing, "tool_result_text")
+		}
+	}
+	// 子代理委派的任务/目标正文是间接注入的常见载体，保留有界摘录。
+	if kind == FactSubagent {
+		if text := firstString(fields, "task", "prompt", "description", "summary", "child_goal"); text != "" {
+			excerptText = text
 		}
 	}
 	raw := event.NativePayload
@@ -430,38 +440,52 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 	}
 	applyFieldCoverage(&fact, event.FieldCoverage)
 
-	out := []Fact{fact}
+	// Long primary text becomes multiple non-overlapping facts before derived
+	// file/network/subagent nodes are built. Chunking is the only truncation
+	// path; there is no 2000-rune cap any more.
+	out := chunkFactText(fact, excerptText, "data.excerpt")
+	base := out[0]
+	// Derived-node caps count derived facts, not primary text chunks: a long
+	// event split into several chunks must still yield its file/network nodes.
+	derivedStart := len(out)
 	// Derived file and network nodes are not new evidence: they reference the
-	// same raw event and only make explicit data flow edges available.
-	for _, path := range fact.Data.Paths {
-		if len(out) >= 4 {
-			break
+	// same raw event and only make explicit data flow edges available. A primary
+	// file fact (FileChanged) already is the file node; deriving it again would
+	// only duplicate the same path under a new ID.
+	if base.Kind != FactFile {
+		for _, path := range base.Data.Paths {
+			if len(out)-derivedStart >= 3 {
+				break
+			}
+			derived := base
+			derived.ID = FactID(sessionID, event.EventID, FactFile) + "_" + shortHash(path)
+			derived.Kind = FactFile
+			derived.Tool = ToolFact{}
+			derived.Data = DataFact{Paths: []string{path}}
+			derived.Network = NetworkFact{}
+			derived.Integrity = MinJoin(base.Integrity, IntegrityToolUntrusted)
+			resetFactChunkFields(&derived)
+			out = append(out, derived)
 		}
-		derived := fact
-		derived.ID = FactID(sessionID, event.EventID, FactFile) + "_" + shortHash(path)
-		derived.Kind = FactFile
-		derived.Tool = ToolFact{}
-		derived.Data = DataFact{Paths: []string{path}}
-		derived.Network = NetworkFact{}
-		derived.Integrity = MinJoin(fact.Integrity, IntegrityToolUntrusted)
-		out = append(out, derived)
 	}
-	for _, host := range fact.Network.Hosts {
-		if len(out) >= 6 {
+	for _, host := range base.Network.Hosts {
+		if base.Kind == FactNetwork || len(out)-derivedStart >= 5 {
 			break
 		}
-		derived := fact
+		derived := base
 		derived.ID = FactID(sessionID, event.EventID, FactNetwork) + "_" + shortHash(host)
 		derived.Kind = FactNetwork
 		derived.Tool = ToolFact{}
 		derived.Data = DataFact{}
 		derived.Network = NetworkFact{Hosts: []string{host}, Direction: "egress"}
+		resetFactChunkFields(&derived)
 		out = append(out, derived)
 	}
-	if isDelegationTool(fact.Tool.Name) {
-		derived := fact
+	if isDelegationTool(base.Tool.Name) {
+		derived := base
 		derived.ID = FactID(sessionID, event.EventID, FactSubagent)
 		derived.Kind = FactSubagent
+		resetFactChunkFields(&derived)
 		out = append(out, derived)
 	}
 	return out, reason

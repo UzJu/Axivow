@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
 )
@@ -15,7 +16,7 @@ type budgetSemanticStore struct {
 	used int
 }
 
-func (s *budgetSemanticStore) SessionJudgmentTokens(context.Context, string, string) (int, error) {
+func (s *budgetSemanticStore) SessionJudgmentTokensSince(context.Context, string, string, time.Time) (int, error) {
 	return s.used, nil
 }
 
@@ -31,8 +32,8 @@ func TestConfigPlanForProductUsesOverrideBudget(t *testing.T) {
 	}
 
 	got := config.PlanForProduct(" Claude-Code ")
-	if got.Mode != "primary" || planBudget(got) != 1234 {
-		t.Fatalf("got mode=%s budget=%d，期望产品覆盖预算 1234", got.Mode, planBudget(got))
+	if got.Mode != "primary" || got.MaxTokensPerSession != 1234 {
+		t.Fatalf("got mode=%s budget=%d，期望产品覆盖预算 1234", got.Mode, got.MaxTokensPerSession)
 	}
 	if got := config.PlanForProduct("codex"); got != base {
 		t.Fatalf("未知产品应回退基础计划，got %+v", got)
@@ -46,7 +47,7 @@ func TestConfigPlanForProductUsesOverrideBudget(t *testing.T) {
 // MaxTokensPerSession gates the session before any model work, and that a
 // product without an override keeps the base budget.
 func TestEvaluateDetectionProductPlanBudgetApplied(t *testing.T) {
-	store := &budgetSemanticStore{used: 2000}
+	store := &budgetSemanticStore{used: 5000}
 	runner := semanticRunner(store, validMaliciousOutput())
 	override := detection.DefaultPlan()
 	override.Mode = "primary"

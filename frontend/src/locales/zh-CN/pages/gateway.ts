@@ -566,7 +566,6 @@ export default {
   'component.assetRisk.panel.findingsTruncated': '仅展示最近 {limit} 条',
   'component.assetRisk.panel.lastAssessed': '最近检测',
   'component.assetRisk.panel.lastSeen': '最近观测',
-  'component.assetRisk.panel.limitationsTitle': '风险结论限制',
   'component.assetRisk.panel.linkBasis': '关联依据',
   'component.assetRisk.panel.loadFailed': '风险加载失败',
   'component.assetRisk.panel.loading': '风险数据加载中…',
@@ -619,6 +618,10 @@ export default {
   'component.sandboxEvidence.activation.unknown': '未知',
   'component.sandboxEvidence.activationObserved': '激活观察',
   'component.sandboxEvidence.attempt': '尝试次数',
+  'component.sandboxEvidence.executionLog': '执行日志',
+  'component.sandboxEvidence.exitCode': '退出码',
+  'component.sandboxEvidence.cleanup': '容器清理',
+  'component.sandboxEvidence.cleanedUp': '已回收',
   'component.sandboxEvidence.canary.modelRequest': '模型请求包含 canary',
   'component.sandboxEvidence.canary.modelResponse': '模型响应包含 canary',
   'component.sandboxEvidence.canary.read': '读取 canary 文件',
@@ -886,6 +889,7 @@ export default {
   'pages.gateway.apps.form.ttlDaysRequired': '请填写有效天数',
   'pages.gateway.apps.goToRoutes': '前往模型与路由',
   'pages.gateway.apps.keyCount': '共 {count} 个 Key',
+  'pages.gateway.apps.keyCountFilteredCount': '筛选后 {count} 个 Key',
   'pages.gateway.apps.keyCountFiltered':
     '筛选后 {filtered} / 共 {total} 个 Key',
   'pages.gateway.apps.keyCreatedNotObserved':
@@ -1454,6 +1458,7 @@ export default {
     '接口失败不代表没有数据；请重试或检查 Gateway 服务状态。',
   'pages.gateway.usage.loadFailedTitle': '用量数据加载失败',
   'pages.gateway.usage.modelTable.model': '模型',
+  'pages.gateway.usage.modelTable.limitHint': '仅显示 Token 用量前 12 的模型。',
   'pages.gateway.usage.modelTable.requests': '请求数',
   'pages.gateway.usage.modelTable.share': 'Token 占比',
   'pages.gateway.usage.modelTable.tokens': 'Token 用量',
@@ -1599,14 +1604,8 @@ export default {
   'pages.mcp.risk.col.severity': '严重度',
   'pages.mcp.risk.emptyFindings':
     '没有命中当前规则。这只说明已观测的配置与清单未触发规则，不代表工具或代码安全。',
-  'pages.mcp.risk.inventoryNotObserved': '未观测',
-  'pages.mcp.risk.inventoryObserved': '已观测',
   'pages.mcp.risk.level': '风险等级：{level}',
-  'pages.mcp.risk.limitationsTitle': '本次评估的已知盲区',
   'pages.mcp.risk.none': '未命中规则',
-  'pages.mcp.risk.notObservedDescription':
-    '没有该 Server 的工具观测数据，mcp.tool.* 规则未执行；工具层面状态为 unknown，不能据此判断工具安全。',
-  'pages.mcp.risk.notObservedTitle': '工具清单未观测',
   'pages.mcp.risk.panelNote':
     '配置与清单风险核对，不含代码级静态检测；未命中不代表安全。',
   'pages.mcp.risk.panelNoteTooltip':
@@ -1614,8 +1613,11 @@ export default {
   'pages.mcp.risk.rulesetNote':
     '规则集：未批准、远程传输、未固定运行器、定义漂移、定义变更、高风险能力名、采集缺口。总体等级取 finding 的最高严重度，不是独立评分。',
   'pages.mcp.risk.scope': '检测口径',
-  'pages.mcp.risk.summary':
-    '命中 {findings} 条规则 · 工具清单 {tools} 项 （{inventory}）',
+  'pages.mcp.risk.summary': '命中 {findings} 条规则',
+  'pages.mcp.risk.identifiedTools': '已识别 {count} 项工具',
+  'pages.mcp.risk.toolName': '工具名称',
+  'pages.mcp.risk.toolEndpointCount': '观测终端',
+  'pages.mcp.risk.emptyToolList': '服务返回了空工具清单。',
   'pages.mcp.risk.thisServer': '该 MCP Server',
   'pages.mcp.risk.unknown': '未知',
   'pages.mcp.riskLoadFailed': '风险核对加载失败',
@@ -1726,8 +1728,6 @@ export default {
   'pages.models.providerConfigAlert':
     '这是一条提供方配置，没有关联到任何模型声明；它按端点配置展示，不作为已声明的模型。',
   'pages.models.refresh': '刷新',
-  'pages.models.relayAlert':
-    '第三方中转指既不属于模型官方（含 Azure、Bedrock、百炼等官方云平台），也不属于已知聚合平台的公网地址；分类只依据域名归属，未联网校验服务身份，请结合审批与终端来源核实。',
   'pages.models.reportedName': '上报名称：{name}',
   'pages.models.retry': '重试',
   'pages.models.searchEndpointAria': '搜索终端',
@@ -1821,6 +1821,7 @@ export default {
   'pages.skillTasks.dispositions.actor': '操作人',
   'pages.skillTasks.dispositions.assignee': '负责人',
   'pages.skillTasks.dispositions.comment': '处理说明',
+  'pages.skillTasks.dispositions.loadFailed': '处置记录加载失败',
   'pages.skillTasks.dispositions.empty': '尚无处置记录',
   'pages.skillTasks.dispositions.result': '处理结果',
   'pages.skillTasks.dispositions.risk': '风险',
@@ -1975,6 +1976,8 @@ export default {
   'pages.skills.detail.affectedEndpoints': '受影响终端',
   'pages.skills.detail.aiAnalysis': 'AI 分析',
   'pages.skills.detail.aiCoverageDetail': '结合上下文理解指令与代码风险',
+  'pages.skills.detail.searchCurrentPage':
+    '搜索仅作用于当前页已加载的风险；翻页后需要重新确认结果。',
   'pages.skills.detail.aiJudgementBasis': 'AI 判定依据',
   'pages.skills.detail.aiJudgementHint':
     '模型给出的触发条件与影响，需结合原文复核',
@@ -2010,8 +2013,6 @@ export default {
   'pages.skills.detail.astNodeWithLine': '{kind} · 第 {line} 行',
   'pages.skills.detail.astNotFound':
     '未找到该文件的 AST 数据。文件可能不在归档内、已被截断，或本次检测未执行 AST 分析。',
-  'pages.skills.detail.astSupportedLanguages':
-    '当前仅支持 Python、JavaScript、TypeScript 与 TSX 的语法结构。',
   'pages.skills.detail.astTreeLabel': '结构树（{count} 个节点）',
   'pages.skills.detail.astTrimmed':
     '已忽略 {count} 个重复、无效或超出展示上限的节点/边。',
@@ -2054,9 +2055,6 @@ export default {
   'pages.skills.detail.contentVersion': '内容版本',
   'pages.skills.detail.coverage': '检查覆盖',
   'pages.skills.detail.coverageGap': '覆盖缺口',
-  'pages.skills.detail.coverageGapAlertDescription':
-    '检测器未能完整分析这里的文件或位置（例如语法解析失败、文件超限），该结果表示检查不完整，请人工复核。',
-  'pages.skills.detail.coverageGapAlertTitle': '这是覆盖缺口，不是已确认风险',
   'pages.skills.detail.coverageGapCount': '· {count} 个覆盖缺口',
   'pages.skills.detail.coverageGapTooltip':
     '覆盖缺口：检测器未能完整分析此处，不代表已确认风险',
@@ -2109,9 +2107,6 @@ export default {
   'pages.skills.detail.evidenceHighlight': '证据高亮',
   'pages.skills.detail.evidenceHighlightHint': '同文件内的所有风险行都会标出',
   'pages.skills.detail.exampleContext': '示例上下文',
-  'pages.skills.detail.exampleContextAlertDescription':
-    '{hint}该命中严重度已按规则降一级，但不会被自动忽略。',
-  'pages.skills.detail.exampleContextAlertTitle': '{context}，需人工确认',
   'pages.skills.detail.exampleContextValue': '{context}（严重度已降一级）',
   'pages.skills.detail.exampleNeedsReview': '示例/需复核',
   'pages.skills.detail.executionError':
@@ -2179,10 +2174,6 @@ export default {
   'pages.skills.detail.nodes': '节点',
   'pages.skills.detail.oneEndpoint': '1 台',
   'pages.skills.detail.os': '系统',
-  'pages.skills.detail.otherEndpointsDescription':
-    '该版本在 {count} 台终端被观察到。需要逐台确认路径后分别处置。',
-  'pages.skills.detail.otherEndpointsTitle':
-    '其他终端上的同版本 Skill 不会自动处置',
   'pages.skills.detail.pathMissing': '路径未上报',
   'pages.skills.detail.pendingAssessment': '待检测',
   'pages.skills.detail.previewTruncated': ' · 预览已截断',
