@@ -82,12 +82,8 @@ Axivow/
 
 技术决策：
 
-- Agent 与 Backend：[`docs/architecture/backend-stack.md`](docs/architecture/backend-stack.md)
-- Agent 分发、系统兼容与 Claude Code Hooks：[`docs/architecture/agent-distribution-and-hooks.md`](docs/architecture/agent-distribution-and-hooks.md)
-- 前端：[`docs/architecture/frontend-stack.md`](docs/architecture/frontend-stack.md)
-- 产品规划：[`docs/product/product-roadmap.md`](docs/product/product-roadmap.md)
-- 首阶段范围与开发计划：[`docs/product/phase-1-development-design.md`](docs/product/phase-1-development-design.md)、[`docs/superpowers/plans/2026-10-31-axivow-phase-1-implementation-plan.md`](docs/superpowers/plans/2026-10-31-axivow-phase-1-implementation-plan.md)
-- 首阶段功能行为与实现基线：[`docs/architecture/phase-1-implementation-details.md`](docs/architecture/phase-1-implementation-details.md)
+- Agent 与 Backend：约定以 [`agent/CLAUDE.md`](agent/CLAUDE.md)、[`backend/CLAUDE.md`](backend/CLAUDE.md) 为准
+- 前端：[`frontend/CLAUDE.md`](frontend/CLAUDE.md)
 - 自托管容器部署：[`docs/architecture/deployment.md`](docs/architecture/deployment.md)
 
 ## Agent 与 Backend 职责
@@ -119,7 +115,7 @@ Axivow/
 - 包保持小而聚焦；错误包含必要上下文；避免全局可变状态、静默失败和隐式副作用。
 - Agent/Backend 单元测试与代码包同目录，OS 专属用例注明平台；跨进程流程放入 `test/integration/` 并使用合成数据。
 - Go 代码使用 `gofmt`；常规验证包括 `go test ./...`、`go vet ./...` 和目标构建。
-- 前端采用 React、TypeScript、Vite、Ant Design、React Router、TanStack Query、pnpm workspace；Node.js 基线为 26 LTS。详细约定见 `docs/architecture/frontend-stack.md`。
+- 前端采用 React、TypeScript、Vite、Ant Design、React Router、TanStack Query、pnpm workspace；Node.js 基线为 26 LTS。详细约定以 `frontend/CLAUDE.md` 为准。
 - 前端 API 类型以 `api/openapi/` 为来源；服务端必须重新验证身份、RBAC、策略和资源访问，不能信任前端传来的角色或判定。
 - 面向用户的 CLI 和文档默认中文；协议字段、代码标识符及产品/框架专有名词保留原文。
 
@@ -161,6 +157,6 @@ Axivow/
 ## 文档与目录维护
 
 - Agent、Backend、Frontend 特有约定分别维护在对应目录的 `CLAUDE.md`，与本文件边界保持一致。
-- 技术和模块边界变化时更新 `docs/architecture/`；产品与安全要求维护在 `docs/product/`、`docs/design/`；前端方案、UX 和原型分别维护在对应目录。
+- 技术和模块边界变化时更新 `docs/architecture/`；产品说明与运维手册维护在 `docs/product/`、`docs/operations/`。
 - Endpoint Agent 源码放在 `agent/`；Control Plane 与 Worker 放在 `backend/`；共享协议放在 `api/`；控制台源码放在 `frontend/`；Docker 部署定义放在 `deployments/docker/`。
 - 多人/多 Agent 的文件所有权、接口先行与集成流程以 [`docs/architecture/development-workflow.md`](docs/architecture/development-workflow.md) 为准。

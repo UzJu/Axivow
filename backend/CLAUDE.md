@@ -1,6 +1,6 @@
 # Backend 开发约定
 
-本目录只实现 Axivow 自托管 Control Plane 和异步 Worker。产品目标与通用安全约定继承根目录 `CLAUDE.md`；组件技术栈、通信和容器部署见 `docs/architecture/backend-stack.md` 与 [`docs/architecture/deployment.md`](../docs/architecture/deployment.md)。
+本目录只实现 Axivow 自托管 Control Plane 和异步 Worker。产品目标与通用安全约定继承根目录 `CLAUDE.md`；当前约定以本文档和代码为准；容器部署见 [`docs/architecture/deployment.md`](../docs/architecture/deployment.md)。
 
 ## 配置与协作约束
 
