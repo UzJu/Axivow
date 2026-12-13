@@ -28,7 +28,7 @@ Axivow is a unified AI security platform designed to protect agents, skills, MCP
 
 AI Agent 正在接管开发与运维，但 Agent、Skill、MCP 与 Prompt 缺少统一的安全边界。Axivow 把这些组件的发现、评估、运行时防护与治理放进同一个 Control Plane，同时保留每个产品原生的接入方式。
 
-- **统一 Control Plane，Agent 无关** — 资产、会话、事件、策略、DLP 与审计使用通用领域模型；首批适配 Claude Code，同时支持 Codex、Cursor、Cline、Kilo Code、OpenClaw、Qoder、WorkBuddy、Hermes、DeepSeek Harness。
+- **统一 Control Plane** — 资产、会话、事件、策略、DLP 与审计使用通用领域模型；首批适配 Claude Code，同时支持 Codex、Cursor、Cline、Kilo Code、OpenClaw、Qoder、WorkBuddy、Hermes、DeepSeek Harness。
 - **端点与网关双层防护** — 端点 Agent 采集运行时事件并执行策略；AI Security Gateway 对经过它的模型请求/响应执行完整 DLP，控制台明确展示各自的可见范围。
 - **覆盖缺口如实呈现** — 不可见字段标记为未知/未检查；策略下发、网关确认与端点实际执行分别记录，只有端点实际执行结果才表述为阻断成功。
 - **可治理的评估链路** — Skill 静态与 AI 检测、沙箱运行证据（runc 或 Kata）绑定内容哈希，人工复核与审计贯通。

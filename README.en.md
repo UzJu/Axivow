@@ -28,7 +28,7 @@ Axivow is a unified AI security platform designed to protect agents, skills, MCP
 
 AI agents are taking over development and operations, but agents, skills, MCP, and prompts lack a unified security boundary. Axivow brings discovery, assessment, runtime protection, and governance for these components into one Control Plane while preserving each product's native integration model.
 
-- **Unified, agent-agnostic Control Plane** — Assets, sessions, events, policies, DLP, and audit share a common domain model. Claude Code is the first supported product; Codex, Cursor, Cline, Kilo Code, OpenClaw, Qoder, WorkBuddy, Hermes, and DeepSeek Harness are also supported.
+- **Unified Control Plane** — Assets, sessions, events, policies, DLP, and audit share a common domain model. Claude Code is the first supported product; Codex, Cursor, Cline, Kilo Code, OpenClaw, Qoder, WorkBuddy, Hermes, and DeepSeek Harness are also supported.
 - **Endpoint and gateway defense in depth** — The endpoint agent collects runtime events and enforces policy; the AI Security Gateway performs full DLP on model requests and responses that pass through it. The console clearly shows what each layer can and cannot see.
 - **Honest coverage gaps** — Fields that cannot be observed are marked unknown or unchecked. Policy delivery, gateway acknowledgement, and actual endpoint enforcement are recorded separately; only actual endpoint enforcement is reported as a successful block.
 - **Governable assessment pipeline** — Skill static and AI analysis and sandbox evidence (runc or Kata) are bound to content hashes, with human review and audit connected end to end.
