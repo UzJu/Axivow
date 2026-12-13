@@ -182,8 +182,14 @@ func decodeJSONCServers(raw json.RawMessage) (map[string]json.RawMessage, error)
 	return servers, nil
 }
 
+// openConfigFile opens a config only when its owner may be trusted.
+// Replaceable in tests: hosted Windows runners create temp files whose owner
+// SID cannot be pinned to the process account, so the SID check itself is
+// exercised on real devices, not in CI fixtures.
+var openConfigFile = openOwnedConfig
+
 func readOwnedConfig(home, path string) ([]byte, error) {
-	f, err := openOwnedConfig(home, path)
+	f, err := openConfigFile(home, path)
 	if err != nil {
 		return nil, err
 	}

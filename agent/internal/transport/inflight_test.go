@@ -92,7 +92,9 @@ func TestInflightWindowCapsUnackedBatchesAndKeepsHeartbeat(t *testing.T) {
 	conn := startServer(t, srv)
 	sp := spool.NewSpool(5000)
 	client := NewClient(slog.New(slog.NewTextHandler(io.Discard, nil)), conn, sp, "inst-1", "0.8.42", "linux", "amd64")
-	client.SetHeartbeatInterval(20 * time.Millisecond)
+	// 心跳周期同时决定停滞看门狗的阈值（2 个周期，最迟 3 个周期触发）。
+	// 本用例有未 ACK 批次，周期过短会让 CI 上正常的调度抖动被误判为流停滞。
+	client.SetHeartbeatInterval(250 * time.Millisecond)
 	for i := 0; i < maxEventBatchCount*2+100; i++ {
 		client.Enqueue(&agentv1.RuntimeEvent{EventId: fmt.Sprintf("e-%d", i), NativeEventName: "PreToolUse"})
 	}

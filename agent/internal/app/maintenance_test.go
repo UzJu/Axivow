@@ -289,11 +289,11 @@ func TestCleanupOnceReportsDaemonDirFailure(t *testing.T) {
 		logger: slog.New(slog.DiscardHandler),
 		config: config.Config{State: config.StateConfig{EventSpoolFile: spool}},
 	}
-	// sessions 是普通文件而非目录：ReadDir 失败，在各平台都能稳定触发
-	// 清理失败路径；Windows 的只读目录仍允许删除，不能靠 chmod 构造失败。
-	if err := os.WriteFile(filepath.Join(base, "sessions"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// 注入一次清理失败：各平台的目录删除错误语义不同（Windows 上只读目录
+	// 仍可删除），这里稳定地覆盖“失败必须上报缺口”的路径。
+	original := cleanupSessionRecords
+	cleanupSessionRecords = func(string, time.Time, time.Duration, int) (int, int) { return 0, 1 }
+	t.Cleanup(func() { cleanupSessionRecords = original })
 
 	st := a.cleanupOnce(context.Background())
 	if st.Failed == 0 || st.Removed != 0 {

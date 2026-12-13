@@ -12,12 +12,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// accountForHome resolves the Windows user session that owns home. Replaceable
-// in tests: the ownership check compares the opened file's owner SID with this
-// token, and a temp home cannot be mapped to the real interactive profile.
-var accountForHome = resolveAccountForHome
-
-func resolveAccountForHome(home string) (windows.Token, bool, error) {
+func accountForHome(home string) (windows.Token, bool, error) {
 	current := windows.GetCurrentProcessToken()
 	if activeProfile(current, home) {
 		return current, false, nil
