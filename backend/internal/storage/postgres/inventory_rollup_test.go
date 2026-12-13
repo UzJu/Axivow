@@ -127,8 +127,10 @@ func TestEndpointProductsRollupVersionRules(t *testing.T) {
 		t.Fatalf("products = %+v，期望 1 个", products)
 	}
 	got := products[0]
+	// 两个有效安装版本（1.9.0 / 1.10.0）并存时标量版本必须为空串，前端
+	// 回退到逐安装路径的版本列表；adapter_version 仍取最新。
 	want := inventory.EndpointProduct{
-		AgentProduct: "claude-code", ProductVersion: "1.10.0", AdapterVersion: "0.9.0",
+		AgentProduct: "claude-code", ProductVersion: "", AdapterVersion: "0.9.0",
 		AssetCount: 3, CoverageCount: 0,
 	}
 	if got.AgentProduct != want.AgentProduct || got.ProductVersion != want.ProductVersion ||

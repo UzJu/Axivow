@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"strings"
 	"time"
 )
@@ -38,6 +39,18 @@ const (
 
 var cliVersionPattern = regexp.MustCompile(`\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?`)
 
+// cliVersionCommand builds the version probe command. npm 在 Windows 上把 CLI
+// 安装为 .cmd/.bat shim，CreateProcess 不能直接执行，必须经过 cmd.exe。
+func cliVersionCommand(path string) *exec.Cmd {
+	if goruntime.GOOS == "windows" {
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".cmd", ".bat":
+			return exec.Command("cmd.exe", "/c", path, "--version")
+		}
+	}
+	return exec.Command(path, "--version")
+}
+
 // CliHooksDir 返回 Cline CLI 的全局 Hook 目录 ~/.cline/hooks。
 func CliHooksDir(home string) string {
 	return filepath.Join(Home(home), "hooks")
@@ -53,7 +66,7 @@ func DetectCliVersion() (string, string) {
 	if err != nil || path == "" {
 		return "", "Cline CLI 未安装或不在 PATH（未发现运行表面）"
 	}
-	cmd := exec.Command(path, "--version")
+	cmd := cliVersionCommand(path)
 	cmd.Env = append(cmd.Environ(), "CLINE_NO_UPDATE_CHECK=1")
 	var out bytes.Buffer
 	cmd.Stdout = &out

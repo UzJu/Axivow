@@ -71,7 +71,10 @@ jobs:
 
   agent-bench:
     name: bench
-    # 只用固定 runner 做门禁；GitHub hosted runner 数字不可比。
+    # 固定 runner 做门禁；GitHub hosted runner 数字不可比。
+    # 该 self-hosted runner 未接入时 PR 上会永久排队，因此与 soak/VM 一致，
+    # 只在 nightly 与手动触发时运行。
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, linux, x64, axivow-bench]
     timeout-minutes: 45
     steps:

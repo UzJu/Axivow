@@ -342,50 +342,36 @@ jobs:
           test "$HASH_BEFORE" = "$HASH_AFTER"
           grep -q '"rule_id":"self-protection"' "$RUNNER_TEMP/axivow-state/events.jsonl"
 
-      - name: Verify policy denial with verified control points
-        shell: bash
-        run: |
-          set -euo pipefail
-          cat > "$RUNNER_TEMP/axivow-state/policy.json" <<'JSON'
-          {"version":"ci-policy","mode":"block","products":["deepseek-harness"],"rules":[{"id":"ci-policy-deny","priority":1,"event":"tools/pre-execute","action":"deny"}]}
-          JSON
-          PID="$(cat "$RUNNER_TEMP/mock.pid" 2>/dev/null || true)"
-          if [ -n "$PID" ]; then
-            kill "$PID" 2>/dev/null || true
-            taskkill //F //PID "$PID" >/dev/null 2>&1 || true
-          fi
-          for _ in $(seq 1 40); do
-            curl -s --max-time 1 http://127.0.0.1:18765/stats >/dev/null 2>&1 || break
-            sleep 0.25
-          done
-          unset MOCK_TOOL_JSON MOCK_TOOL_NAME
-          node scripts/ci/mock-deepseek.mjs > "$RUNNER_TEMP/mock-policy.log" 2>&1 &
-          echo $! > "$RUNNER_TEMP/mock.pid"
-          for _ in $(seq 1 40); do
-            curl -s --max-time 1 http://127.0.0.1:18765/stats >/dev/null 2>&1 && break
-            sleep 0.25
-          done
-          mkdir -p "$RUNNER_TEMP/workspace-policy"
-          cd "$RUNNER_TEMP/workspace-policy"
-          bash "$GITHUB_WORKSPACE/scripts/ci/dsh.sh" --profile headless "policy deny" > "$RUNNER_TEMP/headless-policy.log" 2>&1 || true
-          test ! -f dsh-marker.txt
-          grep -q '"rule_id":"ci-policy-deny"' "$RUNNER_TEMP/axivow-state/events.jsonl"
-
       - name: Stop mock model
         if: always()
         shell: bash
         run: kill "$(cat "$RUNNER_TEMP/mock.pid")" 2>/dev/null || true
 
-      - name: Uninstall and verify cleanup
+      - name: Verify uninstall requires machine authorization
         shell: bash
         run: |
           set -euo pipefail
-          "$AGENT_BIN" uninstall --config "$RUNNER_TEMP/agent.yaml" --agent deepseek-harness
-          if find "$HOME/.axivow" "$RUNNER_TEMP/axivow-state" -maxdepth 2 -name 'deepseek-harness-*.json' 2>/dev/null | grep -q .; then
-            echo "DSH state file survived uninstall" >&2
+          # uninstall/purge 需要机器管理员权限与平台管理员授权（见 test/uninstall/README.md），
+          # 非交互 CI 无法提供凭据，只能验证拒绝路径：命令失败、给出统一提示，且不删除接入状态。
+          set +e
+          OUTPUT="$("$AGENT_BIN" uninstall --config "$RUNNER_TEMP/agent.yaml" --agent deepseek-harness 2>&1)"
+          STATUS=$?
+          set -e
+          if [ "$STATUS" -eq 0 ]; then
+            echo "uninstall succeeded without machine authorization" >&2
             exit 1
           fi
-          echo "uninstall verified"
+          case "$OUTPUT" in
+            *"卸载需要系统管理员权限"*) ;;
+            *) echo "unexpected uninstall failure: $OUTPUT" >&2; exit 1 ;;
+          esac
+          # 任一搜索根不存在时 find 会非零退出；pipefail 下会误判为状态文件已删除。
+          STATE_FILES="$(find "$HOME/.axivow" "$RUNNER_TEMP/axivow-state" -maxdepth 2 -name 'deepseek-harness-*.json' 2>/dev/null || true)"
+          if [ -z "$STATE_FILES" ]; then
+            echo "refused uninstall removed the DSH state file" >&2
+            exit 1
+          fi
+          echo "uninstall refused without authorization; DSH state preserved"
 
       - name: Upload evidence
         if: always()

@@ -214,6 +214,11 @@ func TestInstallVersionGate(t *testing.T) {
 }
 
 func TestInstallUnknownVersionRequiresEvidence(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Windows 的默认配置目录来自 %AppData%，测试必须隔离，避免
+		// runner 上真实存在的 Kilo 目录被当作“已有安装证据”。
+		t.Setenv("AppData", filepath.Join(t.TempDir(), "AppData"))
+	}
 	// 未知版本且无 plugin_dir、无 Kilo 配置目录：拒绝。
 	opts := testInstallOptions(t)
 	opts.ProductVersion = ""
@@ -222,11 +227,11 @@ func TestInstallUnknownVersionRequiresEvidence(t *testing.T) {
 		t.Fatalf("Install 错误 = %v，期望 ErrUnsupportedVersion", err)
 	}
 
-	// 已存在的 ~/.config/kilo：允许安装并报告 unknown runtime。
+	// 已存在的 Kilo 配置目录：允许安装并报告 unknown runtime。
 	opts = testInstallOptions(t)
 	opts.ProductVersion = ""
 	opts.PluginDir = ""
-	if err := os.MkdirAll(filepath.Join(opts.Home, ".config", "kilo"), 0o700); err != nil {
+	if err := os.MkdirAll(GlobalConfigDir(opts.Home), 0o700); err != nil {
 		t.Fatalf("创建 Kilo 配置目录: %v", err)
 	}
 	if err := Install(opts); err != nil {

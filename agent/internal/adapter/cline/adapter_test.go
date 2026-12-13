@@ -3,6 +3,7 @@ package cline
 import (
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -48,6 +49,12 @@ func TestInstanceIDIsStableAndProductScoped(t *testing.T) {
 
 func TestHooksDirFollowsDocuments(t *testing.T) {
 	home := t.TempDir()
+	// Windows 的 Documents 解析要求本机 Documents 或 OneDrive\Documents 已存在。
+	if goruntime.GOOS == "windows" {
+		if err := os.MkdirAll(filepath.Join(home, "Documents"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	documents, err := Documents(home)
 	if err != nil {
 		t.Fatalf("Documents: %v", err)

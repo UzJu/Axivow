@@ -763,6 +763,10 @@ func TestEndpointProductsRetainsMultipleInstallLocations(t *testing.T) {
 				"canonical_install_path": fixture.location, "surface": "cli", "identity_source": "claude-signed-pe", "version_source": "claude-npm-manifest", "product_version": fixture.version, "install_observed_at": at.Format(time.RFC3339Nano),
 			}}, at)
 	}
+	// 写入路径只标记脏桶，读取汇总前先投影一次。
+	if _, err := store.ProjectInventoryRollups(ctx, 100); err != nil {
+		t.Fatalf("ProjectInventoryRollups: %v", err)
+	}
 	products, err := store.EndpointProducts(ctx, org, ep)
 	if err != nil || len(products) != 1 || products[0].ProductVersion != "" {
 		t.Fatalf("products=%+v err=%v", products, err)
@@ -800,6 +804,10 @@ func TestEndpointProductsAntigravityDualInstallations(t *testing.T) {
 		if err := store.UpsertAssetObservation(ctx, org, asset, inventory.AssetVersion{}, obs); !errors.Is(err, inventorywire.ErrInvalidText) {
 			t.Fatalf("invalid source key: %v", err)
 		}
+	}
+	// 写入路径只标记脏桶，读取汇总前先投影一次。
+	if _, err := store.ProjectInventoryRollups(ctx, 100); err != nil {
+		t.Fatalf("ProjectInventoryRollups: %v", err)
 	}
 	products, err := store.EndpointProducts(ctx, org, endpoint)
 	if err != nil || len(products) != 1 || products[0].ProductVersion != "" ||

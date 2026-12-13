@@ -27,7 +27,10 @@ const (
 // InstallConfig carries the primitive install inputs. It mirrors
 // integration.InstallOptions without importing the integration package.
 type InstallConfig struct {
-	HarnessHome      string
+	HarnessHome string
+	// UserHome 是 OS 账户 home，只用于 CLI 探测（PATH/%APPDATA%/npm prefix）。
+	// 它不能由 HarnessHome 代替：DSH_HOME 可以指向任意数据目录。
+	UserHome         string
 	Profile          string
 	BinaryPath       string
 	AgentBinary      string
@@ -41,6 +44,16 @@ type InstallConfig struct {
 	FailClosed bool
 	// MaxObserveInflight bounds fallback CLI subprocesses for observations.
 	MaxObserveInflight int
+}
+
+// userHomeFor resolves the OS account home used for CLI discovery (PATH,
+// %APPDATA%, npm prefix). It deliberately ignores HarnessHome.
+func (cfg InstallConfig) userHomeFor() string {
+	if home := strings.TrimSpace(cfg.UserHome); home != "" {
+		return home
+	}
+	home, _ := os.UserHomeDir()
+	return home
 }
 
 // integrationState is the Axivow-owned marker for one Harness profile. It
@@ -89,8 +102,8 @@ type bridgeFile struct {
 var runDSH = defaultRunDSH
 
 func defaultRunDSH(ctx context.Context, exe, harnessHome string, args ...string) ([]byte, error) {
-	if goruntime.GOOS == "windows" && execpaths.Privileged() {
-		return nil, errors.New("DeepSeek Harness plugin management requires the user's unprivileged session")
+	if goruntime.GOOS == "windows" && execpaths.ServiceAccount() {
+		return nil, errors.New("DeepSeek Harness plugin management requires a user session; service accounts have no per-user Harness profile")
 	}
 	cctx, cancel := context.WithTimeout(ctx, installTimeout)
 	defer cancel()
@@ -137,7 +150,7 @@ func Install(ctx context.Context, cfg InstallConfig) error {
 		return fmt.Errorf("Harness profile %q 未初始化（%s）；先运行 dsh --profile %s。已初始化的 profile：%s",
 			profile, profileDir, profile, strings.Join(availableProfiles(harnessHome), "、"))
 	}
-	exe, reason := resolveBinary(harnessHome, cfg.BinaryPath)
+	exe, reason := resolveBinary(cfg.userHomeFor(), cfg.BinaryPath)
 	if exe == "" {
 		return fmt.Errorf("%w: 未找到 dsh CLI：%s", adapter.ErrProductNotInstalled, reason)
 	}
@@ -269,7 +282,7 @@ func Uninstall(ctx context.Context, cfg InstallConfig) error {
 		// break the profile, so keep it for a later retry.
 		configErr = fmt.Errorf("无法确认 Harness profile 是否仍引用 %s（package.json 不可读或无效）；保留 bundle 目录", AxivowBundleName)
 	case selected:
-		exe, reason := resolveBinary(harnessHome, binaryPath)
+		exe, reason := resolveBinary(cfg.userHomeFor(), binaryPath)
 		if exe == "" {
 			configErr = fmt.Errorf("%w: dsh CLI 未安装（%s）；profile 仍选择 %s，保留 bundle 目录", adapter.ErrProductNotInstalled, reason, AxivowBundleName)
 		} else if _, err := runDSH(ctx, exe, harnessHome, "plugin", "--profile", profile, "remove", AxivowBundleName); err != nil {

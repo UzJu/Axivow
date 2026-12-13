@@ -17,6 +17,11 @@ func TestFindDSHBinaryWindowsNpmGlobal(t *testing.T) {
 	if _, err := exec.LookPath("dsh"); err == nil {
 		t.Skip("本机 PATH 已有 dsh，无法隔离候选路径")
 	}
+	// findDSHBinary 的 home 是 OS 用户 home，%APPDATA% 也只对当前账户生效。
+	// 把 USERPROFILE 指向临时 home，才能在不读写真实 profile 的前提下进入
+	// sameHome 分支。
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
 	appData := t.TempDir()
 	t.Setenv("APPDATA", appData)
 	npmDir := filepath.Join(appData, "npm")
@@ -27,9 +32,22 @@ func TestFindDSHBinaryWindowsNpmGlobal(t *testing.T) {
 	if err := os.WriteFile(shim, []byte("@echo off\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got, reason := findDSHBinary(t.TempDir(), "")
-	if got != shim || reason != "" {
-		t.Fatalf("findDSHBinary = %q reason=%q, want %q", got, reason, shim)
+	got, reason := findDSHBinary(home, "")
+	if reason != "" {
+		t.Fatalf("findDSHBinary reason = %q", reason)
+	}
+	// GitHub Windows runner 的临时目录经过 8.3 短名（RUNNER~1）；返回路径可能
+	// 是规范化后的长名，按文件身份而不是字符串比较。
+	gotInfo, err := os.Stat(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantInfo, err := os.Stat(shim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(gotInfo, wantInfo) {
+		t.Fatalf("findDSHBinary = %q, want %q", got, shim)
 	}
 }
 

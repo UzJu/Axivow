@@ -260,11 +260,8 @@ func InstallHooks(home, stateDir, exePath, configPath string, events []string, s
 	if err != nil {
 		return err
 	}
-	dirs, err := resolveInstallDirs(home, scope, workspaces)
-	if err != nil {
-		return err
-	}
-	if len(options.TargetDirs) > 0 {
+	dirs := options.TargetDirs
+	if len(dirs) > 0 {
 		dirs = nil
 		for _, dir := range options.TargetDirs {
 			if dir == "" || !filepath.IsAbs(dir) {
@@ -273,6 +270,14 @@ func InstallHooks(home, stateDir, exePath, configPath string, events []string, s
 			dirs = append(dirs, dir)
 		}
 		dirs = dedupeStrings(dirs)
+	} else {
+		// 显式 TargetDirs 优先：平台无法解析默认目录（例如 Windows 上
+		// Documents 尚未创建）时，不应阻断调用方指定的安装目录。
+		resolved, err := resolveInstallDirs(home, scope, workspaces)
+		if err != nil {
+			return err
+		}
+		dirs = resolved
 	}
 
 	// 先读 hooksEnabled：损坏时明确失败，绝不覆盖。
