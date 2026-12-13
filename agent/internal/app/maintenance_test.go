@@ -289,18 +289,11 @@ func TestCleanupOnceReportsDaemonDirFailure(t *testing.T) {
 		logger: slog.New(slog.DiscardHandler),
 		config: config.Config{State: config.StateConfig{EventSpoolFile: spool}},
 	}
-	now := time.Now().UTC()
-	sessions := filepath.Join(base, "sessions")
-	writeSessionRecordForTest(t, sessions, "expired", now.Add(-48*time.Hour))
-	// 只读 sessions 目录使 os.Remove 失败（只给读+执行权限，仍可枚举和读取）。
-	if err := os.Chmod(sessions, 0o500); err != nil {
+	// sessions 是普通文件而非目录：ReadDir 失败，在各平台都能稳定触发
+	// 清理失败路径；Windows 的只读目录仍允许删除，不能靠 chmod 构造失败。
+	if err := os.WriteFile(filepath.Join(base, "sessions"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		if err := os.Chmod(sessions, 0o700); err != nil {
-			t.Errorf("恢复目录权限失败: %v", err)
-		}
-	}()
 
 	st := a.cleanupOnce(context.Background())
 	if st.Failed == 0 || st.Removed != 0 {

@@ -91,10 +91,11 @@ func TestRunSessionRecordsCleanupRemovesExpiredKeepsFresh(t *testing.T) {
 
 func TestRunSessionRecordsCleanupLogsFailuresWithoutPaths(t *testing.T) {
 	base := t.TempDir()
-	// sessions 是普通文件而非目录：ReadDir 失败，CleanupSessionRecords 计为一次失败。
-	if err := os.WriteFile(filepath.Join(base, "sessions"), []byte("x"), 0o600); err != nil {
-		t.Fatalf("构造失败场景: %v", err)
-	}
+	// 直接注入一次清理失败：Windows 上普通文件也能被 ReadDir 报错，
+	// 但不同 Windows 版本/文件系统的错误码映射不一致，注入更稳定。
+	orig := cleanupSessionRecords
+	cleanupSessionRecords = func(string, time.Time, time.Duration, int) (int, int) { return 0, 1 }
+	t.Cleanup(func() { cleanupSessionRecords = orig })
 
 	var mu sync.Mutex
 	var logs []string
