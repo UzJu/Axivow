@@ -84,6 +84,12 @@ func EncryptInstallKey(secret []byte, plaintext string) (string, error) {
 	return base64.StdEncoding.EncodeToString(sealed), nil
 }
 
+// ErrInstallKeyUndecryptable reports a ciphertext that cannot be opened with the
+// current envelope secret, typically because the secret was replaced or the
+// ciphertext was corrupted. Scope owners must re-issue the key; callers should
+// not surface it as an internal error.
+var ErrInstallKeyUndecryptable = errors.New("安装密钥解密失败")
+
 // DecryptInstallKey opens a value produced by EncryptInstallKey.
 func DecryptInstallKey(secret []byte, encoded string) (string, error) {
 	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
@@ -100,7 +106,7 @@ func DecryptInstallKey(secret []byte, encoded string) (string, error) {
 	nonce, ciphertext := data[:gcm.NonceSize()], data[gcm.NonceSize():]
 	plain, err := gcm.Open(nil, nonce, ciphertext, nil)
 	if err != nil {
-		return "", errors.New("安装密钥解密失败")
+		return "", ErrInstallKeyUndecryptable
 	}
 	return string(plain), nil
 }

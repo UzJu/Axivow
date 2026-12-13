@@ -102,6 +102,29 @@ func (s *server) ensureInstallKey(ctx context.Context, orgID, createdBy string, 
 	return key, plain, err
 }
 
+// issueInstallKey generates a new key for the scope, replaces the active one and
+// records the rotation audit. Used by the explicit rotate endpoint and by the
+// read path when the stored ciphertext can no longer be opened.
+func (s *server) issueInstallKey(r *http.Request, orgID, userID string, departmentID *string) (inventory.InstallKey, string, error) {
+	full, prefix, hash, err := identity.GenerateInstallKey()
+	if err != nil {
+		return inventory.InstallKey{}, "", err
+	}
+	ciphertext, err := identity.EncryptInstallKey(s.installKeySecret, full)
+	if err != nil {
+		return inventory.InstallKey{}, "", err
+	}
+	key, err := s.installKeys.RotateInstallKey(r.Context(), orgID, departmentID, "默认安装密钥", prefix, hash, ciphertext, userID)
+	if err != nil {
+		return inventory.InstallKey{}, "", err
+	}
+	s.recordAudit(r, "agent.install_key.rotate", "install_key", key.ID, "success", map[string]any{
+		"prefix":        prefix,
+		"department_id": departmentID,
+	})
+	return key, full, nil
+}
+
 // handleGetInstallSettings returns the reusable install key and metadata for
 // the organization or for the requested department. Any caller allowed to
 // enroll endpoints may read it; the key is the credential embedded in the
@@ -123,6 +146,12 @@ func (s *server) handleGetInstallSettings(w http.ResponseWriter, r *http.Request
 		return
 	}
 	key, plain, err := s.ensureInstallKey(r.Context(), p.User.OrganizationID, p.User.ID, departmentID)
+	if errors.Is(err, identity.ErrInstallKeyUndecryptable) {
+		// 封装密钥变更或密文损坏后原密钥不可恢复：直接为该范围重新签发，
+		// 否则控制台永远无法再为这个部门生成安装命令。
+		s.logger.Warn("安装密钥密文无法解密，重新签发", "department_id", departmentID)
+		key, plain, err = s.issueInstallKey(r, p.User.OrganizationID, p.User.ID, departmentID)
+	}
 	if err != nil {
 		s.logger.Error("读取安装密钥失败", "error", err)
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "读取安装密钥失败")
@@ -180,26 +209,12 @@ func (s *server) handleRotateInstallKey(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	full, prefix, hash, err := identity.GenerateInstallKey()
-	if err != nil {
-		writeError(w, r, http.StatusInternalServerError, "internal_error", "生成安装密钥失败")
-		return
-	}
-	ciphertext, err := identity.EncryptInstallKey(s.installKeySecret, full)
-	if err != nil {
-		writeError(w, r, http.StatusInternalServerError, "internal_error", "加密安装密钥失败")
-		return
-	}
-	key, err := s.installKeys.RotateInstallKey(r.Context(), p.User.OrganizationID, departmentID, "默认安装密钥", prefix, hash, ciphertext, p.User.ID)
+	key, full, err := s.issueInstallKey(r, p.User.OrganizationID, p.User.ID, departmentID)
 	if err != nil {
 		s.logger.Error("轮换安装密钥失败", "error", err)
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "轮换安装密钥失败")
 		return
 	}
-	s.recordAudit(r, "agent.install_key.rotate", "install_key", key.ID, "success", map[string]any{
-		"prefix":        prefix,
-		"department_id": departmentID,
-	})
 	writeJSON(w, http.StatusOK, installSettingsFromKey(key, full, departmentName))
 }
 
