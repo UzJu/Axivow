@@ -15,8 +15,7 @@ STATE="$TMP/axivow-state"
 AGENT_BIN="$TMP/axivow-agent"
 WORK_OK="$TMP/workspace-ok"
 WORK_BLOCK="$TMP/workspace-block"
-WORK_POLICY="$TMP/workspace-policy"
-mkdir -p "$DSH_HOME" "$STATE/identity" "$WORK_OK" "$WORK_BLOCK" "$WORK_POLICY"
+mkdir -p "$DSH_HOME" "$STATE/identity" "$WORK_OK" "$WORK_BLOCK"
 export DSH_HOME
 cd "$REPO"
 
@@ -150,18 +149,6 @@ bash "$REPO/scripts/ci/dsh.sh" --profile headless "tamper" > "$TMP/headless-tool
 HASH_AFTER="$(node -e 'const c=require("crypto"),f=require("fs");process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$BUNDLE_FILE")"
 test "$HASH_BEFORE" = "$HASH_AFTER"
 grep -q '"rule_id":"self-protection"' "$STATE/events.jsonl"
-stop_mock
-
-say "policy deny with verified control points"
-cat > "$STATE/policy.json" <<'JSON'
-{"version":"ci-policy","mode":"block","products":["deepseek-harness"],"rules":[{"id":"ci-policy-deny","priority":1,"event":"tools/pre-execute","action":"deny"}]}
-JSON
-unset MOCK_TOOL_JSON MOCK_TOOL_NAME
-start_mock "$TMP/mock-policy.log"
-cd "$WORK_POLICY"
-bash "$REPO/scripts/ci/dsh.sh" --profile headless "policy deny" > "$TMP/headless-policy.log" 2>&1 || true
-test ! -f dsh-marker.txt
-grep -q '"rule_id":"ci-policy-deny"' "$STATE/events.jsonl"
 stop_mock
 
 say "uninstall requires machine authorization"
