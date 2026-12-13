@@ -120,7 +120,8 @@ func TestDiscoverMalformedSettingsIncomplete(t *testing.T) {
 }
 
 // TestDiscoverInstallUsesResolvedPath 验证版本探测使用先解析到的 CLI 路径：
-// PATH 找不到时从注入的解析结果取得路径，并真实执行该二进制。
+// PATH 找不到时从注入的解析结果取得路径，注入的执行探测器收到同一路径。
+// 默认不执行 CLI（缺包清单元数据时保留未知），执行探测只在显式注入时发生。
 func TestDiscoverInstallUsesResolvedPath(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows 不支持 /bin/sh 测试脚本")
@@ -143,6 +144,12 @@ func TestDiscoverInstallUsesResolvedPath(t *testing.T) {
 		},
 		packageVersion: func(string) (string, string) {
 			return "", "测试未提供 package.json"
+		},
+		detectVersion: func(probed string) (string, string) {
+			if probed != path {
+				t.Fatalf("执行探测路径 = %q，期望解析后的 %q", probed, path)
+			}
+			return "1.2.9", ""
 		},
 	})
 	if !snapshot.Complete {
