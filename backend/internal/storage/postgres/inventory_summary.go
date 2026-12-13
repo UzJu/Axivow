@@ -17,7 +17,7 @@ SELECT o.endpoint_id, a.id, a.asset_type, a.name,
        COALESCE(NULLIF(o.agent_product, ''), a.agent_product),
        o.source_scope, o.source_key, o.source_path,
        o.permission_state, o.state, o.metadata,
-       COALESCE(v.version, ''), COALESCE(v.content_hash, ''),
+       COALESCE(v.version, ''), COALESCE(v.content_hash, ''), o.last_seen_at,
        (o.permission_state = 'observed' OR o.permission_state = '') AS positive
 FROM endpoint_asset_observations o
 JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
@@ -59,7 +59,7 @@ func (s *Store) EndpointInventorySummaries(ctx context.Context, orgID string, en
 		var positive bool
 		if err := rows.Scan(&endpointID, &asset.AssetID, &asset.AssetType, &asset.Name, &asset.AgentProduct,
 			&asset.SourceScope, &asset.SourceKey, &asset.SourcePath, &asset.PermissionState, &asset.State,
-			&metadata, &asset.Version, &asset.ContentHash, &positive); err != nil {
+			&metadata, &asset.Version, &asset.ContentHash, &asset.ObservedAt, &positive); err != nil {
 			rows.Close()
 			return nil, err
 		}

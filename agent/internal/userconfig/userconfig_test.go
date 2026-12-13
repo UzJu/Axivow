@@ -14,6 +14,26 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/userconfig"
 )
 
+// testHome 返回可用于 Ensure 的临时用户 home。Windows 上 hosted runner 创建
+// 的临时目录可能归 Administrators 组所有，生产代码会回退到目录名解析账户；
+// 用当前账户名作为最后一级目录，模拟真实 profile 目录。
+func testHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	if runtime.GOOS != "windows" {
+		return home
+	}
+	name := os.Getenv("USERNAME")
+	if name == "" {
+		return home
+	}
+	home = filepath.Join(home, name)
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatalf("创建测试 home: %v", err)
+	}
+	return home
+}
+
 func machineConfig(home string) config.Config {
 	return config.Config{
 		Backend: config.BackendConfig{
@@ -31,7 +51,7 @@ func machineConfig(home string) config.Config {
 }
 
 func TestEnsureCreatesMinimalUserConfig(t *testing.T) {
-	home := t.TempDir()
+	home := testHome(t)
 	path, created, err := userconfig.Ensure(machineConfig(home), home)
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)
@@ -85,7 +105,7 @@ func TestEnsureCreatesMinimalUserConfig(t *testing.T) {
 }
 
 func TestEnsureIsIdempotent(t *testing.T) {
-	home := t.TempDir()
+	home := testHome(t)
 	cfg := machineConfig(home)
 	if _, _, err := userconfig.Ensure(cfg, home); err != nil {
 		t.Fatalf("首次 Ensure: %v", err)
@@ -104,7 +124,7 @@ func TestEnsureIsIdempotent(t *testing.T) {
 }
 
 func TestEnsurePreservesUserSectionsAndUpdatesAddresses(t *testing.T) {
-	home := t.TempDir()
+	home := testHome(t)
 	path := filepath.Join(home, ".axivow", userconfig.FileName)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -164,7 +184,7 @@ func TestEnsurePreservesUserSectionsAndUpdatesAddresses(t *testing.T) {
 }
 
 func TestEnsureInsertsMissingSessionRecordLimits(t *testing.T) {
-	home := t.TempDir()
+	home := testHome(t)
 	path := filepath.Join(home, ".axivow", userconfig.FileName)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -219,7 +239,7 @@ func TestEnsureInsertsMissingSessionRecordLimits(t *testing.T) {
 }
 
 func TestEnsureUpdatesAndKeepsSessionRecordLimits(t *testing.T) {
-	home := t.TempDir()
+	home := testHome(t)
 	path := filepath.Join(home, ".axivow", userconfig.FileName)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -257,7 +277,7 @@ func TestEnsureUpdatesAndKeepsSessionRecordLimits(t *testing.T) {
 }
 
 func TestEnsureAppendsStateSection(t *testing.T) {
-	home := t.TempDir()
+	home := testHome(t)
 	path := filepath.Join(home, ".axivow", userconfig.FileName)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -298,7 +318,7 @@ func TestEnsureAppendsStateSection(t *testing.T) {
 }
 
 func TestEnsureLeavesAmbiguousStateSectionUntouched(t *testing.T) {
-	home := t.TempDir()
+	home := testHome(t)
 	path := filepath.Join(home, ".axivow", userconfig.FileName)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -331,7 +351,7 @@ func TestEnsureLeavesAmbiguousStateSectionUntouched(t *testing.T) {
 }
 
 func TestEnsureSessionRecordUpdateIsIdempotent(t *testing.T) {
-	home := t.TempDir()
+	home := testHome(t)
 	path := filepath.Join(home, ".axivow", userconfig.FileName)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -372,7 +392,7 @@ func TestEnsureSessionRecordUpdateIsIdempotent(t *testing.T) {
 }
 
 func TestEnsureFallsBackToDefaultSessionRecordLimits(t *testing.T) {
-	home := t.TempDir()
+	home := testHome(t)
 	cfg := machineConfig(home)
 	cfg.State.SessionRecordTTLHours = 0
 	cfg.State.SessionRecordMaxPerUser = 0
@@ -399,7 +419,7 @@ func TestEnsureFallsBackToDefaultSessionRecordLimits(t *testing.T) {
 }
 
 func TestEnsureRejectsEmptyPolicyCache(t *testing.T) {
-	home := t.TempDir()
+	home := testHome(t)
 	cfg := machineConfig(home)
 	cfg.State.PolicyCacheFile = ""
 	if _, _, err := userconfig.Ensure(cfg, home); err == nil {

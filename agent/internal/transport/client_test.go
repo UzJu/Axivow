@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/UzJu/Axivow/agent/internal/spool"
@@ -104,7 +106,7 @@ func TestClientReportsEventsAndAcks(t *testing.T) {
 			ObservedAtUnixNano: time.Now().UnixNano(),
 		})
 	}
-	if err := client.Run(ctx); err != nil && err != context.DeadlineExceeded {
+	if err := client.Run(ctx); err != nil && !isDeadlineExit(err) {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -133,6 +135,15 @@ func TestClientReportsEventsAndAcks(t *testing.T) {
 	if sp.Depth() != 0 {
 		t.Fatalf("spool 未按 ACK 清理，Depth=%d", sp.Depth())
 	}
+}
+
+// isDeadlineExit 判定 Run 因父 context 到期而退出。client.Run 在超时瞬间
+// 可能与 gRPC 自身的 DeadlineExceeded 状态竞争，两者都属预期退出。
+func isDeadlineExit(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	return status.Code(err) == codes.DeadlineExceeded
 }
 
 func TestNewBearerCredentialsRejectsEmptyToken(t *testing.T) {

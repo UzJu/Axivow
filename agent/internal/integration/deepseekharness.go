@@ -145,6 +145,7 @@ func (h *DeepSeekHarness) Install(opts InstallOptions) error {
 	profile = firstNonEmpty(opts.ProductProfile, profile)
 	return deepseekharness.Install(context.Background(), deepseekharness.InstallConfig{
 		HarnessHome:        harnessHome,
+		UserHome:           opts.Home,
 		Profile:            profile,
 		BinaryPath:         firstNonEmpty(opts.ProductBinaryPath, settings.BinaryPath),
 		AgentBinary:        opts.ExePath,
@@ -163,6 +164,7 @@ func (h *DeepSeekHarness) Uninstall(opts UninstallOptions) error {
 	// the authority for the home, profile and bundle directory.
 	return deepseekharness.Uninstall(context.Background(), deepseekharness.InstallConfig{
 		HarnessHome:      h.adapter.HarnessHome(opts.Home),
+		UserHome:         opts.Home,
 		Profile:          opts.ProductProfile,
 		BinaryPath:       firstNonEmpty(opts.ProductBinaryPath, settings.BinaryPath),
 		AxivowConfigPath: opts.AxivowConfigPath,

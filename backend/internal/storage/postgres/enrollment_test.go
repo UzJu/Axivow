@@ -146,7 +146,12 @@ func TestEnrollmentDepartmentFromToken(t *testing.T) {
 	ctx := context.Background()
 	orgID := "00000000-0000-4000-8000-000000000001"
 	bootstrapOrg(ctx, t, store, orgID, "org-a", "admin")
-	deptID := "00000000-0000-4000-8000-0000000000bb"
+	// endpoints.group_id 有指向部门的外键，注册码里的部门必须先存在。
+	dept, err := store.CreateDepartment(ctx, orgID, inventory.DepartmentCreate{Name: "研发部"})
+	if err != nil {
+		t.Fatalf("CreateDepartment: %v", err)
+	}
+	deptID := dept.ID
 
 	if _, err := store.CreateEnrollmentToken(ctx, orgID, "hash-dept", "darwin", &deptID, time.Now().Add(time.Minute), "00000000-0000-4000-8000-000000000002"); err != nil {
 		t.Fatalf("CreateEnrollmentToken: %v", err)
@@ -172,7 +177,11 @@ func TestEnrollmentDepartmentFromToken(t *testing.T) {
 	}
 
 	// 重装使用另一个部门令牌：覆盖归属。
-	otherDept := "00000000-0000-4000-8000-0000000000cc"
+	other, err := store.CreateDepartment(ctx, orgID, inventory.DepartmentCreate{Name: "平台组"})
+	if err != nil {
+		t.Fatalf("CreateDepartment(other): %v", err)
+	}
+	otherDept := other.ID
 	if _, err := store.CreateEnrollmentToken(ctx, orgID, "hash-dept-2", "darwin", &otherDept, time.Now().Add(time.Minute), "00000000-0000-4000-8000-000000000002"); err != nil {
 		t.Fatalf("CreateEnrollmentToken(dept2): %v", err)
 	}

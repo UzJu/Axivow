@@ -116,9 +116,14 @@ func (a *App) sessionCleanupDirs() []string {
 	return []string{filepath.Dir(spool)}
 }
 
+// cleanupSessionRecords prunes one base directory's sessions/ records.
+// Replaceable in tests: Windows temp files cannot be made undeletable the way
+// Unix permissions can, so the failure-reporting path needs a deterministic seam.
+var cleanupSessionRecords = agentruntime.CleanupSessionRecords
+
 // cleanupSessionDir prunes one base directory's sessions/ records.
 func (a *App) cleanupSessionDir(dir string, now time.Time, ttl time.Duration, maxPerUser int) cleanupStats {
-	removed, failed := agentruntime.CleanupSessionRecords(dir, now, ttl, maxPerUser)
+	removed, failed := cleanupSessionRecords(dir, now, ttl, maxPerUser)
 	return cleanupStats{Removed: removed, Failed: failed}
 }
 

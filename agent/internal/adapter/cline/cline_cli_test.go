@@ -3,6 +3,7 @@ package cline
 import (
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -12,8 +13,14 @@ import (
 // TestDetectCliVersion 断言从 PATH 中的 cline 可执行文件解析出版本。
 func TestDetectCliVersion(t *testing.T) {
 	dir := t.TempDir()
+	body := []byte("#!/bin/sh\necho 3.0.76\n")
 	script := filepath.Join(dir, "cline")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 3.0.76\n"), 0o755); err != nil {
+	if goruntime.GOOS == "windows" {
+		// npm 全局安装的 CLI 在 Windows 上是 .cmd shim。
+		body = []byte("@echo off\r\necho 3.0.76\r\n")
+		script = filepath.Join(dir, "cline.cmd")
+	}
+	if err := os.WriteFile(script, body, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -104,16 +111,17 @@ func TestInstallHooksTargetDirs(t *testing.T) {
 	if len(manifest.Entries) != len(ManagedHookEvents())*2 {
 		t.Fatalf("manifest 条目数 = %d，期望 %d", len(manifest.Entries), len(ManagedHookEvents())*2)
 	}
+	hookFile := hookFileName("PreToolUse", goruntime.GOOS)
 	for _, dir := range []string{dirA, dirB} {
-		if _, err := os.Stat(filepath.Join(dir, "PreToolUse")); err != nil {
-			t.Fatalf("%s 缺少 PreToolUse 脚本: %v", dir, err)
+		if _, err := os.Stat(filepath.Join(dir, hookFile)); err != nil {
+			t.Fatalf("%s 缺少 %s 脚本: %v", dir, hookFile, err)
 		}
 	}
 	if err := UninstallHooks(home, stateDir); err != nil {
 		t.Fatal(err)
 	}
 	for _, dir := range []string{dirA, dirB} {
-		if _, err := os.Stat(filepath.Join(dir, "PreToolUse")); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(dir, hookFile)); !os.IsNotExist(err) {
 			t.Fatalf("%s 卸载后仍保留脚本: %v", dir, err)
 		}
 	}

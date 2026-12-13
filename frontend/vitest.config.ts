@@ -69,7 +69,10 @@ export default defineConfig({
     },
     browser: {
       enabled: true,
-      provider: playwright(),
+      // formatTime 按浏览器本地时区渲染（shared/format.ts）。CI runner 为 UTC，
+      // 本地开发为 UTC+8，会把同一个 UTC fixture 渲染成不同时间。固定测试
+      // 上下文时区，让时间断言与运行机器无关。
+      provider: playwright({ contextOptions: { timezoneId: 'Asia/Shanghai' } }),
       headless: true,
       instances: [{ browser: 'chromium' }],
     },

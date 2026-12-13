@@ -18,6 +18,7 @@ import (
 )
 
 func TestMCPInventoryListsEveryPageAndPublishesOnlyFingerprints(t *testing.T) {
+	allowTestConfigOpen(t)
 	methods := make(chan string, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
@@ -216,6 +217,7 @@ func writeReply(w interface{ Write([]byte) (int, error) }, id int, result string
 // （~/.claude.json projects[<路径>].mcpServers）的 server 能按 project_root
 // 回查定义并完成 tools/list。发现层命中但探测层不会回查时，工具清单始终为空。
 func TestMCPInventoryListsLocalScopeServers(t *testing.T) {
+	allowTestConfigOpen(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
 			w.WriteHeader(http.StatusNoContent)

@@ -289,18 +289,11 @@ func TestCleanupOnceReportsDaemonDirFailure(t *testing.T) {
 		logger: slog.New(slog.DiscardHandler),
 		config: config.Config{State: config.StateConfig{EventSpoolFile: spool}},
 	}
-	now := time.Now().UTC()
-	sessions := filepath.Join(base, "sessions")
-	writeSessionRecordForTest(t, sessions, "expired", now.Add(-48*time.Hour))
-	// 只读 sessions 目录使 os.Remove 失败（只给读+执行权限，仍可枚举和读取）。
-	if err := os.Chmod(sessions, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := os.Chmod(sessions, 0o700); err != nil {
-			t.Errorf("恢复目录权限失败: %v", err)
-		}
-	}()
+	// 注入一次清理失败：各平台的目录删除错误语义不同（Windows 上只读目录
+	// 仍可删除），这里稳定地覆盖“失败必须上报缺口”的路径。
+	original := cleanupSessionRecords
+	cleanupSessionRecords = func(string, time.Time, time.Duration, int) (int, int) { return 0, 1 }
+	t.Cleanup(func() { cleanupSessionRecords = original })
 
 	st := a.cleanupOnce(context.Background())
 	if st.Failed == 0 || st.Removed != 0 {

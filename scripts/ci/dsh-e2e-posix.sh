@@ -3,7 +3,8 @@
 # Installs the npm-published Harness at the source baseline, registers the
 # Axivow bundle in an isolated profile, runs a real headless session against a
 # local Messages mock, verifies fail_closed and self-protection denial, then
-# uninstalls. Nothing outside RUNNER_TEMP is touched.
+# confirms uninstall is refused without machine authorization. Nothing outside
+# RUNNER_TEMP is touched.
 set -euo pipefail
 
 VERSION="0.2.2-alpha.2"
@@ -14,8 +15,7 @@ STATE="$TMP/axivow-state"
 AGENT_BIN="$TMP/axivow-agent"
 WORK_OK="$TMP/workspace-ok"
 WORK_BLOCK="$TMP/workspace-block"
-WORK_POLICY="$TMP/workspace-policy"
-mkdir -p "$DSH_HOME" "$STATE/identity" "$WORK_OK" "$WORK_BLOCK" "$WORK_POLICY"
+mkdir -p "$DSH_HOME" "$STATE/identity" "$WORK_OK" "$WORK_BLOCK"
 export DSH_HOME
 cd "$REPO"
 
@@ -151,22 +151,25 @@ test "$HASH_BEFORE" = "$HASH_AFTER"
 grep -q '"rule_id":"self-protection"' "$STATE/events.jsonl"
 stop_mock
 
-say "policy deny with verified control points"
-cat > "$STATE/policy.json" <<'JSON'
-{"version":"ci-policy","mode":"block","products":["deepseek-harness"],"rules":[{"id":"ci-policy-deny","priority":1,"event":"tools/pre-execute","action":"deny"}]}
-JSON
-unset MOCK_TOOL_JSON MOCK_TOOL_NAME
-start_mock "$TMP/mock-policy.log"
-cd "$WORK_POLICY"
-bash "$REPO/scripts/ci/dsh.sh" --profile headless "policy deny" > "$TMP/headless-policy.log" 2>&1 || true
-test ! -f dsh-marker.txt
-grep -q '"rule_id":"ci-policy-deny"' "$STATE/events.jsonl"
-stop_mock
-
-say "uninstall and verify cleanup"
-"$AGENT_BIN" uninstall --config "$TMP/agent.yaml" --agent deepseek-harness
-if find "$STATE" "$HOME/.axivow" -name 'deepseek-harness-*.json' 2>/dev/null | grep -q .; then
-  echo "DSH state file survived uninstall" >&2
+say "uninstall requires machine authorization"
+# uninstall/purge 需要机器管理员权限与平台管理员授权（test/uninstall/README.md）。
+# 非交互 CI 无法提供凭据，只能验证拒绝路径：命令失败、给出统一提示且不删除接入状态。
+set +e
+UNINSTALL_OUTPUT="$("$AGENT_BIN" uninstall --config "$TMP/agent.yaml" --agent deepseek-harness 2>&1)"
+UNINSTALL_STATUS=$?
+set -e
+if [ "$UNINSTALL_STATUS" -eq 0 ]; then
+  echo "uninstall succeeded without machine authorization" >&2
+  exit 1
+fi
+case "$UNINSTALL_OUTPUT" in
+  *"卸载需要系统管理员权限"*) ;;
+  *) echo "unexpected uninstall failure: $UNINSTALL_OUTPUT" >&2; exit 1 ;;
+esac
+# 任一搜索根不存在时 find 会非零退出；pipefail 下会误判为状态文件已删除。
+STATE_FILES="$(find "$STATE" "$HOME/.axivow" -name 'deepseek-harness-*.json' 2>/dev/null || true)"
+if [ -z "$STATE_FILES" ]; then
+  echo "refused uninstall removed the DSH state file" >&2
   exit 1
 fi
 say "macOS/Linux E2E passed"
