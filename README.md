@@ -20,7 +20,7 @@ Axivow is a unified AI security platform designed to protect agents, skills, MCP
 [![Docker Compose](https://img.shields.io/badge/Docker%20Compose-v2-2496ED?logo=docker&logoColor=white)](deployments/docker/compose.yaml)
 [![Agent](https://img.shields.io/badge/Agent-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#支持的产品)
 
-**[界面预览](#界面预览) · [核心能力](#核心能力) · [快速开始](#快速开始) · [部署](#部署) · [架构](#架构) · [文档](#文档) · [FAQ](#faq)**
+**[界面预览](#界面预览) · [核心能力](#核心能力) · [性能](#性能) · [快速开始](#快速开始) · [部署](#部署) · [架构](#架构) · [文档](#文档) · [FAQ](#faq)**
 
 </div>
 
@@ -87,6 +87,25 @@ AI Agent 正在接管开发与运维，但 Agent、Skill、MCP 与 Prompt 缺少
 | DeepSeek Harness | 产品 adapter |
 
 逐产品、逐事件的能力与验证范围以 [agent/README.md](agent/README.md) 和对应 adapter 文档为准；Axivow 不是 Claude Code 专用产品，通用策略、资产与事件核心不依赖任一产品的专属字段。
+
+## 性能
+
+以下为组件级受控实验（2026-11，合成事件、本地模拟上游）的关键实测结果。测试在开发机与隔离虚拟机中完成，不涉及生产流量，不构成生产容量承诺；完整方法、采样口径与覆盖限制见[性能测试报告](docs/product/axivow-performance-report.md)。
+
+| 场景 | 实测结果 |
+| --- | --- |
+| 端点同步决策（工具调用前） | 300 次采样：P50 4.8 毫秒、P95 10.0 毫秒、最大 67.4 毫秒 |
+| 真实客户端端到端 | 7 类客户端事件 52–87 毫秒 |
+| 敏感信息检测 | 100 KB 请求体 5.35 毫秒 |
+| Mods 插件桥接 | 0–2 毫秒 |
+| 端点空闲资源 | 后台服务 1.85% 单核、115.4 MB；本机 helper 0.00%、25.5 MB |
+| 24 小时耐久 | 产生 4,643 万条事件，未解释丢失 0，常驻内存下降 2.79%；25.15% 为设计内淘汰 |
+| 目标负载 | 9,944 条/秒（10,000 条/秒目标的 99.44%），零淘汰，常驻内存增长 0.40% |
+| 网关非流式吞吐 | 22,045 请求/秒（32 并发、敏感信息检测开启）；跳过检测 26,795 请求/秒；直连对照 65,932 请求/秒 |
+| 网关流式 | 2,760 条/秒，首字节 P95 1.4 毫秒，零错误 |
+| 升级链路 | 17 秒（含下载、校验、替换与服务重启） |
+
+12 项验收标准中 11 项通过、1 项有条件通过。测试环境为 Apple M3 Max 开发机与 macOS、Windows、Ubuntu 隔离虚拟机，网关为单实例并连接本地模拟上游。
 
 ## 快速开始
 

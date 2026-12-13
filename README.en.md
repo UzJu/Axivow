@@ -20,7 +20,7 @@ Axivow is a unified AI security platform designed to protect agents, skills, MCP
 [![Docker Compose](https://img.shields.io/badge/Docker%20Compose-v2-2496ED?logo=docker&logoColor=white)](deployments/docker/compose.yaml)
 [![Agent](https://img.shields.io/badge/Agent-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#supported-products)
 
-**[Screenshots](#screenshots) · [Core capabilities](#core-capabilities) · [Quick start](#quick-start) · [Deployment](#deployment) · [Architecture](#architecture) · [Documentation](#documentation) · [FAQ](#faq)**
+**[Screenshots](#screenshots) · [Core capabilities](#core-capabilities) · [Performance](#performance) · [Quick start](#quick-start) · [Deployment](#deployment) · [Architecture](#architecture) · [Documentation](#documentation) · [FAQ](#faq)**
 
 </div>
 
@@ -87,6 +87,25 @@ More page-level screenshots and descriptions: [Product guide](docs/product/axivo
 | DeepSeek Harness | Product adapter |
 
 Per-product and per-event capabilities and verification scope are defined in [agent/README.md](agent/README.md) and the corresponding adapter documentation. Axivow is not a Claude Code-only product; the shared policy, asset, and event core does not depend on any product-specific field.
+
+## Performance
+
+The results below are key measurements from component-level controlled experiments (November 2026; synthetic events and a local mock upstream). Tests ran on a developer machine and isolated virtual machines, did not involve production traffic, and do not constitute a production capacity commitment. See the [performance report](docs/product/axivow-performance-report.md) for the full methodology, sampling details, and coverage limitations.
+
+| Scenario | Measured result |
+| --- | --- |
+| Endpoint synchronous decision (pre-tool-call) | 300 samples: P50 4.8 ms, P95 10.0 ms, max 67.4 ms |
+| Real client end-to-end | 52–87 ms across 7 client event types |
+| Sensitive-data detection | 5.35 ms for a 100 KB request body |
+| Mods plugin bridge | 0–2 ms |
+| Endpoint idle resources | Background service 1.85% of one core, 115.4 MB; local helper 0.00%, 25.5 MB |
+| 24-hour endurance | 46.43 million events produced, 0 unexplained loss, resident memory down 2.79%; 25.15% designed eviction |
+| Target load | 9,944 events/s (99.44% of the 10,000 events/s target), zero eviction, resident memory up 0.40% |
+| Gateway non-streaming throughput | 22,045 requests/s (32 concurrency, sensitive-data detection enabled); 26,795 requests/s with detection skipped; 65,932 requests/s direct-upstream baseline |
+| Gateway streaming | 2,760 responses/s, P95 time to first byte 1.4 ms, zero errors |
+| Upgrade path | 17 s end to end (download, verification, replacement, and service restart) |
+
+Of 12 acceptance criteria, 11 passed and 1 passed conditionally. The test environment was an Apple M3 Max developer machine plus isolated macOS, Windows, and Ubuntu virtual machines; the gateway was a single instance connected to a local mock upstream.
 
 ## Quick start
 
