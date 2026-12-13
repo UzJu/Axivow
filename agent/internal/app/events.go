@@ -300,6 +300,14 @@ func skillNameFromJSONObject(data []byte) string {
 	return skill
 }
 
+// claudeLaunchVerifiedSources 是允许进入 _axivow_claude_launch_image 的
+// 已验证进程镜像来源；未知来源不得冒充产品身份证据。
+var claudeLaunchVerifiedSources = map[string]bool{
+	"claude-windows-mapped-image": true,
+	"claude-linux-proc-exe":       true,
+	"claude-macos-proc-image":     true,
+}
+
 func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
 	fields, err := structpb.NewStruct(rec.Fields)
 	if err != nil {
@@ -329,6 +337,29 @@ func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
 		coverage = appendCoverage(coverage, "observed_at", "observed_at_replaced")
 	}
 	assetID, assetLinkSource := a.skillAssetLink(rec)
+	// 版本来源与已验证的进程镜像必须作为 Axivow 自有元数据随事件上报：
+	// 后端的安装版本证据按这两个 normalized 字段（_axivow_ 前缀）聚合。
+	if rec.VersionSource != "" {
+		if fields == nil {
+			fields = &structpb.Struct{Fields: make(map[string]*structpb.Value)}
+		}
+		fields.Fields["_axivow_product_version_source"] = structpb.NewStringValue(rec.VersionSource)
+	}
+	if image := rec.LaunchImage; rec.AgentProduct == "claude-code" && image != nil && claudeLaunchVerifiedSources[image.Source] {
+		if fields == nil {
+			fields = &structpb.Struct{Fields: make(map[string]*structpb.Value)}
+		}
+		metadata := map[string]any{
+			"instance_id": image.InstanceID, "path": image.Path, "source": image.Source,
+			"observed_at": image.ObservedAt.UTC().Format(time.RFC3339Nano),
+		}
+		if image.ReleaseHint != "" {
+			metadata["release_hint"], metadata["sha256"], metadata["size"] = image.ReleaseHint, image.SHA256, image.Size
+		}
+		if launch, err := structpb.NewStruct(metadata); err == nil {
+			fields.Fields["_axivow_claude_launch_image"] = structpb.NewStructValue(launch)
+		}
+	}
 	return &agentv1.RuntimeEvent{
 		EventId:             eventID,
 		AgentProduct:        rec.AgentProduct,
