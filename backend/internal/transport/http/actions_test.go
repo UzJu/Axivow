@@ -380,3 +380,60 @@ func TestListActionsAppliesFiltersBeforePaging(t *testing.T) {
 		t.Fatalf("next_cursor = %v，期望 act-02", resp.NextCursor)
 	}
 }
+
+// The console resolves the operator report and credential revoke controls
+// through action detail's dispatch snapshot; dropping it makes the whole
+// uninstall evidence UI disappear.
+type fakeUninstallTargetStore struct {
+	*fakeActionRuntimeStore
+	target runtime.UninstallReportTarget
+}
+
+func (f *fakeUninstallTargetStore) GetUninstallVerificationTarget(context.Context, string, string, string) (runtime.UninstallReportTarget, error) {
+	return f.target, nil
+}
+
+func (f *fakeUninstallTargetStore) RecordUninstallOperatorReport(context.Context, string, string, string, string, runtime.UninstallVerification) error {
+	return nil
+}
+
+func (f *fakeUninstallTargetStore) RevokeUninstallCredential(context.Context, string, string, string, string, string) (string, error) {
+	return "", nil
+}
+
+func TestGetUninstallActionIncludesDispatchTarget(t *testing.T) {
+	s, store := newActionHTTPServer(nil)
+	store.actions["act-1"] = runtime.Action{
+		ID: "act-1", OrganizationID: "org-1", Type: "uninstall", TargetType: "endpoint",
+		TargetID: "ep-1", Status: runtime.ActionDispatched,
+		ResultEvidence: map[string]any{"pending_reboot": true},
+	}
+	s.runtime = &fakeUninstallTargetStore{fakeActionRuntimeStore: store, target: runtime.UninstallReportTarget{
+		UninstallVerificationTarget: runtime.UninstallVerificationTarget{
+			ActionID: "act-1", EndpointID: "ep-1", InstallationID: "inst-1", OS: "linux",
+			StateVersion: 2,
+		},
+		CredentialState: "active",
+	}}
+	rec := httptest.NewRecorder()
+	s.handleActionGet(rec, actionHTTPRequest(http.MethodGet, "/api/v1/actions/act-1", "", identity.RoleViewer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		UninstallTarget *struct {
+			InstallationID  string `json:"installation_id"`
+			CredentialState string `json:"credential_state"`
+		} `json:"uninstall_target"`
+		UninstallPendingReboot bool `json:"uninstall_pending_reboot"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("响应不是 JSON: %v", err)
+	}
+	if resp.UninstallTarget == nil || resp.UninstallTarget.InstallationID != "inst-1" || resp.UninstallTarget.CredentialState != "active" {
+		t.Fatalf("uninstall_target = %+v，期望派发快照", resp.UninstallTarget)
+	}
+	if !resp.UninstallPendingReboot {
+		t.Fatal("pending_reboot 证据没有透出")
+	}
+}
