@@ -2,6 +2,9 @@ package httptransport
 
 import (
 	"context"
+	"encoding/base64"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,13 +17,20 @@ import (
 
 type fakeInstallKeyStore struct {
 	secret     []byte
+	badCipher  bool
 	lastDept   *string
 	lastRotate *string
 	lastRevoke *string
 }
 
-func (f *fakeInstallKeyStore) GetActiveInstallKey(context.Context, string, *string) (inventory.InstallKey, error) {
-	return inventory.InstallKey{}, inventory.ErrNotFound
+func (f *fakeInstallKeyStore) GetActiveInstallKey(_ context.Context, _ string, dept *string) (inventory.InstallKey, error) {
+	if !f.badCipher {
+		return inventory.InstallKey{}, inventory.ErrNotFound
+	}
+	// 12 字节随机段 + 空密文：结构合法但无法通过 GCM 校验，模拟封装密钥变更后
+	// 的既有密钥行。
+	garbage := base64.StdEncoding.EncodeToString(make([]byte, 28))
+	return inventory.InstallKey{ID: "k0", Prefix: "deadbeef", DepartmentID: dept, SecretCiphertext: garbage, CreatedAt: time.Now()}, nil
 }
 
 func (f *fakeInstallKeyStore) EnsureInstallKey(_ context.Context, orgID string, dept *string, name, prefix, tokenHash, ciphertext, createdBy string) (inventory.InstallKey, error) {
@@ -75,6 +85,26 @@ func TestInstallSettingsScopedByDepartment(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), `"department_name":"研发部"`) {
 		t.Fatalf("响应应包含部门名称: %s", rec.Body.String())
+	}
+}
+
+// 封装密钥变更后，既有密钥行再也无法解密。读取安装设置必须为该范围重新
+// 签发密钥，而不是把控制台卡在 500 上。
+func TestInstallSettingsReissuesUndecryptableKey(t *testing.T) {
+	secret := make([]byte, 32)
+	store := &fakeInstallKeyStore{secret: secret, badCipher: true}
+	s := &server{inventory: &installKeyInventory{}, installKeys: store, installKeySecret: secret,
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	rec := httptest.NewRecorder()
+	s.handleGetInstallSettings(rec, installKeyRequest(http.MethodGet, "/api/v1/install-settings?department_id=g-1", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if store.lastRotate == nil || *store.lastRotate != "g-1" {
+		t.Fatalf("应在该部门重新签发密钥: %v", store.lastRotate)
+	}
+	if !strings.Contains(rec.Body.String(), `"key":"axik_`) {
+		t.Fatalf("响应应返回新密钥: %s", rec.Body.String())
 	}
 }
 
