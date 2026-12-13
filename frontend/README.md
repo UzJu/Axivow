@@ -47,7 +47,7 @@ npm start
 ## API 与 OpenAPI
 
 - `npm run openapi`：读取 `config/oneapi.json`，重新生成 `src/services/ant-design-pro/` 下的 Pro 生成文件（如 `index.ts`、`login.ts`）。
-- **手写例外**：`src/services/ant-design-pro/api.ts` 是 Axivow 的手写 API 客户端（`/api/v1/*` 请求、内存 CSRF token），**不是生成物**，不得让 `npm run openapi` 覆盖。
+- **手写文件**：`src/services/ant-design-pro/api.ts` 是 Axivow 的手写 API 客户端（`/api/v1/*` 请求、内存 CSRF token），与 `npm run openapi` 生成的 Pro 文件分开维护；重新生成前先确认文件性质，确保该文件保持原样。
 - 跨页面/领域 API 放在 `src/services/axivow/`；仅页面私有的一次性请求可放在该页面的 `service.ts`。
 - 认证：`getInitialState()` 经 `fetchCurrentUser` 调用 `GET /api/v1/auth/me`；登录提交到 `POST /api/v1/auth/login`；写请求携带 `X-CSRF-Token`。权限由后端返回的 `permissions` 派生（`src/access.ts`），前端隐藏菜单仅为 UX，真正的授权由 Backend 强制执行。
 

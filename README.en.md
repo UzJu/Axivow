@@ -30,9 +30,9 @@ AI agents are taking over development and operations, but agents, skills, MCP, a
 
 - **Unified, agent-agnostic Control Plane** — Assets, sessions, events, policies, DLP, and audit share a common domain model. Claude Code is the first supported product; Codex, Cursor, Cline, Kilo Code, OpenClaw, Qoder, WorkBuddy, Hermes, and DeepSeek Harness are also supported.
 - **Endpoint and gateway defense in depth** — The endpoint agent collects runtime events and enforces policy; the AI Security Gateway performs full DLP on model requests and responses that pass through it. The console clearly shows what each layer can and cannot see.
-- **Honest coverage gaps** — Fields that cannot be observed are marked unknown or unchecked. Policy delivery, gateway acknowledgement, and actual endpoint enforcement are recorded separately; observation is never reported as a successful block.
+- **Honest coverage gaps** — Fields that cannot be observed are marked unknown or unchecked. Policy delivery, gateway acknowledgement, and actual endpoint enforcement are recorded separately; only actual endpoint enforcement is reported as a successful block.
 - **Governable assessment pipeline** — Skill static and AI analysis and sandbox evidence (runc or Kata) are bound to content hashes, with human review and audit connected end to end.
-- **Self-hosted first** — One Docker Compose command brings up the Control Plane. All service configuration is strictly validated YAML; secrets are referenced only through controlled secret files and are never injected through environment variables.
+- **Self-hosted first** — One Docker Compose command brings up the Control Plane. All service configuration is strictly validated YAML; secrets are referenced only through controlled secret files.
 
 ## Screenshots
 
@@ -86,7 +86,7 @@ More page-level screenshots and descriptions: [Product guide](docs/product/axivo
 | Qoder, WorkBuddy, Hermes | Product adapter |
 | DeepSeek Harness | Product adapter |
 
-Per-product and per-event capabilities and verification scope are defined in [agent/README.md](agent/README.md) and the corresponding adapter documentation. Axivow is not a Claude Code-only product; the shared policy, asset, and event core does not depend on any product-specific field.
+Per-product and per-event capabilities and verification scope are defined in [agent/README.md](agent/README.md) and the corresponding adapter documentation. Claude Code is the first supported product; the shared policy, asset, and event core is decoupled from specific products through adapters and can extend to other agent products.
 
 ## Quick start
 
@@ -124,7 +124,7 @@ bash scripts/deploy-local.sh --down
 
 By default the script syncs the latest local build from `agent-releases/` in the repository root (and builds it if no artifacts exist). It also supports `--project NAME`, `--with-agent` (force a full-platform agent rebuild from source), `--agent-bundle PATH` (import a prebuilt release bundle), `--agent-version VER`, `--grpc-tls` (TLS terminated at the CLB/proxy; the install script generates TLS configuration for agents), and `--secure-cookies` (console accessed over HTTPS). See [deployments/docker/README.md](deployments/docker/README.md) for the complete reference.
 
-> The default Compose stack uses plaintext HTTP/gRPC and is suitable only for a local machine or a controlled internal network. When exposing it externally, TLS must be terminated at the CLB/proxy: use `--grpc-tls --secure-cookies` to generate the corresponding configuration. Certificates are managed by the proxy; Axivow does not store certificates or private keys.
+> The default Compose stack targets local machines or controlled internal networks and uses plaintext HTTP/gRPC. When exposing it externally, TLS must be terminated at the CLB/proxy: use `--grpc-tls --secure-cookies` to generate the corresponding configuration. Certificates and private keys are managed by the CLB/proxy.
 
 ### Install the endpoint agent
 
@@ -211,7 +211,7 @@ Sandbox Manager / Worker (separate isolated nodes)
 Web Console (React + Ant Design Pro)
 ```
 
-Agent and Backend run, build, and release independently, and cooperate only through versioned protocols in `api/`. Axivow services read only strictly validated YAML configuration and never read or override it from environment variables.
+Agent and Backend run, build, and release independently, and cooperate only through versioned protocols in `api/`. Axivow services have a single configuration source: strictly validated YAML.
 
 ## Project structure
 
@@ -251,9 +251,9 @@ Most repository documentation is currently written in Chinese; the links below p
 
 ## Security notes
 
-- Axivow services read only strictly validated YAML configuration and do not use environment variables, `.env`, or Compose `environment:` to inject business configuration. Real secret files are never committed.
+- Axivow services take all business configuration from strictly validated YAML; environment variables, `.env`, and Compose `environment:` are reserved for third-party components; real secrets are referenced through controlled secret files, and the repository contains only placeholder examples.
 - Do not expose `80` or `9443` directly to the public internet: `80` can be used to forge `X-Forwarded-Proto` and bypass protocol checks, and a plaintext `9443` deployment must terminate TLS at the boundary.
-- Fields that the Agent/Probe cannot observe are marked unknown or as coverage gaps. Policy delivery, Gateway acknowledgement, and actual endpoint enforcement are recorded separately; observations must not be described as successful blocks.
+- Fields that the Agent/Probe cannot observe are marked unknown or as coverage gaps. Policy delivery, Gateway acknowledgement, and actual endpoint enforcement are recorded separately; only actual endpoint enforcement is described as a successful block.
 - Skills, prompts, agent names, tool arguments, and event bodies are treated as untrusted content. Untrusted code runs only in a sandbox with isolation, resource limits, and cleanup mechanisms.
 
 ## FAQ
@@ -328,4 +328,4 @@ The Gateway needs to pull a signed Bundle from the Backend. Check that `deployme
 
 ## License
 
-[MIT](LICENSE) © 2026 Axivow. Exception: `frontend/src/components/GridScan/` is ported from React Bits under the MIT + Commons Clause License Condition v1.0 (Copyright (c) 2026 David Haz) and is not licensed under MIT. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details.
+Axivow is released under the [MIT](LICENSE) License (© 2026 Axivow). `frontend/src/components/GridScan/` is ported from React Bits and separately licensed under the MIT + Commons Clause License Condition v1.0 (Copyright (c) 2026 David Haz). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party sources and licenses.
