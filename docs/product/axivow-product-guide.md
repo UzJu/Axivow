@@ -6,7 +6,7 @@
 
 Axivow 是面向 AI Agent 生态的统一安全平台，保护 Agent、Skill、MCP 集成与 Prompt。平台把**资产发现、运行时防护、安全检测、访问控制、AI 网关与审计治理**放在同一套 Control Plane 中，覆盖从开发、评估到部署运行的完整生命周期。
 
-首批交付适配 Claude Code，同时支持 Codex、Cursor、Cline、Kilo Code、OpenClaw、Qoder、WorkBuddy、Hermes 与 DeepSeek Harness。资产、会话、事件、策略与审计保持 Agent 无关，产品专属的 Hook/插件接入封装在各自 adapter 中。
+首批交付适配 Claude Code，同时支持 Codex、Cursor、Cline、Kilo Code、OpenClaw、Qoder、WorkBuddy、Hermes 与 DeepSeek Harness。资产、会话、事件、策略与审计使用通用领域模型，产品专属的 Hook/插件接入封装在各自 adapter 中。
 
 本文截图全部来自本地开发环境的真实控制台（1600×1000，JPEG），使用开发库中的测试数据；逐项实现状态以各模块 README 与代码为准。需要按任务操作时，见[管理员操作手册](axivow-admin-guide.md)。
 
