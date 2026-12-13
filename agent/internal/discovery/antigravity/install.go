@@ -32,6 +32,10 @@ func cliPaths(home string) []execpaths.DesktopCandidate {
 	if runtime.GOOS != "windows" {
 		paths = append(paths, execpaths.DesktopCandidate{Path: "/usr/local/bin/agy"})
 	}
+	if runtime.GOOS == "darwin" {
+		// The antigravity-cli Homebrew cask installs agy outside ~/.local/bin.
+		paths = append(paths, execpaths.DesktopCandidate{Path: "/opt/homebrew/bin/agy"})
+	}
 	if current, err := os.UserHomeDir(); err == nil && samePath(home, current) {
 		if path, err := exec.LookPath("agy"); err == nil {
 			paths = append(paths, execpaths.DesktopCandidate{Path: path})
@@ -41,34 +45,102 @@ func cliPaths(home string) []execpaths.DesktopCandidate {
 }
 
 func desktopPaths(home string) []execpaths.DesktopCandidate {
-	switch runtime.GOOS {
+	return desktopPathsFor(runtime.GOOS, home)
+}
+
+// desktopPathsFor keeps per-OS candidate construction testable. Antigravity 2.x
+// split the product into the Hub bundle ("Antigravity.app") and the IDE bundle
+// ("Antigravity IDE.app"); both are desktop installations.
+func desktopPathsFor(goos, home string) []execpaths.DesktopCandidate {
+	switch goos {
 	case "windows":
-		paths := execpaths.RegistryDesktop(home, "Antigravity", "Antigravity.exe")
-		return append(paths, execpaths.DesktopCandidate{Path: filepath.Join(home, "AppData", "Local", "Programs", "antigravity", "Antigravity.exe")})
+		return windowsDesktopPaths(home, execpaths.RegistryDesktop)
 	case "darwin":
-		name := filepath.Join("Antigravity.app", "Contents", "MacOS", "Antigravity")
-		return []execpaths.DesktopCandidate{{Path: filepath.Join("/Applications", name)}, {Path: filepath.Join(home, "Applications", name)}}
+		return darwinDesktopPaths(home)
 	default:
-		paths := []execpaths.DesktopCandidate{{Path: "/opt/antigravity/antigravity"}, {Path: "/opt/Antigravity/antigravity"}}
-		for _, dir := range []string{filepath.Join(home, ".local", "share", "applications"), "/usr/share/applications"} {
-			for _, name := range []string{"antigravity.desktop", "Antigravity.desktop"} {
-				data, err := fsread.ReadFileLimit(filepath.Join(dir, name), 64<<10)
-				if err != nil {
-					continue
-				}
-				for _, line := range strings.Split(string(data), "\n") {
-					if value, ok := strings.CutPrefix(strings.TrimSpace(line), "Exec="); ok {
-						path := desktopExecPath(value)
-						if strings.EqualFold(filepath.Base(path), "antigravity") {
-							paths = append(paths, execpaths.DesktopCandidate{Path: path})
-						}
-						break
+		return linuxDesktopPaths(home)
+	}
+}
+
+func darwinDesktopPaths(home string) []execpaths.DesktopCandidate {
+	var out []execpaths.DesktopCandidate
+	for _, root := range []string{"/Applications", filepath.Join(home, "Applications")} {
+		for _, bundle := range []string{"Antigravity.app", "Antigravity IDE.app"} {
+			dir := filepath.Join(root, bundle, "Contents", "MacOS")
+			for _, exe := range bundleExecutableNames(filepath.Join(root, bundle), strings.TrimSuffix(bundle, ".app")) {
+				out = append(out, execpaths.DesktopCandidate{Path: filepath.Join(dir, exe)})
+			}
+		}
+	}
+	return out
+}
+
+// bundleExecutableNames prefers the bundle's declared CFBundleExecutable and
+// keeps the historical binary name as a fallback, so a product rename inside
+// the bundle does not turn an installed product into "not installed".
+func bundleExecutableNames(bundle, fallback string) []string {
+	name := execpaths.BundleExecutable(filepath.Join(bundle, "Contents", "Info.plist"))
+	if !safeExecutableName(name) || name == fallback {
+		return []string{fallback}
+	}
+	return []string{name, fallback}
+}
+
+func safeExecutableName(name string) bool {
+	return name != "" && name != "." && name != ".." && len(name) <= 255 &&
+		!strings.ContainsAny(name, "/\\:\x00")
+}
+
+func windowsDesktopPaths(home string, registryDesktop func(string, string, string) []execpaths.DesktopCandidate) []execpaths.DesktopCandidate {
+	var out []execpaths.DesktopCandidate
+	out = append(out, registryDesktop(home, "Antigravity IDE", "Antigravity IDE.exe")...)
+	out = append(out, registryDesktop(home, "Antigravity", "Antigravity.exe")...)
+	out = append(out, execpaths.DesktopCandidate{Path: filepath.Join(home, "AppData", "Local", "Programs", "Antigravity", "Antigravity.exe")})
+	// The official IDE installer uses its win32DirName; updaters use the
+	// hyphenated application name.
+	for _, dir := range []string{"Antigravity IDE", "antigravity-ide"} {
+		out = append(out, execpaths.DesktopCandidate{Path: filepath.Join(home, "AppData", "Local", "Programs", dir, "Antigravity IDE.exe")})
+	}
+	return out
+}
+
+func linuxDesktopPaths(home string) []execpaths.DesktopCandidate {
+	paths := []execpaths.DesktopCandidate{
+		// Hub bundles.
+		{Path: "/opt/antigravity/antigravity"},
+		{Path: "/opt/Antigravity/antigravity"},
+		{Path: filepath.Join(home, "opt", "Antigravity-x64", "antigravity")},
+		// IDE bundles (applicationName "antigravity-ide"); user scope uses the
+		// hyphenated default directory because Chromium cannot exec from paths
+		// containing spaces.
+		{Path: filepath.Join(home, "opt", "Antigravity-IDE", "antigravity-ide")},
+		{Path: filepath.Join(home, "opt", "Antigravity IDE", "antigravity-ide")},
+		{Path: "/opt/antigravity-ide/antigravity-ide"},
+		// Launcher shims created by installers.
+		{Path: filepath.Join(home, ".local", "bin", "antigravity-ide")},
+		{Path: filepath.Join(home, ".local", "bin", "antigravity")},
+		{Path: "/usr/local/bin/antigravity-ide"},
+		{Path: "/usr/local/bin/antigravity"},
+	}
+	for _, dir := range []string{filepath.Join(home, ".local", "share", "applications"), "/usr/share/applications"} {
+		for _, name := range []string{"antigravity.desktop", "Antigravity.desktop", "antigravity-ide.desktop", "Antigravity IDE.desktop"} {
+			data, err := fsread.ReadFileLimit(filepath.Join(dir, name), 64<<10)
+			if err != nil {
+				continue
+			}
+			for _, line := range strings.Split(string(data), "\n") {
+				if value, ok := strings.CutPrefix(strings.TrimSpace(line), "Exec="); ok {
+					path := desktopExecPath(value)
+					switch strings.ToLower(filepath.Base(path)) {
+					case "antigravity", "antigravity-ide", "antigravity ide":
+						paths = append(paths, execpaths.DesktopCandidate{Path: path})
 					}
+					break
 				}
 			}
 		}
-		return paths
 	}
+	return paths
 }
 
 func desktopExecPath(value string) string {
