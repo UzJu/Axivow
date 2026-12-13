@@ -30,9 +30,9 @@ AI Agent 正在接管开发与运维，但 Agent、Skill、MCP 与 Prompt 缺少
 
 - **统一 Control Plane，Agent 无关** — 资产、会话、事件、策略、DLP 与审计使用通用领域模型；首批适配 Claude Code，同时支持 Codex、Cursor、Cline、Kilo Code、OpenClaw、Qoder、WorkBuddy、Hermes、DeepSeek Harness。
 - **端点与网关双层防护** — 端点 Agent 采集运行时事件并执行策略；AI Security Gateway 对经过它的模型请求/响应执行完整 DLP，控制台明确展示各自的可见范围。
-- **覆盖缺口如实呈现** — 不可见字段标记为未知/未检查；策略下发、网关确认与端点实际执行分别记录，不把观察表述为阻断成功。
+- **覆盖缺口如实呈现** — 不可见字段标记为未知/未检查；策略下发、网关确认与端点实际执行分别记录，只有端点实际执行结果才表述为阻断成功。
 - **可治理的评估链路** — Skill 静态与 AI 检测、沙箱运行证据（runc 或 Kata）绑定内容哈希，人工复核与审计贯通。
-- **自托管优先** — Docker Compose 一键拉起 Control Plane；服务配置全部为严格校验的 YAML，密钥只通过受控 Secret 文件引用，不从环境变量注入。
+- **自托管优先** — Docker Compose 一键拉起 Control Plane；服务配置全部为严格校验的 YAML，密钥只通过受控 Secret 文件引用。
 
 ## 界面预览
 
@@ -86,7 +86,7 @@ AI Agent 正在接管开发与运维，但 Agent、Skill、MCP 与 Prompt 缺少
 | Qoder、WorkBuddy、Hermes | 产品 adapter |
 | DeepSeek Harness | 产品 adapter |
 
-逐产品、逐事件的能力与验证范围以 [agent/README.md](agent/README.md) 和对应 adapter 文档为准；Axivow 不是 Claude Code 专用产品，通用策略、资产与事件核心不依赖任一产品的专属字段。
+逐产品、逐事件的能力与验证范围以 [agent/README.md](agent/README.md) 和对应 adapter 文档为准。Claude Code 是首批适配产品；通用策略、资产与事件核心通过 adapter 与具体产品解耦，可扩展到其他 Agent 产品。
 
 ## 快速开始
 
@@ -124,7 +124,7 @@ bash scripts/deploy-local.sh --down
 
 脚本默认会自动同步仓库根目录 `agent-releases/` 的最新本地构建（没有制品时自动构建）；还支持 `--project NAME`、`--with-agent`（强制从源码构建全平台 Agent 制品）、`--agent-bundle PATH`（导入已构建的发布包）、`--agent-version VER`、`--grpc-tls`（证书在 CLB/前置代理终止，安装脚本为 Agent 生成 TLS 配置）、`--secure-cookies`（经 HTTPS 访问控制台），完整说明见 [deployments/docker/README.md](deployments/docker/README.md)。
 
-> 默认 Compose 为明文 HTTP/gRPC，只适合本机或受控内网。对外暴露时必须由 CLB/前置代理终止 TLS：使用 `--grpc-tls --secure-cookies` 生成对应配置；证书由代理管理，Axivow 不保存证书或私钥。
+> 默认 Compose 面向本机或受控内网，使用明文 HTTP/gRPC。对外暴露时必须由 CLB/前置代理终止 TLS：使用 `--grpc-tls --secure-cookies` 生成对应配置；证书与私钥由 CLB/前置代理管理。
 
 ### 安装端点 Agent
 
@@ -205,7 +205,7 @@ Sandbox Manager / Worker（独立隔离节点）
 Web Console（React + Ant Design Pro）
 ```
 
-Agent 与 Backend 独立运行、构建和发布，只通过 `api/` 中的版本化协议协作；Axivow 自有服务只读取严格校验的 YAML 配置，不从环境变量读取或覆盖。
+Agent 与 Backend 独立运行、构建和发布，只通过 `api/` 中的版本化协议协作；Axivow 自有服务的配置来源唯一：严格校验的 YAML。
 
 ## 项目结构
 
@@ -243,9 +243,9 @@ Axivow/
 
 ## 安全说明
 
-- Axivow 自有服务只读取严格校验的 YAML 配置，不使用环境变量、`.env` 或 Compose `environment:` 注入业务配置；真实 secret 文件不入库。
+- Axivow 自有服务的业务配置全部来自严格校验的 YAML；环境变量、`.env` 与 Compose `environment:` 仅用于第三方组件；真实 secret 通过受控 Secret 文件引用，版本库只保存占位示例。
 - 不要将 `80`、`9443` 直接暴露到公网：`80` 可被绕过协议校验伪造 `X-Forwarded-Proto`，`9443` 明文部署需在边界终止 TLS。
-- Agent/Probe 无法观察的字段标记为未知或覆盖缺口；策略下发成功、Gateway 确认与端点实际执行分别记录，不得把观察结果表述为阻断成功。
+- Agent/Probe 无法观察的字段标记为未知或覆盖缺口；策略下发成功、Gateway 确认与端点实际执行分别记录，只有端点实际执行结果才表述为阻断成功。
 - Skill、Prompt、Agent 名称、工具参数与事件正文均视为不可信内容；不可信代码只在具备隔离、资源限制与清理机制的沙箱中执行。
 
 ## FAQ
@@ -320,4 +320,4 @@ Gateway 需要从 Backend 拉取签名 Bundle。检查 `deployments/docker/secre
 
 ## 许可证
 
-[MIT](LICENSE) © 2026 Axivow。例外：`frontend/src/components/GridScan/` 移植自 React Bits，采用 MIT + Commons Clause License Condition v1.0（Copyright (c) 2026 David Haz），不按 MIT 授权。完整说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+Axivow 以 [MIT](LICENSE) 许可证发布（© 2026 Axivow）。`frontend/src/components/GridScan/` 移植自 React Bits，按 MIT + Commons Clause License Condition v1.0（Copyright (c) 2026 David Haz）单独授权。第三方组件的来源与许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
