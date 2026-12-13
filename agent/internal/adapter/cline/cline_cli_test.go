@@ -3,6 +3,7 @@ package cline
 import (
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -12,8 +13,14 @@ import (
 // TestDetectCliVersion 断言从 PATH 中的 cline 可执行文件解析出版本。
 func TestDetectCliVersion(t *testing.T) {
 	dir := t.TempDir()
+	body := []byte("#!/bin/sh\necho 3.0.76\n")
 	script := filepath.Join(dir, "cline")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 3.0.76\n"), 0o755); err != nil {
+	if goruntime.GOOS == "windows" {
+		// npm 全局安装的 CLI 在 Windows 上是 .cmd shim。
+		body = []byte("@echo off\r\necho 3.0.76\r\n")
+		script = filepath.Join(dir, "cline.cmd")
+	}
+	if err := os.WriteFile(script, body, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))

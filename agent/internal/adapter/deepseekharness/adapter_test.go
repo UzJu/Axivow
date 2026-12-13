@@ -33,8 +33,21 @@ func TestFindDSHBinaryWindowsNpmGlobal(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, reason := findDSHBinary(home, "")
-	if got != shim || reason != "" {
-		t.Fatalf("findDSHBinary = %q reason=%q, want %q", got, reason, shim)
+	if reason != "" {
+		t.Fatalf("findDSHBinary reason = %q", reason)
+	}
+	// GitHub Windows runner 的临时目录经过 8.3 短名（RUNNER~1）；返回路径可能
+	// 是规范化后的长名，按文件身份而不是字符串比较。
+	gotInfo, err := os.Stat(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantInfo, err := os.Stat(shim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(gotInfo, wantInfo) {
+		t.Fatalf("findDSHBinary = %q, want %q", got, shim)
 	}
 }
 

@@ -58,6 +58,10 @@ func (o SessionRecordsCleanupOptions) normalized() SessionRecordsCleanupOptions 
 	return o
 }
 
+// cleanupSessionRecords is replaceable in tests so the WARN path can be
+// exercised deterministically on every platform.
+var cleanupSessionRecords = runtime.CleanupSessionRecords
+
 // RunSessionRecordsCleanup 启动时立即清理一次，之后按 Interval 周期执行。
 // 循环绑定 ctx，ctx 取消后返回。失败只以 WARN 日志记录 cleaner 与计数，
 // 不输出路径或 session ID。
@@ -72,7 +76,7 @@ func RunSessionRecordsCleanup(ctx context.Context, opts SessionRecordsCleanupOpt
 		if ctx.Err() != nil {
 			return
 		}
-		removed, failed := runtime.CleanupSessionRecords(opts.BaseDir, time.Now().UTC(), opts.TTL, opts.MaxPerUser)
+		removed, failed := cleanupSessionRecords(opts.BaseDir, time.Now().UTC(), opts.TTL, opts.MaxPerUser)
 		if failed > 0 {
 			opts.Logf("WARN 维护清理存在失败 cleaner=session_records removed=%d failed=%d", removed, failed)
 		}

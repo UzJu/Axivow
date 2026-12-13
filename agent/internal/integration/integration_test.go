@@ -229,6 +229,11 @@ func TestKiloCodeDescriptorAndDiscovery(t *testing.T) {
 }
 
 func TestKiloCodeCapabilitiesHonestWithoutInstall(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		// Windows 默认插件目录来自 %AppData%；不隔离会把 runner 上
+		// 真实存在的 Kilo 安装误判为本用例已安装。
+		t.Setenv("AppData", filepath.Join(t.TempDir(), "AppData"))
+	}
 	caps := NewKiloCode().Capabilities(t.TempDir())
 	states := map[string]adapter.CapabilityState{}
 	for _, capability := range caps {

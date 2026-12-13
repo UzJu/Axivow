@@ -166,7 +166,9 @@ case "$UNINSTALL_OUTPUT" in
   *"卸载需要系统管理员权限"*) ;;
   *) echo "unexpected uninstall failure: $UNINSTALL_OUTPUT" >&2; exit 1 ;;
 esac
-if ! find "$STATE" "$HOME/.axivow" -name 'deepseek-harness-*.json' 2>/dev/null | grep -q .; then
+# 任一搜索根不存在时 find 会非零退出；pipefail 下会误判为状态文件已删除。
+STATE_FILES="$(find "$STATE" "$HOME/.axivow" -name 'deepseek-harness-*.json' 2>/dev/null || true)"
+if [ -z "$STATE_FILES" ]; then
   echo "refused uninstall removed the DSH state file" >&2
   exit 1
 fi
