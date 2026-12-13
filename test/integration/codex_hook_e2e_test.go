@@ -1,5 +1,6 @@
 // Codex hook 端到端测试：构建真实 axivow-agent 二进制，在隔离的临时 HOME 与
-// CODEX_HOME 下依次验证安装、Observe DLP、Block deny、Block redact 与卸载。
+// CODEX_HOME 下依次验证安装、Observe DLP、自保护 deny、无规则命中不伪造决策，
+// 以及未授权卸载门禁。
 //
 // 测试不做任何 mock：install/uninstall 走真实 CLI 与 hooks.json 文件，hook 走
 // 真实 stdin/stdout 协议与本地策略缓存、spool 文件。所有路径都在 t.TempDir()
@@ -16,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -254,55 +256,55 @@ integrations:
 	}
 
 	// ---------------------------------------------------------------------
-	// 3. Block + deny：stdout 输出 permissionDecision=deny，spool 记录已发出。
+	// 3. 自保护 deny：删除 Codex 自身配置在任意策略模式下都被拒绝。
+	//    本地规则引擎已移除，同步决策只来自 always-on 自保护联锁。
 	// ---------------------------------------------------------------------
 	writePolicy(t, policyPath, map[string]any{
-		"version":  "e2e",
-		"mode":     "block",
-		"products": []string{"codex"},
-		"rules": []any{
-			map[string]any{
-				"id":       "deny-pre",
-				"priority": 1,
-				"event":    "PreToolUse",
-				"action":   "deny",
-			},
-		},
+		"version": "e2e",
+		"mode":    "observe",
+		"rules":   []any{},
 	})
-	denyStdout := runAgentProcess(t, bin, env, preToolUsePayload(t, repoRoot, testSecret, ""),
+	denyStdout := runAgentProcess(t, bin, env,
+		preToolUsePayloadWithCommand(t, repoRoot, "rm -rf ~/.codex", "default"),
 		"hook", "--config", configPath, "--agent", "codex", "--event", "PreToolUse")
 	var denyOut struct {
 		HookSpecificOutput struct {
 			HookEventName      string `json:"hookEventName"`
 			PermissionDecision string `json:"permissionDecision"`
+			PermissionReason   string `json:"permissionDecisionReason"`
 		} `json:"hookSpecificOutput"`
 	}
 	if err := json.Unmarshal([]byte(denyStdout), &denyOut); err != nil {
-		t.Fatalf("deny 输出不是合法 JSON: %v\n%s", err, denyStdout)
+		t.Fatalf("自保护 deny 输出不是合法 JSON: %v\n%s", err, denyStdout)
 	}
 	if denyOut.HookSpecificOutput.PermissionDecision != "deny" {
-		t.Fatalf("deny 模式 permissionDecision = %q，期望 deny", denyOut.HookSpecificOutput.PermissionDecision)
+		t.Fatalf("自保护 permissionDecision = %q，期望 deny", denyOut.HookSpecificOutput.PermissionDecision)
+	}
+	if !strings.HasPrefix(denyOut.HookSpecificOutput.PermissionReason, "Axivow Security blocked: ") {
+		t.Fatalf("自保护 deny 缺少品牌前缀: %q", denyOut.HookSpecificOutput.PermissionReason)
 	}
 	decision := findSpoolRecord(t, readSpoolRecords(t, spoolPath), "AxivowPolicyDecision")
+	if got, _ := decision.Fields["rule_id"].(string); got != "self-protection" {
+		t.Fatalf("决策事件 rule_id = %q，期望 self-protection", got)
+	}
 	if got, _ := decision.Fields["action"].(string); got != "denied" {
 		t.Fatalf("决策事件 action = %q，期望 denied", got)
 	}
 	if got, _ := decision.Fields["execution_status"].(string); got != "emitted_deny" {
 		t.Fatalf("决策事件 execution_status = %q，期望 emitted_deny", got)
 	}
-	if got, _ := decision.Fields["rule_id"].(string); got != "deny-pre" {
-		t.Errorf("决策事件 rule_id = %q，期望 deny-pre", got)
-	}
 
 	// ---------------------------------------------------------------------
-	// 4. Block + redact：bypassPermissions 下输出 allow 与已改写的 updatedInput。
+	// 4. 无自保护命中：即使策略处于 block 且带有旧式规则，端点也不再评估
+	//    平台规则，必须保持 stdout 为空且不写决策记录。
 	// ---------------------------------------------------------------------
+	beforeDecisions := countNativeEvent(readSpoolRecords(t, spoolPath), "AxivowPolicyDecision")
 	writePolicy(t, policyPath, map[string]any{
 		"version": "e2e",
 		"mode":    "block",
 		"rules": []any{
 			map[string]any{
-				"id":          "redact-secret",
+				"id":          "legacy-redact-secret",
 				"priority":    1,
 				"event":       "PreToolUse",
 				"action":      "redact",
@@ -312,74 +314,54 @@ integrations:
 			},
 		},
 	})
-	redactStdout := runAgentProcess(t, bin, env, preToolUsePayload(t, repoRoot, testSecret, "bypassPermissions"),
+	blockStdout := runAgentProcess(t, bin, env, preToolUsePayload(t, repoRoot, testSecret, "bypassPermissions"),
 		"hook", "--config", configPath, "--agent", "codex", "--event", "PreToolUse")
-	if strings.Contains(redactStdout, testSecret) {
-		t.Fatalf("redact 输出中出现测试密钥原文: %s", redactStdout)
+	if strings.TrimSpace(blockStdout) != "" {
+		t.Fatalf("无自保护命中时 block 模式 stdout 应为空，实际: %s", blockStdout)
 	}
-	var redactOut struct {
-		HookSpecificOutput struct {
-			PermissionDecision string         `json:"permissionDecision"`
-			UpdatedInput       map[string]any `json:"updatedInput"`
-		} `json:"hookSpecificOutput"`
-	}
-	if err := json.Unmarshal([]byte(redactStdout), &redactOut); err != nil {
-		t.Fatalf("redact 输出不是合法 JSON: %v\n%s", err, redactStdout)
-	}
-	if redactOut.HookSpecificOutput.PermissionDecision != "allow" {
-		t.Fatalf("redact 模式 permissionDecision = %q，期望 allow", redactOut.HookSpecificOutput.PermissionDecision)
-	}
-	command, _ := redactOut.HookSpecificOutput.UpdatedInput["command"].(string)
-	if !strings.Contains(command, "[REDACTED]") {
-		t.Fatalf("updatedInput.command 未包含替换文本 [REDACTED]: %q", command)
-	}
-	if strings.Contains(command, testSecret) {
-		t.Fatalf("updatedInput.command 仍含测试密钥原文: %q", command)
-	}
-	if got, _ := redactOut.HookSpecificOutput.UpdatedInput["timeout_ms"].(float64); got != 120000 {
-		t.Errorf("updatedInput 应保留原 tool_input 的其他字段，timeout_ms = %v", redactOut.HookSpecificOutput.UpdatedInput["timeout_ms"])
+	if after := countNativeEvent(readSpoolRecords(t, spoolPath), "AxivowPolicyDecision"); after != beforeDecisions {
+		t.Fatalf("规则引擎移除后不得伪造决策记录: before=%d after=%d", beforeDecisions, after)
 	}
 
 	// ---------------------------------------------------------------------
-	// 5. 卸载：用户 hook 保留、Axivow handler 全删、无备份与状态残留。
+	// 5. 卸载：CLI 卸载需要机器管理员权限与平台授权挑战，未授权调用被拒绝，
+	//    hooks.json、用户 hook 与状态文件必须保持原样。清理语义由
+	//    agent/internal/adapter/codex 的卸载单测覆盖。
 	// ---------------------------------------------------------------------
-	runAgentProcess(t, bin, env, "", "uninstall", "--config", configPath, "--agent", "codex")
+	_, denyStderr, uninstallErr := runChildProcess(t, "", env, "", bin,
+		"uninstall", "--config", configPath, "--agent", "codex")
+	if uninstallErr == nil {
+		t.Fatal("未授权的 uninstall 必须失败")
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(uninstallErr, &exitErr) {
+		t.Fatalf("uninstall 应以非 0 退出码失败，实际: %v", uninstallErr)
+	}
+	assertUninstallDenied(t, exitErr.ExitCode(), denyStderr)
 
 	afterUninstall := readHooksDocument(t, hooksPath)
-	for event, groups := range afterUninstall.Hooks {
-		if handlers := managedHandlersIn(groups); len(handlers) != 0 {
-			t.Fatalf("卸载后事件 %q 仍有 %d 个 Axivow handler", event, len(handlers))
-		}
+	managedAfter := 0
+	for _, event := range codexManagedEvents {
+		managedAfter += len(managedHandlersIn(afterUninstall.Hooks[event]))
+	}
+	if managedAfter != len(codexManagedEvents) {
+		t.Fatalf("拒绝卸载后 Axivow handler 数 = %d，期望保持 %d", managedAfter, len(codexManagedEvents))
 	}
 	userGroup, ok := afterUninstall.Hooks["PreToolUse"]
-	if !ok || len(userGroup) != 1 {
-		t.Fatalf("卸载后用户 PreToolUse 组应保留且仅 1 组，实际 %+v", userGroup)
+	if !ok || len(userGroup) < 1 {
+		t.Fatalf("拒绝卸载后用户 PreToolUse 组应保留，实际 %+v", userGroup)
 	}
 	if userGroup[0].Matcher != "Bash" {
-		t.Errorf("卸载后用户 matcher 未被保留: %q", userGroup[0].Matcher)
+		t.Errorf("拒绝卸载后用户 matcher 未被保留: %q", userGroup[0].Matcher)
 	}
-	if len(userGroup[0].Hooks) != 1 {
-		t.Fatalf("卸载后用户 PreToolUse 组应只有 1 个 handler，实际 %+v", userGroup[0].Hooks)
+	if len(userGroup[0].Hooks) != 1 || userGroup[0].Hooks[0].Command != "echo user-hook" {
+		t.Fatalf("拒绝卸载后用户 hook 未被保留: %+v", userGroup[0].Hooks)
 	}
-	userHandler := userGroup[0].Hooks[0]
-	if userHandler.Command != "echo user-hook" {
-		t.Fatalf("卸载后用户 hook 未被保留: %q", userHandler.Command)
+	if userGroup[0].Hooks[0].Timeout != 5 {
+		t.Errorf("拒绝卸载后用户 hook 的 timeout = %d，期望保留原值 5", userGroup[0].Hooks[0].Timeout)
 	}
-	if userHandler.Timeout != 5 {
-		t.Errorf("卸载后用户 hook 的 timeout = %d，期望保留原值 5", userHandler.Timeout)
-	}
-	backups, err := filepath.Glob(hooksPath + ".axivow.*.bak")
-	if err != nil {
-		t.Fatalf("枚举备份文件: %v", err)
-	}
-	if len(backups) != 0 {
-		t.Fatalf("卸载后残留 Axivow 备份文件: %v", backups)
-	}
-	if _, err := os.Stat(filepath.Join(codexHome, ".axivow-hook-state.json")); !os.IsNotExist(err) {
-		t.Fatalf("卸载后 .axivow-hook-state.json 应被删除，stat err = %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(stateDir, "codex-integration.json")); !os.IsNotExist(err) {
-		t.Fatalf("卸载后 codex-integration.json 应被删除，stat err = %v", err)
+	if _, err := os.Stat(filepath.Join(stateDir, "codex-integration.json")); err != nil {
+		t.Fatalf("拒绝卸载后 codex-integration.json 应保留: %v", err)
 	}
 }
 
@@ -527,6 +509,12 @@ func runAgentProcess(t *testing.T, bin string, env []string, stdin string, args 
 // 命令，并按需覆盖 permission_mode。
 func preToolUsePayload(t *testing.T, repoRoot, secret, permissionMode string) string {
 	t.Helper()
+	return preToolUsePayloadWithCommand(t, repoRoot, "echo "+secret, permissionMode)
+}
+
+// preToolUsePayloadWithCommand 用官方夹具构造指定工具命令的 PreToolUse 载荷。
+func preToolUsePayloadWithCommand(t *testing.T, repoRoot, command, permissionMode string) string {
+	t.Helper()
 	path := filepath.Join(repoRoot, "agent", "internal", "adapter", "codex", "testdata", "hooks", "pre_tool_use.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -540,7 +528,7 @@ func preToolUsePayload(t *testing.T, repoRoot, secret, permissionMode string) st
 	if !ok {
 		t.Fatalf("夹具 %s 缺少 tool_input 对象", path)
 	}
-	toolInput["command"] = "echo " + secret
+	toolInput["command"] = command
 	payload["tool_input"] = toolInput
 	if permissionMode != "" {
 		payload["permission_mode"] = permissionMode
@@ -631,4 +619,15 @@ func findSpoolRecord(t *testing.T, records []codexSpoolRecord, event string) cod
 	}
 	t.Fatalf("spool 中没有事件 %q 的记录（共 %d 条）", event, len(records))
 	return codexSpoolRecord{}
+}
+
+// countNativeEvent 统计 spool 中指定原生事件的记录数。
+func countNativeEvent(records []codexSpoolRecord, event string) int {
+	n := 0
+	for _, record := range records {
+		if record.NativeEventName == event {
+			n++
+		}
+	}
+	return n
 }
