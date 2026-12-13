@@ -7,6 +7,7 @@ import (
 	"time"
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
+	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -39,6 +40,41 @@ func TestAssetSnapshotSkipsCandidatesForAbsentProduct(t *testing.T) {
 	}
 	if len(store.tombstones) == 0 || store.tombstones[0].scope != "deepseek-harness-instructions:/work" {
 		t.Fatalf("应回收候选 scope 的旧观测: %+v", store.tombstones)
+	}
+
+	// antigravity / deepseek-harness 在未安装时会发 not_found 的 agent 占位行。
+	// 它表示“检查过、未发现安装”，不是安装证据；候选提示词仍必须跳过。
+	missing := &agentv1.AssetItem{
+		AssetId: "m1", AssetType: agentv1.AssetType_ASSET_TYPE_AGENT,
+		SourceScope: "deepseek-harness-install:cli:", SourceKey: "deepseek-harness:install:cli:missing",
+		AgentProduct: "deepseek-harness", PermissionState: agentv1.PermissionState_PERMISSION_STATE_NOT_FOUND,
+	}
+	snap.Items = []*agentv1.AssetItem{missing, candidate}
+	store = &fakeAssetStore{observedScopesByProduct: map[string][]string{
+		"deepseek-harness": {"deepseek-harness-instructions:/work"},
+	}}
+	srv = NewServer(nil, &fakeStatusStore{}, store, nil, nil, nil)
+	if err := srv.handleAssetSnapshot(context.Background(), endpointInst(), snap); err != nil {
+		t.Fatalf("handleAssetSnapshot(missing): %v", err)
+	}
+	if len(store.upserts) != 1 || store.upserts[0].asset.AssetType != inventory.AssetTypeAgent {
+		t.Fatalf("not_found 占位不应放行候选提示词: %+v", store.upserts)
+	}
+
+	// 安装证据不可读时仍视为“可能已安装”，候选保留并可复核。
+	unreadable := &agentv1.AssetItem{
+		AssetId: "d1", AssetType: agentv1.AssetType_ASSET_TYPE_AGENT,
+		SourceScope: "deepseek-harness-install:cli:", SourceKey: "deepseek-harness:install:cli",
+		AgentProduct: "deepseek-harness", PermissionState: agentv1.PermissionState_PERMISSION_STATE_PERMISSION_DENIED,
+	}
+	snap.Items = []*agentv1.AssetItem{unreadable, candidate}
+	store = &fakeAssetStore{}
+	srv = NewServer(nil, &fakeStatusStore{}, store, nil, nil, nil)
+	if err := srv.handleAssetSnapshot(context.Background(), endpointInst(), snap); err != nil {
+		t.Fatalf("handleAssetSnapshot(unreadable): %v", err)
+	}
+	if len(store.upserts) != 2 {
+		t.Fatalf("不可读安装证据时候选应保留，upserts = %d", len(store.upserts))
 	}
 
 	// 同一候选在安装资产存在时必须保留。
