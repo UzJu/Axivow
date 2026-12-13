@@ -34,7 +34,7 @@ func TestAntigravityHookDenialCreatesScopedAlert(t *testing.T) {
 	}
 	alert := page.Items[0]
 	if alert.Scope.AgentProduct != "antigravity" || alert.Scope.RuntimeSessionID == "" ||
-		alert.ProtectionID != "self-protection" || alert.DecisionAction != "denied" {
+		alert.ProtectionID != runtime.SelfProtectionProtectionID || alert.DecisionAction != "denied" {
 		t.Fatalf("wrong alert: %+v", alert)
 	}
 	tree, err := store.SessionTree(ctx, orgID, 10)
@@ -66,7 +66,7 @@ func TestDeepSeekHarnessSelfProtectionDenialCreatesScopedAlert(t *testing.T) {
 		t.Fatalf("alerts = %+v, %v", page, err)
 	}
 	alert := page.Items[0]
-	if alert.Scope.AgentProduct != "deepseek-harness" || alert.ProtectionID != "self-protection" ||
+	if alert.Scope.AgentProduct != "deepseek-harness" || alert.ProtectionID != runtime.SelfProtectionProtectionID ||
 		alert.DecisionAction != "denied" || alert.ControlPoint != "tools/pre-execute" {
 		t.Fatalf("wrong alert: %+v", alert)
 	}

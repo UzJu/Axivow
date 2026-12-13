@@ -37,12 +37,13 @@ func SecurePrivateDir(dir string) error {
 // 本机用户。home 不在系统 Users 目录下（测试或非常规主目录）时跳过，保留原
 // 有继承行为。
 func SecureUserFile(path, home string) error {
+	home = longPath(filepath.Clean(home))
 	if !underUsersRoot(home) {
 		return nil
 	}
 	// home 可能是 C:\Users\<user> 本身，也可能是其下的临时目录（测试夹具）；
 	// 用户名始终是 Users 根下的第一段，而不是路径最后一段。
-	username := filepath.Base(filepath.Clean(home))
+	username := filepath.Base(home)
 	systemDrive := os.Getenv("SystemDrive")
 	if systemDrive == "" {
 		systemDrive = "C:"

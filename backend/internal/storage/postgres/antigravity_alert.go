@@ -27,6 +27,11 @@ func recordAntigravityDenial(ctx context.Context, tx pgx.Tx, orgID, sessionID st
 		fields.Status != "emitted_deny" || fields.AlertID != "" {
 		return nil
 	}
+	// 自保护决定统一由 recordSelfProtectionAlert 投影为 runtime.self-protection
+	// 告警；这里再写 hook-deny 会为同一次拒绝产生第二条告警。
+	if fields.RuleID == selfProtectionRuleID {
+		return nil
+	}
 	var dedupPrefix, detectionName, defaultReason string
 	switch event.AgentProduct {
 	case "antigravity":
@@ -36,18 +41,6 @@ func recordAntigravityDenial(ctx context.Context, tx pgx.Tx, orgID, sessionID st
 		dedupPrefix = "antigravity-hook-deny"
 		detectionName = "Antigravity 工具调用被阻断"
 		defaultReason = "Antigravity Hook 已返回拒绝决策"
-	case "deepseek-harness":
-		if fields.RuleID != "self-protection" {
-			return nil
-		}
-		switch fields.ControlPoint {
-		case "tools/pre-execute", "agent/pre-step":
-		default:
-			return nil
-		}
-		dedupPrefix = "deepseek-harness-hook-deny"
-		detectionName = "DeepSeek Harness 工具调用被阻断"
-		defaultReason = "DeepSeek Harness Hook 已返回拒绝决策"
 	default:
 		return nil
 	}
@@ -56,9 +49,6 @@ func recordAntigravityDenial(ctx context.Context, tx pgx.Tx, orgID, sessionID st
 		scope = event.InstallationID + ":" + event.AgentInstanceID
 	}
 	protection, category := "runtime."+event.AgentProduct+"-hook", "runtime_policy"
-	if fields.RuleID == "self-protection" {
-		protection, category = "self-protection", "self_protection"
-	}
 	reason := strings.TrimSpace(fields.Reason)
 	if reason == "" {
 		reason = defaultReason

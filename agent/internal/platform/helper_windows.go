@@ -143,7 +143,7 @@ func EnsureHelperForUser(home, exePath, userConfig string) (HelperInstallResult,
 // the directory owner first and falls back to resolving the home directory's
 // base name, matching the installer's assumption for standard profile folders.
 func helperHomeOwnerSID(home string) (string, error) {
-	home = filepath.Clean(home)
+	home = longPath(filepath.Clean(home))
 	if sd, err := windows.GetNamedSecurityInfo(home, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION); err == nil && sd != nil {
 		if owner, _, ownerErr := sd.Owner(); ownerErr == nil && owner != nil {
 			// A profile directory owned by the machine (SYSTEM) or the local
@@ -163,6 +163,21 @@ func helperHomeOwnerSID(home string) (string, error) {
 		return "", fmt.Errorf("解析用户 %s 的 SID: %w", username, err)
 	}
 	return sid, nil
+}
+
+// longPath 把 8.3 短路径（例如 C:\Users\RUNNER~1）解析为真实名称。账户名
+// 查询并不接受所有短形式，而 ACL 修复要从 profile 目录名推导账户。
+func longPath(path string) string {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return path
+	}
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	n, err := windows.GetLongPathName(p, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 || int(n) >= len(buf) {
+		return path
+	}
+	return windows.UTF16ToString(buf[:n])
 }
 
 // helperAccountID renders DOMAIN\account for the task principal, falling back

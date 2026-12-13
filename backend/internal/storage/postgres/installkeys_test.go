@@ -14,24 +14,27 @@ func TestInstallKeyScopedByDepartment(t *testing.T) {
 	orgID := "00000000-0000-4000-8000-000000000001"
 	bootstrapOrg(ctx, t, store, orgID, "org-a", "admin")
 	deptID := "00000000-0000-4000-8000-0000000000aa"
+	// created_by 是 uuid 列：生产调用方总是传真实用户 ID，空串会被
+	// PostgreSQL 拒绝（22P02）。
+	const actor = "00000000-0000-4000-8000-000000000002"
 
-	orgKey, err := store.EnsureInstallKey(ctx, orgID, nil, "org", "p1", "hash-org", "cipher-org", "")
+	orgKey, err := store.EnsureInstallKey(ctx, orgID, nil, "org", "p1", "hash-org", "cipher-org", actor)
 	if err != nil || orgKey.DepartmentID != nil {
 		t.Fatalf("组织级密钥: key=%+v err=%v", orgKey, err)
 	}
-	deptKey, err := store.EnsureInstallKey(ctx, orgID, &deptID, "dept", "p2", "hash-dept", "cipher-dept", "")
+	deptKey, err := store.EnsureInstallKey(ctx, orgID, &deptID, "dept", "p2", "hash-dept", "cipher-dept", actor)
 	if err != nil || deptKey.DepartmentID == nil || *deptKey.DepartmentID != deptID {
 		t.Fatalf("部门密钥: key=%+v err=%v", deptKey, err)
 	}
 
 	// 同范围重复 Ensure 返回同一条。
-	again, err := store.EnsureInstallKey(ctx, orgID, &deptID, "dept", "p3", "hash-dept-2", "cipher-2", "")
+	again, err := store.EnsureInstallKey(ctx, orgID, &deptID, "dept", "p3", "hash-dept-2", "cipher-2", actor)
 	if err != nil || again.ID != deptKey.ID {
 		t.Fatalf("Ensure 应幂等: %+v err=%v", again, err)
 	}
 
 	// 轮换部门密钥不得吊销组织级密钥。
-	if _, err := store.RotateInstallKey(ctx, orgID, &deptID, "dept", "p4", "hash-dept-new", "cipher-new", ""); err != nil {
+	if _, err := store.RotateInstallKey(ctx, orgID, &deptID, "dept", "p4", "hash-dept-new", "cipher-new", actor); err != nil {
 		t.Fatalf("轮换部门密钥: %v", err)
 	}
 	if _, err := store.GetActiveInstallKey(ctx, orgID, nil); err != nil {
@@ -60,7 +63,7 @@ func TestDeleteDepartmentRevokesScopedInstallKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateDepartment: %v", err)
 	}
-	if _, err := store.EnsureInstallKey(ctx, orgID, &dept.ID, "dept", "p1", "hash-1", "cipher-1", ""); err != nil {
+	if _, err := store.EnsureInstallKey(ctx, orgID, &dept.ID, "dept", "p1", "hash-1", "cipher-1", "00000000-0000-4000-8000-000000000002"); err != nil {
 		t.Fatalf("EnsureInstallKey: %v", err)
 	}
 	if _, err := store.DeleteDepartment(ctx, orgID, dept.ID, inventory.DepartmentUnassign); err != nil {

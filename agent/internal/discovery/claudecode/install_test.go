@@ -118,7 +118,7 @@ func TestDiscoveryInstallResolveFailure(t *testing.T) {
 // TestDiscoverySurfaceEvidence 验证只有找到实际证据的运行表面才产生资产；
 // 没有证据的表面不产生 unsupported 资产，扫描仍保持完整。
 func TestDiscoverySurfaceEvidence(t *testing.T) {
-	home := t.TempDir()
+	home := canonicalTempDir(t)
 	evidence := filepath.Join(home, "Applications", "Claude.app")
 	if err := os.MkdirAll(evidence, 0o755); err != nil {
 		t.Fatal(err)
@@ -170,7 +170,7 @@ func TestDiscoverySurfaceProbeErrorIsIncomplete(t *testing.T) {
 func TestDiscoveryVSCodeVariantSurfaces(t *testing.T) {
 	for _, variant := range []string{".vscode", ".vscode-insiders", ".cursor", ".windsurf", ".vscode-oss"} {
 		t.Run(variant, func(t *testing.T) {
-			home := t.TempDir()
+			home := canonicalTempDir(t)
 			ext := filepath.Join(home, variant, "extensions", "anthropic.claude-code-2.1.0")
 			if err := os.MkdirAll(ext, 0o755); err != nil {
 				t.Fatal(err)
@@ -298,7 +298,7 @@ func TestParseVersionOutput(t *testing.T) {
 }
 
 func TestDiscoveryVSCodeKeepsValidLocationsAfterInvalidEntry(t *testing.T) {
-	home := t.TempDir()
+	home := canonicalTempDir(t)
 	extensions := filepath.Join(home, ".vscode", "extensions")
 	bad := filepath.Join(extensions, "anthropic.claude-code-0-invalid")
 	first := filepath.Join(extensions, "anthropic.claude-code-2.1.328")
@@ -334,4 +334,17 @@ func writeExtensionManifest(t *testing.T, dir, manifest string) {
 	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// canonicalTempDir 返回解析符号链接后的临时 home。发现流程会规范化证据路径
+// （macOS 上 /var 是指向 /private/var 的符号链接），夹具与断言必须从同一物理
+// 路径出发，否则同一文件会被当成两个路径。
+func canonicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatalf("解析临时目录失败: %v", err)
+	}
+	return resolved
 }

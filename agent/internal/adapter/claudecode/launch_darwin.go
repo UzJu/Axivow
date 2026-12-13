@@ -76,16 +76,24 @@ func openLaunchImage(_ int, path string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), path), nil
 }
 
-// struct proc_regionwithpathinfo from <sys/proc_info.h> on Darwin's two LP64 ABIs.
+// struct proc_regionwithpathinfo from <sys/proc_info.h>: proc_regioninfo is
+// 96 bytes (address at 80, size at 88), followed by vnode_info (152 bytes,
+// dev at 96, inode at 104) and a MAXPATHLEN path at offset 248. proc_pidinfo
+// validates the exact buffer size and returns 0 on any mismatch.
 type darwinRegionPathInfo struct {
-	protection    uint32
-	_             [60]byte
-	address, size uint64
-	dev           uint32
-	_             [4]byte
-	inode         uint64
-	_             [136]byte
-	path          [1024]byte
+	protection uint32
+	_          [76]byte
+	address    uint64
+	size       uint64
+	vnode      darwinVnodeInfo
+	path       [1024]byte
+}
+
+type darwinVnodeInfo struct {
+	dev uint32
+	_   [4]byte // vinfo_stat mode/nlink and padding
+	ino uint64
+	_   [136]byte // remaining vinfo_stat and vnode_info fields
 }
 
 func mappedLaunchImage(pid int, proc liveProcess, path string, image unix.Stat_t, deadline time.Time) bool {
@@ -104,7 +112,7 @@ func mappedLaunchImage(pid int, proc liveProcess, path string, image unix.Stat_t
 			return false
 		}
 		if region.protection&vmProtExecute != 0 && unix.ByteSliceToString(region.path[:]) == path {
-			return region.dev == uint32(image.Dev) && region.inode != 0 && region.inode == image.Ino
+			return region.vnode.dev == uint32(image.Dev) && region.vnode.ino != 0 && region.vnode.ino == image.Ino
 		}
 		next := region.address + region.size
 		if next <= addr {

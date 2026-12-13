@@ -61,11 +61,24 @@ func oracleEndpointProducts(t *testing.T, store *Store, ctx context.Context, org
 	t.Helper()
 	rows, err := store.pool.Query(ctx, `
 SELECT o.agent_product,
-       COALESCE((array_agg(o.metadata->>'product_version' ORDER BY o.last_seen_at DESC, o.id DESC)
-           FILTER (WHERE a.asset_type = 'agent'
-                     AND o.state = 'observed'
-                     AND (o.permission_state = 'observed' OR o.permission_state = '')
-                     AND COALESCE(o.metadata->>'product_version', '') <> ''))[1], '') AS product_version,
+       CASE
+           WHEN COUNT(DISTINCT o.metadata->>'product_version') FILTER (
+               WHERE a.asset_type = 'agent'
+                 AND o.state = 'observed'
+                 AND (o.permission_state = 'observed' OR o.permission_state = '')
+                 AND COALESCE(o.metadata->>'install_evidence', 'true') <> 'false'
+                 AND COALESCE(o.metadata->>'install_version_conflict', 'false') <> 'true'
+                 AND COALESCE(o.metadata->>'product_version', '') <> ''
+           ) = 1 THEN MIN(o.metadata->>'product_version') FILTER (
+               WHERE a.asset_type = 'agent'
+                 AND o.state = 'observed'
+                 AND (o.permission_state = 'observed' OR o.permission_state = '')
+                 AND COALESCE(o.metadata->>'install_evidence', 'true') <> 'false'
+                 AND COALESCE(o.metadata->>'install_version_conflict', 'false') <> 'true'
+                 AND COALESCE(o.metadata->>'product_version', '') <> ''
+           )
+           ELSE ''
+       END AS product_version,
        COALESCE((array_agg(o.metadata->>'adapter_version' ORDER BY o.last_seen_at DESC, o.id DESC)
            FILTER (WHERE a.asset_type = 'agent'
                      AND o.state = 'observed'

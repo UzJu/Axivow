@@ -1096,6 +1096,19 @@ func clineTestHome(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
+	if goruntime.GOOS == "linux" {
+		// Linux 的全局 Hook 目录按目标用户 XDG_DOCUMENTS_DIR 解析；固定一份
+		// user-dirs.dirs，使断言在有无 xdg-user-dir 的主机上都指向
+		// <home>/Documents。
+		configDir := filepath.Join(home, ".config")
+		if err := os.MkdirAll(configDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(configDir, "user-dirs.dirs"),
+			[]byte("XDG_DOCUMENTS_DIR=\"$HOME/Documents\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return home
 }
 

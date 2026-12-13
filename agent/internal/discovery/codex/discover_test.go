@@ -98,6 +98,9 @@ func TestDiscoverVSCodeExtensionAndWindowsAppsCodex(t *testing.T) {
 	}
 
 	opts := testOptions(home)
+	// Replay the Windows install layout deterministically on every host: the
+	// AppData/WindowsApps surfaces are only scanned when the endpoint is Windows.
+	opts.GOOS = "windows"
 	snap := Discover(context.Background(), opts)
 	if !snap.Complete {
 		t.Fatalf("snap should be complete when codex-package.json provides version: %+v", snap)

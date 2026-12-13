@@ -38,10 +38,20 @@ type Options struct {
 	Workspaces []string
 	// CodexHome overrides the Codex configuration directory (tests/containers).
 	CodexHome string
+	// GOOS overrides runtime.GOOS for tests that replay another platform's
+	// file layout (for example the Windows AppData install surfaces).
+	GOOS string
 
 	lookPath   func(string) (string, error)
 	runVersion func(context.Context, string) ([]byte, error)
 	lookupEnv  func(string) (string, bool)
+}
+
+func (o Options) goos() string {
+	if o.GOOS != "" {
+		return o.GOOS
+	}
+	return runtime.GOOS
 }
 
 // Discover 扫描 Codex 资产并返回快照。Complete 按来源汇总：文件不存在或未安装
@@ -116,7 +126,7 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 	var assets []inventory.Asset
 	complete := true
 
-	path, err := resolveCodexBinary(opts.Home, lookPath)
+	path, err := resolveCodexBinaryForOS(opts.Home, lookPath, opts.goos())
 	if err != nil && !errors.Is(err, exec.ErrNotFound) {
 		complete = false
 	}
@@ -161,7 +171,7 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 			}
 			assets = append(assets, a)
 		}
-		for _, desktopPath := range codexDesktopPaths(opts.Home, runtime.GOOS) {
+		for _, desktopPath := range codexDesktopPaths(opts.Home, opts.goos()) {
 			a := newAsset(inventory.AssetAgent, scope, "codex:install:desktop:"+desktopPath)
 			a.AssetID = assetID(inventory.AssetAgent, a.SourceScope+":"+a.SourceKey)
 			a.SourcePath = desktopPath

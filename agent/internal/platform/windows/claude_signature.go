@@ -63,13 +63,22 @@ func claudeSignerName(s uintptr) bool {
 	cert := (*struct {
 		Size    uint32
 		Context *windows.CertContext
-	})(unsafe.Pointer(address))
+	})(uintptrToPointer(address))
 	if cert.Context == nil {
 		return false
 	}
 	var name [128]uint16
 	n := windows.CertGetNameString(cert.Context, windows.CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, nil, &name[0], uint32(len(name)))
 	return n > 0 && int(n) <= len(name) && windows.UTF16ToString(name[:n]) == "Anthropic, PBC"
+}
+
+// uintptrToPointer converts an address returned by a Win32 call. The value
+// points into memory owned by wintrust.dll, not the Go heap, so the compiler's
+// uintptr-to-pointer conversion check does not apply.
+//
+//go:nocheckptr
+func uintptrToPointer(p uintptr) unsafe.Pointer {
+	return *(*unsafe.Pointer)(unsafe.Pointer(&p))
 }
 
 func claudeProductName(path string) bool {

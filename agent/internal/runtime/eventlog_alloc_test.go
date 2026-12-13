@@ -32,7 +32,9 @@ func TestReadEventRecordsWindowAllocationBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	window := int64(1 << 20)
-	if info.Size() < 4*window {
+	// 文件必须明显大于下面的分配上限（6×window），否则“读整个文件”也不会
+	// 超出断言，用例就失去区分力。
+	if info.Size() < 8*window {
 		t.Fatalf("测试文件 %d 字节不足以区分整文件读取", info.Size())
 	}
 	res := testing.Benchmark(func(b *testing.B) {
@@ -46,8 +48,11 @@ func TestReadEventRecordsWindowAllocationBounded(t *testing.T) {
 			}
 		}
 	})
-	if got := res.AllocedBytesPerOp(); got > 4*window {
-		t.Fatalf("尾窗读取分配 %d 字节，超过 4×窗口 %d（文件 %d 字节）", got, 4*window, info.Size())
+	// 每条记录解码后约为原始 JSON 的 4 倍（map、字符串与结构体开销），实测
+	// 三个平台的单窗分配稳定在 4.0–4.2×window。若退化为整文件读取，解码
+	// 约 9×window 的原始字节会分配 ~36×window，6×window 仍能区分。
+	if got, max := res.AllocedBytesPerOp(), 6*window; got > max {
+		t.Fatalf("尾窗读取分配 %d 字节，超过 %d（文件 %d 字节）", got, max, info.Size())
 	} else {
 		t.Logf("尾窗读取分配 %d 字节/次（窗口 %d，文件 %d）", got, window, info.Size())
 	}
