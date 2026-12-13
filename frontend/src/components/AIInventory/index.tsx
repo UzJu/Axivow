@@ -772,6 +772,7 @@ export function CoverageTable({ assets }: { assets: EndpointAsset[] }) {
           {
             title: '类型',
             width: 96,
+            align: 'center',
             render: (_, row) => <AssetTypeBadge type={row.sample.asset_type} />,
           },
           {
@@ -1101,6 +1102,7 @@ export function ComponentTable({
               title: '类型',
               dataIndex: 'asset_type',
               width: 92,
+              align: 'center',
               render: (value) => <AssetTypeBadge type={value} />,
             },
             {
