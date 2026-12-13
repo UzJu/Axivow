@@ -37,6 +37,8 @@ func Discover(ctx context.Context, home string, workspaces []string) inventory.S
 	gemini := filepath.Join(home, ".gemini")
 	config := filepath.Join(gemini, "config")
 	cli, desktop := filepath.Join(gemini, "antigravity-cli"), filepath.Join(gemini, "antigravity")
+	// Antigravity IDE 2.x migrates its user data root to antigravity-ide.
+	ide := filepath.Join(gemini, "antigravity-ide")
 	for _, surface := range []string{"cli", "desktop"} {
 		s.scan(ctx, "install", surface, "", func() {
 			candidates := cliPaths(home)
@@ -99,7 +101,7 @@ func Discover(ctx context.Context, home string, workspaces []string) inventory.S
 		s.mcp(settings, "global")
 		s.models(settings, "global")
 	})
-	for _, layer := range []struct{ path, surface string }{{cli, "cli"}, {desktop, "desktop"}} {
+	for _, layer := range []struct{ path, surface string }{{cli, "cli"}, {desktop, "desktop"}, {ide, "desktop"}} {
 		s.scan(ctx, "surface", layer.surface, layer.path, func() {
 			s.mcp(filepath.Join(layer.path, "mcp_config.json"), layer.surface)
 			s.tools(filepath.Join(layer.path, "mcp"), layer.surface)

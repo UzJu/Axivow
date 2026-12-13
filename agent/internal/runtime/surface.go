@@ -155,7 +155,10 @@ func ProductSurfaceFromPath(product, path string) string {
 		if base == "agy" || strings.Contains(path, "/antigravity-cli/") {
 			return "cli"
 		}
-		if base == "antigravity-ide" || strings.Contains(path, "/antigravity-ide/") {
+		// Antigravity 2.x ships the IDE as a separate bundle whose executable
+		// and bundle name contain a space ("Antigravity IDE").
+		if base == "antigravity-ide" || base == "antigravity ide" ||
+			strings.Contains(path, "/antigravity-ide/") || strings.Contains(path, "/antigravity ide.app/") {
 			return "ide"
 		}
 		if base == "antigravity" || strings.Contains(path, "/antigravity/") {
