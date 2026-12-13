@@ -463,3 +463,54 @@ func TestObservedAgentProductsDeduplicatesAcrossEndpoints(t *testing.T) {
 		t.Fatalf("AgentProducts = %v，期望去重后的 claude-code", products)
 	}
 }
+
+// TestObservedAgentProductsIgnoresNotFoundPlaceholders 证明未安装产品的
+// not_found 安装占位行与候选提示词不会把它变成 AI 产品（Antigravity/DSH 场景）。
+func TestObservedAgentProductsIgnoresNotFoundPlaceholders(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, orgID, "org-a", "admin")
+	host := newAssetTestEndpoint(t, store, ctx, orgID, "missing-product-host")
+
+	seedInventoryObservation(t, store, ctx, orgID,
+		inventory.Asset{ID: "00000000-0000-4000-8000-000000000601", AssetType: inventory.AssetTypeAgent,
+			Name: "Antigravity", AgentProduct: "antigravity", Observed: true},
+		inventory.EndpointAssetObservation{
+			EndpointID: host, AgentProduct: "antigravity", SourceScope: "antigravity-install:cli:",
+			SourceKey: "antigravity:install:cli:missing", PermissionState: "not_found",
+			Metadata: map[string]any{"surface": "cli", "install_evidence": true},
+		})
+	seedInventoryObservation(t, store, ctx, orgID,
+		inventory.Asset{ID: "00000000-0000-4000-8000-000000000602", AssetType: inventory.AssetTypePrompt,
+			Name: "GEMINI.md", AgentProduct: "antigravity", Observed: true},
+		inventory.EndpointAssetObservation{
+			EndpointID: host, AgentProduct: "antigravity", SourceScope: "antigravity-project:workspace:/work",
+			SourceKey: "antigravity:gemini", PermissionState: "observed",
+			Metadata: map[string]any{"candidate": true, "loaded": false},
+		})
+	seedInventoryObservation(t, store, ctx, orgID,
+		inventory.Asset{ID: "00000000-0000-4000-8000-000000000603", AssetType: inventory.AssetTypeAgent,
+			Name: "Claude Code", AgentProduct: "claude-code", Observed: true},
+		inventory.EndpointAssetObservation{
+			EndpointID: host, AgentProduct: "claude-code", SourceScope: "install:/home",
+			SourceKey: "claude:cli", PermissionState: "observed",
+		})
+
+	projectRollups(t, store, ctx)
+	products, err := store.observedAgentProducts(ctx, orgID)
+	if err != nil {
+		t.Fatalf("observedAgentProducts: %v", err)
+	}
+	if !reflect.DeepEqual(products, []string{"claude-code"}) {
+		t.Fatalf("AgentProducts = %v，未安装产品的占位与候选提示词不应入选", products)
+	}
+
+	stats, err := store.OrgInventoryStats(ctx, orgID)
+	if err != nil {
+		t.Fatalf("OrgInventoryStats: %v", err)
+	}
+	if !reflect.DeepEqual(stats.AgentProducts, []string{"claude-code"}) {
+		t.Fatalf("stats.AgentProducts = %v，期望仅 claude-code", stats.AgentProducts)
+	}
+}

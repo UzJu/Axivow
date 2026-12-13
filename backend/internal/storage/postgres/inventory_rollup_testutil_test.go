@@ -163,6 +163,8 @@ FROM endpoint_asset_observations o
 JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
 WHERE o.organization_id = $1 AND o.state = 'observed' AND o.agent_product <> ''
   AND a.asset_type = 'agent'
+  AND (o.permission_state = 'observed' OR o.permission_state = ''
+       OR o.permission_state = 'permission_denied' OR o.permission_state = 'unsupported')
 ORDER BY o.agent_product`, orgID)
 	if err != nil {
 		t.Fatalf("oracle products: %v", err)
