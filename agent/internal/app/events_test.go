@@ -268,3 +268,44 @@ func TestCursorForPathFollowsRotatedSegment(t *testing.T) {
 		t.Fatalf("轮转段被重复读取 %d 条", len(next.Records))
 	}
 }
+
+// TestToProtoEventCarriesVerifiedLaunchImage 断言已验证的 Claude 进程镜像与
+// 版本来源随事件上报：后端安装版本证据按 _axivow_claude_launch_image 与
+// _axivow_product_version_source 两个 normalized 字段聚合，缺失会让证据链断掉。
+func TestToProtoEventCarriesVerifiedLaunchImage(t *testing.T) {
+	a := &App{installationID: "inst-1", runByID: map[string]string{}}
+	observed := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	rec := agentruntime.EventRecord{
+		EventID: "evt-launch", NativeEventName: "SessionStart", AgentProduct: "claude-code",
+		ObservedAt: observed, VersionSource: "claude-hook-tool-transcript",
+		LaunchImage: &agentruntime.LaunchImage{
+			InstanceID: "claude-launch-abc", Path: "/opt/claude/versions/2.1.337/2.1.337",
+			Source: "claude-linux-proc-exe", ObservedAt: observed, ReleaseHint: "2.1.337",
+			SHA256: "deadbeef", Size: 123,
+		},
+	}
+	fields := a.toProtoEvent(rec).GetNormalizedFields().AsMap()
+	launch, ok := fields["_axivow_claude_launch_image"].(map[string]any)
+	if !ok {
+		t.Fatalf("缺少 _axivow_claude_launch_image: %+v", fields)
+	}
+	if launch["instance_id"] != "claude-launch-abc" || launch["release_hint"] != "2.1.337" || launch["sha256"] != "deadbeef" {
+		t.Fatalf("进程镜像元数据不完整: %+v", launch)
+	}
+	if fields["_axivow_product_version_source"] != "claude-hook-tool-transcript" {
+		t.Fatalf("缺少 _axivow_product_version_source: %+v", fields)
+	}
+
+	// 未经验证的来源或非 Claude 产品不得携带镜像证据。
+	for _, bad := range []agentruntime.EventRecord{
+		{EventID: "evt-x", NativeEventName: "SessionStart", AgentProduct: "claude-code", ObservedAt: observed,
+			LaunchImage: &agentruntime.LaunchImage{InstanceID: "x", Path: "/x", Source: "spoofed", ObservedAt: observed}},
+		{EventID: "evt-y", NativeEventName: "SessionStart", AgentProduct: "codex", ObservedAt: observed,
+			LaunchImage: &agentruntime.LaunchImage{InstanceID: "y", Path: "/y", Source: "claude-linux-proc-exe", ObservedAt: observed}},
+	} {
+		got := a.toProtoEvent(bad).GetNormalizedFields().AsMap()
+		if _, exists := got["_axivow_claude_launch_image"]; exists {
+			t.Fatalf("不应上报进程镜像: %+v", got)
+		}
+	}
+}
