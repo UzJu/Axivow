@@ -46,9 +46,10 @@ func applyModsSemantics(p *parsedEvent, sensitive bool) {
 		}
 		p.messageRole = runtime.MessageRoleAssistantFinal
 	case modsToolCall:
-		if p.role == "" {
-			p.role = runtime.RoleToolStart
-		}
+		// The Mods profile registers the normalized names for catalog coverage
+		// with a point role; tool semantics are resolved here, not by the
+		// profile, so this role must override the profile's point role.
+		p.role = runtime.RoleToolStart
 	case modsSessionAppend:
 		p.modsAppend = true
 		if !sensitive {
