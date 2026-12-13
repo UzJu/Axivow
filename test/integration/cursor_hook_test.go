@@ -170,7 +170,6 @@ integrations:
     project_roots: []
     hook_timeout_seconds: 25
     fail_closed: true
-    redact_allow_updated_input: true
 `,
 		filepath.Join(stateDir, "identity"),
 		filepath.Join(stateDir, "policy-cache.json"),
@@ -361,10 +360,10 @@ func cursorReadSpool(t *testing.T, path string) ([]cursorSpoolRecord, []byte) {
 	return records, data
 }
 
-// TestCursorHookInstallUninstallRoundTrip 验证用户级安装是保留式合并：用户条目
-// 与未知顶层字段保留，Axivow 只管理 21 个自有条目；卸载只移除自有条目并清理
-// 集成状态。
-func TestCursorHookInstallUninstallRoundTrip(t *testing.T) {
+// TestCursorHookInstallAndUninstallGate 验证用户级安装是保留式合并：用户条目
+// 与未知顶层字段保留，Axivow 只管理 21 个自有条目。未授权卸载必须被安全门禁
+// 拒绝且不改动 hooks.json 与集成状态；条目清理语义由 adapter 单测覆盖。
+func TestCursorHookInstallAndUninstallGate(t *testing.T) {
 	e := newCursorEnv(t)
 
 	seed := map[string]any{
@@ -501,32 +500,59 @@ func TestCursorHookInstallUninstallRoundTrip(t *testing.T) {
 		t.Errorf("状态 projects = %v，期望空数组（scope=user）", state.Projects)
 	}
 
-	// 卸载：自有条目消失，用户条目与顶层字段保留，状态文件被清理。
+	// 卸载：CLI 卸载要求机器管理员权限与平台下发的授权挑战，未授权调用
+	// 必须被拒绝，且不得改动 hooks.json 或集成状态。条目清理语义由
+	// agent/internal/adapter/cursor 的卸载单测覆盖。
 	r = e.uninstall(t)
-	if r.code != 0 {
-		t.Fatalf("uninstall 退出码 = %d，期望 0\nstdout=%s\nstderr=%s", r.code, r.stdout, r.stderr)
-	}
+	assertCursorUninstallDenied(t, r.code, r.stderr)
 	root, hooks = cursorReadHooks(t, e.hooksPath)
+	managedAfter := 0
 	for event, entries := range hooks {
 		for _, raw := range entries {
-			if entry := cursorDecodeEntry(t, raw); cursorIsManaged(entry.Command) {
-				t.Fatalf("卸载后事件 %s 仍残留自有条目: %s", event, entry.Command)
+			entry := cursorDecodeEntry(t, raw)
+			if !cursorIsManaged(entry.Command) {
+				continue
+			}
+			managedAfter++
+			if entry.Timeout != 25 || !entry.FailClosed {
+				t.Errorf("拒绝卸载后事件 %s 的自有条目被改写: %+v", event, entry)
 			}
 		}
 	}
-	if _, ok := root["custom_top"]; !ok {
-		t.Fatal("卸载后未知顶层字段 custom_top 被丢弃")
+	if managedAfter != len(cursorManagedEvents) {
+		t.Fatalf("拒绝卸载后自有条目数 = %d，期望保持 %d", managedAfter, len(cursorManagedEvents))
 	}
-	preTool := hooks["preToolUse"]
-	if len(preTool) != 2 {
-		t.Fatalf("卸载后 preToolUse 条目数 = %d，期望用户 2 条", len(preTool))
+	if _, ok := root["custom_top"]; !ok {
+		t.Fatal("拒绝卸载后未知顶层字段 custom_top 被丢弃")
+	}
+	userCommands = nil
+	for _, raw := range hooks["preToolUse"] {
+		entry := cursorDecodeEntry(t, raw)
+		if !cursorIsManaged(entry.Command) {
+			userCommands = append(userCommands, entry.Command)
+		}
+	}
+	if len(userCommands) != 2 || userCommands[0] != "echo user-hook" || userCommands[1] != "echo another-user-hook" {
+		t.Fatalf("拒绝卸载后 preToolUse 用户条目未原样保留: %v", userCommands)
 	}
 	userPrompt = cursorUserEntry(t, hooks["beforeSubmitPrompt"])
 	if userPrompt.Command != "echo user-prompt" || userPrompt.Timeout != 3 {
-		t.Fatalf("卸载后用户条目未原样保留: %+v", userPrompt)
+		t.Fatalf("拒绝卸载后用户条目未原样保留: %+v", userPrompt)
 	}
-	if _, err := os.Stat(e.stateFile); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("卸载后集成状态仍存在或读取失败: %v", err)
+	if _, err := os.Stat(e.stateFile); err != nil {
+		t.Fatalf("拒绝卸载后集成状态应保留: %v", err)
+	}
+}
+
+// assertCursorUninstallDenied 断言未授权卸载被安全门禁拒绝。真实卸载需要
+// 机器管理员权限与平台授权挑战，L2 环境不具备。
+func assertCursorUninstallDenied(t *testing.T, code int, stderr string) {
+	t.Helper()
+	if code == 0 {
+		t.Fatal("未授权的 uninstall 必须失败")
+	}
+	if !strings.Contains(stderr, "os_admin_required") && !strings.Contains(stderr, "authorization_unavailable") {
+		t.Fatalf("uninstall 未按安全门禁拒绝（期望 os_admin_required/authorization_unavailable）: %s", stderr)
 	}
 }
 

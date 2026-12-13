@@ -132,8 +132,9 @@ func TestClaudeShapedEventStillRecorded(t *testing.T) {
 }
 
 // cursorAssertGateSkipped 断言同步门禁跳过时退出 0、零输出、只写一条覆盖缺口，
-// 且绝不产生策略决定。
-func cursorAssertGateSkipped(t *testing.T, e *cursorEnv, payload []byte, wantReason string) {
+// 且绝不产生策略决定。覆盖缺口记录把门禁代码放在 fields.reason、人类可读说明
+// 放在 fields.detail，两者都要校验：代码证明命中了预期分支，说明保留可读原因。
+func cursorAssertGateSkipped(t *testing.T, e *cursorEnv, payload []byte, wantCode, wantDetail string) {
 	t.Helper()
 	before, _ := cursorReadSpool(t, e.spool)
 	r := e.hook(t, payload, "cursor", "preToolUse")
@@ -155,9 +156,11 @@ func cursorAssertGateSkipped(t *testing.T, e *cursorEnv, payload []byte, wantRea
 	if len(record.Coverage) == 0 || record.Coverage[0].Path != "native_payload" || record.Coverage[0].State != "not_collected" {
 		t.Fatalf("覆盖缺口缺少 native_payload/not_collected 声明: %+v", record.Coverage)
 	}
-	reason, _ := record.Fields["reason"].(string)
-	if !strings.Contains(reason, wantReason) {
-		t.Errorf("覆盖缺口 reason = %q，期望包含 %q", reason, wantReason)
+	if reason, _ := record.Fields["reason"].(string); reason != wantCode {
+		t.Errorf("覆盖缺口 reason = %q，期望门禁代码 %q", reason, wantCode)
+	}
+	if detail, _ := record.Fields["detail"].(string); !strings.Contains(detail, wantDetail) {
+		t.Errorf("覆盖缺口 detail = %q，期望包含 %q", detail, wantDetail)
 	}
 	if _, hasAction := record.Fields["action"]; hasAction {
 		t.Fatalf("门禁跳过不应产生策略决定记录: %+v", record.Fields)
@@ -180,7 +183,7 @@ func TestCursorHookGateSkipsWhenDisabledOrNotInstalled(t *testing.T) {
 		if _, err := os.Stat(e.hooksPath); !os.IsNotExist(err) {
 			t.Fatalf("enabled=false 时不应写入 hooks.json: %v", err)
 		}
-		cursorAssertGateSkipped(t, e, cursorPayload(t, e), "enabled=false")
+		cursorAssertGateSkipped(t, e, cursorPayload(t, e), "cursor_integration_disabled", "enabled=false")
 	})
 
 	t.Run("version-below-minimum", func(t *testing.T) {
@@ -204,7 +207,7 @@ func TestCursorHookGateSkipsWhenDisabledOrNotInstalled(t *testing.T) {
 		if err := os.WriteFile(e.stateFile, append(updated, '\n'), 0o600); err != nil {
 			t.Fatalf("改写集成状态失败: %v", err)
 		}
-		cursorAssertGateSkipped(t, e, cursorPayload(t, e), "2.9.0")
+		cursorAssertGateSkipped(t, e, cursorPayload(t, e), "cursor_version_unsupported", "2.9.0")
 	})
 
 	t.Run("state-missing", func(t *testing.T) {
@@ -215,6 +218,6 @@ func TestCursorHookGateSkipsWhenDisabledOrNotInstalled(t *testing.T) {
 		if err := os.Remove(e.stateFile); err != nil {
 			t.Fatalf("删除集成状态失败: %v", err)
 		}
-		cursorAssertGateSkipped(t, e, cursorPayload(t, e), "未安装")
+		cursorAssertGateSkipped(t, e, cursorPayload(t, e), "cursor_not_installed", "未安装")
 	})
 }
