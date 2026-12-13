@@ -20,11 +20,17 @@ func TestHelperVersionEvidence(t *testing.T) {
 	if err := os.WriteFile(path, []byte("MZ fixture"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	// refreshCLIVersion probes the symlink-resolved path (macOS /var is a
+	// symlink to /private/var), so compare against the physical path.
+	physical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	calls := 0
 	probe := func(_ context.Context, gotHome, gotPath string) string {
 		calls++
-		if !samePath(gotHome, home) || !samePath(gotPath, path) {
+		if !samePath(gotHome, home) || !samePath(gotPath, physical) {
 			t.Fatalf("probe received %q, %q", gotHome, gotPath)
 		}
 		return "1.5.25"
@@ -37,10 +43,6 @@ func TestHelperVersionEvidence(t *testing.T) {
 	}
 	if err := refreshCLIVersion(ctx, home, false, probe); err != nil || calls != 1 {
 		t.Fatalf("refresh: calls=%d, err=%v", calls, err)
-	}
-	physical, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		t.Fatal(err)
 	}
 	check := func(target string, now time.Time, version, reason string) {
 		t.Helper()

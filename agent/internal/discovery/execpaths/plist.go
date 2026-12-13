@@ -20,6 +20,20 @@ func BundleVersion(path string) string {
 	return pairs["CFBundleShortVersionString"]
 }
 
+// BundleExecutable reads an app bundle's CFBundleExecutable name so callers
+// do not depend on the binary name staying identical across product renames.
+func BundleExecutable(path string) string {
+	data, err := fsread.ReadFileLimit(path, 256<<10)
+	if err != nil {
+		return ""
+	}
+	pairs, err := PlistStrings(data)
+	if err != nil {
+		return ""
+	}
+	return pairs["CFBundleExecutable"]
+}
+
 // PlistStrings reads string fields from the top-level XML plist dictionary.
 func PlistStrings(data []byte) (map[string]string, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(data))

@@ -153,19 +153,18 @@ func New(logger *slog.Logger, version string, cfg config.Config, configPath stri
 }
 
 // cursorSettings maps the YAML integrations.cursor block to adapter settings.
+// StatePath stays empty so capability reporting resolves the marker per home
+// (~/.axivow/cursor-integration.json), matching install, the per-user helper
+// and the hook process. A single policy-cache-derived path would point every
+// home at the machine state directory and report installed products as missing.
 func cursorSettings(cfg config.Config) integration.CursorSettings {
 	cursorCfg := cfg.Integrations.Cursor
-	statePath := ""
-	if cfg.PolicyCachePath() != "" {
-		statePath = filepath.Join(filepath.Dir(cfg.PolicyCachePath()), "cursor-integration.json")
-	}
 	return integration.CursorSettings{
 		Enabled:        cursorCfg.IsEnabled(),
 		Scope:          cursorCfg.Scope,
 		ProjectRoots:   cfg.CursorProjectRoots(),
 		TimeoutSeconds: cursorCfg.TimeoutSeconds(),
 		FailClosed:     cursorCfg.FailClosed,
-		StatePath:      statePath,
 		EvidencePath:   integration.EvidencePathForSpool(cfg.EventSpoolPath()),
 	}
 }

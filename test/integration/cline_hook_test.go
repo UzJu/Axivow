@@ -476,9 +476,10 @@ func TestClineHookFixtureToSpool(t *testing.T) {
 	}
 }
 
-// TestClineHookInstallUninstallRoundTrip 覆盖脚本安装 → 安装脚本真实执行 →
-// 卸载往返：6 个脚本、第 2 行 marker、0755、manifest 哈希、用户文件保留。
-func TestClineHookInstallUninstallRoundTrip(t *testing.T) {
+// TestClineHookInstallAndUninstallGate 覆盖脚本安装 → 安装脚本真实执行 →
+// 未授权卸载门禁：6 个脚本、第 2 行 marker、0755、manifest 哈希、用户文件
+// 保留；拒绝卸载后全部文件原样保留（清理语义由 adapter 单测覆盖）。
+func TestClineHookInstallAndUninstallGate(t *testing.T) {
 	if goruntime.GOOS == "windows" {
 		t.Skip("Windows 需要真实 Documents 目录与 PowerShell 执行策略，见实机验收")
 	}
@@ -584,21 +585,21 @@ func TestClineHookInstallUninstallRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// 未授权的 CLI 卸载必须被安全门禁拒绝，脚本、用户文件与 manifest 保持
+	// 原样；条目清理语义由 agent/internal/adapter/cline 的卸载单测覆盖。
 	res = env.uninstall(t)
-	if res.code != 0 {
-		t.Fatalf("uninstall 退出码 = %d，stderr=%s", res.code, res.stderr)
-	}
+	assertUninstallDenied(t, res.code, string(res.stderr))
 	for _, event := range clineEvents {
-		if _, err := os.Stat(filepath.Join(env.hooksDir, hookFileName(event))); !os.IsNotExist(err) {
-			t.Fatalf("卸载后 %s 仍存在（err=%v）", event, err)
+		if _, err := os.Stat(filepath.Join(env.hooksDir, hookFileName(event))); err != nil {
+			t.Fatalf("拒绝卸载后应保留 %s 脚本: %v", event, err)
 		}
 	}
 	kept, err := os.ReadFile(userFile)
 	if err != nil || !bytes.Equal(kept, userContent) {
 		t.Fatalf("用户文件被修改或删除: %v (%s)", err, kept)
 	}
-	if _, err := os.Stat(env.manifestPath); !os.IsNotExist(err) {
-		t.Fatalf("卸载后 manifest 应删除: %v", err)
+	if _, err := os.Stat(env.manifestPath); err != nil {
+		t.Fatalf("拒绝卸载后 manifest 应保留: %v", err)
 	}
 }
 
@@ -670,21 +671,23 @@ func TestClineHookHooksEnabled(t *testing.T) {
 	}
 	writeHooksEnabled(false)
 
-	// 默认 manage_hooks_enabled=false：安装与卸载都不得改写用户开关。
+	// 默认 manage_hooks_enabled=false：安装不得改写用户开关；未授权卸载
+	// 被安全门禁拒绝后同样不得改写。
 	if res := env.install(t); res.code != 0 {
 		t.Fatalf("install: %s", res.stderr)
 	}
 	if readHooksEnabled() {
 		t.Fatal("默认安装不得把 hooksEnabled 改为 true")
 	}
-	if res := env.uninstall(t); res.code != 0 {
-		t.Fatalf("uninstall: %s", res.stderr)
-	}
+	res := env.uninstall(t)
+	assertUninstallDenied(t, res.code, string(res.stderr))
 	if readHooksEnabled() {
-		t.Fatal("默认卸载不得改写 hooksEnabled")
+		t.Fatal("拒绝卸载不得改写 hooksEnabled")
 	}
 
-	// 显式托管：安装改为 true，卸载恢复原值 false，并保留其他键。
+	// 显式托管：安装改为 true，并保留其他键。恢复原值发生在获得授权的
+	// 真实卸载流程中，由 adapter 单测覆盖；L2 的未授权卸载只能断言开关
+	// 未被改写。
 	env.writeConfig(t, true)
 	if res := env.install(t); res.code != 0 {
 		t.Fatalf("install(manage): %s", res.stderr)
@@ -692,11 +695,10 @@ func TestClineHookHooksEnabled(t *testing.T) {
 	if !readHooksEnabled() {
 		t.Fatal("manage_hooks_enabled=true 时安装应把 hooksEnabled 置为 true")
 	}
-	if res := env.uninstall(t); res.code != 0 {
-		t.Fatalf("uninstall(manage): %s", res.stderr)
-	}
-	if readHooksEnabled() {
-		t.Fatal("卸载应恢复安装前的 hooksEnabled=false")
+	res = env.uninstall(t)
+	assertUninstallDenied(t, res.code, string(res.stderr))
+	if !readHooksEnabled() {
+		t.Fatal("拒绝卸载后 hooksEnabled 应保持 manage 安装后的 true")
 	}
 }
 
@@ -720,10 +722,10 @@ func TestClineHookUninstallPreservesTamperedScript(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// CLI 卸载在到达完整性校验前就被安全门禁拒绝；这里断言拒绝原因明确，
+	// 篡改脚本与 manifest 保持原样。哈希冲突的保留语义由 adapter 单测覆盖。
 	res := env.uninstall(t)
-	if res.code == 0 {
-		t.Fatal("脚本哈希不一致时卸载必须报告冲突")
-	}
+	assertUninstallDenied(t, res.code, string(res.stderr))
 	kept, err := os.ReadFile(tampered)
 	if err != nil || !bytes.Equal(kept, tamperedContent) {
 		t.Fatalf("被篡改脚本被删除或改写: %v", err)

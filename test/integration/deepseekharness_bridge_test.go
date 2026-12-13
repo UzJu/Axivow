@@ -188,14 +188,14 @@ func dshCtx() map[string]any {
 	}
 }
 
-// TestDSHBridgeGateRecordsDecisionAndObservations：同步工具门禁返回决策事件，
-// 观察与决策都进入 spool，事件身份保持不变。
+// TestDSHBridgeGateObservesWithoutFabricatedDecision：同步工具门禁在未命中
+// 自保护时放行并只记录观察，不伪造决策事件，事件身份保持不变。
 //
 // 注意：bce2394 删除了本地规则引擎与 integration/ruleexec 之后，DSH 同步门禁
 // 只输出 always-on 自保护决策（见 runtime.deepseekHarnessSelfProtection），
 // 不再按平台策略规则产出 would_block。本用例断言的是当前行为；如果策略规则
 // 评估本应保留，那是产品回退，应恢复规则评估而不是放宽此断言。
-func TestDSHBridgeGateRecordsDecisionAndObservations(t *testing.T) {
+func TestDSHBridgeGateObservesWithoutFabricatedDecision(t *testing.T) {
 	f := newDSHFixture(t)
 	payload := bridgeV2(t, "gate-1", "tools/pre-execute", map[string]any{
 		"call_id": "call-1", "name": "bash",
@@ -217,20 +217,21 @@ func TestDSHBridgeGateRecordsDecisionAndObservations(t *testing.T) {
 		t.Fatalf("不得凭空产出 would_block: %v", decision)
 	}
 
+	// 规则引擎移除后，未命中自保护的门禁只记录观察，不写 AxivowPolicyDecision；
+	// 自保护命中的决策记录由 adapter 的 TestHandleHookSelfProtection 覆盖。
 	lines := readSpoolLines(t, f.spool)
-	if len(lines) < 2 {
-		t.Fatalf("spool lines = %d, want observation + decision", len(lines))
+	if len(lines) != 1 {
+		t.Fatalf("spool lines = %d, want exactly 1 observation (no decision without a matching rule)", len(lines))
 	}
-	seen := map[string]bool{}
-	for _, line := range lines {
-		var record map[string]any
-		if err := json.Unmarshal([]byte(line), &record); err != nil {
-			t.Fatalf("spool line: %v", err)
-		}
-		seen[fmt.Sprint(record["event_id"])] = true
+	var record map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &record); err != nil {
+		t.Fatalf("spool line: %v", err)
 	}
-	if !seen["gate-1"] {
-		t.Fatalf("event identity not preserved: %v", seen)
+	if record["native_event_name"] == "AxivowPolicyDecision" {
+		t.Fatalf("不得为未命中规则的放行伪造决策: %v", record)
+	}
+	if got := fmt.Sprint(record["event_id"]); got != "gate-1" {
+		t.Fatalf("event identity = %q, want gate-1", got)
 	}
 }
 
