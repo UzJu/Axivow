@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -132,10 +131,14 @@ func (*Cursor) Discover(ctx context.Context, home string, workspaces []string) i
 }
 
 // Paths reports the user-level hooks.json path and the Axivow-owned state file.
-func (*Cursor) Paths(home, axivowStateDir string) InstallPaths {
+// The marker always lives under the user's own ~/.axivow: the hook process
+// resolves it from $HOME, and the per-user helper and purge paths write there.
+// Deriving it from a custom spool or policy-cache directory makes a freshly
+// installed integration look missing and silently skips every hook.
+func (*Cursor) Paths(home, _ string) InstallPaths {
 	return InstallPaths{
 		SettingsPath:     cursor.HooksPath(home),
-		ProductStatePath: filepath.Join(axivowStateDir, "cursor-integration.json"),
+		ProductStatePath: cursor.IntegrationStatePath(home),
 	}
 }
 
