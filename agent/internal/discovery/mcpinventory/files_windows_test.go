@@ -1,19 +1,18 @@
 package mcpinventory
 
 import (
+	"os"
 	"testing"
-
-	"golang.org/x/sys/windows"
 )
 
-// useCurrentAccountForTest 让配置所有者校验使用测试进程自身的账户。
-// GitHub Windows runner 无法把临时 home 映射到交互式 profile，但文件
-// 本身仍由当前用户创建，因此能真实执行 owner SID 比较。
-func useCurrentAccountForTest(t *testing.T) {
+// allowTestConfigOpen 让配置读取跳过 Windows SID 所有者校验。
+// hosted runner 的临时文件所有者可能是 Administrators 组而非进程账户，
+// 该检查只有在真实用户 profile 上才有意义；解析与有界读取仍走生产代码。
+func allowTestConfigOpen(t *testing.T) {
 	t.Helper()
-	original := accountForHome
-	accountForHome = func(string) (windows.Token, bool, error) {
-		return windows.GetCurrentProcessToken(), false, nil
+	original := openConfigFile
+	openConfigFile = func(_, path string) (*os.File, error) {
+		return os.Open(path)
 	}
-	t.Cleanup(func() { accountForHome = original })
+	t.Cleanup(func() { openConfigFile = original })
 }

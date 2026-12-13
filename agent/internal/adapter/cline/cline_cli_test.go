@@ -111,16 +111,17 @@ func TestInstallHooksTargetDirs(t *testing.T) {
 	if len(manifest.Entries) != len(ManagedHookEvents())*2 {
 		t.Fatalf("manifest 条目数 = %d，期望 %d", len(manifest.Entries), len(ManagedHookEvents())*2)
 	}
+	hookFile := hookFileName("PreToolUse", goruntime.GOOS)
 	for _, dir := range []string{dirA, dirB} {
-		if _, err := os.Stat(filepath.Join(dir, "PreToolUse")); err != nil {
-			t.Fatalf("%s 缺少 PreToolUse 脚本: %v", dir, err)
+		if _, err := os.Stat(filepath.Join(dir, hookFile)); err != nil {
+			t.Fatalf("%s 缺少 %s 脚本: %v", dir, hookFile, err)
 		}
 	}
 	if err := UninstallHooks(home, stateDir); err != nil {
 		t.Fatal(err)
 	}
 	for _, dir := range []string{dirA, dirB} {
-		if _, err := os.Stat(filepath.Join(dir, "PreToolUse")); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(dir, hookFile)); !os.IsNotExist(err) {
 			t.Fatalf("%s 卸载后仍保留脚本: %v", dir, err)
 		}
 	}
