@@ -371,7 +371,8 @@ export function buildEndpointColumns(
         defaultMessage: '状态',
       }),
       dataIndex: 'status',
-      width: 90,
+      // 「已注册·未上线」加上状态点约 111px，90px 会被裁成半截字。
+      width: 150,
       ellipsis: true,
       render: (_, r) => <StatusBadge status={r.status} />,
     },
