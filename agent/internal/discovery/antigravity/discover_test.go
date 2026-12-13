@@ -23,6 +23,7 @@ func TestDiscoverProjectsCacheAndRedactedConfiguration(t *testing.T) {
 		filepath.Join(config, "antigravity-cli", "mcp", "files", "read.json"):              `{"name":"read","description":"secret tool text"}`,
 		filepath.Join(config, "settings.json"):                                             `{"base_url":"https://api.example.com/secret","api_key":"secret"}`,
 		filepath.Join(workspace, "_agent", "hooks.json"):                                   `{"formatter":{"PostToolUse":[{"hooks":[{"command":"secret"}]}]}}`,
+		filepath.Join(workspace, ".agents", "skills", "shared", "SKILL.md"):                "# Shared skill",
 		filepath.Join(workspace, "GEMINI.md"):                                              "# Project rules",
 	}
 	for path, body := range fixtures {
@@ -55,8 +56,14 @@ func TestDiscoverProjectsCacheAndRedactedConfiguration(t *testing.T) {
 	}
 	key, _ := toolServer.(string)
 	if !servers[key] || kinds[inventory.AssetMCPServer] != 1 || kinds[inventory.AssetSkill] != 2 ||
-		kinds[inventory.AssetPrompt] != 2 || kinds[inventory.AssetHook] != 2 || kinds[inventory.AssetModelEndpoint] != 1 {
+		kinds[inventory.AssetPrompt] != 2 || kinds[inventory.AssetHook] != 1 || kinds[inventory.AssetModelEndpoint] != 1 {
 		t.Fatalf("counts=%v, tool server linked=%v", kinds, servers[key])
+	}
+	for _, asset := range snap.Assets {
+		slash := filepath.ToSlash(asset.SourcePath)
+		if strings.Contains(slash, "/.agents/") || strings.Contains(slash, "/_agent/") {
+			t.Fatalf("shared workspace directory attributed to antigravity: %s", asset.SourcePath)
+		}
 	}
 }
 
