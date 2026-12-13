@@ -702,6 +702,27 @@ func (s *Server) deliverPending(ctx context.Context, out *sendQueue, inst invent
 		if s.signer != nil {
 			cmd.Signature = s.signer.Sign(commandSignPayload(cmd))
 		}
+		if a.Type == "uninstall" {
+			// The dispatch snapshot pins the authenticated stream identity: the
+			// operator report and credential revoke endpoints resolve through it,
+			// and a late result is only accepted from this installation/token.
+			binding, ok := s.runtime.(interface {
+				BindUninstallDispatch(context.Context, string, string, string, string, string) (bool, error)
+			})
+			auth, authed := authContextFrom(ctx)
+			if !ok || s.signer == nil || !authed {
+				logWithheldOnce(s.logger, a, "卸载派发缺少签名的安装/凭据绑定，未投递", gate.required)
+				continue
+			}
+			bound, err := binding.BindUninstallDispatch(ctx, inst.OrganizationID, a.ID, inst.EndpointID, inst.InstallationID, auth.TokenHash)
+			if err != nil {
+				return err
+			}
+			if !bound {
+				logWithheldOnce(s.logger, a, "卸载派发绑定与当前安装或凭据不一致，未投递", gate.required)
+				continue
+			}
+		}
 		if err := out.Send(&agentv1.BackendMessage{Body: &agentv1.BackendMessage_Command{Command: cmd}}); err != nil {
 			return err
 		}

@@ -20,7 +20,7 @@ func (s *Store) BindUninstallDispatch(ctx context.Context, org, action, endpoint
 	tag, err := s.pool.Exec(ctx, `
 UPDATE control_actions c SET uninstall_installation_id = $4, uninstall_token_hash = $5
 WHERE c.organization_id = $1 AND c.id = $2 AND c.target_type = 'endpoint' AND c.target_id = $3
- AND c.type = 'uninstall' AND c.status IN ('approved','authorized') AND c.approval_grant_id IS NOT NULL
+ AND c.type = 'uninstall' AND c.status IN ('approved','authorized')
  AND (c.uninstall_installation_id IS NULL OR c.uninstall_installation_id = $4)
  AND (c.uninstall_token_hash IS NULL OR c.uninstall_token_hash = $5)
  AND EXISTS (SELECT 1 FROM agent_installations a WHERE a.organization_id = $1 AND a.endpoint_id::text = $3

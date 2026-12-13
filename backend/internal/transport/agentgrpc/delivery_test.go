@@ -773,3 +773,55 @@ func TestDeliverPendingAgentTargetStillRequiresCapability(t *testing.T) {
 		t.Fatal("agent 动作应保持 pending")
 	}
 }
+
+func uninstallAction() runtime.Action {
+	return runtime.Action{
+		ID:             "cmd-uninstall-1",
+		OrganizationID: "org-1",
+		Type:           "uninstall",
+		TargetType:     "endpoint",
+		TargetID:       "ep-1",
+		Status:         runtime.ActionApproved,
+	}
+}
+
+func supportedUninstallCapability() []inventory.Capability {
+	return []inventory.Capability{{
+		AgentProduct: "claude-code",
+		Capability:   capabilityAgentUninstall,
+		State:        "supported",
+	}}
+}
+
+// TestDeliverPendingBindsUninstallDispatch 确认卸载命令投递前用认证流的
+// 安装身份和令牌摘要写入派发快照：人工报告与凭据撤销都依赖该快照。
+func TestDeliverPendingBindsUninstallDispatch(t *testing.T) {
+	srv, store, stream := deliveryTestServer(t, []runtime.Action{uninstallAction()}, supportedUninstallCapability())
+	ctx := withAuthContext(context.Background(), authContext{Installation: endpointInst(), TokenHash: "fixture-hash"})
+	if err := srv.deliverPending(ctx, &sendQueue{stream: stream}, endpointInst(), "darwin", "arm64"); err != nil {
+		t.Fatalf("deliverPending: %v", err)
+	}
+	frames := stream.sentFrames()
+	if len(frames) != 1 || frames[0].GetCommand() == nil {
+		t.Fatalf("frames = %+v, want one command", frames)
+	}
+	if got := store.deliveredIDs(); len(got) != 1 || got[0] != "cmd-uninstall-1" {
+		t.Fatalf("delivered = %v, want [cmd-uninstall-1]", got)
+	}
+}
+
+// TestDeliverPendingWithholdsUninstallWithoutMatchingBinding 覆盖绑定失败：
+// 未写入派发快照的卸载动作不得离开控制面，否则报告和撤销接口无从关联。
+func TestDeliverPendingWithholdsUninstallWithoutMatchingBinding(t *testing.T) {
+	srv, store, stream := deliveryTestServer(t, []runtime.Action{uninstallAction()}, supportedUninstallCapability())
+	ctx := withAuthContext(context.Background(), authContext{Installation: endpointInst(), TokenHash: "other-hash"})
+	if err := srv.deliverPending(ctx, &sendQueue{stream: stream}, endpointInst(), "darwin", "arm64"); err != nil {
+		t.Fatalf("deliverPending: %v", err)
+	}
+	if frames := stream.sentFrames(); len(frames) != 0 {
+		t.Fatalf("绑定不匹配时不得投递，frames = %+v", frames)
+	}
+	if !store.stillPending("cmd-uninstall-1") {
+		t.Fatal("绑定失败的卸载动作应保持 pending")
+	}
+}

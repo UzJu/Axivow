@@ -60,6 +60,11 @@ type actionIntentJSON struct {
 	ExpiresAt          *time.Time        `json:"expires_at,omitempty"`
 	CompletedAt        *time.Time        `json:"completed_at,omitempty"`
 	Events             []actionEventJSON `json:"events,omitempty"`
+	// UninstallTarget is the recorded dispatch snapshot for uninstall actions.
+	// The console's operator report and credential revoke controls resolve
+	// through it; non-uninstall or undelivered actions omit it.
+	UninstallTarget        *runtime.UninstallReportTarget `json:"uninstall_target,omitempty"`
+	UninstallPendingReboot bool                           `json:"uninstall_pending_reboot,omitempty"`
 }
 
 type actionEventJSON struct {
@@ -221,6 +226,19 @@ func (s *server) handleActionGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := actionIntentResponse(action)
+	if action.Type == "uninstall" && action.TargetType == "endpoint" {
+		out.UninstallPendingReboot = action.ResultEvidence["pending_reboot"] == true
+		if store, ok := s.runtime.(uninstallOperatorStore); ok {
+			target, err := store.GetUninstallVerificationTarget(r.Context(), p.User.OrganizationID, action.ID, action.TargetID)
+			if err != nil && !errors.Is(err, runtime.ErrNotFound) {
+				s.writeActionError(w, r, err)
+				return
+			}
+			if err == nil {
+				out.UninstallTarget = &target
+			}
+		}
+	}
 	out.Events = make([]actionEventJSON, 0, len(events))
 	for _, event := range events {
 		out.Events = append(out.Events, actionEventResponse(event))
