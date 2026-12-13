@@ -79,7 +79,6 @@ export default function EndpointsPage() {
     setConfirmReason,
     confirming,
     submitConfirm,
-    directConfirm,
     deleteTarget,
     setDeleteTarget,
     deleteReason,
@@ -400,7 +399,6 @@ export default function EndpointsPage() {
         onCancelConfirm={() => {
           if (!confirming) setConfirmAction(null);
         }}
-        onDirectConfirm={() => void directConfirm()}
         onSubmitConfirm={() => void submitConfirm()}
         deleteTarget={deleteTarget}
         deleteReason={deleteReason}

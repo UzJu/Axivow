@@ -100,54 +100,6 @@ export function useEndpointActions({
     }
   };
 
-  // 页面同时保留了旧的确认弹窗（待清理）：它不经 confirming 状态直接下发。
-  const directConfirm = async () => {
-    if (!confirmAction) return;
-    const reason = confirmReason.trim();
-    if (!reason) {
-      message.error(
-        intl.formatMessage({
-          id: 'pages.endpoints.confirm.reasonRequired',
-          defaultMessage: '请填写原因',
-        }),
-      );
-      return;
-    }
-    try {
-      if (confirmAction.kind === 'uninstall') {
-        await createUninstallJob(confirmAction.id, reason);
-        message.success(
-          intl.formatMessage({
-            id: 'pages.endpoints.modal.uninstallPending',
-            defaultMessage: '卸载任务已下发（pending）',
-          }),
-        );
-      } else {
-        await revokeEndpoint(confirmAction.id, reason);
-        message.success(
-          intl.formatMessage({
-            id: 'pages.endpoints.modal.revokeSuccess',
-            defaultMessage: '已撤销设备令牌',
-          }),
-        );
-      }
-      setConfirmAction(null);
-      reloadData();
-    } catch {
-      message.error(
-        confirmAction.kind === 'uninstall'
-          ? intl.formatMessage({
-              id: 'pages.endpoints.confirm.uninstallFailed',
-              defaultMessage: '卸载任务下发失败',
-            })
-          : intl.formatMessage({
-              id: 'pages.endpoints.modal.revokeFailed',
-              defaultMessage: '撤销失败',
-            }),
-      );
-    }
-  };
-
   const submitDelete = async () => {
     if (!deleteTarget) return;
     setDeleting(true);
@@ -238,7 +190,6 @@ export function useEndpointActions({
     setConfirmReason,
     confirming,
     submitConfirm,
-    directConfirm,
     deleteTarget,
     setDeleteTarget,
     deleteReason,

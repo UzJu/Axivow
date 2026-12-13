@@ -23,7 +23,6 @@ export default function EndpointPageModals({
   onConfirmReasonChange,
   confirming,
   onCancelConfirm,
-  onDirectConfirm,
   onSubmitConfirm,
   deleteTarget,
   deleteReason,
@@ -46,7 +45,6 @@ export default function EndpointPageModals({
   onConfirmReasonChange: (value: string) => void;
   confirming: boolean;
   onCancelConfirm: () => void;
-  onDirectConfirm: () => void;
   onSubmitConfirm: () => void;
   deleteTarget: DeleteTarget | null;
   deleteReason: string;
@@ -67,63 +65,6 @@ export default function EndpointPageModals({
   const intl = useIntl();
   return (
     <>
-      <Modal
-        open={Boolean(confirmAction)}
-        title={
-          confirmAction?.kind === 'uninstall'
-            ? intl.formatMessage({
-                id: 'pages.endpoints.modal.confirmTitleUninstall',
-                defaultMessage: '确认下发远程卸载',
-              })
-            : intl.formatMessage({
-                id: 'pages.endpoints.modal.confirmTitleRevoke',
-                defaultMessage: '确认撤销设备令牌',
-              })
-        }
-        okText={
-          confirmAction?.kind === 'uninstall'
-            ? intl.formatMessage({
-                id: 'pages.endpoints.modal.okUninstall',
-                defaultMessage: '下发卸载',
-              })
-            : intl.formatMessage({
-                id: 'pages.endpoints.action.revoke',
-                defaultMessage: '撤销',
-              })
-        }
-        okButtonProps={{ danger: true }}
-        onCancel={onCancelConfirm}
-        onOk={onDirectConfirm}
-      >
-        <Typography.Paragraph type="secondary">
-          {confirmAction?.kind === 'uninstall'
-            ? intl.formatMessage(
-                {
-                  id: 'pages.endpoints.modal.uninstallBody',
-                  defaultMessage:
-                    '将向 {hostname} 下发远程卸载。端点清理完成后 Agent 会删除自身，最终结果以端点状态为准。',
-                },
-                { hostname: confirmAction?.hostname ?? '' },
-              )
-            : intl.formatMessage(
-                {
-                  id: 'pages.endpoints.modal.revokeBody',
-                  defaultMessage:
-                    '将撤销 {hostname} 的设备令牌，该端点需要重新注册才能继续上报。',
-                },
-                { hostname: confirmAction?.hostname ?? '' },
-              )}
-        </Typography.Paragraph>
-        <Input
-          value={confirmReason}
-          onChange={(e) => onConfirmReasonChange(e.target.value)}
-          placeholder={intl.formatMessage({
-            id: 'pages.endpoints.dialog.reasonPlaceholder',
-            defaultMessage: '操作原因（写入审计）',
-          })}
-          maxLength={200}
-        />
-      </Modal>
       <InstallAgentDrawer open={installOpen} onClose={onCloseInstall} />
       <Modal
         open={confirmAction !== null}
