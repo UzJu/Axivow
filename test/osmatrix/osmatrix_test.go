@@ -227,20 +227,26 @@ func TestAgentClaudeCodeInstallUninstall(t *testing.T) {
 		t.Fatalf("安装覆盖了用户 hook: %s", installed)
 	}
 
+	// 未授权的 uninstall 必须拒绝：端点卸载需要管理员权限和平台签发的授权，
+	// 这里没有后端签名授权，只能验证拒绝路径；真正的移除语义由 adapter 单元
+	// 测试（保留用户条目、只删自有 hook）覆盖。
 	stdout, stderr, err = runAgent(t, bin, env, "",
 		"uninstall", "--agent", "claude-code", "--config", cfg, "--settings", settings)
-	if err != nil {
-		t.Fatalf("uninstall 失败: %v\nstdout=%s\nstderr=%s", err, stdout, stderr)
+	if err == nil {
+		t.Fatalf("未授权的 uninstall 应失败\nstdout=%s\nstderr=%s", stdout, stderr)
+	}
+	if !strings.Contains(stderr, "卸载需要系统管理员权限") {
+		t.Fatalf("uninstall 拒绝原因不符: stderr=%s\nstdout=%s", stderr, stdout)
 	}
 	remaining, err := os.ReadFile(settings)
 	if err != nil {
 		t.Fatalf("读取卸载后的设置失败: %v", err)
 	}
-	if strings.Contains(string(remaining), "axivow-agent") {
-		t.Fatalf("卸载后仍残留 Axivow hook: %s", remaining)
+	if !strings.Contains(string(remaining), "axivow-agent") {
+		t.Fatalf("被拒绝的卸载不得移除 Axivow hook: %s", remaining)
 	}
 	if !strings.Contains(string(remaining), "user-hook") {
-		t.Fatalf("卸载删除了用户 hook: %s", remaining)
+		t.Fatalf("卸载改动了用户 hook: %s", remaining)
 	}
 }
 

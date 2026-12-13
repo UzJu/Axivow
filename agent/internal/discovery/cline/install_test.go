@@ -119,7 +119,12 @@ func TestDiscoverMalformedExtensionsJSONIsIncompleteAndFallsBack(t *testing.T) {
 }
 
 func TestDiscoverCLIFromNPMGlobal(t *testing.T) {
-	home := t.TempDir()
+	// 发现流程会规范化模块路径（macOS 上 /var 指向 /private/var），home 必须
+	// 同为解析后的物理路径，夹具与断言才会指向同一个安装位置。
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("解析临时目录失败: %v", err)
+	}
 	writeFile(t, filepath.Join(home, ".npm-global", "lib", "node_modules", "cline", "package.json"),
 		`{"name":"cline","version":"3.0.74"}`, 0o600)
 

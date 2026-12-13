@@ -18,6 +18,22 @@ func Privileged() bool {
 	return err != nil || token.IsElevated() || user.User.Sid.IsWellKnown(windows.WinLocalSystemSid)
 }
 
+// ServiceAccount reports whether the process runs as a Windows service account
+// without a user profile. An elevated administrator token is still the user's
+// own session (same user SID, same USERPROFILE/APPDATA), so it must not be
+// treated as non-interactive for per-user plugin management.
+func ServiceAccount() bool {
+	token := windows.GetCurrentProcessToken()
+	user, err := token.GetTokenUser()
+	if err != nil {
+		return true
+	}
+	sid := user.User.Sid
+	return sid.IsWellKnown(windows.WinLocalSystemSid) ||
+		sid.IsWellKnown(windows.WinLocalServiceSid) ||
+		sid.IsWellKnown(windows.WinNetworkServiceSid)
+}
+
 const profilesKey = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList"
 const uninstallKey = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
 

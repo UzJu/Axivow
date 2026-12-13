@@ -233,6 +233,12 @@ func TestHandleHookSelfProtectionClineHook(t *testing.T) {
 	if goruntime.GOOS == "windows" {
 		t.Setenv("USERPROFILE", home)
 	}
+	if goruntime.GOOS == "linux" {
+		// Linux 按目标用户 XDG_DOCUMENTS_DIR 解析全局 Hook 目录；固定一份
+		// user-dirs.dirs，使夹具与自保护解析在有无 xdg-user-dir 的主机上都
+		// 指向同一个 Documents。
+		writeXDGDocumentsDir(t, home, "Documents")
+	}
 	hooksDir := filepath.Join(home, "Documents", "Cline", "Hooks")
 	if err := os.MkdirAll(hooksDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -280,4 +286,18 @@ func TestHandleHookSelfProtectionClineHook(t *testing.T) {
 			t.Fatalf("用户 Hook 不得被拒绝，实际 %q", out)
 		}
 	})
+}
+
+// writeXDGDocumentsDir 在 home 下写入指向 <home>/<name> 的 XDG_DOCUMENTS_DIR，
+// 让 Linux 路径解析不再依赖宿主机是否安装 xdg-user-dir。
+func writeXDGDocumentsDir(t *testing.T, home, name string) {
+	t.Helper()
+	configDir := filepath.Join(home, ".config")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := "XDG_DOCUMENTS_DIR=\"$HOME/" + name + "\"\n"
+	if err := os.WriteFile(filepath.Join(configDir, "user-dirs.dirs"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }

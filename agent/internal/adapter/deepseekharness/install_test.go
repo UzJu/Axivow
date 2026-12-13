@@ -16,10 +16,21 @@ type dshCall struct {
 }
 
 func stubInstallEnvironment(t *testing.T) (*[]dshCall, string) {
+	return stubInstallEnvironmentCapture(t, nil)
+}
+
+// stubInstallEnvironmentCapture 与 stubInstallEnvironment 相同，并可记录
+// resolveBinary 收到的 home，用于断言 CLI 探测使用的是用户 home。
+func stubInstallEnvironmentCapture(t *testing.T, resolvedHome *string) (*[]dshCall, string) {
 	t.Helper()
 	stubVersion(t, MinSupportedVersion, "")
 	previousBinary := resolveBinary
-	resolveBinary = func(string, string) (string, string) { return filepath.Join("fake", "dsh"), "" }
+	resolveBinary = func(home, _ string) (string, string) {
+		if resolvedHome != nil {
+			*resolvedHome = home
+		}
+		return filepath.Join("fake", "dsh"), ""
+	}
 	t.Cleanup(func() { resolveBinary = previousBinary })
 
 	calls := &[]dshCall{}
@@ -191,6 +202,35 @@ func TestInstallWritesBundleAndRegistersProfile(t *testing.T) {
 	args := strings.Join((*calls)[0].args, " ")
 	if !strings.Contains(args, "plugin --profile web add ") {
 		t.Fatalf("dsh args = %q", args)
+	}
+}
+
+// TestInstallResolvesBinaryAgainstUserHome：CLI 探测必须使用 OS 用户 home，
+// 而不是 DSH_HOME 数据目录；两者不同时才能覆盖 PATH/%APPDATA% 分支。
+func TestInstallResolvesBinaryAgainstUserHome(t *testing.T) {
+	var gotHome string
+	stubInstallEnvironmentCapture(t, &gotHome)
+
+	harnessHome := filepath.Join(t.TempDir(), "dsh-data")
+	profileDir := filepath.Join(harnessHome, "profiles", "web")
+	if err := os.MkdirAll(profileDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profileDir, "package.json"), []byte(`{"name":"web"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	userHome := filepath.Join(t.TempDir(), "user-home")
+	err := Install(context.Background(), InstallConfig{
+		HarnessHome:      harnessHome,
+		UserHome:         userHome,
+		Profile:          "web",
+		ProductStatePath: filepath.Join(t.TempDir(), "state", "deepseek-harness-integration.json"),
+	})
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if gotHome != userHome {
+		t.Fatalf("CLI 探测 home = %q，期望用户 home %q", gotHome, userHome)
 	}
 }
 

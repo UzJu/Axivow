@@ -256,9 +256,9 @@ WHERE organization_id = $1 AND session_id IS NOT NULL`, orgID).Scan(&bound); err
 }
 
 // TestIngestWeakProbeEventsDoNotCreateUnattributedSessions verifies that
-// OS-probe / unattributed synthetic events never create empty-product
-// ("未归属资产") sessions, and bind to an existing attributed session when one
-// uniquely matches.
+// OS-probe events go to the bounded probe table, never create empty-product
+// ("未归属资产") sessions, and never enter runtime_events (so they cannot bind
+// to a session either).
 func TestIngestWeakProbeEventsDoNotCreateUnattributedSessions(t *testing.T) {
 	store := newIngestBatchStore(t)
 	ctx := context.Background()
@@ -331,22 +331,23 @@ func TestIngestWeakProbeEventsDoNotCreateUnattributedSessions(t *testing.T) {
 		t.Fatalf("empty-product sessions = %d, want 0", emptyProduct)
 	}
 
-	var orphanBound bool
-	if err := store.pool.QueryRow(ctx, `SELECT session_id IS NOT NULL FROM runtime_events WHERE organization_id = $1 AND event_id = 'probe-orphan-1'`, orgID).Scan(&orphanBound); err != nil {
-		t.Fatalf("check orphan event: %v", err)
+	var probeRows int
+	if err := store.pool.QueryRow(ctx, `
+SELECT count(*) FROM endpoint_probe_events
+WHERE organization_id = $1 AND event_id IN ('probe-orphan-1', 'probe-matched-1')`, orgID).Scan(&probeRows); err != nil {
+		t.Fatalf("check probe events: %v", err)
 	}
-	if orphanBound {
-		t.Fatal("orphan os-probe event should remain unbound")
+	if probeRows != 2 {
+		t.Fatalf("endpoint_probe_events rows = %d, want 2", probeRows)
 	}
 
-	var matchedProduct string
+	var inRuntime int
 	if err := store.pool.QueryRow(ctx, `
-SELECT s.agent_product FROM runtime_events e
-JOIN agent_sessions s ON s.id = e.session_id
-WHERE e.organization_id = $1 AND e.event_id = 'probe-matched-1'`, orgID).Scan(&matchedProduct); err != nil {
-		t.Fatalf("check matched probe event: %v", err)
+SELECT count(*) FROM runtime_events
+WHERE organization_id = $1 AND event_id IN ('probe-orphan-1', 'probe-matched-1')`, orgID).Scan(&inRuntime); err != nil {
+		t.Fatalf("check runtime events: %v", err)
 	}
-	if matchedProduct != "antigravity" {
-		t.Fatalf("matched probe bound to product %q, want antigravity", matchedProduct)
+	if inRuntime != 0 {
+		t.Fatalf("probe events must not enter runtime_events, got %d rows", inRuntime)
 	}
 }
