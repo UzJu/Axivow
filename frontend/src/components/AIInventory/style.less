@@ -1080,3 +1080,8 @@ button.inventory-plate:hover .inventory-plate-action > span {
   z-index: 3;
   background: var(--inv-surface, #fff);
 }
+/* antd Drawer body 自带 24px 内边距且是滚动容器，top: 0 只会卡在内容区顶部，
+   滚动内容会从 Tab 栏上方留出的 24px 缝隙里露出。抽屉内上移同样的距离贴住滚动区顶部。 */
+.ant-drawer-body .inventory-view .inventory-tabs-sticky .ant-tabs-nav {
+  top: -24px;
+}
