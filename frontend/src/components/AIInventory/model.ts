@@ -960,14 +960,28 @@ function groupRank(group: AgentGroup) {
   return group.kind === 'product' ? 0 : 1;
 }
 
+/** True when a coverage gap means the scan could not read the evidence. */
+function isUnreadableGap(asset: EndpointAsset): boolean {
+  return (
+    asset.permission_state === 'permission_denied' ||
+    asset.permission_state === 'unsupported'
+  );
+}
+
 /**
  * Group one endpoint's observations by explicit agent_product.
  *
  * Only Agent assets with permission_state=observed count as installation
  * surfaces. Assets without agent_product go to a single unattributed group
- * that is not an AI Agent product. Coverage gaps are grouped the same way;
- * explicit products in coverage (or the backend products summary) may create
- * a product group so unreadable evidence is not silently dropped.
+ * that is not an AI Agent product.
+ *
+ * Coverage gaps attach to the product they belong to, but only unreadable
+ * evidence (permission_denied/unsupported) may create a product group. A
+ * not_found gap means the scan checked the surface and found nothing, so it
+ * must not resurrect a product the endpoint does not have (Antigravity and
+ * DeepSeek Harness emit one per install surface). Product summaries follow the
+ * same rule: without observed assets or installation evidence they cannot
+ * create a product on their own.
  */
 export function groupAgents(
   assets: EndpointAsset[],
@@ -998,9 +1012,18 @@ export function groupAgents(
     group.assets.push(asset);
     if (isInstallationSurface(asset)) group.installations.push(asset);
   }
-  for (const item of coverage) ensure(productOf(item)).coverage.push(item);
-  // The backend summary is authoritative for the product list when present:
-  // it may include a product whose only evidence is a coverage gap.
+  for (const item of coverage) {
+    const groupId = productOf(item);
+    // `local` has no product identity; it joins the unattributed group like any
+    // other asset without a reported agent_product.
+    const isProduct = !!groupId && groupId !== 'local';
+    if (isProduct && !groups.has(groupId) && !isUnreadableGap(item)) continue;
+    ensure(groupId).coverage.push(item);
+  }
+  // The backend summary is authoritative for the product list when present,
+  // but it may only add a product backed by assets or installations. A summary
+  // whose only evidence is a coverage gap is either already represented by the
+  // unreadable coverage above or is a not_found gap and must stay out.
   for (const summary of products) {
     const id = summary?.agent_product?.trim();
     if (!id) continue;
@@ -1009,7 +1032,9 @@ export function groupAgents(
       group.summary = summary;
       continue;
     }
-    if (!summary.asset_count && !summary.coverage_count) continue;
+    if (!(summary.asset_count ?? 0) && !(summary.installations?.length ?? 0)) {
+      continue;
+    }
     ensure(id).summary = summary;
   }
   for (const group of groups.values()) {

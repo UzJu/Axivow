@@ -54,8 +54,10 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 	// might load) are not installation evidence. Older Agents report them for
 	// products that are not installed, which would otherwise create a phantom
 	// product with only config assets. Presence for this snapshot requires at
-	// least one agent/install asset for the same product; candidates are skipped
-	// only when that evidence is absent.
+	// least one agent/install asset that could actually be installed; a
+	// not_found placeholder is absence evidence (antigravity and
+	// deepseek-harness emit one per install surface), so counting it here would
+	// re-admit candidates for a product the scan explicitly did not find.
 	productPresent := map[string]bool{}
 	if snapshotProduct != "" {
 		productPresent[snapshotProduct] = false
@@ -65,7 +67,7 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 		if product == "" {
 			product = snapshotProduct
 		}
-		if mapAssetType(item.AssetType) == inventory.AssetTypeAgent {
+		if agentInstallEvidence(item) {
 			productPresent[product] = true
 		}
 	}
@@ -481,6 +483,19 @@ func mapPermissionState(s agentv1.PermissionState) string {
 	default:
 		return "observed"
 	}
+}
+
+// agentInstallEvidence reports whether an Agent item is evidence that the
+// product could be installed. It mirrors the product view's evidence rule
+// (postgres productFilterWhere): observed and unreadable installs count, while
+// a not_found placeholder means the scan checked the surface and found nothing.
+// unsupported stays evidence because the platform could not check, not because
+// the product was ruled out.
+func agentInstallEvidence(item *agentv1.AssetItem) bool {
+	if mapAssetType(item.AssetType) != inventory.AssetTypeAgent {
+		return false
+	}
+	return mapPermissionState(item.PermissionState) != "not_found"
 }
 
 // scopeOutcomeDomain maps the agent-reported scope outcome into the inventory

@@ -213,22 +213,34 @@ WHERE r.organization_id = $1 AND r.agent_product = '' AND t.key <> 'agent'`, org
 }
 
 func (s *Store) observedAgentProducts(ctx context.Context, orgID string) ([]string, error) {
-	// A rollup bucket exists for every (endpoint, product) that ever reported
-	// an observation. It still counts as observed when at least one row is
-	// currently observed: asset_count + coverage_count > 0 exactly partitions
-	// the state='observed' rows into positive and coverage. The same product on
-	// several endpoints is one product, not one per endpoint.
+	// A product is an AI Agent product only when at least one observed Agent
+	// asset carries installation evidence. A not_found placeholder is absence
+	// evidence (antigravity and deepseek-harness emit one per install surface),
+	// and prompt/config assets alone mean the product was never detected on the
+	// endpoint. This mirrors productFilterWhere so the product list and the
+	// stats card agree.
 	//
-	// Only products with Agent installation evidence (an agent asset in the
-	// positive or coverage bucket) are AI Agent products. Prompt/rules assets
-	// alone — e.g. a shared AGENTS.md attributed to several adapters — mean the
-	// product was never detected on the endpoint and must not inflate counts.
+	// Candidate products come from the rollup buckets (bounded by endpoints ×
+	// products), and the permission-state check runs through the observation
+	// index per product. The rollup itself cannot decide this rule: its
+	// positive/coverage buckets drop the permission state that separates
+	// not_found from unreadable installs.
 	rows, err := s.pool.Query(ctx, `
-SELECT DISTINCT agent_product FROM endpoint_inventory_rollups
-WHERE organization_id = $1 AND agent_product <> '' AND (asset_count > 0 OR coverage_count > 0)
-  AND (COALESCE(jsonb_array_length(assets_by_type -> 'positive' -> 'agent'), 0) > 0
-       OR COALESCE(jsonb_array_length(assets_by_type -> 'coverage' -> 'agent'), 0) > 0)
-ORDER BY agent_product`, orgID)
+SELECT r.agent_product
+FROM (
+    SELECT DISTINCT agent_product FROM endpoint_inventory_rollups
+    WHERE organization_id = $1 AND agent_product <> ''
+) r
+WHERE EXISTS (
+    SELECT 1
+    FROM endpoint_asset_observations o
+    JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
+    WHERE o.organization_id = $1 AND o.agent_product = r.agent_product
+      AND o.state = 'observed' AND a.asset_type = 'agent'
+      AND (o.permission_state = 'observed' OR o.permission_state = ''
+           OR o.permission_state = 'permission_denied' OR o.permission_state = 'unsupported')
+)
+ORDER BY r.agent_product`, orgID)
 	if err != nil {
 		return nil, err
 	}

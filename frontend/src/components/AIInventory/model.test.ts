@@ -134,12 +134,34 @@ describe('install evidence state', () => {
     );
   });
 
-  it('does not treat an agent not_found coverage gap as unreadable', () => {
-    const product = groupAgents(
+  it('does not create a product from a not_found agent coverage gap', () => {
+    const groups = groupAgents(
       [],
       [asset({ asset_id: 'c1', permission_state: 'not_found' })],
-    ).find((group) => group.id === 'claude-code');
-    expect(product ? groupInstallState(product) : '').toBe('config-only');
+    );
+    expect(
+      groups.find((group) => group.id === 'claude-code'),
+    ).toBeUndefined();
+  });
+
+  it('keeps not_found gaps under a product that has observed evidence', () => {
+    const groups = groupAgents(
+      [asset({ asset_id: 'a1', metadata: { surface: 'cli' } })],
+      [asset({ asset_id: 'c1', permission_state: 'not_found' })],
+    );
+    const product = groups.find((group) => group.id === 'claude-code');
+    expect(product?.coverage.map((item) => item.asset_id)).toEqual(['c1']);
+  });
+
+  it('does not create a product from a coverage-only summary', () => {
+    const groups = groupAgents(
+      [],
+      [],
+      [{ agent_product: 'antigravity', asset_count: 0, coverage_count: 2 }],
+    );
+    expect(
+      groups.find((group) => group.id === 'antigravity'),
+    ).toBeUndefined();
   });
 
   it('does not treat non-agent coverage gaps as install evidence', () => {
