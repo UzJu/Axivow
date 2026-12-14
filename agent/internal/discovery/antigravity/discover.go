@@ -117,10 +117,8 @@ func Discover(ctx context.Context, home string, workspaces []string) inventory.S
 				s.prompt(filepath.Join(workspace, name), "project")
 			}
 			// Workspace .agents/.agent/_agents/_agent directories are a shared
-			// convention used by several agents. Their skills, rules, hooks and
-			// MCP declarations are not Antigravity-specific evidence, and
-			// attributing them here made endpoints without Antigravity show a
-			// project's shared skills as an Antigravity product.
+			// convention used by several agents. They are discovered separately
+			// as unattributed shared assets, never as Antigravity evidence.
 		})
 	}
 	return s.snapshot

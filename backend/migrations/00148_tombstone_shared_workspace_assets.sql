@@ -4,31 +4,27 @@
 -- 出现 Antigravity 产品（即使 Antigravity 从未安装）。这些目录是多个 Agent
 -- 共用的约定，不属于 Antigravity 的产品证据。
 --
--- 修复后的 adapter 不再扫描这些共享目录。本迁移按同一个归属规则回收已入库的
--- workspace 非 prompt 资产（skill/rule/hook/plugin/mcp），并标记脏桶由 Worker
--- 重算汇总。workspace 的 GEMINI.md/AGENTS.md 是候选指令文件，保留原状；未安装
--- 产品的候选由 00147 和写入路径处理。
-WITH misattributed AS (
-    SELECT o.organization_id, o.endpoint_id, o.agent_product
-    FROM endpoint_asset_observations o
-    JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
-    WHERE o.state = 'observed'
-      AND o.agent_product = 'antigravity'
-      AND o.source_scope LIKE 'antigravity-project:%'
-      AND a.asset_type NOT IN ('agent', 'prompt')
-),
-removed AS (
+-- 修复后的 adapter 不再扫描这些共享目录（共享资产改由未归属的共享工作区发现
+-- 上报）。本迁移按同一归属规则回收已入库的 workspace 资产：非 prompt 资产
+-- （skill/hook/plugin/mcp）回收；prompt 只回收 source_path 位于共享目录内的
+-- 规则文件，workspace 根目录的 GEMINI.md/AGENTS.md 候选保留。回收后标记脏桶，
+-- 由 Worker 重算汇总。未安装产品的候选由 00147 和写入路径处理。
+WITH removed AS (
     UPDATE endpoint_asset_observations o
     SET state = 'removed'
-    FROM assets a, misattributed m
+    FROM assets a
     WHERE a.id = o.asset_id
       AND a.organization_id = o.organization_id
-      AND o.organization_id = m.organization_id
-      AND o.endpoint_id = m.endpoint_id
-      AND o.agent_product = m.agent_product
       AND o.state = 'observed'
+      AND o.agent_product = 'antigravity'
       AND o.source_scope LIKE 'antigravity-project:%'
-      AND a.asset_type NOT IN ('agent', 'prompt')
+      AND (
+          a.asset_type NOT IN ('agent', 'prompt')
+          OR (
+              a.asset_type = 'prompt'
+              AND o.source_path ~* '(^|[/\\])(\.agents|\.agent|_agents|_agent)[/\\]'
+          )
+      )
     RETURNING o.organization_id, o.endpoint_id, o.agent_product
 )
 INSERT INTO inventory_rollup_dirty (organization_id, endpoint_id, agent_product)
