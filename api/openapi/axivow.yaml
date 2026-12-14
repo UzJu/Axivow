@@ -9121,7 +9121,13 @@ components:
           maxItems: 20
           items: { $ref: '#/components/schemas/AgentRolloutWaveSpec' }
         failure_threshold: { type: number, minimum: 0, maximum: 1 }
-        auto_advance: { type: boolean, default: false }
+        auto_advance:
+          type: boolean
+          default: true
+          description: >-
+            省略时默认 true：计划创建后自动启动第 1 批（执行窗口未开始时由 Worker
+            在窗口开始后启动），并由 Worker 在当前波结束后自动推进下一波。显式 false
+            为手动模式，需要管理员显式 start/promote。
         window_start: { type: string, format: date-time }
         window_end: { type: string, format: date-time }
         rollback_version: { type: string }

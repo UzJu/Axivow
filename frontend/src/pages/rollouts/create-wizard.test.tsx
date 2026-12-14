@@ -137,6 +137,29 @@ describe('buildCreateInput', () => {
 });
 
 describe('PreflightScopeSummary', () => {
+  it('shows skipped already-on-version endpoints from the preview count', async () => {
+    await render(
+      <PreflightScopeSummary
+        result={{
+          ok: true,
+          issues: [],
+          preview: { ...preview([1], 1), excluded_already_on_version: 2 },
+        }}
+      />,
+    );
+    // 候选终端与系统/架构/来源版本明细一致（后端 preview.total 已排除版本达标端点）；
+    // 排除终端只计入 excluded_already_on_version 数量。
+    await expect.element(page.getByText('1 台').first()).toBeVisible();
+    await expect.element(page.getByText('2 台').first()).toBeVisible();
+    await expect.element(page.getByText('3 台')).not.toBeInTheDocument();
+    await expect
+      .element(page.getByText('端点已在目标版本 · 2 台', { exact: false }))
+      .toBeVisible();
+    await expect
+      .element(page.getByText('自动跳过', { exact: false }))
+      .toBeVisible();
+  });
+
   it('shows candidates, upgradable and excluded counts with reasons', async () => {
     await render(
       <PreflightScopeSummary
@@ -205,6 +228,7 @@ describe('CreateWizard', () => {
       dry_run: true,
       target_version: '0.5.0',
       scope: { type: 'group', group_ids: ['g1'] },
+      auto_advance: true,
     });
     await expect
       .element(page.getByRole('button', { name: '创建计划' }))

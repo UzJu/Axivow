@@ -29,6 +29,7 @@ type AutoAdvanceCandidate struct {
 type AutoAdvanceResult struct {
 	OrgID        string
 	RolloutID    string
+	Started      bool
 	Advanced     bool
 	PromotedWave int
 	Paused       bool
@@ -80,7 +81,7 @@ func (s *Service) ListAutoAdvance(ctx context.Context, now time.Time) ([]AutoAdv
 	return s.auto.ListAutoAdvanceRollouts(ctx, now.UTC(), autoAdvanceLimit)
 }
 
-// AutoAdvance 只做“是否该推进/暂停”的判断，真正迁移复用 P1 的 Promote/Pause，
+// AutoAdvance 只做“是否该启动/推进/暂停”的判断，真正迁移复用 P1 的 Start/Promote/Pause，
 // 因而继续受 ApplyRolloutTransition 的 CAS 保护；重复扫描或并发 Worker 中
 // 失败的一方得到状态冲突/波次未完成，按 no-op 处理，不重复写审计。
 // 当前波未结束时还会对 pending 且无 action 的 target 做一次幂等补物化，
@@ -94,7 +95,7 @@ func (s *Service) AutoAdvance(ctx context.Context, orgID, rolloutID string) (Aut
 	if err != nil {
 		return res, err
 	}
-	if r.Status != inventory.RolloutActive || !r.AutoAdvance || r.StartedAt == nil {
+	if r.Status != inventory.RolloutActive || !r.AutoAdvance {
 		return res, nil
 	}
 	now := s.now().UTC()
@@ -110,6 +111,23 @@ func (s *Service) AutoAdvance(ctx context.Context, orgID, rolloutID string) (Aut
 		return res, nil
 	}
 	if r.WindowStart != nil && now.Before(*r.WindowStart) {
+		return res, nil
+	}
+	if r.StartedAt == nil {
+		// 自动计划尚未激活第一波（例如创建时执行窗口未开始，或旧版本创建后从未
+		// 手工 Start）：窗口开始后由 Worker 自动启动并物化当前波的 action。
+		started, err := s.Start(ctx, orgID, rolloutID)
+		if err != nil {
+			if autoAdvanceNoop(err) {
+				return res, nil
+			}
+			// 波次状态已提交但物化失败：仍算已启动，下一轮补物化恢复，避免漏写
+			// start 审计或每轮重复报错。
+			if started.ID == "" || started.StartedAt == nil {
+				return res, err
+			}
+		}
+		res.Started = true
 		return res, nil
 	}
 

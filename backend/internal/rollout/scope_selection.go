@@ -45,7 +45,8 @@ func ValidateScope(scope inventory.RolloutScope, allowInternal bool) error {
 
 // ScopeStore 是 labels/percent scope 的候选端点查询端口，由
 // backend/internal/storage/postgres.Store 实现。返回的端点已排除已撤销、
-// 卸载中/已卸载和已在目标版本的端点，并按 endpoint_id 升序稳定排序。
+// 卸载中/已卸载的端点（版本排除统一在 Go 侧由 splitAtOrAbove 执行），并按
+// endpoint_id 升序稳定排序。
 type ScopeStore interface {
 	ListEndpointsForScope(ctx context.Context, orgID, targetVersion string, scope inventory.RolloutScope) ([]inventory.Endpoint, error)
 }
@@ -105,10 +106,13 @@ func (s *Service) scopeEndpoints(ctx context.Context, orgID string, in CreateInp
 		if err != nil {
 			return nil, scopeSelection{}, err
 		}
-		return endpoints, scopeSelection{
-			endpoints: endpoints,
-			eligible:  len(endpoints),
-			excluded:  countAtOrAbove(endpoints, in),
+		// 组范围与 labels/percent 同口径：已在目标版本及以上的端点自动跳过，
+		// 只保留可升级端点进入预检和波次快照。
+		eligible, excluded := splitAtOrAbove(endpoints, in)
+		return eligible, scopeSelection{
+			endpoints: eligible,
+			eligible:  len(eligible),
+			excluded:  excluded,
 		}, nil
 	}
 }
@@ -158,7 +162,8 @@ func (s *Service) endpointSnapshot(ctx context.Context, orgID string, in CreateI
 }
 
 // splitAtOrAbove 把候选端点分成“可升级”（当前版本低于目标版本）与“已不低于
-// 目标版本”两组；回滚计划不做版本排除，全部视为可升级。
+// 目标版本”两组；回滚计划不做版本排除，全部视为可升级。group、labels、percent
+// 三种 scope 共用此规则，保证 dry_run、创建和 excluded_already_on_version 一致。
 func splitAtOrAbove(candidates []inventory.Endpoint, in CreateInput) ([]inventory.Endpoint, int) {
 	if in.Rollback {
 		return candidates, 0
@@ -173,20 +178,4 @@ func splitAtOrAbove(candidates []inventory.Endpoint, in CreateInput) ([]inventor
 		eligible = append(eligible, ep)
 	}
 	return eligible, excluded
-}
-
-// countAtOrAbove 统计候选端点中当前版本已不低于目标版本的数量。group scope
-// 的快照仍保留这些端点并交由 EvaluatePreflight 报 already_on_version，因此
-// 只计数、不排除。
-func countAtOrAbove(endpoints []inventory.Endpoint, in CreateInput) int {
-	if in.Rollback {
-		return 0
-	}
-	count := 0
-	for _, ep := range endpoints {
-		if CompareVersions(ep.AgentVersion, in.TargetVersion) >= 0 {
-			count++
-		}
-	}
-	return count
 }

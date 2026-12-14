@@ -201,10 +201,11 @@ func (s *Service) preflight(ctx context.Context, orgID string, in CreateInput) (
 		ActiveTargets:   active,
 	})
 	result.Summary.ExcludedAlreadyOnVersion = sel.excluded
-	// labels/percent 在快照中已排除已在目标版本的端点；排除后没有任何候选时
-	// 用 already_on_version 明确表达“范围内无可升级端点”，避免创建空计划。
-	// 目标版本本身无效时只报 release_index_invalid。
-	if (in.Scope.Type == inventory.ScopeTypeLabels || in.Scope.Type == inventory.ScopeTypePercent) &&
+	// group/labels/percent 在快照中已排除已在目标版本的端点；排除后没有任何
+	// 候选时用 already_on_version 明确表达“范围内无可升级端点”，避免创建空
+	// 计划。目标版本本身无效时只报 release_index_invalid。
+	if (in.Scope.Type == inventory.ScopeTypeGroup || in.Scope.Type == inventory.ScopeTypeLabels ||
+		in.Scope.Type == inventory.ScopeTypePercent) &&
 		sel.eligible == 0 && !hasIssueCode(result.Issues, IssueReleaseIndexInvalid) {
 		result.Issues = append(result.Issues, Issue{
 			Code: IssueAlreadyOnVersion,
@@ -285,7 +286,43 @@ func (s *Service) Create(ctx context.Context, orgID, createdBy string, in Create
 	if err != nil {
 		return CreateResult{}, err
 	}
+	// 自动推进计划创建后立即启动：激活第一波并物化 upgrade action，不再要求
+	// 管理员手工点击「启动」。执行窗口尚未开始或已结束的计划保持未启动：前者由
+	// Worker 在窗口开始后自动调用 Start，后者由 Worker 按 window_elapsed 暂停。
+	if in.AutoAdvance && autoAdvanceWindowOpen(in, s.now().UTC()) {
+		started, startErr := s.Start(ctx, orgID, created.ID)
+		if started.ID != "" {
+			created = started
+		}
+		switch {
+		case startErr == nil:
+		case started.ID != "" && started.StartedAt != nil:
+			// 波次状态已提交、仅物化 action 失败；下一轮 Worker 幂等补物化恢复，
+			// 创建本身不应报失败，否则客户端会重试出冲突计划。
+		case autoAdvanceNoop(startErr):
+			// Worker 可能已并发启动同一计划；回读确认已启动即视为成功。
+			if current, getErr := s.store.GetRollout(ctx, orgID, created.ID); getErr == nil && current.StartedAt != nil {
+				created = current
+			} else {
+				return CreateResult{Rollout: created, Preview: preview}, startErr
+			}
+		default:
+			return CreateResult{Rollout: created, Preview: preview}, startErr
+		}
+	}
 	return CreateResult{Rollout: created, Preview: preview}, nil
+}
+
+// autoAdvanceWindowOpen 判断 now 是否处于计划自动推进允许的窗口内：窗口未配置或
+// 已开始且未结束。与 AutoAdvance 的窗口判定保持一致。
+func autoAdvanceWindowOpen(in CreateInput, now time.Time) bool {
+	if in.WindowStart != nil && now.Before(in.WindowStart.UTC()) {
+		return false
+	}
+	if in.WindowEnd != nil && !now.Before(in.WindowEnd.UTC()) {
+		return false
+	}
+	return true
 }
 
 // TargetProgress 是传输层归一化后的 Agent 升级进度；

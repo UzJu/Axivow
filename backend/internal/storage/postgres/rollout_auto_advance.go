@@ -13,10 +13,11 @@ var _ rollout.AutoAdvanceStore = (*Store)(nil)
 // autoAdvanceCandidateLimit bounds one candidate scan; the service asks for 200.
 const autoAdvanceCandidateLimit = 200
 
-// ListAutoAdvanceRollouts 只返回已 start 的 active 自动计划。窗口未开始的不
-// 进入候选；窗口已过期的进入候选，由 Service.AutoAdvance 调用
-// Pause(window_elapsed)。查询本身不加锁：并发 Worker 可以拿到同一计划，
-// 由 ApplyRolloutTransition 的状态 CAS 决定唯一生效方。
+// ListAutoAdvanceRollouts 返回窗口已开始的 active 自动计划，包含尚未 start
+// 的计划（由 Service.AutoAdvance 自动激活第一波）。窗口未开始的不进入候选；
+// 窗口已过期的进入候选，由 Service.AutoAdvance 调用 Pause(window_elapsed)。
+// 查询本身不加锁：并发 Worker 可以拿到同一计划，由 ApplyRolloutTransition
+// 的状态 CAS 决定唯一生效方。
 func (s *Store) ListAutoAdvanceRollouts(ctx context.Context, now time.Time, limit int) ([]rollout.AutoAdvanceCandidate, error) {
 	if limit <= 0 || limit > autoAdvanceCandidateLimit {
 		limit = autoAdvanceCandidateLimit
@@ -26,7 +27,6 @@ SELECT id::text, organization_id
 FROM agent_rollouts
 WHERE status = 'active'
   AND auto_advance = true
-  AND started_at IS NOT NULL
   AND (window_start IS NULL OR window_start <= $1)
 ORDER BY created_at ASC
 LIMIT $2`, now.UTC(), limit)

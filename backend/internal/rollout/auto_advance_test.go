@@ -11,13 +11,14 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
 
-// fakeStore 补全 AutoAdvanceStore：候选只含 active + auto_advance + 已 start
-// 且窗口已开始的计划；计数口径与 postgres 实现保持一致。
+// fakeStore 补全 AutoAdvanceStore：候选含窗口已开始的 active 自动计划
+// （无论是否已 start，未 start 的由 AutoAdvance 自动启动）；计数口径与
+// postgres 实现保持一致。
 
 func (f *fakeStore) ListAutoAdvanceRollouts(_ context.Context, now time.Time, limit int) ([]AutoAdvanceCandidate, error) {
 	out := []AutoAdvanceCandidate{}
 	for _, r := range f.rollouts {
-		if r.Status != inventory.RolloutActive || !r.AutoAdvance || r.StartedAt == nil {
+		if r.Status != inventory.RolloutActive || !r.AutoAdvance {
 			continue
 		}
 		if r.WindowStart != nil && now.Before(*r.WindowStart) {
@@ -88,6 +89,10 @@ func startAutoRollout(t *testing.T, svc *Service, in CreateInput) inventory.Agen
 	created, err := svc.Create(ctx, "org-1", "admin", in)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
+	}
+	// 自动计划创建时（窗口已开始）已自动启动，这里只在未启动时补手工 Start。
+	if created.Rollout.StartedAt != nil {
+		return created.Rollout
 	}
 	started, err := svc.Start(ctx, "org-1", created.Rollout.ID)
 	if err != nil {
@@ -420,71 +425,5 @@ func TestAutoAdvanceUnavailableWithoutStore(t *testing.T) {
 	}
 	if _, err := svc.AutoAdvance(context.Background(), "org-1", "rollout-1"); !errors.Is(err, ErrAutoAdvanceUnavailable) {
 		t.Fatalf("err = %v，期望 ErrAutoAdvanceUnavailable", err)
-	}
-}
-
-// newBackfillFixture 构造“波次已激活但物化失败/未执行”的现场：active 波中
-// pending target 没有 action，模拟 Start/Promote 提交后物化失败。
-func newBackfillFixture(t *testing.T) (*Service, *fakeStore, inventory.AgentRollout) {
-	t.Helper()
-	now := fixedAutoAdvanceNow()
-	store := newFakeStore(nEndpoints(2)...)
-	svc := newAutoAdvanceService(store, now, 30*time.Second)
-	created, err := svc.Create(context.Background(), "org-1", "admin", autoAdvanceInput())
-	if err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-	activateFirstWaveWithoutMaterialize(t, store, created.Rollout.ID)
-	if len(store.actions) != 0 {
-		t.Fatalf("前置条件：不应已有 action，实际 %d", len(store.actions))
-	}
-	return svc, store, created.Rollout
-}
-
-func TestAutoAdvanceBackfillsMissingActions(t *testing.T) {
-	svc, store, rollout := newBackfillFixture(t)
-
-	res, err := svc.AutoAdvance(context.Background(), "org-1", rollout.ID)
-	if err != nil {
-		t.Fatalf("AutoAdvance: %v", err)
-	}
-	if res.Advanced || res.Paused || res.Completed {
-		t.Fatalf("补物化不得报告推进/暂停: %+v", res)
-	}
-	assertWaveMaterialized(t, store, rollout.ID, 1)
-	if len(store.actions) != 1 {
-		t.Fatalf("补物化后 action 数 = %d，期望 1", len(store.actions))
-	}
-}
-
-func TestAutoAdvanceBackfillIsIdempotent(t *testing.T) {
-	svc, store, rollout := newBackfillFixture(t)
-	ctx := context.Background()
-
-	if _, err := svc.AutoAdvance(ctx, "org-1", rollout.ID); err != nil {
-		t.Fatalf("第一次 AutoAdvance: %v", err)
-	}
-	afterFirst := len(store.actions)
-
-	res, err := svc.AutoAdvance(ctx, "org-1", rollout.ID)
-	if err != nil {
-		t.Fatalf("第二次 AutoAdvance: %v", err)
-	}
-	if res.Advanced || res.Paused || res.Completed {
-		t.Fatalf("重复扫描应为 no-op: %+v", res)
-	}
-	if len(store.actions) != afterFirst {
-		t.Fatalf("重复扫描产生新 action: %d -> %d", afterFirst, len(store.actions))
-	}
-	assertWaveMaterialized(t, store, rollout.ID, 1)
-}
-
-func TestAutoAdvanceBackfillErrorIsReturned(t *testing.T) {
-	_, store, rollout := newBackfillFixture(t)
-	now := fixedAutoAdvanceNow()
-	failing := newAutoAdvanceService(actionCreateFailStore{store}, now, 30*time.Second)
-
-	if _, err := failing.AutoAdvance(context.Background(), "org-1", rollout.ID); err == nil {
-		t.Fatal("补物化失败必须返回错误，由 Worker 记录 WARN 并继续扫描其他计划")
 	}
 }

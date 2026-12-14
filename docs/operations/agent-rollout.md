@@ -42,7 +42,11 @@ agent_rollout:
 - `advance_interval_seconds`（默认 300，范围 30–86400）：上一波全部 target 结束后，
   到激活下一波的最小停留时间。
 - 自动推进只在 `window_start`/`window_end` 之间生效：
-  - `window_start` 之前不推进；
+  - `window_start` 之前不推进（`auto_advance=true` 计划若创建时窗口未开始，保持未
+    启动，Worker 在窗口开始后自动 `start` 并激活第 1 批）；
+  - `auto_advance=true`（创建请求省略 `auto_advance` 时的默认值）的计划创建后自动
+    启动第 1 批，后续波次由 Worker 自动推进，无需管理员逐批 `promote`；显式
+    `auto_advance=false` 才是手动模式；
   - 到 `window_end` 仍未完成 → 自动 `paused`，`pause_reason=window_elapsed`；
   - 已结束 target 的失败率**严格大于**计划 `failure_threshold` → 自动 `paused`，
     `pause_reason=failure_threshold_exceeded`。失败率分母为
@@ -90,9 +94,7 @@ jq -n --arg g "$GROUP_ID" '{
   scope: {type: "group", group_ids: [$g]},
   waves: [{percent: 10}, {percent: 40}, {percent: 50}],
   failure_threshold: 0.1,
-  auto_advance: false,
-  window_start: "2026-11-23T01:00:00Z",
-  window_end: "2026-11-23T05:00:00Z",
+  auto_advance: true,
   rollback_version: "0.4.6",
   dry_run: true
 }' >/tmp/agent-rollout.json
@@ -111,6 +113,9 @@ curl -sS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
 | `labels` | `match: {k:v, ...}` | 按端点标签匹配，1–10 个键值，键值各 ≤64 字符 |
 | `percent` | `percent: 1..100` | 按目标版本做稳定哈希抽样（同一版本+端点固定分桶） |
 
+`window_start`/`window_end` 可选，示例未设置；需要限制自动推进时间时补充 RFC 3339
+时间且确保窗口尚未结束（已过期窗口会由 Worker 立即 `paused(window_elapsed)`）。
+
 `waves` 为 `[{percent}]` 数组，1–20 波，每波 `(0,100]`，总和不得超过 100（最后一波
 取剩余端点）。检查预检结果后生成真实请求再提交：
 
@@ -125,8 +130,11 @@ ROLLOUT_ID=$(jq -r '.rollout.id // empty' <<<"$CREATED")
 [ -n "$ROLLOUT_ID" ] || { echo "创建失败，见响应 issues" >&2; exit 1; }
 ```
 
-创建成功的计划状态是 `active` 但 `started_at` 为空，第一波为 `pending`；`start` 之后才
-真正开始第一波。创建会写审计 `agent.rollout.create`。
+创建成功的自动计划（默认 `auto_advance=true`）：执行窗口已开始或未配置窗口时立即
+自动 `start` 并物化第一波 upgrade action，响应中 `started_at` 非空、第一波为
+`active`；`window_start` 在未来时保持 `started_at` 为空、第一波 `pending`，由 Worker
+在窗口开始后自动启动。显式 `auto_advance=false` 的手动计划创建后 `started_at` 为空，
+需要 `start` 才真正开始第一波。创建会写审计 `agent.rollout.create`。
 
 ### 3.1 手动单端点升级
 
@@ -183,7 +191,9 @@ curl -fsS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
   已开始的升级由 Agent 继续完成或回报。迟到的 Agent 结果按终态幂等忽略。
 - `pause`/`abort` 的 `reason` 上限 2000 字符；暂停审计为 `agent.rollout.pause`，
   中止为 `agent.rollout.abort`。
-- 自动计划由 Worker 的 `AutoAdvance` 推进；窗口（`window_start`/`window_end`）与
+- 自动计划由 Worker 的 `AutoAdvance` 启动与推进：`auto_advance=true` 的首波在创建
+  时自动 `start`（窗口未开始则等窗口开始后由 Worker 启动），后续波次在上一波全部终态
+  并等待 `advance_interval_seconds` 后自动 `promote`；窗口（`window_start`/`window_end`）与
   `failure_threshold` 只在自动推进时生效。手动 `promote` 直接调用 `Service.Promote`，
   **只检查当前波 target 是否全部终态**，不受窗口和失败率门禁约束，也不等待
   `advance_interval_seconds`——因此管理员可在窗口外或失败率已超阈值时手动推进，需自行判断。
@@ -267,8 +277,8 @@ docker compose -p axivow -f deployments/docker/compose.yaml exec -T postgres \
 #   "$CP/api/v1/agent-rollouts/$ROLLOUT_ID/targets?status=offered"
 ```
 
-这三条都是只读查询。`audit_records` 是普通审计表（不是哈希链账本）；Worker 自动推进写
-`agent.rollout.promote`/`agent.rollout.complete`/`agent.rollout.pause`，`actor_type` 为
+这三条都是只读查询。`audit_records` 是普通审计表（不是哈希链账本）；Worker 自动启动/推进写
+`agent.rollout.start`/`agent.rollout.promote`/`agent.rollout.complete`/`agent.rollout.pause`，`actor_type` 为
 `system`。append-only 约束在哈希链 `audit_events` 上，不在 `audit_records`。
 
 ## 7. 指标
@@ -310,15 +320,16 @@ curl -fsS "$CP/metrics" | grep -E '^agent_rollout_'
 | `release_index_invalid` | 索引缺失目标版本或 `target_version` 为空 | 检查 `release-index.yaml` |
 | `rollback_version_missing` | 回滚版本缺制品或源计划未配 `rollback_version` | 补齐制品/配置 |
 
-注意：`labels`/`percent` 在快照中排除已在目标版本的端点后若没有任何候选，报
-`already_on_version` 而不是 `no_selected_endpoints`；`group` 内没有端点不会产生预检错误，
-会创建零 target 的计划（`preview.total=0`），提交前应在 dry-run 里核对。
+注意：`group`/`labels`/`percent` 都在快照中自动排除当前版本已不低于目标版本的端点
+（计入 `excluded_already_on_version`）；排除后范围内没有任何候选时报计划级
+`already_on_version` 而不是创建空计划。已排除端点不会产生端点级 `already_on_version`
+问题，提交前应在 dry-run 里核对排除数量与波次分布。
 
 ### 8.2 常见现象
 
 | 现象 | 检查 | 处理 |
 | --- | --- | --- |
-| 自动计划不推进 | Worker 进程是否运行；`auto_advance=true`；`started_at` 非空；当前时间在窗口内；当前波次是否仍有非终态 target；`advance_interval_seconds` 停留是否未到 | 启动 Worker；修正窗口/计划；等待 target 终态 |
+| 自动计划不推进 | Worker 进程是否运行；`auto_advance=true`；窗口是否已开始（未启动的自动计划在窗口开始后由 Worker 自动启动）；当前波次是否仍有非终态 target；`advance_interval_seconds` 停留是否未到 | 启动 Worker；修正窗口/计划；等待 target 终态 |
 | 计划停在 `paused` | `pause_reason` 与审计 `agent.rollout.pause` | `window_elapsed`：`resume` 不会恢复自动推进（下一轮扫描会再次暂停），应手动 `promote` 剩余波次或新建覆盖新窗口的计划；`failure_threshold_exceeded`：先处理失败端点，再决定 `resume` 或计划级回滚 |
 | 端点一直 `offered` | Agent 是否在线；offer TTL（`agent.upgrade_offer_ttl`，默认 24h）；gRPC 连接；能力 `agent:upgrade_offer_v2`/`v3` | 恢复连接；从未投递的 offered target 在计划终态或 `offered_at + TTL` 后由 Worker 置 `skipped`；已投递但 `delivered_at + TTL` 后仍无回报的置 `failed(offer_expired)`（不以物化时间 `offered_at` 计算已投递 target）；重连后过期 offer 按 `EXPIRED` 上报时 `error_code=offer_expired`，按 `FAILED` 上报且原因不含稳定码时为 `upgrade_failed`，原文保留在 `error_detail`/日志 |
 | target `failed` | `error_code`/`error_detail`；Agent 日志 `/var/log/axivow-agent.log`；release index 的 SHA/签名 | 修复制品或端点后重新创建计划 |
@@ -398,16 +409,20 @@ curl -fsS "$CP/metrics" | grep -E '^agent_rollout_'
    ROLLOUT_ID=$(jq -r '.rollout.id // empty' <<<"$CREATED")
    [ -n "$ROLLOUT_ID" ] || { echo "创建失败，见响应 issues" >&2; exit 1; }
    ```
-6. `start`；用 §6 的 SQL 确认第一波 `active`、target 从 `offered` 到 `verified`。
-7. 手动 `promote`；确认第二波 `active` 且第一波 `completed`。
+6. 自动计划无需手工 `start`：窗口已开始时创建响应即应带 `started_at`、第一波
+   `active`，target 从 `offered` 到 `verified`（窗口未开始时保持未启动，等窗口开始
+   后由 Worker 自动启动）；手动计划（`auto_advance=false`）仍需 `start`。用 §6 的
+   SQL 核对计划与波次状态。
+7. 自动计划等待 `advance_interval_seconds` 停留后由 Worker 自动推进第二波（也可
+   手动 `promote` 立即推进）；确认第二波 `active` 且第一波 `completed`。
 8. 开启 `auto_advance=true` 的新计划（窗口 10 分钟、`advance_interval_seconds=60`
    的测试配置），确认 Worker 在窗口内自动推进、窗口结束后 `paused(window_elapsed)`。
    注意：若计划在窗口内先 `completed`，就不会再出现 `paused(window_elapsed)`；需让计划
    至少留下一波在窗口结束后仍未完成。
 9. 失败演练：在**测试** release 目录篡改一台端点对应制品的 `file_sha256`，创建
-   `failure_threshold=0` 的计划。该计划必须同时满足：`auto_advance=true`、已执行
-   `start`（`started_at` 非空）、窗口覆盖当前时间；否则 Worker 对非自动/未开始/窗口外
-   计划 no-op，`failure_threshold_exceeded` 永不触发。确认该端点 `failed`（`error_code`
+   `failure_threshold=0` 的计划。该计划必须满足 `auto_advance=true` 且窗口覆盖当前
+   时间（窗口未开始的未启动自动计划会在窗口开始后由 Worker 自动启动）；否则 Worker
+   对非自动或窗口外计划 no-op，`failure_threshold_exceeded` 永不触发。确认该端点 `failed`（`error_code`
    多为 `upgrade_failed`，`error_detail` 含摘要不匹配原因）、计划自动暂停、`audit_records`
    有 `agent.rollout.pause`、日志有「Agent 灰度计划自动暂停」、`/metrics` 的 paused
    计数增加。

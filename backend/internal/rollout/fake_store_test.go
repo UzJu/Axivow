@@ -185,6 +185,9 @@ func (f *fakeStore) ApplyRolloutTransition(_ context.Context, _ string, tr inven
 	if !ok || r.Status != tr.From {
 		return inventory.ErrRolloutStateConflict
 	}
+	if tr.RequireStartedAtNil && r.StartedAt != nil {
+		return inventory.ErrRolloutStateConflict
+	}
 	r.Status = tr.To
 	if tr.PauseReason != "" || tr.To == inventory.RolloutPaused {
 		r.PauseReason = tr.PauseReason
