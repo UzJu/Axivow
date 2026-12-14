@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Axivow Control Plane 恢复：把 PostgreSQL dump 恢复到现有数据库。
-# 会覆盖数据库对象，必须显式传 --yes；secret 与 install_state 卷不在此脚本内。
+# 会覆盖数据库对象，必须显式传 --yes；secret 与所有命名卷不在此脚本内。
 set -euo pipefail
 trap 'printf "恢复失败：第 %s 行退出；请检查数据库状态后重试\n" "$LINENO" >&2' ERR
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-COMPOSE_FILE="$ROOT/deployments/docker/compose.yaml"
-GATEWAY_FILE="$ROOT/deployments/docker/compose.gateway.yaml"
+COMPOSE_DIR="$ROOT/deployments/docker"
+COMPOSE_FILE="$COMPOSE_DIR/compose.yaml"
+GATEWAY_FILE="$COMPOSE_DIR/compose.gateway.yaml"
+SKILL_SANDBOX_FILE="$COMPOSE_DIR/compose.skill-sandbox.yaml"
+RUNTIME_OVERRIDE="$COMPOSE_DIR/compose.runtime.yaml"
 
 PROJECT="axivow"
 WEB_PORT=80
@@ -23,7 +26,8 @@ usage() {
   -h, --help        显示帮助
 
 恢复流程: 停止 api/worker/web → pg_restore --clean → 重新启动 → 健康检查。
-secret 目录与 install_state 卷不会被恢复或修改。
+会复用现有 compose.runtime.yaml 与运行中的 Gateway / 单机 Skill 沙箱配置；
+secret 目录与所有命名卷不会被恢复或修改。
 EOF
 }
 
@@ -50,7 +54,37 @@ need_cmd docker
 need_cmd curl
 docker compose version >/dev/null 2>&1 || die "需要 Docker Compose v2（docker compose）"
 
-compose() { docker compose -f "$COMPOSE_FILE" -f "$GATEWAY_FILE" -p "$PROJECT" "$@"; }
+service_exists() {
+  docker ps -a --filter "label=com.docker.compose.project=$PROJECT" \
+    --filter "label=com.docker.compose.service=$1" \
+    --format '{{.Names}}' 2>/dev/null | grep -q .
+}
+
+gateway_enabled() {
+  service_exists gateway
+}
+
+skill_sandbox_enabled() {
+  if [ -f "$RUNTIME_OVERRIDE" ] && grep -q '^  skill-sandbox:' "$RUNTIME_OVERRIDE"; then
+    return 0
+  fi
+  service_exists skill-sandbox
+}
+
+compose() {
+  local files=(-f "$COMPOSE_FILE" -f "$GATEWAY_FILE")
+  if skill_sandbox_enabled; then
+    files+=(-f "$SKILL_SANDBOX_FILE")
+  fi
+  if [ -f "$RUNTIME_OVERRIDE" ]; then
+    files+=(-f "$RUNTIME_OVERRIDE")
+  fi
+  if gateway_enabled; then
+    docker compose "${files[@]}" --profile gateway -p "$PROJECT" "$@"
+  else
+    docker compose "${files[@]}" -p "$PROJECT" "$@"
+  fi
+}
 
 states="$(compose ps --format '{{.Service}}={{.State}}' 2>/dev/null || true)"
 printf '%s\n' "$states" | grep -qx 'postgres=running' ||
@@ -73,4 +107,4 @@ for i in $(seq 1 60); do
   sleep 2
 done
 compose ps
-die "恢复后 120 秒内未通过健康检查；查看日志：docker compose -f $COMPOSE_FILE -f $GATEWAY_FILE -p $PROJECT logs api worker"
+die "恢复后 120 秒内未通过健康检查；请查看 api/worker 日志排查"

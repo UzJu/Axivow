@@ -4,7 +4,7 @@
 - 日期：2026-12-05（更新；原始基线 2026-10-31）
 - 适用范围：Axivow Control Plane、Console、Gateway、数据库及隔离评测执行器
 
-本文记录 `deployments/docker/` 现有部署资产和运行拓扑。产品路线图、模块 README 和各 `CLAUDE.md` 引用本设计，不另行定义通用容器清单或运行拓扑。面向运维的逐步命令（含 `--secure-cookies`、探针签名与 macOS FDA 授权）见 [生产部署手册](../operations/production-deployment.md)。AI Security Gateway 已实现 P0–P3，使用独立 `compose.gateway.yaml`（文件内服务声明 `profiles: ["gateway"]`，需显式 `-f` 引入并启用 profile），不再作为主 Compose 中的可选服务；其运行与排障见 [`docs/operations/gateway-runbook.md`](../operations/gateway-runbook.md)。下表反映当前可运行资产，但镜像 digest 锁定、`compose.production.yaml`、备份/升级脚本等仍属发布前 TODO。
+本文记录 `deployments/docker/` 现有部署资产和运行拓扑。产品路线图、模块 README 和各 `CLAUDE.md` 引用本设计，不另行定义通用容器清单或运行拓扑。面向运维的逐步命令（首次部署、日常更新维护、探针签名场景与 macOS FDA 授权）见 [部署与维护手册](../operations/production-deployment.md)。AI Security Gateway 已实现 P0–P3，使用独立 `compose.gateway.yaml`（文件内服务声明 `profiles: ["gateway"]`，需显式 `-f` 引入并启用 profile），不再作为主 Compose 中的可选服务；其运行与排障见 [`docs/operations/gateway-runbook.md`](../operations/gateway-runbook.md)。`compose.production.yaml` 与备份/恢复/升级脚本已提供（见 [Docker 部署说明](../../deployments/docker/README.md)），其余发布前 TODO 为镜像 digest 锁定、生产 TLS 完整验收等。
 
 Axivow 自有 Go 服务配置统一使用严格校验的 YAML。NGINX/PostgreSQL 等第三方组件的固定运行配置可按其原生格式只读维护；这不构成 Axivow 服务配置来源。Axivow 服务不读取环境变量；PostgreSQL 使用官方镜像原生的 `POSTGRES_*` 引导变量与 `POSTGRES_PASSWORD_FILE`，属于第三方组件配置路径。
 
@@ -25,7 +25,7 @@ Axivow 自有 Go 服务配置统一使用严格校验的 YAML。NGINX/PostgreSQL
 | `worker` | 与 API 共用同一 `axivow/backend` 镜像，以独立命令和容器启动 Go Worker；启动时同样执行 goose 迁移 | 无公开入站端口；连接 PostgreSQL 和受控评测服务；绝不直接执行不可信 Skill/Agent 内容 |
 | `gateway`（独立 `compose.gateway.yaml`） | 同一 Backend 源码和发布版本中的独立 Gateway 进程/容器；仅企业选择 Gateway 接入时启动，暴露 8443 | 独立模型流量入口和受控上游出口；凭证按 secret 单独授权；不与管理 REST 共用外部路由 |
 | `postgres` | 官方 `postgres:18` 镜像；使用 `POSTGRES_USER`、`POSTGRES_DB` 与 `POSTGRES_PASSWORD_FILE` 引导 | 仅后端私有网络；不发布宿主机端口；持久卷 `pgdata` 挂到 `/var/lib/postgresql` |
-| `sandbox-manager` / `sandbox-worker`（独立隔离节点） | Manager 负责生命周期、调度与对账；Worker 在预装 Docker 的节点创建沙箱：默认 runc 节点（普通 Linux ECS）创建普通容器，Kata 节点（需 `/dev/kvm`）可创建微虚拟机 | Manager/Worker 不部署在 Control Plane Compose 主机；API 只经 mTLS 调用 Manager；任何服务都不挂载 Docker Socket |
+| `sandbox-manager` / `sandbox-worker`（独立隔离节点） | Manager 负责生命周期、调度与对账；Worker 在预装 Docker 的节点创建沙箱：默认 runc 节点（普通 Linux ECS）创建普通容器，Kata 节点（需 `/dev/kvm`）可创建微虚拟机 | Manager/Worker 不部署在 Control Plane Compose 主机；API 只经 mTLS 调用 Manager；Control Plane 默认服务与 Manager 均不挂载 Docker Socket。可选单机 Skill 沙箱 Runner（`compose.skill-sandbox.yaml`）为独立受控例外，独占宿主机 Docker Socket，见下文 |
 | `axivow-egress-gateway`（沙箱内部网络） | 默认拒绝的出站 HTTP/CONNECT 代理；按沙箱策略放行并上报 allow/deny | 不部署在 Control Plane Compose 主机；Worker 的容器网络只能到达该代理 |
 
 当前没有独立的一次性 `migrator` 服务：API 和 Worker 启动时都通过 goose 对 PostgreSQL 应用 `backend/migrations/` 中的迁移。API、Worker、Gateway 来自同一 Backend 源码和 OCI 镜像，但使用不同入口命令和独立容器；Compose 中三者声明同一 `axivow/backend:1.0.0` 镜像标签（发布前仍需按 digest 锁定）。Gateway 是可选部署能力；Agent 接入不依赖 Gateway。
@@ -49,13 +49,13 @@ Gateway 另有 `gateway-state` 卷保存 Bundle 等运行状态。
 - **PostgreSQL：**当前直接使用官方 `postgres:18` 镜像；版本与 digest 锁定、自定义初始化入口仍是发布前 TODO。数据路径和版本升级须按 PostgreSQL 18 官方镜像布局处理。
 - **评测工作负载：**基于受控的 Agent Harness/测试工具镜像，每个任务新建、结束即销毁，禁止复用带前一租户状态的容器。默认以 `runc` 运行（普通 Docker 容器），可通过请求显式使用 `kata`（Docker + Kata Containers / QEMU-KVM）；两者都必须非 root、只读根文件系统、丢弃所有 Linux capabilities、启用 `no-new-privileges`、限制 CPU/内存/PID/执行时长，默认禁网且不挂载宿主机数据、真实凭证、浏览器会话或 Docker Socket。runc 共享宿主内核，界面与证据必须如实标注。
 
-基础应用容器不使用 `privileged`、host PID/network、宿主机源码挂载或 Docker Socket。Gateway 容器额外启用 `read_only`、`no-new-privileges` 与 `cap_drop: ALL`。Backend 日志写标准输出，由部署环境采集轮转。
+基础应用容器不使用 `privileged`、host PID/network、宿主机源码挂载或 Docker Socket。Gateway 容器额外启用 `read_only`、`no-new-privileges` 与 `cap_drop: ALL`。可选单机 Skill 沙箱 Runner（`compose.skill-sandbox.yaml`）是唯一挂载 `/var/run/docker.sock` 的 Compose 服务，用于执行单机 Skill 评估容器，属于受控例外，不应与一般业务容器边界混同。Backend 日志写标准输出，由部署环境采集轮转。
 
 ## 网络与 TLS
 
 1. 当前 `compose.yaml` 使用 Docker Compose 默认网络，未显式划分 `edge`/`control`/`database`；PostgreSQL 不映射宿主机端口。生产设计需要按前述网络分段落地，属于发布前 TODO。
 2. 生产 Web 的 HTTPS 应由 NGINX Unprivileged 挂载证书 Secret 或企业已有反向代理终止；浏览器 REST 请求只经 Web 入口转发到 API，不向浏览器公开 Backend 内部监听地址。当前本地 `nginx.conf` 只做 HTTP 反代，TLS 属发布前 TODO。
-3. Agent gRPC 是独立接入端口（Compose 发布 9443），每个 RPC 以每 Agent Bearer 令牌认证；不使用 CA 或客户端证书。如直接对端点暴露，须在部署边界终止 TLS，HTTP/2 和代理透传必须纳入部署验收。证书在 CLB/前置代理终止时，设置 `installer.external_grpc_tls: true`（`deploy-local.sh --grpc-tls` 会写入运行时配置）：后端 gRPC 监听保持明文，安装脚本为 Agent 生成 `grpc_tls.enabled: true`。证书/私钥不进入 Axivow 配置或卷。
+3. Agent gRPC 是独立接入端口（Compose 发布 9443），每个 RPC 以每 Agent Bearer 令牌认证；不使用 CA 或客户端证书。推荐由部署边界（CLB/前置代理）终止 TLS 后明文回源，并设置 `installer.external_grpc_tls: true`（`deploy-local.sh --grpc-tls` 会写入运行时配置）：后端 gRPC 监听保持明文，安装脚本为 Agent 生成 `grpc_tls.enabled: true`，该模式下证书/私钥不进入 Axivow 配置或卷。若代理只做 TCP 透传，则需在 `backend.yaml` 手工启用后端 `grpc_tls`（`cert_file`/`key_file`）并把证书放入 `deployments/docker/secrets/`；部署脚本不自动生成该证书配置。
 4. Gateway 启用时发布独立模型流量入口（示例端口 8443）；上游访问按组织配置的模型端点 allowlist 出站。本地 `compose.gateway.yaml` 使用 `deployments/docker/gateway.yaml`（明文 8443，仅本机/受控内网联调）；生产必须由外部 TLS 终止，或在 `gateway.yaml` 启用 `listen.tls` 并只读挂载证书。Gateway 不改变 Agent 本机 Hook 的可见范围定义。
 5. Sandbox 默认无互联网出口。确需访问模型或依赖源的 Sandbox 必须经 Worker nftables 与 Egress Gateway 的白名单代理；不把生产凭证交给被测 Agent/Skill。
 6. 端点 Agent 不在 Docker 中运行；按 macOS、Windows、Linux 原生安装包部署，连接企业发布的 gRPC 入口。
@@ -66,19 +66,19 @@ Gateway 另有 `gateway-state` 卷保存 Bundle 等运行状态。
 
 ## Compose 发布与运维流程
 
-`deployments/docker/` 当前维护：`compose.yaml`、`compose.gateway.yaml`、`Dockerfile.backend`、`Dockerfile.frontend`、`backend.yaml`、`gateway.yaml`、`nginx.conf`、`secrets/` 样例与 `agent-releases/`。`compose.production.yaml`、镜像 digest 清单和备份/升级脚本尚未创建，属于发布前 TODO。Compose 配置始终是 YAML；禁止 `.env` 和环境插值。
+`deployments/docker/` 当前维护：`compose.yaml`、`compose.gateway.yaml`、`compose.production.yaml`、`compose.skill-sandbox.yaml`、`Dockerfile.backend`、`Dockerfile.frontend`、`backend.yaml`、`gateway.yaml`、`nginx.conf`、`secrets/` 样例与 `agent-releases/`；仓库还提供 `scripts/deploy-local.sh`、`backup-control-plane.sh`、`restore-control-plane.sh`、`upgrade-control-plane.sh`。镜像 digest 清单仍属发布前 TODO。Compose 配置始终是 YAML；禁止 `.env` 和环境插值。
 
 发布安装顺序：
 
 1. 准备支持 Docker Engine、Compose v2 和持久卷的 Linux 主机；为 YAML、证书与 secret 源文件设置最小文件权限。
 2. 将非秘密服务配置放到 `/etc/axivow/`（Compose 从 `deployments/docker/backend.yaml` 只读挂载），将凭证和证书放入受控 secret 目录（Compose 挂载 `deployments/docker/secrets/` 到 `/etc/axivow/secrets`）；不提交真实文件到仓库。全局模型配置是控制台管理的运行期状态，保存在 `models_config` 卷（`/var/lib/axivow/models/`），不写入只读配置目录。
 3. 获取并校验发布镜像的签名、SBOM 和 digest；离线部署通过企业镜像仓库导入相同 digest。
-4. 运行 `docker compose -p axivow -f compose.yaml config --quiet` 校验 Compose，然后启动 `web`、`api`、`worker`（API/Worker 启动时自动迁移）；Gateway 按需执行 `docker compose -p axivow -f compose.yaml -f compose.gateway.yaml --profile gateway up -d gateway`。待 `compose.production.yaml` 落地后，再以 `-f compose.yaml -f compose.production.yaml` 叠加生产覆盖。
+4. 运行 `docker compose -p axivow -f compose.yaml config --quiet` 校验 Compose，然后启动 `web`、`api`、`worker`（API/Worker 启动时自动迁移）；Gateway 按需执行 `docker compose -p axivow -f compose.yaml -f compose.gateway.yaml --profile gateway up -d gateway`。如需生产加固，再以 `-f compose.yaml -f compose.production.yaml` 叠加；注意部署与升级脚本不会自动加载该加固文件，需显式保留。
 5. 验证 Web/API 健康状态、Agent gRPC Bearer 认证与连接（若 9443 直接暴露，同时验证部署边界 TLS）、数据库持久化、策略和事件链路；首次配置阶段不得把健康探针成功误报为业务功能可用。
 
 ### 边缘负载均衡（CLB/ALB）
 
-典型生产拓扑是域名 → CLB（HTTPS 监听）→ ECS 的 web 容器，CLB 终止浏览器侧 TLS；Agent gRPC 使用独立 TCP 监听透传到 api 的 9443，由后端 `grpc_tls` 终止 TLS。web 的 NGINX 必须把 `X-Forwarded-Proto` 透传给后端，安装脚本据此生成 `https://<域名>` 的一键安装命令；安装脚本的 gRPC 地址取自控制台 Host，因此 gRPC 证书 SAN 必须包含该域名。ECS 安全组只允许负载均衡访问 80/9443，避免公网直连绕过协议校验。
+典型生产拓扑是域名 → CLB（HTTPS 监听）→ ECS 的 web 容器，CLB 终止浏览器侧 TLS。Agent gRPC 推荐由 CLB/前置代理终止 TLS 后明文转发到 api 的 9443，并配合 `deploy-local.sh --grpc-tls`；若必须 TCP 透传到 9443 由后端终止 TLS，需手工在 `backend.yaml` 启用 `grpc_tls` 并放置证书，部署脚本不生成该配置。web 的 NGINX 必须把 `X-Forwarded-Proto` 透传给后端，安装脚本据此生成 `https://<域名>` 的一键安装命令；安装脚本的 gRPC 地址取自控制台 Host，因此 gRPC 证书 SAN 必须包含该域名。ECS 安全组只允许负载均衡访问 80/9443，避免公网直连绕过协议校验。
 
 ### Agent 制品交付
 
@@ -86,7 +86,7 @@ Gateway 另有 `gateway-state` 卷保存 Bundle 等运行状态。
 
 - 随部署交付：发布流水线构建并签名全平台制品（`scripts/package-agent.sh`），用 `scripts/package-agent-bundle.sh` 打成发布包随发行物提供；`deploy-local.sh` 默认自动同步仓库根目录 `agent-releases/` 的最新构建（没有制品且本机有 Go 工具链时自动构建），`--with-agent` 强制从源码构建全部目标平台，`--agent-bundle` 导入发布包并校验每个制品的 SHA-256。
 - 控制台上传：`POST /api/v1/agent-releases`（`agent_releases:write`，仅 platform_admin）接收 tar.gz 发布包，校验包结构、每个制品的 SHA-256 及（配置公钥时的）签名，全部通过后才原子写入独立的可写卷（`agent_releases.uploads_dir`，即 `release_uploads`）；同一 version/os/arch 覆盖只读目录条目。制品下载仍是公开只读资源。
-- 签名：生产制品必须携带 `file_signature`，部署配置 `agent_releases.public_key_file`；安装脚本与控制台上传都会拒绝缺失或不匹配的签名（支持 RSA/ECDSA 公钥）。
+- 签名：生产部署建议生成 `file_signature` 并配置 `agent_releases.public_key_file`；配置后安装脚本与控制台上传都会拒绝缺失或不匹配的签名（支持 RSA/ECDSA 公钥）。未配置时只校验每个制品的 SHA-256。
 
 升级顺序：先备份 PostgreSQL（含完整 Skill 内容），验证镜像签名/digest，再更新相同版本的 API/Worker/Web/Gateway 容器（API/Worker 启动时自动应用该版本迁移）并执行健康和兼容检查。Compose 单机升级可能有短暂维护窗口，不承诺零停机。数据库迁移不可逆时禁止只回退旧镜像；使用兼容迁移或恢复升级前备份。`docker compose down` 默认保留 named volume；删除数据库卷是破坏性操作，必须通过单独的人工数据清理流程。
 
@@ -94,7 +94,7 @@ Gateway 另有 `gateway-state` 卷保存 Bundle 等运行状态。
 
 ## 沙箱信任边界
 
-Skill、Agent 及其依赖都视为不可信。不可信工作负载默认运行在专用 Linux 节点的普通 Docker 容器（`runc`）中，共享宿主内核，隔离弱于微虚拟机；每个 Task 仍拥有独立命名空间、cgroup、只读根、非 root、默认无网络、无宿主机敏感挂载、有限资源，结束即销毁。需要更强隔离时，调用方显式请求 `kata`，由 Docker Engine + Kata Containers（QEMU/KVM）创建独立 Guest 内核的微虚拟机；Kata 节点必须提供 `/dev/kvm`。部署配置 `sandbox.runc_enabled=false` 时可强制只允许 Kata。控制台、证据与审计必须如实标注 runtime，不得把 runc 结果表述为微虚拟机隔离。节点 Docker Engine 控制权属于高权限边界，只由该节点的 `axivow-sandbox-worker` 持有；不得把 `/var/run/docker.sock` 暴露给 API、Backend Worker、Manager、Gateway 或一般业务容器。请求的 runtime 不可用时直接失败，不自动切换；Kata/KVM 校验失败只使该节点失去 `kata` 能力。需在不同 Linux 内核/发行版上执行兼容性与逃逸测试后，才可对沙箱能力作生产承诺。
+Skill、Agent 及其依赖都视为不可信。不可信工作负载默认运行在专用 Linux 节点的普通 Docker 容器（`runc`）中，共享宿主内核，隔离弱于微虚拟机；每个 Task 仍拥有独立命名空间、cgroup、只读根、非 root、默认无网络、无宿主机敏感挂载、有限资源，结束即销毁。需要更强隔离时，调用方显式请求 `kata`，由 Docker Engine + Kata Containers（QEMU/KVM）创建独立 Guest 内核的微虚拟机；Kata 节点必须提供 `/dev/kvm`。部署配置 `sandbox.runc_enabled=false` 时可强制只允许 Kata。控制台、证据与审计必须如实标注 runtime，不得把 runc 结果表述为微虚拟机隔离。节点 Docker Engine 控制权属于高权限边界，只由该节点的 `axivow-sandbox-worker` 持有；不得把 `/var/run/docker.sock` 暴露给 API、Backend Worker、Manager、Gateway 或一般业务容器。可选单机 Skill 沙箱 Runner（`compose.skill-sandbox.yaml`）是独立可选的受控例外：它只在显式 `--with-sandbox` 启用时运行，并独占宿主机 Docker Socket 执行评估容器；生产要求更强隔离时应改用专用沙箱节点。请求的 runtime 不可用时直接失败，不自动切换；Kata/KVM 校验失败只使该节点失去 `kata` 能力。需在不同 Linux 内核/发行版上执行兼容性与逃逸测试后，才可对沙箱能力作生产承诺。
 
 ## Sandbox Runtime 运行时与容量
 

@@ -15,7 +15,7 @@ Axivow is a unified AI security platform designed to protect agents, skills, MCP
 ### 🌐 官网：**[axivow.io](https://axivow.io)**
 
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Go](https://img.shields.io/badge/Go-1.26.10-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Go](https://img.shields.io/badge/Go-1.26.11-00ADD8?logo=go&logoColor=white)](go.mod)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A5%2022-339933?logo=node.js&logoColor=white)](frontend/package.json)
 [![Docker Compose](https://img.shields.io/badge/Docker%20Compose-v2-2496ED?logo=docker&logoColor=white)](deployments/docker/compose.yaml)
 [![Agent](https://img.shields.io/badge/Agent-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#支持的产品)
@@ -92,7 +92,7 @@ AI Agent 正在接管开发与运维，但 Agent、Skill、MCP 与 Prompt 缺少
 
 ### 一键部署（推荐）
 
-前置要求：Docker Engine + Docker Compose v2、`openssl`、`curl`。在 Debian/Ubuntu 上脚本会自动检查并用 apt 安装缺失依赖（含打包 Agent 时的 Go 1.26.10），也可用 `--no-install-deps` 关闭自动安装、`--check-deps` 只检查。
+前置要求：Docker Engine + Docker Compose v2、`openssl`、`curl`。在 Debian/Ubuntu 上脚本会自动检查并用 apt 安装缺失依赖（含打包 Agent 时的 Go 1.26.11），也可用 `--no-install-deps` 关闭自动安装、`--check-deps` 只检查。
 
 ```bash
 git clone https://github.com/UzJu/Axivow.git axivow
@@ -122,25 +122,25 @@ bash scripts/deploy-local.sh        # 或 make deploy-local
 bash scripts/deploy-local.sh --down
 ```
 
-脚本默认会自动同步仓库根目录 `agent-releases/` 的最新本地构建（没有制品时自动构建）；还支持 `--project NAME`、`--with-agent`（强制从源码构建全平台 Agent 制品）、`--agent-bundle PATH`（导入已构建的发布包）、`--agent-version VER`、`--grpc-tls`（证书在 CLB/前置代理终止，安装脚本为 Agent 生成 TLS 配置）、`--secure-cookies`（经 HTTPS 访问控制台），完整说明见 [deployments/docker/README.md](deployments/docker/README.md)。
+脚本默认会自动同步仓库根目录 `agent-releases/` 的最新本地构建（没有制品时自动构建）；还支持 `--project NAME`、`--with-agent`（强制从源码构建全平台 Agent 制品）、`--with-gateway`（启用可选 Gateway）、`--with-sandbox`（启用单机 Skill 沙箱）、`--agent-bundle PATH`（导入已构建的发布包）、`--agent-version VER`、`--grpc-tls`（证书在代理终止，安装脚本为 Agent 生成 TLS 配置）、`--secure-cookies`（经 HTTPS 访问控制台）。后续更新需保持与首次部署相同的参数，完整说明见 [deployments/docker/README.md](deployments/docker/README.md)。
 
 > 默认 Compose 面向本机或受控内网，使用明文 HTTP/gRPC。对外暴露时必须由 CLB/前置代理终止 TLS：使用 `--grpc-tls --secure-cookies` 生成对应配置；证书与私钥由 CLB/前置代理管理。
 
 ### 安装端点 Agent
 
-控制台「资产与端点 → 端点 → 注册并安装 Agent」会生成一次性注册码并显示安装命令：
+控制台「AI BOM → 终端 → 注册并安装 Agent」会选择组织或部门并读取对应安装密钥，生成内嵌密钥的安装命令：
 
 ```bash
-curl -fsSL http://localhost/api/v1/install/agent.sh | sudo sh
+curl -fsSL http://localhost/api/v1/install/agent.sh | sudo sh -s -- --install-key <安装密钥>
 ```
 
-默认一键部署会自动同步最新 Agent 制品（本机 `agent-releases/` 的构建；没有任何制品时自动构建），安装命令直接可用。也可用 `deploy-local.sh --with-agent` 强制重建、`--agent-bundle` 导入发布包，或在控制台上传发布包。制品是公开只读资源，注册码只从终端读取，不进入 URL、环境变量或命令行参数。
+默认一键部署会自动同步最新 Agent 制品（本机 `agent-releases/` 的构建；没有任何制品时自动构建），安装命令直接可用。也可用 `deploy-local.sh --with-agent` 强制重建、`--agent-bundle` 导入发布包，或在控制台上传发布包。制品是公开只读资源；安装密钥等同批量接入凭据，只从控制台复制到目标机执行或由脚本隐藏回显读取，不进入 URL 或环境变量；以 `--install-key`/`-InstallKey` 传入时会出现在命令行、shell 历史和进程列表中，共享机器请改用隐藏输入或 `--enrollment-code-file`（0400/0600 文件）。
 
-> **macOS 生产环境必须使用稳定证书签名**：未签名的 ad-hoc 制品在每次升级后都会丢失“完全磁盘访问权限”，用户必须重新授权。证书生成、rcodesign 打包、发布到控制台以及首次迁移的授权步骤见 [生产部署手册](docs/operations/production-deployment.md)。首次从旧版本切换到签名版本时仍需重新授权一次；之后同一证书签名的升级不再需要。
+> **macOS 生产环境必须使用稳定证书签名**：未签名的 ad-hoc 制品在每次升级后都会丢失“完全磁盘访问权限”，用户必须重新授权。证书生成、rcodesign/macOS 本机自签名/未签名打包、发布到控制台以及首次迁移的授权步骤见 [部署与维护手册](docs/operations/production-deployment.md)。首次从旧版本切换到签名版本时仍需重新授权一次；之后同一证书签名的升级不再需要。
 
 ### 本地开发
 
-前置要求：Go 1.26.10、Node.js ≥ 22（npm）。本地开发固定端口为 Backend HTTP `8080`、Agent gRPC `9444`、控制台 `8000`。
+前置要求：Go 1.26.11、Node.js ≥ 22（npm）。本地开发固定端口为 Backend HTTP `8080`、Agent gRPC `9444`、控制台 `8000`。
 
 ```bash
 make frontend-install        # 首次安装前端依赖（npm ci）
@@ -154,7 +154,7 @@ go run ./backend/cmd/axivow-backend --config configs/backend.yaml
 ## 部署
 
 - **本地 / 受控内网**：使用上文一键脚本，控制台 `http://localhost`。
-- **生产**：推荐域名 → CLB/反向代理（HTTPS 终止）→ `web:80`，Agent gRPC `9443` 使用 TCP 透传并由后端 `grpc_tls` 终止 TLS。安全组只允许负载均衡访问 `80`/`9443`；NGINX 会透传 `X-Forwarded-Proto`，安装命令据此生成 `https://<域名>`。
+- **生产**：推荐域名 → CLB/反向代理（HTTPS 终止）→ `web:80`；Agent gRPC `9443` 推荐由代理终止 TLS 后明文回源，部署时加 `--grpc-tls`（证书由代理管理）。若代理只能 TCP 透传 9443，需手工在 `deployments/docker/backend.yaml` 启用 `grpc_tls` 并把证书放入 `deployments/docker/secrets/`，部署脚本不生成该证书配置。安全组只允许负载均衡访问 `80`/`9443`；NGINX 会透传 `X-Forwarded-Proto`，安装命令据此生成 `https://<域名>`。
 - **Linux secret 权限**：API/Worker 以 distroless nonroot（uid `65532`）运行，bind mount 的 secret 需 `chown -R 65532:65532 deployments/docker/secrets`。
 - **可选 Gateway**：`bash scripts/deploy-local.sh --with-gateway` 会生成 `gateway-control-token`、导出 `bundle.pub` 并随 Control Plane 一起启动 Gateway。手动叠加时：
 
@@ -164,7 +164,7 @@ go run ./backend/cmd/axivow-backend --config configs/backend.yaml
   ```
 
   手动启动前需按 [deployments/docker/README.md](deployments/docker/README.md) 的 Gateway 一节准备 `gateway-control-token`、`bundle.pub` 等 secret。
-- **生产加固**：叠加 [`compose.production.yaml`](deployments/docker/compose.production.yaml)，为 api/worker 启用 `no-new-privileges` 与 `cap_drop: ALL`，为 web 启用 `no-new-privileges`，并统一日志轮转：
+- **生产加固**：叠加 [`compose.production.yaml`](deployments/docker/compose.production.yaml)，为 api/worker 启用 `no-new-privileges` 与 `cap_drop: ALL`，为 web 启用 `no-new-privileges`，并统一日志轮转。`deploy-local.sh` / `upgrade-control-plane.sh` 不会自动加载该文件，启用后需显式保留：
 
   ```bash
   docker compose -p axivow -f deployments/docker/compose.yaml \
@@ -177,7 +177,7 @@ go run ./backend/cmd/axivow-backend --config configs/backend.yaml
   bash scripts/upgrade-control-plane.sh    # 备份后重建并重启，检查服务状态
   ```
 
-  恢复使用 `scripts/restore-control-plane.sh --file <备份>`；`deployments/docker/secrets/` 与 `install_state` 卷需按部署文档单独备份。
+  恢复使用 `scripts/restore-control-plane.sh --file <备份>`；`deployments/docker/secrets/`、`install_state`、`models_config` 与使用控制台上传发布包时的 `release_uploads` 卷需按部署文档单独备份。`--secure-cookies`/`--grpc-tls`/`--with-sandbox` 会生成运行时配置，升级脚本会自动加载 `deployments/docker/compose.runtime.yaml` 并检测已启用的 Gateway/单机 Skill 沙箱 Runner；若该文件不存在、需调整参数或改了 Skill 评估镜像 `Dockerfile.eval`，请用首次部署的完整参数重新执行 `bash scripts/deploy-local.sh --secure-cookies`（或实际启用的参数组合）。升级脚本不自动加载手工 `compose.production.yaml`。完整步骤见[部署与维护手册](docs/operations/production-deployment.md)。
 - **不可信评测**：Sandbox Manager/Worker 部署在独立隔离节点（默认 runc，可显式选择 Kata），不在 Control Plane Compose 内，见 [Sandbox Runtime 运维手册](docs/operations/sandbox-runtime.md)。
 
 生产发布前仍需按发布流水线锁定镜像 digest（后端镜像需由发布仓库提供 digest 引用）；TLS、备份/回滚与升级验收的完整拓扑、端口边界与 Secret 流程见[自托管容器部署架构](docs/architecture/deployment.md)。
@@ -231,10 +231,11 @@ Axivow/
 | [文档总索引](docs/README.md) | docs 目录总入口：产品、架构、设计、运维、性能与计划 |
 | [产品功能展示](docs/product/axivow-product-guide.md) | 带 2026-12 真实控制台截图的页面级功能展示 |
 | [管理员操作手册](docs/product/axivow-admin-guide.md) | 按任务组织的控制台操作、端点接入、检测处置、Gateway 与日常巡检 |
+| [Agent 升级计划操作与运维](docs/operations/agent-rollout.md) | 控制台创建向导、批次自动推进、暂停/中止/计划级回滚、状态与排障 |
 | [产品文档索引](docs/product/README.md) | 产品说明、操作手册与性能报告 |
 | [性能报告](docs/product/axivow-performance-report.md) | 容量压测与 24h soak 结果 |
 | [自托管容器部署架构](docs/architecture/deployment.md) | 拓扑、镜像基线、网络、Secret、升级与备份 |
-| [生产部署手册](docs/operations/production-deployment.md) | 前后端 `--secure-cookies` 部署、探针证书与签名打包、macOS FDA 一次性授权 |
+| [部署与维护手册](docs/operations/production-deployment.md) | 从零首次部署、日常更新/备份/恢复、Agent 签名场景（未签名、macOS 本机自签名、rcodesign）与 macOS FDA 授权 |
 | [Docker 部署操作](deployments/docker/README.md) | 一键脚本、端口、CLB 拓扑、Agent 制品与 Gateway |
 | [Agent 人工验收](docs/operations/agent-manual-test.md) | 三平台安装、权限、升级/卸载与探针行为 |
 | [Gateway 运维](docs/operations/gateway-runbook.md) | Bundle/LKG、凭证与 KEK 运维 |
@@ -310,7 +311,7 @@ Gateway 需要从 Backend 拉取签名 Bundle。检查 `deployments/docker/secre
 - Biome、Vitest、Playwright（Lint、单元与端到端测试）
 
 ### 后端与数据
-- Go 1.26.10：gRPC/Protobuf、pgx/v5、goose、tree-sitter
+- Go 1.26.11：gRPC/Protobuf、pgx/v5、goose、tree-sitter
 - PostgreSQL 18
 - Docker Engine + Compose v2
 - Nginx Unprivileged（Console 静态资源与反向代理）

@@ -3,7 +3,7 @@
 ## 启动
 
 1. 准备 `/etc/axivow/gateway.yaml`（独立/生产部署参考 `configs/gateway.yaml`；Compose 组合使用仓库内的 `deployments/docker/gateway.yaml`，已把 `controlPlane.baseURL` 指向 Compose 网络内的 `http://api:8080`）。
-2. 将控制面令牌、Bundle 公钥、Key HMAC secret 放入 `/etc/axivow/secrets`，权限 0600。Docker Compose（`compose.gateway.yaml`）把 `deployments/docker/secrets` 只读挂载到该路径，与 api 共用同一份文件：
+2. 将控制面令牌、Key HMAC secret 等敏感文件放入 `/etc/axivow/secrets`，权限 0600；Bundle 公钥 `bundle.pub` 是公开材料，可保持 0644 或 0600（但 Linux 上需容器用户 65532 可读）。Docker Compose（`compose.gateway.yaml`）把 `deployments/docker/secrets` 只读挂载到该路径，与 api 共用同一份文件：
    - `gateway-control-token`：与 Backend `gateway.token_file`（Compose 的 `deployments/docker/backend.yaml`）指向的文件内容一致；缺失时 Backend 禁用 Bundle 端点，网关无法获得路由与策略。
    - `bundle.pub`：Backend `policy_signing.key_file` 对应的公钥，导出命令见下文“控制面接入”。
    - `policy-signing-key.pem`：同时作为网关 `secrets.keyHMACFile`，必须与 Backend `policy_signing.key_file` 是同一份文件。

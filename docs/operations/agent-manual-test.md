@@ -11,22 +11,27 @@
 - 已部署 Control Plane（见 `deployments/docker/README.md`），并取得：
   - 管理 API 与 Agent HTTP 地址（同源，例如 `https://axivow.example.com`）
   - Agent gRPC 地址（例如 `api-host:9443`）
-  - 若 gRPC 非回环部署：服务端 `grpc_tls` 证书与 CA；Agent 侧 `backend.grpc_tls`
-- 管理员在控制台「端点」页生成一次性注册码（15 分钟有效、单次使用）。注册码只在
-  控制台显示一次；安装命令本身不携带注册码，脚本会在终端隐藏回显读取。
+  - 若 gRPC 非回环部署：按部署拓扑准备代理或后端 `grpc_tls` 证书与 CA；Agent 侧 `backend.grpc_tls`
+- 管理员在控制台「AI BOM → 终端 → 注册并安装 Agent」打开安装抽屉，抽屉会自动读取
+  所选组织或部门的安装密钥并生成内嵌密钥的安装命令；安装密钥只交给目标机执行，不要
+  写入工单或仓库。注意 `--install-key`/`-InstallKey` 会出现在命令行与 shell 历史中。
+  高安全场景可用一次性注册码替代：当前控制台不提供生成入口，需由管理 API
+  `POST /api/v1/enrollment-tokens` 创建，脚本会隐藏回显读取，或通过
+  `--enrollment-code-file` 从 0400/0600 文件读取。
 
 ## 1. 安装（推荐：一条命令）
 
-在控制台「端点 → 注册并安装 Agent」生成注册码后，在目标机执行：
+在控制台「AI BOM → 终端 → 注册并安装 Agent」复制安装命令后，在目标机执行：
 
 ```bash
-curl -fsSL https://<control-plane>/api/v1/install/agent.sh | sudo sh
+curl -fsSL https://<control-plane>/api/v1/install/agent.sh | sudo sh -s -- --install-key <安装密钥>
 ```
 
-Windows（管理员 PowerShell）：
+Windows（管理员 PowerShell，以控制台抽屉显示的命令为准）：
 
 ```powershell
-irm https://<control-plane>/api/v1/install/agent.ps1 | iex
+irm https://<control-plane>/api/v1/install/agent.ps1?download=1 -OutFile agent.ps1
+powershell -ExecutionPolicy Bypass -File .\agent.ps1 -InstallKey <安装密钥>
 ```
 
 Windows 脚本注册 SCM 服务 `AxivowAgent`。若已安装的服务需要更新，脚本用
@@ -36,13 +41,15 @@ Windows 脚本注册 SCM 服务 `AxivowAgent`。若已安装的服务需要更�
 脚本会删除该回退任务。
 
 脚本自动完成：下载制品 → 校验 SHA-256 → 安装二进制与配置 → 安装系统服务 →
-提示粘贴注册码并注册 → 以机器服务身份执行 `install --all-users`，为每个检测到
+使用安装密钥（`--install-key` / `-InstallKey`）完成注册，未提供密钥时提示粘贴一次性
+注册码 → 以机器服务身份执行 `install --all-users`，为每个检测到
 Claude Code 的真实用户安装 Hook/Mods 并注册该用户的 helper（其余用户不创建目录）。
 
 重跑安装脚本时，若本机已有身份，脚本先执行 `axivow-agent verify --config <path>`
-校验令牌：有效则只做升级；被控制面拒绝（401）时提示重新输入一次性注册码，把旧
-身份目录改名为 `identity.bak.<时间戳>` 备份后重新注册。服务未注册或未处于 active
-状态时脚本以非零退出码结束，不再打印“安装完成”。
+校验令牌：有效则只做升级；被控制面拒绝（401）时要求重新提供安装密钥或一次性注册码，
+把旧身份目录改名为 `identity.bak.<时间戳>` 备份后重新注册。需要应用新的部门安装密钥
+范围时，即使旧令牌仍有效，也要显式加 `--re-enroll`（Windows 为 `-ReEnroll`）。
+服务未注册或未处于 active 状态时脚本以非零退出码结束，不再打印“安装完成”。
 
 **安装拓扑（人工核对重点）**：
 
@@ -57,7 +64,7 @@ Claude Code 的真实用户安装 Hook/Mods 并注册该用户的 helper（其�
   `axivow-agent-users.timer` 执行）。
 - 服务按 glob 汇总各用户事件；**不要**把机器服务配置当作用户 Hook 配置。
 
-**人工验收重点**：注册码只从终端读取；服务启动后控制台显示 online；Hook 生效；
+**人工验收重点**：安装密钥或一次性注册码只从控制台复制到目标机/从终端隐藏读取（安装密钥会出现在命令行参数与历史中，验收时注意脱敏）；服务启动后控制台显示 online；Hook 生效；
 用户 spool 事件出现在 Session Trace。
 
 ### 手动安装（备选）
@@ -72,14 +79,18 @@ macOS/Linux 需自行放置二进制、写配置并注册 launchd/systemd；Wind
 以下步骤需在 Windows 10/Server 2016+ 实机逐项执行并记录结果。**未实机验证的项
 不得当作已确认能力**，检查不到时应记录为“未确认”，不能视为安全通过。
 
-1. **安装**：管理员 PowerShell 执行 `irm https://<control-plane>/api/v1/install/agent.ps1 | iex`。
+1. **安装**：管理员 PowerShell 执行控制台安装抽屉给出的命令（含 `-InstallKey`）：
+   ```powershell
+   irm https://<control-plane>/api/v1/install/agent.ps1?download=1 -OutFile agent.ps1
+   powershell -ExecutionPolicy Bypass -File .\agent.ps1 -InstallKey <安装密钥>
+   ```
    预期安装流程走完；二进制在 `C:\Program Files\Axivow`，机器级配置在
    `C:\ProgramData\Axivow\agent.yaml`（ACL 仅 SYSTEM/Administrators）。
 2. **服务状态**：`Get-Service AxivowAgent` 与 `sc.exe query AxivowAgent`。
    新二进制应为 `Running`；旧二进制启动失败时安装不中断，并出现
    `AxivowAgentBoot` 开机回退任务（`Get-ScheduledTask AxivowAgentBoot`）。
-3. **注册码**：按提示粘贴一次性注册码（`Read-Host` 隐藏回显；不要写入
-   `AXIVOW_ENROLLMENT_CODE` 等环境变量）。预期注册成功，
+3. **注册**：安装密钥通过 `-InstallKey` 传入；未提供密钥时按提示粘贴一次性注册码
+   （`Read-Host` 隐藏回显；不要写入环境变量）。预期注册成功，
    `C:\ProgramData\Axivow\identity` 出现本机令牌，控制台不回显。
 4. **心跳**：控制台端点页显示 `online`，最后心跳约每 30 秒更新；停止服务 90 秒后
    显示 `offline`（不是 `uninstalled`）。
@@ -227,38 +238,40 @@ axivow-agent install --config ~/.axivow/agent.yaml \
   Agent 必须先把 `.previous` 恢复为可执行文件并停止进程；服务管理器拉起旧版本后上报
   `FAILED`（`reason=health_check_failed`），target 置 `failed`。仅“停止进程、等同一
   新版本重启”不算通过。
-- **手动单端点升级预检**：`POST /api/v1/endpoints/{id}/upgrade-jobs` 对不存在的版本、
-  缺少 OS/架构制品、降级或低于 `min_source_version` 必须返回 400
-  `upgrade_preflight_failed` 并给出 `details.issues[].code`；通过后 action 带
-  `expires_at = now + agent.command_ttl`。
+- **手动单端点升级预检**：在「AI BOM → 终端」对不存在的版本、缺少 OS/架构制品、
+  降级或低于 `min_source_version` 的情况点击「升级」时，必须提示预检失败并展示问题
+  原因（不关闭弹窗）；通过后目标状态进入 pending/已下发，并带有效期。
 
 以上升级、拒绝和回滚步骤**只能在专用测试 VM 上执行**，禁止在开发机安装 Agent、注册
 服务或修改系统级配置。VM 地址与凭据维护在 `CLAUDE.local.md`，不写入本手册。
 
 ### 计划级灰度与回滚（P2）
 
-以下用控制面升级计划（rollout）验证计划级灰度；命令与状态码见
-[`agent-rollout.md`](agent-rollout.md)。每步都记录接口/SQL 输出，未验证项写「未确认」。
+以下步骤在控制台「AI BOM → Agent 发布」验证计划级灰度与回滚，页面入口、字段含义与
+状态码见 [`agent-rollout.md`](agent-rollout.md)。每步记录页面显示的状态、错误提示与
+时间，未验证项写「未确认」。
 
-- [ ] 1. 控制台创建两波计划（10%/90%），`auto_advance=false`，`dry_run` 预览端点与
-      平台制品齐全，预检 `issues` 为空。
-- [ ] 2. `start` 后第一波 target 从 `pending` → `offered`，Agent 重启后 `restarted`，
-      心跳版本匹配后 `verified`；未把 `offered` 当成功。
-- [ ] 3. 手动 `promote` 第二波；全部 verified 后计划 `completed`。
-- [ ] 4. 把一台测试机的制品 SHA 改错（仅测试 release 目录），创建
-      `failure_threshold=0` 的**自动**计划：必须 `auto_advance=true`、窗口覆盖当前
-      时间（未启动的自动计划会在窗口开始后由 Worker 自动启动），Worker 才会评估失败率；
-      否则计划 no-op。该端点 `failed`，计划自动 `paused(failure_threshold_exceeded)`，审计
-      `agent.rollout.pause` 与 WARN 日志存在。
-- [ ] 5. 对已 verified 端点执行计划级回滚，`reason` 必填；新计划 `rollback=true`，
-      端点版本回到 `rollback_version` 并再次 `verified`。只有上报
+- [ ] 1. 控制台创建两波计划（10%/90%），关闭自动推进；第 3 步预检无问题，确认批次
+      预览与实际终端一致。
+- [ ] 2. 在详情页点击「启动」后第一波 target 从 `pending` → `offered`，Agent 重启后
+      `restarted`，心跳版本匹配后 `verified`；未把 `offered` 当成功。
+- [ ] 3. 第一波全部终态后点击「推进下一批」激活第二波；全部 `verified` 后计划
+      `completed`。
+- [ ] 4. 在测试发布目录把一台测试机对应平台的制品 SHA `file_sha256` 改错（注意发布
+      索引条目按 OS/架构共享，会同时影响该平台所有目标终端，只用对应平台的一台测试机
+      或收紧测试设备组范围），创建 `failure_threshold=0` 的**自动**计划：必须
+      `auto_advance=true`、窗口覆盖当前时间（未启动的自动计划会在窗口开始后由 Worker
+      自动启动），Worker 才会评估失败率；否则计划 no-op。该端点 `failed`（错误码
+      `artifact_digest_mismatch`），计划自动 `paused(failure_threshold_exceeded)`，
+      审计 `agent.rollout.pause` 与 WARN 日志存在。
+- [ ] 5. 对已 `verified` 端点执行计划级回滚，原因必填；新反向计划为手动启动
+      （`rollback=true`），在反向计划详情页点击「启动」后端点版本回到
+      `rollback_version` 并再次 `verified`。只有上报
       `agent:upgrade_offer_v2=supported` 的端点会进入反向计划；未上报 v2 的端点会被
-      排除（审计 `capability_excluded_targets`），全部被排除时返回 409
-      `no_verified_targets`。
+      排除（审计中记录排除数量），全部被排除时控制台提示没有可回滚的已验证端点。
 - [ ] 5.1 验证 `window_elapsed` 恢复语义：让自动计划的 `window_end` 到期并自动
-      `paused` 后，执行 `resume`；下一轮 Worker 扫描必须再次 `paused`。正确处置是手动
-      `promote` 剩余波次（手动推进不受窗口门禁）或新建覆盖新窗口的计划，不要期待
-      `resume` 恢复自动推进。
+      `paused` 后，在详情页点击「恢复」；下一轮 Worker 扫描必须再次暂停。正确处置是
+      新建覆盖有效时间窗口的计划，不要依赖「恢复」或「推进下一批」恢复自动推进。
 - [ ] 6. VM 验收（升级前后各跑一次，记录报告路径与版本；主机/用户为占位符，实际值维护在
       `CLAUDE.local.md`，凭据只从 `AXIVOW_VM_PASSWORD`（配合 `sshpass`）或 SSH 密钥读取，
       不写入文档或仓库）。升级前只记录版本、不要带目标版本，否则断言会失败退出；升级后
