@@ -21,7 +21,7 @@ import (
 )
 
 const Product = "antigravity"
-const AdapterVersion = "0.1.0"
+const AdapterVersion = "0.1.1"
 const maxRead = 4 << 20
 const maxEntries = 4096
 
@@ -116,13 +116,9 @@ func Discover(ctx context.Context, home string, workspaces []string) inventory.S
 			for _, name := range []string{"GEMINI.md", "AGENTS.md"} {
 				s.prompt(filepath.Join(workspace, name), "project")
 			}
-			for _, alias := range []string{".agents", ".agent", "_agents", "_agent"} {
-				root := filepath.Join(workspace, alias)
-				s.skills(filepath.Join(root, "skills"), "project")
-				s.rules(filepath.Join(root, "rules"), "project")
-				s.hooks(filepath.Join(root, "hooks.json"))
-				s.mcp(filepath.Join(root, "mcp_config.json"), "project")
-			}
+			// Workspace .agents/.agent/_agents/_agent directories are a shared
+			// convention used by several agents. They are discovered separately
+			// as unattributed shared assets, never as Antigravity evidence.
 		})
 	}
 	return s.snapshot

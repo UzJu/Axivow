@@ -72,6 +72,7 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 		}
 	}
 	skippedCandidates := 0
+	skippedSharedWorkspace := 0
 	rejected := 0
 	rejectedScopes := map[string]bool{}
 	markRejected := func(scope string) {
@@ -108,6 +109,11 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 		}
 		if !inventorywire.ValidText(product) {
 			markRejected(scope)
+			continue
+		}
+		if isRetiredAntigravitySharedWorkspaceItem(product, scope, item.SourcePath) {
+			products[product] = struct{}{}
+			skippedSharedWorkspace++
 			continue
 		}
 		products[product] = struct{}{}
@@ -208,6 +214,10 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 	if skippedCandidates > 0 {
 		s.logger.Info("跳过未安装产品的候选资产",
 			"endpoint_id", inst.EndpointID, "count", skippedCandidates)
+	}
+	if skippedSharedWorkspace > 0 {
+		s.logger.Info("跳过共享工作区目录的 antigravity 资产",
+			"endpoint_id", inst.EndpointID, "count", skippedSharedWorkspace)
 	}
 	// 旧 Agent 完全不报送产品信息：回落到空产品，保留其整端点回收语义。
 	if len(products) == 0 {
