@@ -5,7 +5,7 @@
 
 ## 1. 环境前提
 
-- Go 工具链由 `go.mod` 决定（`go 1.26.0` + `toolchain go1.26.10`）；`actions/setup-go@v5`
+- Go 工具链由 `go.mod` 决定（`go 1.26.0` + `toolchain go1.26.11`）；`actions/setup-go@v5`
   使用 `go-version-file: go.mod`，不在 workflow 硬编码版本。
 - L0/L1 单元与竞态测试可在开发机执行；**禁止**在开发机安装 Agent、注册 LaunchDaemon/systemd
   或修改系统级配置。涉及真实安装、服务注册、Hook/Mods 的验证全部在专用虚拟机执行。

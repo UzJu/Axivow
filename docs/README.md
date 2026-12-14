@@ -8,8 +8,9 @@
 | --- | --- |
 | 了解产品是什么、有哪些能力 | [产品功能展示](product/axivow-product-guide.md) |
 | 按步骤操作控制台 | [管理员操作手册](product/axivow-admin-guide.md) |
-| 部署 Control Plane | [自托管容器部署架构](architecture/deployment.md)、[Docker 部署操作](../deployments/docker/README.md) |
-| 安装、升级、卸载端点 Agent | [Agent 人工验收](operations/agent-manual-test.md)、[Agent 升级计划运维](operations/agent-rollout.md) |
+| 从零部署 Control Plane、更新维护与 Agent 签名 | [部署与维护手册](operations/production-deployment.md) |
+| 了解 Control Plane 架构 | [自托管容器部署架构](architecture/deployment.md)、[Docker 部署操作](../deployments/docker/README.md) |
+| 安装、升级、卸载端点 Agent | [Agent 人工验收](operations/agent-manual-test.md)、[Agent 升级计划操作与运维](operations/agent-rollout.md) |
 | 运维 Gateway / Sandbox | [Gateway Runbook](operations/gateway-runbook.md)、[Sandbox Runtime 运维](operations/sandbox-runtime.md) |
 | 参与开发或多人协作 | [开发与协作约定](architecture/development-workflow.md)、[根 CLAUDE.md](../CLAUDE.md) |
 | 看性能证据 | [性能报告](product/axivow-performance-report.md) |
@@ -29,11 +30,11 @@
 ## 运维（`operations/`）
 
 - [Endpoint Agent 手动验收指南](operations/agent-manual-test.md)：三平台安装、权限、升级/卸载与探针行为。
-- [Agent 升级计划运维手册](operations/agent-rollout.md)：灰度、暂停、回滚、错误码与演练。
+- [Agent 升级计划操作与运维手册](operations/agent-rollout.md)：控制台创建向导、批次推进、暂停中止、计划级回滚、状态/错误码与演练。
 - [Agent 探针验证运行手册](operations/agent-verification-runbook.md)
 - [DeepSeek Harness 三平台验收](operations/dsh-vm-acceptance.md)
 - [AI Security Gateway Runbook](operations/gateway-runbook.md)：Bundle/LKG、凭证、KEK 与排障。
-- [生产部署指南](operations/production-deployment.md)：镜像基线、签名发布、升级与验收清单。
+- [部署与维护手册](operations/production-deployment.md)：从零首次部署、日常更新/备份/恢复、Agent 签名场景（未签名、macOS 本机自签名、rcodesign）与 macOS FDA 授权。
 - [Sandbox Runtime 运维手册](operations/sandbox-runtime.md)：节点准备、Worker、故障处理与扩容。
 - [Sandbox Runtime 迁移、升级与回滚](operations/sandbox-migration-rollback.md)
 - [Sandbox Runtime 回滚演练记录](operations/sandbox-rollback-drill.md)

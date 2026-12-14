@@ -50,16 +50,18 @@ usage() {
   --no-install-deps     只检查宿主机依赖，不尝试自动安装（Debian/Ubuntu 默认用 apt 安装
                         Docker、Compose v2、Go、zip、python3 等缺失项）
   --check-deps          检查依赖后立即退出，不执行部署
-  --down                停止并移除本次部署的容器与网络（保留数据卷）
+  --down                停止并移除本次部署的容器与网络（包含已启用的 Gateway/单机
+                        Skill 沙箱，保留数据卷）
   -h, --help            显示帮助
 
 首次运行会自动生成（已存在的文件不会覆盖）:
   deployments/docker/secrets/postgres-password       随机数据库密码
   deployments/docker/secrets/policy-signing-key.pem  ed25519 策略签名私钥
 
-启用 --grpc-tls/--secure-cookies 后会生成 deployments/docker/backend.runtime.yaml
-与 compose.runtime.yaml（均不入库）；基础 backend.yaml 保持只读。证书由 CLB
-或前置代理管理，Axivow 不保存 TLS 证书/私钥。
+启用 --grpc-tls/--secure-cookies/--with-sandbox 后会生成 deployments/docker/backend.runtime.yaml
+与 compose.runtime.yaml（均不入库；--with-sandbox 还会生成 skill-sandbox.runtime.yaml）；
+基础 backend.yaml 保持只读。使用 --grpc-tls 时证书由 CLB 或前置代理管理，Axivow 不保存
+TLS 证书/私钥。
 
 启动后控制台: http://localhost（80 端口；全新数据库首次登录 admin/123456 并强制改密）。
 EOF
@@ -166,7 +168,7 @@ ensure_dependencies() {
     packages+=(docker-compose-v2)
   fi
 
-  if agent_release_needed || [ "$WITH_SANDBOX" = 1 ]; then
+  if agent_release_needed || agent_build_needed || [ "$WITH_SANDBOX" = 1 ] || [ "$GRPC_TLS" = 1 ] || [ "$SECURE_COOKIES" = 1 ]; then
     if command -v python3 >/dev/null 2>&1; then
       python3 -c 'import yaml' >/dev/null 2>&1 \
         || { missing+=(PyYAML); packages+=(python3-yaml); }
@@ -174,6 +176,8 @@ ensure_dependencies() {
       missing+=(python3)
       packages+=(python3 python3-yaml)
     fi
+  fi
+  if agent_release_needed || agent_build_needed || [ "$WITH_SANDBOX" = 1 ]; then
     command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 \
       || { missing+=(sha256sum); packages+=(coreutils); }
   fi
@@ -455,13 +459,12 @@ prepare_gateway_secrets() {
 
 check_port() {
   local port="$1"
-  local holder
+  local holder holder_project
   holder="$(docker ps --filter "publish=$port" --format '{{.Names}}' 2>/dev/null | head -n1 || true)"
   if [ -n "$holder" ]; then
-    case "$holder" in
-      "${PROJECT}"-*) return 0 ;;
-      *) die "端口 $port 已被容器 $holder 占用；用 --project 指定其他项目或先停止该容器" ;;
-    esac
+    holder_project="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$holder" 2>/dev/null || true)"
+    [ "$holder_project" = "$PROJECT" ] && return 0
+    die "端口 $port 已被容器 $holder 占用；同一宿主机只能运行一个 Axivow Compose 项目，请先停止该容器"
   fi
   if command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
     die "端口 $port 已被本机进程占用，请先释放"
@@ -630,7 +633,10 @@ prepare_secret_ownership() {
   # 宿主机属主：secret 为部署用户的 0600 时容器读不到并启动失败。macOS Docker
   # Desktop 的 bind mount 不保留该属主限制，不需要这一步。
   [ "$(uname -s)" = "Linux" ] || return 0
-  if [ "$(stat -c '%u' "$SECRETS_DIR" 2>/dev/null || true)" = "65532" ]; then
+  [ -d "$SECRETS_DIR" ] || return 0
+  local wrong_owner
+  wrong_owner="$(find "$SECRETS_DIR" ! -uid 65532 -print -quit 2>/dev/null || echo unknown)"
+  if [ -z "$wrong_owner" ]; then
     return 0
   fi
   if chown -R 65532:65532 "$SECRETS_DIR" 2>/dev/null; then
@@ -693,11 +699,28 @@ wait_for_gateway() {
   die "Gateway 120 秒内未通过 /livez；查看日志：docker compose -f $COMPOSE_FILE -f $GATEWAY_FILE -p $PROJECT logs gateway"
 }
 
+gateway_container_exists() {
+  docker ps -a --filter "label=com.docker.compose.project=$PROJECT" \
+    --filter "label=com.docker.compose.service=gateway" \
+    --format '{{.Names}}' 2>/dev/null | grep -q .
+}
+
 if [ "$ACTION" = "down" ]; then
   if [ -f "$SKILL_RUNNER_CONFIG" ]; then
     WITH_SANDBOX=1
   fi
-  compose down
+  down_files=(-f "$COMPOSE_FILE" -f "$GATEWAY_FILE")
+  if [ "$WITH_SANDBOX" = 1 ]; then
+    down_files+=(-f "$SKILL_SANDBOX_FILE")
+  fi
+  if [ -f "$RUNTIME_OVERRIDE" ]; then
+    down_files+=(-f "$RUNTIME_OVERRIDE")
+  fi
+  if gateway_container_exists; then
+    docker compose "${down_files[@]}" --profile gateway -p "$PROJECT" down
+  else
+    compose down
+  fi
   say "已停止容器与网络；数据卷 ${PROJECT}_pgdata 保留"
   exit 0
 fi
@@ -772,6 +795,6 @@ fi
 printf '  - 日志: docker compose -f %s -f %s -p %s logs -f api\n' "$COMPOSE_FILE" "$GATEWAY_FILE" "$PROJECT"
 printf '  - 停止: bash %s/deploy-local.sh --project %s --down\n' "$ROOT/scripts" "$PROJECT"
 if [ -s "$RELEASES_DIR/release-index.yaml" ]; then
-  printf '  - Agent 安装: 控制台「资产与端点 → 端点 → 注册并安装 Agent」\n'
+  printf '  - Agent 安装: 控制台「AI BOM → 终端 → 注册并安装 Agent」\n'
 fi
 printf '提示：默认 compose 为明文 HTTP/gRPC（仅适合本机或受控内网）；对外暴露前须启用 TLS。\n'

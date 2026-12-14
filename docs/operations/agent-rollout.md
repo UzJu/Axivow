@@ -1,36 +1,208 @@
-# Agent 升级计划运维手册
+# Agent 升级计划操作与运维手册
 
-本手册面向运维与平台管理员，说明如何用控制面「Agent 升级计划」（rollout）对已签名
-的 Agent 发布做灰度、暂停、中止和计划级回滚。命令与状态码以当前实现的
-`backend/internal/transport/http/agent_rollouts.go`、`agent_rollout_actions.go`、
-`backend/internal/rollout/` 和迁移 `backend/migrations/00089_agent_rollouts.sql`、
-`00090_agent_rollout_rollback.sql` 为准。
+本手册面向平台管理员与运维人员，说明如何在控制台完成 Agent 灰度升级计划的创建、
+推进、暂停、中止和计划级回滚。
 
-> 升级计划只治理**控制面下发的 upgrade offer**。Agent 仍只按控制面物化的 upgrade
-> action 升级，不会自行拉取版本；`offered`、`sent` 都不等于升级成功，只有 target 达到
-> `verified` 才算该端点升级确认完成。
+**日常操作全部在控制台完成，不需要手动执行 `curl` 或登录数据库：**
+
+- 升级计划：侧边栏「**AI BOM → Agent 发布**」（`/inventory/rollouts`），页面标题为「升级计划」。
+- 单个终端手工升级：「**AI BOM → 终端**」（`/inventory/endpoints`）→ 终端行「升级」。
+- 操作与系统自动动作的审计记录：「**系统管理 → 审计日志**」。
+
+管理 API 只用于自动化集成或排查，接口契约见 `api/openapi/axivow.yaml`，本手册不再给出手动请求命令。
+
+> 升级计划只治理**控制面下发的 upgrade offer**。Agent 不会自行拉取版本；终端显示
+> `offered`/已投递都不等于升级成功，只有目标状态达到 `verified`（已验证）才算该终端
+> 升级确认完成。
 
 ## 1. 前置条件
 
-- Backend API 与 Worker 均已部署并运行。**Worker 必须运行**（compose 中的 `worker`
-  服务，与 API 同一镜像、不同入口），否则 `auto_advance=true` 的计划不会被自动推进。
-- `agent_releases.dir`（默认 `agent-releases`）中的 `release-index.yaml` 同时包含
-  **目标版本**与**回滚版本**的制品，且覆盖计划涉及的所有 OS/架构；制品需带
-  `file_sha256` 与签名。索引由 `scripts/package-agent.sh` 生成。
-- 至少一台端点在控制台显示 `online`（心跳通常 30 秒一次，90 秒未更新视为 `offline`）。
-- 操作者具备 `endpoints:update` 权限：`POST /api/v1/agent-rollouts`、
-  `.../{id}/start|promote|pause|resume|abort|rollback`。
-  只读查看（`GET /api/v1/agent-rollouts`、`.../{id}`、`.../{id}/targets`）需要
-  `endpoints:read`。
-- 本地具备 `curl`、`jq`。下面的命令默认 Backend 地址为
-  `http://127.0.0.1:8080`，与仓库示例配置的 `http_addr: "0.0.0.0:8080"` 一致；控制台
-  开发服务器是 `8000`，只代理 `/api/`，`/metrics` 等根路径必须直连 Backend。请按实际
-  部署修改 `CP`。
+- **Worker 必须运行**（Compose 中的 `worker` 服务）。自动启动、自动推进、失败率暂停和
+  action 补物化都由 Worker 执行；只启动 API 不会自动推进计划。
+- 发布索引 `release-index.yaml` 已包含目标版本（以及计划要使用的回滚版本）的制品，
+  覆盖计划涉及的全部 OS/架构，并且制品已校验/签名。发布方法见
+  [部署与维护手册](production-deployment.md)。
+- 目标终端在控制台显示在线（心跳通常 30 秒一次，超过配置的离线阈值视为 `offline`）。
+- 操作者权限：
+  - 查看列表、详情、批次和终端回执需要 `endpoints:read`；
+  - 创建计划、启动、推进、暂停、恢复、中止、回滚和单终端升级需要 `endpoints:update`；
+  - 无权限时页面直接提示，按钮隐藏只是界面提示，后端仍会重新校验授权。
+- 控制台创建向导当前只提供**设备组**范围选择；设备组即「系统管理 → 组织目录」中的
+  部门。先在组织目录创建部门，再在「AI BOM → 终端」的终端详情「归属信息」中把终端
+  指派到部门。向导不提供新建设备组入口；设备组范围按终端所属部门精确匹配，**不包含
+  子部门**，需要子部门时请分别选择或调整归属。管理 API 还支持按标签和百分比抽样
+  范围，用于自动化场景，界面暂未暴露。
+- 目标终端不能同时属于另一个进行中的升级计划，否则预检报 `conflicting_rollout`。
 
-## 2. 配置与生效
+## 2. 在控制台创建升级计划
 
-自动推进由 Backend 配置文件的 `agent_rollout` 段控制（严格 YAML 校验，未知字段启动
-失败；**禁止环境变量覆盖**）：
+### 2.1 打开创建向导
+
+进入「AI BOM → Agent 发布」，点击右上角「创建升级计划」。向导分三步：
+
+1. 版本与范围
+2. 批次与推进
+3. 预检与确认
+
+### 2.2 第 1 步：版本与范围
+
+- **目标版本**：必填，下拉选项来自发布索引中的版本。
+- **设备组**：必填，可多选。创建时会保存目标终端快照，之后再调整设备组成员不会改变
+  本次计划的终端范围。
+- **回滚版本（可选）**：留空即「未指定」。填写后才能对计划执行「计划级回滚」；回滚版本
+  必须有覆盖相关平台的制品，且只对已验证并上报 `agent:upgrade_offer_v2` 的终端生效。
+
+点击「下一步」进入批次配置。
+
+### 2.3 第 2 步：批次与推进
+
+- **批次比例**：默认三批 `10% / 40% / 50%`。可添加/删除批次（最多 20 批），每批填写
+  1–100 的整数百分比，界面要求合计严格等于 100%。比例按预检时的目标终端快照累计分配，
+  最后一批取剩余终端；每批只在被激活时才投递。
+- 预检完成后，本页与确认页会显示每批预计终端数；某批为 0 台会标记「无目标终端」并给出
+  「改为两批各 50%」按钮。
+- **自动推进**：开关**默认开启**。
+  - 开启：计划创建后自动启动第 1 批（执行窗口未开始时由 Worker 在窗口开始后启动）；
+    当前批全部终端结束后，由 Worker 按部署配置的停留间隔自动推进下一批。
+  - 关闭：手动模式。创建后计划处于进行中但未启动，也不会自动投递；需要在详情页点击
+    「启动」来启动第 1 批，之后手动点击「推进下一批」。
+- **执行窗口（可选）**：按浏览器本地时区选择起止时间，留空表示不限制。窗口只约束自动
+  推进：窗口开始前不会自动启动/推进；窗口结束后计划仍未完成时，Worker 自动暂停计划
+  （原因显示「执行窗口已结束，已自动暂停」）。暂停后不再激活新批次或物化新 offer，但已
+  物化的 offer 仍可能投递，已进入下载/替换的终端继续完成。手动推进、暂停和恢复不受窗口
+  限制。创建后当前没有修改窗口的入口，需新建计划。
+- **失败阈值（%）**：默认 `10%`。仅在自动推进开启且 Worker 运行时生效：失败率 =
+  `failed ÷ (failed + verified + rolled_back + skipped)`，`restarted`/执行中不计入分母；
+  失败率**严格大于**阈值时 Worker 自动暂停计划（原因显示「失败率超过阈值，已自动暂停」）。
+  阈值会作为计划参数保存并展示。
+
+修改任何字段都会清空已有预检结果。点击「下一步」触发预检并进入确认页。
+
+### 2.4 第 3 步：预检与确认
+
+页面实际分两处展示预检信息：
+
+- **第 1 步「版本与范围」**：预检完成后（包括从第 3 步返回时）会在表单下方显示
+  范围摘要：
+  - 候选终端、可升级终端、排除终端台数；
+  - 系统/架构/来源版本分布与目标包可用性（目标版本制品是否覆盖范围内全部平台）；
+  - 排除原因（含已达标自动跳过和预检问题排除的终端）。
+- **第 3 步「预检与确认」**：
+  - 顶部显示「预检通过」或「预检未通过」及说明；未通过时不能创建计划，可点
+    「重新预检」，或点「上一步」回到「批次与推进」；如需调整目标版本或设备组，
+    再点一次「上一步」回到第 1 步；
+  - 问题列表（错误码含义见第 7.5 节）；
+  - 候选终端、可升级台数与确认字段：目标版本、设备组、批次构成、推进方式、
+    执行窗口、失败阈值、回滚版本，以及按自动/手动模式区分的「创建后行为」说明；
+  - 批次预览表（每批比例、实际台数与无目标终端提示）。
+
+**版本已达标自动跳过**：设备组、标签、百分比范围都会自动排除当前版本已不低于目标版本的
+终端，计入「排除终端」，并在原因中显示「端点已在目标版本 · N 台（当前版本已不低于目标
+版本，自动跳过）」。这些终端不会进入批次，也不会作为端点级 `already_on_version` 预检
+失败；如果排除后范围内没有任何可升级终端，则预检报计划级 `already_on_version`，不创建
+空计划。
+
+预检通过后点击「创建计划」，实际效果取决于推进方式：
+
+| 场景 | 创建结果 |
+| --- | --- |
+| 自动推进，未设置窗口或当前时间在窗口内 | 立即自动启动第 1 批并投递升级 offer；提示「升级计划已创建并已启动第 1 批」，跳转详情页 |
+| 自动推进，窗口开始时间在未来 | 创建成功但尚未启动，提示将在执行窗口开始后自动启动；Worker 在窗口开始后的扫描周期内启动第 1 批 |
+| 自动推进，窗口结束时间已经过去 | 创建成功但不会启动；Worker 下一轮扫描会按窗口已结束自动暂停计划（`window_elapsed`），需要重新创建覆盖有效时间窗口的计划 |
+| 手动推进 | 创建为「进行中 · 未启动」，不会投递；提示到详情页启动第 1 批 |
+
+创建成功会写入审计 `agent.rollout.create`；Worker 之后自动启动未启动计划时写
+`agent.rollout.start`。
+
+## 3. 查看计划与执行进度
+
+### 3.1 升级计划列表
+
+「AI BOM → Agent 发布」列表展示：
+
+- 目标版本；
+- 目标设备组与目标终端数；
+- 执行状态（计划状态标签，以及「尚未启动」「等待执行窗口开始」或当前批次提示）；
+- 验证进度（进度条 + `已验证/总数`、待投递/执行中/已投递/待验证/失败计数）；
+- 创建时间与「查看」入口。
+
+顶部可按**计划状态**和**目标版本**筛选，列表采用服务端分页。
+
+### 3.2 计划详情页
+
+点击列表中的「查看」进入详情页 `/inventory/rollouts/:id`：
+
+1. **计划摘要**：计划状态、目标版本、回滚版本、目标设备组、目标终端数、当前批次、
+   推进方式、失败阈值、执行窗口、创建人、创建时间、启动时间。
+2. **验证进度**：进度条显示 `已验证/总数`；下方给出进度明细、状态阶段标签和「下一步」
+   说明（例如等待窗口开始、尚未启动、当前批进行中等待 Worker 自动推进或提示点击
+   「推进下一批」等）。`已验证` 只来自后端确认回执，不能把已投递或已重启当成成功。
+3. **批次进度**：每批的比例/实际台数、状态、已验证/失败数、开始/完成时间。点击某一批
+   会筛选下方终端列表，再点一次取消筛选。
+4. **终端执行**：可按终端状态与批次筛选，服务端分页。列包含终端、系统/架构、来源版本、
+   批次、当前阶段（状态标签与 Agent 回报阶段如「下载中」「校验中」「替换中」「已重启」）、
+   错误摘要、最近更新。点击任意终端行打开右侧「**终端执行回执**」抽屉，查看完整终端 ID、
+   状态与阶段、`error_code`、`error_detail`、投递/重启/验证时间、关联动作 ID。日常排查
+   优先看这里，无需查数据库。
+
+页面右上角「刷新」会重新加载计划与终端列表；详情头部的操作按钮按当前计划状态动态显示。
+
+## 4. 计划操作
+
+所有操作都在计划详情页头部按钮完成，点击后在弹窗中确认；暂停、中止、回滚必须填写原因
+（最多 2000 字符，写入审计）。提交成功后提示「请求已提交，端点回报后状态才会变化」，
+不会立即把终端标记为成功或失败。
+
+| 按钮 | 何时显示 | 是否必填原因 | 行为与注意点 |
+| --- | --- | --- | --- |
+| 启动 | 计划 `active` 且尚未启动（`started_at` 为空） | 否 | 激活第 1 批并向该批终端投递 upgrade offer。启动后仍可暂停或中止。手动启动不受执行窗口限制 |
+| 推进下一批 | 计划 `active` 且已启动 | 否 | 仅在当前批全部终端进入终态后才允许；当前批仍有非终态终端时服务端返回冲突，界面提示失败并保留当前状态。手动推进**不检查**窗口和失败阈值，也不等待自动推进停留间隔 |
+| 暂停 | 计划 `active` | 是 | 暂停后不再激活新批次，也不再物化新 offer；已物化但尚未投递的 offer 仍可能送达，已投递的升级由 Agent 完成当前升级 |
+| 恢复 | 计划 `paused` | 否 | 重新激活当前批次。因执行窗口已结束而暂停的计划，恢复后 Worker 下一轮扫描会再次自动暂停，无法继续自动推进；需要继续升级请新建覆盖有效时间窗口的计划，不要依赖恢复或手动推进抢在下一轮扫描前执行 |
+| 中止 | 计划 `active` 或 `paused` | 是 | 不再投递新 offer；未投递（`pending`）和已投递但未执行（`offered`）的终端标记为「已跳过」；其中 `pending` 直接跳过、不写错误码，`offered` 跳过时写入 `rollout_aborted` 与原因；已进入接收/下载/替换阶段的终端继续由 Agent 完成并回报。中止不可恢复 |
+| 计划级回滚 | 计划配置了回滚版本，且状态为 `active`、`paused` 或 `completed` | 是 | 按回滚版本创建反向计划，见 4.1 |
+
+补充：
+
+- 计划进入 `completed` 后不再允许启动/推进/暂停/中止，但配置了回滚版本时仍可执行计划级回滚。
+- 自动计划也可以手动暂停；恢复后继续按自动推进运行（受窗口/失败阈值约束）。
+- 暂停不会撤回已物化的 upgrade action；已开始的升级由 Agent 继续完成并回报。
+- 操作失败时界面直接展示服务端错误（例如批次未结束、状态冲突、无可用回滚终端），
+  不会提示虚假成功。
+
+### 4.1 计划级回滚
+
+前提：创建源计划时填写了「回滚版本」，且该版本制品覆盖相关平台。
+
+操作步骤：
+
+1. 在源计划详情页点击「计划级回滚」，填写原因并确认。
+2. 系统为源计划中**已 `verified`** 的终端创建反向计划：
+   - 目标版本取源计划的回滚版本；
+   - 单批 100%，`rollback=true`，关联源计划；
+   - 固定为**手动启动且不自动推进**；
+   - 只有上报 `agent:upgrade_offer_v2=supported` 的终端会进入反向计划；缺少该能力的
+     终端会被排除（计入审计中的排除数量）。
+3. 创建成功后页面提示「已创建反向回滚计划，请在反向计划中启动」并跳转到新计划详情页。
+4. 在反向计划详情页点击「启动」，投递降级 offer；等待终端回报，只有达到 `verified`
+   才算回滚确认完成。源计划状态不会因此自动修改。
+
+常见失败原因：
+
+| 现象/错误 | 原因 | 处理 |
+| --- | --- | --- |
+| 源计划未配置回滚版本 | `rollback_version_missing` | 新建计划时填写回滚版本 |
+| 回滚版本缺制品 | `artifact_missing` / `rollback_version_missing` | 补齐回滚版本对应平台制品并刷新发布索引 |
+| 没有可回滚的已验证终端 | 服务端返回「没有可回滚的已验证端点」（`no_verified_targets`） | 确认源计划中存在 `verified` 终端，且终端已上报 `agent:upgrade_offer_v2` 能力、未被撤销/卸载、不在回滚版本 |
+| 终端仍属于其他进行中计划 | `conflicting_rollout` | 等冲突计划结束后重试 |
+| 状态竞争或并发操作 | `rollout_conflict` / 状态冲突 | 刷新计划状态后重试 |
+
+回滚操作写审计 `agent.rollout.rollback`，记录原因、新计划 ID、目标版本与排除数量。
+
+## 5. 自动推进规则
+
+自动推进由 Backend 配置文件的 `agent_rollout` 段控制（严格 YAML 校验，未知字段启动失败；
+禁止环境变量覆盖）：
 
 ```yaml
 agent_rollout:
@@ -38,408 +210,225 @@ agent_rollout:
   advance_interval_seconds: 300
 ```
 
-- `scan_interval_seconds`（默认 15，范围 5–300）：Worker 轮询升级计划的周期。
-- `advance_interval_seconds`（默认 300，范围 30–86400）：上一波全部 target 结束后，
-  到激活下一波的最小停留时间。
-- 自动推进只在 `window_start`/`window_end` 之间生效：
-  - `window_start` 之前不推进（`auto_advance=true` 计划若创建时窗口未开始，保持未
-    启动，Worker 在窗口开始后自动 `start` 并激活第 1 批）；
-  - `auto_advance=true`（创建请求省略 `auto_advance` 时的默认值）的计划创建后自动
-    启动第 1 批，后续波次由 Worker 自动推进，无需管理员逐批 `promote`；显式
-    `auto_advance=false` 才是手动模式；
-  - 到 `window_end` 仍未完成 → 自动 `paused`，`pause_reason=window_elapsed`；
-  - 已结束 target 的失败率**严格大于**计划 `failure_threshold` → 自动 `paused`，
-    `pause_reason=failure_threshold_exceeded`。失败率分母为
-    `failed + verified + rolled_back + skipped`，`restarted` 是中间态、不计入。
-- 两值都是部署级容量参数，**修改后重启 Worker**（Axivow 配置不走环境变量）。
-- 每轮扫描还会对所有 `active` 计划（含 `auto_advance=false`）执行幂等补物化：当前波
-  中 `pending` 且没有 `action_id` 的 target 会被补建 upgrade action；**补物化不会推进
-  波次**，手动计划仍需管理员显式 `promote`。
-- 同一轮扫描会收敛无法完成的 `offered` target，释放端点占用让波次结束：
-  - 关联 action **从未投递**（`delivered_at` 为空）且计划已终态
-    （`completed`/`aborted`/`rolled_back`）或 `offered_at + agent.upgrade_offer_ttl`
-    已过 → target 置 `skipped`；
-  - 关联 action **已投递**但实际投递时间（`delivered_at`，缺失时回退
-    `offered_at`）加 `agent.upgrade_offer_ttl` 已过且 Agent 没有任何回报 →
-    target 置 `failed`，`error_code=offer_expired`（`error_detail` 说明已投递但
-    无结果）。过期口径以实际投递时间为准，**不是**物化时间 `offered_at`：计划
-    暂停很久后才投递的 offer 不会在投递后立即被判失败，也不会误伤进行中的升级。
-    迟到的 Agent 结果按终态幂等忽略。
+- `scan_interval_seconds`（默认 15，范围 5–300）：Worker 扫描升级计划的周期。
+- `advance_interval_seconds`（默认 300，范围 30–86400）：当前批全部终端进入终态后，到
+  自动激活下一批的最小停留时间。
+- 两个值都是部署级容量参数，修改后重启 Worker。
 
-  `MaterializeWave` 创建 action 时即写入 `expires_at = now +
-  agent.upgrade_offer_ttl`，动作过期 Worker 也会清理长期未下发的残留命令。
-  投递层在签名 offer 时把 deadline 取 `min(now + agent.upgrade_offer_ttl,
-  action.expires_at)`，因此已物化 action 的 offer 不会比 action 活得更久。
+自动推进行为：
 
-## 3. 创建计划（dry-run）
+- 只处理 `status=active`、`auto_advance=true` 且窗口未阻止的计划；包含尚未启动的自动
+  计划，窗口开始后由 Worker 自动启动第 1 批。
+- 当前批全部终端终态且停留时间已到后自动推进下一批；最后一波结束后计划 `completed`。
+- 到 `window_end` 仍未完成 → 自动暂停（`window_elapsed`）。
+- 已结束终端的失败率**严格大于** `failure_threshold` → 自动暂停
+  （`failure_threshold_exceeded`）。分母为 `failed + verified + rolled_back + skipped`，
+  `restarted` 是中间态不计入；只有已结束终端非空时才计算。
+- 每轮扫描还会对所有 `active` 计划（包括 `auto_advance=false` 的手动计划）执行幂等
+  补物化：当前批中 `pending` 且没有关联 action 的终端会补建 upgrade action，恢复物化
+  失败后的现场；**补物化不会推进批次**，手动计划仍需管理员点击「推进下一批」。
+- 同一轮扫描会收敛无法完成的 `offered` 终端，释放终端占用让批次结束：
+  - 关联 action 从未投递且计划已终态（`completed`/`aborted`/`rolled_back`），或
+    `offered_at + agent.upgrade_offer_ttl` 已过 → 终端置 `skipped`；
+  - 关联 action 已投递但实际投递时间（缺失时回退 `offered_at`）加
+    `agent.upgrade_offer_ttl` 已过且 Agent 无任何回报 → 置 `failed`，
+    `error_code=offer_expired`。迟到的 Agent 结果按终态幂等忽略。
+  - 物化 action 时写入 `expires_at = now + agent.upgrade_offer_ttl`，投递时 offer
+    deadline 取 `min(now + agent.upgrade_offer_ttl, action.expires_at)`。
+- 自动推进复用状态机的启动/推进/暂停能力，并受状态 CAS 保护；多 Worker 并发扫描只有
+  一个生效，重复调用按 no-op 处理。Worker 自动动作写审计：
+  `agent.rollout.start`（窗口开始后自动启动）、`agent.rollout.promote`（自动推进）、
+  `agent.rollout.complete`（自动完成）、`agent.rollout.pause`（自动暂停），
+  Actor 为 `system/system`；审计写入失败只记日志，不回滚状态。
 
-先用同一个请求体做 `dry_run=true` 预览，确认预检通过后再提交真实计划。预览返回
-`{ok, issues, preview}`，`preview` 含 `total`、`by_os`、`by_arch`、`by_version`、
-`excluded_already_on_version`，以及每波的 `{seq, endpoints}`（端点数量，不是端点清单）。
+## 6. 单个终端手工升级
 
-```bash
-CP=http://127.0.0.1:8080
-read -r -s AXIVOW_ADMIN_PASSWORD
-LOGIN=$(jq -n --arg u admin --arg p "$AXIVOW_ADMIN_PASSWORD" \
-  '{username:$u,password:$p}' |
-  curl -fsS -c /tmp/axivow.cookies -H 'Content-Type: application/json' \
-    --data-binary @- "$CP/api/v1/auth/login")
-unset AXIVOW_ADMIN_PASSWORD
-CSRF=$(jq -r '.csrf_token' <<<"$LOGIN")
-[ -n "$CSRF" ] && [ "$CSRF" != "null" ] || { echo "登录失败，未取得 CSRF" >&2; exit 1; }
+不经过升级计划的单终端操作：
 
-GROUP_ID=$(curl -fsS -b /tmp/axivow.cookies "$CP/api/v1/endpoint-groups" | jq -r '.items[0].id')
-jq -n --arg g "$GROUP_ID" '{
-  target_version: "0.5.0",
-  scope: {type: "group", group_ids: [$g]},
-  waves: [{percent: 10}, {percent: 40}, {percent: 50}],
-  failure_threshold: 0.1,
-  auto_advance: true,
-  rollback_version: "0.4.6",
-  dry_run: true
-}' >/tmp/agent-rollout.json
+1. 进入「AI BOM → 终端」。
+2. 在目标终端行点击「升级」，打开「升级端点」弹窗。
+3. 选择发布索引中与终端 OS/架构匹配的目标版本（发布索引不可用时才手动输入版本号）。
+4. 提交后服务端执行与计划同等的只读预检：目标版本存在、终端有匹配制品、目标版本高于
+   当前版本、不低于最低来源版本等。预检失败时弹窗保留并列出具体问题，不关闭弹窗。
+5. 通过后提示「升级任务已下发（pending）」。终端列表版本列展示「已下发·等待回报」、
+   「端点已接受」「下载中」「校验中」「应用中」、失败等阶段（带升级动作记录时以该
+   阶段标签为准）；当升级动作记录清除且 Agent 重启后上报的实际版本等于目标版本时，
+   才显示「已确认」。**已下发不等于已升级。**
 
-# 不带 -f：预检失败时保留 400 响应体中的 details.issues 供排查
-curl -sS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
-  -H 'Content-Type: application/json' --data-binary @/tmp/agent-rollout.json \
-  "$CP/api/v1/agent-rollouts" | jq .
-```
+手工升级没有计划批次、自动推进与回滚编排；批量、可暂停、可回滚的升级应使用升级计划。
 
-`scope` 支持三种类型（`scope.type`）：
+## 7. 状态与字段参考
 
-| type | 字段 | 说明 |
-| --- | --- | --- |
-| `group` | `group_ids: [uuid, ...]` | 按设备组选择，`group_ids` 不能为空 |
-| `labels` | `match: {k:v, ...}` | 按端点标签匹配，1–10 个键值，键值各 ≤64 字符 |
-| `percent` | `percent: 1..100` | 按目标版本做稳定哈希抽样（同一版本+端点固定分桶） |
+### 7.1 状态标签
 
-`window_start`/`window_end` 可选，示例未设置；需要限制自动推进时间时补充 RFC 3339
-时间且确保窗口尚未结束（已过期窗口会由 Worker 立即 `paused(window_elapsed)`）。
+- 计划：`active` 进行中（含尚未启动、等待窗口开始）、`paused` 已暂停、`completed`
+  已完成、`aborted` 已中止、`rolled_back` 已回滚（历史枚举；计划级回滚现在通过新建
+  反向计划表达，不把源计划改成该状态）。
+- 批次：`pending` 待开始、`active` 进行中、`paused` 已暂停、`completed` 已完成、
+  `failed` 失败。
+- 终端：`pending` 待投递 → `offered` 已投递 → `acknowledged` 已接收 →
+  `downloading` 下载中 → `applying` 替换中 → `restarted` 已重启待确认 →
+  `verified` 已验证；另有 `failed` 失败、`rolled_back` 已回滚、`skipped` 已跳过。
+  详情页展示分组把已接收/下载中/替换中归为「执行中」，已重启归为「待验证」。
+- 暂停原因：系统自动暂停显示「失败率超过阈值，已自动暂停」或「执行窗口已结束，已自动
+  暂停」；管理员手动暂停填写的原因原样显示。
 
-`waves` 为 `[{percent}]` 数组，1–20 波，每波 `(0,100]`，总和不得超过 100（最后一波
-取剩余端点）。检查预检结果后生成真实请求再提交：
+### 7.2 错误码
 
-```bash
-jq '.dry_run = false' /tmp/agent-rollout.json >/tmp/agent-rollout.real.json
-# 同样不带 -f，失败时打印 issues；成功时计划 ID 在 rollout.id
-CREATED=$(curl -sS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
-  -H 'Content-Type: application/json' --data-binary @/tmp/agent-rollout.real.json \
-  "$CP/api/v1/agent-rollouts")
-echo "$CREATED" | jq .
-ROLLOUT_ID=$(jq -r '.rollout.id // empty' <<<"$CREATED")
-[ -n "$ROLLOUT_ID" ] || { echo "创建失败，见响应 issues" >&2; exit 1; }
-```
+`error_code` 优先使用 Agent 结果中精确匹配的稳定码；其他失败/回退原因统一记为
+`upgrade_failed`。Agent 返回的原文保留在 `error_detail`（单行，截断 200 字符），可在
+终端执行回执抽屉查看。
 
-创建成功的自动计划（默认 `auto_advance=true`）：执行窗口已开始或未配置窗口时立即
-自动 `start` 并物化第一波 upgrade action，响应中 `started_at` 非空、第一波为
-`active`；`window_start` 在未来时保持 `started_at` 为空、第一波 `pending`，由 Worker
-在窗口开始后自动启动。显式 `auto_advance=false` 的手动计划创建后 `started_at` 为空，
-需要 `start` 才真正开始第一波。创建会写审计 `agent.rollout.create`。
-
-### 3.1 手动单端点升级
-
-不经计划、只给单个端点下发升级时，使用 `POST /api/v1/endpoints/{id}/upgrade-jobs`
-（`endpoints:update`）：
-
-```bash
-curl -sS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
-  -H 'Content-Type: application/json' \
-  -d '{"release_version":"0.5.0"}' \
-  "$CP/api/v1/endpoints/$ENDPOINT_ID/upgrade-jobs" | jq .
-```
-
-创建前执行与计划预检等价的只读门禁；失败返回 HTTP 400
-`code=upgrade_preflight_failed`，`details.issues[].code` 取值：
-
-| code | 含义 |
+| 错误码 | 含义 |
 | --- | --- |
-| `release_index_invalid` | `release-index.yaml` 中没有该版本 |
-| `artifact_missing` | 该端点 OS/架构没有对应制品 |
-| `already_on_version` | 端点当前版本已不低于目标版本（禁止降级） |
-| `below_min_source_version` | 端点版本低于目标版本要求的最低来源版本 |
+| `below_min_source_version` | 终端当前版本低于目标版本要求的 `min_source_version` |
+| `downgrade_rejected` | 非回滚场景尝试降级 |
+| `signature_invalid` | offer 验签失败 |
+| `offer_expired` | 超过 offer 有效期 |
+| `artifact_digest_mismatch` | 制品摘要与发布索引不一致 |
+| `upgrade_failed` | 其他升级/回退失败，具体原因看 `error_detail` |
+| `rollout_aborted` | 因计划中止而被跳过；仅已投递（`offered`）的 target 写入该码与原因，未投递（`pending`）直接跳过且不写错误码 |
+| `endpoint_revoked` / `endpoint_uninstalled` | 终端撤销或卸载导致非终态 target 被跳过 |
 
-通过后创建 `upgrade` action（HTTP 202，`pending`），并写入
-`expires_at = now + agent.command_ttl`；超过该时间仍未下发的动作由过期 Worker
-清理，不会长期滞留。创建成功只表示命令已排队，端点仍需验签、下载、重启并由心跳
-确认版本；`202`/`pending`/`offered` 都不是升级成功。
+终端撤销（`revoked`）或卸载完成（`uninstalled`）时，控制面会在同一事务把该终端所有
+非终态 target 置为 `skipped`，避免当前批次永久等待。
 
-## 4. 推进 / 暂停 / 恢复 / 中止
+Unix 终端就绪超时回滚：新版本在 `ReadinessTimeout`（90 秒）内未连上控制面时，Agent
+恢复 `.previous`、停止进程让服务管理器拉起旧版本；旧版本启动后上报失败
+（原因 `health_check_failed`），控制面把 target 置为 `failed`。
 
-所有动作返回刷新后的计划详情 `{rollout, waves, target_counts}`，HTTP 200：
+### 7.3 offer 未投递（withheld）原因
 
-| 动作 | 端点 | 请求体 |
+控制面在签名/发送 upgrade offer 前会复核以下情况，命中时 target 保持非终态并记录日志：
+
+- 回滚 offer 缺少 `agent:upgrade_offer_v2` 能力：不会降级到 v1 以免旧 Agent 误用；
+- 计划已不再活跃（如已 `completed`/`aborted`）；
+- target 已终态或已跳过。
+
+### 7.4 offer 载荷版本与终端绑定
+
+| 载荷 | 触发条件 | 绑定字段 |
 | --- | --- | --- |
-| 开始第一波 | `POST /api/v1/agent-rollouts/{id}/start` | 可空 |
-| 推进下一波 | `POST /api/v1/agent-rollouts/{id}/promote` | 可空 |
-| 暂停 | `POST /api/v1/agent-rollouts/{id}/pause` | `{"reason":"..."}` 必填 |
-| 恢复 | `POST /api/v1/agent-rollouts/{id}/resume` | 可空 |
-| 中止 | `POST /api/v1/agent-rollouts/{id}/abort` | `{"reason":"..."}` 必填 |
-| 计划级回滚 | `POST /api/v1/agent-rollouts/{id}/rollback` | `{"reason":"..."}` 必填 |
+| v1 | 默认 | `version`、`os`、`arch`、`artifact_sha256`、`deadline`、`job_id` |
+| v2 | 终端上报 `agent:upgrade_offer_v2=supported` | v1 + `min_source_version`、`rollout_id`、`rollback` |
+| v3 | 终端上报 `agent:upgrade_offer_v3=supported` | v2 + 注册绑定的 `installation_id`、`endpoint_id` |
 
-```bash
-curl -fsS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
-  -X POST "$CP/api/v1/agent-rollouts/$ROLLOUT_ID/start"
-```
+- v3 载荷追加安装/终端 ID，Agent 用本地 identity 重算并校验，ID 不符即拒绝，防止跨终端
+  重放。
+- 旧 Agent 继续接收字节不变的 v1/v2；新 Agent 先试 v3，再回退 v2/v1，兼容尚未升级的
+  控制面。
+- 只有本地 identity 同时能解析 `installation_id` 与 `endpoint_id` 时 Agent 才上报
+  `agent:upgrade_offer_v3=supported`；缺少 `endpoint_id` 时使用 v2。
 
-- `promote` 要求当前波 target 全部终态，否则返回 409 `rollout_conflict`（当前波仍有非
-  终态 target）；最后一波全部终态后 `promote` 使计划 `completed`。
-- `pause` 只停止激活新波次和新 offer 的物化；**已物化的 upgrade action 仍可投递**，
-  已开始的升级由 Agent 继续完成。
-- `abort` 把 `pending` target 与**所有仍在 `offered` 的 target**（无论 action 是否
-  已投递）同步置 `skipped`，写入 `error_code=rollout_aborted` 与中止原因，释放
-  端点占用；已进入 `acknowledged`/`downloading`/`applying` 的 target 保持原状，
-  已开始的升级由 Agent 继续完成或回报。迟到的 Agent 结果按终态幂等忽略。
-- `pause`/`abort` 的 `reason` 上限 2000 字符；暂停审计为 `agent.rollout.pause`，
-  中止为 `agent.rollout.abort`。
-- 自动计划由 Worker 的 `AutoAdvance` 启动与推进：`auto_advance=true` 的首波在创建
-  时自动 `start`（窗口未开始则等窗口开始后由 Worker 启动），后续波次在上一波全部终态
-  并等待 `advance_interval_seconds` 后自动 `promote`；窗口（`window_start`/`window_end`）与
-  `failure_threshold` 只在自动推进时生效。手动 `promote` 直接调用 `Service.Promote`，
-  **只检查当前波 target 是否全部终态**，不受窗口和失败率门禁约束，也不等待
-  `advance_interval_seconds`——因此管理员可在窗口外或失败率已超阈值时手动推进，需自行判断。
-- **`window_elapsed` 暂停不能靠 `resume` 恢复自动推进**：窗口已过期时下一轮自动扫描会
-  再次暂停。运维处理方式是手动 `promote` 剩余波次（手动推进不受窗口门禁），或新建
-  覆盖新时间窗口的计划；当前没有修改已有计划窗口的 API。
+### 7.5 预检错误码
 
-## 5. 计划级回滚
+| 错误码 | 界面含义 | 处理 |
+| --- | --- | --- |
+| `release_index_invalid` | 发布索引缺少目标版本或目标版本为空 | 检查/补齐 `release-index.yaml` |
+| `artifact_missing` | 目标版本缺少某些 OS/架构制品 | 补齐对应平台制品 |
+| `below_min_source_version` | 终端版本低于最低升级来源版本 | 先升级到允许的中间版本 |
+| `already_on_version` | 终端已不低于目标版本（普通升级不允许降级） | 已自动排除；若为计划级提示说明范围内没有可升级终端，调整范围或改用回滚 |
+| `conflicting_rollout` | 终端已属于另一个非终态升级计划 | 等冲突计划结束后重试 |
+| `rollback_version_missing` | 回滚版本缺制品或源计划未配置回滚版本 | 补齐制品或创建计划时填写回滚版本 |
+| `no_selected_endpoints` | 仅百分比范围：候选非空但稳定哈希一个终端都没选中 | 提高抽样比例或调整目标版本（自动化场景）；控制台当前未收录对应中文标签，页面会直接显示原始错误码 |
 
-计划级回滚为源计划中**已 `verified`** 的 target 生成一个新计划：目标版本取源计划的
-`rollback_version`，单波 100%，`rollback=true`，`parent_rollout_id` 指向源计划。只有
-已上报 `agent:upgrade_offer_v2=supported` 的端点会进入反向计划；缺少该能力的端点无法
-接收降级 offer，会被排除（计入 `excluded_targets` 与 `capability_excluded_targets`），
-若过滤后没有任何端点则返回 409 `no_verified_targets`。源计划状态不被隐式改写。返回的
-是新计划的详情 `{rollout, waves, target_counts}`（HTTP 200），随后必须对新计划 `start`
-才会投递回滚 offer。
+`group`/`labels`/`percent` 均自动排除当前版本已不低于目标版本的终端并计数；已排除终端
+不会产生端点级 `already_on_version` 问题。
 
-```bash
-NEW=$(curl -sS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
-  -H 'Content-Type: application/json' \
-  -d '{"reason":"0.5.0 在 macOS 上启动失败率过高"}' \
-  "$CP/api/v1/agent-rollouts/$ROLLOUT_ID/rollback")
-echo "$NEW" | jq .
-RB_ID=$(jq -r '.rollout.id // empty' <<<"$NEW")
-[ -n "$RB_ID" ] || { echo "回滚创建失败，见响应 issues" >&2; exit 1; }
-jq -e '.rollout.rollback == true and .rollout.parent_rollout_id != null' <<<"$NEW"
+## 8. 排障
 
-curl -fsS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
-  -X POST "$CP/api/v1/agent-rollouts/$RB_ID/start"
-```
+| 现象 | 检查位置 | 处理 |
+| --- | --- | --- |
+| 自动计划不推进 | 计划详情推进方式、状态与「下一步」说明；窗口是否已开始；当前批是否还有非终态终端；是否仍在 `advance_interval_seconds` 停留期；Worker 容器/进程是否运行 | 启动 Worker；修正计划或等待终端终态 |
+| 计划停在「已暂停」 | 计划详情状态副行与暂停原因 | `failure_threshold_exceeded`：先处理失败终端，再决定「恢复」或「计划级回滚」；`window_elapsed`：恢复后 Worker 下一轮扫描会再次自动暂停，继续升级请新建覆盖有效时间窗口的计划 |
+| 终端一直「已投递」 | 终端是否在线；offer TTL（`agent.upgrade_offer_ttl`，默认 24h）；gRPC 连接；终端能力 `agent:upgrade_offer_v2`/`v3` | 恢复连接；从未投递的 offered 在计划终态或 `offered_at + TTL` 后由 Worker 置为已跳过；已投递但 `delivered_at + TTL` 后无回报置为失败（`offer_expired`） |
+| 终端失败 | 点击终端行查看「终端执行回执」中的错误码、错误详情、投递/重启/验证时间；按第 7.2 节对照；查看 Agent 日志 `/var/log/axivow-agent.log` 与发布索引摘要/签名 | 修复制品或终端后重建计划；凭据与密钥不要写入文档或工单 |
+| 回滚按钮不可见或失败 | 源计划是否配置回滚版本；状态是否在 `active`/`paused`/`completed`；错误提示按 4.1 表 | 补齐回滚版本或等冲突结束后重试 |
+| 预检提示端点已达标 | 确认页排除终端数量与排除原因 | 属预期跳过；若全部被排除会提示范围内没有可升级终端，调整范围或改用计划级回滚 |
+| 系统指标 `/metrics` 返回 503 `metrics_unavailable` | 数据库连通性；API/Worker 日志 | 该指标出口查询数据库失败时不会输出全 0；修复数据库后重试，不接受 503 当 0 健康 |
 
-预检失败统一返回 HTTP 400 顶层 `code=rollout_preflight_failed`，具体原因在
-`details.issues[].code`；只有「无可回滚端点」和状态冲突单独成码：
+## 9. 指标与审计
 
-| 情况 | HTTP | 顶层 code | 处理 |
-| --- | --- | --- | --- |
-| 源计划未配置 `rollback_version` | 400 | `rollout_preflight_failed` | `details.issues[].code=rollback_version_missing`；创建计划时补 `rollback_version` |
-| 回滚目标版本缺制品等预检失败 | 400 | `rollout_preflight_failed` | `details.issues` 列出 `artifact_missing`/`rollback_version_missing` 等；补齐制品或修复索引后重试 |
-| 端点仍属于另一个非终态计划 | 400 | `rollout_preflight_failed` | `details.issues[].code=conflicting_rollout`；等冲突计划结束后重试 |
-| 源计划没有可回滚的 verified target | 409 | `no_verified_targets` | 端点已撤销/卸载、已在回滚版本，或未上报 `agent:upgrade_offer_v2`；确认存在可接收降级 offer 的 verified target |
-| 并发/状态冲突 | 409 | `rollout_conflict` | 刷新计划状态后重试 |
+### 9.1 指标出口
 
-回滚 `reason` 必填并写审计 `agent.rollout.rollback`（diff 含 `reason`、新计划 ID、
-`target_version`、`excluded_targets` 总数与只统计能力排除的
-`capability_excluded_targets`）。
+`GET /metrics` 是根路径、无会话认证的部署级聚合，每次抓取直接查询数据库；生产必须由
+NGINX 等反向代理限制到运维网段访问，不在应用层提供匿名权限模型。相关指标：
 
-## 6. 只读核查 SQL
+- `agent_rollout_targets{status="failed"}`：失败终端数；
+- `agent_rollout_paused{reason="failure_threshold_exceeded"}`：失败率触发暂停的计划数；
+- `agent_rollout_upgrade_seconds{quantile="0.95"}`：升级耗时 P95。
 
-在部署机执行（compose 的 `postgres` 服务、库 `axivow`、用户 `axivow`）：
-
-```bash
-docker compose -p axivow -f deployments/docker/compose.yaml exec -T postgres \
-  psql -U axivow -d axivow -c \
-  "SELECT id, target_version, rollback_version, status, auto_advance, pause_reason,
-          started_at, completed_at
-   FROM agent_rollouts ORDER BY created_at DESC LIMIT 10;"
-
-docker compose -p axivow -f deployments/docker/compose.yaml exec -T postgres \
-  psql -U axivow -d axivow -c \
-  "SELECT w.rollout_id, w.seq, w.status, w.percent,
-          count(*) FILTER (WHERE t.status='pending')     AS pending,
-          count(*) FILTER (WHERE t.status='offered')     AS offered,
-          count(*) FILTER (WHERE t.status='restarted')   AS restarted,
-          count(*) FILTER (WHERE t.status='verified')    AS verified,
-          count(*) FILTER (WHERE t.status='failed')      AS failed,
-          count(*) FILTER (WHERE t.status='rolled_back') AS rolled_back,
-          count(*) FILTER (WHERE t.status='skipped')     AS skipped
-   FROM agent_rollout_waves w
-   JOIN agent_rollout_targets t ON t.wave_id = w.id
-   WHERE w.rollout_id = '$ROLLOUT_ID'
-   GROUP BY w.rollout_id, w.seq, w.status, w.percent ORDER BY w.seq;"
-
-docker compose -p axivow -f deployments/docker/compose.yaml exec -T postgres \
-  psql -U axivow -d axivow -c \
-  "SELECT created_at, actor_type, action, target_id, result, diff
-   FROM audit_records WHERE action LIKE 'agent.rollout.%'
-   ORDER BY created_at DESC LIMIT 20;"
-
-# 单端点状态（含 error_code/error_detail）用管理 API 更直观：
-# curl -fsS -b /tmp/axivow.cookies \
-#   "$CP/api/v1/agent-rollouts/$ROLLOUT_ID/targets?status=offered"
-```
-
-这三条都是只读查询。`audit_records` 是普通审计表（不是哈希链账本）；Worker 自动启动/推进写
-`agent.rollout.start`/`agent.rollout.promote`/`agent.rollout.complete`/`agent.rollout.pause`，`actor_type` 为
-`system`。append-only 约束在哈希链 `audit_events` 上，不在 `audit_records`。
-
-## 7. 指标
-
-`GET /metrics` 为根路径、**无会话认证**的部署级聚合（每次抓取直接查库）。生产必须由
-NGINX 等反向代理限制到运维网段，不在应用层做匿名权限模型。
-
-```bash
-curl -fsS "$CP/metrics" | grep -E '^agent_rollout_'
-```
-
-关注：
-
-- `agent_rollout_targets{status="failed"}`：失败端点数。
-- `agent_rollout_paused{reason="failure_threshold_exceeded"}`：失败率触发暂停的计划数。
-- `agent_rollout_upgrade_seconds{quantile="0.95"}`：升级耗时 P95（秒）。
-
-完整指标名：`agent_rollout_rollouts{status}`、`agent_rollout_targets{status}`、
+完整指标：`agent_rollout_rollouts{status}`、`agent_rollout_targets{status}`、
 `agent_rollout_waves{status}`、`agent_rollout_paused{reason}`、
 `agent_rollout_upgrade_seconds{quantile="0.5"|"0.95"}`、`agent_rollout_upgrade_seconds_max`、
 `agent_rollout_upgrade_verified_total`。
 
 `agent_rollout_paused{reason}` 标签有界：只有系统写入的 `failure_threshold_exceeded`、
-`window_elapsed` 保留原值，管理员自定义备注一律合并为 `manual`。查询数据库失败时
-端点返回 **503 `metrics_unavailable`**，不会输出全 0 伪装成功——**看到 503 不能当成 0
-健康**。
+`window_elapsed` 保留原值，管理员自定义原因一律合并为 `manual`。查询失败返回
+503 `metrics_unavailable`。
 
-## 8. 排障
+### 9.2 审计
 
-### 8.1 预检错误码（`details.issues[].code`）
+控制台「系统管理 → 审计日志」可按操作人、动作、结果和时间查看记录。当前动作筛选
+目录未收录 `agent.rollout.*`，这些动作会直接以原始 action 名称展示，也无法通过动作
+下拉筛选；自动动作的 Actor 为 `system/system`，页面操作人列会显示为
+「未知操作人 · system」。升级计划相关动作：
 
-| code | 含义 | 处理 |
-| --- | --- | --- |
-| `no_selected_endpoints` | 仅 `percent` scope：候选非空但稳定哈希一个端点都没选中 | 提高 `scope.percent` 或更换目标版本 |
-| `artifact_missing` | 目标版本缺少某些 OS/架构制品（`endpoint_ids` 列出受影响端点） | 用 `package-agent.sh` 补齐制品 |
-| `below_min_source_version` | 端点版本低于目标版本要求的 `min_source_version` | 先升级到允许的中间版本 |
-| `already_on_version` | 端点已不低于目标版本（普通升级不允许降级） | 从范围排除或改用计划级回滚 |
-| `conflicting_rollout` | 端点已属于另一个非终态计划 | 等冲突计划结束后重试 |
-| `release_index_invalid` | 索引缺失目标版本或 `target_version` 为空 | 检查 `release-index.yaml` |
-| `rollback_version_missing` | 回滚版本缺制品或源计划未配 `rollback_version` | 补齐制品/配置 |
+- `agent.rollout.create`、`agent.rollout.start`、`agent.rollout.promote`、
+  `agent.rollout.complete`、`agent.rollout.pause`、`agent.rollout.resume`、
+  `agent.rollout.abort`、`agent.rollout.rollback`；
+- Worker 自动启动/推进/完成/暂停的审计 Actor 为 `system/system`，diff 中包含
+  `trigger=auto`、批次序号或暂停统计等字段；
+- `agent.rollout.create` 的 diff 只记录摘要字段：`target_version`、波次数量
+  （`waves`）、`auto_advance` 与 `started`，不包含设备组、失败阈值、窗口和回滚版本
+  等完整请求参数；回滚审计记录原因、新计划 ID、目标版本与排除数量。
 
-注意：`group`/`labels`/`percent` 都在快照中自动排除当前版本已不低于目标版本的端点
-（计入 `excluded_already_on_version`）；排除后范围内没有任何候选时报计划级
-`already_on_version` 而不是创建空计划。已排除端点不会产生端点级 `already_on_version`
-问题，提交前应在 dry-run 里核对排除数量与波次分布。
+## 10. 演练清单（测试环境）
 
-### 8.2 常见现象
+> 演练只在测试组织/测试终端执行，不要在生产组织制造失败。所有失败状态按实际记录，
+> 未验证项写「未确认」，不能视为通过。
 
-| 现象 | 检查 | 处理 |
-| --- | --- | --- |
-| 自动计划不推进 | Worker 进程是否运行；`auto_advance=true`；窗口是否已开始（未启动的自动计划在窗口开始后由 Worker 自动启动）；当前波次是否仍有非终态 target；`advance_interval_seconds` 停留是否未到 | 启动 Worker；修正窗口/计划；等待 target 终态 |
-| 计划停在 `paused` | `pause_reason` 与审计 `agent.rollout.pause` | `window_elapsed`：`resume` 不会恢复自动推进（下一轮扫描会再次暂停），应手动 `promote` 剩余波次或新建覆盖新窗口的计划；`failure_threshold_exceeded`：先处理失败端点，再决定 `resume` 或计划级回滚 |
-| 端点一直 `offered` | Agent 是否在线；offer TTL（`agent.upgrade_offer_ttl`，默认 24h）；gRPC 连接；能力 `agent:upgrade_offer_v2`/`v3` | 恢复连接；从未投递的 offered target 在计划终态或 `offered_at + TTL` 后由 Worker 置 `skipped`；已投递但 `delivered_at + TTL` 后仍无回报的置 `failed(offer_expired)`（不以物化时间 `offered_at` 计算已投递 target）；重连后过期 offer 按 `EXPIRED` 上报时 `error_code=offer_expired`，按 `FAILED` 上报且原因不含稳定码时为 `upgrade_failed`，原文保留在 `error_detail`/日志 |
-| target `failed` | `error_code`/`error_detail`；Agent 日志 `/var/log/axivow-agent.log`；release index 的 SHA/签名 | 修复制品或端点后重新创建计划 |
-| 回滚 400/409 | `rollback_version_missing`、`rollout_preflight_failed`、`no_verified_targets`、`conflicting_rollout` | 见 §5 表 |
-| `/metrics` 503 | 数据库连通性；API/Worker 日志 | 修复数据库后重试，不接受全 0 |
+1. 备份 `deployments/docker/agent-releases/release-index.yaml`，确认目标版本与回滚版本
+   制品都存在。
+2. 准备两台测试 VM 在控制台显示在线，并属于同一设备组。
+3. 在「AI BOM → Agent 发布」创建两批计划：
+   - 第 1 步选择目标版本、回滚版本和测试设备组；
+   - 第 2 步配置两批比例（例如 50%/50%），自动推进保持开启，执行窗口留空，失败阈值
+     按演练目标设置；
+   - 第 3 步核对预检通过、排除终端符合预期后创建计划。
+4. 自动计划在窗口未设置或已开始时创建后立即启动第 1 批。进入详情页确认：
+   - 批次进度显示第 1 批为进行中；
+   - 终端执行中两台测试 VM 从「待投递」先后进入「已投递」「执行中」「待验证」；
+   - 最终变为「已验证」且进度条 `2/2 已验证`。
+5. 等待 `advance_interval_seconds` 停留时间后，确认 Worker 自动推进第 2 批（第 1 批完成、
+   第 2 批进入进行中）并最终完成。若配置为手动推进，则当前批全部终态后点击「推进下一批」。
+   计划完成后，配置了回滚版本时可点击「计划级回滚」创建反向计划，在反向计划详情页点击
+   「启动」，确认终端版本回落并再次达到 `verified`。
+6. 手动推进验证：创建时将「自动推进」关闭，确认创建后提示到详情页启动；在详情页点击
+   「启动」后第 1 批开始投递，当前批未结束时点击「推进下一批」应失败提示，全部终态后
+   再推进成功。
+7. 窗口演练（测试配置）：设置覆盖当前时间窗口且启用自动推进的计划，让计划至少留下一批
+   在窗口结束后仍未完成，确认 Worker 自动暂停，暂停原因显示「执行窗口已结束，已自动
+   暂停」。注意若窗口内计划已完成，不会再出现 `window_elapsed` 暂停。尝试「恢复」后应
+   观察到 Worker 下一轮再次暂停；需要继续升级时新建一个覆盖有效时间窗口的计划。
+8. 失败率演练：在**测试**发布目录篡改一台测试终端对应制品的 `file_sha256`，在控制台
+   创建 `auto_advance=true`、窗口覆盖当前时间、失败阈值为 `0` 的计划。注意发布索引
+   条目按 OS/架构共享而非单台终端专属，修改后该平台所有目标终端都会校验失败，应只用
+   一台匹配该平台的测试终端或将计划范围限制在测试设备组。确认终端变为「失败」
+   （回执中错误码为 `artifact_digest_mismatch`，详情含摘要不匹配说明）、计划自动暂停
+   并显示「失败率超过阈值，已自动暂停」、审计日志出现 `agent.rollout.pause`、对应
+   指标计数增加。演练后恢复发布索引。
+9. 清理：对剩余未结束计划点击「中止」并填写原因；撤销或重装测试终端；删除测试用发布
+   索引备份。
 
-### 8.3 offer 未投递（withheld）原因
-
-控制面在签名/发送 upgrade offer 前会复核，命中以下情况时 target 保持非终态、日志记录
-未投递原因：
-
-- **回滚 offer 缺少 v2 能力**：`回滚 offer 需要端点能力 agent:upgrade_offer_v2，未投递`。
-  v1 载荷无语义表达降级，旧 Agent 会因版本不升反降而拒绝，因此不回退到 v1。
-- **计划已不再活跃**：`升级计划 <id> 状态为 <status>，已不再投递 upgrade offer`
-  （计划已 `completed`/`aborted`/等）。
-- **target 已终态或已跳过**：`升级计划 <id> 的端点目标状态为 <status>，未投递 upgrade offer`。
-
-### 8.4 offer 载荷版本与端点绑定
-
-控制面按端点上报的能力选择签名载荷，字段顺序固定、逐字节校验：
-
-| 载荷 | 触发条件 | 绑定字段 |
-| --- | --- | --- |
-| v1 | 默认 | `version`、`os`、`arch`、`artifact_sha256`、`deadline`、`job_id` |
-| v2 | 端点上报 `agent:upgrade_offer_v2=supported` | v1 + `min_source_version`、`rollout_id`、`rollback` |
-| v3 | 端点上报 `agent:upgrade_offer_v3=supported` | v2 + enrollment 绑定的 `installation_id`、`endpoint_id` |
-
-- v3 载荷在 v2 字段之后追加两行安装/端点 ID（取自 authenticated enrollment，不新增
-  proto 字段）；Agent 用本地 identity 重算并验签，ID 不符即拒绝，因此 v3 offer 不能
-  被重放到另一端点。
-- 老 Agent 继续收到字节不变的 v1/v2；新 Agent 先试 v3，再回退 v2/v1，兼容尚未升级
-  的控制面。
-- **生产前提**：Agent 本地 identity 必须能提供 `installation_id` 与 `endpoint_id`；
-  只有两者都可解析时 Agent 才上报 `agent:upgrade_offer_v3=supported`。缺少
-  `endpoint_id` 时能力保持 `unknown`，升级继续使用 v2，不会声明本机无法验证的载荷。
-
-### 8.5 target / 计划状态
-
-- target：`pending → offered → acknowledged → downloading → applying → restarted →
-  verified`；失败 `failed`；Agent 回退旧版本报 `rolled_back`；计划 `abort` 时把
-  `pending` 及所有仍在 `offered` 的 target（含已投递未执行）置 `skipped` 并记录
-  `rollout_aborted`，已进入执行阶段的 target 保持原状，由 Agent 回报或 offer TTL
-  收敛。
-- `error_code` 优先使用 Agent 结果中精确匹配的稳定码：`below_min_source_version`、
-  `downgrade_rejected`、`signature_invalid`、`offer_expired`、
-  `artifact_digest_mismatch`；其他失败/回退原因统一记为 `upgrade_failed`。Agent 原文
-  始终保留在 `error_detail`（截断为单行 200 字符），不把自由文本当错误码。
-- wave：`pending`、`active`、`paused`、`completed`、`failed`。
-- 计划：`active`（创建后未 `start` 时 `started_at` 为空）、`paused`、`completed`、
-  `aborted`、`rolled_back`（状态枚举，含指标固定标签；当前计划级回滚流程不把源计划改成
-  该状态，而是新建反向计划）。
-- `rolled_back` 结局：计划级回滚或显式回滚 offer 成功后 Agent 回报 `ROLLED_BACK`，
-  target 置 `rolled_back`；`error_code` 同样取稳定码（如 `artifact_digest_mismatch`），
-  无稳定码时为 `upgrade_failed`，回退原因保留在 `error_detail`。
-- **Unix 就绪超时回滚**：新版本在 `ReadinessTimeout`（90 秒）内没有连上控制面时，
-  Agent 先把 `.previous` 恢复到可执行文件路径、删除 pending 并写入失败标记，再停止
-  进程让服务管理器拉起旧版本；旧版本启动后上报 `FAILED`
-  （`reason=health_check_failed`），控制面把 target 置 `failed`。运行版本与 pending
-  不一致的 `ConsumePending` 分支同样会回滚并上报失败，且不再被启动门禁屏蔽。
-
-## 9. 演练清单（可复制，测试环境专用）
-
-> 演练期间**不得在生产组织执行**。所有失败状态按实际记录，未验证项写「未确认」，
-> 不能视为通过。
-
-1. 备份 `agent-releases/release-index.yaml`，确认目标版本与回滚版本制品都存在。
-2. 两台测试 VM 在线（控制台 `online`，心跳 90 秒内）。
-3. 登录并保存 `CSRF`（§3 的登录命令）。
-4. 创建 `dry_run=true` 的两波计划，记录预检通过和端点计数。
-5. 生成真实 body 并提交：
-   ```bash
-   jq '.dry_run = false' /tmp/agent-rollout.json >/tmp/agent-rollout.real.json
-   CREATED=$(curl -sS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
-     -H 'Content-Type: application/json' --data-binary @/tmp/agent-rollout.real.json \
-     "$CP/api/v1/agent-rollouts")
-   echo "$CREATED" | jq .
-   ROLLOUT_ID=$(jq -r '.rollout.id // empty' <<<"$CREATED")
-   [ -n "$ROLLOUT_ID" ] || { echo "创建失败，见响应 issues" >&2; exit 1; }
-   ```
-6. 自动计划无需手工 `start`：窗口已开始时创建响应即应带 `started_at`、第一波
-   `active`，target 从 `offered` 到 `verified`（窗口未开始时保持未启动，等窗口开始
-   后由 Worker 自动启动）；手动计划（`auto_advance=false`）仍需 `start`。用 §6 的
-   SQL 核对计划与波次状态。
-7. 自动计划等待 `advance_interval_seconds` 停留后由 Worker 自动推进第二波（也可
-   手动 `promote` 立即推进）；确认第二波 `active` 且第一波 `completed`。
-8. 开启 `auto_advance=true` 的新计划（窗口 10 分钟、`advance_interval_seconds=60`
-   的测试配置），确认 Worker 在窗口内自动推进、窗口结束后 `paused(window_elapsed)`。
-   注意：若计划在窗口内先 `completed`，就不会再出现 `paused(window_elapsed)`；需让计划
-   至少留下一波在窗口结束后仍未完成。
-9. 失败演练：在**测试** release 目录篡改一台端点对应制品的 `file_sha256`，创建
-   `failure_threshold=0` 的计划。该计划必须满足 `auto_advance=true` 且窗口覆盖当前
-   时间（窗口未开始的未启动自动计划会在窗口开始后由 Worker 自动启动）；否则 Worker
-   对非自动或窗口外计划 no-op，`failure_threshold_exceeded` 永不触发。确认该端点 `failed`（`error_code`
-   多为 `upgrade_failed`，`error_detail` 含摘要不匹配原因）、计划自动暂停、`audit_records`
-   有 `agent.rollout.pause`、日志有「Agent 灰度计划自动暂停」、`/metrics` 的 paused
-   计数增加。
-10. 回滚演练：对已 `verified` 端点调用 `.../{id}/rollback`（带 reason），`start`
-    反向计划，确认端点版本回落并再次 `verified`；SQL 确认 `rollback=true`、
-    `parent_rollout_id` 正确。
-11. 清理：`abort` 剩余计划（带 reason），恢复 release index，撤销测试端点或重装
-    Agent，删除 `/tmp/axivow.cookies`、`/tmp/agent-rollout*.json`。
-
-VM 侧版本核对（升级前后各跑一次，记录报告路径与版本；主机/用户为占位符，实际值维护在
-`CLAUDE.local.md`，凭据只从 `AXIVOW_VM_PASSWORD` 或 SSH 密钥读取，不写入文档或仓库）：
+VM 侧版本核对（升级前后各执行一次；主机/用户为占位符，实际值维护在 `CLAUDE.local.md`，
+凭据只从 `AXIVOW_VM_PASSWORD` 或 SSH 密钥读取，不写入文档或仓库）：
 
 ```bash
 export AXIVOW_VM_HOST="<vm-host>"
 export AXIVOW_VM_USER="<vm-user>"
 
-# 升级前：只记录当前版本，不要带目标版本，否则会断言失败退出
+# 升级前：只记录当前版本
 scripts/vm-agent-verify.sh --host "$AXIVOW_VM_HOST" --user "$AXIVOW_VM_USER" \
   --agent-config /etc/axivow/agent.yaml \
   --service-label com.axivow.agent
@@ -451,7 +440,13 @@ scripts/vm-agent-verify.sh --host "$AXIVOW_VM_HOST" --user "$AXIVOW_VM_USER" \
   --expect-version 0.5.0
 ```
 
-`--expect-version` 会断言 `axivow-agent version` 输出与给定版本一致；不带该参数时只记录
-版本。`vm-agent-verify.sh` 的服务检查只覆盖 macOS（`--service-label`）与 Linux
-（`--service-unit`，如 `axivow-agent.service`），**Windows 记为 `unknown`**，需按
-`agent-manual-test.md` 的 Windows 清单单独人工验证。
+`--expect-version` 会断言 `axivow-agent version` 输出与给定版本一致；不带该参数只记录
+版本。脚本的服务检查覆盖 macOS（`--service-label`）与 Linux（`--service-unit`，如
+`axivow-agent.service`），Windows 需按 [Endpoint Agent 手动验收](agent-manual-test.md)
+单独人工验证。
+
+## 11. 相关文档
+
+- [管理员操作手册](../product/axivow-admin-guide.md)：控制台页面与日常任务入口
+- [部署与维护手册](production-deployment.md)：Agent 版本签名、发布与 Control Plane 升级
+- [Endpoint Agent 手动验收](agent-manual-test.md)：三平台安装、权限、升级与卸载实机验收

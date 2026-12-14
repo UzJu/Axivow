@@ -15,7 +15,7 @@ Axivow is a unified AI security platform designed to protect agents, skills, MCP
 ### 🌐 Website: **[axivow.io](https://axivow.io)**
 
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Go](https://img.shields.io/badge/Go-1.26.10-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Go](https://img.shields.io/badge/Go-1.26.11-00ADD8?logo=go&logoColor=white)](go.mod)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A5%2022-339933?logo=node.js&logoColor=white)](frontend/package.json)
 [![Docker Compose](https://img.shields.io/badge/Docker%20Compose-v2-2496ED?logo=docker&logoColor=white)](deployments/docker/compose.yaml)
 [![Agent](https://img.shields.io/badge/Agent-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#supported-products)
@@ -92,7 +92,7 @@ Per-product and per-event capabilities and verification scope are defined in [ag
 
 ### One-command deployment (recommended)
 
-Prerequisites: Docker Engine + Docker Compose v2, `openssl`, and `curl`. On Debian/Ubuntu the script checks for missing dependencies and installs them with apt (including Go 1.26.10 when agents need to be packaged). Use `--no-install-deps` to disable automatic installation, or `--check-deps` to only check.
+Prerequisites: Docker Engine + Docker Compose v2, `openssl`, and `curl`. On Debian/Ubuntu the script checks for missing dependencies and installs them with apt (including Go 1.26.11 when agents need to be packaged). Use `--no-install-deps` to disable automatic installation, or `--check-deps` to only check.
 
 ```bash
 git clone https://github.com/UzJu/Axivow.git axivow
@@ -122,25 +122,25 @@ Stop the deployment (data volumes are preserved):
 bash scripts/deploy-local.sh --down
 ```
 
-By default the script syncs the latest local build from `agent-releases/` in the repository root (and builds it if no artifacts exist). It also supports `--project NAME`, `--with-agent` (force a full-platform agent rebuild from source), `--agent-bundle PATH` (import a prebuilt release bundle), `--agent-version VER`, `--grpc-tls` (TLS terminated at the CLB/proxy; the install script generates TLS configuration for agents), and `--secure-cookies` (console accessed over HTTPS). See [deployments/docker/README.md](deployments/docker/README.md) for the complete reference.
+By default the script syncs the latest local build from `agent-releases/` in the repository root (and builds it if no artifacts exist). It also supports `--project NAME`, `--with-agent` (force a full-platform agent rebuild from source), `--with-gateway` (enable optional Gateway), `--with-sandbox` (enable single-host Skill sandbox), `--agent-bundle PATH` (import a prebuilt release bundle), `--agent-version VER`, `--grpc-tls` (TLS terminated at the proxy; the install script generates TLS configuration for agents), and `--secure-cookies` (console accessed over HTTPS). Reuse the same parameters as the initial deployment when updating; see [deployments/docker/README.md](deployments/docker/README.md) for the complete reference.
 
 > The default Compose stack targets local machines or controlled internal networks and uses plaintext HTTP/gRPC. When exposing it externally, TLS must be terminated at the CLB/proxy: use `--grpc-tls --secure-cookies` to generate the corresponding configuration. Certificates and private keys are managed by the CLB/proxy.
 
 ### Install the endpoint agent
 
-In the console, go to **Assets & Endpoints → Endpoints → Register and install agent**. The console generates a one-time registration code and shows the install command:
+In the console, go to **AI BOM → Endpoints → Register and install agent**. The drawer lets you choose an organization or department and reads the matching install key, then shows an install command that embeds it:
 
 ```bash
-curl -fsSL http://localhost/api/v1/install/agent.sh | sudo sh
+curl -fsSL http://localhost/api/v1/install/agent.sh | sudo sh -s -- --install-key <install-key>
 ```
 
-The default one-command deployment syncs the latest agent artifacts (the local build in `agent-releases/`, or an automatic build when none exist), so the install command works immediately. You can also force a rebuild with `deploy-local.sh --with-agent`, import a release bundle with `--agent-bundle`, or upload a release bundle in the console. Artifacts are public read-only resources; registration codes are read only from the terminal and never enter URLs, environment variables, or command-line arguments.
+The default one-command deployment syncs the latest agent artifacts (the local build in `agent-releases/`, or an automatic build when none exist), so the install command works immediately. You can also force a rebuild with `deploy-local.sh --with-agent`, import a release bundle with `--agent-bundle`, or upload a release bundle in the console. Artifacts are public read-only resources; the install key is a reusable enrollment credential and must only be copied from the console to the target machine (or read via hidden prompt), never placed in URLs or environment variables. When passed as `--install-key`/`-InstallKey` it appears in the command line, shell history, and process list; on shared machines use the hidden prompt or `--enrollment-code-file` (0400/0600 file) instead.
 
-> **macOS production builds must be signed with a stable certificate identity**: unsigned ad-hoc artifacts lose Full Disk Access after every upgrade and require the user to re-grant it. See the [production deployment runbook](docs/operations/production-deployment.md) for certificate generation, rcodesign packaging, console publishing, and the first-migration authorization steps. The first switch from an older build to a signed build still requires one re-grant; subsequent upgrades signed with the same certificate do not.
+> **macOS production builds must be signed with a stable certificate identity**: unsigned ad-hoc artifacts lose Full Disk Access after every upgrade and require the user to re-grant it. See the [deployment and maintenance runbook](docs/operations/production-deployment.md) for certificate generation, rcodesign/macOS self-signed/unsigned packaging, console publishing, and the first-migration authorization steps. The first switch from an older build to a signed build still requires one re-grant; subsequent upgrades signed with the same certificate do not.
 
 ### Local development
 
-Prerequisites: Go 1.26.10 and Node.js ≥ 22 (npm). Local development uses fixed ports: Backend HTTP `8080`, Agent gRPC `9444`, and console `8000`.
+Prerequisites: Go 1.26.11 and Node.js ≥ 22 (npm). Local development uses fixed ports: Backend HTTP `8080`, Agent gRPC `9444`, and console `8000`.
 
 ```bash
 make frontend-install        # install frontend dependencies once (npm ci)
@@ -154,7 +154,7 @@ go run ./backend/cmd/axivow-backend --config configs/backend.yaml
 ## Deployment
 
 - **Local / controlled internal network**: use the one-command script above; the console is at `http://localhost`.
-- **Production**: domain → CLB/reverse proxy (HTTPS termination) → `web:80`. Agent gRPC `9443` is passed through at TCP level, and the backend terminates TLS via `grpc_tls`. The security group should allow only the load balancer to reach `80`/`9443`. NGINX forwards `X-Forwarded-Proto`, and the install command uses it to generate `https://<domain>`.
+- **Production**: domain → CLB/reverse proxy (HTTPS termination) → `web:80`. For Agent gRPC `9443`, the recommended setup is TLS termination at the proxy with plaintext backhaul and `deploy-local.sh --grpc-tls` (certificates stay at the proxy). If the proxy can only pass TCP through to `9443`, manually enable backend `grpc_tls` in `deployments/docker/backend.yaml` and place certificates in `deployments/docker/secrets/`; the deployment script does not generate that certificate configuration. The security group should allow only the load balancer to reach `80`/`9443`. NGINX forwards `X-Forwarded-Proto`, and the install command uses it to generate `https://<domain>`.
 - **Linux secret permissions**: the API/Worker run as distroless nonroot (uid `65532`), so bind-mounted secrets must be owned accordingly:
 
   ```bash
@@ -169,7 +169,7 @@ go run ./backend/cmd/axivow-backend --config configs/backend.yaml
   ```
 
   Before starting it manually, prepare `gateway-control-token`, `bundle.pub`, and other secrets as described in the Gateway section of [deployments/docker/README.md](deployments/docker/README.md).
-- **Production hardening**: layer [`compose.production.yaml`](deployments/docker/compose.production.yaml) to enable `no-new-privileges` and `cap_drop: ALL` for api/worker, enable `no-new-privileges` for web, and apply unified log rotation:
+- **Production hardening**: layer [`compose.production.yaml`](deployments/docker/compose.production.yaml) to enable `no-new-privileges` and `cap_drop: ALL` for api/worker, enable `no-new-privileges` for web, and apply unified log rotation. `deploy-local.sh` and `upgrade-control-plane.sh` do not load this file automatically, so keep it explicit after enabling it:
 
   ```bash
   docker compose -p axivow -f deployments/docker/compose.yaml \
@@ -183,7 +183,7 @@ go run ./backend/cmd/axivow-backend --config configs/backend.yaml
   bash scripts/upgrade-control-plane.sh    # back up, rebuild, restart, and check service status
   ```
 
-  Restore with `scripts/restore-control-plane.sh --file <backup>`. Back up `deployments/docker/secrets/` and the `install_state` volume separately as described in the deployment documentation.
+  Restore with `scripts/restore-control-plane.sh --file <backup>`. Back up `deployments/docker/secrets/`, the `install_state` and `models_config` volumes, and `release_uploads` when console uploads are used, as described in the deployment documentation. `--secure-cookies`/`--grpc-tls`/`--with-sandbox` generate runtime configuration; the upgrade script loads `deployments/docker/compose.runtime.yaml` and detects enabled Gateway / single-host Skill sandbox services. If that file is missing, parameters change, or `Dockerfile.eval` changed, re-run `deploy-local.sh` with the full parameter set used for the initial deployment. The upgrade script does not load a manually layered `compose.production.yaml`. See the [deployment and maintenance runbook](docs/operations/production-deployment.md) for the complete procedure.
 - **Untrusted assessment**: Sandbox Manager/Worker run on separate isolated nodes (runc by default, Kata optional) and are not part of the Control Plane Compose stack. See the [Sandbox Runtime operations guide](docs/operations/sandbox-runtime.md).
 
 Before a production release, pin image digests through the release pipeline (backend images must reference digests provided by the release registry). For the complete topology, port boundaries, and secret flow for TLS, backup/rollback, and upgrade acceptance, see the [self-hosted container deployment architecture](docs/architecture/deployment.md).
@@ -242,7 +242,7 @@ Most repository documentation is currently written in Chinese; the links below p
 | [Product documentation index](docs/product/README.md) | Product guides, operations manual, and public reports |
 | [Performance report](docs/product/axivow-performance-report.md) | Capacity stress tests and 24-hour soak results |
 | [Self-hosted deployment architecture](docs/architecture/deployment.md) | Topology, image baseline, network, secrets, upgrade, and backup |
-| [Production deployment runbook](docs/operations/production-deployment.md) | Control plane `--secure-cookies` deployment, agent certificate and signing, macOS FDA one-time authorization |
+| [Deployment and maintenance runbook](docs/operations/production-deployment.md) | First-time deployment, routine updates/backup/restore, agent signing modes (unsigned, macOS self-signed, rcodesign), and macOS FDA authorization |
 | [Docker deployment guide](deployments/docker/README.md) | One-command script, ports, CLB topology, agent artifacts, and Gateway |
 | [Agent manual acceptance](docs/operations/agent-manual-test.md) | Three-platform installation, permissions, upgrade/uninstall, and probe behavior |
 | [Gateway operations](docs/operations/gateway-runbook.md) | Bundle/LKG, credentials, and KEK operations |
@@ -318,7 +318,7 @@ The Gateway needs to pull a signed Bundle from the Backend. Check that `deployme
 - Biome, Vitest, and Playwright (linting, unit tests, and end-to-end tests)
 
 ### Backend and data
-- Go 1.26.10: gRPC/Protobuf, pgx/v5, goose, tree-sitter
+- Go 1.26.11: gRPC/Protobuf, pgx/v5, goose, tree-sitter
 - PostgreSQL 18
 - Docker Engine + Compose v2
 - Nginx Unprivileged (console static assets and reverse proxy)
