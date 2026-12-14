@@ -125,7 +125,7 @@ func (w *RolloutAutoAdvanceWorker) sweep(ctx context.Context) {
 }
 
 // recordResult 只在 Service 真正完成一次状态迁移时写审计；并发竞争返回的
-// no-op 结果（Advanced/Paused/Completed 全为 false）不产生审计。
+// no-op 结果（Started/Advanced/Paused/Completed 全为 false）不产生审计。
 func (w *RolloutAutoAdvanceWorker) recordResult(ctx context.Context, res rollout.AutoAdvanceResult) {
 	switch {
 	case res.Paused:
@@ -142,6 +142,14 @@ func (w *RolloutAutoAdvanceWorker) recordResult(ctx context.Context, res rollout
 		w.logger.Warn("Agent 灰度计划自动暂停",
 			"rollout_id", res.RolloutID, "reason", res.PauseReason,
 			"failed", res.Failed, "finished", res.Finished, "failure_rate", res.FailureRate)
+	case res.Started:
+		w.writeAudit(ctx, res.OrgID, audit.Record{
+			ActorType: "system", ActorID: "system",
+			Action: "agent.rollout.start", TargetType: "agent_rollout", TargetID: res.RolloutID,
+			Result: "success",
+			Diff:   map[string]any{"trigger": "auto"},
+		})
+		w.logger.Info("Agent 灰度计划自动启动", "rollout_id", res.RolloutID)
 	case res.Completed:
 		// 最后一波完成时 Service 同时置 Advanced=true、PromotedWave=0；完成
 		// 事件优先于推进事件，避免写出 wave_seq=0 的 promote 审计。

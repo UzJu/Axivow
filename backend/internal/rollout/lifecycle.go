@@ -214,6 +214,10 @@ func (s *Service) Pause(ctx context.Context, orgID, rolloutID, reason string) (i
 	}
 	if current := activeWave(waves); current != nil {
 		transition.Waves = []inventory.WaveTransition{{WaveID: current.ID, From: inventory.WaveActive, To: inventory.WavePaused}}
+	} else if r.StartedAt == nil {
+		// 未启动计划没有波次可迁移；要求 started_at 仍为空，避免与并发 Start
+		// 交错提交后留下 paused 计划下存在 active 波次。
+		transition.RequireStartedAtNil = true
 	}
 	if err := s.store.ApplyRolloutTransition(ctx, orgID, transition); err != nil {
 		return inventory.AgentRollout{}, err

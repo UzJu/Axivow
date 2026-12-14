@@ -481,6 +481,8 @@ export default {
   'pages.rollouts.nextStep.rolledBack': '计划已回滚。',
   'pages.rollouts.nextStep.waitingWindow':
     '自动推进将在执行窗口开始（{time}）后生效；手动推进不受窗口限制。',
+  'pages.rollouts.nextStep.waitingWindowStart':
+    '将在执行窗口开始（{time}）后自动启动第 1 批；手动推进不受窗口限制。',
   'pages.rollouts.nextStep.waveDone': '第 {seq} 批已完成，等待推进下一批。',
   'pages.rollouts.pauseReason.failureThreshold': '失败率超过阈值，已自动暂停',
   'pages.rollouts.pauseReason.windowElapsed': '执行窗口已结束，已自动暂停',
@@ -517,7 +519,7 @@ export default {
   'pages.rollouts.status.paused': '已暂停',
   'pages.rollouts.status.rolledBack': '已回滚',
   'pages.rollouts.subtitle':
-    '按设备组分批灰度下发 Agent 新版本；创建后需在详情页启动第 1 批',
+    '按设备组分批灰度下发 Agent 新版本；默认创建即启动第 1 批并自动推进后续批次',
   'pages.rollouts.summary.advance': '推进方式',
   'pages.rollouts.summary.auto': '自动推进',
   'pages.rollouts.summary.createdAt': '创建时间',
@@ -569,13 +571,15 @@ export default {
   'pages.rollouts.wizard.afterCreate': '创建后行为',
   'pages.rollouts.wizard.afterCreateDesc':
     '计划以「进行中·未启动」创建，不会自动投递；需要在详情页点击「启动」激活第 1 批。',
+  'pages.rollouts.wizard.afterCreateDescAuto':
+    '计划创建后自动启动第 1 批并投递升级 offer（执行窗口未开始时由 Worker 在窗口开始后启动）；当前批全部终端结束后自动推进后续批次。',
   'pages.rollouts.wizard.applyHalfSplit': '改为两批各 50%',
   'pages.rollouts.wizard.artifactAvailability': '目标包可用性：',
   'pages.rollouts.wizard.artifactCovered':
     '发布索引中的目标版本制品已覆盖范围内全部平台。',
   'pages.rollouts.wizard.autoAdvance': '自动推进',
   'pages.rollouts.wizard.autoAdvanceExtra':
-    '关闭：在当前批全部终端结束后，由管理员在详情页手动推进。开启：由 Worker 在当前批结束后按部署配置的停留间隔自动推进；执行窗口与失败阈值仅在此模式下生效。',
+    '默认开启：计划创建后自动启动第 1 批（执行窗口未开始时由 Worker 在窗口开始后启动），当前批全部终端结束后由 Worker 按部署配置的停留间隔自动推进；执行窗口与失败阈值仅在此模式下生效。关闭：由管理员在详情页手动启动和推进。',
   'pages.rollouts.wizard.byArch': '架构',
   'pages.rollouts.wizard.byOs': '系统',
   'pages.rollouts.wizard.byVersion': '来源版本',
@@ -587,11 +591,21 @@ export default {
   'pages.rollouts.wizard.createHintBlocked': '预检通过后才能创建',
   'pages.rollouts.wizard.createHintReady':
     '创建后计划处于进行中但未启动，不会自动投递',
+  'pages.rollouts.wizard.createHintReadyAuto':
+    '创建后自动启动第 1 批并投递升级 offer；执行窗口未开始时等窗口开始后自动启动',
   'pages.rollouts.wizard.createNoRollout': '创建失败：服务端未返回计划',
   'pages.rollouts.wizard.createOnlyHint':
     '点击「创建计划」只保存计划，不会向任何终端投递 offer。',
+  'pages.rollouts.wizard.createOnlyHintAuto':
+    '点击「创建计划」会创建计划并自动启动第 1 批、投递 upgrade offer；执行窗口未开始时等窗口开始后再启动。',
   'pages.rollouts.wizard.created':
     '升级计划已创建，请在详情页启动第 1 批（目标版本 v{version}）',
+  'pages.rollouts.wizard.createdAutoPending':
+    '升级计划已创建，将在执行窗口开始后自动启动第 1 批（目标版本 v{version}）',
+  'pages.rollouts.wizard.createdStarted':
+    '升级计划已创建并已启动第 1 批（目标版本 v{version}）',
+  'pages.rollouts.wizard.excludedAlreadyOnVersionReason':
+    '（当前版本已不低于目标版本，自动跳过）',
   'pages.rollouts.wizard.deleteWaveAria': '删除第 {index} 批',
   'pages.rollouts.wizard.determinedAfterPreflight': '预检后确定',
   'pages.rollouts.wizard.excludedEndpoints': '排除终端',
@@ -626,6 +640,8 @@ export default {
   'pages.rollouts.wizard.preflightPassed': '预检通过',
   'pages.rollouts.wizard.preflightPassedDesc':
     '。确认以下范围后创建计划，创建不会自动投递。',
+  'pages.rollouts.wizard.preflightPassedDescAuto':
+    '。确认以下范围后创建计划；自动推进模式会在创建后立即启动第 1 批并投递升级 offer（执行窗口未开始时等窗口开始后启动）。',
   'pages.rollouts.wizard.previous': '上一步',
   'pages.rollouts.wizard.recheck': '重新预检',
   'pages.rollouts.wizard.rollbackVersion': '回滚版本（可选）',

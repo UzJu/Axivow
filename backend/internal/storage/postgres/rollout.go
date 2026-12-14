@@ -359,8 +359,9 @@ SET status = $2,
     pause_reason = $3,
     started_at = COALESCE($4, started_at),
     completed_at = COALESCE($5, completed_at)
-WHERE organization_id = $1 AND id = $6::uuid AND status = $7`,
-		orgID, string(tr.To), tr.PauseReason, tr.StartedAt, tr.CompletedAt, tr.RolloutID, string(tr.From))
+WHERE organization_id = $1 AND id = $6::uuid AND status = $7
+  AND (NOT $8 OR started_at IS NULL)`,
+		orgID, string(tr.To), tr.PauseReason, tr.StartedAt, tr.CompletedAt, tr.RolloutID, string(tr.From), tr.RequireStartedAtNil)
 	if err != nil {
 		return err
 	}
@@ -415,7 +416,8 @@ WHERE t.rollout_id = r.id AND r.organization_id = $7 AND r.id = $8::uuid
 }
 
 // ListGroupEndpoints 返回设备组内可升级端点的创建时快照，按 hostname 稳定
-// 排序，排除 revoked/uninstalled。组成员关系只在创建计划时读取一次。
+// 排序，排除 revoked/uninstalling/uninstalled（与 labels/percent scope 的
+// 可用状态口径一致）。组成员关系只在创建计划时读取一次。
 func (s *Store) ListGroupEndpoints(ctx context.Context, orgID string, groupIDs []string) ([]inventory.Endpoint, error) {
 	if len(groupIDs) == 0 {
 		return []inventory.Endpoint{}, nil
@@ -423,7 +425,7 @@ func (s *Store) ListGroupEndpoints(ctx context.Context, orgID string, groupIDs [
 	rows, err := s.pool.Query(ctx, endpointSelect+`
 WHERE e.organization_id = $1
   AND e.group_id::text = ANY($2::text[])
-  AND e.status NOT IN ('revoked', 'uninstalled')
+  AND e.status NOT IN ('revoked', 'uninstalling', 'uninstalled')
 ORDER BY e.hostname ASC, e.id ASC`, orgID, groupIDs)
 	if err != nil {
 		return nil, err

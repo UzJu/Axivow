@@ -529,6 +529,8 @@ export default {
   'pages.rollouts.nextStep.rolledBack': 'The rollout was rolled back.',
   'pages.rollouts.nextStep.waitingWindow':
     'Auto-advance takes effect after the execution window starts ({time}); manual promotion is not restricted by the window.',
+  'pages.rollouts.nextStep.waitingWindowStart':
+    'Batch 1 will start automatically after the execution window starts ({time}); manual promotion is not restricted by the window.',
   'pages.rollouts.nextStep.waveDone':
     'Batch {seq} is complete; waiting to promote the next batch.',
   'pages.rollouts.pauseReason.failureThreshold':
@@ -569,7 +571,7 @@ export default {
   'pages.rollouts.status.paused': 'Paused',
   'pages.rollouts.status.rolledBack': 'Rolled back',
   'pages.rollouts.subtitle':
-    'Roll out new agent versions to device groups in staged batches; after creation, start batch 1 from the detail page',
+    'Roll out new agent versions to device groups in staged batches; creation starts batch 1 and later batches advance automatically by default',
   'pages.rollouts.summary.advance': 'Advance mode',
   'pages.rollouts.summary.auto': 'Automatic',
   'pages.rollouts.summary.createdAt': 'Created at',
@@ -622,6 +624,8 @@ export default {
   'pages.rollouts.wizard.afterCreate': 'Behavior after creation',
   'pages.rollouts.wizard.afterCreateDesc':
     'The rollout is created as "in progress, not started" and does not deliver anything automatically; click "Start" on the detail page to activate batch 1.',
+  'pages.rollouts.wizard.afterCreateDescAuto':
+    'After creation, batch 1 starts automatically and upgrade offers are delivered (if the execution window has not started, the Worker starts it when the window opens); later batches advance automatically after all endpoints in the current batch finish.',
   'pages.rollouts.wizard.applyHalfSplit': 'Use two batches of 50%',
   'pages.rollouts.wizard.artifactAvailability':
     'Target artifact availability: ',
@@ -629,7 +633,7 @@ export default {
     'The target-version artifact in the release index covers all platforms in scope.',
   'pages.rollouts.wizard.autoAdvance': 'Automatic advance',
   'pages.rollouts.wizard.autoAdvanceExtra':
-    'Off: after all endpoints in the current batch finish, an administrator promotes manually from the detail page. On: the Worker advances automatically after the current batch finishes, using the deployment-configured dwell interval; the execution window and failure threshold apply only in this mode.',
+    'On by default: after creation batch 1 starts automatically (if the execution window has not started, the Worker starts it when the window opens), and the Worker advances later batches using the deployment-configured dwell interval after the current batch finishes; the execution window and failure threshold apply only in this mode. Off: an administrator starts and promotes manually from the detail page.',
   'pages.rollouts.wizard.byArch': 'Architecture',
   'pages.rollouts.wizard.byOs': 'OS',
   'pages.rollouts.wizard.byVersion': 'From version',
@@ -642,12 +646,22 @@ export default {
     'Creation is enabled after the preflight check passes',
   'pages.rollouts.wizard.createHintReady':
     'After creation the rollout is in progress but not started and delivers nothing automatically',
+  'pages.rollouts.wizard.createHintReadyAuto':
+    'Creation starts batch 1 automatically and delivers upgrade offers; if the execution window has not started, it starts when the window opens',
   'pages.rollouts.wizard.createNoRollout':
     'Creation failed: the server did not return a rollout',
   'pages.rollouts.wizard.createOnlyHint':
     'Clicking "Create rollout" only saves the rollout and delivers no offers to any endpoint.',
+  'pages.rollouts.wizard.createOnlyHintAuto':
+    'Clicking "Create rollout" creates the rollout, starts batch 1 automatically and delivers upgrade offers; if the execution window has not started, it starts when the window opens.',
   'pages.rollouts.wizard.created':
     'Rollout created; start batch 1 from the detail page (target version v{version})',
+  'pages.rollouts.wizard.createdAutoPending':
+    'Rollout created; batch 1 will start automatically when the execution window opens (target version v{version})',
+  'pages.rollouts.wizard.createdStarted':
+    'Rollout created and batch 1 started (target version v{version})',
+  'pages.rollouts.wizard.excludedAlreadyOnVersionReason':
+    ' (already at or above the target version; skipped automatically)',
   'pages.rollouts.wizard.deleteWaveAria': 'Delete batch {index}',
   'pages.rollouts.wizard.determinedAfterPreflight':
     'Determined after preflight',
@@ -687,6 +701,8 @@ export default {
   'pages.rollouts.wizard.preflightPassed': 'Preflight check passed',
   'pages.rollouts.wizard.preflightPassedDesc':
     '. Confirm the scope below and create the rollout; creation delivers nothing automatically.',
+  'pages.rollouts.wizard.preflightPassedDescAuto':
+    '. Confirm the scope below and create the rollout; automatic mode starts batch 1 immediately and delivers upgrade offers (if the execution window has not started, it starts when the window opens).',
   'pages.rollouts.wizard.previous': 'Previous',
   'pages.rollouts.wizard.recheck': 'Run preflight again',
   'pages.rollouts.wizard.rollbackVersion': 'Rollback version (optional)',

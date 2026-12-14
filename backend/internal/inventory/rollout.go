@@ -181,8 +181,11 @@ type RolloutTransition struct {
 	PauseReason string
 	StartedAt   *time.Time
 	CompletedAt *time.Time
-	Waves       []WaveTransition
-	Targets     []TargetTransition
+	// RequireStartedAtNil 为 true 时 rollout 的 CAS 额外要求 started_at 仍为空，
+	// 防止暂停未启动计划与并发自动启动交错后留下 paused 计划下的 active 波次。
+	RequireStartedAtNil bool
+	Waves               []WaveTransition
+	Targets             []TargetTransition
 }
 
 type WaveTransition struct {

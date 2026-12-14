@@ -202,6 +202,20 @@ describe('rolloutStatusDetail', () => {
       ),
     ).toBeUndefined();
   });
+
+  it('shows an unstarted auto plan waiting for its window as waiting, not notStarted', () => {
+    const waiting = rollout({
+      started_at: null,
+      auto_advance: true,
+      window_start: '2026-11-25T00:00:00Z',
+    });
+    const now = Date.parse('2026-11-24T00:00:00Z');
+    expect(rolloutStatusDetail(waiting, [], {}, now)).toBe(
+      '等待执行窗口开始',
+    );
+    expect(rolloutNextStep(waiting, [], {}, now)).toContain('执行窗口开始');
+    expect(rolloutNextStep(waiting, [], {}, now)).not.toContain('点击「启动」');
+  });
 });
 
 describe('rolloutNextStep', () => {

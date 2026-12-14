@@ -246,9 +246,9 @@ axivow-agent install --config ~/.axivow/agent.yaml \
       心跳版本匹配后 `verified`；未把 `offered` 当成功。
 - [ ] 3. 手动 `promote` 第二波；全部 verified 后计划 `completed`。
 - [ ] 4. 把一台测试机的制品 SHA 改错（仅测试 release 目录），创建
-      `failure_threshold=0` 的**自动**计划：必须 `auto_advance=true`、执行 `start`
-      （`started_at` 非空）、窗口覆盖当前时间，Worker 才会评估失败率；否则计划
-      no-op。该端点 `failed`，计划自动 `paused(failure_threshold_exceeded)`，审计
+      `failure_threshold=0` 的**自动**计划：必须 `auto_advance=true`、窗口覆盖当前
+      时间（未启动的自动计划会在窗口开始后由 Worker 自动启动），Worker 才会评估失败率；
+      否则计划 no-op。该端点 `failed`，计划自动 `paused(failure_threshold_exceeded)`，审计
       `agent.rollout.pause` 与 WARN 日志存在。
 - [ ] 5. 对已 verified 端点执行计划级回滚，`reason` 必填；新计划 `rollback=true`，
       端点版本回到 `rollback_version` 并再次 `verified`。只有上报

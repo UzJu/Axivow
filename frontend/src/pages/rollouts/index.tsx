@@ -102,7 +102,7 @@ export default function RolloutsPage() {
         subtitle={intl.formatMessage({
           id: 'pages.rollouts.subtitle',
           defaultMessage:
-            '按设备组分批灰度下发 Agent 新版本；创建后需在详情页启动第 1 批',
+            '按设备组分批灰度下发 Agent 新版本；默认创建即启动第 1 批并自动推进后续批次',
         })}
         actions={
           canUpdate ? (

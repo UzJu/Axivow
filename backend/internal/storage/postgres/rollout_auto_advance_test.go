@@ -73,7 +73,7 @@ func TestRolloutAutoAdvanceCandidates(t *testing.T) {
 
 	included := seedAutoAdvanceRollout(t, store, ctx, orgID, []string{host("host-inc")}, true, &started, nil, nil)
 	seedAutoAdvanceRollout(t, store, ctx, orgID, []string{host("host-manual")}, false, &started, nil, nil)
-	seedAutoAdvanceRollout(t, store, ctx, orgID, []string{host("host-unstarted")}, true, nil, nil, nil)
+	unstarted := seedAutoAdvanceRollout(t, store, ctx, orgID, []string{host("host-unstarted")}, true, nil, nil, nil)
 	seedAutoAdvanceRollout(t, store, ctx, orgID, []string{host("host-future")}, true, &started, &future, nil)
 	paused := seedAutoAdvanceRollout(t, store, ctx, orgID, []string{host("host-paused")}, true, &started, nil, nil)
 	if _, err := store.pool.Exec(ctx,
@@ -85,8 +85,15 @@ func TestRolloutAutoAdvanceCandidates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAutoAdvanceRollouts: %v", err)
 	}
-	if len(candidates) != 1 || candidates[0].RolloutID != included.ID || candidates[0].OrgID != orgID {
-		t.Fatalf("候选 = %+v，期望只有 %s", candidates, included.ID)
+	// 未 start 的自动计划同样进入候选，由 Service.AutoAdvance 在窗口开始后自动启动。
+	want := map[string]bool{included.ID: true, unstarted.ID: true}
+	if len(candidates) != len(want) {
+		t.Fatalf("候选 = %+v，期望 %s 与 %s", candidates, included.ID, unstarted.ID)
+	}
+	for _, c := range candidates {
+		if !want[c.RolloutID] || c.OrgID != orgID {
+			t.Fatalf("意外候选 = %+v", c)
+		}
 	}
 
 	limited, err := store.ListAutoAdvanceRollouts(ctx, now, 1)

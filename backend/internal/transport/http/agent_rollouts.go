@@ -88,11 +88,16 @@ type rolloutCreateRequest struct {
 	Scope            rolloutScopeDTO      `json:"scope"`
 	Waves            []rolloutWaveSpecDTO `json:"waves"`
 	FailureThreshold float64              `json:"failure_threshold"`
-	AutoAdvance      bool                 `json:"auto_advance"`
-	WindowStart      string               `json:"window_start"`
-	WindowEnd        string               `json:"window_end"`
-	RollbackVersion  string               `json:"rollback_version"`
-	DryRun           bool                 `json:"dry_run"`
+	// AutoAdvance 省略时默认 true（自动启动并按波自动推进）；显式 false 才是手动模式。
+	AutoAdvance     *bool  `json:"auto_advance"`
+	WindowStart     string `json:"window_start"`
+	WindowEnd       string `json:"window_end"`
+	RollbackVersion string `json:"rollback_version"`
+	DryRun          bool   `json:"dry_run"`
+}
+
+func (req rolloutCreateRequest) autoAdvance() bool {
+	return req.AutoAdvance == nil || *req.AutoAdvance
 }
 
 type rolloutIssueDTO struct {
@@ -178,7 +183,7 @@ func (req rolloutCreateRequest) toInput() rollout.CreateInput {
 		TargetVersion:    strings.TrimSpace(req.TargetVersion),
 		Scope:            req.Scope.toDomain(),
 		FailureThreshold: req.FailureThreshold,
-		AutoAdvance:      req.AutoAdvance,
+		AutoAdvance:      req.autoAdvance(),
 		RollbackVersion:  strings.TrimSpace(req.RollbackVersion),
 		DryRun:           req.DryRun,
 	}
@@ -303,7 +308,8 @@ func (s *server) handleCreateAgentRollout(w http.ResponseWriter, r *http.Request
 	s.recordAudit(r, "agent.rollout.create", "agent_rollout", created.ID, "success", map[string]any{
 		"target_version": created.TargetVersion,
 		"waves":          len(req.Waves),
-		"auto_advance":   req.AutoAdvance,
+		"auto_advance":   req.autoAdvance(),
+		"started":        created.StartedAt != nil,
 	})
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"ok":      true,

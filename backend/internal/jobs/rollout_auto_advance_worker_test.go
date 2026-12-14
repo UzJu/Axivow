@@ -304,6 +304,30 @@ func TestRolloutAutoAdvanceWorkerRecordsPromoteResult(t *testing.T) {
 	}
 }
 
+func TestRolloutAutoAdvanceWorkerRecordsStartResult(t *testing.T) {
+	var buf bytes.Buffer
+	auditWriter := &fakeAuditWriter{}
+	worker := newCapturingWorker(t, auditWriter, &buf)
+
+	worker.recordResult(context.Background(), rollout.AutoAdvanceResult{
+		OrgID: "org-1", RolloutID: "rollout-1", Started: true,
+	})
+
+	if len(auditWriter.records) != 1 {
+		t.Fatalf("审计条数 = %d，期望 1", len(auditWriter.records))
+	}
+	rec := auditWriter.records[0]
+	if rec.Action != "agent.rollout.start" || rec.TargetID != "rollout-1" {
+		t.Fatalf("审计记录 = %+v", rec)
+	}
+	if rec.ActorType != "system" || rec.ActorID != "system" || rec.Diff["trigger"] != "auto" {
+		t.Fatalf("审计记录 = %+v", rec)
+	}
+	if strings.Contains(buf.String(), "level=WARN") {
+		t.Fatalf("自动启动不应写 WARN 日志: %s", buf.String())
+	}
+}
+
 func TestRolloutAutoAdvanceWorkerRecordsCompletedResult(t *testing.T) {
 	var buf bytes.Buffer
 	auditWriter := &fakeAuditWriter{}

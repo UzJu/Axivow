@@ -231,7 +231,7 @@ func TestListGroupEndpointsExcludesRevoked(t *testing.T) {
 	}
 	groupID := group.ID
 	var endpoints []inventory.Endpoint
-	for _, host := range []string{"host-1", "host-2"} {
+	for _, host := range []string{"host-1", "host-2", "host-3"} {
 		ep, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
 			Hostname: host, OS: "darwin", Architecture: "arm64", Status: inventory.EndpointOnline, GroupID: &groupID,
 		})
@@ -241,14 +241,17 @@ func TestListGroupEndpointsExcludesRevoked(t *testing.T) {
 		endpoints = append(endpoints, ep)
 	}
 	if err := store.SetEndpointStatus(ctx, orgID, endpoints[1].ID, inventory.EndpointRevoked); err != nil {
-		t.Fatalf("SetEndpointStatus: %v", err)
+		t.Fatalf("SetEndpointStatus(revoked): %v", err)
+	}
+	if err := store.SetEndpointStatus(ctx, orgID, endpoints[2].ID, inventory.EndpointUninstalling); err != nil {
+		t.Fatalf("SetEndpointStatus(uninstalling): %v", err)
 	}
 	got, err := store.ListGroupEndpoints(ctx, orgID, []string{groupID})
 	if err != nil {
 		t.Fatalf("ListGroupEndpoints: %v", err)
 	}
 	if len(got) != 1 || got[0].ID != endpoints[0].ID {
-		t.Fatalf("结果 = %+v，期望只返回未撤销端点", got)
+		t.Fatalf("结果 = %+v，期望只返回在线端点（排除 revoked 与 uninstalling）", got)
 	}
 }
 

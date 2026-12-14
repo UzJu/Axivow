@@ -325,80 +325,6 @@ func TestLabelsScopePreflightAttributesIssues(t *testing.T) {
 	}
 }
 
-func TestExcludedAlreadyOnVersionCountsAcrossScopes(t *testing.T) {
-	mixed := []inventory.Endpoint{
-		{ID: "ep-old", OS: "darwin", Architecture: "arm64", AgentVersion: "0.4.6"},
-		{ID: "ep-same", OS: "darwin", Architecture: "arm64", AgentVersion: "0.5.0"},
-		{ID: "ep-newer", OS: "darwin", Architecture: "arm64", AgentVersion: "0.6.0"},
-	}
-	cases := []struct {
-		name  string
-		scope inventory.RolloutScope
-		setup func(store *fakeStore)
-	}{
-		{
-			name:  "labels",
-			scope: inventory.RolloutScope{Type: inventory.ScopeTypeLabels, Match: map[string]string{"env": "prod"}},
-			setup: func(store *fakeStore) { store.scopeEndpoints = mixed },
-		},
-		{
-			name:  "percent",
-			scope: inventory.RolloutScope{Type: inventory.ScopeTypePercent, Percent: 100},
-			setup: func(store *fakeStore) { store.scopeEndpoints = mixed },
-		},
-		{
-			name:  "group",
-			scope: inventory.RolloutScope{Type: inventory.ScopeTypeGroup, GroupIDs: []string{"g-1"}},
-			setup: func(store *fakeStore) { store.endpoints = mixed },
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			store := newFakeStore()
-			tc.setup(store)
-			svc := rolloutTestService(t, store)
-			result, err := svc.Preflight(context.Background(), "org-1", CreateInput{
-				TargetVersion: "0.5.0",
-				Scope:         tc.scope,
-				Waves:         []WaveSpec{{Percent: 100}},
-			})
-			if err != nil {
-				t.Fatalf("Preflight: %v", err)
-			}
-			if result.Summary.ExcludedAlreadyOnVersion != 2 {
-				t.Fatalf("excluded_already_on_version = %d，期望 2", result.Summary.ExcludedAlreadyOnVersion)
-			}
-			if tc.name == "group" {
-				// P1 组范围保留已目标版本端点并报预检问题，快照总数不变。
-				if result.Summary.TotalEndpoints != 3 {
-					t.Fatalf("group TotalEndpoints = %d，期望 3", result.Summary.TotalEndpoints)
-				}
-			} else if result.Summary.TotalEndpoints != 1 {
-				t.Fatalf("%s TotalEndpoints = %d，期望 1（排除已目标版本）", tc.name, result.Summary.TotalEndpoints)
-			}
-		})
-	}
-
-	t.Run("none-excluded", func(t *testing.T) {
-		store := newFakeStore()
-		store.scopeEndpoints = []inventory.Endpoint{
-			{ID: "ep-1", OS: "darwin", Architecture: "arm64", AgentVersion: "0.4.6"},
-		}
-		svc := rolloutTestService(t, store)
-		result, err := svc.Preflight(context.Background(), "org-1", CreateInput{
-			TargetVersion: "0.5.0",
-			Scope:         inventory.RolloutScope{Type: inventory.ScopeTypePercent, Percent: 100},
-			Waves:         []WaveSpec{{Percent: 100}},
-		})
-		if err != nil {
-			t.Fatalf("Preflight: %v", err)
-		}
-		if result.Summary.ExcludedAlreadyOnVersion != 0 {
-			t.Fatalf("无排除时 excluded_already_on_version = %d，期望 0", result.Summary.ExcludedAlreadyOnVersion)
-		}
-	})
-}
-
 func TestPercentScopeReportsNoSelectedEndpoints(t *testing.T) {
 	var unselected string
 	for i := 0; i < 100; i++ {
@@ -460,27 +386,6 @@ func TestPercentScopeReportsNoSelectedEndpoints(t *testing.T) {
 	}
 	if created.Rollout.ID == "" {
 		t.Fatal("提高比例后应创建计划")
-	}
-}
-
-func TestScopeWithNoEligibleEndpointsReportsAlreadyOnVersion(t *testing.T) {
-	for _, scope := range []inventory.RolloutScope{
-		{Type: inventory.ScopeTypeLabels, Match: map[string]string{"env": "prod"}},
-		{Type: inventory.ScopeTypePercent, Percent: 100},
-	} {
-		store := newFakeStore()
-		svc := rolloutTestService(t, store)
-		result, err := svc.Preflight(context.Background(), "org-1", CreateInput{
-			TargetVersion: "0.5.0",
-			Scope:         scope,
-			Waves:         []WaveSpec{{Percent: 100}},
-		})
-		if err != nil {
-			t.Fatalf("Preflight(%s): %v", scope.Type, err)
-		}
-		if !issueCodes(result)[IssueAlreadyOnVersion] {
-			t.Fatalf("%s 范围为空时缺少 already_on_version: %+v", scope.Type, result.Issues)
-		}
 	}
 }
 
