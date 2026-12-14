@@ -55,11 +55,23 @@ func TestDiscoverySnapshotsPerProduct(t *testing.T) {
 	}
 	a := &App{logger: slog.Default(), config: config.Config{}, adapters: registry}
 	snapshots := a.discoverySnapshots(context.Background(), []string{t.TempDir()})
-	if len(snapshots) != 2 {
-		t.Fatalf("应产生 2 个产品快照，得到 %d", len(snapshots))
+	var productSnapshots []inventory.Snapshot
+	var sharedSnapshots []inventory.Snapshot
+	for _, snap := range snapshots {
+		if snap.SourceScope == "shared-workspace" {
+			sharedSnapshots = append(sharedSnapshots, snap)
+			continue
+		}
+		productSnapshots = append(productSnapshots, snap)
+	}
+	if len(productSnapshots) != 2 {
+		t.Fatalf("应产生 2 个产品快照，得到 %d", len(productSnapshots))
+	}
+	if len(sharedSnapshots) != 1 || sharedSnapshots[0].AgentProduct != "" {
+		t.Fatalf("应产生 1 个未归属共享工作区快照，得到 %+v", sharedSnapshots)
 	}
 	seen := map[string]bool{}
-	for _, snap := range snapshots {
+	for _, snap := range productSnapshots {
 		seen[snap.AgentProduct] = true
 		if snap.SourceScope != snap.AgentProduct {
 			t.Fatalf("SourceScope = %q, AgentProduct = %q", snap.SourceScope, snap.AgentProduct)

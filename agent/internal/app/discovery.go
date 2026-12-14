@@ -131,7 +131,8 @@ func isScannableHomeDir(dir string) bool {
 func (a *App) discoverySnapshots(ctx context.Context, homes []string) []inventory.Snapshot {
 	now := time.Now().UTC()
 	baseWorkspaces := a.discoveryWorkspacesContext(ctx, homes)
-	snapshots := make([]inventory.Snapshot, 0, len(a.adapterList()))
+	allWorkspaces := append([]string{}, baseWorkspaces...)
+	snapshots := make([]inventory.Snapshot, 0, len(a.adapterList())+1)
 	for _, agentAdapter := range a.adapterList() {
 		if ctx.Err() != nil {
 			return snapshots
@@ -151,6 +152,7 @@ func (a *App) discoverySnapshots(ctx context.Context, homes []string) []inventor
 				}
 			}
 			workspaces = mergeWorkspaceRoots(baseWorkspaces, extra)
+			allWorkspaces = mergeWorkspaceRoots(allWorkspaces, workspaces)
 		}
 		snap := inventory.Snapshot{
 			ScanID:       string(product) + "-" + now.Format("20060102T150405"),
@@ -235,6 +237,9 @@ func (a *App) discoverySnapshots(ctx context.Context, homes []string) []inventor
 			snap.Scopes = append(snap.Scopes, *mcpToolScope)
 		}
 		snapshots = append(snapshots, snap)
+	}
+	if ctx.Err() == nil {
+		snapshots = append(snapshots, sharedWorkspaceSnapshot(ctx, allWorkspaces, now))
 	}
 	// CC Switch 的模型端点按应用归属到各产品快照；没有适配器的产品（例如
 	// Gemini、Grok）创建独立快照，确保所有已配置供应商都能上报。
