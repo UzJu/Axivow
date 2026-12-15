@@ -39,6 +39,7 @@ export const agentProductIDs = [
   'hermes',
   'deepseek-harness',
   'workbuddy',
+  'antigravity',
   'gemini-cli',
   'windsurf',
 ] as const;
