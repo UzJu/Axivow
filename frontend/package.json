@@ -60,7 +60,7 @@
   },
   "devDependencies": {
     "@ant-design/cli": "^6.6.7",
-    "@biomejs/biome": "^2.6.3",
+    "@biomejs/biome": "^2.6.10",
     "@commitlint/cli": "^21.2.4",
     "@commitlint/config-conventional": "^21.2.4",
     "@playwright/test": "^1.64.1",
