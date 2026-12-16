@@ -126,7 +126,7 @@ jobs:
           --report "$REPORT"
       - name: Upload smoke report
         if: always() && steps.secrets.outputs.configured == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: runtime-eval-smoke-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -174,7 +174,7 @@ jobs:
           --report "$REPORT"
       - name: Upload held-out report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: runtime-eval-heldout-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -223,7 +223,7 @@ jobs:
           --report "$REPORT"
       - name: Upload full report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: runtime-eval-full-${{ github.run_id }}-${{ github.run_attempt }}
           path: |

@@ -64,7 +64,7 @@ jobs:
             python scripts/agent-version-matrix.py --product "$product" --list "${args[@]}" > "client-versions/$product.txt"
           done
           python -c 'import json,sys; print("products=" + json.dumps(sys.argv[1:]))' "${products[@]}" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: client-versions
           path: client-versions
@@ -103,7 +103,7 @@ jobs:
         env:
           MATRIX_PRODUCT: ${{ matrix.product }}
         run: python scripts/agent-version-matrix.py --product "$MATRIX_PRODUCT" --versions-file "client-versions/$MATRIX_PRODUCT.txt" --output out/agent-version-matrix
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: ${{ matrix.product }}-${{ matrix.os }}
@@ -130,7 +130,7 @@ jobs:
         run: go test ./agent/internal/integration -run '^TestRegisteredHookEnvelopes$'
       - name: Replay adapter fixtures
         run: python scripts/adapter-fixture-matrix.py --output out/adapter-fixtures.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: adapter-fixtures-${{ matrix.os }}
