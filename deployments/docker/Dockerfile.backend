@@ -5,7 +5,7 @@
 #   - 构建层保留 gcc 并显式 CGO_ENABLED=1；
 #   - 运行层使用 base-debian12（含 glibc），不能用 static 镜像承载动态链接产物。
 #   - Gateway 是纯 Go，保持 CGO_ENABLED=0 的静态构建。
-FROM golang:1.26.11 AS build
+FROM golang:1.27.5 AS build
 # 构建期模块代理可通过 --build-arg 覆盖；默认按“国内镜像 → 阿里云 → 官方”回退，
 # Go 的 | 分隔符会在任一源出错（含超时）时尝试下一个源。
 ARG GOPROXY_VALUE=https://goproxy.cn|https://mirrors.aliyun.com/goproxy/|https://proxy.golang.org|direct
