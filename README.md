@@ -6,23 +6,46 @@
 
 # Axivow
 
-### 面向 AI Agent 生态的统一安全平台
+### 开源自托管的 AIDR（AI Detection & Response）平台
 
-**保护 Agent、Skill、MCP 集成与 Prompt：安全评估、访问控制、威胁检测、AI 安全网关与审计治理，从开发到部署运行的一体化管控。**
+**保护 AI Agent、Skill、MCP 集成与 Prompt：AI BOM 资产发现、Skill/MCP 安全检测、运行时策略执行、AI Gateway DLP 与审计治理，一个 Control Plane 从开发管到生产。**
 
-Axivow is a unified AI security platform designed to protect agents, skills, MCP integrations, and prompts.
+Axivow is a unified, self-hosted AI security platform (AIDR) designed to protect agents, skills, MCP integrations, and prompts.
 
-### 🌐 官网：**[axivow.io](https://axivow.io)**
+### 🌐 官网 · 47 秒演示：**[axivow.io](https://axivow.io)**
 
+[![GitHub stars](https://img.shields.io/github/stars/UzJu/Axivow?style=social&label=Star)](https://github.com/UzJu/Axivow/stargazers)
+[![Release](https://img.shields.io/github/v/release/UzJu/Axivow?color=green)](https://github.com/UzJu/Axivow/releases)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26.11-00ADD8?logo=go&logoColor=white)](go.mod)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A5%2022-339933?logo=node.js&logoColor=white)](frontend/package.json)
 [![Docker Compose](https://img.shields.io/badge/Docker%20Compose-v2-2496ED?logo=docker&logoColor=white)](deployments/docker/compose.yaml)
 [![Agent](https://img.shields.io/badge/Agent-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#支持的产品)
 
-**[界面预览](#界面预览) · [核心能力](#核心能力) · [快速开始](#快速开始) · [部署](#部署) · [架构](#架构) · [文档](#文档) · [FAQ](#faq)**
+**[30 秒看懂](#30-秒看懂) · [界面预览](#界面预览) · [核心能力](#核心能力) · [快速开始](#快速开始) · [部署](#部署) · [架构](#架构) · [文档](#文档) · [FAQ](#faq)**
 
 </div>
+
+## 30 秒看懂
+
+AI 编码 Agent（Claude Code、Codex、Cursor 等）能读写文件、执行命令、调用 MCP 工具与 Skill，但默认没有统一的安全边界。Axivow 由三部分组成：
+
+- **端点 Agent**：通过各产品原生 Hook / Mods 采集事件，在本机同步放行或阻断，并向 Control Plane 上报。
+- **Control Plane**：AI BOM 资产发现、Skill/MCP 检测、运行时会话回放与告警、策略管理、审计；Web 控制台可下钻到原始证据。
+- **AI Security Gateway（可选）**：对实际经过网关的模型请求/响应做完整 DLP，覆盖端点看不到的流量。
+
+```bash
+git clone https://github.com/UzJu/Axivow.git axivow && cd axivow
+bash scripts/deploy-local.sh   # 需要 Docker Engine + Compose v2；启动后访问 http://localhost
+```
+
+> 首次登录 `admin / 123456`（登录后强制改密）。看不到的字段标记为未知，策略下发、网关确认与端点实际执行分开记录。
+
+## 演示
+
+![Axivow 控制台演示](docs/product/screenshots/2026-12/axivow-demo.gif)
+
+▶ [47 秒产品视频](https://axivow.io/axivow-intro.mp4) · [官网交互式演示](https://axivow.io/#demo) · [产品功能展示（含全部截图）](docs/product/axivow-product-guide.md)
 
 ## 为什么选择 Axivow
 
@@ -318,6 +341,12 @@ Gateway 需要从 Backend 拉取签名 Bundle。检查 `deployments/docker/secre
 
 ### 端点 Agent
 - Go 原生服务（macOS / Windows / Linux）
+
+## 参与贡献
+
+- 如果 Axivow 对你有帮助，欢迎给仓库点一个 **Star**，让更多团队看到它。
+- 遇到问题或有功能建议：提交 Issue；安全漏洞请按 [SECURITY.md](.github/SECURITY.md) 私密报告。
+- 参与开发前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [开发协作流程](docs/architecture/development-workflow.md)。
 
 ## 许可证
 
