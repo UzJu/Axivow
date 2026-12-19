@@ -6,23 +6,46 @@
 
 # Axivow
 
-### The unified security platform for the AI Agent ecosystem
+### Open-source, self-hosted AIDR (AI Detection & Response) for AI agents
 
-**Protect agents, skills, MCP integrations, and prompts with security assessment, access control, threat detection, an AI security gateway, and audit governance — from development to production.**
+**Protect AI agents, skills, MCP integrations, and prompts: AI BOM discovery, skill/MCP security scanning, runtime policy enforcement, AI Gateway DLP, and audit — one Control Plane from development to production.**
 
 Axivow is a unified AI security platform designed to protect agents, skills, MCP integrations, and prompts.
 
-### 🌐 Website: **[axivow.io](https://axivow.io)**
+### 🌐 Website · 47s demo: **[axivow.io](https://axivow.io)**
 
+[![GitHub stars](https://img.shields.io/github/stars/UzJu/Axivow?style=social&label=Star)](https://github.com/UzJu/Axivow/stargazers)
+[![Release](https://img.shields.io/github/v/release/UzJu/Axivow?color=green)](https://github.com/UzJu/Axivow/releases)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26.11-00ADD8?logo=go&logoColor=white)](go.mod)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A5%2022-339933?logo=node.js&logoColor=white)](frontend/package.json)
 [![Docker Compose](https://img.shields.io/badge/Docker%20Compose-v2-2496ED?logo=docker&logoColor=white)](deployments/docker/compose.yaml)
 [![Agent](https://img.shields.io/badge/Agent-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#supported-products)
 
-**[Screenshots](#screenshots) · [Core capabilities](#core-capabilities) · [Quick start](#quick-start) · [Deployment](#deployment) · [Architecture](#architecture) · [Documentation](#documentation) · [FAQ](#faq)**
+**[30-second overview](#30-second-overview) · [Screenshots](#screenshots) · [Core capabilities](#core-capabilities) · [Quick start](#quick-start) · [Deployment](#deployment) · [Architecture](#architecture) · [Documentation](#documentation) · [FAQ](#faq)**
 
 </div>
+
+## 30-second overview
+
+AI coding agents (Claude Code, Codex, Cursor, …) can read files, run commands, and call MCP tools and skills — but they ship without a unified security boundary. Axivow has three parts:
+
+- **Endpoint agent** — integrates through each product's native hooks/mods, allows or blocks synchronously on the host, and reports events to the Control Plane.
+- **Control Plane** — AI BOM discovery, skill/MCP scanning, runtime session replay and alerts, policy, and audit; every console view drills down to raw evidence.
+- **AI Security Gateway (optional)** — full request/response DLP for model traffic that passes through the gateway, covering what endpoints cannot see.
+
+```bash
+git clone https://github.com/UzJu/Axivow.git axivow && cd axivow
+bash scripts/deploy-local.sh   # Docker Engine + Compose v2; then open http://localhost
+```
+
+> First login: `admin / 123456` (password change enforced). Unobservable fields are marked unknown; policy delivery, gateway acknowledgement, and endpoint enforcement are recorded separately.
+
+## Demo
+
+![Axivow console demo](docs/product/screenshots/2026-12/axivow-demo.gif)
+
+▶ [47-second product video](https://axivow.io/axivow-intro.mp4) · [Interactive demo](https://axivow.io/#demo) · [Product guide (all screenshots)](docs/product/axivow-product-guide.md)
 
 ## Why Axivow
 
@@ -325,6 +348,12 @@ The Gateway needs to pull a signed Bundle from the Backend. Check that `deployme
 
 ### Endpoint agent
 - Native Go service (macOS / Windows / Linux)
+
+## Contributing
+
+- If Axivow helps you, please **star the repository** so more teams can find it.
+- Questions or feature ideas: open an Issue. Report vulnerabilities privately via [SECURITY.md](.github/SECURITY.md).
+- Before contributing, read [CONTRIBUTING.md](CONTRIBUTING.md) and the [development workflow](docs/architecture/development-workflow.md).
 
 ## License
 
