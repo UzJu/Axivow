@@ -18,6 +18,12 @@ type fault struct {
 	err        error
 }
 
+// readFault 描述一次注入的读取故障；skip>0 时先正常读取 skip 次再返回错误。
+type readFault struct {
+	skip int
+	err  error
+}
+
 // faultFS 是内存文件系统，用于注入短写、ENOSPC 等故障。
 type faultFS struct {
 	mu         sync.Mutex
@@ -25,11 +31,14 @@ type faultFS struct {
 	dirs       map[string]bool
 	faults     map[string][]fault
 	syncFaults map[string][]error
+	dropFaults map[string][]error
+	readFaults map[string][]readFault
 	removeOnce map[string]error
 	renameErr  error
 	written    int64
 	temps      int
 	statCallsN int
+	cacheOps   []string
 }
 
 func newFaultFS() *faultFS {
@@ -38,6 +47,8 @@ func newFaultFS() *faultFS {
 		dirs:       map[string]bool{},
 		faults:     map[string][]fault{},
 		syncFaults: map[string][]error{},
+		dropFaults: map[string][]error{},
+		readFaults: map[string][]readFault{},
 		removeOnce: map[string]error{},
 	}
 }
@@ -54,6 +65,39 @@ func (f *faultFS) failNextSync(path string, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.syncFaults[path] = append(f.syncFaults[path], err)
+}
+
+func (f *faultFS) failNextDrop(path string, err error) {
+	path = filepath.Clean(path)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dropFaults[path] = append(f.dropFaults[path], err)
+}
+
+func (f *faultFS) failNextRead(path string, err error) {
+	path = filepath.Clean(path)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.readFaults[path] = append(f.readFaults[path], readFault{err: err})
+}
+
+func (f *faultFS) failReadAfter(path string, skips int, err error) {
+	path = filepath.Clean(path)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.readFaults[path] = append(f.readFaults[path], readFault{skip: skips, err: err})
+}
+
+func (f *faultFS) cacheLog() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.cacheOps...)
+}
+
+func (f *faultFS) clearCacheLog() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cacheOps = nil
 }
 
 func (f *faultFS) failNextRemove(path string, err error) {
@@ -242,6 +286,19 @@ func (a *faultAppend) Sync() error {
 		a.fs.syncFaults[a.path] = q[1:]
 		return err
 	}
+	a.fs.cacheOps = append(a.fs.cacheOps, "sync:"+a.path)
+	return nil
+}
+
+func (a *faultAppend) DropCache() error {
+	a.fs.mu.Lock()
+	defer a.fs.mu.Unlock()
+	a.fs.cacheOps = append(a.fs.cacheOps, "drop:"+a.path)
+	if q := a.fs.dropFaults[a.path]; len(q) > 0 {
+		err := q[0]
+		a.fs.dropFaults[a.path] = q[1:]
+		return err
+	}
 	return nil
 }
 
@@ -261,7 +318,12 @@ func (a *faultAppend) Size() (int64, error) {
 	return int64(len(a.fs.data[a.path])), nil
 }
 
-func (a *faultAppend) Close() error { return nil }
+func (a *faultAppend) Close() error {
+	a.fs.mu.Lock()
+	defer a.fs.mu.Unlock()
+	a.fs.cacheOps = append(a.fs.cacheOps, "close:"+a.path)
+	return nil
+}
 
 type faultTemp struct {
 	faultAppend
@@ -278,6 +340,16 @@ type faultRead struct {
 func (r *faultRead) ReadAt(p []byte, off int64) (int, error) {
 	r.fs.mu.Lock()
 	defer r.fs.mu.Unlock()
+	if q := r.fs.readFaults[r.path]; len(q) > 0 {
+		if q[0].skip > 0 {
+			q[0].skip--
+			r.fs.readFaults[r.path] = q
+		} else {
+			err := q[0].err
+			r.fs.readFaults[r.path] = q[1:]
+			return 0, err
+		}
+	}
 	d := r.fs.data[r.path]
 	if off >= int64(len(d)) {
 		return 0, io.EOF
@@ -289,7 +361,24 @@ func (r *faultRead) ReadAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-func (r *faultRead) Close() error { return nil }
+func (r *faultRead) Close() error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	r.fs.cacheOps = append(r.fs.cacheOps, "close:"+r.path)
+	return nil
+}
+
+func (r *faultRead) DropCache() error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	r.fs.cacheOps = append(r.fs.cacheOps, "drop:"+r.path)
+	if q := r.fs.dropFaults[r.path]; len(q) > 0 {
+		err := q[0]
+		r.fs.dropFaults[r.path] = q[1:]
+		return err
+	}
+	return nil
+}
 
 func TestFaultFSInjectsShortWrite(t *testing.T) {
 	fs := newFaultFS()

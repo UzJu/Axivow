@@ -11,5 +11,6 @@ func openAppendFile(path string) (appendFile, error) {
 	if err != nil {
 		return nil, err
 	}
+	_ = disableFileCache(f)
 	return osAppend{f}, nil
 }

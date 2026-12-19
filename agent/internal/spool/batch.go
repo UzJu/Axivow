@@ -6,6 +6,8 @@ import "errors"
 // 达到 maxCount 或下一条会使累计 Data 字节超过 maxBytes 时立即返回，不再打开
 // 后续段。首条记录无论多大都返回，避免大事件饿死队列。
 //
+// 只有完整读完的非活动段才释放页缓存；活动段在滚转/关闭时释放，部分读取或
+// 读错误保留缓存，避免后端重试同一批事件时反复从磁盘回读。
 // 单条 AEAD 校验失败的记录会退休（CorruptRetired++）并继续读取，不返回硬错误；
 // 段文件无法打开等 I/O 故障返回已读部分 + error。
 func (s *FileSpool) ReadBatch(after uint64, maxCount int, maxBytes int) ([]Event, uint64, error) {
@@ -32,6 +34,7 @@ func (s *FileSpool) ReadBatch(after uint64, maxCount int, maxBytes int) ([]Event
 		if err != nil {
 			return out, nextAfter, err
 		}
+		isActive := s.active != nil && si == len(s.segs)-1
 		var corrupt []uint64
 		stop := false
 		for _, rec := range seg.records {
@@ -62,7 +65,11 @@ func (s *FileSpool) ReadBatch(after uint64, maxCount int, maxBytes int) ([]Event
 			total += len(data)
 			nextAfter = rec.Seq
 		}
-		_ = f.Close()
+		if !isActive && !stop {
+			_ = closeReadDroppingCache(f)
+		} else {
+			_ = f.Close()
+		}
 		for _, seq := range corrupt {
 			if err := s.retireLocked(seq); err != nil {
 				// meta 刷写失败不阻断读取：计数在内存中，周期刷写会重试。

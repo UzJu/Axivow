@@ -60,7 +60,7 @@ func (osFS) OpenRead(path string) (readFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	return f, nil
+	return osRead{f}, nil
 }
 
 func (osFS) CreateTemp(dir, pattern string) (tempFile, error) {
@@ -120,6 +120,15 @@ func (f osAppend) Size() (int64, error) {
 	}
 	return info.Size(), nil
 }
+
+// DropCache 在段数据 fsync 后释放其页缓存。
+func (f osAppend) DropCache() error { return dropFileCache(f.File) }
+
+// osRead 包装只读句柄并支持读完后的页缓存释放。
+type osRead struct{ *os.File }
+
+// DropCache 在读完后释放该文件页缓存。
+func (f osRead) DropCache() error { return dropFileCache(f.File) }
 
 // osTemp 包装 CreateTemp 返回的文件。
 type osTemp struct{ *os.File }

@@ -159,6 +159,7 @@ func migrateLegacy(ctx context.Context, fs fileOps, dir string, segmentBytes int
 				if err := cur.sync(); err != nil {
 					return fail(err)
 				}
+				_ = cur.dropCache()
 				if err := cur.close(); err != nil {
 					return fail(err)
 				}
@@ -187,13 +188,14 @@ func migrateLegacy(ctx context.Context, fs fileOps, dir string, segmentBytes int
 		if err := cur.sync(); err != nil {
 			return fail(err)
 		}
+		_ = cur.dropCache()
 		if err := cur.close(); err != nil {
 			return fail(err)
 		}
 		cur = nil
 	}
 	// Windows 不允许重命名仍被打开的文件：必须先关闭源文件再备份原名。
-	if err := src.Close(); err != nil {
+	if err := closeReadDroppingCache(src); err != nil {
 		return fail(err)
 	}
 	srcClosed = true

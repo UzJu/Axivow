@@ -10,12 +10,9 @@ import (
 	"testing"
 )
 
-// writeLegacyQueue 写入 n 条 v1 帧（无 AAD）和 v1 meta。
-func writeLegacyQueue(t *testing.T, dir string, n int, lastAcked uint64) {
+// legacyLogFrames 生成 n 条 v1 帧（无 AAD）。
+func legacyLogFrames(t *testing.T, n int) []byte {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, keyFileName), testKey(), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	aead := newTestAEAD(t)
 	var buf []byte
 	for i := 1; i <= n; i++ {
@@ -30,7 +27,16 @@ func writeLegacyQueue(t *testing.T, dir string, n int, lastAcked uint64) {
 		buf = append(buf, header...)
 		buf = append(buf, body...)
 	}
-	if err := os.WriteFile(filepath.Join(dir, legacyQueueLog), buf, 0o600); err != nil {
+	return buf
+}
+
+// writeLegacyQueue 写入 n 条 v1 帧（无 AAD）和 v1 meta。
+func writeLegacyQueue(t *testing.T, dir string, n int, lastAcked uint64) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, keyFileName), testKey(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, legacyQueueLog), legacyLogFrames(t, n), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, metaFileName), v1MetaJSON(t, lastAcked, uint64(n+1)), 0o600); err != nil {

@@ -39,3 +39,6 @@ func (f winAppend) Size() (int64, error) {
 	}
 	return info.Size(), nil
 }
+
+// DropCache 在 Windows 上为空操作（见 filecache_other.go）。
+func (f winAppend) DropCache() error { return dropFileCache(f.File) }

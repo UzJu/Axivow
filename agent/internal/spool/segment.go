@@ -184,11 +184,16 @@ func (w *segmentWriter) truncate(size int64) error {
 
 func (w *segmentWriter) close() error { return w.f.Close() }
 
+// dropCache 在段数据 fsync 后释放其页缓存（best-effort）。
+func (w *segmentWriter) dropCache() error { return dropAppendCache(w.f) }
+
 // scanSegment 顺序扫描一个段文件，构建记录索引。
 // expected 是该段首条记录必须严格相等的序号（来自文件名）。段内写失败会
 // 触发滚段，因此段内序号必须连续；任何前跳或回退都视为损坏并停止扫描，
-// 绝不信任未认证帧头里的 seq。repairTail 为 true 时（活动段）会截断残尾。
-// 返回的 int64 是最后一个完整记录的结束偏移，用于非活动段的损坏截断。
+// 绝不信任未认证帧头里的 seq。repairTail 为 true 时（活动段）会在正常到达
+// 文件尾的残尾处截断；真实 I/O 错误立即返回错误且不截断文件。只有完整扫描
+// 成功且非活动段（repairTail=false）才释放页缓存；取消、读取出错或活动段保留
+// 缓存。返回的 int64 是最后一个完整记录的结束偏移，用于非活动段的损坏截断。
 func scanSegment(fs fileOps, path string, expected uint64, repairTail bool) (segment, int64, error) {
 	return scanSegmentFrames(context.Background(), fs, path, expected, false, repairTail, 0)
 }
@@ -220,7 +225,14 @@ func scanSegmentFrames(ctx context.Context, fs fileOps, path string, expected ui
 	if err != nil {
 		return seg, 0, err
 	}
-	defer f.Close()
+	scanOK := true
+	defer func() {
+		if scanOK && !repairTail {
+			_ = closeReadDroppingCache(f)
+			return
+		}
+		_ = f.Close()
+	}()
 
 	// 大文件（v1 队列可达数 GB）逐条 ReadAt 会产生千万级系统调用；用窗口
 	// 缓冲顺序读取，只对超过窗口的记录体直接读。
@@ -231,14 +243,19 @@ func scanSegmentFrames(ctx context.Context, fs fileOps, path string, expected ui
 	for {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
+				scanOK = false
 				return seg, off, err
 			}
 		}
 		if off+recordHeaderSize > size {
 			break
 		}
-		n, _ := rd.readAt(header, off)
+		n, rerr := rd.readAt(header, off)
 		if n < recordHeaderSize {
+			if isScanReadError(rerr) {
+				scanOK = false
+				return seg, off, fmt.Errorf("扫描段 %s 偏移 %d 读取记录头失败: %w", path, off, rerr)
+			}
 			break // 残尾：不足一个帧头
 		}
 		bodyLen := int64(binary.BigEndian.Uint32(header[8:12]))
@@ -261,8 +278,12 @@ func scanSegmentFrames(ctx context.Context, fs fileOps, path string, expected ui
 			continue
 		}
 		body := make([]byte, bodyLen)
-		bn, _ := rd.readAt(body, off+recordHeaderSize)
+		bn, berr := rd.readAt(body, off+recordHeaderSize)
 		if int64(bn) < bodyLen {
+			if isScanReadError(berr) {
+				scanOK = false
+				return seg, off, fmt.Errorf("扫描段 %s 偏移 %d 读取记录体失败: %w", path, off+recordHeaderSize, berr)
+			}
 			break
 		}
 		seg.records = append(seg.records, recordMeta{Seq: seq, Offset: off, Length: int32(bodyLen)})
@@ -277,20 +298,28 @@ func scanSegmentFrames(ctx context.Context, fs fileOps, path string, expected ui
 	if repairTail && lastGood < size {
 		w, err := fs.OpenAppend(path)
 		if err != nil {
+			scanOK = false
 			return seg, lastGood, err
 		}
 		if err := w.Truncate(lastGood); err != nil {
 			_ = w.Close()
+			scanOK = false
 			return seg, lastGood, err
 		}
 		if err := w.Sync(); err != nil {
 			_ = w.Close()
+			scanOK = false
 			return seg, lastGood, err
 		}
 		_ = w.Close()
 		seg.bytes = lastGood
 	}
 	return seg, lastGood, nil
+}
+
+// isScanReadError 判断扫描短读是否由真实 I/O 错误引起，而不是正常的文件尾。
+func isScanReadError(err error) bool {
+	return err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 // scanReader 是扫描用的小窗缓冲读取器：顺序访问命中窗口时不再发起系统调用，
