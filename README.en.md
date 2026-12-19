@@ -259,6 +259,7 @@ Most repository documentation is currently written in Chinese; the links below p
 
 | Document | Contents |
 | --- | --- |
+| [Blog](https://axivow.io/blog/) | Release notes and technical deep dives: AIDR positioning, synchronous hook policy, coverage gaps, gateway DLP, and sandboxing |
 | [Documentation index](docs/README.md) | Entry point for product, architecture, design, operations, performance, and planning docs |
 | [Product guide](docs/product/axivow-product-guide.md) | Page-by-page feature guide with real console screenshots from 2026-12 |
 | [Administrator guide](docs/product/axivow-admin-guide.md) | Task-oriented console operations, endpoint onboarding, detection handling, Gateway, and routine inspection |
