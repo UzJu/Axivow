@@ -290,19 +290,20 @@ func TestRecordSessionPIDNegativeCacheSkipsEnumeration(t *testing.T) {
 	if rec.LastResolveFailedAt == nil {
 		t.Fatal("解析失败应记录 last_resolve_failed_at")
 	}
-	// 同一会话的后续 hook 进程换了 PID，但负缓存仍在有效期内。
+	// 同一会话的新 hook PID 不应被绑定到旧 hook PID 的负缓存抑制。
 	if err := RecordSessionPID(spool, "sess-1", ProductCodex, 4300, PIDKindHook); err != nil {
 		t.Fatalf("RecordSessionPID: %v", err)
 	}
-	if *calls != 1 {
-		t.Fatalf("负缓存有效期内不应重复枚举，实际 %d 次", *calls)
+	if *calls != 2 {
+		t.Fatalf("新 hook PID 应重新枚举，实际 %d 次", *calls)
 	}
 	after, err := LoadSessionPID(dir, "sess-1")
 	if err != nil {
 		t.Fatalf("LoadSessionPID: %v", err)
 	}
-	if after.PID != 4200 || after.EffectivePIDKind() != PIDKindHook {
-		t.Fatalf("负缓存期间记录不应变化: %+v", after)
+	if after.PID != 4300 || after.EffectivePIDKind() != PIDKindHook ||
+		after.LastResolveFailedHookPID != 4300 {
+		t.Fatalf("新 hook PID 的失败记录异常: %+v", after)
 	}
 }
 

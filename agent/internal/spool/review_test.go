@@ -117,6 +117,142 @@ func TestManyRetiresDoNotDeleteSegment(t *testing.T) {
 	}
 }
 
+// TestAckRetryAfterMetaFailurePersistsBeforeDelete：meta 首次落盘失败后立即重试
+// 同一 ACK 时必须先成功持久化 ACK 再删段，不得因内存游标已推进直接删段。
+func TestAckRetryAfterMetaFailurePersistsBeforeDelete(t *testing.T) {
+	fs := newFaultFS()
+	s, err := openFileSpool(fs, "/queue", testOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for i := 0; i < 3; i++ {
+		if _, err := s.AppendFunc(func(uint64) []byte { return []byte("e") }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seg := activeSegmentPath(t, s)
+	fs.failNextRename(syscall.EIO)
+	if err := s.Ack(3); err == nil {
+		t.Fatal("meta 落盘失败必须返回 error")
+	}
+	if _, ok, _ := fs.Stat(seg); !ok {
+		t.Fatal("meta 未落盘前不得删除段")
+	}
+	if m, ok, err := loadMeta(fs, "/queue"); err != nil || !ok || m.AckThrough != 0 {
+		t.Fatalf("磁盘 meta 不得提前推进: ok=%v err=%v m=%+v", ok, err, m)
+	}
+
+	// 不经过周期同步，立即重试同一 through：必须先补写 meta 再删段。
+	if err := s.Ack(3); err != nil {
+		t.Fatalf("立即重试 ACK: %v", err)
+	}
+	if m, ok, err := loadMeta(fs, "/queue"); err != nil || !ok || m.AckThrough != 3 {
+		t.Fatalf("重试 ACK 未先持久化成功: ok=%v err=%v m=%+v", ok, err, m)
+	}
+	if _, ok, _ := fs.Stat(seg); ok {
+		t.Fatal("重试 ACK 持久化成功后应删除已覆盖段")
+	}
+
+	// 模拟崩溃重开：已送达事件不得重投，也不得误报 LostTail。
+	crashSpool(t, s)
+	reopened, err := openFileSpool(fs, "/queue", testOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if events, _, err := reopened.ReadBatch(0, 0, 0); err != nil || len(events) != 0 {
+		t.Fatalf("已确认事件不得重投: len=%d err=%v", len(events), err)
+	}
+	if st := reopened.Stats(); st.LostTail != 0 {
+		t.Fatalf("不得误报 LostTail: %+v", st)
+	}
+}
+
+// TestSyncEachRollbackRollsSegmentSoRestartRecoversLaterRecords：SyncEach fsync
+// 失败回滚后必须滚段；若继续写同一段会留下段内序号空洞，重启扫描会在空洞处
+// 截断并丢失后续成功记录。
+func TestSyncEachRollbackRollsSegmentSoRestartRecoversLaterRecords(t *testing.T) {
+	t.Run("non-empty segment", func(t *testing.T) {
+		fs := newFaultFS()
+		opts := testOptions()
+		opts.SyncMode = SyncEach
+		s, err := openFileSpool(fs, "/queue", opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AppendFunc(func(uint64) []byte { return []byte("first") }); err != nil {
+			t.Fatal(err)
+		}
+		seg := activeSegmentPath(t, s)
+		fs.failNextSync(seg, syscall.EIO)
+		if _, err := s.AppendFunc(func(uint64) []byte { return []byte("lost") }); !errors.Is(err, syscall.EIO) {
+			t.Fatalf("应返回 fsync 错误，实际 %v", err)
+		}
+		if _, err := s.AppendFunc(func(uint64) []byte { return []byte("third") }); err != nil {
+			t.Fatalf("恢复写入失败: %v", err)
+		}
+		if next := activeSegmentPath(t, s); next == seg {
+			t.Fatal("回滚后活动段必须滚动到新段")
+		}
+		if st := s.Stats(); st.WriteFailed != 1 {
+			t.Fatalf("WriteFailed 错误: %+v", st)
+		}
+		crashSpool(t, s)
+
+		reopened, err := openFileSpool(fs, "/queue", opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reopened.Close()
+		events, _, err := reopened.ReadBatch(0, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(events) != 2 || events[0].Sequence != 1 || events[1].Sequence != 3 {
+			t.Fatalf("重启后应恢复 seq1 与 seq3: %+v", events)
+		}
+		if !bytes.Equal(events[0].Data, []byte("first")) || !bytes.Equal(events[1].Data, []byte("third")) {
+			t.Fatalf("恢复内容错误: %+v", events)
+		}
+		if st := reopened.Stats(); st.WriteFailed != 1 || st.LostTail != 0 {
+			t.Fatalf("重启统计错误: %+v", st)
+		}
+	})
+
+	t.Run("empty segment", func(t *testing.T) {
+		fs := newFaultFS()
+		opts := testOptions()
+		opts.SyncMode = SyncEach
+		s, err := openFileSpool(fs, "/queue", opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seg := activeSegmentPath(t, s)
+		fs.failNextSync(seg, syscall.EIO)
+		if _, err := s.AppendFunc(func(uint64) []byte { return []byte("lost") }); !errors.Is(err, syscall.EIO) {
+			t.Fatalf("应返回 fsync 错误，实际 %v", err)
+		}
+		if _, err := s.AppendFunc(func(uint64) []byte { return []byte("second") }); err != nil {
+			t.Fatalf("恢复写入失败: %v", err)
+		}
+		crashSpool(t, s)
+
+		reopened, err := openFileSpool(fs, "/queue", opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reopened.Close()
+		events, _, err := reopened.ReadBatch(0, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(events) != 1 || events[0].Sequence != 2 || !bytes.Equal(events[0].Data, []byte("second")) {
+			t.Fatalf("重启后应恢复 seq2: %+v", events)
+		}
+	})
+}
+
 // TestAckRetriesUnlinkOnNextCall：unlink 失败后相同 ACK 的重试与后续 Append
 // 都必须重试删除，且不得把已覆盖段误计为容量淘汰。
 func TestAckRetriesUnlinkOnNextCall(t *testing.T) {

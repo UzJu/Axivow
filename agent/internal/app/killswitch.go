@@ -272,8 +272,13 @@ func (a *App) killSessionProcessDetailed(product, sessionID string) (int, []stri
 		var target platform.Process
 		var found bool
 		if rec.EffectivePIDKind() == agentruntime.PIDKindClient {
-			// 记录里已是 hook 观测时解析出的客户端 PID：只校验产品，不再走链。
+			// 记录里已是 hook 观测时解析出的客户端 PID：校验产品与启动时间，
+			// 避免被复用的 PID 误杀其他同产品客户端。
 			if p, ok := byPID[rec.PID]; ok && ProcessMatcherFor(recProduct)(p) {
+				if reused, reason := clientPIDReused(rec, p, procs, recProduct); reused {
+					reasons = append(reasons, fmt.Sprintf("%s：%s", home, reason))
+					continue
+				}
 				target, found = p, true
 			} else if !ok {
 				reasons = append(reasons, fmt.Sprintf("%s：记录的客户端 PID %d 已不在运行", home, rec.PID))
@@ -318,52 +323,6 @@ func (a *App) killSessionProcessDetailed(product, sessionID string) (int, []stri
 		return 0, nil, nil, fmt.Errorf("未找到会话前缀 %s… 在 %s 内的进程记录", sessionIDPrefix(sessionID), agentruntime.SessionPIDMaxAge)
 	}
 	return 0, nil, reasons, errors.New(strings.Join(reasons, "；"))
-}
-
-func containsFold(values []string, want string) bool {
-	for _, value := range values {
-		if strings.EqualFold(value, want) {
-			return true
-		}
-	}
-	return false
-}
-
-// sessionIDPrefix returns a short, log-safe prefix of a native session id: full
-// session ids never go into logs.
-func sessionIDPrefix(sessionID string) string {
-	const maxRunes = 8
-	runes := []rune(sessionID)
-	if len(runes) <= maxRunes {
-		return sessionID
-	}
-	return string(runes[:maxRunes])
-}
-
-// matchedProducts returns the product ids whose matcher accepts p.
-func matchedProducts(p platform.Process, matchers []productProcessMatcher) []string {
-	var out []string
-	for _, matcher := range matchers {
-		if matcher.match(p) && !containsFold(out, matcher.product) {
-			out = append(out, matcher.product)
-		}
-	}
-	return out
-}
-
-// isKillableProcess excludes PID 1, the Agent itself and any other axivow-agent
-// process from termination.
-func isKillableProcess(p platform.Process, self int) bool {
-	if p.PID <= 1 || p.PID == self {
-		return false
-	}
-	return !isAgentProcess(p)
-}
-
-// isAgentProcess matches this Agent's own executables by basename.
-func isAgentProcess(p platform.Process) bool {
-	base := agentruntime.ProcessBasename(p)
-	return base != "" && strings.Contains(base, agentProcessToken)
 }
 
 // handleKillSessionAction executes CONTROL_ACTION_KILL_SESSION (and the legacy

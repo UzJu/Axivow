@@ -102,21 +102,26 @@ func (c *Client) sendLoop(ctx context.Context, sr *streamRun, sentThrough uint64
 		default:
 		}
 		if budget == 0 {
-			// 预算耗尽：优先处理积压事件（非阻塞），否则放行一帧或处理心跳。
+			// 预算耗尽：优先处理积压事件（非阻塞）；否则阻塞等待事件唤醒、
+			// 下一帧控制消息或心跳。内层 select 必须监听 wake，否则预算耗尽
+			// 后到达的新事件会一直等到下一次心跳才被发送。
 			select {
 			case <-c.wake:
-				next, more, err := c.flush(sr.stream, sentThrough)
+				next, err := c.flushOnWake(sr.stream, sentThrough)
 				if err != nil {
 					return err
 				}
 				sentThrough = next
-				if more {
-					c.signal()
-				}
 			default:
 				select {
 				case <-ctx.Done():
 					return nil
+				case <-c.wake:
+					next, err := c.flushOnWake(sr.stream, sentThrough)
+					if err != nil {
+						return err
+					}
+					sentThrough = next
 				case msg := <-c.outbox:
 					if err := sr.send(msg); err != nil {
 						return err
@@ -139,14 +144,11 @@ func (c *Client) sendLoop(ctx context.Context, sr *streamRun, sentThrough uint64
 			}
 			budget--
 		case <-c.wake:
-			next, more, err := c.flush(sr.stream, sentThrough)
+			next, err := c.flushOnWake(sr.stream, sentThrough)
 			if err != nil {
 				return err
 			}
 			sentThrough = next
-			if more {
-				c.signal()
-			}
 			budget = outboxBurst
 		case <-heartbeat.C:
 			if err := c.heartbeatTick(sr, interval); err != nil {
@@ -155,6 +157,19 @@ func (c *Client) sendLoop(ctx context.Context, sr *streamRun, sentThrough uint64
 			budget = outboxBurst
 		}
 	}
+}
+
+// flushOnWake flushes pending events for the current stream and re-arms wake
+// when more records remain.
+func (c *Client) flushOnWake(stream agentv1.AgentControlService_ConnectClient, sentThrough uint64) (uint64, error) {
+	next, more, err := c.flush(stream, sentThrough)
+	if err != nil {
+		return sentThrough, err
+	}
+	if more {
+		c.signal()
+	}
+	return next, nil
 }
 
 // heartbeatTick runs the application-level watchdog, then sends the heartbeat.

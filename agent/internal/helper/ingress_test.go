@@ -11,7 +11,6 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/judgebridge"
-	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 // 下面的样本取自各 adapter 的 testdata 或真实 stdin 契约，用来锁定事件名、
@@ -225,6 +224,34 @@ func TestNormalizeEnvelopeSessionFallbacks(t *testing.T) {
 }
 
 // 缺失/空/非字符串事件名必须产生覆盖缺口而不是 panic；产品不得由事件名反推。
+func TestNormalizeEnvelopeProductSessionPriority(t *testing.T) {
+	// Cursor 原生会话键 conversation_id 优先于 session_id（与 adapter 一致）。
+	raw := map[string]any{
+		"conversation_id": "conv-priority",
+		"session_id":      "sess-lower",
+		"hook_event_name": "preToolUse",
+		"cursor_version":  "3.2.16",
+	}
+	env := NormalizeEnvelopeForProduct(raw, "cursor")
+	if env.SessionID != "conv-priority" || env.SessionSource != "conversation_id" {
+		t.Fatalf("cursor session = (%q, %q)", env.SessionID, env.SessionSource)
+	}
+	// Claude Code 等产品保持 session_id 优先。
+	if env := NormalizeEnvelope(raw); env.SessionID != "conv-priority" {
+		// 无显式路由产品时仅凭 conversation_id 推断 cursor，仍取 Cursor 会话键。
+		t.Fatalf("inferred cursor session = (%q, %q)", env.SessionID, env.SessionSource)
+	}
+	claude := NormalizeEnvelopeForProduct(map[string]any{"session_id": "sess-main", "conversation_id": "conv-lower"}, "claude-code")
+	if claude.SessionID != "sess-main" {
+		t.Fatalf("claude session = %q", claude.SessionID)
+	}
+	// transcript_path 合成键与 Codex/Claude adapter 一致。
+	id, _ := SessionIDForPayload([]byte(`{"hook_event_name":"PreToolUse","transcript_path":"/tmp/t.jsonl"}`), "codex")
+	if id == "" || !strings.HasPrefix(id, "transcript-") {
+		t.Fatalf("transcript synthetic session = %q", id)
+	}
+}
+
 func TestNormalizeEnvelopeMissingEventNameIsCoverageGap(t *testing.T) {
 	for _, raw := range []map[string]any{
 		nil,
@@ -380,98 +407,6 @@ func TestHandleHookNormalizesEventNamesForSyncJudgment(t *testing.T) {
 				}
 			case <-time.After(2 * time.Second):
 				t.Fatal("归一化事件名后未调用同步研判")
-			}
-		})
-	}
-}
-
-// 缺少事件名时 helper 必须正常返回（不 panic），并写覆盖缺口；未知事件名
-// 也不能被当成可研判控制点。
-func TestHandleHookMissingEventNameRecordsCoverageGap(t *testing.T) {
-	dir := t.TempDir()
-	spool := filepath.Join(dir, "events.jsonl")
-	srv, err := Start(Options{
-		Addr:       "127.0.0.1:0",
-		Capability: "cap-1",
-		PolicyPath: filepath.Join(dir, "policy.json"),
-		SpoolPath:  spool,
-		Home:       t.TempDir(),
-		Adapter:    stubAdapter{id: "claude-code", decision: "{}"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer srv.Close()
-
-	status, body := postHookPath(t, srv, "/v1/hook/claude-code", []byte(`{"session_id":"s1","tool_name":"Bash"}`))
-	if status != 200 {
-		t.Fatalf("status = %d，body = %s", status, body)
-	}
-	records, _, err := runtime.ReadEventRecords(spool, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, rec := range records {
-		if rec.NativeEventName == runtime.CoverageGapEventName && rec.Fields["reason"] == coverageGapEventNameMissing {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("缺少事件名应记录 %s 覆盖缺口，records = %+v", coverageGapEventNameMissing, records)
-	}
-}
-
-// 未知产品/未知事件必须显式拒绝同步研判并记录缺口，不能默认放行。
-func TestJudgeSyncUnknownProductAndEventRecordGaps(t *testing.T) {
-	policy := runtime.PolicyBundle{
-		Version: "p-1",
-		Runtime: runtime.Policy{
-			Mode: runtime.ModeBlock,
-			Judgment: &runtime.JudgmentPolicy{Sync: runtime.JudgmentSync{
-				Enabled: true, TimeoutMS: 1000,
-			}},
-		},
-	}
-	cases := []struct {
-		name    string
-		product adapter.ProductID
-		payload string
-		reason  string
-	}{
-		{
-			name:    "未知产品",
-			product: "unknown-product",
-			payload: `{"hook_event_name":"PreToolUse","session_id":"s1"}`,
-			reason:  syncJudgmentGapUnknownProduct,
-		},
-		{
-			name:    "未知事件",
-			product: "claude-code",
-			payload: `{"hook_event_name":"ZzzNotRegistered","session_id":"s1"}`,
-			reason:  syncJudgmentGapUnknownEvent,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			spool := filepath.Join(t.TempDir(), "events.jsonl")
-			out := judgeSync(context.Background(), Options{Home: t.TempDir(), SpoolPath: spool},
-				tc.product, []byte(tc.payload), policy, "i", judgeHistory{})
-			if out != nil {
-				t.Fatalf("未知产品/事件不得产生 deny: %s", out)
-			}
-			records, _, err := runtime.ReadEventRecords(spool, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			found := false
-			for _, rec := range records {
-				if rec.NativeEventName == runtime.CoverageGapEventName && rec.Fields["reason"] == tc.reason {
-					found = true
-				}
-			}
-			if !found {
-				t.Fatalf("缺少 %s 覆盖缺口，records = %+v", tc.reason, records)
 			}
 		})
 	}

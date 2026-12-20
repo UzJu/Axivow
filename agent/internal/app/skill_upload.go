@@ -17,6 +17,53 @@ type skillUploader interface {
 	Upload(ctx context.Context, archive inventory.SkillArchive) (bool, error)
 }
 
+const (
+	// skillUploadMaxAttempts 是单个 Skill 在一轮发现中的最大 PUT 次数。重试统一
+	// 由 app 层控制；defaultSkillUploader 每次只执行一次 HTTP 请求，避免 3×3 嵌套。
+	skillUploadMaxAttempts = 3
+	// skillUploadRetryBackoff 是首次重试前的等待时间，之后逐次翻倍。
+	skillUploadRetryBackoff = 2 * time.Second
+	// skillUploadRoundBudget 是一轮发现中所有 Skill 上传与退避共享的总时间预算。
+	// 预算用尽后剩余 Skill 保持待上传状态，交给下一轮扫描，不会把发现循环阻塞数分钟。
+	skillUploadRoundBudget = 60 * time.Second
+)
+
+// errSkillUploadBudgetExhausted 表示本轮上传时间预算已用尽，剩余项留待下次扫描。
+var errSkillUploadBudgetExhausted = errors.New("Skill 上传本轮时间预算已用尽，留待下次扫描")
+
+// 归档与指纹计算可在测试中注入延迟，用来验证准备阶段不消耗上传预算。
+var (
+	skillUploadArchive     = inventory.ArchiveSkill
+	skillUploadFingerprint = skillDirFingerprint
+)
+
+// skillUploadBudget accounts for upload time only (PUT attempts, backoff and
+// retries) in one discovery round. Fingerprinting and archiving happen outside
+// the charged interval so slow disks cannot exhaust the budget before the
+// first upload.
+type skillUploadBudget struct {
+	remaining time.Duration
+}
+
+func newSkillUploadBudget() *skillUploadBudget {
+	return &skillUploadBudget{remaining: skillUploadRoundBudget}
+}
+
+func (b *skillUploadBudget) upload(ctx context.Context, a *App, uploader skillUploader, archive inventory.SkillArchive) (bool, error) {
+	if b.remaining <= 0 {
+		return false, errSkillUploadBudgetExhausted
+	}
+	start := time.Now()
+	exists, err := a.uploadSkillArchiveWithinBudget(ctx, uploader, archive, start.Add(b.remaining))
+	spent := time.Since(start)
+	if spent >= b.remaining {
+		b.remaining = 0
+	} else {
+		b.remaining -= spent
+	}
+	return exists, err
+}
+
 // defaultSkillUploader keeps one HTTP client for the whole discovery pass.
 type defaultSkillUploader struct {
 	app    *App
@@ -24,7 +71,8 @@ type defaultSkillUploader struct {
 }
 
 func (d defaultSkillUploader) Upload(ctx context.Context, archive inventory.SkillArchive) (bool, error) {
-	return inventory.UploadSkill(ctx, d.client, d.app.config.Backend.Endpoint, d.app.currentAgentToken(), archive)
+	// 单次 HTTP 尝试：重试、退避与总预算统一由 uploadSkillArchiveWithRetry 负责。
+	return inventory.UploadSkillWithOptions(ctx, d.client, d.app.config.Backend.Endpoint, d.app.currentAgentToken(), archive, inventory.UploadOptions{MaxAttempts: 1})
 }
 
 // skillUploadOptions lets callers (tests) inject the uploader and cache. The
@@ -53,6 +101,10 @@ type skillUploadCandidate struct {
 // uploadSkillArchivesUncached is the pre-cache behavior: archive and upload
 // every Skill. It stops as soon as ctx is canceled.
 func (a *App) uploadSkillArchivesUncached(ctx context.Context, assets []inventory.Asset, uploader skillUploader) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	budget := newSkillUploadBudget()
 	uploaded := 0
 	for i := range assets {
 		if ctx.Err() != nil {
@@ -61,7 +113,7 @@ func (a *App) uploadSkillArchivesUncached(ctx context.Context, assets []inventor
 		if assets[i].AssetType != inventory.AssetSkill || assets[i].SourcePath == "" {
 			continue
 		}
-		archive, err := inventory.ArchiveSkill(filepath.Dir(assets[i].SourcePath))
+		archive, err := skillUploadArchive(filepath.Dir(assets[i].SourcePath))
 		if err != nil {
 			a.reportSkillArchiveFailure(&assets[i], err)
 			continue
@@ -69,10 +121,13 @@ func (a *App) uploadSkillArchivesUncached(ctx context.Context, assets []inventor
 		if ctx.Err() != nil {
 			return uploaded
 		}
-		exists, err := a.uploadSkillArchiveWithRetry(ctx, uploader, archive)
+		exists, err := budget.upload(ctx, a, uploader, archive)
 		if err != nil {
 			if ctx.Err() != nil {
 				return uploaded
+			}
+			if errors.Is(err, errSkillUploadBudgetExhausted) {
+				break
 			}
 			a.reportSkillUploadFailure(&assets[i], err)
 			continue
@@ -91,6 +146,9 @@ func (a *App) uploadSkillArchivesUncached(ctx context.Context, assets []inventor
 // Cancellation returns immediately: remaining Skills stay pending for the next
 // pass instead of blocking shutdown.
 func (a *App) uploadSkillArchivesCached(ctx context.Context, assets []inventory.Asset, uploader skillUploader, cache *skillUploadCache) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	homes := a.discoveryHomes()
 	candidates := make([]skillUploadCandidate, 0, len(assets))
 	for i := range assets {
@@ -107,7 +165,7 @@ func (a *App) uploadSkillArchivesCached(ctx context.Context, assets []inventory.
 			key:   skillAssetCacheKey(assets[i]),
 			home:  homeForPath(dir, homes),
 		}
-		fingerprint, err := skillDirFingerprint(dir)
+		fingerprint, err := skillUploadFingerprint(dir)
 		if err != nil {
 			// 无法证明未变化：按旧行为重新归档/上传，且不写缓存。
 			a.logger.Warn("计算 Skill 目录指纹失败，改为重新上传", "skill", assets[i].Metadata["name"], "error", err)
@@ -120,6 +178,7 @@ func (a *App) uploadSkillArchivesCached(ctx context.Context, assets []inventory.
 
 	homeParts, homeOK, homeSkipped := a.planHomeSkip(candidates, cache)
 
+	budget := newSkillUploadBudget()
 	uploaded := 0
 	for _, candidate := range candidates {
 		if ctx.Err() != nil {
@@ -140,7 +199,7 @@ func (a *App) uploadSkillArchivesCached(ctx context.Context, assets []inventory.
 				}
 			}
 		}
-		archive, err := inventory.ArchiveSkill(candidate.dir)
+		archive, err := skillUploadArchive(candidate.dir)
 		if err != nil {
 			a.reportSkillArchiveFailure(&assets[i], err)
 			if candidate.cacheable && errors.Is(err, inventory.ErrArchiveTooLarge) {
@@ -151,10 +210,13 @@ func (a *App) uploadSkillArchivesCached(ctx context.Context, assets []inventory.
 		if ctx.Err() != nil {
 			return uploaded
 		}
-		exists, err := a.uploadSkillArchiveWithRetry(ctx, uploader, archive)
+		exists, err := budget.upload(ctx, a, uploader, archive)
 		if err != nil {
 			if ctx.Err() != nil {
 				return uploaded
+			}
+			if errors.Is(err, errSkillUploadBudgetExhausted) {
+				break
 			}
 			a.reportSkillUploadFailure(&assets[i], err)
 			if candidate.cacheable && errors.Is(err, inventory.ErrTooLarge) {
@@ -274,35 +336,67 @@ func (a *App) reportSkillUploadFailure(asset *inventory.Asset, err error) {
 	}
 }
 
-// uploadSkillArchiveWithRetry keeps the control-plane restart tolerance: a
-// briefly refused connection is retried a few times before the Skill stays
-// pending for the next scan. Already-counted backend answers are not retried.
-// Every HTTP attempt carries ctx, and backoff stops as soon as ctx is canceled,
-// so daemon shutdown never waits for an unreachable Backend.
+// uploadSkillArchiveWithRetry is the single retry layer for one Skill with its
+// own bounded budget. Discovery passes call uploadSkillArchiveWithinBudget with
+// a budget shared across every Skill in the round.
 func (a *App) uploadSkillArchiveWithRetry(ctx context.Context, uploader skillUploader, archive inventory.SkillArchive) (bool, error) {
+	return a.uploadSkillArchiveWithinBudget(ctx, uploader, archive, time.Now().Add(skillUploadRoundBudget))
+}
+
+// uploadSkillArchiveWithinBudget keeps the control-plane restart tolerance: a
+// briefly refused connection is retried a few times before the Skill stays
+// pending for the next scan. Already-counted backend answers (401/413/other 4xx)
+// are not retried. Every HTTP attempt carries a context bounded by the round
+// deadline, and backoff stops as soon as ctx is canceled, so daemon shutdown
+// never waits for an unreachable Backend.
+func (a *App) uploadSkillArchiveWithinBudget(ctx context.Context, uploader skillUploader, archive inventory.SkillArchive, deadline time.Time) (bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	var exists bool
 	var err error
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < skillUploadMaxAttempts; attempt++ {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		exists, err = uploader.Upload(ctx, archive)
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			if err != nil {
+				return exists, err
+			}
+			return false, errSkillUploadBudgetExhausted
+		}
+		attemptCtx := ctx
+		var cancel context.CancelFunc
+		if !deadline.IsZero() {
+			if current, ok := ctx.Deadline(); !ok || deadline.Before(current) {
+				attemptCtx, cancel = context.WithDeadline(ctx, deadline)
+			}
+		}
+		exists, err = uploader.Upload(attemptCtx, archive)
+		if cancel != nil {
+			cancel()
+		}
 		if err == nil {
 			return exists, nil
 		}
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		if errors.Is(err, inventory.ErrUnauthorized) || errors.Is(err, inventory.ErrTooLarge) {
+		if isNonRetryableSkillUploadError(err) {
 			return false, err
 		}
-		if attempt >= 2 {
+		if attempt >= skillUploadMaxAttempts-1 {
 			break
 		}
-		timer := time.NewTimer(time.Duration(attempt+1) * 2 * time.Second)
+		backoff := time.Duration(attempt+1) * skillUploadRetryBackoff
+		var retryable *inventory.RetryableError
+		if errors.As(err, &retryable) && retryable.RetryAfter > backoff {
+			backoff = retryable.RetryAfter
+		}
+		if !deadline.IsZero() && !time.Now().Add(backoff).Before(deadline) {
+			return exists, err
+		}
+		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -311,4 +405,12 @@ func (a *App) uploadSkillArchiveWithRetry(ctx context.Context, uploader skillUpl
 		}
 	}
 	return exists, err
+}
+
+// isNonRetryableSkillUploadError reports whether repeating the same archive can
+// never succeed (auth revoked, archive too large, or another permanent 4xx).
+func isNonRetryableSkillUploadError(err error) bool {
+	return errors.Is(err, inventory.ErrUnauthorized) ||
+		errors.Is(err, inventory.ErrTooLarge) ||
+		errors.Is(err, inventory.ErrPermanent)
 }

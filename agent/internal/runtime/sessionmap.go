@@ -4,19 +4,17 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
-	"os"
 	"path/filepath"
-	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/platform"
 	"github.com/UzJu/Axivow/agent/internal/platform/probefactory"
 )
 
-// 产品标识与 session PID 记录一起保存。Task 8 之前写入的记录没有 Product
-// 字段，按 claude-code 兼容读取。
+// 产品标识与 session PID 记录一起保存；旧记录缺省按 claude-code 解释。
 const (
 	ProductClaudeCode = "claude-code"
 	ProductCodex      = "codex"
@@ -26,41 +24,30 @@ const (
 	ProductHermes     = "hermes"
 )
 
-// DefaultSessionProduct is the product assumed for session records written
-// before SessionPID carried a product. Claude Code was the only adapter then,
-// so those legacy records stay killable without being rewritten.
 const DefaultSessionProduct = ProductClaudeCode
 
 // PIDKind 描述记录指向的进程类型。
 const (
-	// PIDKindHook 是观察到该会话事件的短命 hook 进程。
-	PIDKindHook = "hook"
-	// PIDKindClient 是已解析出的长驻客户端进程。
+	PIDKindHook   = "hook"
 	PIDKindClient = "client"
 )
 
-// SessionPID maps a native session id to a process that produced its hooks. The
-// Kill Switch uses it to target one AI client without killing every product
-// process on the endpoint: it walks PPID from the recorded hook process to the
-// owning client. It is a local, user-owned observation, never a
-// platform-authoritative identity.
+// SessionPID maps a session to its producing processes. PID/PIDKind/ObservedAt
+// are the legacy Kill Switch target (fresh client, else hook); HookPID and
+// ClientPID are kept separate so hook writes preserve client/negative caches.
 type SessionPID struct {
-	SessionID string `json:"session_id"`
-	// Product is the adapter product ID that wrote the record. Records written
-	// before product-aware sessions carry no value and are treated as
-	// claude-code by readers.
-	Product    string    `json:"product,omitempty"`
-	PID        int       `json:"pid"`
-	PIDKind    string    `json:"pid_kind,omitempty"`
-	ObservedAt time.Time `json:"observed_at"`
-	// LastResolveFailedAt is set when the hook-time PPID walk found no product
-	// client. It suppresses repeated process-table scans for the same session
-	// and product until it falls outside SessionPIDMaxAge.
-	LastResolveFailedAt *time.Time `json:"last_resolve_failed_at,omitempty"`
+	SessionID                string     `json:"session_id"`
+	Product                  string     `json:"product,omitempty"`
+	PID                      int        `json:"pid"`
+	PIDKind                  string     `json:"pid_kind,omitempty"`
+	ObservedAt               time.Time  `json:"observed_at"`
+	LastResolveFailedAt      *time.Time `json:"last_resolve_failed_at,omitempty"`
+	LastResolveFailedHookPID int        `json:"last_resolve_failed_hook_pid,omitempty"`
+	HookPID                  int        `json:"hook_pid,omitempty"`
+	ClientPID                int        `json:"client_pid,omitempty"`
+	ClientStartTime          *time.Time `json:"client_start_time,omitempty"`
 }
 
-// EffectiveProduct returns the product recorded with the observation, falling
-// back to Claude Code for records written before products were tracked.
 func (r SessionPID) EffectiveProduct() string {
 	if product := strings.TrimSpace(r.Product); product != "" {
 		return product
@@ -68,8 +55,6 @@ func (r SessionPID) EffectiveProduct() string {
 	return ProductClaudeCode
 }
 
-// EffectivePIDKind returns the recorded PID kind, defaulting to hook for
-// records written before PID kinds were tracked.
 func (r SessionPID) EffectivePIDKind() string {
 	if kind := strings.TrimSpace(r.PIDKind); kind != "" {
 		return kind
@@ -77,16 +62,80 @@ func (r SessionPID) EffectivePIDKind() string {
 	return PIDKindHook
 }
 
-// SessionPIDMaxAge bounds how long a session PID observation stays usable for
-// a Kill Switch termination.
-const SessionPIDMaxAge = 10 * time.Minute
+// HookProcessPID includes legacy hook-kind records that predate HookPID.
+func (r SessionPID) HookProcessPID() int {
+	if r.HookPID > 0 {
+		return r.HookPID
+	}
+	if r.EffectivePIDKind() == PIDKindHook {
+		return r.PID
+	}
+	return 0
+}
 
-// SessionPIDMaxDepth bounds the PPID walk from a recorded hook process.
-const SessionPIDMaxDepth = 8
+func (r SessionPID) freshClient(now time.Time) (int, bool) {
+	pid := r.ClientPID
+	if pid <= 0 && r.EffectivePIDKind() == PIDKindClient && r.PID > 0 {
+		pid = r.PID
+	}
+	if pid <= 0 || r.ObservedAt.IsZero() || now.Sub(r.ObservedAt) > SessionPIDMaxAge {
+		return 0, false
+	}
+	return pid, true
+}
 
-// enumerateSessionProcesses is replaced in tests with a synthetic process table
-// so unit tests never enumerate real processes. It returns an error when this
-// build target has no OS probe.
+func (r SessionPID) freshResolveFailure(now time.Time) bool {
+	return r.LastResolveFailedAt != nil && !r.LastResolveFailedAt.IsZero() &&
+		now.Sub(*r.LastResolveFailedAt) <= SessionPIDMaxAge
+}
+
+// freshResolveFailureFor binds a negative cache entry to the hook process whose
+// resolution failed. A new hook PID must be allowed to try again.
+func (r SessionPID) freshResolveFailureFor(now time.Time, hookPID int) bool {
+	if !r.freshResolveFailure(now) {
+		return false
+	}
+	if hookPID <= 0 {
+		return true
+	}
+	return r.LastResolveFailedHookPID == hookPID
+}
+
+// reusableFreshClient limits how long a resolved client can suppress
+// re-resolution for new hook PIDs. The full Kill Switch record still treats a
+// client as fresh for SessionPIDMaxAge; only background resolution revalidates.
+func (r SessionPID) reusableFreshClient(now time.Time) bool {
+	if _, ok := r.freshClient(now); !ok {
+		return false
+	}
+	return now.Sub(r.ObservedAt) <= SessionPIDFreshClientReuse
+}
+
+func (r *SessionPID) setResolveFailure(now time.Time, hookPID int) {
+	failedAt := now
+	r.LastResolveFailedAt = &failedAt
+	if hookPID > 0 {
+		r.LastResolveFailedHookPID = hookPID
+	} else {
+		r.LastResolveFailedHookPID = 0
+	}
+}
+
+func (r *SessionPID) clearResolveFailure() {
+	r.LastResolveFailedAt = nil
+	r.LastResolveFailedHookPID = 0
+}
+
+const (
+	SessionPIDMaxAge   = 10 * time.Minute
+	SessionPIDMaxDepth = 8
+	// SessionPIDFreshClientReuse bounds background re-resolution cache reuse so
+	// a new client instance for the same session is picked up promptly while
+	// bursts of hook events still enumerate only once.
+	SessionPIDFreshClientReuse = 30 * time.Second
+)
+
+// enumerateSessionProcesses is replaced in tests with a synthetic process table.
 var enumerateSessionProcesses = func() ([]platform.Process, error) {
 	probe := probefactory.New()
 	if probe == nil {
@@ -95,14 +144,48 @@ var enumerateSessionProcesses = func() ([]platform.Process, error) {
 	return probe.EnumerateProcesses(context.Background())
 }
 
-// normalizeSessionProduct keeps empty or whitespace-only products on the
-// Claude Code compatibility path instead of producing a record no matcher can
-// resolve.
-func normalizeSessionProduct(product string) string {
-	if strings.TrimSpace(product) == "" {
-		return DefaultSessionProduct
+// SetSessionProcessEnumeratorForTest replaces enumeration for tests.
+func SetSessionProcessEnumeratorForTest(fn func() ([]platform.Process, error)) func() {
+	prev := enumerateSessionProcesses
+	enumerateSessionProcesses = fn
+	return func() { enumerateSessionProcesses = prev }
+}
+
+var deferredAdapterPID atomic.Int32
+
+// DeferAdapterSessionPIDResolution marks helper-run adapter handlers.
+func DeferAdapterSessionPIDResolution() func() {
+	deferredAdapterPID.Add(1)
+	var once sync.Once
+	return func() { once.Do(func() { deferredAdapterPID.Add(-1) }) }
+}
+
+// RecordAdapterSessionPID records the hook process only when the adapter runs
+// in the hook process itself (local fallback). Inside the helper it is a no-op.
+func RecordAdapterSessionPID(spoolPath, sessionID, product string, pid int) error {
+	if deferredAdapterPID.Load() > 0 {
+		return nil
 	}
-	return product
+	return RecordSessionPID(spoolPath, sessionID, product, pid, PIDKindHook)
+}
+
+func normalizeSessionProduct(product string) string {
+	if strings.TrimSpace(product) != "" {
+		return product
+	}
+	return DefaultSessionProduct
+}
+
+// finalizeSessionPID derives legacy effective fields from separated state.
+func finalizeSessionPID(rec *SessionPID, now time.Time) {
+	rec.Product = normalizeSessionProduct(rec.Product)
+	if pid, ok := rec.freshClient(now); ok {
+		rec.PID, rec.PIDKind = pid, PIDKindClient
+		return
+	}
+	if rec.HookPID > 0 {
+		rec.PID, rec.PIDKind, rec.ObservedAt = rec.HookPID, PIDKindHook, now
+	}
 }
 
 func sessionFileName(sessionID string) string {
@@ -110,90 +193,105 @@ func sessionFileName(sessionID string) string {
 	return hex.EncodeToString(sum[:8]) + ".json"
 }
 
-// RecordSessionPID writes <spool dir>/sessions/<hash>.json atomically (0600).
-// product names the AI product that produced the hook and kind says whether pid
-// is the hook process itself or an already resolved client process.
-//
-// Hooks are short-lived, so a hook record written with kind hook is resolved at
-// write time: the process table is walked from pid towards its ancestors and,
-// when a product client is found, the client PID is stored with kind client.
-// That keeps the Kill Switch usable after the hook process has exited. When a
-// fresh client record already exists for the same product, no enumeration
-// happens at all.
+// RecordSessionPID atomically records one session PID (0600). Hook-kind writes
+// resolve synchronously unless a same-product fresh client/negative cache exists.
 func RecordSessionPID(spoolPath, sessionID, product string, pid int, kind string) error {
 	if spoolPath == "" || sessionID == "" || pid <= 0 {
 		return nil
 	}
-	rec := SessionPID{
-		SessionID:  sessionID,
-		Product:    product,
-		PID:        pid,
-		PIDKind:    kind,
-		ObservedAt: time.Now().UTC(),
+	now := time.Now().UTC()
+	product = normalizeSessionProduct(product)
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		kind = PIDKindHook
 	}
-	rec.Product = rec.EffectiveProduct()
-	rec.PIDKind = rec.EffectivePIDKind()
-	baseDir := filepath.Dir(spoolPath)
-	if rec.PIDKind == PIDKindHook {
-		existing, existingErr := LoadSessionPID(baseDir, sessionID)
-		if existingErr == nil && existing.EffectiveProduct() == rec.Product {
-			if existing.EffectivePIDKind() == PIDKindClient && time.Since(existing.ObservedAt) <= SessionPIDMaxAge {
-				// 已有新鲜的客户端记录：同一会话的后续事件不再扫描进程表。
-				return nil
-			}
-			// 负缓存：近期解析失败过就不再重复扫描；Hook 预算只有 1–3 秒，
-			// 每次事件跑一遍进程表会挤占客户端的同步决策时间。
-			if existing.LastResolveFailedAt != nil && time.Since(*existing.LastResolveFailedAt) <= SessionPIDMaxAge {
-				return nil
-			}
+	// Adapter handlers running inside the helper process must never record the
+	// helper's own PID (or walk the process table synchronously); the hook
+	// process already wrote its real PID and the helper resolves it after the
+	// response.
+	if kind == PIDKindHook && deferredAdapterPID.Load() > 0 {
+		return nil
+	}
+	existing, existingErr := LoadSessionPID(filepath.Dir(spoolPath), sessionID)
+	sameProduct := existingErr == nil && existing.EffectiveProduct() == product
+	if kind == PIDKindClient {
+		rec := SessionPID{
+			SessionID: sessionID, Product: product, PID: pid, PIDKind: PIDKindClient,
+			ObservedAt: now, ClientPID: pid,
 		}
-		if procs, err := enumerateSessionProcesses(); err == nil {
-			if client, ok := ResolveProductProcess(procs, pid, rec.Product, SessionPIDMaxDepth); ok && client.PID > 0 {
-				rec.PID = client.PID
-				rec.PIDKind = PIDKindClient
+		if sameProduct && existing.HookProcessPID() > 0 {
+			rec.HookPID = existing.HookProcessPID()
+		}
+		return writeSessionPID(spoolPath, rec)
+	}
+	if sameProduct {
+		if existing.reusableFreshClient(now) {
+			return nil
+		}
+		if existing.freshResolveFailureFor(now, pid) {
+			return nil
+		}
+	}
+	rec := SessionPID{
+		SessionID: sessionID, Product: product, PID: pid, PIDKind: PIDKindHook,
+		ObservedAt: now, HookPID: pid,
+	}
+	if procs, err := enumerateSessionProcesses(); err == nil {
+		if client, ok := ResolveProductProcess(procs, pid, product, SessionPIDMaxDepth); ok && client.PID > 0 {
+			rec.PID, rec.PIDKind, rec.ClientPID = client.PID, PIDKindClient, client.PID
+			if client.StartTime != nil {
+				st := client.StartTime.UTC()
+				rec.ClientStartTime = &st
 			}
+			rec.clearResolveFailure()
+			return writeSessionPID(spoolPath, rec)
 		}
-		if rec.PIDKind == PIDKindHook {
-			failedAt := time.Now().UTC()
-			rec.LastResolveFailedAt = &failedAt
-		}
+		// Definite "no client ancestor" only: an enumeration error must not
+		// create a 10-minute negative cache.
+		rec.setResolveFailure(now, pid)
 	}
 	return writeSessionPID(spoolPath, rec)
 }
 
-// RecordHookSessionPID records the hook process for a session without walking
-// the process table. It is O(1) so the short-lived Hook process never spends
-// its synchronous decision budget enumerating processes. The helper resolves
-// the owning client in the background after it has answered.
+// RecordHookSessionPID records a hook process O(1), preserving fresh client or
+// negative cache for the same product; a product switch starts clean.
 func RecordHookSessionPID(spoolPath, sessionID, product string, pid int) error {
 	if spoolPath == "" || sessionID == "" || pid <= 0 {
 		return nil
 	}
-	rec := SessionPID{
-		SessionID:  sessionID,
-		Product:    normalizeSessionProduct(product),
-		PID:        pid,
-		PIDKind:    PIDKindHook,
-		ObservedAt: time.Now().UTC(),
+	// Inside helper-run adapter handlers this is the helper PID, not the hook
+	// PID; keep the hook-written record untouched for background resolution.
+	if deferredAdapterPID.Load() > 0 {
+		return nil
 	}
+	now := time.Now().UTC()
+	product = normalizeSessionProduct(product)
+	rec := SessionPID{SessionID: sessionID, Product: product, HookPID: pid, ObservedAt: now}
+	if existing, err := LoadSessionPID(filepath.Dir(spoolPath), sessionID); err == nil &&
+		existing.EffectiveProduct() == product {
+		if cp, ok := existing.freshClient(now); ok {
+			rec.ClientPID, rec.ObservedAt = cp, existing.ObservedAt
+			rec.ClientStartTime = existing.ClientStartTime
+			rec.clearResolveFailure()
+		} else if existing.freshResolveFailureFor(now, pid) {
+			rec.LastResolveFailedAt = existing.LastResolveFailedAt
+			rec.LastResolveFailedHookPID = existing.LastResolveFailedHookPID
+		}
+	}
+	finalizeSessionPID(&rec, now)
 	return writeSessionPID(spoolPath, rec)
 }
 
-// ResolveSessionClientPID walks the process table from the recorded hook PID to
-// the owning AI client. Callers use it off the synchronous decision path.
 func ResolveSessionClientPID(spoolPath, sessionID, product string) error {
 	return ResolveSessionClientPIDContext(context.Background(), spoolPath, sessionID, product)
 }
 
-// ResolveSessionClientPIDContext is ResolveSessionClientPID bounded by ctx. A
-// canceled context aborts without rewriting the session record.
 func ResolveSessionClientPIDContext(ctx context.Context, spoolPath, sessionID, product string) error {
 	return ResolveSessionClientPIDContextFrom(ctx, spoolPath, sessionID, product, 0)
 }
 
-// ResolveSessionClientPIDContextFrom walks the process table from an explicit
-// hook PID. The helper captures that PID before an adapter rewrites the record
-// with its own process, so the walk still starts from the real hook process.
+// ResolveSessionClientPIDContextFrom resolves a client once from an explicit or
+// recorded hook PID, reusing a fresh same-product client/negative cache.
 func ResolveSessionClientPIDContextFrom(ctx context.Context, spoolPath, sessionID, product string, pid int) error {
 	if spoolPath == "" || sessionID == "" {
 		return nil
@@ -201,22 +299,49 @@ func ResolveSessionClientPIDContextFrom(ctx context.Context, spoolPath, sessionI
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	baseDir := filepath.Dir(spoolPath)
-	rec := SessionPID{SessionID: sessionID, Product: normalizeSessionProduct(product), ObservedAt: time.Now().UTC()}
-	if pid > 0 {
-		rec.PID = pid
-		rec.PIDKind = PIDKindHook
-	} else if existing, err := LoadSessionPID(baseDir, sessionID); err == nil {
-		if existing.EffectivePIDKind() == PIDKindClient && time.Since(existing.ObservedAt) <= SessionPIDMaxAge {
-			return nil
-		}
-		if existing.LastResolveFailedAt != nil && time.Since(*existing.LastResolveFailedAt) <= SessionPIDMaxAge {
-			return nil
-		}
-		rec.PID = existing.PID
-		rec.PIDKind = existing.EffectivePIDKind()
+	now := time.Now().UTC()
+	product = normalizeSessionProduct(product)
+	existing, loadErr := LoadSessionPID(filepath.Dir(spoolPath), sessionID)
+	sameProduct := loadErr == nil && existing.EffectiveProduct() == product
+	existingHookPID := 0
+	if sameProduct {
+		existingHookPID = existing.HookProcessPID()
 	}
-	if rec.PID <= 0 {
+	requestHookPID := pid
+	if requestHookPID <= 0 {
+		requestHookPID = existingHookPID
+	}
+	if sameProduct {
+		freshClient := existing.reusableFreshClient(now)
+		// The fresh client cache is bound to the hook PID recorded with it. An
+		// explicit different hook PID means the caller did not go through the
+		// hook pre-record for this event, so revalidate instead of trusting an
+		// old client record forever.
+		if freshClient && pid > 0 && existingHookPID != pid {
+			freshClient = false
+		}
+		if freshClient {
+			return nil
+		}
+		if existing.freshResolveFailureFor(now, requestHookPID) {
+			return nil
+		}
+	}
+	rec := SessionPID{SessionID: sessionID, Product: product}
+	startPID, startHook := 0, true
+	switch {
+	case pid > 0:
+		startPID, rec.HookPID = pid, pid
+	case sameProduct && existingHookPID > 0:
+		startPID, rec.HookPID = existingHookPID, existingHookPID
+	case sameProduct && existing.PID > 0:
+		// Stale client without a hook PID: verify only that exact process, never
+		// walk ancestors of an unrelated reused PID.
+		startPID, startHook = existing.PID, false
+		rec.HookPID, rec.ClientPID = existing.HookPID, existing.ClientPID
+		rec.ClientStartTime = existing.ClientStartTime
+		rec.PID, rec.PIDKind, rec.ObservedAt = existing.PID, existing.PIDKind, existing.ObservedAt
+	default:
 		return nil
 	}
 	procs, enumErr := enumerateSessionProcesses()
@@ -224,223 +349,46 @@ func ResolveSessionClientPIDContextFrom(ctx context.Context, spoolPath, sessionI
 		return err
 	}
 	if enumErr == nil {
-		if client, ok := ResolveProductProcess(procs, rec.PID, rec.Product, SessionPIDMaxDepth); ok && client.PID > 0 {
-			rec.PID = client.PID
-			rec.PIDKind = PIDKindClient
+		maxDepth := SessionPIDMaxDepth
+		if !startHook {
+			maxDepth = 0
 		}
-	}
-	if rec.PIDKind == PIDKindHook {
-		failedAt := time.Now().UTC()
-		rec.LastResolveFailedAt = &failedAt
-	}
-	return writeSessionPID(spoolPath, rec)
-}
-
-// writeSessionPID atomically writes one session record (0600).
-func writeSessionPID(spoolPath string, rec SessionPID) error {
-	if spoolPath == "" || rec.SessionID == "" || rec.PID <= 0 {
-		return nil
-	}
-	dir := filepath.Join(filepath.Dir(spoolPath), "sessions")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	data, err := json.Marshal(rec)
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(dir, sessionFileName(rec.SessionID))
-	tmp, err := os.CreateTemp(dir, ".session-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, path)
-}
-
-// ListSessionPIDs reads every readable session record in <baseDir>/sessions.
-// It is used for weak OS-evidence association (client PID + observation time
-// window) and never returns an error: unreadable, malformed and mismatched
-// records are skipped. Records are local observations, not authoritative
-// identity.
-func ListSessionPIDs(baseDir string) []SessionPID {
-	entries, err := os.ReadDir(filepath.Join(baseDir, "sessions"))
-	if err != nil {
-		return nil
-	}
-	records := make([]SessionPID, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(baseDir, "sessions", entry.Name()))
-		if err != nil {
-			continue
-		}
-		var rec SessionPID
-		if err := json.Unmarshal(data, &rec); err != nil {
-			continue
-		}
-		if rec.SessionID == "" || rec.PID <= 0 {
-			continue
-		}
-		rec.Product = normalizeSessionProduct(rec.Product)
-		records = append(records, rec)
-	}
-	return records
-}
-
-// CleanupSessionRecords 删除超过 maxAge（按 ObservedAt）或超出 maxPerUser
-// 的会话记录。清理顺序：先删过期记录；仍超限时按文件 mtime 从旧到新删除，
-// 即保留最近写入的记录（LRU）。无法读取/删除的条目计入 failed，由调用方
-// 上报覆盖缺口，绝不静默当作清理成功。
-//
-// 目录不存在或 sessions 子目录缺失不算失败；其他 ReadDir 错误按一次失败
-// 返回，让维护循环能够观测到权限/IO 问题。
-func CleanupSessionRecords(baseDir string, now time.Time, maxAge time.Duration, maxPerUser int) (removed, failed int) {
-	if baseDir == "" {
-		return 0, 0
-	}
-	dir := filepath.Join(baseDir, "sessions")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, 0
-		}
-		return 0, 1
-	}
-	type item struct {
-		path string
-		mod  time.Time
-	}
-	keep := make([]item, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		path := filepath.Join(dir, entry.Name())
-		info, statErr := entry.Info()
-		if statErr != nil {
-			failed++
-			continue
-		}
-		var rec SessionPID
-		if data, readErr := os.ReadFile(path); readErr == nil {
-			if json.Unmarshal(data, &rec) == nil && !rec.ObservedAt.IsZero() && maxAge > 0 && now.Sub(rec.ObservedAt) > maxAge {
-				if os.Remove(path) == nil {
-					removed++
-					continue
+		if client, ok := ResolveProductProcess(procs, startPID, product, maxDepth); ok && client.PID > 0 {
+			// A stale client PID whose start time changed was reused: reject it.
+			reused := !startHook && existing.ClientPID == client.PID && existing.ClientStartTime != nil &&
+				(client.StartTime == nil || client.StartTime.Sub(*existing.ClientStartTime).Abs() > 2*time.Second)
+			if !reused {
+				rec.PID, rec.PIDKind, rec.ClientPID, rec.ObservedAt = client.PID, PIDKindClient, client.PID, now
+				if client.StartTime != nil {
+					st := client.StartTime.UTC()
+					rec.ClientStartTime = &st
 				}
-				failed++
-				continue
+				rec.clearResolveFailure()
+				return writeSessionPID(spoolPath, rec)
 			}
 		}
-		keep = append(keep, item{path: path, mod: info.ModTime()})
-	}
-	if maxPerUser <= 0 || len(keep) <= maxPerUser {
-		return removed, failed
-	}
-	sort.Slice(keep, func(i, j int) bool {
-		if keep[i].mod.Equal(keep[j].mod) {
-			return keep[i].path < keep[j].path
+		rec.setResolveFailure(now, requestHookPID)
+		if startHook {
+			rec.ClientPID, rec.ClientStartTime = 0, nil
+			finalizeSessionPID(&rec, now)
 		}
-		return keep[i].mod.Before(keep[j].mod)
-	})
-	for _, it := range keep[:len(keep)-maxPerUser] {
-		if os.Remove(it.path) == nil {
-			removed++
-		} else {
-			failed++
+		return writeSessionPID(spoolPath, rec)
+	}
+	// Enumeration failed transiently: never persist a 10-minute "no client"
+	// negative cache. Preserve an existing fresh client when possible; the next
+	// hook event will try again.
+	if sameProduct {
+		if cp, ok := existing.freshClient(now); ok {
+			rec.ClientPID, rec.ClientStartTime = cp, existing.ClientStartTime
+			rec.PID, rec.PIDKind, rec.ObservedAt = existing.PID, existing.PIDKind, existing.ObservedAt
+			if startHook {
+				finalizeSessionPID(&rec, now)
+			}
+		} else if startHook {
+			finalizeSessionPID(&rec, now)
 		}
+	} else if startHook {
+		finalizeSessionPID(&rec, now)
 	}
-	return removed, failed
-}
-
-// ListSessionPIDsWindow 先 stat 按 mtime 过滤掉早于 window 的文件，再按
-// mtime 从新到旧最多读取 maxFiles 个，避免每 5 秒对每用户目录做全量
-// ReadFile+Unmarshal。记录内容仍按 SessionID/PID 校验，损坏条目跳过。
-//
-// window <= 0 表示不按时间过滤；maxFiles <= 0 表示不限制读取数量。
-func ListSessionPIDsWindow(baseDir string, now time.Time, window time.Duration, maxFiles int) []SessionPID {
-	if baseDir == "" {
-		return nil
-	}
-	dir := filepath.Join(baseDir, "sessions")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	type item struct {
-		name string
-		mod  time.Time
-	}
-	items := make([]item, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		info, statErr := entry.Info()
-		if statErr != nil {
-			continue
-		}
-		if window > 0 && now.Sub(info.ModTime()) > window {
-			// 只 stat 不读取：过期记录由 CleanupSessionRecords 删除。
-			continue
-		}
-		items = append(items, item{name: entry.Name(), mod: info.ModTime()})
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].mod.Equal(items[j].mod) {
-			return items[i].name < items[j].name
-		}
-		return items[i].mod.After(items[j].mod)
-	})
-	if maxFiles > 0 && len(items) > maxFiles {
-		items = items[:maxFiles]
-	}
-	records := make([]SessionPID, 0, len(items))
-	for _, it := range items {
-		data, readErr := os.ReadFile(filepath.Join(dir, it.name))
-		if readErr != nil {
-			continue
-		}
-		var rec SessionPID
-		if json.Unmarshal(data, &rec) != nil || rec.SessionID == "" || rec.PID <= 0 {
-			continue
-		}
-		rec.Product = normalizeSessionProduct(rec.Product)
-		records = append(records, rec)
-	}
-	return records
-}
-
-// LoadSessionPID reads a session→PID record from one user's .axivow directory.
-// 历史记录没有 product 字段时按 claude-code 解释，不视为未知产品。
-func LoadSessionPID(userDir, sessionID string) (SessionPID, error) {
-	var rec SessionPID
-	data, err := os.ReadFile(filepath.Join(userDir, "sessions", sessionFileName(sessionID)))
-	if err != nil {
-		return rec, err
-	}
-	if err := json.Unmarshal(data, &rec); err != nil {
-		return rec, err
-	}
-	if rec.SessionID != sessionID {
-		return rec, os.ErrNotExist
-	}
-	// 兼容历史记录：没有 product 的记录由 Claude Code adapter 写入。
-	rec.Product = normalizeSessionProduct(rec.Product)
-	return rec, nil
+	return writeSessionPID(spoolPath, rec)
 }

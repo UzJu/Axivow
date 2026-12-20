@@ -11,7 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
+
+	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 const (
@@ -71,8 +74,37 @@ type SessionRiskPoller struct {
 	interval  time.Duration
 	client    *http.Client
 
+	// policy is the effective runtime policy gating requests. Zero value means
+	// no policy yet, so Run stays idle until SetPolicy enables it.
+	policyMu  sync.RWMutex
+	policy    agentruntime.PolicyBundle
+	policyGen uint64
+	notify    chan struct{}
+
 	lastCount int
 	logged    bool
+}
+
+// sessionRiskPollingNeeded mirrors helper sessionRiskBlock: only an active,
+// unexpired runtime policy with a positive risk threshold and shadow off reads
+// the cache. Sync.Enabled is deliberately not required because continuous
+// adjudication may publish a threshold without enabling synchronous calls.
+func sessionRiskPollingNeeded(bundle agentruntime.PolicyBundle, now time.Time) bool {
+	runtimePolicy := bundle.Runtime
+	switch runtimePolicy.Status {
+	case agentruntime.PolicyStatusExpiredFailOpen,
+		agentruntime.PolicyStatusInvalid,
+		agentruntime.PolicyStatusMissing:
+		return false
+	}
+	if runtimePolicy.ExpiresAtUnixNano > 0 && now.After(time.Unix(0, runtimePolicy.ExpiresAtUnixNano)) {
+		return false
+	}
+	if runtimePolicy.Judgment == nil {
+		return false
+	}
+	sync := runtimePolicy.Judgment.Sync
+	return !sync.Shadow && sync.RiskBlockThreshold > 0
 }
 
 // NewSessionRiskPoller builds a poller for one Control Plane endpoint. An
@@ -101,6 +133,7 @@ func NewSessionRiskPollerFunc(logger *slog.Logger, endpoint string, token func()
 		token:     token,
 		cachePath: cachePath,
 		interval:  sessionRiskPollInterval,
+		notify:    make(chan struct{}, 1),
 		client: &http.Client{
 			Timeout: sessionRiskFetchTimeout,
 			// The Bearer token must only be presented to the configured
@@ -112,18 +145,92 @@ func NewSessionRiskPollerFunc(logger *slog.Logger, endpoint string, token func()
 	}
 }
 
-// Run polls until ctx is cancelled. It fetches once immediately so a restart
-// replaces a stale cache as soon as possible.
+// SetPolicy replaces the effective runtime policy used to gate polling. A new
+// policy wakes Run so enabling the risk threshold refreshes immediately and
+// disabling it stops further requests without waiting for the next tick.
+func (p *SessionRiskPoller) SetPolicy(bundle agentruntime.PolicyBundle) {
+	p.setPolicy(bundle, true)
+}
+
+func (p *SessionRiskPoller) setPolicy(bundle agentruntime.PolicyBundle, wake bool) {
+	p.policyMu.Lock()
+	p.policy = bundle
+	p.policyGen++
+	p.policyMu.Unlock()
+	if !wake {
+		return
+	}
+	select {
+	case p.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (p *SessionRiskPoller) policySnapshot() (agentruntime.PolicyBundle, uint64) {
+	p.policyMu.RLock()
+	defer p.policyMu.RUnlock()
+	return p.policy, p.policyGen
+}
+
+// pollingEnabled reports whether the poller would issue requests right now.
+func (p *SessionRiskPoller) pollingEnabled(now time.Time) bool {
+	bundle, _ := p.policySnapshot()
+	return sessionRiskPollingNeeded(bundle, now)
+}
+
+// Run polls while the effective runtime policy needs session risk, refreshing
+// immediately on enable and on every policy update. With no policy, an
+// expired/invalid policy, threshold <= 0 or shadow enabled it issues no
+// request and writes no cache file; it wakes only for shutdown or a new policy.
 func (p *SessionRiskPoller) Run(ctx context.Context) {
-	p.pollAndLog(ctx)
-	ticker := time.NewTicker(p.interval)
-	defer ticker.Stop()
+	timer := time.NewTimer(time.Hour)
+	if !timer.Stop() {
+		<-timer.C
+	}
+	defer timer.Stop()
+
+	var lastGen uint64
+	var nextPoll time.Time
 	for {
+		if ctx.Err() != nil {
+			return
+		}
+		now := time.Now()
+		bundle, gen := p.policySnapshot()
+		if !sessionRiskPollingNeeded(bundle, now) {
+			lastGen = gen
+			nextPoll = time.Time{}
+			select {
+			case <-ctx.Done():
+				return
+			case <-p.notify:
+				continue
+			}
+		}
+		if nextPoll.IsZero() || gen != lastGen || !now.Before(nextPoll) {
+			p.pollAndLog(ctx)
+			if ctx.Err() != nil {
+				return
+			}
+			lastGen = gen
+			nextPoll = time.Now().Add(p.interval)
+		}
+		wait := time.Until(nextPoll)
+		if wait < 0 {
+			wait = 0
+		}
+		timer.Reset(wait)
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			p.pollAndLog(ctx)
+		case <-p.notify:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		case <-timer.C:
 		}
 	}
 }
@@ -242,5 +349,24 @@ func (a *App) startSessionRiskPoller(ctx context.Context, token func() string) {
 		return
 	}
 	poller := NewSessionRiskPollerFunc(a.logger, a.config.Backend.Endpoint, token, cachePath)
+	if a.sessionRiskTransport != nil {
+		poller.client.Transport = a.sessionRiskTransport
+	}
+	// Startup policy comes from the local cache; applyPolicy updates it live.
+	poller.setPolicy(agentruntime.LoadPolicyBundle(a.config.PolicyCachePath()), false)
+	a.sessionRiskMu.Lock()
+	a.sessionRiskPoller = poller
+	a.sessionRiskMu.Unlock()
 	go poller.Run(ctx)
+}
+
+// updateSessionRiskPolicy re-evaluates polling after a verified policy bundle
+// is applied. It is a no-op before Run wires the poller.
+func (a *App) updateSessionRiskPolicy(bundle agentruntime.PolicyBundle) {
+	a.sessionRiskMu.RLock()
+	poller := a.sessionRiskPoller
+	a.sessionRiskMu.RUnlock()
+	if poller != nil {
+		poller.SetPolicy(bundle)
+	}
 }

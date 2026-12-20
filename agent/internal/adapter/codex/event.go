@@ -59,8 +59,9 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.
 	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
 	coverage = truncateToolResponse(fields, coverage)
 	sessionID, sessionSource := sessionIdentity(e)
-	// 记录产生事件的进程，供按会话的 Kill Switch 沿 PPID 解析真正的 Codex 客户端。
-	_ = runtime.RecordSessionPID(spoolPath, sessionID, productID, os.Getpid(), runtime.PIDKindHook)
+	// 记录产生事件的 hook 进程：helper 内由 helper 异步解析，不在响应前枚举；
+	// 本地 fallback 仍在当前 hook 进程内解析并写回客户端 PID。
+	_ = runtime.RecordAdapterSessionPID(spoolPath, sessionID, productID, os.Getpid())
 
 	scrubbedRaw, _, ok := runtime.ScrubJSONWith(policy.Sensitive.DetectorSet(), raw)
 	if !ok {

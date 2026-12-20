@@ -246,6 +246,13 @@ func (c *collector) collectProcesses(ctx context.Context, probe Probe) {
 		}
 	}
 	c.processEvidence.Store(sample)
+	// 瞬时大批量快照在整轮预算内等待消费端排空；预算耗尽或取消后的剩余条目
+	// 计入 dropped 且不写入 current，留待下一轮差异比较后重试。
+	type pendingProcess struct {
+		process  Process
+		evidence Evidence
+	}
+	pending := make([]pendingProcess, 0, len(processes))
 	for index := range processes {
 		process := processes[index]
 		if previous, ok := c.prevProcesses[process.PID]; ok && sameProcess(previous, process) {
@@ -253,13 +260,23 @@ func (c *collector) collectProcesses(ctx context.Context, probe Probe) {
 			continue
 		}
 		evidence := process
-		if c.emitter.send(Evidence{
+		pending = append(pending, pendingProcess{process: process, evidence: Evidence{
 			Kind:       EvidenceKindProcess,
 			Process:    &evidence,
 			OSUserID:   process.OSUserID,
 			ObservedAt: observedAt,
-		}) {
-			current[process.PID] = process
+		}})
+	}
+	if len(pending) > 0 {
+		batch := make([]Evidence, len(pending))
+		for index := range pending {
+			batch[index] = pending[index].evidence
+		}
+		sent := c.emitter.sendBatch(ctx, batch, defaultBatchWait)
+		for index := range pending {
+			if sent[index] {
+				current[pending[index].process.PID] = pending[index].process
+			}
 		}
 	}
 	c.prevProcesses = current
@@ -308,6 +325,13 @@ func (c *collector) collectSockets(ctx context.Context, probe Probe) {
 	if sample != nil && observedAt.Sub(sample.at) > 2*c.processInterval {
 		sample = nil
 	}
+	type pendingSocket struct {
+		socket   Socket
+		key      string
+		image    string
+		evidence Evidence
+	}
+	pending := make([]pendingSocket, 0, len(sockets))
 	for index := range sockets {
 		socket := sockets[index]
 		key := socketKey(socket)
@@ -324,15 +348,30 @@ func (c *collector) collectSockets(ctx context.Context, probe Probe) {
 			continue
 		}
 		evidence := socket
-		if c.emitter.send(Evidence{
-			Kind:        EvidenceKindSocket,
-			Socket:      &evidence,
-			SocketImage: image,
-			OSUserID:    socket.OSUserID,
-			ObservedAt:  observedAt,
-		}) {
-			current[key] = socket
-			images[key] = image
+		pending = append(pending, pendingSocket{
+			socket: socket,
+			key:    key,
+			image:  image,
+			evidence: Evidence{
+				Kind:        EvidenceKindSocket,
+				Socket:      &evidence,
+				SocketImage: image,
+				OSUserID:    socket.OSUserID,
+				ObservedAt:  observedAt,
+			},
+		})
+	}
+	if len(pending) > 0 {
+		batch := make([]Evidence, len(pending))
+		for index := range pending {
+			batch[index] = pending[index].evidence
+		}
+		sent := c.emitter.sendBatch(ctx, batch, defaultBatchWait)
+		for index := range pending {
+			if sent[index] {
+				current[pending[index].key] = pending[index].socket
+				images[pending[index].key] = pending[index].image
+			}
 		}
 	}
 	c.prevSockets = current
@@ -350,87 +389,4 @@ func sameSocket(a, b Socket) bool {
 		return false
 	}
 	return slices.Equal(a.Coverage, b.Coverage)
-}
-
-// boundedEmitter 用有界队列隔离 emit 消费端与采集循环。send 永不阻塞；
-// 队列满时丢弃并计数。close 之后继续 send 也只会丢弃，不会向已关闭 channel
-// 发送（用于防御不遵守 Watcher 关闭契约的实现）。
-type boundedEmitter struct {
-	emit    func(Evidence)
-	queue   chan Evidence
-	done    chan struct{}
-	once    sync.Once
-	mu      sync.Mutex
-	closed  bool
-	dropped atomic.Uint64
-}
-
-func newBoundedEmitter(emit func(Evidence), size int) *boundedEmitter {
-	if size <= 0 {
-		size = defaultEvidenceBuffer
-	}
-	emitter := &boundedEmitter{
-		emit:  emit,
-		queue: make(chan Evidence, size),
-		done:  make(chan struct{}),
-	}
-	go emitter.loop()
-	return emitter
-}
-
-func (e *boundedEmitter) send(evidence Evidence) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.closed {
-		e.dropped.Add(1)
-		return false
-	}
-	select {
-	case e.queue <- evidence:
-		return true
-	default:
-		e.dropped.Add(1)
-		return false
-	}
-}
-
-func (e *boundedEmitter) close() {
-	e.once.Do(func() {
-		e.mu.Lock()
-		e.closed = true
-		close(e.queue)
-		e.mu.Unlock()
-		<-e.done
-	})
-}
-
-func (e *boundedEmitter) loop() {
-	defer close(e.done)
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	var reported uint64
-	report := func() {
-		n := e.dropped.Load()
-		if n == reported {
-			return
-		}
-		e.emit(Evidence{Kind: EvidenceKindCoverage, ObservedAt: time.Now().UTC(),
-			Coverage: &CoverageReport{Subject: "collector", Fields: []FieldCoverage{{
-				Path: "collector.dropped", State: CoverageNotCollected,
-				Reason: fmt.Sprintf("采集队列过载：本次丢弃 %d 条证据，累计 %d 条；进程和连接将在后续采样重试", n-reported, n),
-			}}}})
-		reported = n
-	}
-	for {
-		select {
-		case evidence, ok := <-e.queue:
-			if !ok {
-				report()
-				return
-			}
-			e.emit(evidence)
-		case <-ticker.C:
-			report()
-		}
-	}
 }

@@ -33,6 +33,7 @@ func (a *App) applyPolicy(ctx context.Context, version string, expiresAtUnixNano
 		return err
 	}
 	a.cacheDetectors(bundle)
+	a.updateSessionRiskPolicy(bundle)
 	a.applyModelEgress(bundle)
 	if a.client != nil {
 		a.client.SetPolicyVersion(version)

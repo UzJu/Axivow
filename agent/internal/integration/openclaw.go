@@ -53,6 +53,23 @@ func (*OpenClaw) Install(opts InstallOptions) error {
 	})
 }
 
+// NeedsInstall implements InstallChecker. It performs the read-only steady
+// check (managed plugin files, bridge parameters and gateway version, state,
+// CLI binary identity and config shape) so the helper's ensure loop can skip a
+// full Install (plugin copy and config patch) when everything already matches.
+func (*OpenClaw) NeedsInstall(opts InstallOptions) bool {
+	return openclaw.NeedsInstall(openclaw.InstallConfig{
+		Home:               opts.Home,
+		ExePath:            opts.ExePath,
+		AxivowConfigPath:   opts.AxivowConfigPath,
+		SettingsPath:       opts.SettingsPath,
+		ProductStatePath:   opts.ProductStatePath,
+		HookTimeoutSeconds: opts.HookTimeoutSeconds,
+		MaxObserveInflight: opts.MaxObserveInflight,
+		HelperStatePath:    opts.HelperStatePath,
+	})
+}
+
 func (*OpenClaw) Uninstall(opts UninstallOptions) error {
 	return openclaw.Uninstall(context.Background(), openclaw.InstallConfig{
 		Home:             opts.Home,

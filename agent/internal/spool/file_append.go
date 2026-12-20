@@ -16,6 +16,7 @@ func (s *FileSpool) AppendFunc(build func(seq uint64) []byte) (Event, error) {
 	}
 	seq := s.nextSeq
 	s.nextSeq++
+	s.metaDirty = true
 	payload := build(seq)
 	if len(payload) > maxAppendPayload {
 		s.writeFailed++
@@ -36,6 +37,7 @@ func (s *FileSpool) AppendFunc(build func(seq uint64) []byte) (Event, error) {
 		return Event{Sequence: seq}, err
 	}
 	offset := s.active.size
+	wasDirty := s.segmentDirty
 	if err := s.active.append(rec); err != nil {
 		s.writeFailed++
 		if errors.Is(err, ErrSegmentPoisoned) {
@@ -48,15 +50,21 @@ func (s *FileSpool) AppendFunc(build func(seq uint64) []byte) (Event, error) {
 		s.persistMetaLocked()
 		return Event{Sequence: seq}, err
 	}
+	s.segmentDirty = true
 	if s.syncMode == SyncEach {
 		if err := s.active.sync(); err != nil {
 			// 记录已写入但未持久化：回滚本记录并计为写失败，避免把无法
 			// 保证落盘的事件当作已入队（否则崩溃后会静默丢失）。
 			s.writeFailed++
 			s.rollbackSyncFailureLocked(offset)
+			if s.active != nil {
+				// 回滚成功恢复到写入前状态：保留写入前的 dirty 状态。
+				s.segmentDirty = wasDirty
+			}
 			s.persistMetaLocked()
 			return Event{Sequence: seq}, err
 		}
+		s.segmentDirty = false
 	}
 	seg := &s.segs[len(s.segs)-1]
 	if seg.firstSeq == 0 {
@@ -84,6 +92,7 @@ func (s *FileSpool) prepareAppendLocked(seq uint64, recLen int) error {
 		if err := s.active.sync(); err != nil {
 			return err
 		}
+		s.segmentDirty = false
 		_ = s.active.dropCache()
 		if err := s.active.close(); err != nil {
 			return err
@@ -102,6 +111,7 @@ func (s *FileSpool) newActiveSegmentLocked(firstSeq uint64) error {
 	}
 	s.segs = append(s.segs, segment{firstSeq: firstSeq, path: path, bytes: w.size})
 	s.active = w
+	s.segmentDirty = false
 	return nil
 }
 
@@ -115,6 +125,7 @@ func (s *FileSpool) rollAfterFailedWriteLocked() {
 	seg := s.segs[len(s.segs)-1]
 	_ = s.active.close()
 	s.active = nil
+	s.segmentDirty = false
 	if len(seg.records) > 0 || seg.bytes > 0 {
 		return // 保留已写入的完整记录，下次 append 会创建新段
 	}
@@ -134,6 +145,7 @@ func (s *FileSpool) poisonActiveLocked() {
 	seg := s.segs[len(s.segs)-1]
 	_ = s.active.close()
 	s.active = nil
+	s.segmentDirty = false
 	for _, rec := range seg.records {
 		if rec.Seq <= s.lastAcked {
 			continue

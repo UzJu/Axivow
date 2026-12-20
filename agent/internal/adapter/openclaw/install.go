@@ -20,14 +20,24 @@ import (
 // It never contains OpenClaw credentials; it records what Axivow installed and
 // the previous plugin arrays needed for a precise uninstall.
 type integrationState struct {
-	Product            string    `json:"product"`
-	AdapterVersion     string    `json:"adapter_version"`
-	PluginID           string    `json:"plugin_id,omitempty"`
-	PluginVersion      string    `json:"plugin_version,omitempty"`
-	PluginDir          string    `json:"plugin_dir,omitempty"`
-	Home               string    `json:"home,omitempty"`
-	Mode               string    `json:"mode"`
-	OpenClawVersion    string    `json:"openclaw_version,omitempty"`
+	Product         string `json:"product"`
+	AdapterVersion  string `json:"adapter_version"`
+	PluginID        string `json:"plugin_id,omitempty"`
+	PluginVersion   string `json:"plugin_version,omitempty"`
+	PluginDir       string `json:"plugin_dir,omitempty"`
+	Home            string `json:"home,omitempty"`
+	Mode            string `json:"mode"`
+	OpenClawVersion string `json:"openclaw_version,omitempty"`
+	// OpenClawVersionProbed records that Install attempted version detection
+	// after this field existed. It distinguishes "known but version unknown"
+	// (probed, empty version after a failed/unparsable `openclaw --version`)
+	// from legacy or interrupted state that predates the probe semantics.
+	OpenClawVersionProbed bool `json:"openclaw_version_probed,omitempty"`
+	// OpenClawBinary/OpenClawBinaryID let the read-only steady-state check
+	// detect a CLI upgrade by file identity without spawning `openclaw --version`
+	// on every ensure cycle.
+	OpenClawBinary     string    `json:"openclaw_binary,omitempty"`
+	OpenClawBinaryID   string    `json:"openclaw_binary_id,omitempty"`
 	ConfigHash         string    `json:"config_hash,omitempty"`
 	PreviousAllow      []string  `json:"previous_allow,omitempty"`
 	PreviousLoadPaths  []string  `json:"previous_load_paths,omitempty"`
@@ -96,26 +106,29 @@ func Install(ctx context.Context, cfg InstallConfig) error {
 		cleanupInstall(cfg.ProductStatePath, pluginDir)
 		return err
 	}
-	gatewayVersion, _ := DetectVersion(cfg.Home)
+	gatewayVersion, _ := detectVersionForInstall(cfg.Home)
 	if err := writeBridgeFile(pluginDir, cfg, gatewayVersion, timeoutSeconds*1000, inflight); err != nil {
 		cleanupInstall(cfg.ProductStatePath, pluginDir)
 		return err
 	}
 
 	state := integrationState{
-		Product:            productID,
-		AdapterVersion:     adapterVersion,
-		PluginID:           AxivowPluginID,
-		PluginVersion:      pluginasset.Version,
-		PluginDir:          pluginDir,
-		Home:               filepath.Clean(cfg.Home),
-		Mode:               "installing",
-		OpenClawVersion:    gatewayVersion,
-		PreviousAllow:      append([]string(nil), allow...),
-		PreviousLoadPaths:  append([]string(nil), loadPaths...),
-		HookTimeoutMS:      timeoutSeconds * 1000,
-		MaxObserveInflight: inflight,
-		InstalledAt:        time.Now().UTC(),
+		Product:               productID,
+		AdapterVersion:        adapterVersion,
+		PluginID:              AxivowPluginID,
+		PluginVersion:         pluginasset.Version,
+		PluginDir:             pluginDir,
+		Home:                  filepath.Clean(cfg.Home),
+		Mode:                  "installing",
+		OpenClawVersion:       gatewayVersion,
+		OpenClawVersionProbed: true,
+		OpenClawBinary:        exe,
+		OpenClawBinaryID:      openClawBinaryIdentity(exe),
+		PreviousAllow:         append([]string(nil), allow...),
+		PreviousLoadPaths:     append([]string(nil), loadPaths...),
+		HookTimeoutMS:         timeoutSeconds * 1000,
+		MaxObserveInflight:    inflight,
+		InstalledAt:           time.Now().UTC(),
 	}
 	if err := writeIntegrationState(cfg.ProductStatePath, state); err != nil {
 		cleanupInstall(cfg.ProductStatePath, pluginDir)

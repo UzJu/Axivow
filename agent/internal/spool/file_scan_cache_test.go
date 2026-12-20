@@ -221,7 +221,7 @@ func TestMigrateLegacyFailureDoesNotDropSourceCacheAgain(t *testing.T) {
 	ops := fs.cacheLog()
 	drops := 0
 	for _, op := range ops {
-		if op == "drop:"+logPath {
+		if cacheEventKey(op) == cacheEventKey("drop:"+logPath) {
 			drops++
 		}
 	}
@@ -230,7 +230,7 @@ func TestMigrateLegacyFailureDoesNotDropSourceCacheAgain(t *testing.T) {
 	}
 	closes := 0
 	for _, op := range ops {
-		if op == "close:"+logPath {
+		if cacheEventKey(op) == cacheEventKey("close:"+logPath) {
 			closes++
 		}
 	}

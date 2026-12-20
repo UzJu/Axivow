@@ -12,7 +12,7 @@ import (
 // produce a deny. Tool and data authorization were removed from the product,
 // so the fallback no longer grants or denies tool calls by tool name.
 func FailClosedFallback(opts Options, product adapter.ProductID, payload []byte, instanceID string) []byte {
-	envelope, raw := normalizePayload(payload)
+	envelope, raw := normalizePayloadForProduct(payload, string(product))
 	if len(raw) == 0 {
 		return nil
 	}

@@ -2,6 +2,7 @@ package spool
 
 import (
 	"bytes"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -14,9 +15,17 @@ func appendCacheTestRecord(t *testing.T, s *FileSpool) {
 	}
 }
 
+func cacheEventKey(op string) string {
+	if i := strings.IndexByte(op, ':'); i >= 0 {
+		return op[:i+1] + strings.ReplaceAll(op[i+1:], "\\", "/")
+	}
+	return strings.ReplaceAll(op, "\\", "/")
+}
+
 func indexOfEvent(ops []string, event string) int {
+	want := cacheEventKey(event)
 	for i, op := range ops {
-		if op == event {
+		if cacheEventKey(op) == want {
 			return i
 		}
 	}

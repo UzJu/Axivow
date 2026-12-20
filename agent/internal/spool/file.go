@@ -82,6 +82,12 @@ type FileSpool struct {
 	corruptSeq []uint64
 	totalBytes int64
 
+	// segmentDirty 表示活动段存在尚未 fsync 的写入；metaDirty 表示内存中的
+	// 持久化字段（序号游标、计数等）尚未落盘。周期同步只在对应标记为真时
+	// 执行，成功后才清除；失败保留标记以便下个周期重试。
+	segmentDirty bool
+	metaDirty    bool
+
 	closed    bool
 	release   func() error
 	closeOnce sync.Once

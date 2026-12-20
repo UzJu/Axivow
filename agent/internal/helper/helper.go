@@ -196,15 +196,22 @@ var ErrInvalidBatchPayload = errors.New("观察事件不是有效 JSON")
 // no decision: observation events must never be turned into a client decision.
 // A non-200 response is a *StatusError, exactly like Evaluate.
 func PostEvents(statePath string, product adapter.ProductID, payloads [][]byte, timeout time.Duration) (BatchResponse, error) {
-	return postEvents(statePath, product, payloads, timeout, nil)
+	return postEvents(statePath, product, payloads, timeout, nil, 0, 0)
 }
 
 // PostClaudeObservation forwards one native event and its local image evidence.
 func PostClaudeObservation(statePath string, payload []byte, timeout time.Duration, launch *agentruntime.LaunchImage) (BatchResponse, error) {
-	return postEvents(statePath, "claude-code", [][]byte{payload}, timeout, launch)
+	return postEvents(statePath, "claude-code", [][]byte{payload}, timeout, launch, 0, 0)
 }
 
-func postEvents(statePath string, product adapter.ProductID, payloads [][]byte, timeout time.Duration, launch *agentruntime.LaunchImage) (BatchResponse, error) {
+// PostClaudeObservationProcess forwards one native event with the identity of
+// the short-lived Hook process. The helper re-verifies the live process and
+// reuses its cached digest; the PID alone is never treated as image evidence.
+func PostClaudeObservationProcess(statePath string, payload []byte, timeout time.Duration, pid int, startedNS int64) (BatchResponse, error) {
+	return postEvents(statePath, "claude-code", [][]byte{payload}, timeout, nil, pid, startedNS)
+}
+
+func postEvents(statePath string, product adapter.ProductID, payloads [][]byte, timeout time.Duration, launch *agentruntime.LaunchImage, pid int, startedNS int64) (BatchResponse, error) {
 	if len(payloads) == 0 {
 		return BatchResponse{}, nil
 	}
@@ -224,7 +231,7 @@ func postEvents(statePath string, product adapter.ProductID, payloads [][]byte, 
 	if err != nil {
 		return BatchResponse{}, err
 	}
-	body, err := json.Marshal(BatchRequest{Schema: "axivow.hook.events/v1", Events: events, LaunchImage: launch})
+	body, err := json.Marshal(BatchRequest{Schema: "axivow.hook.events/v1", Events: events, LaunchImage: launch, LaunchPID: pid, LaunchStartedNS: startedNS})
 	if err != nil {
 		return BatchResponse{}, err
 	}

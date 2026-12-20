@@ -18,13 +18,22 @@ func (s *FileSpool) Ack(through uint64) error {
 	}
 	if s.nextSeq == 0 || through > s.nextSeq-1 {
 		s.ackRejected++
+		s.metaDirty = true
 		s.persistMetaLocked()
 		return ErrAckOutOfRange
 	}
 	if through <= s.lastAcked {
+		// 上次 ACK 推进后 meta 落盘可能失败；此时必须先补写成功才能删段，
+		// 否则会违反“先持久化 ACK 再删段”。
+		if s.metaDirty {
+			if err := s.saveMetaLocked(false); err != nil {
+				return err
+			}
+		}
 		return s.deleteCoveredLocked()
 	}
 	s.lastAcked = through
+	s.metaDirty = true
 	s.trimRetiredLocked()
 	if err := s.saveMetaLocked(false); err != nil {
 		return err
@@ -49,12 +58,14 @@ func (s *FileSpool) deleteCoveredLocked() error {
 					firstErr = err
 				}
 			} else {
+				s.segmentDirty = false
 				_ = s.active.dropCache()
 			}
 			if err := s.active.close(); err != nil && firstErr == nil {
 				firstErr = err
 			}
 			s.active = nil
+			s.segmentDirty = false
 		}
 		if err := s.fs.Remove(seg.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			if firstErr == nil {
@@ -131,6 +142,7 @@ func (s *FileSpool) retireSeqLocked(seq uint64) {
 	}
 	s.retired[seq] = struct{}{}
 	s.corruptRetired++
+	s.metaDirty = true
 	if len(s.corruptSeq) < maxCorruptSeqs {
 		s.corruptSeq = append(s.corruptSeq, seq)
 		return
@@ -162,6 +174,9 @@ func (s *FileSpool) enforceLimitLocked() {
 			return
 		}
 		s.capacityDropped += dropped
+		if dropped > 0 {
+			s.metaDirty = true
+		}
 		s.totalBytes -= seg.bytes
 		s.segs = s.segs[1:]
 	}

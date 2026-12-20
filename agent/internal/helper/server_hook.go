@@ -60,30 +60,43 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 		return
 	}
 	// 产品的权威来源是请求头/路径；未显式指定时使用实际处理该请求的 adapter。
-	envelope, _ := normalizePayload(body)
+	envelope, rawEvent := normalizePayload(body)
 	if product == "" {
 		product = ad.Descriptor().ID
 	}
 	if product == "" && envelope.Product != "" {
 		product = adapter.ProductID(envelope.Product)
 	}
+	if rawEvent != nil && product != "" {
+		envelope = NormalizeEnvelopeForProduct(rawEvent, string(product))
+	}
 	instanceID := ad.InstanceID(opts.Home)
-	// Capture the real hook PID before the adapter rewrites the session record
-	// with the helper's own process; background resolution must start there.
+	// Capture the real hook PID before the adapter runs. The adapter must not
+	// record the helper's own PID as the hook process.
 	hookPID := 0
-	if envelope.SessionID != "" && opts.SpoolPath != "" && opts.defersPIDResolution() {
+	if envelope.SessionID != "" && opts.SpoolPath != "" {
 		if rec, err := runtime.LoadSessionPID(filepath.Dir(opts.SpoolPath), envelope.SessionID); err == nil &&
-			rec.EffectivePIDKind() == runtime.PIDKindHook {
-			hookPID = rec.PID
+			strings.EqualFold(rec.EffectiveProduct(), string(product)) {
+			hookPID = rec.HookProcessPID()
 		}
 	}
 	// Snapshot the spool before the handler appends the current event so the
 	// judgment request does not carry it twice.
 	history := snapshotJudgeHistory(opts.SpoolPath)
 	var out bytes.Buffer
-	if err := handler.HandleHook(bytes.NewReader(body), &out, policy, opts.SpoolPath, instanceID); err != nil {
+	err = func() error {
+		restore := runtime.DeferAdapterSessionPIDResolution()
+		defer restore()
+		return handler.HandleHook(bytes.NewReader(body), &out, policy, opts.SpoolPath, instanceID)
+	}()
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	// Rollback mode (DeferPIDResolution=false) keeps synchronous resolution
+	// before the response without recording the helper PID.
+	if envelope.SessionID != "" && opts.SpoolPath != "" && !opts.defersPIDResolution() {
+		resolveSessionPIDNow(opts.SpoolPath, envelope.SessionID, string(product), hookPID)
 	}
 	// 事件名缺失/信封不可解析时只记录一次覆盖缺口；后续 session risk 与同步
 	// 研判会看到同一个 CoverageGap 并直接拒绝，不重复写入。

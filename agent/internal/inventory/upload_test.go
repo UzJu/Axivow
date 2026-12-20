@@ -132,6 +132,9 @@ func TestUploadSkillNoRetryOn4xx(t *testing.T) {
 	if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrTooLarge) {
 		t.Fatalf("400 不应映射为认证/大小错误：%v", err)
 	}
+	if !errors.Is(err, ErrPermanent) {
+		t.Fatalf("400 应归类为不可重试的永久错误：%v", err)
+	}
 	if got := atomic.LoadInt32(&attempts); got != 1 {
 		t.Fatalf("400 不应重试，实际尝试 %d 次", got)
 	}
@@ -227,5 +230,117 @@ func TestUploadSkillContextCanceledDuringBackoff(t *testing.T) {
 	}
 	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("错误应包含上下文取消：%v", err)
+	}
+}
+
+// TestUploadSkillRetriesTransient4xx 验证 408/425/429 按可重试错误处理并最终成功。
+func TestUploadSkillRetriesTransient4xx(t *testing.T) {
+	for _, status := range []int{http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var attempts int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if atomic.AddInt32(&attempts, 1) <= 2 {
+					w.WriteHeader(status)
+					return
+				}
+				w.WriteHeader(http.StatusCreated)
+			}))
+			defer srv.Close()
+
+			exists, err := UploadSkillWithOptions(context.Background(), srv.Client(), srv.URL, "tok-1", testArchive(), fastUploadOptions())
+			if err != nil {
+				t.Fatalf("状态 %d 重试后应成功: %v", status, err)
+			}
+			if exists {
+				t.Fatalf("状态 %d 后 201 应返回 exists=false", status)
+			}
+			if got := atomic.LoadInt32(&attempts); got != 3 {
+				t.Fatalf("状态 %d 尝试次数 = %d，期望 3", status, got)
+			}
+		})
+	}
+}
+
+// TestUploadSkillRetryable4xxExhaustedIsNotPermanent 验证可重试 4xx 达到尝试
+// 上限后返回可重试错误，而不是 ErrPermanent。
+func TestUploadSkillRetryable4xxExhaustedIsNotPermanent(t *testing.T) {
+	for _, status := range []int{http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var attempts int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				atomic.AddInt32(&attempts, 1)
+				w.WriteHeader(status)
+			}))
+			defer srv.Close()
+
+			_, err := UploadSkillWithOptions(context.Background(), srv.Client(), srv.URL, "tok-1", testArchive(), fastUploadOptions())
+			if err == nil {
+				t.Fatalf("状态 %d 持续失败应返回错误", status)
+			}
+			if errors.Is(err, ErrPermanent) {
+				t.Fatalf("状态 %d 不应归类为 ErrPermanent: %v", status, err)
+			}
+			var retryable *RetryableError
+			if !errors.As(err, &retryable) || retryable.StatusCode != status {
+				t.Fatalf("状态 %d 应返回带状态码的 RetryableError: %v", status, err)
+			}
+			if got := atomic.LoadInt32(&attempts); got != 3 {
+				t.Fatalf("状态 %d 尝试次数 = %d，期望 3", status, got)
+			}
+		})
+	}
+}
+
+// TestUploadSkill429HonorsRetryAfter 验证 429 的 Retry-After 延迟生效。
+func TestUploadSkill429HonorsRetryAfter(t *testing.T) {
+	var attempts int32
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		n := atomic.AddInt32(&attempts, 1)
+		header := make(http.Header)
+		status := http.StatusTooManyRequests
+		if n > 1 {
+			status = http.StatusCreated
+		} else {
+			header.Set("Retry-After", "1")
+		}
+		return &http.Response{
+			StatusCode: status,
+			Body:       io.NopCloser(strings.NewReader("slow down")),
+			Header:     header,
+			Request:    r,
+		}, nil
+	})}
+	start := time.Now()
+	_, err := UploadSkillWithOptions(context.Background(), client, "https://example.invalid", "tok-1", testArchive(), fastUploadOptions())
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Retry-After 后重试应成功: %v", err)
+	}
+	if got := atomic.LoadInt32(&attempts); got != 2 {
+		t.Fatalf("尝试次数 = %d，期望 2", got)
+	}
+	if elapsed < 900*time.Millisecond {
+		t.Fatalf("Retry-After=1 应至少等待约 1s，实际 %s", elapsed)
+	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", 0},
+		{"2", 2 * time.Second},
+		{"0", 0},
+		{"-3", 0},
+		{"garbage", 0},
+		{now.Add(5 * time.Second).Format(http.TimeFormat), 5 * time.Second},
+		{now.Add(-5 * time.Second).Format(http.TimeFormat), 0},
+	}
+	for _, tc := range cases {
+		if got := parseRetryAfter(tc.value, now); got != tc.want {
+			t.Fatalf("parseRetryAfter(%q) = %s，期望 %s", tc.value, got, tc.want)
+		}
 	}
 }

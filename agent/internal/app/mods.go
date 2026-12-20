@@ -236,6 +236,24 @@ func (a *App) modsBaselineDir() string {
 	return filepath.Dir(spool)
 }
 
+// flushModsBaselines 立即持久化尚未落盘的 MCP 工具基线观测计数。
+func (a *App) flushModsBaselines() error {
+	dir := a.modsBaselineDir()
+	if dir == "" {
+		return nil
+	}
+	return mcptools.FlushMCPToolBaseline(dir)
+}
+
+// closeModsBaselines 在关闭路径刷写并释放该端点的基线缓存。
+func (a *App) closeModsBaselines() error {
+	dir := a.modsBaselineDir()
+	if dir == "" {
+		return nil
+	}
+	return mcptools.CloseMCPToolBaseline(dir)
+}
+
 // modsDetectorSet returns the cached detector set for endpoint DLP. The first
 // call loads the policy cache; applyPolicy refreshes it when the control plane
 // delivers a new signed policy.

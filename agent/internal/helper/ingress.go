@@ -106,10 +106,20 @@ func hookSurface(product adapter.ProductID, envelope Envelope) string {
 // NormalizeEnvelope 解析一个产品信封。它永不 panic；缺少/空事件名返回
 // CoverageGap 而不猜测事件类型。
 func NormalizeEnvelope(raw map[string]any) Envelope {
+	return NormalizeEnvelopeForProduct(raw, "")
+}
+
+// NormalizeEnvelopeForProduct resolves the envelope using the authoritative
+// route/header product for session-ID precedence when known.
+func NormalizeEnvelopeForProduct(raw map[string]any, product string) Envelope {
 	env := Envelope{Raw: raw}
 	env.EventName, env.EventField = firstStringField(raw, eventNameKeys)
 	env.Product, env.ProductField = inferProduct(raw)
-	env.SessionID, env.SessionSource = resolveSession(raw)
+	sessionProduct := strings.TrimSpace(product)
+	if sessionProduct == "" && env.ProductField != "conversation_id" {
+		sessionProduct = env.Product
+	}
+	env.SessionID, env.SessionSource = resolveSessionForProduct(raw, sessionProduct)
 	env.Truncated = boolValue(raw["truncated"])
 	env.PayloadChars = intValue(raw["payloadChars"])
 	if env.EventName == "" {
@@ -121,11 +131,15 @@ func NormalizeEnvelope(raw map[string]any) Envelope {
 // normalizePayload 解析原始 JSON 载荷并归一化。调用方在记录覆盖缺口时使用
 // 返回的 Envelope；第二个返回值是原始对象（解析失败时为 nil）。
 func normalizePayload(payload []byte) (Envelope, map[string]any) {
+	return normalizePayloadForProduct(payload, "")
+}
+
+func normalizePayloadForProduct(payload []byte, product string) (Envelope, map[string]any) {
 	var raw map[string]any
 	if err := json.Unmarshal(payload, &raw); err != nil || raw == nil {
 		return Envelope{CoverageGap: coverageGapEnvelopeInvalid}, nil
 	}
-	return NormalizeEnvelope(raw), raw
+	return NormalizeEnvelopeForProduct(raw, product), raw
 }
 
 // firstStringField 返回第一个非空字符串字段及其字段名。
@@ -140,21 +154,7 @@ func firstStringField(raw map[string]any, keys []string) (string, string) {
 
 // resolveSession 按顶层优先、嵌套兜底的顺序解析会话 ID。
 func resolveSession(raw map[string]any) (string, string) {
-	for _, entry := range topLevelSessionKeys {
-		if value := strings.TrimSpace(stringValue(raw[entry.key])); value != "" {
-			return value, entry.source
-		}
-	}
-	for _, entry := range nestedSessionKeys {
-		container, ok := raw[entry.container].(map[string]any)
-		if !ok {
-			continue
-		}
-		if value := strings.TrimSpace(stringValue(container[entry.key])); value != "" {
-			return value, entry.source
-		}
-	}
-	return "", ""
+	return resolveSessionForProduct(raw, "")
 }
 
 // inferProduct 只使用信封中的明确产品字段或产品专属结构推断，绝不使用事件名

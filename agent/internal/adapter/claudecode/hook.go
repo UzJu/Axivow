@@ -4,6 +4,7 @@ package claudecode
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -154,15 +155,56 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 	return handleHook(stdin, stdout, source, spoolPath, agentInstanceID, nil, true)
 }
 
-// ObserveLaunchImage runs in the live Hook process, before helper IPC.
+// ObserveLaunchImage runs in the live Hook process, before helper IPC, and is
+// used by the local fallback path when no helper is available.
 func ObserveLaunchImage(data []byte) *runtime.LaunchImage {
+	pid, started := hookProcessIdentity()
+	return ObserveLaunchImageForProcess(data, pid, started, nil)
+}
+
+// LaunchImageResolveTimeout bounds one launch image capture, including the
+// complete-file hash when the helper cache misses.
+const LaunchImageResolveTimeout = 8 * time.Second
+
+// LaunchImageHelperReserve keeps the helper's capture deadline below the
+// client's timeout so adapter processing and the response still fit. The
+// client adds LaunchImageClientMargin on top of observeTimeout+8s.
+const (
+	LaunchImageHelperReserve = 1 * time.Second
+	LaunchImageClientMargin  = 1 * time.Second
+)
+
+// HookProcessIdentity returns the short-lived Hook process identity forwarded
+// to the per-user helper. The helper re-verifies it through the OS; the values
+// are never treated as executable evidence on their own.
+func HookProcessIdentity() (pid int, startedNS int64) {
+	return hookProcessIdentity()
+}
+
+// ObserveLaunchImageForProcess resolves the launch image for the given live
+// Hook process. The helper uses it with its persistent cache so identical
+// executable digests are computed once and shared across short-lived Hooks.
+func ObserveLaunchImageForProcess(data []byte, hookPID int, hookStartedNS int64, cache *LaunchImageCache) *runtime.LaunchImage {
+	return ObserveLaunchImageForProcessContext(context.Background(), data, hookPID, hookStartedNS, cache)
+}
+
+// ObserveLaunchImageForProcessContext is ObserveLaunchImageForProcess bounded
+// by ctx. Cancellation or deadline expiry fails closed with nil; partial or
+// unverified evidence is never returned or cached.
+func ObserveLaunchImageForProcessContext(ctx context.Context, data []byte, hookPID int, hookStartedNS int64, cache *LaunchImageCache) *runtime.LaunchImage {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	var e HookEvent
 	if isCursorPayload(data) || json.Unmarshal(data, &e) != nil || e.SessionID == "" {
 		return nil
 	}
 	version := toolTranscriptVersion(e, time.Now().UTC())
 	if e.HookEventName == "SessionStart" || version != "" {
-		return captureLaunchImage(version)
+		return captureLaunchImageForProcess(ctx, hookPID, hookStartedNS, version, cache)
 	}
 	return nil
 }

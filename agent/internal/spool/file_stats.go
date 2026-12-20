@@ -47,12 +47,14 @@ func (s *FileSpool) Close() error {
 		if err := s.active.sync(); err != nil {
 			firstErr = err
 		} else {
+			s.segmentDirty = false
 			_ = s.active.dropCache()
 		}
 		if err := s.active.close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 		s.active = nil
+		s.segmentDirty = false
 	}
 	if err := s.saveMetaLocked(true); err != nil && firstErr == nil {
 		firstErr = err
@@ -133,15 +135,23 @@ func (s *FileSpool) saveMetaLocked(clean bool) error {
 		CorruptSeqs:     append([]uint64(nil), s.corruptSeq...),
 		Clean:           clean,
 	}
-	return saveMetaAtomic(s.fs, s.dir, m)
+	if err := saveMetaAtomic(s.fs, s.dir, m); err != nil {
+		// 写盘失败：保留 dirty 标记，由下一周期或下次显式刷写重试。
+		s.metaDirty = true
+		return err
+	}
+	s.metaDirty = false
+	return nil
 }
 
-// persistMetaLocked 是热路径的 best-effort 元数据刷写；失败不阻断 append。
+// persistMetaLocked 是热路径的 best-effort 元数据刷写；失败不阻断 append，
+// 失败时保留 metaDirty 供周期同步重试。
 func (s *FileSpool) persistMetaLocked() {
 	_ = s.saveMetaLocked(false)
 }
 
-// syncLoop 按 sync_interval 周期 fsync 活动段并顺带刷 meta。
+// syncLoop 按 sync_interval 周期性刷写有变化的活动段与元数据；空闲时不产生
+// 任何磁盘同步。成功后才清除对应 dirty 标记，失败保留以便下个周期重试。
 func (s *FileSpool) syncLoop() {
 	defer s.wg.Done()
 	for {
@@ -163,10 +173,14 @@ func (s *FileSpool) syncLoop() {
 		}
 		s.mu.Lock()
 		if !s.closed && s.syncInterval > 0 {
-			if s.active != nil {
-				_ = s.active.sync()
+			if s.segmentDirty && s.active != nil {
+				if err := s.active.sync(); err == nil {
+					s.segmentDirty = false
+				}
 			}
-			s.persistMetaLocked()
+			if s.metaDirty {
+				s.persistMetaLocked()
+			}
 		}
 		s.mu.Unlock()
 	}
