@@ -49,7 +49,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.
 	coverage = truncateToolResponse(fields, coverage)
 	sessionID, sessionSource := sessionIdentity(e)
 	// 记录产生事件的进程，供按会话的 Kill Switch 沿 PPID 解析真正的 Qoder 客户端。
-	_ = runtime.RecordSessionPID(spoolPath, sessionID, v.id(), os.Getpid(), runtime.PIDKindHook)
+	_ = runtime.RecordAdapterSessionPID(spoolPath, sessionID, v.id(), os.Getpid())
 
 	scrubbedRaw, _, ok := runtime.ScrubJSONWith(policy.Sensitive.DetectorSet(), raw)
 	if !ok {

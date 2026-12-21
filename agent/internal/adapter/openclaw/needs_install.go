@@ -50,13 +50,16 @@ func openClawBinaryIdentity(path string) string {
 // a full Install. It never writes files, never invokes `openclaw --version`,
 // and never invokes config patch/set/unset.
 //
-// Probe semantics: Install records OpenClawVersionProbed even when the version
-// probe fails and writes an empty OpenClawVersion. That "known but version
-// unknown" state converges with the same config shape Install writes
-// (supportsConversationAccess("") keeps the hooks key) and does not treat a
-// plugin-refreshed bridge.json version as drift, while binary identity changes
-// still trigger a reprobe. Legacy state missing the probe marker forces one
-// refresh.
+// Probe semantics: Install records OpenClawVersionProbed even when the CLI
+// version probe fails and no bridge gatewayVersion is available yet, writing
+// an empty OpenClawVersion. When the plugin later refreshes bridge.json with
+// the live gateway version, NeedsInstall checks the configuration shape against
+// that live version instead of looping: a version compatible with the existing
+// shape stays steady, while an incompatible one triggers Install. Install
+// adopts the previously reported bridge gatewayVersion whenever the CLI probe
+// fails, so the next write uses the live version and converges without a loop.
+// Binary identity changes still force a reprobe. Legacy state missing the
+// probe marker forces one refresh.
 func NeedsInstall(cfg InstallConfig) bool {
 	if cfg.ProductStatePath == "" {
 		return true
@@ -123,10 +126,15 @@ func NeedsInstall(cfg InstallConfig) bool {
 		// 说明网关已升级或回退，需要重装以重探版本并修正配置形态。
 		return true
 	}
-	// 版本已知但探测失败（version==""）时不比较 bridge.json 的实时版本，
-	// 避免插件刷新 bridge.json 后每个 ensure 周期都触发完整重装；网关变化
-	// 仍由二进制身份或配置文件变化兜底。
-	if !configMatches(context.Background(), exe, cfg.Home, cfg.SettingsPath, pluginDir, version) {
+	effectiveVersion := version
+	if effectiveVersion == "" && bridge.GatewayVersion != "" {
+		// 安装期 CLI 探测失败时状态版本为空，但插件已经报告实时网关版本：
+		// 用实时版本校验配置形态。形状一致（例如实时版本仍支持
+		// conversation access）保持稳态；形状不一致（例如实时版本回退到
+		// 旧版）返回 true，Install 会采纳该实时版本并收敛，不会循环。
+		effectiveVersion = bridge.GatewayVersion
+	}
+	if !configMatches(context.Background(), exe, cfg.Home, cfg.SettingsPath, pluginDir, effectiveVersion) {
 		return true
 	}
 	return false
@@ -181,6 +189,22 @@ func pluginFilesMatch(pluginDir string) bool {
 	return true
 }
 
+// readBridgeGatewayVersion returns the plugin-reported live gateway version
+// from an existing bridge.json. Install reads it before replacing the managed
+// plugin directory so a failed CLI probe can adopt the live version instead of
+// overwriting the configuration with an unknown-version shape.
+func readBridgeGatewayVersion(pluginDir string) string {
+	data, err := os.ReadFile(filepath.Join(pluginDir, "bridge.json"))
+	if err != nil {
+		return ""
+	}
+	var bridge bridgeFile
+	if err := json.Unmarshal(data, &bridge); err != nil {
+		return ""
+	}
+	return versionPattern.FindString(strings.TrimSpace(bridge.GatewayVersion))
+}
+
 // bridgeFileMatches compares the installer-owned bridge parameters. InstalledAt
 // is intentionally ignored. GatewayVersion is returned for the caller to check
 // against the recorded version, because the plugin refreshes the live gateway
@@ -208,9 +232,9 @@ func bridgeFileMatches(pluginDir string, cfg InstallConfig, timeoutMS, inflight 
 
 // configMatches verifies the Axivow-owned configuration values match what
 // buildInstallPatch writes. It is strictly read-only: configGetObject parses
-// strict JSON directly, and for JSON5/other formats falls back to a read-only
-// `openclaw config get <path> --json` (a known per-cycle cost; no write
-// operations or config mutation are introduced).
+// JSON and common JSON5 directly; only files with unsupported syntax fall back
+// to read-only `openclaw config get <path> --json` (no write operations or
+// config mutation are introduced).
 func configMatches(ctx context.Context, exe, home, configPath, pluginDir, version string) bool {
 	plugins, err := configGetObject(ctx, exe, home, configPath, "plugins")
 	if err != nil || plugins == nil {

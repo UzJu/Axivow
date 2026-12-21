@@ -1,6 +1,8 @@
 package runtime
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -10,11 +12,46 @@ import (
 	"time"
 )
 
+func sessionFileName(sessionID string) string {
+	sum := sha256.Sum256([]byte(sessionID))
+	return hex.EncodeToString(sum[:8]) + ".json"
+}
+
+// sessionPIDLockFile serializes session-record read-modify-write transactions
+// across processes (flock on Unix, LockFileEx on Windows). Enumeration runs
+// outside this lock, so only short file operations are serialized; a single
+// hidden lock file avoids leaving one lock file per historical session.
+const sessionPIDLockFile = ".write.lock"
+
+// withSessionPIDLock serializes the full read-modify-write transaction for one
+// session across processes. A separate lock file avoids locking the record
+// itself so atomic rename can replace it.
+func withSessionPIDLock(spoolPath, sessionID string, fn func() error) error {
+	dir := filepath.Join(filepath.Dir(spoolPath), "sessions")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, sessionPIDLockFile), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := lockFile(lock); err != nil {
+		_ = lock.Close()
+		return err
+	}
+	defer func() {
+		_ = unlockFile(lock)
+		_ = lock.Close()
+	}()
+	return fn()
+}
+
 var sessionPIDWriteMu sync.Mutex
 
-// writeSessionPID atomically writes one session record (0600). Writes are
-// serialized in-process and retried briefly on transient replace failures
-// (Windows can reject renaming over a record another process is reading).
+// writeSessionPID atomically writes one session record (0600). Callers hold the
+// per-session inter-process lock; writes are also serialized in-process and
+// retried briefly on transient replace failures (Windows can reject renaming
+// over a record another process is reading).
 func writeSessionPID(spoolPath string, rec SessionPID) error {
 	if spoolPath == "" || rec.SessionID == "" || rec.PID <= 0 {
 		return nil

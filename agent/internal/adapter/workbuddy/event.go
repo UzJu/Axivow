@@ -63,7 +63,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.
 	coverage = truncateToolResponse(fields, coverage)
 	sessionID, sessionSource := sessionIdentity(e)
 	// 记录产生事件的进程，供按会话的 Kill Switch 校验 PID。
-	_ = runtime.RecordSessionPID(spoolPath, sessionID, "workbuddy", os.Getpid(), runtime.PIDKindHook)
+	_ = runtime.RecordAdapterSessionPID(spoolPath, sessionID, "workbuddy", os.Getpid())
 
 	scrubbedRaw, _, ok := runtime.ScrubJSONWith(policy.Sensitive.DetectorSet(), raw)
 	if !ok {

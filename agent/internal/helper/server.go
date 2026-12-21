@@ -12,6 +12,7 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/integration"
+	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 // MaxBodyBytes bounds a single hook payload (matches the Hook 1 MiB limit).
@@ -103,6 +104,11 @@ func Start(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The helper and hook processes are distinct OS processes in production.
+	// Mark the role once so adapter handlers invoked by this server never record
+	// the helper's own PID or walk the process table synchronously, without any
+	// overlapping per-request global counter.
+	runtime.MarkAdapterHelperProcess()
 	s := &Server{
 		ln:         ln,
 		capability: opts.Capability,

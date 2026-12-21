@@ -43,12 +43,11 @@ func TestHandleHookInsideHelperSkipsPIDRecordAndEnumeration(t *testing.T) {
 	})
 	defer restoreEnum()
 
-	restoreScope := runtime.DeferAdapterSessionPIDResolution()
+	restoreScope := runtime.SetAdapterHelperProcessForTest(true)
 	defer restoreScope()
 	var out bytes.Buffer
 	err := HandleHook(strings.NewReader(codexPreToolUseInput(t, "sess-helper")), &out,
 		runtime.DefaultObservePolicy(), spool, "codex-inst")
-	restoreScope()
 	if err != nil {
 		t.Fatalf("HandleHook: %v", err)
 	}

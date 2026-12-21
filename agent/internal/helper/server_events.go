@@ -133,8 +133,6 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, opts Optio
 		var out bytes.Buffer
 		var err error
 		err = func() error {
-			restore := runtime.DeferAdapterSessionPIDResolution()
-			defer restore()
 			if claudeAdapter {
 				var launch *runtime.LaunchImage
 				if len(batch.Events) == 1 {

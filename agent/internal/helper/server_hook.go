@@ -84,11 +84,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 	// judgment request does not carry it twice.
 	history := snapshotJudgeHistory(opts.SpoolPath)
 	var out bytes.Buffer
-	err = func() error {
-		restore := runtime.DeferAdapterSessionPIDResolution()
-		defer restore()
-		return handler.HandleHook(bytes.NewReader(body), &out, policy, opts.SpoolPath, instanceID)
-	}()
+	err = handler.HandleHook(bytes.NewReader(body), &out, policy, opts.SpoolPath, instanceID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

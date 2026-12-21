@@ -8,10 +8,12 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/platform"
 )
 
-// Helper-run adapter handlers must not overwrite the hook PID written by the
-// hook process or walk the process table synchronously; local fallback (not
-// deferred) keeps the existing behaviour.
-func TestDeferredAdapterPIDSuppressesHookWrites(t *testing.T) {
+// Adapter handlers must not overwrite the hook PID written by the hook process
+// or walk the process table synchronously when running inside the helper
+// process. The role is a process-level flag, not a per-request counter, so
+// overlapping requests cannot interfere with each other. Local fallback (hook
+// process) keeps the adapter APIs active.
+func TestAdapterPIDAPIsRespectHelperProcessRole(t *testing.T) {
 	spool := filepath.Join(t.TempDir(), "events.jsonl")
 	const sessionID = "defer-session"
 	const hookPID, clientPID = 410001, 410002
@@ -29,25 +31,29 @@ func TestDeferredAdapterPIDSuppressesHookWrites(t *testing.T) {
 	})
 	defer restoreEnum()
 
-	restore := DeferAdapterSessionPIDResolution()
-	defer restore()
-	if err := RecordSessionPID(spool, sessionID, "cursor", 999999, PIDKindHook); err != nil {
+	restoreMode := SetAdapterHelperProcessForTest(true)
+	if err := RecordAdapterSessionPID(spool, sessionID, "cursor", 999999); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordHookSessionPID(spool, sessionID, "cursor", 999999); err != nil {
+	if err := RecordAdapterHookSessionPID(spool, sessionID, "cursor", 999999); err != nil {
 		t.Fatal(err)
 	}
-	restore()
+	// Core hook-process recording remains available for the hook pre-record
+	// (and tests simulating it) even while helper mode is active.
+	if err := RecordHookSessionPID(spool, sessionID, "cursor", hookPID+1); err != nil {
+		t.Fatal(err)
+	}
+	restoreMode()
 
 	if got := atomic.LoadInt32(&calls); got != 0 {
-		t.Fatalf("deferred hook writes enumerated %d times, want 0", got)
+		t.Fatalf("helper adapter hook writes enumerated %d times, want 0", got)
 	}
 	rec, err := LoadSessionPID(filepath.Dir(spool), sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec.HookPID != hookPID || rec.HookProcessPID() != hookPID {
-		t.Fatalf("deferred write overwrote hook PID: %+v", rec)
+	if rec.HookPID != hookPID+1 || rec.HookProcessPID() != hookPID+1 {
+		t.Fatalf("helper adapter writes overwrote hook PID: %+v", rec)
 	}
 
 	// Outside helper context the adapter helper and synchronous resolution still work.
@@ -55,7 +61,7 @@ func TestDeferredAdapterPIDSuppressesHookWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := atomic.LoadInt32(&calls); got != 1 {
-		t.Fatalf("non-deferred adapter resolution enumerated %d times, want 1", got)
+		t.Fatalf("non-helper adapter resolution enumerated %d times, want 1", got)
 	}
 	resolved, err := LoadSessionPID(filepath.Dir(spool), sessionID)
 	if err != nil {

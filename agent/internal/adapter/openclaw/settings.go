@@ -148,8 +148,9 @@ func configGetObject(ctx context.Context, exe, home, configPath, path string) (m
 }
 
 // readConfigPath 直接从配置文件按 dot path 取值，避免为能力探测/安装重复
-// 启动 OpenClaw CLI（2026.4.x 的 `config get` 单次约 6 秒）。文件不可读、
-// 不是严格 JSON（例如 JSON5 注释）时返回 parsed=false，调用方回退到 CLI。
+// 启动 OpenClaw CLI（2026.4.x 的 `config get` 单次约 6 秒）。严格 JSON 与
+// 常见 JSON5（注释、尾随逗号、单引号、无引号键）都在本地解析；只有文件
+// 不可读或语法超出本地 JSON5 支持范围时才返回 parsed=false 回退到 CLI。
 func readConfigPath(configPath, path string) (value any, parsed bool) {
 	data, err := os.ReadFile(configPath)
 	if err != nil {
@@ -157,7 +158,11 @@ func readConfigPath(configPath, path string) (value any, parsed bool) {
 	}
 	var root any
 	if err := json.Unmarshal(data, &root); err != nil {
-		return nil, false
+		parsedRoot, parseErr := parseJSON5(data)
+		if parseErr != nil {
+			return nil, false
+		}
+		root = parsedRoot
 	}
 	current := root
 	for _, part := range strings.Split(path, ".") {

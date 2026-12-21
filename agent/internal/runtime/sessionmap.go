@@ -2,11 +2,9 @@ package runtime
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -44,8 +42,13 @@ type SessionPID struct {
 	LastResolveFailedAt      *time.Time `json:"last_resolve_failed_at,omitempty"`
 	LastResolveFailedHookPID int        `json:"last_resolve_failed_hook_pid,omitempty"`
 	HookPID                  int        `json:"hook_pid,omitempty"`
+	HookParentPID            int        `json:"hook_parent_pid,omitempty"`
 	ClientPID                int        `json:"client_pid,omitempty"`
 	ClientStartTime          *time.Time `json:"client_start_time,omitempty"`
+	// ClientHookParentPID 记录解析出 ClientPID 时该 hook 进程的父进程 PID。
+	// 同一会话的新客户端实例会有不同的父进程（客户端进程本身，或其启动的
+	// 新包装进程），因此缓存复用必须绑定该值，不能只看 30 秒窗口。
+	ClientHookParentPID int `json:"client_hook_parent_pid,omitempty"`
 }
 
 func (r SessionPID) EffectiveProduct() string {
@@ -111,6 +114,13 @@ func (r SessionPID) reusableFreshClient(now time.Time) bool {
 	return now.Sub(r.ObservedAt) <= SessionPIDFreshClientReuse
 }
 
+// clientCacheMatchesHookParent binds a cached client to the hook parent PID
+// observed when it was resolved. Legacy records without the binding must
+// revalidate once instead of suppressing resolution for a new client instance.
+func (r SessionPID) clientCacheMatchesHookParent(parent int) bool {
+	return parent > 0 && r.ClientHookParentPID > 0 && r.ClientHookParentPID == parent
+}
+
 func (r *SessionPID) setResolveFailure(now time.Time, hookPID int) {
 	failedAt := now
 	r.LastResolveFailedAt = &failedAt
@@ -151,22 +161,68 @@ func SetSessionProcessEnumeratorForTest(fn func() ([]platform.Process, error)) f
 	return func() { enumerateSessionProcesses = prev }
 }
 
-var deferredAdapterPID atomic.Int32
+// adapterHelperProcess is an immutable process-role flag set once when the
+// per-user helper server starts. Helper and hook run in separate OS processes
+// in production; adapter handlers invoked by the helper must never record the
+// helper's own PID or walk the process table. Using a process role instead of a
+// per-request counter avoids cross-request interference when handlers overlap.
+var adapterHelperProcess atomic.Bool
 
-// DeferAdapterSessionPIDResolution marks helper-run adapter handlers.
-func DeferAdapterSessionPIDResolution() func() {
-	deferredAdapterPID.Add(1)
-	var once sync.Once
-	return func() { once.Do(func() { deferredAdapterPID.Add(-1) }) }
+// MarkAdapterHelperProcess marks this process as the per-user helper server.
+func MarkAdapterHelperProcess() {
+	adapterHelperProcess.Store(true)
 }
 
-// RecordAdapterSessionPID records the hook process only when the adapter runs
-// in the hook process itself (local fallback). Inside the helper it is a no-op.
+// SetAdapterHelperProcessForTest sets the helper process role for tests.
+func SetAdapterHelperProcessForTest(enabled bool) func() {
+	prev := adapterHelperProcess.Swap(enabled)
+	return func() { adapterHelperProcess.Store(prev) }
+}
+
+// RecordAdapterSessionPID records the hook process and resolves the client
+// synchronously only when the adapter runs in the hook process itself (local
+// fallback). Inside the helper process it is a no-op: the hook process already
+// recorded its real PID and the helper resolves it after the response.
 func RecordAdapterSessionPID(spoolPath, sessionID, product string, pid int) error {
-	if deferredAdapterPID.Load() > 0 {
+	if adapterHelperProcess.Load() {
 		return nil
 	}
 	return RecordSessionPID(spoolPath, sessionID, product, pid, PIDKindHook)
+}
+
+// RecordAdapterHookSessionPID records the hook process in O(1) only when the
+// adapter runs in the hook process itself. Inside the helper it is a no-op.
+func RecordAdapterHookSessionPID(spoolPath, sessionID, product string, pid int) error {
+	if adapterHelperProcess.Load() {
+		return nil
+	}
+	return RecordHookSessionPID(spoolPath, sessionID, product, pid)
+}
+
+// currentHookParentPID returns the parent PID of the hook process for cache
+// binding. It is replaceable in tests to simulate a new client instance.
+var currentHookParentPID = os.Getppid
+
+// SetHookParentPIDForTest replaces the hook parent PID source for tests.
+func SetHookParentPIDForTest(fn func() int) func() {
+	prev := currentHookParentPID
+	if fn == nil {
+		currentHookParentPID = os.Getppid
+	} else {
+		currentHookParentPID = fn
+	}
+	return func() { currentHookParentPID = prev }
+}
+
+func hookParentPID() int {
+	if currentHookParentPID == nil {
+		return 0
+	}
+	pid := currentHookParentPID()
+	if pid <= 0 {
+		return 0
+	}
+	return pid
 }
 
 func normalizeSessionProduct(product string) string {
@@ -188,13 +244,11 @@ func finalizeSessionPID(rec *SessionPID, now time.Time) {
 	}
 }
 
-func sessionFileName(sessionID string) string {
-	sum := sha256.Sum256([]byte(sessionID))
-	return hex.EncodeToString(sum[:8]) + ".json"
-}
-
 // RecordSessionPID atomically records one session PID (0600). Hook-kind writes
 // resolve synchronously unless a same-product fresh client/negative cache exists.
+// The read-modify-write transaction is serialized per session across processes,
+// but process-table enumeration runs outside the lock so a slow walk never
+// blocks the hook process from recording its own PID.
 func RecordSessionPID(spoolPath, sessionID, product string, pid int, kind string) error {
 	if spoolPath == "" || sessionID == "" || pid <= 0 {
 		return nil
@@ -205,52 +259,70 @@ func RecordSessionPID(spoolPath, sessionID, product string, pid int, kind string
 	if kind == "" {
 		kind = PIDKindHook
 	}
-	// Adapter handlers running inside the helper process must never record the
-	// helper's own PID (or walk the process table synchronously); the hook
-	// process already wrote its real PID and the helper resolves it after the
-	// response.
-	if kind == PIDKindHook && deferredAdapterPID.Load() > 0 {
-		return nil
+	if kind == PIDKindClient {
+		return withSessionPIDLock(spoolPath, sessionID, func() error {
+			existing, err := LoadSessionPID(filepath.Dir(spoolPath), sessionID)
+			rec := SessionPID{
+				SessionID: sessionID, Product: product, PID: pid, PIDKind: PIDKindClient,
+				ObservedAt: now, ClientPID: pid,
+			}
+			if err == nil && existing.EffectiveProduct() == product && existing.HookProcessPID() > 0 {
+				rec.HookPID = existing.HookProcessPID()
+			}
+			return writeSessionPID(spoolPath, rec)
+		})
 	}
+	parent := hookParentPID()
 	existing, existingErr := LoadSessionPID(filepath.Dir(spoolPath), sessionID)
 	sameProduct := existingErr == nil && existing.EffectiveProduct() == product
-	if kind == PIDKindClient {
-		rec := SessionPID{
-			SessionID: sessionID, Product: product, PID: pid, PIDKind: PIDKindClient,
-			ObservedAt: now, ClientPID: pid,
-		}
-		if sameProduct && existing.HookProcessPID() > 0 {
-			rec.HookPID = existing.HookProcessPID()
-		}
-		return writeSessionPID(spoolPath, rec)
-	}
 	if sameProduct {
-		if existing.reusableFreshClient(now) {
+		if existing.reusableFreshClient(now) && existing.clientCacheMatchesHookParent(parent) {
 			return nil
 		}
 		if existing.freshResolveFailureFor(now, pid) {
 			return nil
 		}
 	}
-	rec := SessionPID{
-		SessionID: sessionID, Product: product, PID: pid, PIDKind: PIDKindHook,
-		ObservedAt: now, HookPID: pid,
-	}
-	if procs, err := enumerateSessionProcesses(); err == nil {
-		if client, ok := ResolveProductProcess(procs, pid, product, SessionPIDMaxDepth); ok && client.PID > 0 {
-			rec.PID, rec.PIDKind, rec.ClientPID = client.PID, PIDKindClient, client.PID
-			if client.StartTime != nil {
-				st := client.StartTime.UTC()
-				rec.ClientStartTime = &st
+	procs, enumErr := enumerateSessionProcesses()
+	return withSessionPIDLock(spoolPath, sessionID, func() error {
+		latest, loadErr := LoadSessionPID(filepath.Dir(spoolPath), sessionID)
+		latestSame := loadErr == nil && latest.EffectiveProduct() == product
+		if latestSame {
+			if latest.reusableFreshClient(now) && latest.clientCacheMatchesHookParent(parent) {
+				return nil
 			}
-			rec.clearResolveFailure()
-			return writeSessionPID(spoolPath, rec)
+			if latest.freshResolveFailureFor(now, pid) {
+				return nil
+			}
+			// Another hook record from a different client context won the race;
+			// do not clobber it with an older process's resolution.
+			if latest.HookParentPID > 0 && latest.HookParentPID != parent {
+				return nil
+			}
 		}
-		// Definite "no client ancestor" only: an enumeration error must not
-		// create a 10-minute negative cache.
-		rec.setResolveFailure(now, pid)
-	}
-	return writeSessionPID(spoolPath, rec)
+		rec := SessionPID{
+			SessionID: sessionID, Product: product, PID: pid, PIDKind: PIDKindHook,
+			ObservedAt: now, HookPID: pid, HookParentPID: parent,
+		}
+		if enumErr == nil {
+			if client, ok := ResolveProductProcess(procs, pid, product, SessionPIDMaxDepth); ok && client.PID > 0 {
+				rec.PID, rec.PIDKind, rec.ClientPID = client.PID, PIDKindClient, client.PID
+				if client.StartTime != nil {
+					st := client.StartTime.UTC()
+					rec.ClientStartTime = &st
+				}
+				if parent > 0 {
+					rec.ClientHookParentPID = parent
+				}
+				rec.clearResolveFailure()
+				return writeSessionPID(spoolPath, rec)
+			}
+			// Definite "no client ancestor" only: an enumeration error must not
+			// create a 10-minute negative cache.
+			rec.setResolveFailure(now, pid)
+		}
+		return writeSessionPID(spoolPath, rec)
+	})
 }
 
 // RecordHookSessionPID records a hook process O(1), preserving fresh client or
@@ -259,19 +331,25 @@ func RecordHookSessionPID(spoolPath, sessionID, product string, pid int) error {
 	if spoolPath == "" || sessionID == "" || pid <= 0 {
 		return nil
 	}
-	// Inside helper-run adapter handlers this is the helper PID, not the hook
-	// PID; keep the hook-written record untouched for background resolution.
-	if deferredAdapterPID.Load() > 0 {
-		return nil
-	}
+	return withSessionPIDLock(spoolPath, sessionID, func() error {
+		return recordHookSessionPIDLocked(spoolPath, sessionID, product, pid)
+	})
+}
+
+func recordHookSessionPIDLocked(spoolPath, sessionID, product string, pid int) error {
 	now := time.Now().UTC()
 	product = normalizeSessionProduct(product)
-	rec := SessionPID{SessionID: sessionID, Product: product, HookPID: pid, ObservedAt: now}
+	parent := hookParentPID()
+	rec := SessionPID{
+		SessionID: sessionID, Product: product, HookPID: pid, HookParentPID: parent,
+		ObservedAt: now,
+	}
 	if existing, err := LoadSessionPID(filepath.Dir(spoolPath), sessionID); err == nil &&
 		existing.EffectiveProduct() == product {
-		if cp, ok := existing.freshClient(now); ok {
+		if cp, ok := existing.freshClient(now); ok && existing.clientCacheMatchesHookParent(parent) {
 			rec.ClientPID, rec.ObservedAt = cp, existing.ObservedAt
 			rec.ClientStartTime = existing.ClientStartTime
+			rec.ClientHookParentPID = existing.ClientHookParentPID
 			rec.clearResolveFailure()
 		} else if existing.freshResolveFailureFor(now, pid) {
 			rec.LastResolveFailedAt = existing.LastResolveFailedAt
@@ -279,116 +357,5 @@ func RecordHookSessionPID(spoolPath, sessionID, product string, pid int) error {
 		}
 	}
 	finalizeSessionPID(&rec, now)
-	return writeSessionPID(spoolPath, rec)
-}
-
-func ResolveSessionClientPID(spoolPath, sessionID, product string) error {
-	return ResolveSessionClientPIDContext(context.Background(), spoolPath, sessionID, product)
-}
-
-func ResolveSessionClientPIDContext(ctx context.Context, spoolPath, sessionID, product string) error {
-	return ResolveSessionClientPIDContextFrom(ctx, spoolPath, sessionID, product, 0)
-}
-
-// ResolveSessionClientPIDContextFrom resolves a client once from an explicit or
-// recorded hook PID, reusing a fresh same-product client/negative cache.
-func ResolveSessionClientPIDContextFrom(ctx context.Context, spoolPath, sessionID, product string, pid int) error {
-	if spoolPath == "" || sessionID == "" {
-		return nil
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	product = normalizeSessionProduct(product)
-	existing, loadErr := LoadSessionPID(filepath.Dir(spoolPath), sessionID)
-	sameProduct := loadErr == nil && existing.EffectiveProduct() == product
-	existingHookPID := 0
-	if sameProduct {
-		existingHookPID = existing.HookProcessPID()
-	}
-	requestHookPID := pid
-	if requestHookPID <= 0 {
-		requestHookPID = existingHookPID
-	}
-	if sameProduct {
-		freshClient := existing.reusableFreshClient(now)
-		// The fresh client cache is bound to the hook PID recorded with it. An
-		// explicit different hook PID means the caller did not go through the
-		// hook pre-record for this event, so revalidate instead of trusting an
-		// old client record forever.
-		if freshClient && pid > 0 && existingHookPID != pid {
-			freshClient = false
-		}
-		if freshClient {
-			return nil
-		}
-		if existing.freshResolveFailureFor(now, requestHookPID) {
-			return nil
-		}
-	}
-	rec := SessionPID{SessionID: sessionID, Product: product}
-	startPID, startHook := 0, true
-	switch {
-	case pid > 0:
-		startPID, rec.HookPID = pid, pid
-	case sameProduct && existingHookPID > 0:
-		startPID, rec.HookPID = existingHookPID, existingHookPID
-	case sameProduct && existing.PID > 0:
-		// Stale client without a hook PID: verify only that exact process, never
-		// walk ancestors of an unrelated reused PID.
-		startPID, startHook = existing.PID, false
-		rec.HookPID, rec.ClientPID = existing.HookPID, existing.ClientPID
-		rec.ClientStartTime = existing.ClientStartTime
-		rec.PID, rec.PIDKind, rec.ObservedAt = existing.PID, existing.PIDKind, existing.ObservedAt
-	default:
-		return nil
-	}
-	procs, enumErr := enumerateSessionProcesses()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if enumErr == nil {
-		maxDepth := SessionPIDMaxDepth
-		if !startHook {
-			maxDepth = 0
-		}
-		if client, ok := ResolveProductProcess(procs, startPID, product, maxDepth); ok && client.PID > 0 {
-			// A stale client PID whose start time changed was reused: reject it.
-			reused := !startHook && existing.ClientPID == client.PID && existing.ClientStartTime != nil &&
-				(client.StartTime == nil || client.StartTime.Sub(*existing.ClientStartTime).Abs() > 2*time.Second)
-			if !reused {
-				rec.PID, rec.PIDKind, rec.ClientPID, rec.ObservedAt = client.PID, PIDKindClient, client.PID, now
-				if client.StartTime != nil {
-					st := client.StartTime.UTC()
-					rec.ClientStartTime = &st
-				}
-				rec.clearResolveFailure()
-				return writeSessionPID(spoolPath, rec)
-			}
-		}
-		rec.setResolveFailure(now, requestHookPID)
-		if startHook {
-			rec.ClientPID, rec.ClientStartTime = 0, nil
-			finalizeSessionPID(&rec, now)
-		}
-		return writeSessionPID(spoolPath, rec)
-	}
-	// Enumeration failed transiently: never persist a 10-minute "no client"
-	// negative cache. Preserve an existing fresh client when possible; the next
-	// hook event will try again.
-	if sameProduct {
-		if cp, ok := existing.freshClient(now); ok {
-			rec.ClientPID, rec.ClientStartTime = cp, existing.ClientStartTime
-			rec.PID, rec.PIDKind, rec.ObservedAt = existing.PID, existing.PIDKind, existing.ObservedAt
-			if startHook {
-				finalizeSessionPID(&rec, now)
-			}
-		} else if startHook {
-			finalizeSessionPID(&rec, now)
-		}
-	} else if startHook {
-		finalizeSessionPID(&rec, now)
-	}
 	return writeSessionPID(spoolPath, rec)
 }

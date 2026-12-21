@@ -31,7 +31,7 @@ func (a *pidRecordingAdapter) HandleHook(stdin io.Reader, _ io.Writer, _ runtime
 	if _, err := io.ReadAll(stdin); err != nil {
 		return err
 	}
-	_ = runtime.RecordSessionPID(spoolPath, pidAdapterSession, string(a.id), os.Getpid(), runtime.PIDKindHook)
+	_ = runtime.RecordAdapterSessionPID(spoolPath, pidAdapterSession, string(a.id), os.Getpid())
 	return nil
 }
 

@@ -69,11 +69,10 @@ func recordHookEvents(spoolPath, instanceID string, e HookEvent, ev adapter.Runt
 	if err := runtime.AppendEventRecord(spoolPath, obs); err != nil {
 		return err
 	}
-	// 成功记录观测事件后，把 hook 的父进程记为会话 PID：Hermes 会为每个 hook
-	// 启动独立的 hook 进程，父进程才是需要按会话终止的 Hermes 进程。产品维度
-	// 让 Kill Switch 只终止产品校验通过的 PID；hook 记录会在写入时沿 PPID 解析
-	// 出真正的 Hermes 客户端。
-	_ = runtime.RecordSessionPID(spoolPath, ev.NativeSessionID, productID, os.Getppid(), runtime.PIDKindHook)
+	// 成功记录观测事件后，把当前 hook 进程记为会话 PID：解析会沿 PPID 向上
+	// 找到 Hermes 客户端。记录当前进程（而不是直接取 Getppid）在 helper 进程
+	// 内仍可被进程角色抑制，本地 fallback 的解析结果也完全一致。
+	_ = runtime.RecordAdapterSessionPID(spoolPath, ev.NativeSessionID, productID, os.Getpid())
 	// 没有自保护命中时也应记录实际决定（例如 helper 侧会话风险在 handler 之外
 	// 产生）；只跳过真正的“无意见”决定。
 	if d.RuleID == "" && d.Action == runtime.ActionAllow && d.WouldAction == "" {

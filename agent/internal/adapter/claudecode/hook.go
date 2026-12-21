@@ -303,7 +303,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.
 	// Record the producing hook process in O(1); the helper resolves the owning
 	// client asynchronously instead of walking the process table inside the
 	// hook's synchronous decision budget.
-	_ = runtime.RecordHookSessionPID(spoolPath, sessionID, productID, os.Getpid())
+	_ = runtime.RecordAdapterHookSessionPID(spoolPath, sessionID, productID, os.Getpid())
 	version := toolTranscriptVersion(e, now)
 	if sessionSource != "native" || (e.HookEventName != "SessionStart" && version == "") {
 		launch = nil

@@ -99,6 +99,7 @@ func Install(ctx context.Context, cfg InstallConfig) error {
 	}
 
 	pluginDir := pluginDirFor(cfg.ProductStatePath)
+	previousGatewayVersion := readBridgeGatewayVersion(pluginDir)
 	if err := os.RemoveAll(pluginDir); err != nil {
 		return err
 	}
@@ -107,6 +108,11 @@ func Install(ctx context.Context, cfg InstallConfig) error {
 		return err
 	}
 	gatewayVersion, _ := detectVersionForInstall(cfg.Home)
+	if gatewayVersion == "" {
+		// CLI 探测失败时采纳插件此前写入 bridge.json 的实时版本，避免安装
+		// 覆盖掉已知的网关版本并在下一次 ensure 再次触发重装。
+		gatewayVersion = previousGatewayVersion
+	}
 	if err := writeBridgeFile(pluginDir, cfg, gatewayVersion, timeoutSeconds*1000, inflight); err != nil {
 		cleanupInstall(cfg.ProductStatePath, pluginDir)
 		return err

@@ -188,7 +188,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.
 	}
 	sessionID, sessionSource := sessionIdentity(e)
 	// 记录产生事件的进程，供按会话的 Kill Switch 沿 PPID 解析真正的 Cursor 客户端。
-	_ = runtime.RecordSessionPID(spoolPath, sessionID, productID, os.Getpid(), runtime.PIDKindHook)
+	_ = runtime.RecordAdapterSessionPID(spoolPath, sessionID, productID, os.Getpid())
 
 	toolID := e.ToolUseID
 	if toolID == "" {
