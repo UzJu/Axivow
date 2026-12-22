@@ -63,7 +63,7 @@ jobs:
         run: make test-agent-race
       - name: Upload race report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: agent-race
           path: out/agent-race/
@@ -87,7 +87,7 @@ jobs:
         run: make bench-agent
       - name: Upload bench output
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: agent-bench
           path: out/agent-bench/
@@ -108,7 +108,7 @@ jobs:
         run: make soak-agent-short
       - name: Upload soak artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: agent-soak-short
           path: out/agent-soak/
