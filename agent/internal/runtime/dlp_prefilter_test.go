@@ -38,7 +38,7 @@ var prefilterSamples = map[string][]string{
 	"credential.password":      {`password = "hunter2hunter2"`, `token: "abcdefgh1234"`, `client_secret=abcdefgh1234`},
 	"finance.iban":             {"DE89370400440532013000", "GB82WEST12345698765432"},
 	"finance.swift_bic":        {"swift code: DEUTDEFF500"},
-	"finance.crypto_wallet":    {"0x52908400098527886E0F7030069857D2E4169EE7", "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"},
+	"finance.crypto_wallet":    {"0x52908400098527886E0F7030069857D2E4169EE7", "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3"},
 	"pii.cn_id":                {"110101199003071234"},
 	"pii.phone":                {"call +8613812345678 now", "13812345678", "(415) 555-2671"},
 	"pii.credit_card":          {"card 4111 1111 1111 1111"},

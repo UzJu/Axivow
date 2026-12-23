@@ -35,6 +35,7 @@ func TestDLPCorpus(t *testing.T) {
 		{"ussn", "ssn: 123-45-6789", []string{"pii.us_ssn"}},
 		{"passport", "passport no: E12345678", []string{"pii.passport"}},
 		{"crypto", "0x52908400098527886E0F7030069857D2E4169EE7", []string{"finance.crypto_wallet"}},
+		{"crypto_nano", "pay to nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3", []string{"finance.crypto_wallet"}},
 
 		{"date", "released 2026-11-01", nil},
 		{"timestamp", "at 2026-11-01T12:34:56Z", nil},

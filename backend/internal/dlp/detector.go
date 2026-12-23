@@ -301,8 +301,8 @@ var builtinDetectors = []Detector{
 	{
 		Category:    "finance.crypto_wallet",
 		Name:        "加密货币钱包地址",
-		Description: "检测比特币与以太坊钱包地址",
-		Pattern:     `\b(?:bc1[a-z0-9]{25,62}|[13][a-km-zA-HJ-NP-Z1-9]{25,34}|0x[a-fA-F0-9]{40})\b`,
+		Description: "检测比特币、以太坊与 Nano (XNO) 钱包地址",
+		Pattern:     `\b(?:bc1[a-z0-9]{25,62}|[13][a-km-zA-HJ-NP-Z1-9]{25,34}|0x[a-fA-F0-9]{40}|(?:nano|xrb)_[13][13-9a-km-uw-z]{59})\b`,
 		Validator:   ValidatorNone,
 		Enabled:     true,
 		Builtin:     true,

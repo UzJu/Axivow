@@ -54,6 +54,36 @@ func TestBuiltinDetectors(t *testing.T) {
 	}
 }
 
+func TestCryptoWalletDetectorMatchesNanoAddresses(t *testing.T) {
+	wallet := ""
+	for _, detector := range BuiltinDetectors() {
+		if detector.Category == "finance.crypto_wallet" {
+			wallet = detector.Pattern
+		}
+	}
+	if wallet == "" {
+		t.Fatal("缺少 finance.crypto_wallet 内置规则")
+	}
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{"pay to nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3", true},
+		{"xrb_1111111111111111111111111111111111111111111111111111hifc8npp", true},
+		// Nano 地址字母表不含 0/2/l/v，长度固定为 60 位。
+		{"nano_0t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3", false},
+		{"nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr", false},
+	} {
+		got, _, err := TestPattern(wallet, tc.value, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != tc.want {
+			t.Errorf("finance.crypto_wallet 匹配 %q = %v，期望 %v", tc.value, got, tc.want)
+		}
+	}
+}
+
 func TestPhoneDetectorRejectsIDsAndDates(t *testing.T) {
 	phone := ""
 	for _, detector := range BuiltinDetectors() {
